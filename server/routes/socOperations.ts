@@ -1120,7 +1120,7 @@ router.post("/backups/secure/create", isAuthenticated, enforceTenantIsolation, a
     // IOC/offense-export routes all emit DATA_EXPORT); this, the MOST sensitive
     // snapshot path, was the one privileged egress with no queryable audit record (a
     // winston line is not the audit trail). Mirror backupRoutes.ts.
-    auditLog(SecurityEvents.DATA_EXPORT, { action: "secure_backup_created", backupId: metadata.id, totalRecords: metadata.totalRecords, sizeBytes: metadata.sizeBytes, tenantId: (req as any).tenantId }, req);
+    auditLog(SecurityEvents.DATA_EXPORT, { action: "secure_backup_created", backupId: metadata.id, totalRecords: metadata.totalRecords, sizeBytes: metadata.sizeBytes, truncated: metadata.truncated === true, tenantId: (req as any).tenantId }, req);
 
     // Never return the passphrase
     res.json({
@@ -1131,6 +1131,10 @@ router.post("/backups/secure/create", isAuthenticated, enforceTenantIsolation, a
       sensitiveRecords: metadata.sensitiveRecords,
       sizeBytes: metadata.sizeBytes,
       tables: metadata.tables,
+      // Truncation surfacing (item #235, additive): a capped backup must be
+      // distinguishable from a complete one in the API response.
+      truncated: metadata.truncated === true,
+      truncatedTables: metadata.truncatedTables ?? [],
       warning: "Store your passphrase securely. It cannot be recovered and is required to restore this backup.",
     });
   } catch (error: any) {
@@ -1160,6 +1164,9 @@ router.get("/backups/secure/history", isAuthenticated, enforceTenantIsolation, a
       sizeBytes: h.sizeBytes,
       status: h.status,
       createdBy: h.createdBy,
+      // Truncation surfacing (item #235, additive)
+      truncated: h.truncated === true,
+      truncatedTables: h.truncatedTables ?? [],
     }));
 
     res.json({ backups: sanitized });

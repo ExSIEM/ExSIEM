@@ -891,6 +891,11 @@ let udpServer: dgram.Socket | null = null;
 let tcpServer: net.Server | null = null;
 
 export function startSyslogServer(): void {
+  // Double-start guard: the UDP socket binds with reuseAddr/reusePort, so a
+  // second start would bind a SECOND listener in this process and every
+  // datagram would be ingested once per listener (duplicate logs), not fail
+  // with EADDRINUSE. Guard on the existing handles.
+  if (udpServer || tcpServer) return;
   // Per-source config (parser pins / timezones / rate limits / multi-line) from
   // the Log Sources table — refreshed every 30s, matched by device IP/CIDR.
   startSourceConfigCache();
@@ -971,5 +976,9 @@ export function startSyslogServer(): void {
 export function stopSyslogServer(): void {
   udpServer?.close();
   tcpServer?.close();
+  // Null the handles so the double-start guard in startSyslogServer doesn't
+  // read a closed socket as "already running".
+  udpServer = null;
+  tcpServer = null;
   pool.destroy().catch(() => {});
 }

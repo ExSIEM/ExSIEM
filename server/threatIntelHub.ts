@@ -903,6 +903,9 @@ export async function runThreatIntelCycle(tenantIdFilter?: string): Promise<{ fe
 }
 
 export function startThreatIntelHub(): void {
+  // Double-start guard: a second call would orphan the prior interval —
+  // stopThreatIntelHub can only clear the most-recent handle.
+  if (cycleTimer) return;
   log.info("Threat Intelligence Hub starting");
 
   setTimeout(() => runThreatIntelCycle(), 60_000).unref(); // First run after 1 minute

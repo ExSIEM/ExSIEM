@@ -45,7 +45,7 @@ import {
   apiKeys, ipAccessRules, integrationConnectors, roles,
 } from '@shared/schema';
 import { eq, sql } from 'drizzle-orm';
-import { ensureBackupTable } from './backupService';
+import { ensureBackupTable, type BackupTruncation } from './backupService';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 
@@ -90,6 +90,10 @@ export interface SecureBackupMetadata {
   // Cryptographic material (stored in metadata so restore can verify)
   salt: string;              // hex — PBKDF2 salt
   verificationHash: string;  // SHA-256(key) — for checking passphrase without decrypting
+  // Truncation surfacing (additive, item #235) — mirrors backupService.ts:
+  // true when any table hit the per-table row cap, with per-table detail.
+  truncated?: boolean;
+  truncatedTables?: BackupTruncation[];
 }
 
 // Secure-backup metadata is persisted in the SHARED backup_records table (kind =
@@ -98,7 +102,10 @@ export interface SecureBackupMetadata {
 // other). The salt + verificationHash live in the row so restore can verify the
 // passphrase on any worker.
 function rowToSecureMeta(r: any): SecureBackupMetadata {
+  const truncatedTables: BackupTruncation[] = Array.isArray(r.truncated_tables) ? r.truncated_tables : [];
   return {
+    truncated: truncatedTables.length > 0,
+    truncatedTables,
     id: r.id,
     timestamp: r.created_at instanceof Date ? r.created_at.toISOString() : new Date(r.created_at).toISOString(),
     formatVersion: r.format_version ?? BACKUP_FORMAT_VERSION,
@@ -121,12 +128,12 @@ function rowToSecureMeta(r: any): SecureBackupMetadata {
 async function persistSecureBackup(m: SecureBackupMetadata): Promise<void> {
   await ensureBackupTable();
   await db.execute(sql`
-    INSERT INTO backup_records (id, tenant_id, kind, status, tables, total_records, size_bytes, storage_path, error, created_by, format_version, sensitive_records, salt, verification_hash, created_at, updated_at)
-    VALUES (${m.id}, ${m.tenantId ?? null}, 'secure', ${m.status}, ${JSON.stringify(m.tables)}::jsonb, ${m.totalRecords}, ${m.sizeBytes}, ${m.storagePath ?? null}, ${m.error ?? null}, ${m.createdBy ?? null}, ${m.formatVersion}, ${m.sensitiveRecords}, ${m.salt}, ${m.verificationHash}, ${new Date(m.timestamp)}, now())
+    INSERT INTO backup_records (id, tenant_id, kind, status, tables, total_records, size_bytes, storage_path, error, created_by, format_version, sensitive_records, salt, verification_hash, truncated_tables, created_at, updated_at)
+    VALUES (${m.id}, ${m.tenantId ?? null}, 'secure', ${m.status}, ${JSON.stringify(m.tables)}::jsonb, ${m.totalRecords}, ${m.sizeBytes}, ${m.storagePath ?? null}, ${m.error ?? null}, ${m.createdBy ?? null}, ${m.formatVersion}, ${m.sensitiveRecords}, ${m.salt}, ${m.verificationHash}, ${JSON.stringify(m.truncatedTables ?? [])}::jsonb, ${new Date(m.timestamp)}, now())
     ON CONFLICT (id) DO UPDATE SET
       status = EXCLUDED.status, tables = EXCLUDED.tables, total_records = EXCLUDED.total_records,
       size_bytes = EXCLUDED.size_bytes, storage_path = EXCLUDED.storage_path, error = EXCLUDED.error,
-      sensitive_records = EXCLUDED.sensitive_records, updated_at = now()
+      sensitive_records = EXCLUDED.sensitive_records, truncated_tables = EXCLUDED.truncated_tables, updated_at = now()
   `);
 }
 
@@ -260,7 +267,7 @@ export async function createSecureBackup(
     // actually hits the cap we record it in metadata so the operator sees
     // the backup is partial instead of trusting a green "completed".
     const BACKUP_ROW_CAP = 100_000;
-    const truncatedTables: string[] = [];
+    const truncatedTables: BackupTruncation[] = [];
 
     // All tables are scoped to the requesting tenant — never dump cross-tenant data
     const globalTables = new Set<string>();
@@ -308,8 +315,23 @@ export async function createSecureBackup(
         }
         if (records.length > BACKUP_ROW_CAP) {
           secureLog.warn(`Secure-backup table ${name} hit row cap (${BACKUP_ROW_CAP}); backup is partial`);
-          truncatedTables.push(name);
           records = records.slice(0, BACKUP_ROW_CAP);
+          // Best-effort total count so the operator can see how many rows were
+          // dropped — mirrors backupService.ts (item #235).
+          let rowsTotal: number | null = null;
+          try {
+            const cnt = await db.select({ n: sql<number>`count(*)::int` }).from(table)
+              .where(eq((table as any).tenantId, tenantId));
+            const n = Number(cnt[0]?.n);
+            if (Number.isFinite(n)) rowsTotal = n;
+          } catch { /* count is informational — never fail the backup over it */ }
+          truncatedTables.push({
+            table: name,
+            rowsKept: BACKUP_ROW_CAP,
+            rowsTotal,
+            rowsDropped: rowsTotal !== null ? Math.max(0, rowsTotal - BACKUP_ROW_CAP) : null,
+            reason: `per-table row cap (${BACKUP_ROW_CAP}) reached`,
+          });
         }
         const processed: any[] = [];
 
@@ -341,7 +363,9 @@ export async function createSecureBackup(
         tables: metadata.tables,
         totalRecords: metadata.totalRecords,
         sensitiveRecords: metadata.sensitiveRecords,
-        truncatedTables,
+        // Historical name-list shape kept; `truncation` carries the detail.
+        truncatedTables: truncatedTables.map(t => t.table),
+        truncation: truncatedTables,
         encryption: {
           algorithm: ALGORITHM,
           keyDerivation: "PBKDF2-SHA256",
@@ -376,6 +400,10 @@ export async function createSecureBackup(
 
     metadata.storagePath = storagePath;
     metadata.status = "completed";
+    // Surface truncation on the result + persisted history row (item #235) —
+    // previously it only existed inside the backup file itself.
+    metadata.truncated = truncatedTables.length > 0;
+    metadata.truncatedTables = truncatedTables;
     await persistSecureBackup(metadata);
 
     secureLog.info(

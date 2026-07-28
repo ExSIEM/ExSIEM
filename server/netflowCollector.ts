@@ -79,15 +79,15 @@ const C2_PORTS = new Set([4444, 1337, 31337, 8080, 9999, 6666, 1234, 54321]);
 interface SrcTracker {
   dstPorts: Set<number>;
   dstHosts: Set<string>;
-  windowStart: number;
-  lastSeen: number;
+  windowStart: number; // EVENT time (see evtAnchorMs in computeThreatScore)
+  lastSeen: number;    // wall clock, for the staleness prune
 }
 const lateralTrackers = new Map<string, SrcTracker>();
 
-// Beaconing detection: track inter-arrival times per src→dst pair
+// Beaconing detection: track inter-connection times per src→dst pair
 interface BeaconTracker {
-  times: number[];   // epoch ms of each connection
-  lastSeen: number;
+  times: number[];   // epoch ms of each connection (EVENT time — see evtAnchorMs in computeThreatScore)
+  lastSeen: number;  // wall clock, for the staleness prune
 }
 const beaconTrackers = new Map<string, BeaconTracker>();
 
@@ -221,11 +221,36 @@ interface FlowData {
   packets:  number;
   durationMs: number;
   tcpFlags: number;
+  /** The flow's OWN record time (epoch ms, from flowEndAt/flowStartAt). Absent/invalid → arrival time. */
+  eventTimeMs?: number;
 }
 
-function computeThreatScore(f: FlowData): { score: number; tags: string[] } {
+// Windowed-detector time constants (exported for tests).
+export const SCAN_WINDOW_MS = 60_000;        // port-scan burst window
+// Slowest detectable beacon: mean interval < 600s over ≥5 samples ≈ 40 min of
+// history — 1h covers it with margin; anything older can't shape a live verdict.
+export const BEACON_MAX_AGE_MS = 3_600_000;
+const MAX_FUTURE_SKEW_MS = 120_000;          // tolerate modest exporter clock skew
+
+// Exported for tests (`now` injectable, matching ingestThreatScoring's convention).
+export function computeThreatScore(f: FlowData, now: number = Date.now()): { score: number; tags: string[] } {
   let score = 0;
   const tags: string[] = [];
+
+  // ── Event-time anchor for the windowed detectors below (port-scan, beaconing).
+  // Mirrors realtimePipeline.ts fireIfThresholdMet's `evtAnchorMs` convention:
+  // anchor on the record's own event time when present/valid, fall back to
+  // arrival wall-clock otherwise. The old code keyed both detectors on
+  // Date.now() ARRIVAL time, so a replayed/backfilled/delayed batch collapsed
+  // into one wall-clock instant — fabricating regular ~0-1ms "beacon" intervals
+  // (cv≈0 → false C2 tag) and false port-scan "bursts" out of flows that were
+  // hours apart in event time, while masking genuine event-time cadence.
+  // Far-future stamps are clamped so a hostile exporter can't wedge a window
+  // anchor ahead of the clock.
+  const rawEvt = f.eventTimeMs;
+  const evtAnchorMs = (typeof rawEvt === "number" && Number.isFinite(rawEvt) && rawEvt > 0)
+    ? Math.min(rawEvt, now + MAX_FUTURE_SKEW_MS)
+    : now;
 
   // SSH brute force: dst port 22, many packets in short time
   if (f.dstPort === 22 && f.packets > 100 && f.durationMs < 60_000) {
@@ -274,19 +299,22 @@ function computeThreatScore(f: FlowData): { score: number; tags: string[] } {
   }
 
   // Port scan detection: one src hitting many dst ports in the current 60s window
-  {
-    const now = Date.now();
+  // (event-time anchored — see evtAnchorMs above).
+  // Event-time floor: a flow whose record time is older than the scan window
+  // (measured against wall clock) cannot be part of a LIVE burst — replayed /
+  // backfilled historical flows must neither inflate nor roll the live tracker.
+  if (evtAnchorMs >= now - SCAN_WINDOW_MS) {
     let tracker = lateralTrackers.get(f.srcIp);
-    // Roll the 60s window. Without this the sets only grew (pruned solely by a
-    // 5-min staleness sweep that never fires while flows keep arriving), so a busy
-    // NAT gateway / proxy / web server that legitimately touched ≥15 ports over
-    // minutes stayed PERMANENTLY tagged port-scan until a ≥5-min idle gap.
-    if (!tracker || now - tracker.windowStart > 60_000) {
-      tracker = { dstPorts: new Set(), dstHosts: new Set(), windowStart: now, lastSeen: now };
+    // Roll the 60s window (in event time). Without this the sets only grew (pruned
+    // solely by a 5-min staleness sweep that never fires while flows keep arriving),
+    // so a busy NAT gateway / proxy / web server that legitimately touched ≥15 ports
+    // over minutes stayed PERMANENTLY tagged port-scan until a ≥5-min idle gap.
+    if (!tracker || evtAnchorMs - tracker.windowStart > SCAN_WINDOW_MS) {
+      tracker = { dstPorts: new Set(), dstHosts: new Set(), windowStart: evtAnchorMs, lastSeen: now };
     }
     if (tracker.dstPorts.size < 10_000) tracker.dstPorts.add(f.dstPort);
     if (tracker.dstHosts.size < 10_000) tracker.dstHosts.add(f.dstIp);
-    tracker.lastSeen = now;
+    tracker.lastSeen = now; // the staleness prune above is a wall-clock concept
     capInsert(lateralTrackers, f.srcIp, tracker);
     if (tracker.dstPorts.size >= 15) {
       score += 4;
@@ -297,24 +325,33 @@ function computeThreatScore(f: FlowData): { score: number; tags: string[] } {
     }
   }
 
-  // Beaconing: regular-interval outbound connections (C2 callback pattern)
-  const pairKey = `${f.srcIp}|${f.dstIp}|${f.dstPort}`;
-  const beacon = beaconTrackers.get(pairKey) ?? { times: [], lastSeen: 0 };
-  beacon.times.push(Date.now());
-  beacon.lastSeen = Date.now();
-  if (beacon.times.length > 20) beacon.times.shift();
-  if (beacon.times.length >= 5) {
-    const intervals: number[] = [];
-    for (let i = 1; i < beacon.times.length; i++) intervals.push(beacon.times[i] - beacon.times[i - 1]);
-    const mean = intervals.reduce((a, b) => a + b, 0) / intervals.length;
-    const variance = intervals.reduce((a, b) => a + (b - mean) ** 2, 0) / intervals.length;
-    const cv = mean > 0 ? Math.sqrt(variance) / mean : 1;
-    if (cv < 0.1 && mean < 600_000) {
-      score += 5;
-      tags.push("beaconing");
+  // Beaconing: regular-interval outbound connections (C2 callback pattern).
+  // Intervals are measured in EVENT time, so a delayed/batched export keeps its
+  // true cadence instead of collapsing into near-zero arrival intervals.
+  // Event-time floor: flows older than BEACON_MAX_AGE_MS (vs wall clock) are
+  // ignored so ancient replays can't pollute a live pair's history.
+  if (evtAnchorMs >= now - BEACON_MAX_AGE_MS) {
+    const pairKey = `${f.srcIp}|${f.dstIp}|${f.dstPort}`;
+    const beacon = beaconTrackers.get(pairKey) ?? { times: [], lastSeen: 0 };
+    beacon.times.push(evtAnchorMs);
+    beacon.lastSeen = now; // wall clock — pairs with the staleness prune above
+    if (beacon.times.length > 20) beacon.times.shift();
+    if (beacon.times.length >= 5) {
+      // Batched exports may deliver flows out of event-time order; sort a copy so
+      // intervals are true gaps, never negative.
+      const ts = [...beacon.times].sort((a, b) => a - b);
+      const intervals: number[] = [];
+      for (let i = 1; i < ts.length; i++) intervals.push(ts[i] - ts[i - 1]);
+      const mean = intervals.reduce((a, b) => a + b, 0) / intervals.length;
+      const variance = intervals.reduce((a, b) => a + (b - mean) ** 2, 0) / intervals.length;
+      const cv = mean > 0 ? Math.sqrt(variance) / mean : 1;
+      if (cv < 0.1 && mean < 600_000) {
+        score += 5;
+        tags.push("beaconing");
+      }
     }
+    capInsert(beaconTrackers, pairKey, beacon);
   }
-  capInsert(beaconTrackers, pairKey, beacon);
 
   return { score, tags };
 }
@@ -665,6 +702,14 @@ function scheduledFlush(): Promise<void> {
 
 function persistFlow(args: PersistArgs): void {
   const { senderIp, version, flow, durationMs, flowStartAt, flowEndAt } = args;
+  // The flow's own record time for the windowed detectors: prefer flow END (last
+  // activity), fall back to start. Epoch-0/Invalid (safeDate's clamp of hostile
+  // switched-time stamps) yields undefined → computeThreatScore anchors on arrival.
+  const endMs = flowEndAt.getTime();
+  const startMs = flowStartAt.getTime();
+  const eventTimeMs = (Number.isFinite(endMs) && endMs > 0) ? endMs
+                    : (Number.isFinite(startMs) && startMs > 0) ? startMs
+                    : undefined;
   const { score, tags } = computeThreatScore({
     srcIp:    flow.srcIp,
     dstIp:    flow.dstIp,
@@ -675,6 +720,7 @@ function persistFlow(args: PersistArgs): void {
     packets:  flow.packets,
     durationMs,
     tcpFlags: flow.tcpFlags,
+    eventTimeMs,
   });
 
   const row = {
@@ -769,6 +815,10 @@ function createSocket(port: number, label: string, retryDelayMs = 0): dgram.Sock
 // ── Public API ────────────────────────────────────────────────────────────────
 
 export function startNetflowCollector(): void {
+  // Double-start guard: sockets bind with reuseAddr, so a second start would
+  // open duplicate listeners (double-ingested flows) and orphan the prior
+  // handles — stopNetflowCollector can only close the most-recent ones.
+  if (sock2055 || sock4739) return;
   // Gate DDL to worker 1 / single-process. The DDL is best-effort
   // bootstrap (migrations should own it) and parallel workers racing
   // on CREATE TABLE / CREATE INDEX IF NOT EXISTS produced one identical

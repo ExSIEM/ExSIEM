@@ -133,9 +133,15 @@ async function drainCycle(): Promise<number> {
 
 export function startIngestQueueDrain(): void {
   if (!ingestQueueEnabled()) return;
+  // Double-start guard: a second call would spawn a second drain loop and
+  // orphan the prior handle — stopIngestQueueDrain can only clear the latest.
+  if (_timer) return;
   _stopped = false;
   ensureIngestQueueTable()
     .then(() => {
+      // Re-check after the async table init: two synchronous start calls both
+      // pass the guard above (the timer only exists once init resolves).
+      if (_stopped || _timer) return;
       dlog.info(
         `[IngestQueueDrain] started — interval=${FLUSH_MS}ms lanes=${BASE_LANES}..${MAX_LANES} ` +
         `batch=${BATCH_MAX} maxDrain=${MAX_DRAIN_MS}ms`,

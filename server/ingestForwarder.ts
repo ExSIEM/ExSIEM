@@ -208,6 +208,9 @@ export async function forwardLogsToManager(
  * Calls register on first run, then switches to heartbeat every 30 seconds.
  */
 export function startHeartbeatCycle(): void {
+  // Double-start guard: a second call would orphan the prior interval —
+  // stopHeartbeatCycle can only clear the most-recent handle.
+  if (heartbeatInterval) return;
   if (!shouldForwardLogs()) return;
 
   const managerUrl = getManagerUrl();

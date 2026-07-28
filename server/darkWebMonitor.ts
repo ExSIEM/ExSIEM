@@ -227,6 +227,9 @@ async function scanDomain(domainRecord: any): Promise<number> {
 let scanTimer: NodeJS.Timeout | null = null;
 
 export function startDarkWebMonitor(): void {
+  // Double-start guard: a second call would orphan the prior interval —
+  // stopDarkWebMonitor can only clear the most-recent handle.
+  if (scanTimer) return;
   const SCAN_INTERVAL = 15 * 60 * 1000; // Check every 15 minutes for domains due for scan
 
   async function cycle() {

@@ -400,7 +400,7 @@ export async function ensureRulesLoaded(timeoutMs = 60_000): Promise<boolean> {
 // lookup in processFlushBatch is O(1) per log instead of O(N) Array.find().
 // At 100K EPS with 500K IOCs the old array scan saturated a CPU just on
 // IOC matching; this version reduces it to two hash lookups per log.
-interface CachedIOC { value: string; severity: string; description: string | null; tenantId: string; }
+export interface CachedIOC { value: string; severity: string; description: string | null; tenantId: string; }
 let iocCacheByTenant: Map<string, Map<string, CachedIOC>> = new Map();
 let iocCacheGlobal: Map<string, CachedIOC> = new Map(); // tenantId === '' rows (shared/global IOCs)
 let iocCacheSize = 0;
@@ -412,6 +412,28 @@ function lookupIoc(tenantId: string, val: string): CachedIOC | undefined {
   if (!val) return undefined;
   const t = iocCacheByTenant.get(tenantId);
   return t?.get(val) ?? iocCacheGlobal.get(val);
+}
+
+// Resolve which IP-side IOC hits to fire for ONE log. A single log can hit an
+// indicator on BOTH sides (a known-bad source talking to a known-bad C2
+// destination) — the old `srcIoc || lookupIoc(dstIp)` short-circuit dropped the
+// dst-side lookup whenever the src side matched, so the destination indicator
+// never got its alert or its detection_count/last_seen bookkeeping
+// (under-counting dst-side hits). Both distinct indicators must fire. The SAME
+// indicator matched on both sides (src === dst, or IPv6 spelling variants of one
+// entry — all variant keys share one CachedIOC whose .value is the single
+// canonical stored spelling, see buildIocCache) is returned ONCE so one
+// indicator is never double-counted for one log.
+// Attribute each hit to the LOG's address for that side (not ioc.value) — see
+// the variant-attribution comment at the call site in processFlushBatch.
+// Exported for tests/ioc-dst-detection-count.test.ts.
+export function matchIpIocs(tenantId: string, srcIp: string, dstIp: string): Array<{ hitValue: string; ioc: CachedIOC }> {
+  const hits: Array<{ hitValue: string; ioc: CachedIOC }> = [];
+  const srcIoc = lookupIoc(tenantId, srcIp);
+  const dstIoc = lookupIoc(tenantId, dstIp);
+  if (srcIoc) hits.push({ hitValue: srcIp, ioc: srcIoc });
+  if (dstIoc && dstIoc.value !== srcIoc?.value) hits.push({ hitValue: dstIp, ioc: dstIoc });
+  return hits;
 }
 
 // Domain/host candidates for IOC matching. Domain-typed IOCs are loaded into the
@@ -497,6 +519,59 @@ export function fireIocAlert(log: any, tenantId: string, hitValue: string, kind:
   `).catch((err: any) => plog.debug(`IOC detection_count bump failed: ${err?.message ?? String(err)}`));
 }
 
+/**
+ * Pure: fold IOC rows into the tenant/global lookup maps. Exported for tests
+ * (tests/ioc-dst-detection-count.test.ts) so they exercise the REAL index the
+ * hot path matches against.
+ */
+export function buildIocCache(rows: Array<{ value: string | null; type: string | null; threatLevel: string | null; description: string | null; tenantId: string | null }>): {
+  byTenant: Map<string, Map<string, CachedIOC>>;
+  global: Map<string, CachedIOC>;
+  size: number;
+  hasDomains: boolean;
+} {
+  const byTenant = new Map<string, Map<string, CachedIOC>>();
+  const global = new Map<string, CachedIOC>();
+  let hasDomains = false;
+  for (const r of rows as any[]) {
+    const v = (r.value || "").toLowerCase();
+    if (!v) continue;
+    if (r.type === "Domain") hasDomains = true;
+    const entry: CachedIOC = {
+      value: v,
+      severity: (r.threatLevel as string) || "medium",
+      description: r.description,
+      tenantId: r.tenantId || "",
+    };
+    // Index IP IOCs under EVERY canonical textual form (compressed / expanded /
+    // fixed-length) so an IPv6 IOC matches a log regardless of how the log stored
+    // the address — the hot-path lookup is a byte-exact Map.get, and IPv6 has many
+    // equal-value spellings (2001:db8::1 vs 2001:db8:0:0:0:0:0:1). Without this the
+    // live matcher silently missed IPv6 indicators that the threatIntelHub backfill
+    // matcher (which already expands variants via canonicalIpVariants) still caught.
+    // IPv4 has a single canonical form so this is a no-op for the common case;
+    // Domains keep their single lowercased key. All variant keys share the ONE
+    // `entry` object (single canonical .value) — matchIpIocs keys its same-
+    // indicator-on-both-sides dedup off that value.
+    const keys = r.type === "IP" ? canonicalIpVariants(v) : [v];
+    const target = entry.tenantId
+      ? (byTenant.get(entry.tenantId) ?? byTenant.set(entry.tenantId, new Map()).get(entry.tenantId)!)
+      : global;
+    for (const k of (keys.length ? keys : [v])) target.set(k.toLowerCase(), entry);
+  }
+  return { byTenant, global, size: rows.length, hasDomains };
+}
+
+/** Test hook: replace the live IOC cache (production uses refreshIocCache). */
+export function __setIocCacheForTests(rows: Parameters<typeof buildIocCache>[0]): void {
+  const built = buildIocCache(rows);
+  iocCacheByTenant = built.byTenant;
+  iocCacheGlobal = built.global;
+  iocCacheSize = built.size;
+  iocCacheHasDomains = built.hasDomains;
+  iocCacheRefreshed = Date.now();
+}
+
 async function refreshIocCache(): Promise<void> {
   try {
     const rows = await db.select({
@@ -516,37 +591,11 @@ async function refreshIocCache(): Promise<void> {
       .limit(500_000);
     // Build the new index off-heap then swap atomically — readers never see
     // a partially-built map.
-    const byTenant = new Map<string, Map<string, CachedIOC>>();
-    const global = new Map<string, CachedIOC>();
-    let hasDomains = false;
-    for (const r of rows as any[]) {
-      const v = (r.value || "").toLowerCase();
-      if (!v) continue;
-      if (r.type === "Domain") hasDomains = true;
-      const entry: CachedIOC = {
-        value: v,
-        severity: (r.threatLevel as string) || "medium",
-        description: r.description,
-        tenantId: r.tenantId || "",
-      };
-      // Index IP IOCs under EVERY canonical textual form (compressed / expanded /
-      // fixed-length) so an IPv6 IOC matches a log regardless of how the log stored
-      // the address — the hot-path lookup is a byte-exact Map.get, and IPv6 has many
-      // equal-value spellings (2001:db8::1 vs 2001:db8:0:0:0:0:0:1). Without this the
-      // live matcher silently missed IPv6 indicators that the threatIntelHub backfill
-      // matcher (which already expands variants via canonicalIpVariants) still caught.
-      // IPv4 has a single canonical form so this is a no-op for the common case;
-      // Domains keep their single lowercased key.
-      const keys = r.type === "IP" ? canonicalIpVariants(v) : [v];
-      const target = entry.tenantId
-        ? (byTenant.get(entry.tenantId) ?? byTenant.set(entry.tenantId, new Map()).get(entry.tenantId)!)
-        : global;
-      for (const k of (keys.length ? keys : [v])) target.set(k.toLowerCase(), entry);
-    }
-    iocCacheByTenant = byTenant;
-    iocCacheGlobal = global;
-    iocCacheSize = rows.length;
-    iocCacheHasDomains = hasDomains;
+    const built = buildIocCache(rows as any[]);
+    iocCacheByTenant = built.byTenant;
+    iocCacheGlobal = built.global;
+    iocCacheSize = built.size;
+    iocCacheHasDomains = built.hasDomains;
     iocCacheRefreshed = Date.now();
   } catch (err: any) {
     plog.warn(`IOC cache refresh failed — will retry in 60s: ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -1562,10 +1611,12 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
       // address (e.g. 2001:db8:0:0:0:0:0:1 vs stored 2001:db8::1) matched on a variant
       // key yet `srcIp === ipIoc.value` was false — mis-reporting the alert as the
       // DESTINATION (a benign IP), or "" when the log carried only a source.
-      const srcIoc = lookupIoc(tenantId, srcIp);
-      const ipIoc = srcIoc || lookupIoc(tenantId, dstIp);
-      if (ipIoc) {
-        fireIocAlert(log, tenantId, srcIoc ? srcIp : dstIp, "IP", ipIoc);
+      // BOTH sides fire when they hit DISTINCT indicators — the old
+      // `srcIoc || lookupIoc(dstIp)` short-circuit dropped the dst-side
+      // indicator's alert + detection_count/last_seen whenever the src side also
+      // matched (matchIpIocs de-dups one indicator matched on both sides).
+      for (const hit of matchIpIocs(tenantId, srcIp, dstIp)) {
+        fireIocAlert(log, tenantId, hit.hitValue, "IP", hit.ioc);
       }
       // Domain IOC matching (only when the cache actually holds domains).
       if (iocCacheHasDomains) {
@@ -2217,7 +2268,15 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
 
 // ── Initialization ───────────────────────────────────────────────────────────
 
+// Double-start guard flag for startRealtimePipeline: its timers are function-
+// locals (unreachable after return) and it registers onPreWrite/onFlush
+// callbacks on the batch writer — a second start would evaluate every log
+// against every rule TWICE (duplicate alerts) and orphan the first timers.
+let _pipelineStarted = false;
+
 export function startRealtimePipeline(): void {
+  if (_pipelineStarted) return;
+  _pipelineStarted = true;
   // Load initial rules and IOC cache
   refreshCorrelationRules().catch(err => plog.warn(`Rule refresh failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
   refreshIocCache().catch(err => plog.warn(`IOC cache refresh failed on startup: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));

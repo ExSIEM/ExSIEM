@@ -366,6 +366,9 @@ async function schedulerCycle(): Promise<void> {
 }
 
 export function startSavedSearchScheduler(): void {
+  // Double-start guard: a second call would orphan the prior interval —
+  // stopSavedSearchScheduler can only clear the most-recent handle.
+  if (schedulerTimer) return;
   log.info("Saved search scheduler starting (DB-backed)");
   // Ensure cache columns exist before the GET /api/saved-searches/:id/cached
   // endpoint can be hit on a fresh install. The lazy ensure path inside

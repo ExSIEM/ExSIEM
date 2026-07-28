@@ -850,6 +850,9 @@ async function seedStitchIndex(): Promise<void> {
 let stitchRunning = false;
 
 export function startAlertStitching(): void {
+  // Double-start guard: a second call would orphan the prior interval —
+  // stopAlertStitching can only clear the most-recent handle.
+  if (stitchTimer) return;
   function cycle() {
     // Reentrancy guard: stitchAlerts processes up to 200 alerts with several
     // sequential DB round-trips each, so a cycle can exceed the 60s interval.

@@ -106,6 +106,9 @@ async function flush(): Promise<number> {
 
 export function startStagingFlusher(): void {
   if (!ENABLED) return;
+  // Double-start guard: a second call would spawn a second drain loop and
+  // orphan the prior handle — stopStagingFlusher can only clear the latest.
+  if (_timer) return;
   flog.info(
     `[StagingFlusher] started — interval=${FLUSH_MS}ms lanes=${LANES} ` +
     `batch=${BATCH_MAX} maxDrain=${MAX_DRAIN_MS}ms continuous=${CONTINUOUS}`,

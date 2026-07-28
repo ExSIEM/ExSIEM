@@ -145,8 +145,12 @@ export async function startLeaderElection(): Promise<void> {
     llog.info("CLUSTER_LEADER_ELECTION off — using per-node worker gate (single-node behavior)");
     return;
   }
+  // Double-start guard — checked BEFORE the await (two concurrent starts would
+  // otherwise both pass and spawn two poll loops; matches fleetMonitor).
+  if (_timer) return;
   _stopped = false;
   await tryAcquire();
+  if (_timer) return; // re-check: another start may have finished during the await
   _timer = setInterval(() => { void tryAcquire(); }, POLL_MS);
   _timer.unref?.();
   llog.info(`Leader election started (poll=${POLL_MS}ms, leader=${_leader})`);

@@ -33,7 +33,10 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
       // Audit: a backup snapshots the tenant's entire dataset (incl. the audit
       // trail itself). Bulk export/snapshot must leave a record — these routes
       // were previously the one privileged data-egress path with no audit event.
-      auditLog(SecurityEvents.DATA_EXPORT, { action: "backup_created", backupId: (backup as any)?.id, tenantId }, req);
+      auditLog(SecurityEvents.DATA_EXPORT, { action: "backup_created", backupId: (backup as any)?.id, truncated: (backup as any)?.truncated === true, tenantId }, req);
+      // `backup` carries `truncated` + `truncatedTables` (additive, item #235)
+      // so the response distinguishes a partial (row-capped) backup from a
+      // complete one instead of reporting a clean "completed" either way.
       res.json(backup);
     } catch (error: any) {
       backupLog.error(`Error creating backup: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -120,6 +123,7 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
           status: last.status,
           totalRecords: last.totalRecords,
           sizeBytes: last.sizeBytes,
+          truncated: (last as any).truncated === true, // additive (item #235)
         } : null,
       };
       res.json(safeInfo);

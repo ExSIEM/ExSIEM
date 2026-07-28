@@ -59,6 +59,20 @@ async function initObjectStorage() {
 }
 initObjectStorage().catch((e: any) => backupLog.warn(`Object storage init failed: ${e?.message ?? String(e)}`, { stack: e?.stack }));
 
+// Per-table truncation detail. When a table hits the per-table row cap the
+// backup is PARTIAL — the operator must be able to see which tables were cut,
+// how many rows were dropped, and why, from the API/history (not only by
+// opening the backup file itself, which is where this info used to live).
+export interface BackupTruncation {
+  table: string;
+  rowsKept: number;
+  // Total rows the tenant actually has in this table (null if the count query
+  // failed); rowsDropped = rowsTotal - rowsKept when known.
+  rowsTotal: number | null;
+  rowsDropped: number | null;
+  reason: string;
+}
+
 export interface BackupMetadata {
   id: string;
   timestamp: string;
@@ -70,6 +84,12 @@ export interface BackupMetadata {
   error?: string;
   createdBy?: string;
   tenantId?: string;
+  // Truncation surfacing (additive — existing consumers keep working):
+  // `truncated` is true when ANY table hit its row cap; `truncatedTables`
+  // carries the per-table detail. A truncated backup still reports
+  // status 'completed' for backward compatibility, but is distinguishable.
+  truncated?: boolean;
+  truncatedTables?: BackupTruncation[];
 }
 
 // Backup metadata is persisted in a shared Postgres table (backup_records), NOT
@@ -112,10 +132,15 @@ export async function ensureBackupTable(): Promise<void> {
           sensitive_records INTEGER NOT NULL DEFAULT 0,
           salt TEXT,
           verification_hash TEXT,
+          truncated_tables JSONB NOT NULL DEFAULT '[]'::jsonb,
           created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
           updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
         )
       `);
+      // Additive migration for deployments whose backup_records predates the
+      // truncation column (item #235): a truncated full backup must be
+      // distinguishable from a complete one in the persisted history.
+      await tx.execute(sql`ALTER TABLE backup_records ADD COLUMN IF NOT EXISTS truncated_tables JSONB NOT NULL DEFAULT '[]'::jsonb`);
       await tx.execute(sql`CREATE INDEX IF NOT EXISTS idx_backup_records_tenant_created ON backup_records (tenant_id, created_at DESC)`);
     }).then(() => { _backupTableReady = true; })
       .catch((e: any) => { _backupTableInit = null; throw e; }); // reset so a transient failure can retry
@@ -124,6 +149,7 @@ export async function ensureBackupTable(): Promise<void> {
 }
 
 function rowToPlainMeta(r: any): BackupMetadata {
+  const truncatedTables: BackupTruncation[] = Array.isArray(r.truncated_tables) ? r.truncated_tables : [];
   return {
     id: r.id,
     timestamp: r.created_at instanceof Date ? r.created_at.toISOString() : new Date(r.created_at).toISOString(),
@@ -135,6 +161,8 @@ function rowToPlainMeta(r: any): BackupMetadata {
     error: r.error ?? undefined,
     createdBy: r.created_by ?? undefined,
     tenantId: r.tenant_id ?? undefined,
+    truncated: truncatedTables.length > 0,
+    truncatedTables,
   };
 }
 
@@ -143,11 +171,12 @@ function rowToPlainMeta(r: any): BackupMetadata {
 async function persistPlainBackup(m: BackupMetadata): Promise<void> {
   await ensureBackupTable();
   await db.execute(sql`
-    INSERT INTO backup_records (id, tenant_id, kind, status, tables, total_records, size_bytes, storage_path, error, created_by, created_at, updated_at)
-    VALUES (${m.id}, ${m.tenantId ?? null}, 'plain', ${m.status}, ${JSON.stringify(m.tables)}::jsonb, ${m.totalRecords}, ${m.sizeBytes}, ${m.storagePath ?? null}, ${m.error ?? null}, ${m.createdBy ?? null}, ${new Date(m.timestamp)}, now())
+    INSERT INTO backup_records (id, tenant_id, kind, status, tables, total_records, size_bytes, storage_path, error, created_by, truncated_tables, created_at, updated_at)
+    VALUES (${m.id}, ${m.tenantId ?? null}, 'plain', ${m.status}, ${JSON.stringify(m.tables)}::jsonb, ${m.totalRecords}, ${m.sizeBytes}, ${m.storagePath ?? null}, ${m.error ?? null}, ${m.createdBy ?? null}, ${JSON.stringify(m.truncatedTables ?? [])}::jsonb, ${new Date(m.timestamp)}, now())
     ON CONFLICT (id) DO UPDATE SET
       status = EXCLUDED.status, tables = EXCLUDED.tables, total_records = EXCLUDED.total_records,
-      size_bytes = EXCLUDED.size_bytes, storage_path = EXCLUDED.storage_path, error = EXCLUDED.error, updated_at = now()
+      size_bytes = EXCLUDED.size_bytes, storage_path = EXCLUDED.storage_path, error = EXCLUDED.error,
+      truncated_tables = EXCLUDED.truncated_tables, updated_at = now()
   `);
 }
 
@@ -197,7 +226,7 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
     // the table name as truncated in metadata.tables so the operator can
     // see the backup is incomplete instead of trusting a green "completed".
     const BACKUP_ROW_CAP = 100_000;
-    const truncatedTables: string[] = [];
+    const truncatedTables: BackupTruncation[] = [];
     const tablesToExport = [
       { name: 'users', table: users },
       { name: 'offenses', table: offenses },
@@ -226,7 +255,22 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
           : [];
         if (records.length > BACKUP_ROW_CAP) {
           records.length = BACKUP_ROW_CAP; // trim to the cap
-          truncatedTables.push(name);      // flag so the operator knows it's incomplete
+          // Flag so the operator knows it's incomplete — with how many rows were
+          // actually dropped (best-effort COUNT; null if the count query fails).
+          let rowsTotal: number | null = null;
+          try {
+            const cnt = await db.select({ n: sql<number>`count(*)::int` }).from(table)
+              .where(eq((table as any).tenantId, tenantId));
+            const n = Number(cnt[0]?.n);
+            if (Number.isFinite(n)) rowsTotal = n;
+          } catch { /* count is informational — never fail the backup over it */ }
+          truncatedTables.push({
+            table: name,
+            rowsKept: BACKUP_ROW_CAP,
+            rowsTotal,
+            rowsDropped: rowsTotal !== null ? Math.max(0, rowsTotal - BACKUP_ROW_CAP) : null,
+            reason: `per-table row cap (${BACKUP_ROW_CAP}) reached`,
+          });
         }
 
         // SECURITY: Redact sensitive authentication fields from the legacy
@@ -252,21 +296,33 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
         platform: 'ExSIEM',
         tables: metadata.tables,
         totalRecords: metadata.totalRecords,
-        truncatedTables,
+        // Keep the historical name-list shape for any file-level consumer;
+        // `truncation` carries the per-table detail (rows kept/dropped, reason).
+        truncatedTables: truncatedTables.map(t => t.table),
+        truncation: truncatedTables,
       },
       data: tableExports,
     };
-    
+
     const jsonData = JSON.stringify(backupData, null, 2);
     metadata.sizeBytes = Buffer.byteLength(jsonData, 'utf8');
-    
+
     const storagePath = path.join(process.env.BACKUP_DIR || '/opt/exsiem-backups', `${backupId}.json`);
     await fs.mkdir(path.dirname(storagePath), { recursive: true });
     await fs.writeFile(storagePath, jsonData, 'utf8');
     metadata.storagePath = storagePath;
     metadata.status = 'completed';
+    // Surface truncation on the result object + persisted history row (item
+    // #235): before this, truncation only existed inside the backup FILE, so
+    // the API response and backup-history listing reported a clean "completed"
+    // and an operator had no way to tell the backup was partial.
+    metadata.truncated = truncatedTables.length > 0;
+    metadata.truncatedTables = truncatedTables;
     await persistPlainBackup(metadata);
 
+    if (metadata.truncated) {
+      backupLog.warn(`Backup ${backupId} completed PARTIAL — truncated tables: ${truncatedTables.map(t => `${t.table} (dropped ${t.rowsDropped ?? '?'} rows)`).join(', ')}`);
+    }
     backupLog.info(`Backup ${backupId} completed: ${metadata.totalRecords} records, ${metadata.sizeBytes} bytes`);
 
     return metadata;

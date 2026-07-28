@@ -909,6 +909,9 @@ export function getCustomParserStats(): {
 let refreshTimer: NodeJS.Timeout | null = null;
 
 export function startCustomParserRefresh(): void {
+  // Double-start guard: a second call would orphan the prior interval —
+  // stopCustomParserRefresh can only clear the most-recent handle.
+  if (refreshTimer) return;
   refreshCustomParsers().catch((e: any) => log.debug(`Background task failed: ${e?.message ?? String(e)}`));
   refreshTimer = setInterval(() => refreshCustomParsers().catch((e: any) => log.debug(`Background task failed: ${e?.message ?? String(e)}`)), REFRESH_INTERVAL);
   refreshTimer.unref();

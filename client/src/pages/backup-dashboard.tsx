@@ -54,6 +54,16 @@ interface BackupMetadata {
   storagePath: string;
   error?: string;
   createdBy: string;
+  // Additive truncation surfacing (item #235): a row-capped backup completes
+  // with status "completed" but truncated=true + per-table detail.
+  truncated?: boolean;
+  truncatedTables?: {
+    table: string;
+    rowsKept: number;
+    rowsTotal: number | null;
+    rowsDropped: number | null;
+    reason: string;
+  }[];
 }
 
 const EXPORTABLE_TABLES = [
@@ -324,7 +334,21 @@ export default function BackupDashboard() {
                         {formatBytes(backup.sizeBytes ?? 0)}
                       </TableCell>
                       <TableCell>
-                        {backup.status === "completed" && (
+                        {backup.status === "completed" && backup.truncated && (
+                          // A row-capped backup is NOT a complete backup — show it
+                          // as Partial (amber) so the operator never mistakes it
+                          // for a full snapshot. Tooltip lists the cut tables.
+                          <Badge
+                            className="bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-400 border-amber-200 dark:border-amber-500/30"
+                            title={(backup.truncatedTables ?? [])
+                              .map((t) => `${t.table}: kept ${t.rowsKept.toLocaleString()} rows${t.rowsDropped != null ? `, dropped ${t.rowsDropped.toLocaleString()}` : ""} (${t.reason})`)
+                              .join("\n")}
+                          >
+                            <AlertTriangle className="h-3 w-3 mr-1" />
+                            Partial
+                          </Badge>
+                        )}
+                        {backup.status === "completed" && !backup.truncated && (
                           <Badge className="bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400 border-green-200 dark:border-green-500/30">
                             <CheckCircle className="h-3 w-3 mr-1" />
                             Completed

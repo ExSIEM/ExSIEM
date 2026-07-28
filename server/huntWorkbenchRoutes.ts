@@ -131,7 +131,12 @@ async function runHunt(hunt: typeof savedHunts.$inferSelect) {
 
 // ── Background scheduler ───────────────────────────────────────────────────────
 
+let huntSchedulerTimer: NodeJS.Timeout | null = null;
+
 export function startHuntScheduler() {
+  // Double-start guard: a second call would spawn a second 5-minute tick loop
+  // (duplicate scheduled-hunt evaluation in this process).
+  if (huntSchedulerTimer) return;
   // Only one worker should run the scheduler to avoid duplicate runs
   if (workerId() > 1) return;
 
@@ -182,7 +187,8 @@ export function startHuntScheduler() {
     }
   };
 
-  setInterval(tick, CHECK_INTERVAL).unref();
+  huntSchedulerTimer = setInterval(tick, CHECK_INTERVAL);
+  huntSchedulerTimer.unref();
   log.info("Hunt scheduler started (5-minute check interval)");
 }
 

@@ -1019,14 +1019,26 @@ export async function autoCreateCaseForOffense(
       return;
     }
 
-    // Fetch offense title — scoped to same tenant
+    // Fetch offense title + status — scoped to same tenant
     const offenseRows = await db
-      .select({ title: offenses.title })
+      .select({ title: offenses.title, status: offenses.status })
       .from(offenses)
       .where(and(eq(offenses.id, offenseId), eq(offenses.tenantId, tenantId)))
       .limit(1);
 
     const offenseTitle = offenseRows.length > 0 ? offenseRows[0].title : `Offense ${offenseId}`;
+
+    // "Escalate and close": a single PATCH can raise severity to high/critical
+    // AND settle the offense (resolved/closed/false_positive) in the same
+    // request. This runs AFTER the offense update lands, so if the offense is
+    // already settled there is no active work to track — creating the usual
+    // OPEN, SLA-bound case left a phantom case nobody owns that sat in the open
+    // queue and was guaranteed to accrue an SLA breach. Preserve the audit
+    // artifact (the case still records that the escalation happened, linked to
+    // the offense) but create it born CLOSED: no SLA deadline, closedAt stamped,
+    // resolution notes explaining why.
+    const offenseStatus = offenseRows.length > 0 ? (offenseRows[0].status ?? "open") : "open";
+    const offenseSettled = ["resolved", "closed", "false_positive"].includes(offenseStatus);
 
     const priority = severity === "critical" ? "P1" : "P2";
     const now = new Date();
@@ -1043,19 +1055,23 @@ export async function autoCreateCaseForOffense(
       tenantId,
       title: offenseTitle,
       description: "Auto-created from offense escalation",
-      status: "open",
+      status: offenseSettled ? "closed" : "open",
       priority: severity as "critical" | "high" | "medium" | "low",
       severity: severity as "critical" | "high" | "medium" | "low",
       offenseId,
-      slaDeadline,
+      slaDeadline: offenseSettled ? null : slaDeadline,
       slaBreached: false,
+      closedAt: offenseSettled ? now : null,
+      resolutionNotes: offenseSettled
+        ? `Auto-closed at creation: linked offense was already ${offenseStatus} when escalated to ${severity}`
+        : null,
       evidenceCount: 0,
       activityCount: 0,
       createdAt: now,
       updatedAt: now,
     });
 
-    caseAutoLog.info("Auto-created case for offense", { caseId: id, offenseId, severity, priority });
+    caseAutoLog.info("Auto-created case for offense", { caseId: id, offenseId, severity, priority, bornClosed: offenseSettled });
   } catch (err: any) {
     caseAutoLog.error(`Failed to auto-create case for offense ${offenseId}: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }

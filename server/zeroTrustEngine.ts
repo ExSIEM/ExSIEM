@@ -802,7 +802,13 @@ let scheduleTimer: NodeJS.Timeout | null = null;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function startZeroTrustScheduler(): void {
+  // Double-start guard: a second call would orphan the prior interval —
+  // stopZeroTrustScheduler can only clear the most-recent handle.
+  if (scheduleTimer) return;
   ensureTableExists().then(() => {
+    // Re-check after the async table init: two synchronous start calls both
+    // pass the guard above (the timer only exists once init resolves).
+    if (scheduleTimer) return;
     async function cycle() {
       try {
         const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(1000);

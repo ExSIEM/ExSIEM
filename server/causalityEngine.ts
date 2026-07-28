@@ -711,6 +711,9 @@ export async function analyzeOffense(offenseId: string, tenantId: string): Promi
 let cycleTimer: NodeJS.Timeout | null = null;
 
 export function startCausalityEngine(): void {
+  // Double-start guard: a second call would orphan the prior interval —
+  // stopCausalityEngine can only clear the most-recent handle.
+  if (cycleTimer) return;
   log.info("Causality Engine starting", {
     cycleInterval: `${CONFIG.CYCLE_INTERVAL_MS / 60000}min`,
     chainWindow: `${CONFIG.CHAIN_WINDOW_HOURS}h`,

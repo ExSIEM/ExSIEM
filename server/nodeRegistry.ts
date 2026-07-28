@@ -487,6 +487,9 @@ export function registerNodeRegistryRoutes(app: Express): void {
 // ── Health monitor ────────────────────────────────────────────────────────────
 
 export async function startNodeHealthMonitor(): Promise<void> {
+  // Double-start guard — checked BEFORE the await too (two concurrent starts
+  // would otherwise both pass the later check; matches fleetMonitor).
+  if (_healthTimer) return;
   // Ensure table exists before starting monitor
   await ensureClusterNodesTable();
 

@@ -7598,11 +7598,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // had only a source). And the detection_count UPDATE keyed on that log spelling, which
   // for an IPv6 variant matched no row → the counter stayed 0. Fix: attribute by WHICH
   // lookup hit (srcIoc), and key the UPDATE on the matched IOC's own stored value.
+  // Realigned (deferred item #208): the batch loop no longer short-circuits via
+  // `srcIoc || lookupIoc(dstIp)` — that dropped the dst-side indicator's alert +
+  // detection_count whenever the src side ALSO matched. matchIpIocs now returns
+  // BOTH distinct indicators (deduping one indicator matched on both sides via
+  // the shared canonical .value); attribution-by-matched-lookup is preserved
+  // inside it (hitValue is the log's own address for that side).
   const rp = stripComments(read("server/realtimePipeline.ts"));
-  ok(/const srcIoc = lookupIoc\(tenantId, srcIp\);/.test(rp) &&
-     /const ipIoc = srcIoc \|\| lookupIoc\(tenantId, dstIp\);/.test(rp) &&
-     /fireIocAlert\(log, tenantId, srcIoc \? srcIp : dstIp, "IP", ipIoc\)/.test(rp),
-    "realtimePipeline.ts: IOC hit must be attributed by which lookup matched (srcIoc), not srcIp === ipIoc.value");
+  ok(/const srcIoc = lookupIoc\(tenantId, srcIp\);\s*\n\s*const dstIoc = lookupIoc\(tenantId, dstIp\);/.test(rp) &&
+     /if \(srcIoc\) hits\.push\(\{ hitValue: srcIp, ioc: srcIoc \}\);/.test(rp) &&
+     /if \(dstIoc && dstIoc\.value !== srcIoc\?\.value\) hits\.push\(\{ hitValue: dstIp, ioc: dstIoc \}\);/.test(rp),
+    "realtimePipeline.ts: matchIpIocs must fire BOTH sides' distinct indicators, attributed by which lookup matched, deduped on canonical value");
+  ok(/for \(const hit of matchIpIocs\(tenantId, srcIp, dstIp\)\)/.test(rp) &&
+     /fireIocAlert\(log, tenantId, hit\.hitValue, "IP", hit\.ioc\)/.test(rp),
+    "realtimePipeline.ts: batch loop must fire an IOC alert for EVERY matchIpIocs hit");
+  ok(!/srcIoc \|\| lookupIoc\(tenantId, dstIp\)/.test(rp),
+    "realtimePipeline.ts: must not short-circuit the dst-side IOC lookup when the src side matches (dst indicator under-count)");
   ok(!/srcIp === ipIoc\.value \? srcIp : dstIp/.test(rp),
     "realtimePipeline.ts: must not attribute the IOC hit via string-equality against the single stored spelling");
   ok(/lower\(value\) = \$\{\(matchedIoc\.value \|\| ""\)\.toLowerCase\(\)\}/.test(rp),

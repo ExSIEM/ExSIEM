@@ -34,12 +34,19 @@ type IngestFn = (
  * Starts consuming when enabled. The ingest function is injected by the caller
  * (routes.ts owns processIngestedLogs) to avoid a routes→consumer→routes cycle.
  */
+let _puntStarted = false;
+
 export async function startPuntConsumer(ingest: IngestFn): Promise<void> {
   if (!PUNT_ON) return;
   if (!kafka.isEnabled) {
     log.warn("PUNT_CONSUMER=on but KAFKA_BROKERS is not configured — punt consumer not started");
     return;
   }
+  // Double-start guard: a second call would subscribe a SECOND consumer to the
+  // punt topic and every punted line would be ingested twice. Set the flag
+  // before the await so concurrent starts can't both pass.
+  if (_puntStarted) return;
+  _puntStarted = true;
   await kafka.subscribeAndConsume(PUNT_GROUP, PUNT_TOPIC, async (value: RawLogMessage) => {
     puntStats.consumed++;
     try {

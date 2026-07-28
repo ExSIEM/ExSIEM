@@ -240,6 +240,9 @@ async function refresh(): Promise<number> {
 }
 
 export function startDistinctRollupRefresher(): void {
+  // Double-start guard: a second call would orphan the prior interval —
+  // stopDistinctRollupRefresher can only clear the most-recent handle.
+  if (_timer) return;
   if (!ENABLED) {
     rlog.info("disabled via DISTINCT_ROLLUP_REFRESHER=false");
     return;
