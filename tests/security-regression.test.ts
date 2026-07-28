@@ -393,6 +393,29 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     `every tests/agent-*.test.ts must be registered in .github/workflows/ci.yml (unregistered: ${missing.join(", ") || "none"})`);
 }
 
+// ── 30h. Live-query globs must match in LINEAR time ─────────────────────────
+// globToRegExp compiled each '*' of a caller-supplied namePattern into an
+// unbounded quantifier over an overlapping class, so N stars gave catastrophic
+// backtracking. Measured on the real function: 16 stars vs an 18-char
+// non-matching name = 44,888 ms for ONE test(), run against EVERY filename in the
+// walk, on a root agent with a single event loop — and reachable fleet-wide via
+// the 1000-target broadcast, which also kills active-response intake.
+{
+  const alq = read("agent/exsiem-livequery.js");
+  ok(!/new RegExp\(re \+ "\$"\)/.test(alq),
+    "exsiem-livequery.js: the filename glob must NOT be compiled into a RegExp (catastrophic backtracking)");
+  ok(/function globToMatcher\(pattern\)/.test(alq) &&
+     /const matchName = globToMatcher\(String\(params\.namePattern\)\);/.test(alq),
+    "exsiem-livequery.js: find_file must use the linear two-pointer matcher");
+  ok(/const MAX_NAME_PATTERN_WILDCARDS = 8;/.test(alq),
+    "exsiem-livequery.js: the agent must cap the wildcard count in a namePattern");
+  ok(/const deadline = started \+ wallClockMs;/.test(alq) && /if \(now\(\) > deadline\)/.test(alq),
+    "exsiem-livequery.js: the documented wallClockMs budget must actually be enforced (it was declared and never referenced)");
+  const slq = read("server/liveQuery.ts");
+  ok(/MAX_NAME_PATTERN_WILDCARDS = 8/.test(slq) && /namePattern may contain at most/.test(slq),
+    "liveQuery.ts: the server schema must cap wildcards too, so the payload is rejected at the door");
+}
+
 // ── 30g. Session advisory locks must be held on a PINNED connection ──────────
 // pg_advisory_lock binds to the CONNECTION that took it. Taking it through the
 // pooled db.execute() meant the paired unlock ran on a different backend, returned

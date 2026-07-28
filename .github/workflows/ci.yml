@@ -195,6 +195,8 @@ jobs:
         run: npx tsx tests/active-response-api.test.ts
       - name: Agent live query (allowlisted read-only collectors, TTL/allowlist refusal, row cap, file hash, find_file bounds, fault isolation)
         run: npx tsx tests/agent-livequery.test.ts
+      - name: Live-query glob matches in LINEAR time (a wildcard-stuffed namePattern wedged the root agent's event loop for 44s per filename, fleet-wide via broadcast)
+        run: npx tsx tests/agent-livequery-glob-redos.test.ts
       - name: Live query server (signature roundtrip, allowlist validation, result bounding, RBAC, lifecycle, TTL sweep)
         run: npx tsx tests/live-query-api.test.ts
       - name: Fleet query broadcast (allowlist, target resolution all/group/agents, per-agent signing, fan-out cap, cross-tenant reject, RBAC, batch rollup, aggregation)

@@ -93,7 +93,18 @@ const absDirSchema = pathSchema.refine(
 // A filename glob-ish pattern for find_file: letters, digits, dot, dash,
 // underscore, and the '*'/'?' wildcards only. No path separators (search is
 // scoped to the given dir tree, not arbitrary paths).
-const namePatternSchema = z.string().min(1).max(256).regex(/^[A-Za-z0-9._*?\-]+$/, "namePattern has disallowed characters");
+// A filename glob is compiled and matched against EVERY filename the agent walks.
+// The charset alone is not enough: it permits up to 256 wildcards, and the agent
+// used to turn each `*` into an unbounded regex quantifier — a catastrophic
+// backtracking construction that wedged the root agent's event loop for tens of
+// seconds per filename (measured: 20 stars + a 14-char name = 44.5 s). The agent
+// now uses a linear matcher, and BOTH sides cap the wildcard count so an absurd
+// pattern is rejected at the door rather than merely survived.
+const MAX_NAME_PATTERN_WILDCARDS = 8;
+const namePatternSchema = z.string().min(1).max(256)
+  .regex(/^[A-Za-z0-9._*?\-]+$/, "namePattern has disallowed characters")
+  .refine((p) => (p.match(/[*?]/g) || []).length <= MAX_NAME_PATTERN_WILDCARDS,
+    `namePattern may contain at most ${MAX_NAME_PATTERN_WILDCARDS} wildcards`);
 
 const PARAM_SCHEMAS: Record<AgentQueryType, z.ZodTypeAny> = {
   processes: z.object({}).strict().optional().transform((v) => v ?? {}),

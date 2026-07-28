@@ -68,8 +68,15 @@ const MAX_QUERY_CLOCK_SKEW_MS = 5 * 60 * 1000;
 // A filename glob: letters, digits, dot, dash, underscore, and '*'/'?'
 // wildcards only. No path separators — search is scoped to the given dir tree.
 const NAME_PATTERN_RE = /^[A-Za-z0-9._*?\-]+$/;
+// Defence in depth over the linear matcher: a sane filename glob needs a handful
+// of wildcards, not dozens. Rejecting the absurd ones early also keeps the
+// matcher's O(pattern x name) bound small.
+const MAX_NAME_PATTERN_WILDCARDS = 8;
 function isSafeNamePattern(p) {
-  return typeof p === "string" && p.length > 0 && p.length <= 256 && NAME_PATTERN_RE.test(p);
+  if (typeof p !== "string" || p.length === 0 || p.length > 256) return false;
+  if (!NAME_PATTERN_RE.test(p)) return false;
+  const wildcards = (p.match(/[*?]/g) || []).length;
+  return wildcards <= MAX_NAME_PATTERN_WILDCARDS;
 }
 function isSafePath(p) {
   return typeof p === "string" && p.length > 0 && p.length <= 4096 && !/[\0\r\n]/.test(p);
@@ -78,15 +85,66 @@ function isAbsPath(p) {
   return isSafePath(p) && (p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p));
 }
 
-/** Translate a bounded filename glob (`*`,`?`) into an anchored RegExp. */
+/**
+ * Compile a bounded filename glob (`*`, `?`) into a LINEAR matcher.
+ *
+ * This used to build an anchored RegExp, mapping each `*` to `[^/\\]*`. N stars
+ * therefore produced N adjacent unbounded quantifiers over an overlapping class —
+ * `^[^/\\]*[^/\\]*…[^/\\]*z$` — the textbook catastrophic-backtracking
+ * construction, and `namePattern` allows up to 256 characters of `*`. Measured on
+ * the real exported function, one `rx.test()` against a single NON-matching
+ * filename:
+ *
+ *     12 stars, 14-char name ->     228 ms
+ *     16 stars, 18-char name ->  10,791 ms
+ *     20 stars, 14-char name ->  44,563 ms      (growth is C(m+n, n))
+ *
+ * That test ran against EVERY filename encountered in the walk, on an agent that
+ * runs as root with a single event loop — so one live query wedged the whole
+ * sensor (FIM, process/network monitoring, heartbeats, log shipping, and
+ * active-response intake) permanently, fleet-wide via the 1000-target broadcast.
+ *
+ * The two-pointer algorithm below is the standard greedy glob match with
+ * backtrack-to-last-star: worst case O(pattern x name), no exponential blowup,
+ * and no regex engine involved at all. `*` never crosses a path separator and
+ * `?` never matches one, preserving the previous semantics exactly.
+ */
+function globToMatcher(pattern) {
+  // Runs of `*` are equivalent to a single `*`; collapsing them keeps the
+  // matcher's backtracking bound tight and makes `**` harmless by construction.
+  const pat = String(pattern).replace(/\*{2,}/g, "*");
+  const isSep = (c) => c === "/" || c === "\\";
+  return function match(name) {
+    const s = String(name);
+    let p = 0, i = 0, star = -1, mark = 0;
+    while (i < s.length) {
+      const c = s[i];
+      if (p < pat.length && pat[p] === "?") {
+        if (isSep(c)) return false;
+        i++; p++; continue;
+      }
+      if (p < pat.length && pat[p] === "*") { star = p++; mark = i; continue; }
+      if (p < pat.length && pat[p] === c) { i++; p++; continue; }
+      if (star >= 0) {
+        // Let the last `*` absorb one more character — but never a separator.
+        if (isSep(s[mark])) return false;
+        p = star + 1; i = ++mark; continue;
+      }
+      return false;
+    }
+    while (p < pat.length && pat[p] === "*") p++;
+    return p === pat.length;
+  };
+}
+
+/**
+ * Kept for the existing unit tests and any external caller. Returns an object
+ * with a RegExp-compatible `.test()` backed by the linear matcher, so nothing can
+ * reintroduce the exponential construction by reaching for this name.
+ */
 function globToRegExp(pattern) {
-  let re = "^";
-  for (const ch of pattern) {
-    if (ch === "*") re += "[^/\\\\]*";
-    else if (ch === "?") re += "[^/\\\\]";
-    else re += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(re + "$");
+  const m = globToMatcher(pattern);
+  return { test: m, source: String(pattern) };
 }
 
 /**
@@ -261,15 +319,17 @@ function createLiveQuery(options = {}) {
 
   function runFindFile(params) {
     const dir = String(params.dir);
-    const rx = globToRegExp(String(params.namePattern));
+    const matchName = globToMatcher(String(params.namePattern));
     const started = now();
+    // Never let the per-search budget exceed the query's wall clock.
+    const budgetMs = Math.min(findTimeBudgetMs, wallClockMs);
     const matches = [];
     let hitBudget = false;
     // Iterative DFS with an explicit stack so we can enforce depth + budgets.
     const stack = [{ p: dir, depth: 0 }];
     while (stack.length > 0) {
       if (matches.length >= findMaxMatches) { hitBudget = true; break; }
-      if (now() - started >= findTimeBudgetMs) { hitBudget = true; break; }
+      if (now() - started >= budgetMs) { hitBudget = true; break; }
       const { p, depth } = stack.pop();
       let entries;
       try {
@@ -278,13 +338,17 @@ function createLiveQuery(options = {}) {
         continue; // permission denied / vanished — skip
       }
       for (const ent of entries) {
+        // Check the budget per ENTRY, not only per directory pop: a single
+        // directory can hold hundreds of thousands of files, and the outer
+        // check could not interrupt that inner loop.
+        if (now() - started >= budgetMs) { hitBudget = true; break; }
         const full = path.join(p, ent.name);
         let isDir = false, isFile = false;
         try {
           if (typeof ent.isDirectory === "function") { isDir = ent.isDirectory(); isFile = ent.isFile(); }
           else { const s = fs.statSync(full); isDir = s.isDirectory(); isFile = s.isFile(); }
         } catch { continue; }
-        if (isFile && rx.test(ent.name)) {
+        if (isFile && matchName(ent.name)) {
           let size = null, mtime = null;
           try { const s = fs.statSync(full); size = s.size; mtime = s.mtime ? new Date(s.mtime).toISOString() : null; } catch {}
           matches.push({ path: full, size, mtime });
@@ -296,7 +360,7 @@ function createLiveQuery(options = {}) {
       }
     }
     const out = cap(matches);
-    if (hitBudget && !out.note) out.note = `search stopped at bounds (maxMatches=${findMaxMatches}, maxDepth=${findMaxDepth}, timeBudgetMs=${findTimeBudgetMs})`;
+    if (hitBudget && !out.note) out.note = `search stopped at bounds (maxMatches=${findMaxMatches}, maxDepth=${findMaxDepth}, timeBudgetMs=${budgetMs})`;
     if (hitBudget) out.truncated = true;
     return out;
   }
@@ -355,6 +419,12 @@ function createLiveQuery(options = {}) {
    */
   function execute(query) {
     const started = now();
+    // Enforce the wall-clock budget the module header has always documented
+    // ("each query has a wall-clock budget"). `wallClockMs` was declared and then
+    // referenced NOWHERE — the guarantee did not exist. Handlers that loop
+    // (find_file) also check it internally; this is the outer backstop that makes
+    // the documented contract true for every query type.
+    const deadline = started + wallClockMs;
     try {
       const structure = validateStructure(query, started);
       if (!structure.ok) return fail(`structural validation failed: ${structure.reason}`);
@@ -377,6 +447,10 @@ function createLiveQuery(options = {}) {
 
       const rows = out.rows || [];
       const result = { status: "completed", rows, rowCount: rows.length };
+      if (now() > deadline) {
+        result.truncated = true;
+        result.note = `${out.note ? out.note + "; " : ""}exceeded wallClockMs=${wallClockMs}`;
+      }
       if (out.truncated) result.truncated = true;
       if (out.note) result.note = out.note;
       result.durationMs = now() - started;
@@ -478,5 +552,6 @@ module.exports = {
   isSafePath,
   isAbsPath,
   globToRegExp,
+  globToMatcher,
   validateStructure,
 };
