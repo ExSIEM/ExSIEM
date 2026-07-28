@@ -2,6 +2,24 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.639.0] - 2026-07-28
+
+### Changed (support access is optional, and the commercial-tier machinery is gone)
+ExSIEM is GPLv2 and fully functional with no key, forever — `licenseGate` is a documented no-op and `App.tsx` has no wall. But the licensing code still carried a full commercial-tier apparatus that the product never honoured, and the activation screen still asked for a key on install as though it did.
+
+The only paid ExSIEM offering is **managed hosting on ExSIEM Cloud**, metered by that infrastructure rather than by anything in this repository. So there is now exactly **one** kind of key: an optional, short-lived **support-access grant**, activated when a customer wants hands-on help with their install. It unlocks nothing — it is a consent record: Ed25519-signed, always expiring, and audit-logged, so "someone from ExSIEM had support access to this deployment, from this time to that time" is answerable from the audit log rather than from memory.
+
+**Removed:**
+- **Tiers** `enterprise` / `professional` / `starter` / `airgap`, and the payload fields `features[]`, `maxTenants`, `maxEps`. **Nothing in the product ever read those fields** — they were a promise the code did not keep, and a trap for anyone who later assumed they were enforced.
+- **`EXSIEM_STATIC_KEY`**, an operator-chosen string that validated as a perpetual "enterprise" license **with no signature check at all**, purely to satisfy the old activation screen. With no tiers it grants nothing, and a key-shaped bypass is a live backdoor the moment anything is gated.
+- **The legacy `EXS1-` HMAC scheme**, whose verifying secret was also its signing secret and which only ever verified commercial-tier keys. Support grants are `EXS2-` Ed25519, so a second signing scheme was one more way to get verification wrong.
+
+**Behaviour on a pre-existing key of a removed type:** it still verifies as authentic, but now reports honestly as **no active support grant** — which is what it always was in practice, since nothing was gated. Verification itself is unchanged and no weaker: a tampered payload, a foreign signature, an expired grant, and a non-support type are all refused.
+
+**Surface changes:** `tools/mint-license.cjs` can only issue support grants now, capped at `MAX_SUPPORT_HOURS = 168` (7 days) with an expiry that is always set — there is no `--type` flag to get wrong and no perpetual option. The UI page is retitled **Support Access** and states plainly that the product is fully functional without any key. `GET /api/license/status` reports `edition: "community"` on both the admin and non-admin branch. `install.sh`'s closing message and `.env` comments, `LICENSING.md`, and the README licensing section all say the same thing the code now does. The self-hosted billing route no longer advertises a support subscription that is not for sale.
+
+**Test:** `tests/license-support-only.test.ts` — 45 assertions. Source invariants for each removal, plus behavioural verification in two halves: the shipped `validateKey` is driven **directly** for every case that does not need the operator's offline private key (`EXS1-` refused outright, foreign-signed `EXS2-` refused, malformed refused, every returned status is `support` or `none`), and the signature-dependent cases run the shipped rule against a throwaway Ed25519 pair (live grant accepted; expired refused; validly-signed legacy `enterprise`/`professional`/`starter`/`airgap` keys report `none`; a payload swapped under a valid signature refused). Reverting the source reproduces 25 failures. Security-regression invariant 53 was rewritten from "the static override must have no in-source default" to "the override must stay removed", which is strictly stronger. Gate 1299/0, tsc clean.
+
 ## [2.638.0] - 2026-07-28
 
 ### Fixed — three "silent wrong/lost data" defects across three subsystems (multi-agent hunt)

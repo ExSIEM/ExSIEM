@@ -3,13 +3,13 @@
 > **No license key needed — ever.** ExSIEM is GPLv2 free software with no
 > feature gating: every feature works in production on a bare install, from
 > source, Docker, or `install.sh`. Register your admin account at `/register`
-> and go. A license key is **optional** and only carries ExSIEM Cloud /
-> Support entitlements — see [§ Licensing](#licensing) below. (The
+> and go. The only key ExSIEM issues is an **optional** support-access grant —
+> short-lived, unlocking nothing — see [§ Licensing](#licensing) below. (The
 > `EXSIEM-SUPPORT-ARKUS626` key referenced in earlier README drafts is **no
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.638.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.639.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.639.0) — support access is now optional, and the commercial-tier machinery is gone.** ExSIEM has always been GPLv2 and fully functional with no key, but the licensing code still carried a full tier apparatus the product never honoured — `enterprise`/`professional`/`starter`/`airgap` plus `features[]`, `maxTenants`, `maxEps`, **none of which anything ever read** — and the install still presented an activation screen as though it did. Removed, along with `EXSIEM_STATIC_KEY` (an operator string that validated as a perpetual "enterprise" license **with no signature check at all**) and the legacy `EXS1-` HMAC scheme (whose verifying secret was also its signing secret). What's left is exactly one key: a short-lived, Ed25519-signed, audit-logged **support-access grant** that unlocks nothing — the only paid ExSIEM offering is managed hosting on ExSIEM Cloud. A pre-existing key of a removed type still verifies as authentic but now reports honestly as *no active support grant*, which is what it always was. Verification is no weaker: tampered payloads, foreign signatures, expired grants and non-support types are all refused. Gate 1299/0. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.638.0) — three silent data-loss/correctness defects fixed across the pollers, compliance exports, and the Go firehose.** **(1)** 13 EDR/cloud collectors advanced their watermark with `created ?? new Date().toISOString()` + a *lexicographic* compare — a vendor record missing its timestamp leapt the cursor to *now* and silently skipped every event since the last poll, and a newer event in a different ISO format (Duo's offset vs JS's `Z`) sorted below the cursor and stalled the poll; now a format-agnostic epoch-ms `advanceWatermark` that never advances on a missing/invalid stamp. **(2)** the log-evidence report export fetched the 5000 *newest* rows then date-filtered in JS, so a compliance export for an older period returned 0 events as HTTP 200 — now windowed in SQL like the offense/alert branches. **(3)** the Go processor leveled numeric severity strings (`pri=4`) as `info` while the Node pipeline said `warn`, making `level>=warn` gates fire non-deterministically per ingest lane. **(4)** a fourth lane hardened the agent: unvalidated server-pushed/persisted config could storm the scheduler with a `NaN` interval, silently mis-bind syslog to an ephemeral port (dropping everything sent to 514), or brick startup — now clamped at every use site; plus a UTF-8 tailer-corruption fix. Gate 1288/0. See [CHANGELOG.md](CHANGELOG.md).
 
@@ -4954,82 +4956,81 @@ sudo exsiem-update        # or: sudo bash install.sh --mode ingest --manager-ip 
 
 ### Licensing
 
-ExSIEM uses Ed25519-signed licenses. Only the verification public key ships
-in the source tree; the matching private key is held offline by the operator
-and is the **only** way to mint valid licenses. Two formats:
-
-- `EXS2-…` — current Ed25519 format. Carries type, expiry, company, feature
-  flags, max tenants, max EPS.
-- `EXS1-…` — legacy HMAC format. Only verified when
-  `EXSIEM_LICENSE_LEGACY_SECRET` is set in the environment; the previous
-  in-source default secret has been removed.
-
 #### No feature gating — a key is never required
 
-ExSIEM is GPLv2 free software: **every feature works without a license key,
-in production, forever.** There is no evaluation mode, no trial clock, and no
-paywall — the license middleware is a documented pass-through and the UI never
-blocks on license state. The from-scratch install → use → uninstall cycle
-works straight through with no activation step, and CI proves it on every
-push (the HTTP integration job boots the production bundle with no key and no
-bypass flags and exercises the core API).
+ExSIEM is GPLv2 free software: **every feature works without a key, in
+production, forever.** There is no evaluation mode, no trial clock, no
+paywall, and no activation step — the license middleware is a documented
+pass-through and the UI never blocks on license state. The from-scratch
+install → use → uninstall cycle works straight through, and CI proves it on
+every push (the HTTP integration job boots the production bundle with no key
+and no bypass flags and exercises the core API).
 
-#### What a key is for
+The only paid ExSIEM offering is **managed hosting on ExSIEM Cloud**, which is
+metered by that infrastructure rather than by anything in this repository. If
+you run it yourself, you pay nothing and there is nothing to activate.
 
-A license key only carries **optional ExSIEM Cloud / Support entitlements**
-(support tier, hosted services). If you have one, add it any time:
+#### The one key ExSIEM issues: optional support access
+
+There are no tiers. There is exactly one kind of key — a short-lived
+**support-access grant**, issued when a customer wants hands-on help with
+their install. It unlocks nothing. It is a consent record: Ed25519-signed,
+always expiring, and audit-logged like any other activation, so "someone from
+ExSIEM had support access to this deployment, from this time to that time" is
+answerable from the audit log rather than from memory.
+
+Only the verification public key ships in the source tree; the matching
+private key is held offline by the operator and is the **only** way to mint a
+valid grant. The format is `EXS2-base64url(payload).base64url(signature)`,
+where the payload carries just `type: "support"`, `iat`, `exp`, and an
+optional free-text `company` label.
+
+If you are given one, add it any time:
 
 ```ini
 # /opt/exsiem/.env
 EXSIEM_LICENSE_KEY=EXS2-eyJ0eXBlIj…
 ```
 
-…or activate it via the **License** page in the UI. Activated keys are
+…or activate it on the **Support Access** page in the UI. Activated keys are
 persisted in `system_settings.license_key` and override the env value.
-Restart with `systemctl restart exsiem`. Removing a key removes nothing but
-the entitlement metadata — the product keeps working identically.
+Restart with `systemctl restart exsiem`. When it expires — or if you remove
+it — nothing changes about how the product runs.
 
-The default in production builds (NODE_ENV=production, var unset) is
-**dev-mode OFF**, so a deployment that doesn't write the `.env` still gates
-licensing.
+#### What was removed, and why
 
-#### Static activation key (operator convenience)
+The licensing code used to carry a full commercial-tier apparatus that the
+product never honoured. It is gone:
 
-If you ever need to satisfy an activation prompt without minting a signed key
-(for example, an older cached UI bundle showing an activation screen), set an
-operator-chosen string in the environment and enter that same string on the
-**License** page:
+- **Tiers** `enterprise` / `professional` / `starter` / `airgap`, and the
+  payload fields `features[]`, `maxTenants`, `maxEps`. **Nothing in the
+  product ever read those fields** — they were a promise the code did not
+  keep, and a trap for anyone who later assumed they were enforced.
+- **`EXSIEM_STATIC_KEY`**, an operator-chosen string that validated as a
+  perpetual "enterprise" license with no signature check at all. With no tiers
+  it grants nothing, and a key-shaped bypass would be a live backdoor the
+  moment anything is gated.
+- **The legacy `EXS1-` HMAC scheme**, whose verifying secret was also its
+  signing secret, and which only ever verified commercial-tier keys.
 
-```ini
-# /opt/exsiem/.env
-EXSIEM_STATIC_KEY=your-chosen-string
-```
+A pre-existing key of a removed type still verifies as authentic but now
+reports honestly as **no active support grant** — which is what it always was
+in practice, since nothing was gated.
 
-It validates as a perpetual enterprise license. Because ExSIEM has no feature
-gating, this unlocks nothing that isn't already free — it's purely a
-convenience. It is **off unless you explicitly set the variable**: there is no
-compiled-in default, so a source leak can never produce a working key.
-
-#### Minting licenses (for the operator with the private key)
+#### Minting a support grant (for the operator with the private key)
 
 ```bash
-# Customer license — 1 year, with feature flags and caps
+# Support access — 24 h, auto-expires (7 days is the hard maximum)
 node tools/mint-license.cjs --key ~/.exsiem-license-private.pem \
-  --type enterprise --company "Acme Corp" --days 365 \
-  --features siem,soar,ueba --max-tenants 50 --max-eps 100000
-
-# Short-lived support override — 24 h, auto-expires
-node tools/mint-license.cjs --key ~/.exsiem-license-private.pem \
-  --type support --company "Acme support call #4711" --hours 24
+  --company "Acme support call #4711" --hours 24
 ```
 
-Support licenses replace what used to be a hardcoded bypass key in the
-source — every "support access" event is now a signed, time-limited
-activation recorded in the audit log.
+There is no `--type` flag to get wrong and no perpetual option: every grant is
+`type: "support"` with an expiry that is always set.
 
 If the private key is lost: generate a new Ed25519 pair, replace the public
-key constant in `server/licenseService.ts`, rebuild, and reissue every
-license. The public key rotates with the binary.
+key constant in `server/licenseService.ts`, rebuild, and reissue. The public
+key rotates with the binary.
 
 ---
 
