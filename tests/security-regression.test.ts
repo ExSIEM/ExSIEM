@@ -393,6 +393,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     `every tests/agent-*.test.ts must be registered in .github/workflows/ci.yml (unregistered: ${missing.join(", ") || "none"})`);
 }
 
+// ── 30d. AI inference-time SSRF: trust the ENDPOINT, never the modelType ─────
+// callAIForAnalysis passed allowPrivateExceptMetadata to guardedFetch whenever the
+// stored modelType was ollama/vllm/local/…, regardless of hostname — re-opening
+// the DNS-rebinding TOCTOU the connect-time IP pin exists to close. The sibling
+// aiModelProvider.shouldPinEndpoint already gates on a LOOPBACK LITERAL and its
+// comment names this exact bug; the same stored model was safe there and unsafe
+// here. The OLLAMA_BASE_URL check was also a raw string prefix, so a userinfo URL
+// (http://localhost:11434@evil.net) or a sibling domain of a port-less base
+// satisfied it while resolving somewhere else entirely.
+{
+  const ai = read("server/aiService.ts");
+  const blk = ai.slice(ai.indexOf("let trustedLocal = false;"), ai.indexOf("const headers: Record<string, string>"));
+  ok(blk.length > 200, "aiService: located the trusted-local decision");
+  ok(!/localBypassTypes/.test(ai) && !/trustedByType/.test(ai),
+    "aiService: no modelType may grant private-network reach (localBypassTypes/trustedByType must be gone)");
+  ok(/trustedLocal = isLoopbackLiteral \|\| trustedByHost \|\| trustedByBase;/.test(blk),
+    "aiService: trust must be exactly loopback-literal OR an operator-named host OR the configured base ORIGIN");
+  ok(!/endpoint\.toLowerCase\(\)\.startsWith\(trustedBase\)/.test(ai) &&
+     /new URL\(rawBase\)\.origin\.toLowerCase\(\) === u\.origin\.toLowerCase\(\)/.test(blk),
+    "aiService: OLLAMA_BASE_URL must be compared as a parsed ORIGIN, never as a string prefix");
+  ok(/\}, \{ allowPrivateExceptMetadata: trustedLocal \}\);/.test(ai),
+    "aiService: the request must still route through guardedFetch with the endpoint-derived trust flag");
+  const prov = read("server/aiModelProvider.ts");
+  ok(/return !!endpoint && !this\.isLoopbackLiteralEndpoint\(endpoint\) && isAllowedFetchUrl\(endpoint, modelType\);/.test(prov),
+    "aiModelProvider: shouldPinEndpoint must keep gating on a loopback literal (parity with aiService)");
+}
+
 // ── 30c. Threat-intel feeds must really be fetched, with the key encrypted ───
 // pollFeed never fetched anything: it re-correlated pre-existing IOCs and wrote
 // back status "active" with iocCount = <existing count>, returning that same

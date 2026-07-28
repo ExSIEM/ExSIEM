@@ -236,38 +236,62 @@ export async function callAIForAnalysis(
         : `${baseUrl}/chat/completions`;
 
       // SSRF guard: any model type with a user-supplied endpoint must not point to
-      // private ranges, with three operator-trusted exceptions:
-      //   - the model is a known LOCAL_MODEL_TYPES (ollama/vllm/llamafile/...) —
-      //     the operator's own host IS the target for these runtimes.
-      //   - the OLLAMA_BASE_URL set in the deploy environment.
-      //   - any URL whose hostname matches AI_ALLOWED_LOCAL_HOSTS (comma-separated).
-      // The exclusion for LOCAL_MODEL_TYPES does NOT apply to `custom_api` —
-      // custom_api is the catch-all type for tenant-configured external endpoints
-      // and must still go through the SSRF check (set type to `local`/`ollama`
-      // explicitly when self-hosting).
-      const localBypassTypes = new Set([...LOCAL_MODEL_TYPES].filter(t => t !== "custom_api"));
+      // private ranges, with two operator-trusted exceptions (a loopback literal,
+      // and a host the OPERATOR named in AI_ALLOWED_LOCAL_HOSTS / OLLAMA_BASE_URL).
+      //
       // Decide whether this endpoint is an OPERATOR-TRUSTED local model host. A
       // trusted-local endpoint may reach a private address (self-hosted Ollama/
       // vLLM/llamafile); everything else must be public. Either way the request
       // goes through guardedFetch, which does the strong private/metadata blocking
-      // (shared isPrivateHost/isMetadataHost — the old inline regex missed IPv6
-      // ULA/link-local, CGNAT, and octal encodings) with a CONNECT-TIME IP PIN,
-      // closing the DNS-rebinding TOCTOU the old "inline check + raw fetch" left
-      // open, and refuses redirects. Metadata/link-local is blocked even for a
-      // trusted-local endpoint.
+      // with a CONNECT-TIME IP PIN, closing the DNS-rebinding TOCTOU, and refuses
+      // redirects. Metadata/link-local is blocked even for a trusted-local endpoint.
+      //
+      // Trust is keyed on the ENDPOINT, never on modelType. Keying it on modelType
+      // re-opened the very TOCTOU the pin exists to close: any model stored as
+      // ollama/vllm/local/… got allowPrivateExceptMetadata regardless of its
+      // hostname, so an admin-registered `http://gpu-box.attacker-dns.net:11434`
+      // (public A record at store time — the only thing isAllowedFetchUrl and the
+      // pre-flight DNS check can verify) could be rebound to 10.0.0.7 afterwards
+      // and every subsequent inference call would dial it, with the model's
+      // Authorization header and configured headers attached. The sibling path
+      // aiModelProvider.shouldPinEndpoint already gates on a LOOPBACK LITERAL for
+      // exactly this reason; the same stored model was safe through that path and
+      // unsafe through this one.
+      //
+      // A self-hosted runtime on a private address is still supported — name its
+      // host in AI_ALLOWED_LOCAL_HOSTS (or point OLLAMA_BASE_URL at it). That is an
+      // operator decision made in the deploy environment, not something a
+      // request-supplied modelType can assert.
       let trustedLocal = false;
       if (model.endpoint) {
         try {
-          const h = new URL(endpoint).hostname.toLowerCase();
-          const trustedByType = localBypassTypes.has(modelType);
-          const trustedBase = (process.env.OLLAMA_BASE_URL || "").replace(/\/$/, "").toLowerCase();
+          const u = new URL(endpoint);
+          const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+
+          // A loopback LITERAL cannot meaningfully rebind — the only shape trusted
+          // on its own. (Matches aiModelProvider.isLoopbackLiteralEndpoint.)
+          const isLoopbackLiteral = h === "localhost" || /^127\./.test(h) || h === "::1" || h.startsWith("::ffff:127.");
+
+          // Operator-pinned local hosts — exact hostname match.
           const trustedHosts = new Set(
             (process.env.AI_ALLOWED_LOCAL_HOSTS || "")
               .split(",").map(s => s.trim().toLowerCase()).filter(Boolean)
           );
-          const trustedByBase = !!trustedBase && endpoint.toLowerCase().startsWith(trustedBase);
           const trustedByHost = trustedHosts.has(h);
-          trustedLocal = trustedByType || trustedByBase || trustedByHost;
+
+          // OLLAMA_BASE_URL: compare parsed ORIGINS. The previous raw
+          // `endpoint.startsWith(trustedBase)` matched on string shape alone, so
+          // with the documented OLLAMA_BASE_URL=http://localhost:11434 an endpoint
+          // of http://localhost:11434.attacker.net/v1 was "trusted" — re-granting
+          // private-network reach even to `custom_api`, the one type the old
+          // modelType carve-out deliberately excluded.
+          let trustedByBase = false;
+          const rawBase = (process.env.OLLAMA_BASE_URL || "").trim();
+          if (rawBase) {
+            try { trustedByBase = new URL(rawBase).origin.toLowerCase() === u.origin.toLowerCase(); } catch { /* misconfigured base — trust nothing */ }
+          }
+
+          trustedLocal = isLoopbackLiteral || trustedByHost || trustedByBase;
         } catch (urlErr: any) {
           aiLog.warn("SSRF guard blocked endpoint", { modelType, error: urlErr.message });
           return { success: false, threats: [], error: `Endpoint not allowed: ${urlErr.message}` };

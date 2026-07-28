@@ -133,6 +133,8 @@ jobs:
         run: npx tsx tests/source-config-cross-tenant-ip.test.ts
       - name: AI-model create header-log redaction (custom auth headers masked before logging)
         run: npx tsx tests/ai-model-create-header-log-redaction.test.ts
+      - name: AI inference-time SSRF (private-network reach is keyed on the ENDPOINT, never on a stored modelType; OLLAMA_BASE_URL compared by origin, not string prefix)
+        run: npx tsx tests/ai-endpoint-rebind-ssrf.test.ts
       - name: Metrics token constant-time (Prometheus /metrics bearer gate uses timingSafeEqual)
         run: npx tsx tests/metrics-token-constant-time.test.ts
       - name: Regex prefilter ReDoS (required-literal prefilter is sound + defuses O(n^3) rule-engine backtracking)
