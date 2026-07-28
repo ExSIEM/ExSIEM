@@ -559,6 +559,8 @@ jobs:
         run: npx tsx tests/no-license-wall.test.ts
       - name: Support access is the only key, and it is optional (no commercial tiers, no static-key override, no legacy EXS1)
         run: npx tsx tests/license-support-only.test.ts
+      - name: Backup files are owner-only on disk (0600 set at creation — a whole-tenant dump was 0644, and the secure path chmod'd only AFTER the write)
+        run: npx tsx tests/backup-file-permissions.test.ts
       - name: OpenTelemetry (OTLP) log ingestion transform
         run: npx tsx tests/otlp-ingest.test.ts
       - name: OTLP embedded agent receiver (parity with server flatten/decode + HTTP behavior)

@@ -1636,6 +1636,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "backup redaction/encryption field lists must reference real integration_connectors columns (config, credentialSecretId), not non-existent ones");
 }
 
+// ── 136b. Backup files must be written owner-only, with the mode set at CREATION ─
+{
+  const bs = stripComments(read("server/backupService.ts"));
+  const sb = stripComments(read("server/secureBackupService.ts"));
+  const st = stripComments(read("server/backupStorage.ts"));
+  // A backup is the whole tenant in one file (offenses, alerts, security_logs,
+  // login history, audit trail) — the secure path field-encrypts five credential
+  // columns, everything else is plaintext in BOTH paths. Default modes made it
+  // 0644 in a 0755 directory on any deployment the installer did not pre-create.
+  ok(/writeBackupFile\(storagePath, jsonData\)/.test(bs) && !/fs\.writeFile\(storagePath/.test(bs),
+    "backupService.ts: the backup must be written via writeBackupFile, not a default-mode fs.writeFile (0644 = every local account reads the tenant's security history)");
+  ok(/writeBackupFile\(storagePath, jsonData\)/.test(sb) && !/fs\.writeFile\(storagePath/.test(sb),
+    "secureBackupService.ts: same — its plaintext operational data is just as readable");
+  ok(/mode: BACKUP_FILE_MODE/.test(st) && /BACKUP_FILE_MODE = 0o600/.test(st),
+    "backupStorage.ts: the file mode must be set at CREATION — a chmod after the write leaves it world-readable for the whole write");
+  ok(!/await fs\.chmod\(storagePath, 0o600\)/.test(sb),
+    "secureBackupService.ts: the old write-then-chmod must stay gone (an fd opened during the window survives the chmod)");
+  ok(/if \(mode & 0o007\) await fs\.chmod\(dir, mode & 0o770\)/.test(st),
+    "backupStorage.ts: the directory must have its WORLD bits stripped only — an operator's deliberate 0750 group grant (install.sh's default) must survive");
+}
+
 // ── 137. Backup history must be shared (DB-backed), not a per-worker array ───────
 {
   const bs = stripComments(read("server/backupService.ts"));

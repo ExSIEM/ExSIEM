@@ -42,6 +42,7 @@ import {
 import { desc, eq, and, sql } from 'drizzle-orm';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { writeBackupFile } from './backupStorage';
 // Object storage client — uses local filesystem when no cloud storage configured
 let _objectStorageAvailable = false;
 let _objectStorageClient: any = null;
@@ -307,9 +308,12 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
     const jsonData = JSON.stringify(backupData, null, 2);
     metadata.sizeBytes = Buffer.byteLength(jsonData, 'utf8');
 
+    // 0600 in a 0700 directory. This file is the whole tenant — offenses,
+    // alerts, security_logs, IOCs, login history, audit trail — with only
+    // field-level auth redaction, so the default 0644 made every local account
+    // on the box a reader of the tenant's entire security history.
     const storagePath = path.join(process.env.BACKUP_DIR || '/opt/exsiem-backups', `${backupId}.json`);
-    await fs.mkdir(path.dirname(storagePath), { recursive: true });
-    await fs.writeFile(storagePath, jsonData, 'utf8');
+    await writeBackupFile(storagePath, jsonData);
     metadata.storagePath = storagePath;
     metadata.status = 'completed';
     // Surface truncation on the result object + persisted history row (item

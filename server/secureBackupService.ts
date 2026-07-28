@@ -48,6 +48,7 @@ import { eq, sql } from 'drizzle-orm';
 import { ensureBackupTable, type BackupTruncation } from './backupService';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { writeBackupFile } from './backupStorage';
 
 // Algorithm constants — DO NOT CHANGE without bumping backup format version
 const ALGORITHM = "aes-256-gcm";
@@ -385,14 +386,16 @@ export async function createSecureBackup(
       process.env.BACKUP_DIR || "/opt/exsiem-backups",
       `${backupId}.json`,
     );
-    await fs.mkdir(path.dirname(storagePath), { recursive: true });
-    await fs.writeFile(storagePath, jsonData, "utf8");
-
-    // Set restrictive permissions on the backup file — it still contains
-    // encrypted secrets plus unencrypted operational data
-    try {
-      await fs.chmod(storagePath, 0o600);
-    } catch {}
+    // Restrictive permissions — this file still contains encrypted secrets plus
+    // a large amount of UNENCRYPTED operational data.
+    //
+    // This used to write with the default mode and chmod 0600 afterwards, which
+    // left the file world-readable for the entire duration of the write — for a
+    // large tenant that is a window measured in seconds or minutes, not an
+    // instant. writeBackupFile sets the mode at CREATION (and still chmods, for
+    // the case where the file already existed), and tightens the directory,
+    // which was left world-listable and leaked backup ids, sizes and timing.
+    await writeBackupFile(storagePath, jsonData);
 
     // Remind the operator that only credential fields are encrypted — the bulk
     // telemetry in this file is plaintext and the file must be protected at rest.
