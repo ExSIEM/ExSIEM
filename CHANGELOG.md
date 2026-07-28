@@ -2,6 +2,21 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.629.0] - 2026-07-27
+
+### Fixed (on a shared workstation, the next analyst was served the previous analyst's tenant from cache)
+The `QueryClient` is a **module singleton** mounted above the auth gate in `App.tsx`, so it never remounts, and every cache key is the request URL alone (`queryKey.join("/")`) — **no user id, no tenant**. Nothing in the app ever cleared it: `queryClient.clear()`, `removeQueries()` and `resetQueries()` appeared **nowhere** in `client/src`. Login only ran `invalidateQueries({ queryKey: ["/api/auth/user"] })` followed by a wouter `setLocation("/")` — a pushState, not a document load.
+- **The leak:** (1) Analyst A (Tenant Acme) browses `/offenses`, `/users`, `/cases`; responses cache. (2) A's session ends server-side — idle/absolute expiry, a restart dropping the session store, an admin killing sessions. The next navigation refetches `["/api/auth/user"]`, gets 401 → `null`, and the login card renders **in place**: no reload, cache fully intact. (3) Analyst B (Tenant Contoso) signs in on that same tab. (4) With `staleTime: 5m` and `refetchOnWindowFocus: false`, `AppShell`'s `["/api/branding"]` and `["/api/offenses"]`, and any page B opens, are served from **A's cache with no network request** — and are **exportable under B's session** (log-search and the audit-log page both serialise cached rows to a downloaded file). Re-focusing the tab does not correct it.
+- **Fix:** `useAuth` reports every settled auth observation to `syncAuthIdentity`, which clears the cache whenever the identity (user id + tenant) differs from the last one seen — **including the transition to signed-out**, which is step 2 and the earliest safe point, before B can ever appear. The first observation only seeds, so the initial page load's in-flight queries are not cancelled; re-observing the same identity is a no-op, so the auth query's own refetches do not thrash the cache. A **same-user** re-authentication does clear, since role and tenant membership may have changed while the session was gone.
+
+### Fixed (two related client defects in the same area)
+- **A superadmin tenant switch kept rendering the previous tenant.** `setSelectedTenant` called `invalidateQueries()`, which marks entries stale but **keeps their data**, so every mounted component kept showing the old tenant's rows until each refetch landed — and the keys carry no tenant, so the same key means different data after the switch. It now `clear()`s, so the UI shows a loading state instead of another tenant's records.
+- **"Decline & Logout" never actually logged out.** `EulaModal` set `window.location.href = "/"` **before** firing an un-awaited, non-`keepalive` `fetch("/api/auth/logout")`, so the request was cancelled on unload and `req.session.destroy()` + `clearCookie` never ran (the `setTimeout` after it was dead code). The user was bounced to `/` **still authenticated** and just saw the EULA again — which reads as "the logout worked". Now awaited before navigating, matching the ordering the sidebar logout in `AppShell.tsx` already used.
+- **Guard (`tests/client-auth-cache-isolation.test.ts`, in CI):** 29 assertions — the real `syncAuthIdentity` driven through seed / no-op refetch / sign-out / different-user / direct-switch / same-user-different-tenant / re-authentication / repeated-null; `identityOf` across the native and OIDC-SAML payload shapes; a re-assertion of the conditions that make this necessary (singleton, URL-only keys, `staleTime`, `refetchOnWindowFocus`); and both sibling fixes, including parity with the already-correct `AppShell` logout. Four `security-regression` invariants added.
+
+### Verified
+- `tests/client-auth-cache-isolation.test.ts` 29/29; `npx vite build` clean; `npx tsc --noEmit` clean. Full `security-regression` gate 1,270/0.
+
 ## [2.628.0] - 2026-07-27
 
 ### Fixed (inference-time SSRF: a stored `modelType` granted full private-network reach)
