@@ -2,6 +2,32 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.634.0] - 2026-07-28
+
+### Fixed (CRITICAL — one live query could permanently blind up to 1,000 root agents)
+`globToRegExp` compiled each `*` of a caller-supplied `namePattern` into `[^/\\]*`, so N stars produced N adjacent unbounded quantifiers over an overlapping character class — `^[^/\\]*[^/\\]*…[^/\\]*z$`, the textbook catastrophic-backtracking construction. `namePattern` allows up to **256** characters, `*` was in the charset, and **neither** side capped how many: `server/liveQuery.ts`'s `namePatternSchema` and the agent's `isSafeNamePattern` both applied only a charset check.
+- **Measured** on the real exported function — ONE `rx.test()` against a single **non-matching** filename (growth is `C(m+n, n)`):
+
+  | pattern | filename | one match |
+  |---|---|---|
+  | 12 stars | 14 chars | 228 ms |
+  | 16 stars | 18 chars | **44,888 ms** |
+  | 20 stars | 14 chars | **44,563 ms** |
+
+- **Why nothing stopped it:** that `test()` ran against **every filename** encountered in the directory walk, inside an agent that runs as **root** on a single event loop. V8 regex execution is synchronous and non-preemptible, so `findTimeBudgetMs` — checked once per *directory pop*, before the entry loop — could not interrupt a match already running. And the `wallClockMs` the module header advertised (*"each query has a wall-clock budget"*) was declared and then referenced **nowhere**: the guarantee did not exist.
+- **Blast radius:** one `POST /api/agents/queries/broadcast` fans out to `MAX_BROADCAST_TARGETS` = **1,000** agents. Each wedges its event loop permanently — FIM, process and network monitoring, heartbeats, log shipping and **active-response intake** all stop, so the fleet cannot even be sent `isolate_host` afterwards. The query never returns, so it never reports `failed`; the server just watches it expire while the fleet silently goes dark. Recovery requires an out-of-band process restart on every endpoint. This is a one-request, fleet-wide EDR-blinding primitive — precisely the move that precedes an intrusion.
+- **Fixed at the root, not by capping alone:**
+  - `globToMatcher()` is a two-pointer greedy matcher with backtrack-to-last-star — worst case O(pattern × name), **no regex engine involved**. Runs of `*` collapse to one, so `**` is harmless by construction. `*` still never crosses a path separator and `?` still never matches one — semantics are identical (22 behavioural cases pinned).
+  - `globToRegExp` survives **only** as a `.test()` shim over the linear matcher, so the name cannot be used to reintroduce the construction.
+  - Both validators cap wildcards at **8**, so an absurd pattern is rejected at the door rather than merely survived.
+  - The search budget is checked per **entry** as well as per directory (one directory can hold hundreds of thousands of files), and clamped to the wall clock.
+  - `wallClockMs` is finally wired into `execute()`, making the documented contract true for every query type and **reporting** an overrun instead of hiding it.
+- **After:** the same payload goes **44,888 ms → 0.160 ms**, and `isSafeNamePattern` rejects it outright. Even 255 wildcards against a 255-char name is **0.010 ms**.
+- **Guard (`tests/agent-livequery-glob-redos.test.ts`, in CI):** 60 assertions — the catastrophic payloads timed against a 250 ms budget, 22 semantic cases plus the separator rules, both validators' caps, proof the RegExp construction is gone and the shim still behaves, and `execute()` driven end to end (hostile pattern refused, ordinary glob still completes). Five `security-regression` invariants added.
+
+### Verified
+- `tests/agent-livequery-glob-redos.test.ts` 60/60; `agent-livequery` unchanged and passing. `npx tsc --noEmit` clean. Full `security-regression` gate 1,282/0.
+
 ## [2.633.0] - 2026-07-28
 
 ### Fixed (boot seeding could leak a Postgres advisory lock and then hang forever on every later boot)
