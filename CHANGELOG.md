@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.630.0] - 2026-07-27
+
+### Fixed (disabling an AI task assignment did not stop routing to it)
+`getClientForTask` checked `model.isEnabled` but **never** `assignment.isEnabled`, and `DatabaseStorage.getAiTaskAssignments` does not filter it either — only the `MemStorage` twin did (`if (!a.isEnabled) return false;`), which is precisely why the gap was invisible to the unit tests that run against MemStorage.
+- The column is real and settable: `shared/schema.ts` declares `isEnabled: boolean("is_enabled").default(true).notNull()`, and `PATCH /api/siem/ai-task-assignments/:id` accepts and persists `{"isEnabled": false}`.
+- **Impact:** an admin who needs to stop sending `threat_analysis_critical` prompts to a third-party cloud model — a data-residency incident, or a compromised provider key — and toggles the assignment off rather than deleting it, got an API response of `isEnabled: false` and a UI showing it disabled **while inference carried on**. And because selection is `sort(by priority)[0]`, a **disabled priority-1 row shadowed an enabled priority-2 row** for the same task, so every subsequent `aiModelProvider.chat({ taskType })` — agenticAI, autonomousInvestigator, incidentNarrativeEngine, `/api/ai-analyst/investigate` — kept shipping offence and log content to the model the operator believed was switched off.
+- **Fixed at the consumer, deliberately not in storage:** `productionSiem.ts` routes both the admin list (`GET …/ai-task-assignments`) and the by-id lookup through the same `storage.getAiTaskAssignments`, so filtering there would make a disabled assignment **invisible and impossible to re-enable**. `MemStorage` is aligned to the DB behaviour (return everything) so the two implementations can no longer diverge and hide this class of bug again. A legacy `null`/`undefined` counts as **enabled**, matching the column default, so the change can never cause a silent outage.
+- **Guard (`tests/ai-task-assignment-disabled.test.ts`, in CI):** 18 assertions — the shipped selection rule driven through the headline shadowing case, all-disabled falling through to the caller's fallback, unchanged priority ordering for enabled rows, and undefined/null treated as enabled; plus source invariants that the filter precedes the sort, that neither storage implementation filters, and that the admin surface still resolves assignments through the same method. Three `security-regression` invariants added.
+
+### Verified
+- `tests/ai-task-assignment-disabled.test.ts` 18/18 (reverting the two source files fails 5). `npx tsc --noEmit` clean. Full `security-regression` gate 1,273/0.
+
 ## [2.629.0] - 2026-07-27
 
 ### Fixed (on a shared workstation, the next analyst was served the previous analyst's tenant from cache)

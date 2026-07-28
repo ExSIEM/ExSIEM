@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.629.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.630.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -83,7 +83,7 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 ---
 
 
-> **Latest (2.629.0) — on a shared workstation the next analyst was served the previous analyst's tenant from cache.** The `QueryClient` is a module singleton above the auth gate, every cache key is the request URL alone — no user, no tenant — and **nothing in the app ever cleared it**. When a session expires the login card renders *in place* (a pushState, not a reload), so the cache survives; the next analyst signs in on that tab and, with `staleTime` 5 min and `refetchOnWindowFocus: false`, gets the previous tenant's branding, offences and pages **with no network request** — and can export them under their own session. The cache is now dropped on every identity change, including the transition to signed-out, which is the earliest safe point. Also: a superadmin tenant switch used `invalidateQueries`, which keeps rendering the old tenant until each refetch lands; and "Decline & Logout" navigated *before* firing an un-awaited logout, so the session was never destroyed. Gate 1270/0. See [CHANGELOG.md](CHANGELOG.md).
+> **Latest (2.630.0) — switching off an AI task assignment didn't switch it off.** `getClientForTask` checked the *model's* `isEnabled` but never the *assignment's*, and only the in-memory storage twin filtered it — which is exactly why the unit tests never saw it. So an admin stopping `threat_analysis_critical` traffic to a cloud model (data residency, compromised key) got `isEnabled: false` back from the API and a disabled toggle in the UI while inference carried on; worse, since selection is `sort(by priority)[0]`, a **disabled** priority-1 row kept **shadowing** an enabled priority-2 one. Fixed at the consumer rather than in storage — the admin list and by-id routes share that method, so filtering there would have made a disabled assignment impossible to re-enable. Gate 1273/0. See [CHANGELOG.md](CHANGELOG.md).
 >
 > **(2.618.0) — the agent's OTLP receiver could be opened to the network, unauthenticated, by the server.** Anything it accepts becomes SIEM telemetry *attributed to this host*, and it had **no authentication at all** — while a non-loopback bind was merely *warned* about after listening, and `otlpBind` was **server-pushable**, so a rogue server could set `0.0.0.0` and open that ingress on a customer host with no operator involvement (forged events, detection poisoning, spoofed provenance). Now: loopback + no token still serves unauthenticated (local exporters keep working — the default deployment is unchanged); **non-loopback + no token refuses to listen**, naming the setting; and when a token is set every request must present it (`Bearer`/`x-api-key`, constant-time compared). `otlpBind` and `otlpAuthToken` are both local-only. Gate 1224/0. See [CHANGELOG.md](CHANGELOG.md).
 >
