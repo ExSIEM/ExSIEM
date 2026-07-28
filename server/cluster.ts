@@ -432,6 +432,21 @@ function setupPrimaryMetrics(): void {
       }
       return;
     }
+    // Same class of bug as the license cache above, but the failure is silent
+    // rather than loud. The honeypot dispatcher decides whether to trap a request
+    // from a PROCESS-LOCAL map that is populated at boot and thereafter only in
+    // whichever worker served the write — so a newly created or re-pathed trap
+    // existed on exactly one of N workers and simply did not fire on the rest,
+    // while the UI reported it active. Fan the reload out to every worker.
+    if (msg?.type === "DECEPTION_ROUTES_INVALIDATE") {
+      for (const id in cluster.workers) {
+        const w = cluster.workers[id];
+        if (w && w.process.pid !== worker.process.pid) {
+          try { w.send({ type: "DECEPTION_ROUTES_INVALIDATE" }); } catch { /* worker dying */ }
+        }
+      }
+      return;
+    }
     if (msg?.type === "WORKER_STATS") {
       workerStats.set(worker.id, {
         workerId: worker.id,

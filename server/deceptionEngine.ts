@@ -632,6 +632,82 @@ export function mountHoneypotDispatcher(app: Express): void {
   log.info("Honeypot dispatcher mounted (pre-catch-all)");
 }
 
+// ── Cross-worker route propagation ───────────────────────────────────────────
+//
+// `activeRoutes` is PROCESS-LOCAL, and the dispatcher above decides whether to
+// trap a request purely from it. It is filled at boot by initDeceptionEngine and
+// thereafter only in whichever worker happened to serve the write — but
+// production runs one Express server per CPU (up to CLUSTER_WORKERS_MAX, default
+// 8) with the kernel load-balancing connections across them.
+//
+// So a newly created or re-pathed trap lived on exactly ONE worker. An attacker
+// touching it landed on that worker with probability 1/N — on a default 8-worker
+// box a canary fired on 12.5% of touches, and the other 7/8 fell through to the
+// SPA catch-all: HTTP 200, no deception_events row, no alert, no broadcast, no
+// triggerCount. The UI reported the honeypot `isActive: true` throughout. A
+// careful adversary touches a canary once, so in practice it simply never fired.
+//
+// The asymmetry made it worse: honeypotDispatch re-queries the DB and can turn a
+// stale-ACTIVE entry off, so DEACTIVATION was already cluster-safe while CREATION
+// was not — exactly backwards for a detection control.
+//
+// Fixed the way this codebase already fixes this class (cluster.ts's
+// LICENSE_CACHE_INVALIDATE): the worker that mutates a honeypot asks the primary
+// to fan a reload out to every worker, and each worker re-reads the active traps
+// from the DB — the same query initDeceptionEngine runs at boot.
+
+/**
+ * Re-read every active trap from the DB into THIS worker's route registry.
+ *
+ * Deliberately does only the route load — not initDeceptionEngine, which also
+ * issues DDL and runs seeding/migration and must stay a boot-time operation.
+ */
+export async function reloadActiveRoutes(reason = "reloaded"): Promise<void> {
+  if (!_app) return;
+  try {
+    const active = await db
+      .select()
+      .from(honeypots)
+      .where(
+        and(
+          eq(honeypots.isActive, true),
+          sql`${honeypots.path} IS NOT NULL`,
+        ),
+      )
+      .limit(500);
+
+    // Rebuild from the DB rather than patching, so a worker that missed an
+    // earlier message still converges on the correct set.
+    activeRoutes.clear();
+    for (const hp of active) {
+      registerHoneypotRoute(_app, hp);
+    }
+    log.info(`Deception engine ${reason} — ${active.length} trap(s) active`);
+  } catch (err: any) {
+    const _cause = (err as any)?.cause?.message ?? '';
+    log.error(`Failed to load active honeypots: ${err?.message ?? String(err)}${_cause ? ` | cause: ${_cause}` : ''}`, { stack: err?.stack });
+  }
+}
+
+/**
+ * Tell every OTHER worker to reload its route registry. Called after any mutation
+ * that changes which paths are trapped. A no-op outside cluster mode, where the
+ * local mutation is already the whole story.
+ */
+function broadcastRouteInvalidation(): void {
+  try { process.send?.({ type: "DECEPTION_ROUTES_INVALIDATE" }); } catch { /* not in cluster */ }
+}
+
+// Worker side: the primary fans the invalidation out here.
+if (typeof process !== "undefined" && process.on) {
+  process.on("message", (msg: any) => {
+    if (msg?.type === "DECEPTION_ROUTES_INVALIDATE") {
+      reloadActiveRoutes().catch((e: any) =>
+        log.error(`Honeypot route reload failed: ${e?.message ?? String(e)}`));
+    }
+  });
+}
+
 // ── Public API ────────────────────────────────────────────────────────────────
 
 let _app: Express | null = null;
@@ -659,6 +735,7 @@ export function reconcileHoneypotRoute(honeypot: Honeypot): void {
     }
   }
   registerHoneypotRoute(_app, honeypot);
+  broadcastRouteInvalidation();
 }
 
 /**
@@ -786,27 +863,8 @@ export async function initDeceptionEngine(app: Express): Promise<void> {
     log.warn(`Trap seeding/migration error (non-fatal): ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 
-  // Load all active HTTP-style honeypots and register routes
-  try {
-    const active = await db
-      .select()
-      .from(honeypots)
-      .where(
-        and(
-          eq(honeypots.isActive, true),
-          sql`${honeypots.path} IS NOT NULL`,
-        ),
-      )
-      .limit(500);
-
-    for (const hp of active) {
-      registerHoneypotRoute(app, hp);
-    }
-    log.info(`Deception engine initialized — ${active.length} trap(s) active`);
-  } catch (err: any) {
-    const _cause = (err as any)?.cause?.message ?? '';
-    log.error(`Failed to load active honeypots: ${err?.message ?? String(err)}${_cause ? ` | cause: ${_cause}` : ''}`, { stack: err?.stack });
-  }
+  // Load all active HTTP-style honeypots and register routes.
+  await reloadActiveRoutes("initialized");
 }
 
 // ── CRUD operations ───────────────────────────────────────────────────────────
@@ -872,6 +930,8 @@ export async function createHoneypot(data: {
   if (_app && hp.path && hp.isActive) {
     registerHoneypotRoute(_app, hp);
   }
+  // A trap that only exists on this worker fires on 1/N of touches.
+  broadcastRouteInvalidation();
   return hp;
 }
 
@@ -894,6 +954,7 @@ export async function deactivateHoneypot(id: string, tenantId?: string): Promise
     }
     log.info(`Deactivated trap: ${hp.path}`);
   }
+  broadcastRouteInvalidation();
 }
 
 export async function getHoneypotStats(tenantId: string): Promise<{

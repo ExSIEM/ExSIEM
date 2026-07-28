@@ -393,6 +393,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     `every tests/agent-*.test.ts must be registered in .github/workflows/ci.yml (unregistered: ${missing.join(", ") || "none"})`);
 }
 
+// ── 30i. Honeypot routes must propagate to every cluster worker ─────────────
+// The dispatcher decides whether to trap a request from a PROCESS-LOCAL map that
+// was populated at boot and thereafter only in whichever worker served the write.
+// Production runs up to 8 workers, so a new/re-pathed trap fired on ~1/8 of
+// touches while the UI reported it active — and deactivation was already
+// cluster-safe (honeypotDispatch re-queries the DB), so the asymmetry was exactly
+// backwards for a detection control.
+{
+  const de = read("server/deceptionEngine.ts");
+  const cl = read("server/cluster.ts");
+  ok(/function broadcastRouteInvalidation\(\): void \{/.test(de) &&
+     /process\.send\?\.\(\{ type: "DECEPTION_ROUTES_INVALIDATE" \}\)/.test(de),
+    "deceptionEngine: a honeypot mutation must fan a route invalidation out to the other workers");
+  ok((de.match(/broadcastRouteInvalidation\(\);/g) || []).length >= 3,
+    "deceptionEngine: create, deactivate AND reconcile must all broadcast (any un-broadcast mutation is a trap that only fires on 1/N workers)");
+  ok(/if \(msg\?\.type === "DECEPTION_ROUTES_INVALIDATE"\)/.test(de) &&
+     /export async function reloadActiveRoutes\(/.test(de) && /activeRoutes\.clear\(\);/.test(de),
+    "deceptionEngine: workers must reload and REBUILD the registry from the DB, so a missed message still converges");
+  ok(/if \(msg\?\.type === "DECEPTION_ROUTES_INVALIDATE"\) \{/.test(cl),
+    "cluster.ts: the primary must relay DECEPTION_ROUTES_INVALIDATE to every worker (same shape as LICENSE_CACHE_INVALIDATE)");
+}
+
 // ── 30h. Live-query globs must match in LINEAR time ─────────────────────────
 // globToRegExp compiled each '*' of a caller-supplied namePattern into an
 // unbounded quantifier over an overlapping class, so N stars gave catastrophic
