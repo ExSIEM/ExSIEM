@@ -408,6 +408,39 @@ function cursor(c: EdrCollector): string {
   return c.lastEventCursor ?? defaultCursor();
 }
 
+/**
+ * Zero-loss timestamp-watermark advance for the cursor-by-max pollers.
+ *
+ * Returns `current` UNLESS `rawTs` is a valid timestamp STRICTLY LATER than it,
+ * compared as epoch-ms (never lexicographically). Replaces the previous
+ * `const t = raw ?? new Date().toISOString(); if (t > cur) cur = t` idiom, which
+ * had two watermark-loss defects — both in the "watermark advances past
+ * un-fetched data" class:
+ *
+ *  1. A MISSING/undefined `rawTs` fell back to now(), so a timestamp-less event
+ *     became the page MAXIMUM: the watermark leapt to ~now and every real event
+ *     between the old cursor and now was silently skipped on the next poll (the
+ *     filter is `<field> > cursor`). A single malformed vendor record thus dropped
+ *     the rest of the backlog. Now a missing/invalid rawTs never advances it — the
+ *     window is re-fetched instead of skipped (mirrors nextPollCursor's zero-loss
+ *     stance: re-deliver, never lose).
+ *  2. String `>` is LEXICOGRAPHIC, not chronological. The cursor is often a JS
+ *     `toISOString()` value (`…000Z`, e.g. defaultCursor()/the now-fallbacks) while
+ *     vendors emit fractional-second or numeric-offset ISO (`…000000123Z`,
+ *     `…+00:00`); a genuinely newer event then sorts BELOW the cursor and fails to
+ *     advance it (endless re-fetch/stall of the newest event). epoch-ms compare is
+ *     format-agnostic; the winning vendor string is stored verbatim so cursors
+ *     round-trip byte-for-byte.
+ */
+export function advanceWatermark(current: string, rawTs: unknown): string {
+  if (typeof rawTs !== "string" || rawTs === "") return current;
+  const t = Date.parse(rawTs);
+  if (!Number.isFinite(t)) return current;
+  const cur = Date.parse(current);
+  if (!Number.isFinite(cur)) return rawTs;
+  return t > cur ? rawTs : current;
+}
+
 // ── AWS Signature v4 (minimal implementation) ─────────────────────────────────
 
 function hmacSha256(key: string | Buffer, data: string): Buffer {
@@ -602,7 +635,7 @@ export async function pollCrowdstrike(c: EdrCollector): Promise<{ events: BatchL
   let newCursor = cur;
   const events: BatchLogEntry[] = detections.map((det: Record<string, unknown>) => {
     const created = (det.created_timestamp as string) ?? new Date().toISOString();
-    if (created > newCursor) newCursor = created;
+    newCursor = advanceWatermark(newCursor, det.created_timestamp);
     const severity = Number(det.max_severity ?? (det as any).severity ?? 0);
     const level = severity >= 70 ? "error" : severity >= 40 ? "warn" : "info";
     const behaviors = (det.behaviors as Record<string, unknown>[] | undefined) ?? [];
@@ -651,7 +684,7 @@ export async function pollSentinelOne(c: EdrCollector): Promise<{ events: BatchL
     // reading it there yielded sourceIp: undefined for every threat.
     const detection = (threat.agentDetectionInfo as Record<string, unknown> | undefined) ?? {};
     const created = (info.createdAt as string | undefined) ?? new Date().toISOString();
-    if (created > newCursor) newCursor = created;
+    newCursor = advanceWatermark(newCursor, info.createdAt);
     const confidence = (info.confidenceLevel as string | undefined) ?? "";
     const level = confidence === "malicious" ? "error" : "warn";
     return toNormalizedLog(c.tenantId, {
@@ -710,7 +743,7 @@ export async function pollMsDefender(c: EdrCollector): Promise<{ events: BatchLo
   let newCursor = cur;
   const events: BatchLogEntry[] = alerts.map((alert: Record<string, unknown>) => {
     const created = (alert.createdDateTime as string | undefined) ?? new Date().toISOString();
-    if (created > newCursor) newCursor = created;
+    newCursor = advanceWatermark(newCursor, alert.createdDateTime);
     const severity = (alert.severity as string | undefined) ?? "Medium";
     const level = severity === "High" || severity === "Critical" ? "error" : "warn";
     const evidence = (alert.evidence as Record<string, unknown>[] | undefined) ?? [];
@@ -777,7 +810,7 @@ export async function pollAwsSecurityHub(c: EdrCollector): Promise<{ events: Bat
   let newCursor = cur;
   const events: BatchLogEntry[] = findings.map((finding: Record<string, unknown>) => {
     const created = (finding.CreatedAt as string | undefined) ?? new Date().toISOString();
-    if (created > newCursor) newCursor = created;
+    newCursor = advanceWatermark(newCursor, finding.CreatedAt);
     const sev = (finding.Severity as Record<string, unknown> | undefined) ?? {};
     const label = (sev.Label as string | undefined) ?? "";
     const level = label === "CRITICAL" || label === "HIGH" ? "error" : "warn";
@@ -819,7 +852,7 @@ export async function pollOkta(c: EdrCollector): Promise<{ events: BatchLogEntry
   let newCursor = cur;
   const normalizedEvents: BatchLogEntry[] = events.map((event: Record<string, unknown>) => {
     const published = (event.published as string | undefined) ?? new Date().toISOString();
-    if (published > newCursor) newCursor = published;
+    newCursor = advanceWatermark(newCursor, event.published);
     const outcome = (event.outcome as Record<string, unknown> | undefined) ?? {};
     const result  = (outcome.result as string | undefined) ?? "";
     // Prefer the outcome to drive level: FAILURE/DENY → warn. Fall back to
@@ -947,7 +980,7 @@ export async function pollCloudflare(c: EdrCollector): Promise<{ events: BatchLo
     let event: Record<string, unknown>;
     try { event = JSON.parse(line); } catch { event = {}; }
     const ts = (event.EdgeStartTimestamp as string | undefined) ?? (event.Datetime as string | undefined) ?? new Date().toISOString();
-    if (ts > newCursor) newCursor = ts;
+    newCursor = advanceWatermark(newCursor, (event.EdgeStartTimestamp as string | undefined) ?? (event.Datetime as string | undefined));
     const action = ((event.FirewallMatchesActions as string[] | undefined)?.[0] ?? (event.Action as string | undefined) ?? "allow").toLowerCase();
     // Cloudflare's HTTP-method field is ClientRequestMethod (the sibling parser
     // in logParsers.ts reads that name); ClientRequestHTTPMethodName doesn't
@@ -1007,7 +1040,11 @@ export async function pollDuo(c: EdrCollector): Promise<{ events: BatchLogEntry[
     const duoMs = Number(entry.timestamp) * 1000;
     const ts = (entry.isotimestamp as string | undefined)
             ?? (Number.isFinite(duoMs) ? new Date(duoMs).toISOString() : new Date().toISOString());
-    if (ts > newCursor) newCursor = ts;
+    // Duo's isotimestamp carries microseconds + a numeric UTC offset
+    // ("…-04:00"), a format that broke the old lexicographic `ts > newCursor`
+    // compare against a `Z`-suffixed cursor. Advance numerically; never on `now`.
+    newCursor = advanceWatermark(newCursor,
+      (entry.isotimestamp as string | undefined) ?? (Number.isFinite(duoMs) ? new Date(duoMs).toISOString() : undefined));
     const result = ((entry.result as string | undefined) ?? "").toLowerCase();
     // Duo result codes: success / failure / denied / fraud (all lowercase in v2)
     const isFail = result === "failure" || result === "denied" || result === "fraud";
@@ -1059,7 +1096,7 @@ export async function pollAzureEntra(c: EdrCollector): Promise<{ events: BatchLo
   let newCursor = cur;
   const events: BatchLogEntry[] = entries.map((entry) => {
     const ts = (entry.createdDateTime as string) ?? new Date().toISOString();
-    if (ts > newCursor) newCursor = ts;
+    newCursor = advanceWatermark(newCursor, entry.createdDateTime);
     const status = (entry.status as Record<string, unknown> | undefined) ?? {};
     const success = status.errorCode === 0;
     return toNormalizedLog(c.tenantId, {
@@ -1105,7 +1142,7 @@ export async function pollGcpAudit(c: EdrCollector): Promise<{ events: BatchLogE
   let newCursor = cur;
   const events: BatchLogEntry[] = entries.map((entry) => {
     const ts = (entry.timestamp as string) ?? new Date().toISOString();
-    if (ts > newCursor) newCursor = ts;
+    newCursor = advanceWatermark(newCursor, entry.timestamp);
     const severity = ((entry.severity as string) ?? "INFO").toLowerCase();
     const level = severity === "error" || severity === "critical" || severity === "alert" || severity === "emergency" ? "error"
                 : severity === "warning" ? "warn" : "info";
@@ -1240,7 +1277,7 @@ export async function pollSplunk(c: EdrCollector): Promise<{ events: BatchLogEnt
   let newCursor = cur;
   const events: BatchLogEntry[] = results.map((hit) => {
     const ts = (hit._time as string | undefined) ?? new Date().toISOString();
-    if (ts > newCursor) newCursor = ts;
+    newCursor = advanceWatermark(newCursor, hit._time);
     const rawLevel = String(hit.severity ?? hit.log_level ?? "info");
     // Case-insensitive + Splunk CIM vocabulary. Splunk's CIM `severity` field is
     // LOWERCASE (critical/high/medium/low/informational), while `log_level` may be
@@ -1294,7 +1331,7 @@ export async function pollCarbonBlack(c: EdrCollector): Promise<{ events: BatchL
   let newCursor = cur;
   const events: BatchLogEntry[] = alerts.map((alert) => {
     const ts = (alert.create_time as string | undefined) ?? new Date().toISOString();
-    if (ts > newCursor) newCursor = ts;
+    newCursor = advanceWatermark(newCursor, alert.create_time);
     const sev = (alert.severity ?? 0) as number;
     const level = sev >= 8 ? "error" : sev >= 5 ? "warn" : "info";
     return toNormalizedLog(c.tenantId, {
@@ -1342,7 +1379,7 @@ export async function pollElastic(c: EdrCollector): Promise<{ events: BatchLogEn
   let newCursor = cur;
   const events: BatchLogEntry[] = hits.map(({ _source: src }) => {
     const ts = (src["@timestamp"] as string | undefined) ?? new Date().toISOString();
-    if (ts > newCursor) newCursor = ts;
+    newCursor = advanceWatermark(newCursor, src["@timestamp"]);
     const logObj   = src.log   as Record<string, unknown> | undefined;
     const eventObj = src.event as Record<string, unknown> | undefined;
     const srcObj   = src.source as Record<string, unknown> | undefined;
@@ -2075,7 +2112,7 @@ export async function pollMsSentinel(c: EdrCollector): Promise<{ events: BatchLo
   const events: BatchLogEntry[] = incidents.map(incident => {
     const props = incident.properties || {};
     const created = (props.createdTimeUtc as string | undefined) ?? new Date().toISOString();
-    if (created > newCursor) newCursor = created;
+    newCursor = advanceWatermark(newCursor, props.createdTimeUtc);
     const severity = String(props.severity ?? "Medium");
     const level = severity === "High" || severity === "Critical" ? "error"
                 : severity === "Medium" ? "warn"

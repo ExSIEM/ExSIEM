@@ -8337,11 +8337,27 @@ Be specific, actionable, and concise. Use security terminology.`;
         truncated = rows.length >= 5000; // LIMIT 5000 above
         columns = ["id", "title", "severity", "category", "status", "sourceIp", "createdAt"];
       } else if (/log/.test(type)) {
-        const logs = await storage.getSecurityLogs(tenantId, 5000);
-        truncated = logs.length >= 5000;
-        rows = validRange
-          ? logs.filter((l: any) => l.timestamp && new Date(l.timestamp) >= fromDt! && new Date(l.timestamp) <= toDt!)
-          : logs;
+        // Push the report's date window into SQL, ordered by the SAME `timestamp`
+        // column the window filters — mirroring the offense/alert branches above.
+        // The prior code fetched storage.getSecurityLogs() — the 5000 MOST-RECENT
+        // rows by timestamp — and THEN JS-filtered by the report window, so a log
+        // report over an older period (whose in-period rows sit beyond the recent
+        // 5000) silently rendered "0 events" for a period that actually had them:
+        // the same date-window evidence-drop the offense branch was fixed for. The
+        // `< '9000-01-01'` guard drops sentinel/test timestamps just as
+        // getSecurityLogs does.
+        const logRes = await db.execute(sql`
+          SELECT id, timestamp, source, level, message,
+                 source_ip AS "sourceIp", "user", category
+          FROM security_logs
+          WHERE tenant_id = ${tenantId}
+            AND timestamp < '9000-01-01'::timestamp
+          ${validRange ? sql`AND timestamp >= ${fromDt} AND timestamp <= ${toDt}` : sql``}
+          ORDER BY timestamp DESC
+          LIMIT 5000
+        `);
+        rows = ((logRes as any).rows ?? logRes) as any[];
+        truncated = rows.length >= 5000;
         columns = ["id", "timestamp", "source", "level", "message", "sourceIp", "user", "category"];
       } else if (/ioc/.test(type)) {
         const iocs = await storage.getIocEntries(tenantId);

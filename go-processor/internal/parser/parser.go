@@ -960,6 +960,27 @@ func eventIDToLevel(id string) string {
 }
 
 func normalizeLevel(s string) string {
+	// Numeric severity strings must map the SAME way the Node normalizeLevel
+	// (server/logParsers.ts) does — its regex maps "8".."10"→error, "4".."7"→warn,
+	// "0"/"1"→debug, and everything else (incl. "2"/"3" and out-of-range) →info.
+	// Without this, a numeric severity reaching normalizeLevel on the Go side
+	// (FortiGate `pri=4`, a generic-JSON `"severity":"5"`, etc.) fell through to the
+	// default "info", so the SAME line was leveled info in the Go firehose but
+	// warn/error in the Node lane — a level-parity break on any level-keyed gate.
+	// Bounded to 0..10 so an out-of-range number matches Node's "info" (not the
+	// unbounded cefSeverityToLevel buckets, which the CEF path applies separately).
+	if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
+		switch {
+		case n >= 8 && n <= 10:
+			return "error"
+		case n >= 4 && n <= 7:
+			return "warn"
+		case n >= 0 && n <= 1:
+			return "debug"
+		default:
+			return "info"
+		}
+	}
 	switch strings.ToLower(s) {
 	// Include the full-word / vendor spellings (emergency/alert/panic) alongside the
 	// abbrevs — otherwise a top-severity structured level ("level":"alert"/"panic",

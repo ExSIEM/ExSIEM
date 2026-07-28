@@ -22,6 +22,7 @@ const crypto = require("crypto");
 const { execSync, exec } = require("child_process");
 const dgram = require("dgram");
 const readline = require("readline");
+const { StringDecoder } = require("string_decoder");
 const sca = require("./exsiem-sca");
 const inventory = require("./exsiem-inventory");
 const { createSpool } = require("./exsiem-spool");
@@ -610,6 +611,46 @@ function setManagedInterval(key, fn, ms) {
 function clearManagedIntervals() {
   for (const handle of managedIntervals.values()) clearInterval(handle);
   managedIntervals.clear();
+}
+
+// Clamped periods for the four core loops (metrics/FIM/SCA/inventory). Every
+// other subsystem derives its period through a `Math.max(min, parseInt(...) ||
+// default)` helper (procExecPollMs, fwMonPollMs, rootcheckIntervalMs, ...), but
+// these four multiplied the config value straight into setInterval
+// (`config.X * 1000`). Two paths deliver that value UNPARSED: the remote config
+// push assigns `config[key] = remote[key]` verbatim (any JSON type), and the
+// persisted agent-runtime-config.json overlay re-applies it verbatim on every
+// restart — and even the local env path yields NaN for a typo'd AGENT_INTERVAL.
+// Node coerces an invalid/zero/negative setInterval delay to 1ms, so one bad
+// value turned a 30s scheduler into a ~1ms tick storm of blocking execSync
+// collectors (metrics + process listing, FIM hash walks, SCA policy execs,
+// inventory) that pegs the root agent and floods the queue — pushable
+// fleet-wide by a compromised server and persistent across restarts. Clamp at
+// the use site like every sibling helper.
+function metricsIntervalMs() {
+  return Math.max(5, parseInt(config.intervalSecs, 10) || 30) * 1000;
+}
+function fimIntervalMs() {
+  return Math.max(30, parseInt(config.fimIntervalSecs, 10) || 300) * 1000;
+}
+function scaIntervalMs() {
+  return Math.max(300, parseInt(config.scaIntervalSecs, 10) || 86400) * 1000;
+}
+function inventoryIntervalMs() {
+  return Math.max(300, parseInt(config.inventoryIntervalSecs, 10) || 86400) * 1000;
+}
+
+// Ports arrive over the same unvalidated remote-push/overlay paths as the
+// intervals above, and the two listeners fail in OPPOSITE, equally bad ways on
+// a non-numeric value: http server.listen(NaN) throws ERR_SOCKET_BAD_PORT
+// synchronously — at startup that escapes main() and exits(1), a crash-loop
+// persisted by agent-runtime-config.json until an operator deletes it — while
+// dgram bind(NaN) silently binds an EPHEMERAL port, so the syslog forwarder
+// "works" while every datagram sent to 514 is lost. Clamp to a valid port,
+// falling back to the shipped default.
+function safePort(value, defaultPort) {
+  const n = parseInt(value, 10);
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : defaultPort;
 }
 
 // ── HTTP helpers ──────────────────────────────────────────────────────────────
@@ -1302,6 +1343,15 @@ function startFileTail(filePath, source, category) {
   // a read that lands mid-line (file written mid-poll, or the 64 KB cap splitting a
   // line) can't ship one log line as two events — which would corrupt the message
   // and can defeat downstream regex/threshold detections (feedDetectionLog).
+  // Decode across read boundaries with a stateful StringDecoder: a multi-byte
+  // UTF-8 character that straddles a 64 KB read (or lands at the poll-cycle
+  // EOF while the writer is mid-character) must not be decoded as two invalid
+  // halves — bare Buffer.toString() turned each half into U+FFFD replacement
+  // chars, corrupting the stored message AND the text feedDetectionLog matches
+  // rules against. The decoder buffers the partial character until its
+  // remaining bytes arrive. Re-created whenever the tail resets (rotation /
+  // truncation), since a partial char from the old inode can never continue.
+  let decoder = new StringDecoder("utf8");
   const drainTo = (endSize) => {
     while (position < endSize) {
       const buf = Buffer.alloc(Math.min(endSize - position, 64 * 1024));
@@ -1310,7 +1360,7 @@ function startFileTail(filePath, source, category) {
       catch { break; }
       if (bytesRead <= 0) break;
       position += bytesRead;
-      const combined = pending + buf.slice(0, bytesRead).toString("utf8");
+      const combined = pending + decoder.write(buf.subarray(0, bytesRead));
       const segments = combined.split("\n");
       pending = segments.pop() ?? ""; // (possibly empty) unterminated tail
       // Bound `pending` against a source that never emits a newline / one
@@ -1331,7 +1381,7 @@ function startFileTail(filePath, source, category) {
         try {
           fd = fs.openSync(filePath, "r");
           const st = fs.fstatSync(fd);
-          position = 0; inode = st.ino; pending = "";
+          position = 0; inode = st.ino; pending = ""; decoder = new StringDecoder("utf8");
         } catch { return; }
       }
 
@@ -1344,7 +1394,7 @@ function startFileTail(filePath, source, category) {
       if (heldSize < position) {
         // In-place truncation (copytruncate) of the held inode — the pre-truncate
         // bytes are already gone from this inode; resume from the new start.
-        position = 0; pending = "";
+        position = 0; pending = ""; decoder = new StringDecoder("utf8");
       }
       drainTo(heldSize);
 
@@ -1360,6 +1410,7 @@ function startFileTail(filePath, source, category) {
           inode = pathStat.ino;
           position = 0;  // new file — read from the beginning
           pending = "";  // the old file's partial tail cannot continue
+          decoder = new StringDecoder("utf8"); // nor can its partial character
         } catch { fd = null; return; }
         try { drainTo(fs.fstatSync(fd).size); } catch {}
       }
@@ -1451,8 +1502,13 @@ function startSyslogForwarder() {
     feedDetectionLog(parsed, `syslog:${rinfo.address}`);
   });
 
-  syslogServer.bind(config.syslogPort, "127.0.0.1", () => {
-    console.log(`[syslog] UDP listener on localhost:${config.syslogPort}`);
+  // syslogPort is remote-pushable and applied verbatim by the push/overlay
+  // paths. dgram.bind() does NOT reject a non-numeric port — bind(NaN) silently
+  // binds an EPHEMERAL port, so the forwarder logs "listening" while every
+  // datagram sent to the configured port is lost. Clamp to a valid port.
+  const syslogPort = safePort(config.syslogPort, 514);
+  syslogServer.bind(syslogPort, "127.0.0.1", () => {
+    console.log(`[syslog] UDP listener on localhost:${syslogPort}`);
   });
 }
 
@@ -1463,13 +1519,19 @@ function startSyslogForwarder() {
 let otlpReceiver = null;
 function startOtlpReceiver() {
   if (!config.enableOtlp) return;
+  // otlpPort/otlpMaxBodyMb are remote-pushable, and the push/overlay paths apply
+  // them verbatim (bypassing loadConfig()'s startup clamps). Re-clamp at the use
+  // site: listen(NaN) throws synchronously (a startup crash-loop persisted by the
+  // runtime overlay), and a NaN maxBodyBytes silently DISABLES the body cap
+  // (`size > NaN` is always false) — reopening the unbounded-buffering OOM the cap
+  // exists to close.
   otlpReceiver = createOtlpReceiver({
     enqueue,
     feedDetectionLog,
     log: (m) => console.log("[otlp] " + m),
-    port: config.otlpPort,
+    port: safePort(config.otlpPort, 4318),
     bind: config.otlpBind,
-    maxBodyBytes: config.otlpMaxBodyMb * 1024 * 1024,
+    maxBodyBytes: Math.max(1, parseInt(config.otlpMaxBodyMb, 10) || 16) * 1024 * 1024,
     authToken: config.otlpAuthToken,
   });
   otlpReceiver.start();
@@ -3434,14 +3496,14 @@ async function pullRemoteConfig() {
     // Re-arm whatever can take effect live. logSources/syslog changes are
     // picked up on the next restart — watchers aren't torn down/rebuilt here.
     if (changedKeys.includes("intervalSecs")) {
-      setManagedInterval("metrics", metricsTick, config.intervalSecs * 1000);
+      setManagedInterval("metrics", metricsTick, metricsIntervalMs());
     }
     if (changedKeys.includes("fimIntervalSecs") || changedKeys.includes("enableFim")) {
-      setManagedInterval("fim", fimTick, config.fimIntervalSecs * 1000);
+      setManagedInterval("fim", fimTick, fimIntervalMs());
     }
     if (changedKeys.includes("enableSca") || changedKeys.includes("scaIntervalSecs") || changedKeys.includes("scaPolicies")) {
       if (config.enableSca) {
-        setManagedInterval("sca", scaTick, config.scaIntervalSecs * 1000);
+        setManagedInterval("sca", scaTick, scaIntervalMs());
       } else if (managedIntervals.has("sca")) {
         clearInterval(managedIntervals.get("sca"));
         managedIntervals.delete("sca");
@@ -3449,7 +3511,7 @@ async function pullRemoteConfig() {
     }
     if (changedKeys.includes("enableInventory") || changedKeys.includes("inventoryIntervalSecs")) {
       if (config.enableInventory) {
-        setManagedInterval("inventory", inventoryTick, config.inventoryIntervalSecs * 1000);
+        setManagedInterval("inventory", inventoryTick, inventoryIntervalMs());
       } else if (managedIntervals.has("inventory")) {
         clearInterval(managedIntervals.get("inventory"));
         managedIntervals.delete("inventory");
@@ -4002,7 +4064,7 @@ async function main() {
 
   // Periodic metric collection + flush — managed so a remote config push can
   // re-arm this with a new interval without a restart.
-  setManagedInterval("metrics", metricsTick, config.intervalSecs * 1000);
+  setManagedInterval("metrics", metricsTick, metricsIntervalMs());
 
   // Flush queued file-watch logs every 5 seconds (also drains any disk
   // spool backlog once the queue itself is delivering again)
@@ -4032,16 +4094,16 @@ async function main() {
   }, 60_000);
 
   // Periodic FIM scan — managed for the same reason as the metrics tick.
-  setManagedInterval("fim", fimTick, config.fimIntervalSecs * 1000);
+  setManagedInterval("fim", fimTick, fimIntervalMs());
 
   // Periodic SCA scan — only armed once an admin has enabled it centrally.
   if (config.enableSca) {
-    setManagedInterval("sca", scaTick, config.scaIntervalSecs * 1000);
+    setManagedInterval("sca", scaTick, scaIntervalMs());
   }
 
   // Periodic asset inventory scan — same opt-in pattern as SCA.
   if (config.enableInventory) {
-    setManagedInterval("inventory", inventoryTick, config.inventoryIntervalSecs * 1000);
+    setManagedInterval("inventory", inventoryTick, inventoryIntervalMs());
   }
 
   // Periodic rootkit & anomaly scan — same opt-in pattern. The first scan

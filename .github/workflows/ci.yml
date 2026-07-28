@@ -179,6 +179,8 @@ jobs:
         run: npx tsx tests/agent-queue-drop-count.test.ts
       - name: Agent shutdown in-flight batch (fast-fail retry on shutdown + bounded flush wait before clean-exit marker)
         run: npx tsx tests/agent-shutdown-inflight.test.ts
+      - name: Agent config clamps (pushed/persisted values can't storm the scheduler, brick startup, mis-bind syslog, or uncap the OTLP body; tailer UTF-8-safe across reads)
+        run: npx tsx tests/agent-config-clamps.test.ts
       - name: Agent safe file reads (root can't be hung by a FIFO or made to follow a symlink in a user-owned home dir)
         run: npx tsx tests/agent-safe-file-read.test.ts
       - name: Agent rootkit & anomaly checks (hidden proc/port, SUID baseline)

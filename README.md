@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.637.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.638.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.638.0) — three silent data-loss/correctness defects fixed across the pollers, compliance exports, and the Go firehose.** **(1)** 13 EDR/cloud collectors advanced their watermark with `created ?? new Date().toISOString()` + a *lexicographic* compare — a vendor record missing its timestamp leapt the cursor to *now* and silently skipped every event since the last poll, and a newer event in a different ISO format (Duo's offset vs JS's `Z`) sorted below the cursor and stalled the poll; now a format-agnostic epoch-ms `advanceWatermark` that never advances on a missing/invalid stamp. **(2)** the log-evidence report export fetched the 5000 *newest* rows then date-filtered in JS, so a compliance export for an older period returned 0 events as HTTP 200 — now windowed in SQL like the offense/alert branches. **(3)** the Go processor leveled numeric severity strings (`pri=4`) as `info` while the Node pipeline said `warn`, making `level>=warn` gates fire non-deterministically per ingest lane. **(4)** a fourth lane hardened the agent: unvalidated server-pushed/persisted config could storm the scheduler with a `NaN` interval, silently mis-bind syslog to an ephemeral port (dropping everything sent to 514), or brick startup — now clamped at every use site; plus a UTF-8 tailer-corruption fix. Gate 1288/0. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.637.0) — 8 new out-of-box detection rules (every Purple Team scenario now genuinely detectable), the six R306 LOW findings fixed, and permanently-zero billing charts repaired.** A runtime-accurate inventory of all 31 Purple Team scenarios found 8 attack techniques with NO rule capable of firing on their telemetry — new single-event signatures ship for password spray (T1110.003), Kerberoasting (T1558.003), SUID escalation (T1548.001), timestomping (T1070.006), CreateRemoteThread injection (T1055.001), pass-the-hash (T1550.002), curl/wget exfil (T1041), and email exfil (T1048.003), 5 runtime-proven end-to-end and a satisfiability pin so no future scenario ships inert. The six Round-306 LOWs are closed (SOAR cancel metrics, honest `isParallel`, `/check-triggers` cooldown, alert-trends consistency, UEBA double-count, login-hours floor). And the billing dashboard's usage charts — reading fields `/api/system-status` never returned — now draw real 30-day usage data. Gate 1288/0. See [CHANGELOG.md](CHANGELOG.md).
 
