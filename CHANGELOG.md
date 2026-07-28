@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.632.0] - 2026-07-28
+
+### Fixed — cross-tier offset paging is now GLOBAL (audit F-004 closed; the last open finding of the 2.626.0 production-readiness audit)
+PG pushed `offset` down to SQL, but the ClickHouse fan-out always fetched from offset 0 and the cold tier has no offset — so page ≥2 of a long-range search merged PG's `[offset, offset+limit)` window against each historical tier's top-N and **re-served CH/cold rows already shown on page 1 while omitting the PG rows they displace**. Silent, and worst exactly where paging is used most: long investigation windows.
+- **The fix (head-mode, the way the UI pages):** when a historical tier will be consulted and `offset > 0`, the PG window is re-fetched as `[0, offset+limit)` (bounded at a 10,000-row `TIER_PAGE_CAP`), every tier is asked for the same enlarged window (CH's 5,000-row fetch cap still applies), all three merges (CH, cold gap-fill, cold-only) keep the full window, and the **page is sliced from the merged result** — placed before the head/tail pipe chain, which would otherwise reselect page 1. Pages now partition the true global order: no duplicates, no omissions, stable across tiers; page 1 (offset 0) is byte-identical to before.
+- **Honesty at the edges:** a page deeper than `TIER_PAGE_CAP` warns in the query plan ("narrow the time range instead") rather than silently truncating; `tail`+offset across tiers stays PG-local (the UI pages head-mode) and the plan now discloses that; a failed window re-fetch falls back to the old page-local merge with a warning instead of erroring the query.
+- **Also:** the `VERSION` file now matches `package.json` again — 2.631.0 bumped only package.json and the gate's version-parity invariant (added by a parallel release) caught it.
+- **Guard (`tests/exql-cross-tier-paging.test.ts`, 15):** a pure merge simulation reproduces the old duplicate+omission defect and proves the new pages concatenate to exactly the true global top-3N; source invariants pin the window re-fetch, the per-tier window budgets at all three merge sites, the slice-before-head/tail ordering, and both honesty notes.
+
+### Verified
+- `exql-cross-tier-paging` 15/15 · `exql-tail-fanout` 27/27 · `exql-search` 134/134 (live Postgres) · security gate **1273/0** · `tsc --noEmit` 0 errors.
+
 ## [2.631.0] - 2026-07-28
 
 ### Fixed — external 2.626.0 production-readiness audit: all three release blockers + every open defect remediated (F-001..F-011)

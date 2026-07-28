@@ -3995,6 +3995,41 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           // overlap, residual filters re-apply, so turning this on can only ADD
           // rows PG no longer retains — never change or drop a PG-served row.
           const useFanout = rowsAreRawLogRows && (isLongRange || (_CH_PRIMARY_ON && since != null)) && clickhouse.isEnabled;
+          // ── Global cross-tier offset paging (audit F-004) ─────────────────────
+          // PG pushes `offset` down to SQL, but CH is fetched from offset 0 and the
+          // cold tier has no offset at all — so page ≥2 of a multi-tier query merged
+          // PG's [offset, offset+limit) window against each historical tier's TOP-N
+          // and re-served tier rows already shown on page 1 while omitting the PG
+          // rows they displace. Correct global paging needs every tier's [0,
+          // offset+limit) window merged FIRST, with the page sliced from the merged
+          // result. tail-mode (`tail N` + offset) keeps PG-local paging — the UI
+          // pages head-mode — and the plan says so honestly below.
+          const pageOffset = (!needsPool && !tailOnlyPlain) ? Math.max(0, offset) : 0;
+          const TIER_PAGE_CAP = 10000;
+          const tierPageNeed = Math.min(requestedLimit + pageOffset, TIER_PAGE_CAP);
+          const willConsultCold = rowsAreRawLogRows && isLongRange && tenantId != null;
+          let tierGlobalPageActive = false;
+          if (pageOffset > 0 && (useFanout || willConsultCold)) {
+            // The PG rows in hand are the [offset, offset+limit) window. Re-fetch
+            // [0, offset+limit) (bounded) so historical-tier rows can be positioned
+            // against everything earlier pages already showed. On re-fetch failure
+            // the merge falls back to the old page-local behavior rather than erroring.
+            try {
+              const pageRows = await db.select().from(securityLogs).where(where)
+                .orderBy(plainOrderCol, plainTiebreak).limit(tierPageNeed).offset(0);
+              let pr = (pageRows as any[]).map(r => ({ ...r, severity: LEVEL_TO_SEV[r.level?.toLowerCase()] ?? r.level ?? null }));
+              // Re-apply row-shaping pipes but NOT head/tail slicing — the global
+              // page is sliced after the tier merge.
+              pr = applyPostProcessing(pr, pipesForProcessing.filter(p => p.type !== "head" && p.type !== "tail"), undefined);
+              rows = pr;
+              tierGlobalPageActive = true;
+            } catch (pageErr) {
+              log.warn(`cross-tier page window re-fetch failed (falling back to page-local merge): ${String(pageErr)}`);
+            }
+          }
+          // Tier fetch/merge budget: the full page window when global paging is
+          // active, the plain requested limit otherwise.
+          const tierMergeNeed = tierGlobalPageActive ? tierPageNeed : requestedLimit;
           // Residual filters re-applied to historical-tier rows in memory. The
           // fan-out pushes only a few equality fields down to CH/cold, so without
           // this a long-range query's `action:`/`port:`/etc. base filters AND its
@@ -4028,7 +4063,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           // shortcut let PG's 7-day warm window "fill the page" while 80+ days of
           // genuinely older cold rows were never consulted. In old-end mode always
           // consult cold for the full N (cold rows can displace every merged row).
-          const coldOnlyWanted = tierFetchOldestFirst ? requestedLimit : Math.max(0, requestedLimit - rows.length);
+          const coldOnlyWanted = tierFetchOldestFirst ? requestedLimit : Math.max(0, tierMergeNeed - rows.length);
           if (useFanout) {
             // Extract simple filter values that ClickHouse understands
             const _levelPipe = parsed.pipes.find(p => p.type === "where" && (p.args as any).field === "level" && (p.args as any).operator === "=");
@@ -4059,7 +4094,10 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 source: sourceFilter,
                 sourceIp: sourceIpFilter,
                 search: searchFilter,
-                limit: Math.min(queryLimit, 5000),
+                // Full page window under global offset paging (F-004); the CH
+                // fetch cap still applies — a deeper page than the cap can serve
+                // is reported in the plan below rather than silently wrong.
+                limit: Math.min(tierMergeNeed, 5000),
                 offset: 0,
                 orderBy: "timestamp",
                 // Fetch oldest-first when the effective sort is `timestamp asc`, so
@@ -4121,7 +4159,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // in memory — CH only received level/source/sourceIp/search, so without this
             // a long-range `action:denied` returned every historical row unfiltered.
             const chFiltered = filterTierRows(chFresh, tierResidualFilters);
-            rows = sliceTierSelection(sortMergedTierRows(rows.concat(chFiltered)), queryLimit);
+            rows = sliceTierSelection(sortMergedTierRows(rows.concat(chFiltered)), tierMergeNeed);
             // CH's count() only applied the pushed-down predicates (level/source/
             // sourceIp/search), so when residual filters are present (action/port/
             // user/protocol/`| where`) chTotal counts the UNFILTERED window — grossly
@@ -4158,7 +4196,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // Same old-end inversion as coldOnlyWanted above: `sort asc | head` selects
             // from the old end just like `tail`, so the fill-the-page shortcut must not
             // skip the beyond-CH-TTL gap window for it.
-            const coldGapWanted = tierFetchOldestFirst ? requestedLimit : Math.max(0, requestedLimit - rows.length);
+            const coldGapWanted = tierFetchOldestFirst ? requestedLimit : Math.max(0, tierMergeNeed - rows.length);
             if (tenantId && since != null && since < chHorizon && coldGapWanted > 0) {
               try {
                 const { searchColdTier } = await import("./coldTierQuery");
@@ -4208,7 +4246,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   }));
                 const gapFiltered = filterTierRows(gapNorm, tierResidualFilters);
                 if (gapFiltered.length > 0) {
-                  rows = sliceTierSelection(sortMergedTierRows(rows.concat(gapFiltered)), requestedLimit);
+                  rows = sliceTierSelection(sortMergedTierRows(rows.concat(gapFiltered)), tierMergeNeed);
                   totalCount += gapFiltered.length;
                   (fanoutMeta as any) = {
                     ...(fanoutMeta as any),
@@ -4306,7 +4344,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               const pgIds = new Set(rows.map((r: any) => r.id).filter((v: any) => v != null));
               const coldDeduped = coldFiltered.filter((r: any) => r.id == null || !pgIds.has(r.id));
               // concat instead of spread — see fanout merge above for rationale.
-              rows = sliceTierSelection(sortMergedTierRows(rows.concat(coldDeduped)), requestedLimit);
+              rows = sliceTierSelection(sortMergedTierRows(rows.concat(coldDeduped)), tierMergeNeed);
               totalCount += coldDeduped.length;
               // Per-tier counts must reflect what SURVIVED the merge slice, not the
               // pre-merge fetch sizes: computing "pg = rows.length - coldDeduped.length"
@@ -4340,6 +4378,27 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             } catch (err: any) {
               log.warn(`cold-tier fan-out failed: ${err?.message ?? String(err)}`);
             }
+          }
+
+          // ── Global page slice (audit F-004) ──────────────────────────────────
+          // When the page-window re-fetch ran, `rows` holds the merged
+          // [0, offset+limit) window across every consulted tier in display order —
+          // slice the requested page out of it HERE, before the head/tail chain
+          // below (a `head N` slice(0,N) would otherwise reselect page 1). This
+          // runs regardless of how many tiers contributed: the re-fetch replaced
+          // the PG offset window, so the slice is what restores the caller's page.
+          if (tierGlobalPageActive) {
+            rows = rows.slice(pageOffset, pageOffset + requestedLimit);
+            if (queryPlan) {
+              queryPlan.reason += `; global page window [${pageOffset}, ${pageOffset + requestedLimit}) merged across tiers before slicing`;
+              if (requestedLimit + pageOffset > TIER_PAGE_CAP) {
+                queryPlan.reason += `; WARNING: page depth exceeds the ${TIER_PAGE_CAP}-row cross-tier paging cap — rows beyond it are not reachable by offset; narrow the time range instead`;
+              }
+            }
+          } else if (offset > 0 && tailOnlyPlain && (useFanout || willConsultCold) && queryPlan) {
+            // tail-mode offset paging stays PG-local (the UI pages head-mode);
+            // say so instead of implying tier-global correctness.
+            queryPlan.reason += `; NOTE: offset paging combined with tail is applied per-tier (PG-local), not globally across tiers`;
           }
 
           // Apply the head/tail pipe chain in pipe order (supports chaining:
