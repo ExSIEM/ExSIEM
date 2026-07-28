@@ -2,6 +2,27 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.636.0] - 2026-07-28
+
+### Fixed (a newly created honeypot fired on ~1 in 8 touches — while the UI reported it active)
+The dispatcher decides whether to trap a request purely from a **process-local** map:
+```ts
+const activeRoutes = new Map<string, Array<{honeypotId, tenantId}>>();
+app.use((req, res, next) => {
+  if (!activeRoutes.has(req.path)) { next(); return; }
+  honeypotDispatch(req, res)…
+});
+```
+It was filled at boot by `initDeceptionEngine` and thereafter **only** in whichever worker happened to serve the write (`createHoneypot` → `registerHoneypotRoute`, and `reconcileHoneypotRoute` on a PATCH). Nothing propagated it.
+- **Impact:** production runs one Express server per CPU — `cluster.ts` caps at `CLUSTER_WORKERS_MAX`, default **8** — with the kernel load-balancing connections. So a new or re-pathed trap lived on exactly **one** worker. An attacker touching it landed there with probability 1/N: on a default 8-worker box a canary fired on **12.5%** of touches, and the other 7/8 fell through to the SPA catch-all — HTTP 200, **no `deception_events` row, no alert, no WebSocket broadcast, no `triggerCount`**. The UI reported the honeypot `isActive: true` throughout. A careful adversary touches a canary once or twice, so in practice it simply never fired.
+- **The asymmetry made it worse:** `honeypotDispatch` re-queries the DB and can turn a stale-**active** entry off, so **deactivation was already cluster-safe while creation was not** — exactly backwards for a detection control. (Same root cause behind the secondary symptom: after a delete, the other workers kept the stale entry and answered that path with a JSON 404 where every other unknown path returns the SPA, making deleted decoy paths non-deterministically enumerable.)
+- **Why it survived testing:** `resolveWorkerCount()` returns 1 unless `NODE_ENV=production`, so it is not reproducible in dev.
+- **Fix:** the way this codebase already fixes this class — `cluster.ts` broadcasts `LICENSE_CACHE_INVALIDATE` for the identical "one worker updated its cache" bug, and the deception engine simply never used it. The mutating worker now asks the primary to fan `DECEPTION_ROUTES_INVALIDATE` out to every worker, and each re-reads the active traps from the DB. The reload **rebuilds** the registry rather than patching it, so a worker that missed a message still converges, and it does **only** the route load — not the DDL and seeding `initDeceptionEngine` also performs, which stay boot-time operations.
+- **Guard (`tests/deception-route-cluster-propagation.test.ts`, in CI):** 28 assertions that fork **8 real child processes** and drive the **real IPC message shape** — before propagation no worker traps the new path; after the invalidation all 8 do (detection probability **1.0, not 0.125**); an unrelated path is still untrapped; a deletion converges everywhere. It also re-asserts the conditions that make this necessary (process-local map, dispatch decided from it, the 8-worker cap) so the guard cannot go vacuous. Reverting the two source files fails 14. Four `security-regression` invariants added.
+
+### Verified
+- `tests/deception-route-cluster-propagation.test.ts` 28/28; `deception-trap-response-xss` 11/11 unchanged. `npx tsc --noEmit` clean. Full `security-regression` gate green.
+
 ## [2.635.0] - 2026-07-28
 
 ### Fixed — deferred-backlog closeout: all five open items verified against current source and fixed (#188, #204, #208, #232, #235)
