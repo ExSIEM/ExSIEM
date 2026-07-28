@@ -1,6 +1,25 @@
 version: '3.8'
 
 services:
+  # One-shot schema migration (audit F-001): the production image carries only
+  # dist/ and production deps — no drizzle-kit/schema/migrations — so a fresh
+  # volume would otherwise start the app against an empty database. Reuses the
+  # builder stage (full source + dev deps) to push the schema and apply the
+  # supplemental SQL migrations; the app waits for successful completion.
+  migrate:
+    build:
+      context: ../
+      dockerfile: deploy/Dockerfile
+      target: builder
+    container_name: exsiem-migrate
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - DATABASE_URL=postgresql://exsiem:${DB_PASSWORD:?set DB_PASSWORD in .env}@postgres:5432/exsiem_db
+    command: ["node", "tools/db-push.cjs", "--force"]
+
   # Main application service
   exsiem:
     build:
@@ -46,6 +65,8 @@ services:
         condition: service_healthy
       clickhouse:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     ports:
       # Bind the app's HTTP port to localhost only. nginx reaches it over the
       # Docker network (http://exsiem_backend), so it needs no host publish;

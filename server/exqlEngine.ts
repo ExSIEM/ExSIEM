@@ -85,6 +85,7 @@ import { createChildLogger } from "./logger";
 import { escapeLike } from "./storage";
 import { isSafeRegex } from "./customParserEngine";
 import { clickhouse, CH_RAW_TTL_DAYS } from "./clickhouseClient";
+import { canonicalIpVariants } from "./threatIntelHub";
 
 const CH_FANOUT_DAYS = parseInt(process.env.CH_FANOUT_DAYS ?? "30", 10);
 
@@ -4230,7 +4231,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   queryPlan.reason += `; WARNING: ${gapCold.remoteFilesFailed} remote cold object(s) could not be read — results may be incomplete`;
                 }
                 if (gapCold.remoteTruncated) {
-                  queryPlan.reason += `; WARNING: remote cold read truncated at the per-query file cap (COLD_REMOTE_MAX_FILES) — results may be incomplete`;
+                  queryPlan.reason += `; WARNING: remote cold read truncated at a per-query cap (COLD_REMOTE_MAX_FILES / COLD_REMOTE_MAX_TOTAL_BYTES) — results may be incomplete`;
                 }
               } catch (gapErr) {
                 log.warn(`cold-tier gap-fill after CH fan-out failed: ${String(gapErr)}`);
@@ -4325,7 +4326,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               const filesPruned = Math.max(0, cold.filesEligible - cold.filesScanned);
               const remoteWarn =
                 ((cold.remoteFilesFailed ?? 0) > 0 ? `; WARNING: ${cold.remoteFilesFailed} remote cold object(s) could not be read — results may be incomplete` : "") +
-                (cold.remoteTruncated ? `; WARNING: remote cold read truncated at the per-query file cap (COLD_REMOTE_MAX_FILES) — results may be incomplete` : "");
+                (cold.remoteTruncated ? `; WARNING: remote cold read truncated at a per-query cap (COLD_REMOTE_MAX_FILES / COLD_REMOTE_MAX_TOTAL_BYTES) — results may be incomplete` : "");
               queryPlan = {
                 tiers: ["hot_warm", "cold_parquet"],
                 reason: `time range crosses the ${fanoutBoundaryDays}d warm-retention boundary; ClickHouse off — using Parquet cold tier${filesPruned ? ` (${filesPruned} files pruned via column_stats/bloom)` : ""}${remoteWarn}`,
@@ -7128,15 +7129,40 @@ function filterTierRows(rows: any[], filters: Filter[]): any[] {
   });
 }
 
-async function applyIOCLookup(rows: any[], field: string, tenantId: string | null): Promise<any[]> {
+// Lookup keys for one IOC-comparable value, mirroring the LIVE matcher's
+// normalization (realtimePipeline refreshIocCache/processFlushBatch): everything is
+// compared LOWERCASED (domains, emails, hex hashes — the live cache lowercases every
+// entry regardless of type, including URLs, so URLs get the same treatment here; no
+// extra URL-specific canonicalization is invented), and IP values additionally match
+// under every canonical textual spelling (canonicalIpVariants — IPv6 has many
+// equal-value forms; invalid/non-IP input passes through unchanged, so this is a
+// cheap no-op for non-IP values).
+function iocLookupKeys(v: string): string[] {
+  const keys = new Set<string>([v.toLowerCase()]);
+  for (const k of canonicalIpVariants(v)) keys.add(k.toLowerCase());
+  return [...keys];
+}
+
+// Exported for tests (tests/exql-ioclookup-case.test.ts).
+export async function applyIOCLookup(rows: any[], field: string, tenantId: string | null): Promise<any[]> {
   const values = [...new Set(rows.map(r => r[field]).filter(Boolean).map(String))].slice(0, 500);
   if (values.length === 0) {
     return rows.map(r => ({ ...r, ioc_match: false, ioc_threat_level: null, ioc_type: null, ioc_confidence: null, ioc_source: null }));
   }
   try {
+    // Case-insensitive candidate fetch (audit F-007): the live matcher lowercases
+    // BOTH sides before comparing, but this lookup was byte-exact on the SQL
+    // inArray AND the Map keys — so an IOC stored as `EvilDomain.COM` (or a row
+    // value differing only in case / IPv6 spelling) fired in real-time detection
+    // yet silently missed in ExQL hunting: false negatives during investigations.
+    // Compare lower(value) against the lowercased row values plus their canonical
+    // IP variants. Bounded: ≤500 row values, ≤4 variants each; ioc_entries is
+    // tenant-scoped and moderate in size, so the lower() comparison is fine.
+    const queryKeys = [...new Set(values.flatMap(iocLookupKeys))];
+    const valueLower = sql<string>`lower(${iocEntries.value})`;
     const iocWhere = tenantId
-      ? and(eq(iocEntries.tenantId, tenantId), eq(iocEntries.isActive, true), inArray(iocEntries.value, values))
-      : and(eq(iocEntries.isActive, true), inArray(iocEntries.value, values));
+      ? and(eq(iocEntries.tenantId, tenantId), eq(iocEntries.isActive, true), inArray(valueLower, queryKeys))
+      : and(eq(iocEntries.isActive, true), inArray(valueLower, queryKeys));
     const matches: Array<{ value: string; threatLevel: string | null; type: string | null; confidence: number | null; source: string | null }> = await db.select({
       value: iocEntries.value,
       threatLevel: iocEntries.threatLevel,
@@ -7144,10 +7170,23 @@ async function applyIOCLookup(rows: any[], field: string, tenantId: string | nul
       confidence: iocEntries.confidence,
       source: iocEntries.source,
     }).from(iocEntries).where(iocWhere);
-    const iocMap = new Map(matches.map(m => [m.value, m]));
+    // Index each matched IOC under every canonical lowercased spelling of ITS
+    // stored value — same shape as the live cache, which indexes IP IOCs under all
+    // canonicalIpVariants and everything else under its single lowercased key.
+    const iocMap = new Map<string, (typeof matches)[number]>();
+    for (const m of matches) {
+      for (const k of iocLookupKeys(String(m.value))) if (!iocMap.has(k)) iocMap.set(k, m);
+    }
     return rows.map(r => {
       const val = String(r[field] ?? "");
-      const ioc = iocMap.get(val);
+      let ioc = val ? iocMap.get(val.toLowerCase()) : undefined;
+      if (!ioc && val) {
+        // IPv6 row value spelled differently from every indexed variant of the
+        // stored IOC (e.g. row expanded, IOC compressed): try the row's own
+        // canonical variants — mirrors the live matcher where variant expansion
+        // guarantees the two sides meet on the compressed RFC 5952 form.
+        for (const k of iocLookupKeys(val)) { ioc = iocMap.get(k); if (ioc) break; }
+      }
       return {
         ...r,
         ioc_match: !!ioc,

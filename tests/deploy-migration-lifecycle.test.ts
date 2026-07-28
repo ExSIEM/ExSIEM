@@ -1,0 +1,89 @@
+/**
+ * Deployment paths must all bootstrap and migrate the database (audit F-001/F-002).
+ *
+ * What went wrong before:
+ *  - The production Docker image carries only dist/ + production deps — no
+ *    drizzle-kit, no shared/schema.ts, no migrations/ — and neither compose file
+ *    had a migration step, so the documented Docker Quick Start booted the app
+ *    against an EMPTY database (boot-time patches only ALTER existing tables).
+ *  - `db:push`/`db:migrate` ended at `drizzle-kit push`, which never executes
+ *    migrations/*.sql — so npm/update/Docker installs silently skipped every
+ *    supplemental index/table and drifted from fresh bare-metal installs.
+ *  - Observed while fixing: drizzle-kit push can CRASH (TTY prompt in a
+ *    non-interactive shell) and still EXIT 0 — so push success cannot be
+ *    trusted without verifying the schema actually landed.
+ *
+ * The fixed lifecycle, pinned here:
+ *  - both compose files define a one-shot `migrate` service built from the
+ *    builder stage, and the app waits for service_completed_successfully;
+ *  - tools/db-push.cjs verifies sentinel tables exist after push and then
+ *    chains tools/apply-sql-migrations.cjs (ledger table schema_migrations,
+ *    0000_ baseline skipped, CONCURRENTLY files run outside a transaction,
+ *    non-zero exit on failure);
+ *  - install.sh runs supplemental SQL on fresh installs (dying on failure)
+ *    and its update helper runs `npm run db:migrate` un-silenced.
+ *
+ * The full chain was executed against a real empty PostgreSQL database while
+ * building this (129 tables created, 16 supplemental files applied + ledgered,
+ * idempotent re-run all "up-to-date") — these source invariants keep the wiring
+ * from regressing.
+ *
+ * Run: npx tsx tests/deploy-migration-lifecycle.test.ts
+ */
+import { readFileSync } from "fs";
+import { fileURLToPath } from "url";
+import { dirname, join } from "path";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const root = join(__dirname, "..");
+
+let passed = 0, failed = 0;
+function ok(cond: boolean, msg: string) {
+  if (cond) { passed++; console.log(`  ✓ ${msg}`); }
+  else { failed++; console.log(`  ✗ FAIL: ${msg}`); }
+}
+
+console.log("docker-compose.yml: one-shot migrate service gates the app");
+for (const file of ["docker-compose.yml", "deploy/docker-compose.yml"]) {
+  const y = readFileSync(join(root, file), "utf8");
+  ok(/^\s{2}migrate:\s*$/m.test(y), `${file}: defines a migrate service`);
+  ok(/migrate:[\s\S]*?target:\s*builder/.test(y), `${file}: migrate builds the builder stage (has drizzle-kit + schema + migrations)`);
+  ok(/migrate:[\s\S]*?command:\s*\["node",\s*"tools\/db-push\.cjs",\s*"--force"\]/.test(y),
+    `${file}: migrate runs tools/db-push.cjs --force (unattended, no TTY)`);
+  ok(/migrate:[\s\S]*?condition:\s*service_healthy/.test(y), `${file}: migrate waits for healthy postgres`);
+  ok(/exsiem[\s\S]*?migrate:\s*\n\s*condition:\s*service_completed_successfully/.test(y),
+    `${file}: app waits for migrate to complete successfully`);
+}
+
+console.log("tools/db-push.cjs: verified push + chained supplemental migrations");
+const dbPush = readFileSync(join(root, "tools/db-push.cjs"), "utf8");
+ok(/to_regclass/.test(dbPush) && /SENTINELS/.test(dbPush),
+  "db-push verifies sentinel tables actually exist after drizzle-kit push (push can crash and still exit 0)");
+ok(/apply-sql-migrations\.cjs/.test(dbPush), "db-push chains apply-sql-migrations after a verified push");
+ok(/process\.exit\(mig\.status == null \? 1 : mig\.status\)/.test(dbPush),
+  "a supplemental-migration failure fails the whole db:push/db:migrate command");
+
+console.log("tools/apply-sql-migrations.cjs: ledgered, idempotent, CONCURRENTLY-safe");
+const applier = readFileSync(join(root, "tools/apply-sql-migrations.cjs"), "utf8");
+ok(/CREATE TABLE IF NOT EXISTS schema_migrations/.test(applier), "records applied files in a schema_migrations ledger");
+ok(/checksum/.test(applier) && /sha256/.test(applier), "ledger entries carry content checksums (changed file → re-applied)");
+ok(/\^0000_/.test(applier), "skips drizzle's 0000_ baseline dump (push already created the schema)");
+ok(/CONCURRENTLY/.test(applier) && /splitStatements/.test(applier),
+  "CONCURRENTLY files run statement-by-statement outside a transaction block");
+ok(/server", "migrations"/.test(applier) || /server\/migrations/.test(applier),
+  "applies server/migrations/ as well as migrations/");
+
+console.log("package.json: db scripts route through the full chain");
+const pkg = readFileSync(join(root, "package.json"), "utf8");
+ok(/"db:migrate":\s*"node tools\/db-push\.cjs"/.test(pkg), "db:migrate runs the verified chain");
+ok(/"db:push":\s*"node tools\/db-push\.cjs"/.test(pkg), "db:push runs the verified chain");
+
+console.log("install.sh: fresh installs fail on migration errors; updates migrate un-silenced");
+const install = readFileSync(join(root, "install.sh"), "utf8");
+ok(/die "\$\{_mig_failed\} migration file\(s\) failed/.test(install),
+  "fresh install DIES when a supplemental migration fails (no more schema-drift-by-warning)");
+ok(/npm run db:migrate/.test(install) && !/npx drizzle-kit push 2>\/dev\/null/.test(install),
+  "update helper runs npm run db:migrate with visible output (raw silenced drizzle-kit push is gone)");
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed > 0) process.exit(1);

@@ -471,21 +471,34 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
               await tx.execute(sql`UPDATE alerts SET offense_id = ${existingId} WHERE id = ${alert.id}`);
               for (const k of keys) stitchIndex.set(k, { offenseId: existingId, lastSeen: now });
             };
+            // Query shape (audit F-003): drive from the SMALL set of recent open
+            // offenses and probe each via the idx_alerts_offense_id index, instead
+            // of joining the huge alerts table on `source_log_ids && …` — Postgres
+            // cannot estimate text[] && selectivity and, under LIMIT 1, preferred a
+            // full seq scan of alerts (measured 139 ms vs 13 ms at 600k alerts,
+            // up to 400×/min INSIDE this advisory lock). ORDER BY last_updated
+            // makes the pick deterministic (most-recent) as a bonus.
             if (stPrimaryLogId) {
               await tx.execute(sql`SELECT pg_advisory_xact_lock(${stitchAdvisoryLock(`offense:${stTenant}:log:${stPrimaryLogId}`)})`);
               const s = await tx.execute(sql`
-                SELECT o.id FROM offenses o JOIN alerts a ON a.offense_id = o.id
-                WHERE o.tenant_id = ${stTenant} AND a.source_log_ids && ${sql`ARRAY[${stPrimaryLogId}]::text[]`}
-                  AND o.status IN ('open','investigating') AND o.last_updated >= NOW() - INTERVAL '15 minutes' LIMIT 1`);
+                SELECT o.id FROM offenses o
+                WHERE o.tenant_id = ${stTenant}
+                  AND o.status IN ('open','investigating') AND o.last_updated >= NOW() - INTERVAL '15 minutes'
+                  AND EXISTS (SELECT 1 FROM alerts a WHERE a.offense_id = o.id
+                    AND a.source_log_ids && ${sql`ARRAY[${stPrimaryLogId}]::text[]`})
+                ORDER BY o.last_updated DESC LIMIT 1`);
               const sr = (s as any).rows ?? (s as any) ?? [];
               if (sr.length > 0) { await linkToExisting(sr[0].id); return [null]; }
             }
             if (alert.correlationRuleId) {
               await tx.execute(sql`SELECT pg_advisory_xact_lock(${stitchAdvisoryLock(`offense:${stTenant}:${alert.correlationRuleId}`)})`);
               const e = await tx.execute(sql`
-                SELECT o.id FROM offenses o JOIN alerts a ON a.offense_id = o.id
-                WHERE o.tenant_id = ${stTenant} AND a.correlation_rule_id = ${alert.correlationRuleId}
-                  AND o.status IN ('open','investigating') AND o.last_updated >= NOW() - INTERVAL '24 hours' LIMIT 1`);
+                SELECT o.id FROM offenses o
+                WHERE o.tenant_id = ${stTenant}
+                  AND o.status IN ('open','investigating') AND o.last_updated >= NOW() - INTERVAL '24 hours'
+                  AND EXISTS (SELECT 1 FROM alerts a WHERE a.offense_id = o.id
+                    AND a.correlation_rule_id = ${alert.correlationRuleId})
+                ORDER BY o.last_updated DESC LIMIT 1`);
               const er = (e as any).rows ?? (e as any) ?? [];
               if (er.length > 0) { await linkToExisting(er[0].id); return [null]; }
             }

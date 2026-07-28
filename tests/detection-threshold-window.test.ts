@@ -108,16 +108,26 @@ console.log("\n=== source invariants: the engine matches ===");
 {
   const src = read("server/realtimePipeline.ts");
   const fn = src.slice(src.indexOf("export async function fireIfThresholdMet"), src.indexOf("export async function fireIfThresholdMet") + 9500);
-  ok(/const countWindowStart = new Date\(\(Number\.isNaN\(evtMs\) \? Date\.now\(\) : evtMs\) - rule\.timeWindowMs\)/.test(fn),
+  // The anchor is hoisted into a single `evtAnchorMs` (shared by the count window
+  // AND the per-group cooldown): pin all three steps — event-time source, NaN→now
+  // fallback, and the count window derived from the anchor — so reverting any one
+  // (e.g. back to a wall-clock `Date.now()` anchor) fails this assertion.
+  ok(/const evtMs = new Date\(\(log as any\)\.timestamp \?\? Date\.now\(\)\)\.getTime\(\)/.test(fn)
+    && /const evtAnchorMs = Number\.isNaN\(evtMs\) \? Date\.now\(\) : evtMs;/.test(fn)
+    && /const countWindowStart = new Date\(evtAnchorMs - rule\.timeWindowMs\)/.test(fn),
     "count window anchored to the log's event time (with now fallback)");
   ok(/fetchThresholdCandidates\(tenantId, countWindowStart, evtEnd/.test(fn), "the candidate count fetch uses the event-time window (countWindowStart..evtEnd)");
   ok(/const windowStart = new Date\(Date\.now\(\) - rule\.timeWindowMs\)/.test(fn),
     "the wall-clock windowStart is retained for the last_triggered cooldown");
   ok(/last_triggered < \$\{windowStart\}/.test(fn), "last_triggered cooldown still uses the wall-clock window");
-  // The grouped path now resolves the group value from a column OR the payload and
-  // FAILS CLOSED (return) when it can't be attributed — never a tenant-wide count.
-  ok(/groupVal = resolveEntryField\(log, rule\.groupByField\);\s*\n\s*if \(!groupVal\) return;/.test(fn),
+  // The grouped path now resolves the group value from a column OR the payload —
+  // via resolveGroupKey, the case-folded wrapper over resolveEntryField (so group
+  // counting agrees with the case-insensitive condition matcher) — and FAILS CLOSED
+  // (return) when it can't be attributed: never a tenant-wide count.
+  ok(/groupVal = resolveGroupKey\(log, rule\.groupByField\);[^\n]*\n\s*if \(!groupVal\) return;/.test(fn),
     "a grouped rule with an unresolvable group value returns (skips) instead of counting tenant-wide");
+  ok(/export function resolveGroupKey\(entry: any, field: string\): string \{\s*\n\s*return resolveEntryField\(entry, field\)\.toLowerCase\(\);/.test(src),
+    "resolveGroupKey is the case-folded resolveEntryField (group key can't be split by case rotation)");
 }
 
 console.log(`\n=== detection-threshold-window: ${passed} passed, ${failed} failed ===`);

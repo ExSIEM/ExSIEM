@@ -55,15 +55,15 @@ type RawLogMessage struct {
 }
 
 type DetectionMessage struct {
-	TenantID    string   `json:"tenantId"`
-	RuleID      string   `json:"ruleId"`
-	RuleName    string   `json:"ruleName"`
-	Severity    string   `json:"severity"`
-	MitreTag    string   `json:"mitreTag"`
-	Description string   `json:"description"`
+	TenantID     string   `json:"tenantId"`
+	RuleID       string   `json:"ruleId"`
+	RuleName     string   `json:"ruleName"`
+	Severity     string   `json:"severity"`
+	MitreTag     string   `json:"mitreTag"`
+	Description  string   `json:"description"`
 	InvolvedLogs []string `json:"involvedLogs"`
-	SourceIPs   []string `json:"sourceIps"`
-	TriggeredAt string   `json:"triggeredAt"`
+	SourceIPs    []string `json:"sourceIps"`
+	TriggeredAt  string   `json:"triggeredAt"`
 }
 
 // maxRawLineBytes bounds the raw log line we retain per row. A Kafka message may
@@ -139,23 +139,23 @@ func (p *processor) processMessage(msg kafka.Message) {
 	// Build ClickHouse row
 	id := uuid.New().String()
 	row := writer.LogRow{
-		ID:         id,
-		TenantID:   raw.TenantID,
-		Timestamp:  parsed.Timestamp,
-		Source:     parsed.Source,
-		Level:      parsed.Level,
-		Category:   parsed.Category,
-		Message:    parsed.Message,
-		SourceIP:   parsed.SourceIP,
-		DestIP:     parsed.DestIP,
-		Port:       uint16(parsed.Port),
-		Protocol:   parsed.Protocol,
-		Action:     parsed.Action,
-		User:       parsed.User,
-		Hostname:   parsed.Hostname,
+		ID:          id,
+		TenantID:    raw.TenantID,
+		Timestamp:   parsed.Timestamp,
+		Source:      parsed.Source,
+		Level:       parsed.Level,
+		Category:    parsed.Category,
+		Message:     parsed.Message,
+		SourceIP:    parsed.SourceIP,
+		DestIP:      parsed.DestIP,
+		Port:        uint16(parsed.Port),
+		Protocol:    parsed.Protocol,
+		Action:      parsed.Action,
+		User:        parsed.User,
+		Hostname:    parsed.Hostname,
 		Application: parsed.Application,
-		RawLine:    truncateUTF8(raw.Line, maxRawLineBytes),
-		ParserUsed: parsed.ParserUsed,
+		RawLine:     truncateUTF8(raw.Line, maxRawLineBytes),
+		ParserUsed:  parsed.ParserUsed,
 	}
 
 	// Apply AI classification if sampled
@@ -177,15 +177,15 @@ func (p *processor) processMessage(msg kafka.Message) {
 	if len(detections) > 0 {
 		severity, techniqueID, ruleName := mitre.HighestSeverity(detections)
 		detection := DetectionMessage{
-			TenantID:    raw.TenantID,
-			RuleID:      "mitre-" + techniqueID,
-			RuleName:    ruleName,
-			Severity:    severity,
-			MitreTag:    techniqueID,
-			Description: fmt.Sprintf("MITRE %s detected: %s", techniqueID, ruleName),
+			TenantID:     raw.TenantID,
+			RuleID:       "mitre-" + techniqueID,
+			RuleName:     ruleName,
+			Severity:     severity,
+			MitreTag:     techniqueID,
+			Description:  fmt.Sprintf("MITRE %s detected: %s", techniqueID, ruleName),
 			InvolvedLogs: []string{id},
-			SourceIPs:   nonEmpty(parsed.SourceIP),
-			TriggeredAt: time.Now().UTC().Format(time.RFC3339),
+			SourceIPs:    nonEmpty(parsed.SourceIP),
+			TriggeredAt:  time.Now().UTC().Format(time.RFC3339),
 		}
 		p.publishDetection(detection)
 		statDetected.Add(1)

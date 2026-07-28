@@ -74,9 +74,10 @@ export interface ColdSearchResult {
    */
   remoteBytesFetched?: number;
   /**
-   * True when eligible remote objects went unread because the per-query cap
-   * (COLD_REMOTE_MAX_FILES) was hit — the answer is PARTIAL. Distinct from
-   * `truncated`, which means the row `limit` was reached.
+   * True when eligible remote objects went unread because a per-query cap
+   * (COLD_REMOTE_MAX_FILES file count, or COLD_REMOTE_MAX_TOTAL_BYTES transfer
+   * budget) was hit — the answer is PARTIAL. Distinct from `truncated`, which
+   * means the row `limit` was reached.
    */
   remoteTruncated?: boolean;
 }
@@ -230,6 +231,22 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
     let remoteBytes: Buffer | null = null; // set for remote refs
     if (isRemote) {
       if (remoteFetched >= remoteMaxFiles) { remoteSkippedOverCap++; continue; }
+      // Per-query TOTAL transfer budget: once crossed, no further remote
+      // objects are fetched. Surfaced exactly like the file-count cap
+      // (remoteTruncated) — a partial answer must never look complete.
+      if (remoteBytesFetched >= REMOTE_MAX_TOTAL_BYTES) { remoteSkippedOverCap++; continue; }
+      // Per-object byte ceiling, checked BEFORE any transfer using the size
+      // recorded at write time. Remote objects are buffered fully, so a single
+      // oversized/compromised object could otherwise OOM the search worker.
+      // Counted as a FAILED remote read (like an unreachable object), so the
+      // result honestly reports it. logStorageService re-checks against the
+      // backend's own size metadata (S3 Content-Length, GCS metadata) in case
+      // the ref row under-reports.
+      const knownSize = Number((ref as any).fileSizeBytes ?? 0);
+      if (knownSize > REMOTE_MAX_OBJECT_BYTES) {
+        clog.warn(`ref ${ref.id} is ${knownSize} bytes — over COLD_REMOTE_MAX_OBJECT_BYTES (${REMOTE_MAX_OBJECT_BYTES}), NOT downloaded — results may be incomplete`);
+        remoteFailed++; continue;
+      }
       const bucket = await resolveBucketRow((ref as any).bucketId);
       if (!bucket) {
         clog.warn(`ref ${ref.id} has backend=${backend} but its bucket row is missing — skipping`);
@@ -314,7 +331,7 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
   if (remoteSkippedOverCap > 0) {
     // Never let a cap truncate silently — a partial cold answer that looks
     // complete is the failure mode this whole tier is supposed to avoid.
-    clog.warn(`cold tier: ${remoteSkippedOverCap} remote object(s) NOT read — per-query cap of ${remoteMaxFiles} reached (raise COLD_REMOTE_MAX_FILES); results are PARTIAL`);
+    clog.warn(`cold tier: ${remoteSkippedOverCap} remote object(s) NOT read — per-query cap reached (${remoteMaxFiles} files / ${REMOTE_MAX_TOTAL_BYTES} total bytes; raise COLD_REMOTE_MAX_FILES / COLD_REMOTE_MAX_TOTAL_BYTES); results are PARTIAL`);
   }
   if (bloomPruned > 0) {
     clog.info(`bloom pruned ${bloomPruned}/${refs.length} files for text="${input.textContains}"`);
@@ -415,6 +432,22 @@ const REMOTE_MAX_FILES_DEFAULT = (() => {
     clog.warn(`COLD_REMOTE_MAX_FILES=${n} exceeds the 5000 ceiling — using 5000`);
   }
   return Number.isFinite(n) && n > 0 ? n : 200;
+})();
+
+// Per-object byte ceiling for remote cold objects (COLD_REMOTE_MAX_FILES caps
+// COUNT only — without a byte cap one huge object could still OOM a search
+// worker). Checked against the ref row's recorded size before the download;
+// logStorageService enforces the same env against backend metadata + the
+// actual streamed bytes as defense-in-depth.
+const REMOTE_MAX_OBJECT_BYTES = (() => {
+  const n = parseInt(process.env.COLD_REMOTE_MAX_OBJECT_BYTES ?? "", 10);
+  return Number.isFinite(n) && n > 0 ? n : 268_435_456; // 256 MB
+})();
+
+// Per-query TOTAL transfer budget across all remote objects for one search.
+const REMOTE_MAX_TOTAL_BYTES = (() => {
+  const n = parseInt(process.env.COLD_REMOTE_MAX_TOTAL_BYTES ?? "", 10);
+  return Number.isFinite(n) && n > 0 ? n : 2_147_483_648; // 2 GB
 })();
 
 /**

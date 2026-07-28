@@ -57,7 +57,50 @@ async function main() {
     console.error(`[db:push] failed to launch drizzle-kit: ${res.error.message}`);
     process.exit(1);
   }
-  process.exit(res.status == null ? 1 : res.status);
+  if (res.status !== 0) {
+    process.exit(res.status == null ? 1 : res.status);
+  }
+
+  // drizzle-kit push can CRASH and still exit 0 (observed: its interactive
+  // rename-conflict prompt throws "Interactive prompts require a TTY" in
+  // non-TTY environments — Docker, CI — and the process exits 0 having pushed
+  // NOTHING). Exit codes alone therefore cannot be trusted; verify the schema
+  // actually landed by probing sentinel tables before declaring success.
+  const SENTINELS = ["users", "tenants", "security_logs", "alerts", "offenses"];
+  const verify = new Client({ connectionString: url });
+  try {
+    await verify.connect();
+    for (const t of SENTINELS) {
+      const r = await verify.query("SELECT to_regclass($1) AS reg", [`public.${t}`]);
+      if (!r.rows[0] || r.rows[0].reg == null) {
+        console.error(`[db:push] VERIFY FAILED: expected table "${t}" does not exist after drizzle-kit push.`);
+        console.error("[db:push] drizzle-kit likely hit a non-fatal-looking error (e.g. a TTY prompt in a non-interactive shell). Inspect its output above.");
+        process.exit(1);
+      }
+    }
+    console.log("[db:push] schema verified (sentinel tables present)");
+  } catch (err) {
+    console.error(`[db:push] schema verification failed: ${err && err.message ? err.message : String(err)}`);
+    process.exit(1);
+  } finally {
+    await verify.end().catch(() => {});
+  }
+
+  // Schema push succeeded — now apply the supplemental SQL migrations
+  // (migrations/*.sql + server/migrations/*.sql). drizzle-kit only diffs
+  // shared/schema.ts; the DDL that lives in migration files never runs unless
+  // this step does, which is how Docker/npm/update installs drifted from
+  // fresh bare-metal installs (audit F-002). Failure fails the whole command:
+  // a half-migrated database must not report success to automation.
+  const mig = spawnSync(process.execPath, [require("node:path").join(__dirname, "apply-sql-migrations.cjs")], {
+    stdio: "inherit",
+    env: process.env,
+  });
+  if (mig.error) {
+    console.error(`[db:push] failed to launch apply-sql-migrations: ${mig.error.message}`);
+    process.exit(1);
+  }
+  process.exit(mig.status == null ? 1 : mig.status);
 }
 
 main().catch((err) => {

@@ -605,7 +605,7 @@
     "line": "{\"timestamp\":\"2026-07-02T14:23:11.123456-0700\",\"flow_id\":991,\"event_type\":\"alert\",\"src_ip\":\"192.168.1.100\",\"src_port\":45123,\"dest_ip\":\"203.0.113.5\",\"dest_port\":80,\"proto\":\"TCP\",\"alert\":{\"action\":\"allowed\",\"signature\":\"ET MALWARE Cobalt Strike Beacon\",\"severity\":1}}",
     "wantSourceIp": "192.168.1.100",
     "wantFields": {
-      "destIp": "203.0.113.5",
+      "destinationIp": "203.0.113.5",
       "port": 80
     }
   },
@@ -614,7 +614,7 @@
     "line": "{\"timestamp\":\"2026-07-02T14:24:00Z\",\"flow_id\":992,\"event_type\":\"alert\",\"src_ip\":\"10.9.9.9\",\"dest_ip\":\"10.8.8.8\",\"dest_port\":22,\"proto\":\"TCP\",\"alert\":{\"signature\":\"ET INFO Session Traffic\",\"severity\":3}}",
     "wantSourceIp": "10.9.9.9",
     "wantFields": {
-      "destIp": "10.8.8.8",
+      "destinationIp": "10.8.8.8",
       "port": 22
     }
   }

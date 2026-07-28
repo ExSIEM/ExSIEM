@@ -7,26 +7,26 @@ import (
 )
 
 type Config struct {
-	KafkaBrokers    []string
-	KafkaGroupID    string
-	ClickHouseURL   string
-	ClickHouseUser  string
-	ClickHousePass  string
-	ClickHouseDB    string
-	OllamaURL       string
-	OllamaModel     string
-	WorkerCount     int
-	BatchSize       int
-	BatchFlushMs    int
-	AIBatchSize     int
-	AISampleRate    float64
-	LogLevel        string
+	KafkaBrokers   []string
+	KafkaGroupID   string
+	ClickHouseURL  string
+	ClickHouseUser string
+	ClickHousePass string
+	ClickHouseDB   string
+	OllamaURL      string
+	OllamaModel    string
+	WorkerCount    int
+	BatchSize      int
+	BatchFlushMs   int
+	AIBatchSize    int
+	AISampleRate   float64
+	LogLevel       string
 	// PuntTopic, when non-empty, enables the fidelity-preserving punt lane:
 	// lines this processor's format parsers cannot claim (ParserUsed=="raw")
 	// are forwarded to this Kafka topic for the Node side's full vendor chain
 	// (3,864 parsers + custom parsers + AI promotion) instead of being stored
 	// as raw. Empty (default) keeps the historical store-raw behavior.
-	PuntTopic       string
+	PuntTopic string
 }
 
 func Load() *Config {

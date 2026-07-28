@@ -16,28 +16,28 @@ import (
 
 // LogRow is one row to insert into ClickHouse security_logs.
 type LogRow struct {
-	ID              string
-	TenantID        string
-	Timestamp       time.Time
-	Source          string
-	Level           string
-	Category        string
-	Message         string
-	SourceIP        string
-	DestIP          string
-	Port            uint16
-	Protocol        string
-	Action          string
-	User            string
-	Hostname        string
-	Application     string
-	RawLine         string
-	ParserUsed      string
-	AIThreatScore   float32
-	AICategory      string
+	ID               string
+	TenantID         string
+	Timestamp        time.Time
+	Source           string
+	Level            string
+	Category         string
+	Message          string
+	SourceIP         string
+	DestIP           string
+	Port             uint16
+	Protocol         string
+	Action           string
+	User             string
+	Hostname         string
+	Application      string
+	RawLine          string
+	ParserUsed       string
+	AIThreatScore    float32
+	AICategory       string
 	AIMitreTechnique string
-	AIConfidence    float32
-	AIAction        string
+	AIConfidence     float32
+	AIAction         string
 }
 
 // BatchWriter accumulates rows and flushes to ClickHouse in batches.
@@ -100,11 +100,11 @@ func NewBatchWriter(dsn, cfgUser, cfgPass, cfgDB string, flushSize int, flushTim
 			Username: user,
 			Password: pass,
 		},
-		Settings: insertSettings,
-		Compression: &clickhouse.Compression{Method: clickhouse.CompressionLZ4},
-		MaxOpenConns:     8,
-		MaxIdleConns:     4,
-		ConnMaxLifetime:  time.Hour,
+		Settings:        insertSettings,
+		Compression:     &clickhouse.Compression{Method: clickhouse.CompressionLZ4},
+		MaxOpenConns:    8,
+		MaxIdleConns:    4,
+		ConnMaxLifetime: time.Hour,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("clickhouse open: %w", err)

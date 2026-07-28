@@ -17,7 +17,7 @@ import (
 )
 
 var (
-	reCiscoFac   = regexp.MustCompile(`%(\w+)-(\d)-([\w_]+):\s*(.*)`)
+	reCiscoFac = regexp.MustCompile(`%(\w+)-(\d)-([\w_]+):\s*(.*)`)
 	// Cisco category by facility/mnemonic family, mirroring Node parseCiscoSyslog.
 	// The Go port left category "network" and only ever flipped to "firewall" on a
 	// keyword, so SEC/AAA auth, BGP/OSPF routing and LINK link-state events were all
@@ -28,11 +28,11 @@ var (
 	reCiscoRouteFac = regexp.MustCompile(`^(BGP|OSPF|EIGRP|ISIS|RIP)`)
 	reCiscoLinkFac  = regexp.MustCompile(`^(LINK|LINE|ETHER|IF|PORT)`)
 	reCiscoFwMsg    = regexp.MustCompile(`(?i)deny|drop|teardown`)
-	reAsaConn    = regexp.MustCompile(`\bfor\s+\w+:([\d.]+)/(\d+).*?\bto\s+\w+:([\d.]+)/(\d+)`)
-	reFtdKV      = regexp.MustCompile(`\b(SrcIP|DstIP|SrcPort|DstPort|Protocol):\s*([^,\s]+)`)
-	reCiscoUser  = regexp.MustCompile(`\bUser\s*<([^>]+)>|\[user:\s*([^\]]+)\]|\buser\s*=\s*([\w.@\\-]+)`)
-	reCiscoUsrIP = regexp.MustCompile(`\buser\s+IP\s*=?\s*<?(\d{1,3}(?:\.\d{1,3}){3})>?|\bIP\s*<(\d{1,3}(?:\.\d{1,3}){3})>`)
-	reIPv4Find   = regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`)
+	reAsaConn       = regexp.MustCompile(`\bfor\s+\w+:([\d.]+)/(\d+).*?\bto\s+\w+:([\d.]+)/(\d+)`)
+	reFtdKV         = regexp.MustCompile(`\b(SrcIP|DstIP|SrcPort|DstPort|Protocol):\s*([^,\s]+)`)
+	reCiscoUser     = regexp.MustCompile(`\bUser\s*<([^>]+)>|\[user:\s*([^\]]+)\]|\buser\s*=\s*([\w.@\\-]+)`)
+	reCiscoUsrIP    = regexp.MustCompile(`\buser\s+IP\s*=?\s*<?(\d{1,3}(?:\.\d{1,3}){3})>?|\bIP\s*<(\d{1,3}(?:\.\d{1,3}){3})>`)
+	reIPv4Find      = regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`)
 
 	reAuthHdr    = regexp.MustCompile(`^\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+(\S+)\s+(\S+?)(?:\[\d+\])?:\s+(.*)$`)
 	reAuthFrom   = regexp.MustCompile(`\bfrom\s+(\d{1,3}(?:\.\d{1,3}){3})`)

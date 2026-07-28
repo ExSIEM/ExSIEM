@@ -1871,13 +1871,18 @@ export async function createOffenseFromAlert(alert: any, tenantId: string, log: 
 
       if (primaryLogId) {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(${advisoryLock(`offense:${tenantId}:log:${primaryLogId}`)})`);
+        // Query shape (audit F-003): drive from the SMALL set of recent open
+        // offenses and probe each through idx_alerts_offense_id — the old
+        // `JOIN alerts … && … LIMIT 1` shape seq-scanned alerts (Postgres
+        // cannot estimate text[] && selectivity; 139 ms vs 13 ms at 600k).
         const stitched = await tx.execute(sql`
           SELECT o.id FROM offenses o
-          JOIN alerts a ON a.offense_id = o.id
           WHERE o.tenant_id     = ${tenantId}
-            AND a.source_log_ids && ${sql`ARRAY[${primaryLogId}]::text[]`}
             AND o.status IN ('open', 'investigating')
             AND o.last_updated  >= NOW() - INTERVAL '15 minutes'
+            AND EXISTS (SELECT 1 FROM alerts a WHERE a.offense_id = o.id
+              AND a.source_log_ids && ${sql`ARRAY[${primaryLogId}]::text[]`})
+          ORDER BY o.last_updated DESC
           LIMIT 1
         `);
         const stitchedRows = (stitched as any).rows ?? (stitched as any) ?? [];
@@ -1895,11 +1900,12 @@ export async function createOffenseFromAlert(alert: any, tenantId: string, log: 
         await tx.execute(sql`SELECT pg_advisory_xact_lock(${lockKey})`);
         const existing = await tx.execute(sql`
           SELECT o.id FROM offenses o
-          JOIN alerts a ON a.offense_id = o.id
           WHERE o.tenant_id     = ${tenantId}
-            AND a.correlation_rule_id = ${alert.correlationRuleId}
             AND o.status IN ('open', 'investigating')
             AND o.last_updated  >= NOW() - INTERVAL '24 hours'
+            AND EXISTS (SELECT 1 FROM alerts a WHERE a.offense_id = o.id
+              AND a.correlation_rule_id = ${alert.correlationRuleId})
+          ORDER BY o.last_updated DESC
           LIMIT 1
         `);
         const existingRows = (existing as any).rows ?? (existing as any) ?? [];

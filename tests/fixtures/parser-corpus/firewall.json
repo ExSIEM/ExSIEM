@@ -701,7 +701,7 @@
     "line": "LEEF:2.0|Lancope|StealthWatch|1.0|41|^|src=203.0.113.7^dst=10.1.1.9^usrName=admin^proto=tcp^dstPort=443",
     "wantSourceIp": "203.0.113.7",
     "wantFields": {
-      "destIp": "10.1.1.9",
+      "destinationIp": "10.1.1.9",
       "user": "admin",
       "port": 443
     }
@@ -711,7 +711,7 @@
     "line": "LEEF:2.0|IBM|QRadar|1.0|99|x09|src=198.51.100.4\tdst=10.2.2.2\tusrName=svc\tdstPort=22",
     "wantSourceIp": "198.51.100.4",
     "wantFields": {
-      "destIp": "10.2.2.2",
+      "destinationIp": "10.2.2.2",
       "user": "svc",
       "port": 22
     }
@@ -721,7 +721,7 @@
     "line": "LEEF:1.0|Vend|Prod|1.0|5|src=203.0.113.13|dst=10.6.6.6|usrName=trinity|dstPort=3389",
     "wantSourceIp": "203.0.113.13",
     "wantFields": {
-      "destIp": "10.6.6.6",
+      "destinationIp": "10.6.6.6",
       "user": "trinity",
       "port": 3389
     }

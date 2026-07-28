@@ -49,6 +49,49 @@ interface StorageWriteResult {
   bucketId?: string;
 }
 
+// Per-object byte ceiling for remote (S3/GCS/MinIO) object reads. Remote
+// objects are buffered fully before decode, so without a cap a single
+// malformed/oversized/compromised object could OOM the process — a
+// tenant-triggerable availability issue. Checked against the backend's OWN
+// size metadata (GCS file metadata, S3 Content-Length) BEFORE buffering, and
+// re-enforced on actual streamed bytes for S3 responses that omit or lie
+// about Content-Length. Keep in lockstep with coldTierQuery's pre-download
+// check against the ref row's recorded size.
+const REMOTE_MAX_OBJECT_BYTES = (() => {
+  const n = parseInt(process.env.COLD_REMOTE_MAX_OBJECT_BYTES ?? "", 10);
+  return Number.isFinite(n) && n > 0 ? n : 268_435_456; // 256 MB
+})();
+
+/**
+ * Buffer an HTTP response body while enforcing REMOTE_MAX_OBJECT_BYTES.
+ * The declared Content-Length is checked first so an honestly-huge object is
+ * rejected before a single body byte is read; the streamed count catches a
+ * chunked/absent/lying Content-Length. Throwing here surfaces through the
+ * caller's existing remote-read failure path (remoteFilesFailed + warning).
+ */
+async function bufferResponseCapped(response: Response, objectKey: string): Promise<Buffer> {
+  const declared = Number(response.headers.get("content-length") ?? NaN);
+  if (Number.isFinite(declared) && declared > REMOTE_MAX_OBJECT_BYTES) {
+    try { await response.body?.cancel(); } catch {}
+    throw new Error(`remote object ${objectKey} is ${declared} bytes — exceeds COLD_REMOTE_MAX_OBJECT_BYTES (${REMOTE_MAX_OBJECT_BYTES}); refusing to buffer`);
+  }
+  if (!response.body) return Buffer.from(await response.arrayBuffer());
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > REMOTE_MAX_OBJECT_BYTES) {
+      try { await reader.cancel(); } catch {}
+      throw new Error(`remote object ${objectKey} exceeded COLD_REMOTE_MAX_OBJECT_BYTES (${REMOTE_MAX_OBJECT_BYTES}) mid-download — aborted`);
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks);
+}
+
 export class LogStorageService {
   private storage: DatabaseStorage;
   private gcsClient?: GCSStorage;
@@ -950,6 +993,13 @@ export class LogStorageService {
 
     const gcsBucket = gcsClient.bucket(bucketName);
     const file = gcsBucket.file(objectKey);
+    // Size ceiling BEFORE download: GCS reports the object's size in its
+    // metadata, so an oversized object never gets buffered at all.
+    const [meta] = await file.getMetadata();
+    const declared = Number((meta as any)?.size ?? NaN);
+    if (Number.isFinite(declared) && declared > REMOTE_MAX_OBJECT_BYTES) {
+      throw new Error(`GCS object ${objectKey} is ${declared} bytes — exceeds COLD_REMOTE_MAX_OBJECT_BYTES (${REMOTE_MAX_OBJECT_BYTES}); refusing to buffer`);
+    }
     const [data] = await file.download();
     return data;
   }
@@ -1003,7 +1053,9 @@ export class LogStorageService {
       headers: { "Host": host, "x-amz-content-sha256": payloadHash, "x-amz-date": dateStamp, "Authorization": authorization },
     }, { allowPrivateExceptMetadata: true }); // SSRF-guarded (metadata-blocked, private-permitted)
     if (!response.ok) throw new Error(`S3 GET failed: ${response.status}`);
-    return Buffer.from(await response.arrayBuffer());
+    // Byte-capped buffering (Content-Length precheck + streamed enforcement) —
+    // an oversized object aborts instead of OOMing the search worker.
+    return await bufferResponseCapped(response, objectKey);
   }
 
   private async readFromMinioBucket(bucket: LogStorageBucket, objectKey: string): Promise<Buffer> {
@@ -1076,6 +1128,13 @@ export class LogStorageService {
 
     const bucket = this.gcsClient.bucket(bucketName);
     const file = bucket.file(objectKey);
+    // Same pre-download size ceiling as readFromGCSBucket — this config-based
+    // variant serves the same unbounded-buffering read path.
+    const [meta] = await file.getMetadata();
+    const declared = Number((meta as any)?.size ?? NaN);
+    if (Number.isFinite(declared) && declared > REMOTE_MAX_OBJECT_BYTES) {
+      throw new Error(`GCS object ${objectKey} is ${declared} bytes — exceeds COLD_REMOTE_MAX_OBJECT_BYTES (${REMOTE_MAX_OBJECT_BYTES}); refusing to buffer`);
+    }
     const [data] = await file.download();
     return data;
   }

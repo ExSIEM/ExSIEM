@@ -1863,7 +1863,10 @@ init_database() {
     if [[ $_mig_failed -eq 0 ]]; then
         print_success "SQL migrations applied"
     else
-        print_warning "${_mig_failed} migration file(s) reported errors — review $_mig_log"
+        # Fail the fresh install outright (audit F-002): a node that reports a
+        # successful install while missing schema DDL is schema drift by design.
+        # The files are idempotent — fix the cause and re-run the installer.
+        die "${_mig_failed} migration file(s) failed — see $_mig_log. Install aborted (re-run after fixing)."
     fi
 }
 
@@ -2798,9 +2801,15 @@ sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build || die "Build failed — r
 
 # ── Step 5: DB migration (safe — additive only, never drops columns) ───────────
 log "Running database migrations (additive only — no data loss)..."
-# drizzle-kit push without --force = safe: only adds new tables/columns, never drops
-sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npx drizzle-kit push 2>/dev/null || \
-    warn "Migration skipped or had warnings — service will still start"
+# db:migrate = extensions + drizzle-kit push + supplemental SQL migrations with a
+# schema_migrations ledger (audit F-002: the raw drizzle-kit push used before
+# skipped every migrations/*.sql file, so updated nodes drifted from fresh
+# installs). Output is NOT silenced any more — a failed migration must be seen.
+if ! sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run db:migrate; then
+    warn "DATABASE MIGRATION FAILED — the service will still restart on the OLD schema."
+    warn "New-version code may malfunction until this is fixed. Re-run manually:"
+    warn "  cd $INSTALL_DIR && sudo -u $SVC_USER npm run db:migrate"
+fi
 
 # ── Step 6: Restart service ───────────────────────────────────────────────────
 log "Restarting ExSIEM service..."

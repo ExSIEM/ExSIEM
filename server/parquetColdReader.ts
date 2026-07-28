@@ -260,7 +260,16 @@ export async function searchParquetFiles(
   }
 
   // Path B: in-process async. Faster for small file counts.
-  const results: ColdRow[] = [];
+  // Results are collected PER SOURCE-FILE ORDINAL, never appended to a shared
+  // array in completion order: with a shared array, a fast late file could
+  // consume the limit before a slow earlier (higher-priority) file finished,
+  // so the same limit-bounded query returned a DIFFERENT top-N set run to run.
+  // Each file is read with the full `limit` (a single file can never
+  // contribute more than `limit` rows to the output), the limit is applied
+  // during ordered assembly below, and the early stop only fires when the
+  // CONTIGUOUS completed prefix already satisfies the limit — so the returned
+  // rows are always identical to a serial, in-order execution.
+  const perFile: (ColdRow[] | undefined)[] = new Array(filePaths.length);
   let nextIdx = 0;
   let stopped = false;
   async function worker() {
@@ -269,16 +278,12 @@ export async function searchParquetFiles(
       if (i >= filePaths.length) return;
       const fp = filePaths[i];
       try {
-        const remaining = limit - results.length;
-        if (remaining <= 0) { stopped = true; return; }
-        const rows = await readParquetFile(fp, { ...q, limit: remaining });
-        for (const r of rows) {
-          if (results.length >= limit) { stopped = true; return; }
-          results.push(r);
-        }
+        perFile[i] = await readParquetFile(fp, { ...q, limit });
       } catch (err: any) {
         rlog.warn(`worker failed on ${fp}: ${err?.message ?? String(err)}`);
+        perFile[i] = []; // a failed file yields nothing, same as serial
       }
+      if (completedPrefixRows(perFile) >= limit) { stopped = true; return; }
     }
   }
   const workers = Array.from(
@@ -286,7 +291,42 @@ export async function searchParquetFiles(
     () => worker(),
   );
   await Promise.all(workers);
-  return results;
+  return assembleInFileOrder(perFile, limit);
+}
+
+/**
+ * Rows available in the CONTIGUOUS completed prefix of `perFile` (stops at the
+ * first still-unfinished file). Used for the deterministic early stop: once
+ * files 0..k-1 are all done and collectively hold >= limit rows, no file with
+ * ordinal >= k can appear in the output, so scheduling more is pure waste —
+ * and skipping them provably cannot change the result versus serial execution.
+ */
+function completedPrefixRows(perFile: (ColdRow[] | undefined)[]): number {
+  let n = 0;
+  for (const rows of perFile) {
+    if (rows === undefined) break;
+    n += rows.length;
+  }
+  return n;
+}
+
+/**
+ * Deterministic assembly: walk files in the caller's priority order (the
+ * caller sorts refs newest- or oldest-first before handing us paths) and take
+ * rows until `limit`. Entries left undefined were never scheduled — the early
+ * stop guarantees the completed prefix already satisfied the limit, so they
+ * could not have contributed anyway.
+ */
+function assembleInFileOrder(perFile: (ColdRow[] | undefined)[], limit: number): ColdRow[] {
+  const out: ColdRow[] = [];
+  for (const rows of perFile) {
+    if (!rows) continue;
+    for (const r of rows) {
+      if (out.length >= limit) return out;
+      out.push(r);
+    }
+  }
+  return out;
 }
 
 async function searchViaWorkerPool(
@@ -295,7 +335,7 @@ async function searchViaWorkerPool(
   concurrency: number,
   limit: number,
 ): Promise<ColdRow[]> {
-  const results: ColdRow[] = [];
+  const perFile: (ColdRow[] | undefined)[] = new Array(filePaths.length);
   let nextIdx = 0;
   let stopped = false;
 
@@ -334,19 +374,16 @@ async function searchViaWorkerPool(
     while (!stopped) {
       const i = nextIdx++;
       if (i >= filePaths.length) return;
-      const remaining = limit - results.length;
-      if (remaining <= 0) { stopped = true; return; }
-      const rows = await runOne(filePaths[i], remaining);
-      for (const r of rows) {
-        if (results.length >= limit) { stopped = true; return; }
-        results.push(r);
-      }
+      // Full `limit` per file + ordered assembly below — mirrors the in-process
+      // path so a limit-bounded result is deterministic (see searchParquetFiles).
+      perFile[i] = await runOne(filePaths[i], limit);
+      if (completedPrefixRows(perFile) >= limit) { stopped = true; return; }
     }
   }
   await Promise.all(
     Array.from({ length: Math.min(concurrency, filePaths.length) }, () => poolWorker()),
   );
-  return results;
+  return assembleInFileOrder(perFile, limit);
 }
 
 /**

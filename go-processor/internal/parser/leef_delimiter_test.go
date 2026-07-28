@@ -3,7 +3,9 @@ package parser
 import "testing"
 
 // LEEF 2.0 defines an EXPLICIT delimiter field (6-header form):
-//   LEEF:2.0|Vendor|Product|Version|EventID|<delim>|k=v<delim>k=v...
+//
+//	LEEF:2.0|Vendor|Product|Version|EventID|<delim>|k=v<delim>k=v...
+//
 // The Go firehose lane previously knew only the 5-header form, so it folded the
 // delimiter into the first extension value (src=203.0.113.7^ instead of
 // 203.0.113.7), diverging from the Node reference (server/logParsers.ts parseLEEF)
