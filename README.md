@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.640.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.641.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.641.0) — the support-access audit trail was documented in four places and implemented in none.** A support key unlocks nothing, so the record that a third party has consent to look at your SIEM is the *only* thing it does — and `licenseService.ts`, `licenseRoutes.ts`, the README and LICENSING.md all said every activation is "audit-logged," while **no `auditLog` call existed in either file**. Now `support_access_granted` / `support_access_revoked` / `support_access_rejected` are written to the **durable** `security_audit_events` table, not just a rotating file (the key itself is never logged; a refusal records a 5-char prefix). Second defect: consent could be granted but **not withdrawn** — no revoke route, no button, so a grant sat in the DB for up to 7 days unless you edited the table by hand; there's now a superadmin `DELETE /api/license/activate` that reports whether it actually removed anything and fans the cache invalidation cluster-wide, and reports an env-supplied key as still set rather than showing a revocation that only looks complete. Third: the page never *read* the status, claimed "ExSIEM is now fully unlocked" on success, and redirected into the onboarding wizard — it now leads with who holds access and until when, and has earned a **Platform → Support Access** nav entry. Revoke proved against a real Postgres (8/8). Gate 1307/0. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.640.0) — documented where the support key is actually entered.** 2.639.0 removed the activation wall, which was the only thing that ever led anyone to the key-entry screen. Nothing links to it — the whole `client/src` tree references `/license` exactly twice, in the route registration and the page itself, and the PLATFORM nav has no entry. That's the right call for a page a running deployment never needs, but it means the URL has to be written down, and the README only said "activate it on the **Support Access** page in the UI." Both docs now give `https://<your-host>/license`, say there is deliberately no sidebar link and why, note that activation is **superadmin-only**, and give the `EXSIEM_LICENSE_KEY` env alternative — plus the correct precedence: a DB-activated key beats a stale or expired env key, a *valid* env key wins. Pinned by 6 new assertions so the route can't be dropped out from under the documented URL. Gate 1299/0. See [CHANGELOG.md](CHANGELOG.md).
 

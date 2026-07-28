@@ -2,6 +2,27 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.641.0] - 2026-07-28
+
+### Fixed (the support-access audit trail was documented but never implemented)
+A support key unlocks nothing — so the record that a third party has the operator's consent to look at their SIEM is the *only* thing it does. `licenseService.ts`, `licenseRoutes.ts`, `README.md` and `LICENSING.md` all stated that every activation is "audit-logged like any other activation." **Nothing wrote an audit entry.** There was no `auditLog` call anywhere in either file. The single property justifying the key's existence was promised in four places and implemented in none.
+
+Now recorded: `support_access_granted`, `support_access_revoked`, `support_access_rejected` — all three added to `DURABLE_AUDIT_EVENTS`, so they land in the queryable `security_audit_events` table rather than only a rotating winston file. "Who could see this deployment, and when" is a compliance question; it has to survive log rotation and be answerable from the audit UI. The grant record carries the `company` label and the expiry; **the key itself is never logged**, and a refusal records a 5-character prefix only. Refusals are recorded at all because repeated attempts against a superadmin-only endpoint are what probing looks like.
+
+### Fixed (consent could be granted but not withdrawn)
+There was no revoke path — no route, no service function, no button. Once activated, a grant sat in `system_settings.license_key` until it expired, **up to 7 days**, unless someone edited the table by hand. For a control whose entire purpose is recording consent, being unable to withdraw it is the defect.
+- New `deactivateLicense()` + superadmin-only `DELETE /api/license/activate`, returning whether a key was actually removed.
+- It fans `LICENSE_CACHE_INVALIDATE` across the cluster — without it a revoked grant keeps reporting live on the other workers for up to five minutes, depending on which one serves the read.
+- A key supplied through `EXSIEM_LICENSE_KEY` lives in the environment, not the database. The response and the UI report it as **still set** and point at the `.env`, instead of showing a revocation that merely looks complete.
+
+### Fixed (the page still behaved like the activation wall)
+`license.tsx` never read `/api/license/status` — it only invalidated it — so an operator could not see whether access was live, on whose behalf, or for how much longer. On success it claimed **"ExSIEM is now fully unlocked"** (the exact false claim removed in 2.639.0) and then `window.location.href = "/onboarding"`, hijacking a superadmin who was recording a support grant into the setup wizard.
+
+The page now leads with the state — active or not, the `company` label, the time remaining — with **End support access now** for a stored grant. The success toast says what actually happened: a grant was recorded, and when it ends. Since the page now answers *"does anyone hold access to this deployment right now"*, it earns a **Platform → Support Access** nav entry rather than being reachable only by typing the URL.
+
+### Tests
+`tests/support-access-revoke.test.ts` drives the real `deactivateLicense()` against a **real Postgres**, because every failure mode here is in the DB layer: `.delete().returning()` must really return the row (if it returns `[]` on a successful delete, `removed` is always false and the operator is told "nothing to remove" immediately after removing something — so they either hunt for a grant that is gone or assume the revoke failed and leave access in place); the delete must be scoped to `license_key` and spare its neighbours in that shared key/value table; a second revoke must say something different; and the status must read `none` on the very next call rather than serving the cached grant. 8/8 live. `tests/license-support-only.test.ts` grows to 75. 8 new security-regression invariants. Gate 1307/0, tsc clean; reverting the source reproduces 26 failures.
+
 ## [2.640.0] - 2026-07-28
 
 ### Docs (where the support key is actually entered)
