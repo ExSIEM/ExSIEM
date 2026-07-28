@@ -311,7 +311,21 @@ export class AIModelProvider {
           ? this.getThreatAnalysisTask(options?.threatScore)
           : taskType;
 
-      const assignments = await storage.getAiTaskAssignments(tenantId, actualTask);
+      // Honour the assignment's OWN enable flag. Only `model.isEnabled` was ever
+      // checked, so an assignment toggled off through
+      // PATCH /api/siem/ai-task-assignments/:id kept routing: the API returned
+      // isEnabled:false and the UI showed it disabled while inference carried on.
+      // Worse, selection is `sort(by priority)[0]`, so a DISABLED priority-1 row
+      // SHADOWED an enabled priority-2 row for the same task — an operator
+      // stopping traffic to a cloud model (data residency, compromised key) kept
+      // shipping offence and log content to it.
+      //
+      // Filtered HERE rather than in storage.getAiTaskAssignments, because the
+      // admin list and by-id routes (productionSiem.ts) share that method and must
+      // still see a disabled row — otherwise it could never be re-enabled.
+      // Tolerates a legacy null as enabled (the column defaults true).
+      const assignments = (await storage.getAiTaskAssignments(tenantId, actualTask))
+        .filter((a: any) => a?.isEnabled !== false);
       const allowed = await getAllowedModelIds(options?.userId);
 
       if (assignments.length > 0) {

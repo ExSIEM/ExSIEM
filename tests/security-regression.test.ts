@@ -393,6 +393,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     `every tests/agent-*.test.ts must be registered in .github/workflows/ci.yml (unregistered: ${missing.join(", ") || "none"})`);
 }
 
+// ── 30f. A disabled AI task assignment must stop routing ─────────────────────
+// getClientForTask checked model.isEnabled but never assignment.isEnabled, and
+// selection is sort(by priority)[0] — so a DISABLED priority-1 row shadowed an
+// enabled priority-2 one and kept shipping offence/log content to a model the
+// operator had switched off. Filtered at the consumer, NOT in storage: the admin
+// list and by-id routes share storage.getAiTaskAssignments and must still see a
+// disabled row, or it could never be re-enabled.
+{
+  const amp = read("server/aiModelProvider.ts");
+  const sel = amp.slice(amp.indexOf("const assignments = (await storage.getAiTaskAssignments"), amp.indexOf("const modelTenantOk"));
+  ok(sel.length > 100 && /\.filter\(\(a: any\) => a\?\.isEnabled !== false\)/.test(sel),
+    "aiModelProvider: getClientForTask must skip assignments whose own isEnabled is false");
+  ok(sel.indexOf("isEnabled !== false") < sel.indexOf("sort((a, b) => (a.priority"),
+    "aiModelProvider: the filter must run BEFORE the priority sort, else a disabled row still shadows an enabled one");
+  const st = read("server/storage.ts");
+  const memFn = st.slice(st.indexOf("async getAiTaskAssignments(tenantId: string, taskType?: string): Promise<AiTaskAssignment[]>"),
+                         st.indexOf("async getAiTaskAssignment(id: string): Promise<AiTaskAssignment | undefined>"));
+  ok(memFn.length > 100 && !/if \(!a\.isEnabled\) return false;/.test(memFn),
+    "storage: MemStorage must not filter isEnabled either — that divergence from DatabaseStorage hid this bug from the unit tests");
+}
+
 // ── 30e. Client cache must not outlive an authenticated identity ─────────────
 // The QueryClient is a module singleton above the auth gate and every cache key is
 // the request URL alone — no user, no tenant. Login only invalidated

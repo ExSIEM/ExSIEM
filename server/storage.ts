@@ -6148,10 +6148,14 @@ export class MemStorage implements IStorage {
   }
 
   async getAiTaskAssignments(tenantId: string, taskType?: string): Promise<AiTaskAssignment[]> {
+    // Deliberately does NOT filter isEnabled — the admin list/by-id routes share
+    // this method and must still see a disabled assignment so it can be re-enabled.
+    // The inference path (aiModelProvider.getClientForTask) does the filtering.
+    // This previously diverged from DatabaseStorage, which is exactly why the
+    // "disabled assignment still routes" bug was invisible to the unit tests.
     const assignments = Array.from(this.aiTaskAssignmentsMap.values());
     return assignments.filter(a => {
       if (a.tenantId !== tenantId) return false;
-      if (!a.isEnabled) return false;
       if (taskType && a.taskType !== taskType) return false;
       return true;
     });
