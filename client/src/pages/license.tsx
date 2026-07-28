@@ -49,9 +49,12 @@ export default function LicensePage() {
               <KeyRound className="h-8 w-8 text-primary" />
             </div>
           </div>
-          <h1 className="text-2xl font-bold">Activate ExSIEM</h1>
+          <h1 className="text-2xl font-bold">Support Access</h1>
           <p className="text-muted-foreground text-sm">
-            Enter your license key to unlock full UI access.
+            ExSIEM is free and open source (GPLv2) and is <strong>fully
+            functional without any key</strong>. Nothing on this page is
+            required — it exists only if you want to grant temporary support
+            access to your install.
           </p>
         </div>
 
@@ -60,19 +63,13 @@ export default function LicensePage() {
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2">
               <ShieldCheck className="h-4 w-4" />
-              License Key
+              Support access key (optional)
             </CardTitle>
             <CardDescription>
-              Obtain a key from{" "}
-              <a
-                href="https://github.com/Arkus626/ExSIEM-fixed"
-                target="_blank"
-                rel="noreferrer"
-                className="underline underline-offset-2"
-              >
-                the ExSIEM registration page
-              </a>
-              . Air-gapped deployments receive an offline key.
+              If you have asked for help, you may be given a short-lived key that
+              records your consent for support access. It always expires, and it
+              unlocks no features — there are none to unlock. You can ignore this
+              page entirely.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -80,7 +77,7 @@ export default function LicensePage() {
               <Label htmlFor="license-key">License Key</Label>
               <Input
                 id="license-key"
-                placeholder="EXSIEM-... or EXS1-..."
+                placeholder="EXS2-…"
                 value={key}
                 onChange={(e) => setKey(e.target.value)}
                 onKeyDown={(e) => {
@@ -94,7 +91,7 @@ export default function LicensePage() {
               onClick={() => activateMutation.mutate()}
               disabled={!key.trim() || activateMutation.isPending}
             >
-              {activateMutation.isPending ? "Activating…" : "Activate License"}
+              {activateMutation.isPending ? "Activating…" : "Activate support access"}
             </Button>
           </CardContent>
         </Card>

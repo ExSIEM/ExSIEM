@@ -1562,10 +1562,9 @@ EXSIEM_COLD_MASTER_KEY=${cold_master_key}
 # Set EXSIEM_REGISTRATION_URL to your webhook/CRM endpoint to receive install registrations.
 # Example: https://hooks.zapier.com/hooks/catch/XXXXX/YYYYY/
 EXSIEM_REGISTRATION_URL=
-# License key — OPTIONAL. ExSIEM is GPLv2 free software: every feature works
-# without a key, in production, forever. A key only carries optional ExSIEM
-# Cloud / Support entitlements and can be added any time on the /license page.
-# Leave blank for a fully-functional install.
+# OPTIONAL support-access key. ExSIEM is GPLv2 free software: every feature
+# works without a key, in production, forever. This only ever holds a
+# short-lived support-access grant. Leave blank.
 EXSIEM_LICENSE_KEY=
 
 # ── Distributed cluster (unused in standalone) ────────────────────────────────
@@ -1670,9 +1669,9 @@ CLUSTER_KEY=${CLUSTER_KEY}
 EXSIEM_OFFLINE=${OFFLINE_MODE}
 EXSIEM_INSTALL_ID=${install_id}
 EXSIEM_REGISTRATION_URL=
-# License key — OPTIONAL (ExSIEM is GPLv2 free software; every feature works
-# without a key). A key only carries optional ExSIEM Cloud / Support
-# entitlements and can be added later on the /license page. Leave blank.
+# OPTIONAL support-access key. ExSIEM is GPLv2 free software: every feature
+# works without a key, in production, forever. This only ever holds a
+# short-lived support-access grant. Leave blank.
 EXSIEM_LICENSE_KEY=
 EOF
 
@@ -1733,9 +1732,9 @@ DB_POOL_MAX=${db_pool_max}
 EXSIEM_OFFLINE=${OFFLINE_MODE}
 EXSIEM_INSTALL_ID=${install_id}
 EXSIEM_REGISTRATION_URL=
-# License key — OPTIONAL (ExSIEM is GPLv2 free software; every feature works
-# without a key). A key only carries optional ExSIEM Cloud / Support
-# entitlements and can be added later on the /license page. Leave blank.
+# OPTIONAL support-access key. ExSIEM is GPLv2 free software: every feature
+# works without a key, in production, forever. This only ever holds a
+# short-lived support-access grant. Leave blank.
 EXSIEM_LICENSE_KEY=
 EOF
             ;;
@@ -3132,8 +3131,8 @@ display_summary() {
     echo ""
     echo -e "  ExSIEM is ${BOLD}GPLv2 free software${NC} — every feature is enabled,"
     echo -e "  in production, with no license key required."
-    echo -e "  A key is optional and only carries ExSIEM Cloud / Support"
-    echo -e "  entitlements; add one any time via the License page in the UI."
+    echo -e "  You never need a key. The only optional key is a short-lived"
+    echo -e "  support-access grant, if you ever ask us to look at your install."
     echo ""
 
     echo -e "${BOLD}Next steps:${NC}"

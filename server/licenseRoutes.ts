@@ -15,20 +15,22 @@ export function registerLicenseRoutes(app: Express): void {
       const status: any = await getActiveLicense();
       const active = status?.active ?? status?.valid;
       const tier = status?.tier ?? status?.type;
-      // Commercial license detail (company, features, seat/EPS entitlements) is
-      // sensitive deployment metadata — only admins should see it. A viewer in any
-      // tenant previously read the full object. Non-admins get just the banner
-      // fields (is-it-active + tier + expiry); admins get the full status.
+      // ExSIEM is GPLv2 and always fully functional with no key: `edition` is
+      // therefore always "community", and `active` means only that an OPTIONAL,
+      // time-boxed SUPPORT ACCESS grant is currently live. It gates nothing.
+      //
+      // `company` is the free-text label on that grant (e.g. a support-call
+      // reference), so it stays admin-only. Non-admins get just the banner fields.
       const role = (req as any).user?.role;
       const isAdmin = role === "admin" || role === "superadmin";
       if (!isAdmin) {
-        return res.json({ active, tier, valid: active, type: tier, expiresAt: status?.expiresAt ?? null });
+        return res.json({ edition: "community", active, tier, valid: active, type: tier, expiresAt: status?.expiresAt ?? null });
       }
       // Backward-compatible field aliasing — historically returned `valid`
       // and `type`, but the frontend and external docs reference `active`
       // and `tier`. Surface both so old AND new consumers see what they
       // expect.
-      res.json({ ...status, active, tier });
+      res.json({ ...status, edition: "community", active, tier });
     } catch (err) {
       log.error("Failed to get license status", {
         error: err instanceof Error ? err.message : String(err),
@@ -37,7 +39,10 @@ export function registerLicenseRoutes(app: Express): void {
     }
   });
 
-  // Accepts a license key, validates it, and persists it to DB.
+  // Accepts an OPTIONAL support-access key, validates it, and persists it.
+  // Nothing in ExSIEM requires this: the product is fully functional without a
+  // key, forever. A key is a consent record for support access — signed, always
+  // expiring, and audit-logged.
   // Superadmin-only: activateLicense() replaces the INSTALL-WIDE license (not
   // tenant scoped), so a per-tenant admin must not be able to downgrade or swap
   // the deployment's license for every other tenant. Matches the superadmin gate
@@ -54,9 +59,9 @@ export function registerLicenseRoutes(app: Express): void {
         // client renders this via data.valid===false, but apiRequest throws on any non-2xx,
         // so a 422 made that branch dead code and surfaced a generic "422:" error toast
         // instead of the intended "Invalid key" message. (A malformed request is still 400.)
-        return res.json({ message: "Invalid or expired license key", ...status });
+        return res.json({ message: "Invalid or expired support key", ...status });
       }
-      res.json({ message: "License activated successfully", ...status });
+      res.json({ message: "Support access activated", ...status });
     } catch (err) {
       log.error("Failed to activate license", {
         error: err instanceof Error ? err.message : String(err),

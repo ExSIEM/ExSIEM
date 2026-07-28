@@ -411,7 +411,7 @@ jobs:
         run: npx tsx tests/report-recipient-validation.test.ts
       - name: Asset-discovery tenant scope (background sweep fans out per tenant — no global-budget starvation; manual trigger requireAdmin + tenant-scoped)
         run: npx tsx tests/asset-discovery-tenant-scope.test.ts
-      - name: License status disclosure (commercial license detail — company/features/seats/EPS — projected away from non-admins)
+      - name: License status disclosure (support-key detail — company label — projected away from non-admins)
         run: npx tsx tests/license-status-disclosure.test.ts
       - name: API-key read-scope floor (scoped keys can't read sensitive admin namespaces — users/audit/tenants/api-keys/integrations — their scope never granted)
         run: npx tsx tests/api-key-read-scope-floor.test.ts
@@ -557,6 +557,8 @@ jobs:
         run: npx tsx tests/a11y-icon-button-labels.test.ts
       - name: No license wall on authenticated root route
         run: npx tsx tests/no-license-wall.test.ts
+      - name: Support access is the only key, and it is optional (no commercial tiers, no static-key override, no legacy EXS1)
+        run: npx tsx tests/license-support-only.test.ts
       - name: OpenTelemetry (OTLP) log ingestion transform
         run: npx tsx tests/otlp-ingest.test.ts
       - name: OTLP embedded agent receiver (parity with server flatten/decode + HTTP behavior)

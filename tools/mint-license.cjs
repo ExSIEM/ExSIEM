@@ -10,30 +10,27 @@
  * The private key never leaves the operator's machine. Lose it and you
  * have to rotate the public key in the source and reissue every license.
  *
- * Usage:
- *   node tools/mint-license.cjs \
- *     --key ~/.exsiem-license-private.pem \
- *     --type enterprise \
- *     --company "Acme Corp" \
- *     --days 365 \
- *     --features siem,soar,ueba \
- *     --max-tenants 50 \
- *     --max-eps 100000
+ * ExSIEM issues exactly ONE kind of key, and it is entirely optional: a
+ * short-lived SUPPORT ACCESS grant a customer activates when they want help with
+ * their install. It unlocks nothing — the product is GPLv2 and fully functional
+ * with no key, forever. The only paid ExSIEM offering is managed hosting on
+ * ExSIEM Cloud, which is metered by that infrastructure, not by this key.
  *
+ * The commercial tiers (enterprise / professional / starter / airgap) and the
+ * entitlement fields (--features, --max-tenants, --max-eps) have been removed:
+ * nothing in the product ever read them, so minting them promised something the
+ * code did not deliver.
+ *
+ * Usage:
  *   node tools/mint-license.cjs --key ~/.exsiem-license-private.pem \
- *     --type support --company "Acme support call #4711" --hours 24
+ *     --company "Acme support call #4711" --hours 24
  *
  * Flags:
  *   --key      path to Ed25519 PEM (PKCS8) private key. Required.
- *   --type     support|enterprise|professional|starter|airgap  default: enterprise
- *   --company  human-readable label that appears in the license status
- *   --days     validity in days. 0 = perpetual. default: 365
- *   --hours    validity in hours (overrides --days). support licenses
- *              default to 24h if neither is set.
- *   --features comma-separated feature flags
- *   --max-tenants  numeric cap
- *   --max-eps      numeric cap
- *   --out      write the license to a file as well as stdout
+ *   --company  human-readable label shown in the support-access status
+ *   --hours    validity in hours. default: 24. Max 168 (7 days) — a support
+ *              grant must always expire, so there is no perpetual option.
+ *   --out      write the key to a file as well as stdout
  */
 
 const fs = require("fs");
@@ -62,31 +59,18 @@ const keyPath = args.key;
 if (!keyPath) die("--key <path-to-private-pem> is required");
 if (!fs.existsSync(keyPath)) die(`private key not found at ${keyPath}`);
 
-const type = (args.type || "enterprise").toLowerCase();
-const validTypes = ["support", "enterprise", "professional", "starter", "airgap"];
-if (!validTypes.includes(type)) die(`--type must be one of: ${validTypes.join(", ")}`);
-
-let exp = null;
-if (args.hours) {
-  exp = Date.now() + parseInt(args.hours, 10) * 3600 * 1000;
-} else if (args.days != null) {
-  const days = parseInt(args.days, 10);
-  exp = days === 0 ? null : Date.now() + days * 86400 * 1000;
-} else if (type === "support") {
-  exp = Date.now() + 24 * 3600 * 1000;
-} else {
-  exp = Date.now() + 365 * 86400 * 1000;
-}
+// Support access is the only key type, so there is no --type flag to get wrong.
+const MAX_SUPPORT_HOURS = 168; // 7 days — a support grant must always expire.
+const hours = args.hours != null ? parseInt(String(args.hours), 10) : 24;
+if (!Number.isFinite(hours) || hours <= 0) die("--hours must be a positive number");
+if (hours > MAX_SUPPORT_HOURS) die(`--hours must be <= ${MAX_SUPPORT_HOURS} (7 days)`);
 
 const payload = {
-  type,
+  type: "support",
   iat: Date.now(),
-  exp,
+  exp: Date.now() + hours * 3600 * 1000,
 };
 if (args.company) payload.company = String(args.company);
-if (args.features) payload.features = String(args.features).split(",").map(s => s.trim()).filter(Boolean);
-if (args["max-tenants"]) payload.maxTenants = parseInt(args["max-tenants"], 10);
-if (args["max-eps"]) payload.maxEps = parseInt(args["max-eps"], 10);
 
 const privKeyPem = fs.readFileSync(keyPath, "utf8");
 const privKey = createPrivateKey({ key: privKeyPem, format: "pem" });

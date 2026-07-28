@@ -22,16 +22,35 @@ license. The GPLv2 applies uniformly to the whole repository.
 
 ## How the project is funded
 
-Development is funded through **optional paid services**, not license
+Development is funded by **one optional paid service**, not by license
 restrictions:
 
-- **ExSIEM Cloud** — a fully managed, hosted deployment, so you don't have to
-  run the infrastructure yourself; and
-- **Support subscriptions** — SLAs, professional services, and assistance.
+- **ExSIEM Cloud** — a fully managed, hosted deployment, so you don't have to run
+  the infrastructure yourself.
 
-These are services offered *alongside* the open-source software. Buying them is
-entirely optional and changes nothing about the license of the code: ExSIEM
-itself remains GPLv2 for everyone.
+That's it. It is a hosting service offered *alongside* the open-source software.
+Buying it is entirely optional and changes nothing about the license of the code:
+ExSIEM itself remains GPLv2 for everyone, self-hosted, with every feature.
+
+## Support keys are optional, and are not a product tier
+
+There is **no support subscription to buy** and **no licence to obtain** in order
+to run ExSIEM. You never need a key.
+
+ExSIEM issues exactly one kind of key: a short-lived **support access grant**. If
+you ask for help and want someone to look at your install, you can activate one
+on the `/license` page. It is a consent record — signed, always expiring (7 days
+maximum), and written to the audit log like any other activation. It unlocks
+nothing, because there is nothing gated to unlock.
+
+If you never ask for help, you will never see one.
+
+Earlier builds could mint `enterprise` / `professional` / `starter` / `airgap`
+keys carrying `features`, `maxTenants` and `maxEps`. **Nothing in the product
+ever read those fields**, so they promised entitlements the code did not
+implement. They have been removed rather than left as decoration. A key of one of
+those old types still verifies as authentic but now reports honestly as *no
+active support grant*, which is what it always was in practice.
 
 ## In-app notice
 

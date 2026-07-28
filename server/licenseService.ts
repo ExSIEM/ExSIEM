@@ -1,4 +1,4 @@
-import { createPublicKey, verify as ed25519Verify, createHmac, timingSafeEqual as cryptoTimingSafeEqual } from "crypto";
+import { createPublicKey, verify as ed25519Verify } from "crypto";
 import { createChildLogger } from "./logger";
 import { db } from "./db";
 import { systemSettings } from "../shared/schema";
@@ -17,53 +17,34 @@ MCowBQYDK2VwAyEA1HEYIUc6XptMocrMcqOarmjbZGPWK3kuti4hRCtUVvE=
 
 const _licensePublicKey = createPublicKey({ key: LICENSE_PUBLIC_KEY_PEM, format: "pem" });
 
-// ── Legacy HMAC support (EXS1- format) ───────────────────────────────────────
-// Pre-Ed25519 licenses verified with a shared HMAC secret. Kept so installs
-// that activated an older key keep working after upgrade. Only honored when
-// EXSIEM_LICENSE_LEGACY_SECRET is set in the environment — the previous
-// in-source default secret is gone so a repo leak no longer mints valid keys.
-function legacyHmacSign(payloadB64: string): string | null {
-  const secret = process.env.EXSIEM_LICENSE_LEGACY_SECRET;
-  if (!secret) return null;
-  return createHmac("sha256", secret).update(payloadB64).digest("base64url");
-}
-
-function safeEqual(a: string, b: string): boolean {
-  const aBuf = Buffer.from(a);
-  const bBuf = Buffer.from(b);
-  if (aBuf.length !== bBuf.length) {
-    cryptoTimingSafeEqual(aBuf, aBuf);
-    return false;
-  }
-  return cryptoTimingSafeEqual(aBuf, bBuf);
-}
-
 // ── Payload shape ────────────────────────────────────────────────────────────
-// A license is base64url({payload}).base64url(signature). The Ed25519 form is
-// prefixed EXS2-; the legacy HMAC form is EXS1-.
+// A key is base64url({payload}).base64url(signature), prefixed EXS2-.
 //
-// type: "support" is a short-lived (≤7d) license you mint when you need to
-// access a customer's install for support work. There is no compiled-in
-// support key any more — the override is signed, expires, and shows up in
-// the audit log like any other activation.
+// ExSIEM issues exactly ONE kind of key, and it is entirely OPTIONAL:
+// a short-lived SUPPORT ACCESS grant that a customer activates when they want
+// help with their install. It unlocks nothing — the product is GPLv2 and fully
+// functional with no key, forever (see LICENSING.md). It is a consent record:
+// signed, always expiring, and audit-logged like any other activation.
+//
+// The commercial-tier machinery that used to live here (enterprise /
+// professional / starter / airgap, plus `features[]`, `maxTenants`, `maxEps`)
+// has been removed. Nothing ever read those fields, so they were a promise the
+// code did not keep — and the only paid ExSIEM offering is managed hosting on
+// ExSIEM Cloud, which is metered by that infrastructure rather than by anything
+// in this repository.
 interface LicensePayload {
-  type: "support" | "enterprise" | "professional" | "starter" | "airgap";
+  type: "support";
   iat: number;        // issued-at, epoch ms
-  exp: number | null; // expiry, epoch ms (null = perpetual)
-  company?: string;
-  features?: string[];
-  maxTenants?: number;
-  maxEps?: number;
+  exp: number | null; // expiry, epoch ms (null = no expiry — not issued in practice)
+  company?: string;   // free-text label, e.g. "Acme support call #4711"
 }
 
 export interface LicenseStatus {
+  /** True only while an OPTIONAL support-access grant is live. Never gates anything. */
   valid: boolean;
-  type: "support" | "enterprise" | "professional" | "starter" | "airgap" | "dev" | "none";
+  type: "support" | "none";
   company?: string;
   expiresAt: Date | null;
-  features?: string[];
-  maxTenants?: number;
-  maxEps?: number;
   source?: "env" | "db";
 }
 
@@ -77,20 +58,6 @@ const CACHE_TTL_MS = 5 * 60 * 1000;
 // Status now always reflects the actual configured key (or its absence), and
 // stale EXSIEM_LICENSE_DEV_MODE entries in old .env files are simply ignored.
 
-// ── Static override key ──────────────────────────────────────────────────────
-// An operator-chosen activation string that validates as a perpetual enterprise
-// license, for satisfying the leftover activation screen without minting a signed
-// key. ExSIEM is GPLv2 free software with no feature gating, so this unlocks
-// nothing that isn't already free — it is a pure convenience.
-//
-// NO compiled-in default: this is ONLY active when the operator explicitly sets
-// EXSIEM_STATIC_KEY. A publicly-known in-source string that mints a valid
-// enterprise license would (a) contradict the invariant established above — that
-// no in-source key can validate, so a repo leak can't produce a working key — and
-// (b) be a latent backdoor if feature-gating is ever reintroduced. An unset value
-// disables the override entirely.
-const STATIC_OVERRIDE_KEY = process.env.EXSIEM_STATIC_KEY?.trim() || "";
-
 // ── Verification ─────────────────────────────────────────────────────────────
 export function validateKey(key: string): LicenseStatus {
   if (!key || typeof key !== "string") {
@@ -98,25 +65,16 @@ export function validateKey(key: string): LicenseStatus {
   }
   const k = key.trim();
 
-  // Static override key — accepted as a perpetual enterprise license ONLY when the
-  // operator has explicitly configured EXSIEM_STATIC_KEY (empty ⇒ override off).
-  if (STATIC_OVERRIDE_KEY && safeEqual(k, STATIC_OVERRIDE_KEY)) {
-    return {
-      valid: true,
-      type: "enterprise",
-      company: "ExSIEM (self-hosted)",
-      expiresAt: null,
-    };
-  }
-
-  // Ed25519-signed license (current format)
+  // The only key ExSIEM issues: an Ed25519-signed, expiring support-access grant.
+  //
+  // The EXSIEM_STATIC_KEY override and the legacy EXS1- HMAC scheme are gone.
+  // Both existed only to satisfy the old activation screen with a perpetual
+  // "enterprise" license; with the commercial tiers removed they unlock nothing,
+  // and a second signing scheme is one more way to get verification wrong. A
+  // pre-existing EXS1 key now simply reports as no active support grant, which is
+  // the truth — it never gated anything.
   if (k.startsWith("EXS2-")) {
     return verifyEd25519(k.slice(5));
-  }
-
-  // Legacy HMAC license — only honored if EXSIEM_LICENSE_LEGACY_SECRET is set
-  if (k.startsWith("EXS1-")) {
-    return verifyLegacyHmac(k.slice(5));
   }
 
   return { valid: false, type: "none", expiresAt: null };
@@ -154,52 +112,21 @@ function verifyEd25519(rest: string): LicenseStatus {
 
   const expiresAt = payload.exp ? new Date(payload.exp) : null;
   if (expiresAt && Date.now() > expiresAt.getTime()) {
-    return { valid: false, type: payload.type as any, expiresAt };
+    return { valid: false, type: "none", expiresAt };
+  }
+
+  // A validly-signed key of any OTHER type is a legacy commercial license. It is
+  // not forged — it simply no longer means anything, so report it honestly as no
+  // active support grant rather than inventing a tier the product does not have.
+  if (payload.type !== "support") {
+    return { valid: false, type: "none", expiresAt };
   }
 
   return {
     valid: true,
-    type: payload.type as any,
+    type: "support",
     company: payload.company,
     expiresAt,
-    features: payload.features,
-    maxTenants: payload.maxTenants,
-    maxEps: payload.maxEps,
-  };
-}
-
-function verifyLegacyHmac(rest: string): LicenseStatus {
-  const dot = rest.lastIndexOf(".");
-  if (dot === -1) return { valid: false, type: "none", expiresAt: null };
-
-  const payloadB64 = rest.slice(0, dot);
-  const sigB64 = rest.slice(dot + 1);
-
-  const expected = legacyHmacSign(payloadB64);
-  if (!expected || !safeEqual(sigB64, expected)) {
-    return { valid: false, type: "none", expiresAt: null };
-  }
-
-  let payload: LicensePayload;
-  try {
-    payload = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8")) as LicensePayload;
-  } catch {
-    return { valid: false, type: "none", expiresAt: null };
-  }
-
-  const expiresAt = payload.exp ? new Date(payload.exp) : null;
-  if (expiresAt && Date.now() > expiresAt.getTime()) {
-    return { valid: false, type: payload.type as any, expiresAt };
-  }
-
-  return {
-    valid: true,
-    type: payload.type as any,
-    company: payload.company,
-    expiresAt,
-    features: payload.features,
-    maxTenants: payload.maxTenants,
-    maxEps: payload.maxEps,
   };
 }
 
@@ -261,8 +188,9 @@ export async function activateLicense(key: string): Promise<LicenseStatus> {
 
   _cache = null;
   // Tell the cluster primary to fan this invalidation out to every other
-  // worker — without it they keep the stale "no license" cache and 402
-  // every log until the 5-minute TTL expires.
+  // worker — without it they keep the stale "no support grant" cache and
+  // report it on /api/license/status until the 5-minute TTL expires,
+  // depending on which worker serves the read.
   try { process.send?.({ type: "LICENSE_CACHE_INVALIDATE" }); } catch { /* not in cluster */ }
   return status;
 }

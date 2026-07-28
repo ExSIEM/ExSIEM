@@ -788,13 +788,31 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "storage.ts: createSecurityLogBatch final tier must bisect-quarantine a poison row (no whole-batch evidence loss)");
 }
 
-// ── 53. No compiled-in static license key may validate (repo-leak invariant) ───
+// ── 53. Only an optional, signed, expiring SUPPORT grant may validate ─────────
+// Was: "the static override key must have no in-source default". The override is
+// now gone outright, which is strictly stronger — a key-shaped bypass has nothing
+// to bypass today, but would be a live backdoor the moment anything is gated.
 {
   const ls = stripComments(read("server/licenseService.ts"));
-  ok(!/EXSIEM_STATIC_KEY[^\n]*\|\|\s*["'][^"']+["']/.test(ls),
-    "licenseService.ts: the static override key must have NO in-source default (a public string minting a valid enterprise license is a latent backdoor)");
-  ok(/STATIC_OVERRIDE_KEY && safeEqual\(k, STATIC_OVERRIDE_KEY\)/.test(ls),
-    "licenseService.ts: static override must be gated on a configured (non-empty) EXSIEM_STATIC_KEY");
+  ok(!/EXSIEM_STATIC_KEY/.test(ls),
+    "licenseService.ts: the EXSIEM_STATIC_KEY override must stay removed (it minted a perpetual license with no signature check)");
+  ok(!/EXS1-/.test(ls) && !/legacyHmac/.test(ls) && !/EXSIEM_LICENSE_LEGACY_SECRET/.test(ls),
+    "licenseService.ts: the symmetric EXS1 HMAC scheme must stay removed (its verifying secret was also the signing secret)");
+  ok(/if \(payload\.type !== "support"\)[\s\S]{0,120}valid: false, type: "none"/.test(ls),
+    "licenseService.ts: a validly-signed key of any non-support type must report as no active grant, not as a tier");
+  ok(/if \(expiresAt && Date\.now\(\) > expiresAt\.getTime\(\)\)[\s\S]{0,120}valid: false/.test(ls),
+    "licenseService.ts: an expired support grant must be refused (a support grant always ends)");
+  for (const tier of ["enterprise", "professional", "starter", "airgap"]) {
+    ok(!new RegExp(`"${tier}"`).test(ls),
+      `licenseService.ts: the removed "${tier}" tier must not come back (nothing ever enforced it)`);
+  }
+  for (const field of ["features", "maxTenants", "maxEps"]) {
+    ok(!new RegExp(`\\b${field}\\b`).test(ls),
+      `licenseService.ts: the entitlement field '${field}' must stay removed (it was a promise the code did not keep)`);
+  }
+  const mintTool = stripComments(read("tools/mint-license.cjs"));
+  ok(/const MAX_SUPPORT_HOURS = 168;/.test(mintTool) && !/--type/.test(mintTool),
+    "mint-license.cjs: the tool must only issue support grants, capped at 7 days");
 }
 
 // ── 54. Correlation rules must not match across tenants via empty tenantId ─────
@@ -2465,9 +2483,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // apiRequest throws on any non-2xx, so a 422 made the client's data.valid===false
   // "Invalid key" branch dead code (generic "422:" toast instead). A well-formed but
   // rejected key must be 200 {valid:false}; a malformed request is still 400.
-  ok(/if \(!status\.valid\) \{[\s\S]{0,400}return res\.json\(\{ message: "Invalid or expired license key", \.\.\.status \}\)/.test(lr) &&
-     !/status\(422\)\.json\(\{ message: "Invalid or expired license key"/.test(lr),
+  ok(/if \(!status\.valid\) \{[\s\S]{0,400}return res\.json\(\{ message: "Invalid or expired support key", \.\.\.status \}\)/.test(lr) &&
+     !/status\(422\)\.json\(\{ message: "Invalid or expired support key"/.test(lr),
     "licenseRoutes.ts: /license/activate must return 200 {valid:false} for a rejected key (not 422), matching the client's data.valid handling");
+  // ExSIEM is GPLv2 and fully functional with no key: the status route must say so
+  // rather than implying the deployment is running a purchasable tier.
+  ok((lr.match(/edition: "community"/g) || []).length >= 2,
+    "licenseRoutes.ts: /license/status must report edition 'community' on BOTH the admin and non-admin branch");
 }
 
 // ── 200. Network-baseline empty state must match the server's 404 message ──────────

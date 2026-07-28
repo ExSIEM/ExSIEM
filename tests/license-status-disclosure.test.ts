@@ -1,13 +1,20 @@
 /**
- * GET /api/license/status must not leak commercial license detail to non-admins
+ * GET /api/license/status must not leak key detail to non-admins
  * (adversarial audit: LOW info-disclosure).
  *
  * The route is intentionally accessible to any authenticated user (the frontend
- * license banner needs active/tier/expiry), but it previously spread the FULL
+ * banner needs active/tier/expiry), but it previously spread the FULL
  * getActiveLicense() object — including `company`, `features`, `maxTenants`,
  * `maxEps` — so a viewer in any tenant could read the deployment's commercial
  * license details. The handler now projects only the banner fields for non-admins
  * and returns the full object only to admin/superadmin.
+ *
+ * The commercial tiers were later removed entirely (see
+ * `license-support-only.test.ts`): the only key ExSIEM issues is an optional,
+ * expiring SUPPORT ACCESS grant, whose only detail field is the free-text
+ * `company` label — still admin-only. `features`/`maxTenants`/`maxEps` no longer
+ * exist anywhere, so those assertions now guard against them being reintroduced
+ * into the non-admin projection.
  *
  * Source-invariant (thin Express route; getActiveLicense is state-bound).
  * Usage: npx tsx tests/license-status-disclosure.test.ts
