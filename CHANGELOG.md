@@ -2,6 +2,22 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.642.0] - 2026-07-28
+
+### Fixed (a backup file — the whole tenant — was written 0644)
+`backupService.ts` wrote with `fs.writeFile(path, data, 'utf8')` into a directory made by `fs.mkdir(dir, {recursive:true})`. Both are default modes: **0644 in a 0755 directory.**
+
+That file is the tenant in one object — offenses, alerts, `security_logs`, detection rules, IOCs, login history, the audit trail. The plain path redacts a handful of auth fields, the secure path field-encrypts five credential columns, and in **both** paths everything else is plaintext — as `secureBackupService.ts`'s own header says: *"the file as a whole is NOT confidential."*
+
+- `install.sh` pre-creates its runtime backup dir 0750, so an installer-managed host blocked world *traversal* — but every file inside was still group-readable, and a Docker / from-source deployment or any custom `BACKUP_DIR` got the directory created by the app at 0755. On those, **any local account could read a tenant's entire security history.**
+- **The asymmetry was the tell:** the SECURE path already chmod'd 0600, commented *"it still contains encrypted secrets plus unencrypted operational data"*. The PLAIN path — the one with only field-level redaction — did nothing.
+
+New `server/backupStorage.ts`, used by both:
+- **The file mode is set at CREATION** (0600), not chmod'd afterwards. The secure path's write-then-chmod left the file world-readable for the *entire duration of the write* — for a large tenant, seconds or minutes — and a descriptor opened in that window survives the later chmod. The chmod still follows, because `mode` is ignored when the file already exists, so a backup written before this change is tightened when overwritten.
+- **The directory is created 0700, and an existing one has only its WORLD bits stripped.** An operator who set 0750 so a backup-collector group can read is making a deliberate choice — that is `install.sh`'s own default — and the vulnerability is world access, so that alone is removed. A failed stat/chmod on an operator-managed mount is tolerated; the file mode still holds.
+
+**Test:** `tests/backup-file-permissions.test.ts` checks the real filesystem rather than the source. It polls the mode of a 24 MB backup *while it is being written* and asserts the file is never group/world-readable mid-write — restoring the old default-mode-plus-chmod makes exactly that assertion fail, so the write-window claim is tested, not asserted. Also covers the 0600 result, tightening of a pre-existing 0644 file, preservation of a deliberate 0750 directory, and stripping of 0755/0777. 18/18; reverting the two services reproduces 5 failures. 5 new security-regression invariants (gate **1312/0**), tsc clean; the DB-backed backup suites were re-run green against a real Postgres.
+
 ## [2.641.0] - 2026-07-28
 
 ### Fixed (the support-access audit trail was documented but never implemented)

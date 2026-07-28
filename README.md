@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.641.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.642.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.642.0) — a backup file, which is the whole tenant, was written 0644.** `backupService.ts` used `fs.writeFile(path, data, 'utf8')` into a `fs.mkdir(dir, {recursive:true})` directory — default modes, so **0644 in a 0755 directory**. That file holds offenses, alerts, `security_logs`, IOCs, login history and the audit trail; the plain path redacts a few auth fields, the secure path encrypts five credential columns, and everything else is plaintext in both. `install.sh` pre-creates its backup dir 0750 so installer-managed hosts blocked world traversal, but files were still group-readable and any Docker / from-source / custom-`BACKUP_DIR` deployment got 0755+0644 — **any local account could read a tenant's entire security history.** The tell was the asymmetry: the *secure* path already chmod'd 0600; the plain one, with only field-level redaction, did nothing. Both now write through `backupStorage.ts`, which sets the mode **at creation** — the secure path's write-then-chmod left the file world-readable for the whole write, and an fd opened in that window survives the chmod — and strips only the *world* bits from an existing directory, so an operator's deliberate 0750 group grant survives. Proved on the real filesystem: the test polls the mode of a 24 MB backup mid-write. Gate 1312/0. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.641.0) — the support-access audit trail was documented in four places and implemented in none.** A support key unlocks nothing, so the record that a third party has consent to look at your SIEM is the *only* thing it does — and `licenseService.ts`, `licenseRoutes.ts`, the README and LICENSING.md all said every activation is "audit-logged," while **no `auditLog` call existed in either file**. Now `support_access_granted` / `support_access_revoked` / `support_access_rejected` are written to the **durable** `security_audit_events` table, not just a rotating file (the key itself is never logged; a refusal records a 5-char prefix). Second defect: consent could be granted but **not withdrawn** — no revoke route, no button, so a grant sat in the DB for up to 7 days unless you edited the table by hand; there's now a superadmin `DELETE /api/license/activate` that reports whether it actually removed anything and fans the cache invalidation cluster-wide, and reports an env-supplied key as still set rather than showing a revocation that only looks complete. Third: the page never *read* the status, claimed "ExSIEM is now fully unlocked" on success, and redirected into the onboarding wizard — it now leads with who holds access and until when, and has earned a **Platform → Support Access** nav entry. Revoke proved against a real Postgres (8/8). Gate 1307/0. See [CHANGELOG.md](CHANGELOG.md).
 
