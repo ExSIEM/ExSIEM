@@ -91,5 +91,9 @@ if (args.out) {
 
 console.error("");
 console.error("Payload:", JSON.stringify(payload, null, 2));
-if (exp) console.error(`Expires: ${new Date(exp).toISOString()}`);
-else     console.error("Expires: never");
+// payload.exp is always set (a support grant must always expire), but keep the
+// perpetual branch harmless. Referencing the bare identifier `exp` here threw a
+// ReferenceError AFTER the license was already printed/written — so the tool
+// exited non-zero on every successful mint and never printed the expiry line.
+if (payload.exp) console.error(`Expires: ${new Date(payload.exp).toISOString()}`);
+else             console.error("Expires: never");

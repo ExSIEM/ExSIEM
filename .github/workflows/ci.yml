@@ -37,6 +37,8 @@ jobs:
         run: npx tsx tests/security-regression.test.ts
       - name: Notification chat-injection guards (mrkdwn / markdown escaping)
         run: npx tsx tests/notification-injection.test.ts
+      - name: Notification dedup identity / severity mapping / Slack header length
+        run: npx tsx tests/notification-dedup-severity.test.ts
       - name: Custom-parser ReDoS guard (nested-quantifier rejection)
         run: npx tsx tests/custom-parser-redos.test.ts
       - name: Built-in parser corpus ReDoS gate (no catastrophic literals + hot-path length guards)

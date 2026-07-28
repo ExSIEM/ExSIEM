@@ -783,9 +783,24 @@ export function withinExecutionBudget(re: RegExp, source: string): boolean {
   let totalMs = 0;
   let ok = true;
   for (const input of REDOS_PROBE_INPUTS) {
-    const t0 = process.hrtime.bigint();
+    // Measure CPU time, NOT wall-clock. Catastrophic backtracking is pure
+    // CPU-bound user-space work, so a genuinely-slow regex spends its whole cost
+    // inside process.cpuUsage(); a benign regex measures ~0. Wall-clock
+    // (process.hrtime) ALSO counts time the process was DESCHEDULED by the OS —
+    // so under the CPU contention of boot (every cluster worker compiling ~1,700
+    // rules while ingest runs), a 0.3 ms regex could wall-clock past the 25 ms
+    // budget purely because a context switch landed mid-test. That transient
+    // false spike was then CACHED as a PERMANENT rejection (redosProbeCache),
+    // silently killing a legitimate shipped rule — regex undefined →
+    // `rx?.test() ?? false` → the rule never fires — for the life of the worker.
+    // CPU time is immune to preemption, so the probe result is now deterministic:
+    // the real ~22 s-class rule still burns ~140 ms of CPU at 512 chars and is
+    // still rejected, while a benign rule is never falsely condemned by a
+    // scheduling hiccup.
+    const c0 = process.cpuUsage();
     try { re.test(input); } catch { /* engine error is a correctness issue, not a timing one */ }
-    totalMs += Number(process.hrtime.bigint() - t0) / 1e6;
+    const c = process.cpuUsage(c0);
+    totalMs += (c.user + c.system) / 1000; // cpuUsage is microseconds → ms
     if (totalMs > REDOS_PROBE_BUDGET_MS) { ok = false; break; } // abort early; don't finish a slow battery
   }
   if (redosProbeCache.size >= REDOS_PROBE_CACHE_MAX) redosProbeCache.clear();

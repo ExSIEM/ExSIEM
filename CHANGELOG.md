@@ -2,6 +2,26 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.643.0] - 2026-07-28
+
+### Fixed — runtime-integration audit caught a detection rule silently dying at boot (the class static review can't see)
+This round paired a **runtime** audit (build the prod server, boot it against live Postgres, drive real end-to-end flows) with two static hunt lanes. The runtime lane found the headline bug — invisible to 1,300+ static invariants because it only manifests under a running, scheduled, multi-worker process:
+
+- **Correlation-rule ReDoS budget probe timed regexes on WALL-CLOCK, so OS descheduling at boot permanently killed legitimate shipped rules (HIGH — silent detection loss).** `withinExecutionBudget` (`server/realtimePipeline.ts`) measured each probe `re.test()` with `process.hrtime` — wall time, which includes time the process spends **descheduled by the OS**. At boot every cluster worker compiles ~1,700 rule regexes while ingest runs, so a benign 0.37 ms regex can wall-clock past the 25 ms budget purely from a context switch landing mid-test. The transient spike is then **cached as a permanent rejection** (`redosProbeCache`) → `safeRegex` returns `undefined` → `rx?.test() ?? false` → the rule is `is_enabled=t` in the DB but a **phantom that never fires for the worker's life**. Caught by seeing the shipped "Logistics Supply Chain Tracking Manipulation" rule rejected in boot logs, then measuring it at 0.37 ms in isolation. **Fix:** measure **CPU time** (`process.cpuUsage`) — catastrophic backtracking is CPU-bound so a genuinely-evil ~22 s pattern still measures ~140 ms CPU and is still rejected, but a preempted benign measurement is no longer mis-charged. Runtime-proven: after the fix the previously-dead rule fires and stitches into an offense. `tests/correlation-regex-budget-cpu-time.test.ts` (4) — injects a "regex" that burns wall time without CPU (the exact descheduled-process signature) and asserts it's accepted while real CPU-burners are still rejected; revert-fails.
+- **Runtime audit also confirmed the happy path end-to-end** on the built artifact: first-admin register/login + session enforcement, syslog UDP ingest (parsed fields + non-null `storage_tier`), brute-force detection firing and stitching into an offense, ExQL search via the API, CSV/JSON export — 14 logs / 0 null-tier / 4 alerts / 3 offenses. **Flagged (not fixed):** HTTP `/api/logs/ingest` and OTLP Bearer/API-key ingest have no HTTP provisioning route (`createApiKey`/`createLogAgentConfig` are unreachable over the API) — a real UI/API gap, tracked.
+
+### Fixed — notification delivery: three real defects, all verified against vendor docs
+- **OpsGenie re-paged on-call every correlation cycle** — notifications carried no dedup `alias`, so the same recurring detection opened a brand-new OpsGenie alert each cycle. PagerDuty and VictorOps already dedup via `stableAlertKey`; OpsGenie was left out. Added `alias: stableAlertKey(payload)`.
+- **VictorOps `info` severity mis-mapped to WARNING** — `severityMap` omitted `info`, so it fell to the `WARNING` default, inverting the scale (info paged *more* severely than low). Added `info: 'INFO'`.
+- **Long-titled Slack alerts silently dropped (highest-value)** — Slack `header` blocks cap `plain_text` at 150 chars and reject the whole message with HTTP 400 above that; correlation-derived titles are unbounded, so a long-titled, possibly-critical alert **never reached the SOC channel**. New `slackHeaderText()` clamps to 150 code points (surrogate-safe). `tests/notification-dedup-severity.test.ts` (13), each fix independently revert-proven.
+
+### Fixed — licensing tool crashed on every successful mint
+- `tools/mint-license.cjs` referenced a bare undeclared `exp` instead of `payload.exp` in its summary block, so it **printed a valid `EXS2-…` license then threw `ReferenceError` and exited 1** — every successful mint reported failure to any operator scripting it (and the "Expires:" line never printed). `tests/mint-license-exit-code.test.ts` (4, revert-fail). The rest of the licensing/quota/provisioning lane traced **clean** (EXS2 Ed25519 verify, per-tenant quota window + bucket cap, AI-budget record-once wiring, tenant-scoped usage) — reported honestly.
+
+### Verified
+- New: correlation-regex-budget-cpu-time 4 · notification-dedup-severity 13 · mint-license-exit-code 4 — all revert-proven, CI-registered.
+- Integrated: security gate **1312/0** · `tsc --noEmit` 0 errors · smoke **13,938/0** · neighbors green (correlation-regex-execution-budget 17, license-support-only 75, notification-injection 11, webhook-secret-at-rest 19, tenant-quota-bucket-cap 7).
+
 ## [2.642.0] - 2026-07-28
 
 ### Fixed (a backup file — the whole tenant — was written 0644)

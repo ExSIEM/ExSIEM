@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.642.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.643.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.643.0) — a runtime integration audit caught a detection rule silently dying at boot, plus 3 notification-delivery fixes and a licensing-tool crash.** The headline (invisible to 1,300+ static invariants — only a running multi-worker process shows it): the correlation-rule ReDoS budget probe timed regexes on **wall-clock**, so an OS context switch during boot (when each worker compiles ~1,700 rule regexes under load) could make a benign 0.37 ms regex appear to blow the 25 ms budget — and that spike was **cached as a permanent rejection**, turning an enabled, shipped rule into a phantom that never fires. Fixed by measuring CPU time (catastrophic backtracking is CPU-bound, so real ReDoS is still caught); runtime-proven the dead rule fires after the fix. Also: OpsGenie now dedups (was re-paging on-call every cycle), VictorOps `info` severity no longer inverts to WARNING, long-titled Slack alerts no longer silently drop (150-char header cap), and `mint-license.cjs` no longer crashes on every successful mint. Gate 1312/0. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.642.0) — a backup file, which is the whole tenant, was written 0644.** `backupService.ts` used `fs.writeFile(path, data, 'utf8')` into a `fs.mkdir(dir, {recursive:true})` directory — default modes, so **0644 in a 0755 directory**. That file holds offenses, alerts, `security_logs`, IOCs, login history and the audit trail; the plain path redacts a few auth fields, the secure path encrypts five credential columns, and everything else is plaintext in both. `install.sh` pre-creates its backup dir 0750 so installer-managed hosts blocked world traversal, but files were still group-readable and any Docker / from-source / custom-`BACKUP_DIR` deployment got 0755+0644 — **any local account could read a tenant's entire security history.** The tell was the asymmetry: the *secure* path already chmod'd 0600; the plain one, with only field-level redaction, did nothing. Both now write through `backupStorage.ts`, which sets the mode **at creation** — the secure path's write-then-chmod left the file world-readable for the whole write, and an fd opened in that window survives the chmod — and strips only the *world* bits from an existing directory, so an operator's deliberate 0750 group grant survives. Proved on the real filesystem: the test polls the mode of a 24 MB backup mid-write. Gate 1312/0. See [CHANGELOG.md](CHANGELOG.md).
 

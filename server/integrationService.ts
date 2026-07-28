@@ -39,6 +39,17 @@ export function escapeChatMarkdown(str: string): string {
   return String(str).replace(/[\\`*_~|<>\[\]()]/g, '\\$&');
 }
 
+// Slack `header` blocks cap plain_text at 150 characters; an incoming webhook
+// REJECTS the whole message with `invalid_blocks` (HTTP 400) when exceeded — so a
+// long-titled alert (correlation-rule titles are unbounded) was silently NEVER
+// delivered to the SOC channel. Clamp to 150 code points (spread to avoid slicing a
+// surrogate pair), trimming the tail to an ellipsis so truncation is visible.
+export function slackHeaderText(text: string): string {
+  const cps = Array.from(String(text));
+  if (cps.length <= 150) return cps.join('');
+  return cps.slice(0, 149).join('') + '…';
+}
+
 // Sanitize a URL for use in href attributes — only allow http(s) schemes
 function safeHref(url: string): string {
   try {
@@ -188,7 +199,7 @@ interface IntegrationResult {
 // every correlation cycle. Derive the key from stable alert identity instead.
 // The routing key is already tenant-specific, so title+source is sufficiently
 // scoped when no explicit alert/offense id is present.
-function stableAlertKey(payload: NotificationPayload): string {
+export function stableAlertKey(payload: NotificationPayload): string {
   const basis = String(
     payload.metadata?.alertId ?? payload.metadata?.offenseId ?? `${payload.title}|${payload.source}`
   );
@@ -230,7 +241,9 @@ export async function sendSlackNotification(
             type: 'header',
             text: {
               type: 'plain_text',
-              text: `${emoji} ${payload.title}`,
+              // Clamp to Slack's 150-char header limit — over it, the incoming
+              // webhook 400s (invalid_blocks) and the alert is dropped entirely.
+              text: slackHeaderText(`${emoji} ${payload.title}`),
               emoji: true,
             },
           },
@@ -579,6 +592,16 @@ export async function sendOpsGenieNotification(
     const opsGeniePayload = {
       message: payload.title,
       description: payload.message,
+      // OpsGenie de-duplicates on `alias`: while an OPEN alert with the same alias
+      // exists, a new create bumps that alert's count instead of opening a second.
+      // Without it every correlation cycle for the SAME detection opened a BRAND-NEW
+      // OpsGenie alert and re-paged on-call — the exact recurring-incident spam the
+      // PagerDuty dedup_key / VictorOps entity_id already guard against (they use the
+      // same stableAlertKey). Derive it from stable alert identity (alertId/offenseId,
+      // else title+source) so repeated triggers collapse but genuinely distinct alerts
+      // stay separate. stableAlertKey is a UUID-derived hash → globally unique per
+      // distinct alert, which is what OpsGenie's global-alias-uniqueness requires.
+      alias: stableAlertKey(payload),
       priority: priorityMap[payload.severity] || 'P3',
       source: payload.source,
       tags: ['exsiem', payload.severity],
@@ -825,7 +848,11 @@ export async function sendVictorOpsNotification(
   payload: NotificationPayload
 ): Promise<IntegrationResult> {
   try {
-    const severityMap: Record<string, string> = { critical: 'CRITICAL', high: 'WARNING', medium: 'WARNING', low: 'INFO' };
+    // 'info' was missing, so an info-severity alert fell through to the 'WARNING'
+    // default below — INVERTING the scale (info is LESS severe than low, yet paged
+    // as more severe than low's INFO). Map it explicitly. INFO is a valid VictorOps
+    // message_type (CRITICAL/WARNING/ACKNOWLEDGEMENT/INFO/RECOVERY).
+    const severityMap: Record<string, string> = { critical: 'CRITICAL', high: 'WARNING', medium: 'WARNING', low: 'INFO', info: 'INFO' };
     const body = {
       message_type: severityMap[payload.severity] || 'WARNING',
       entity_id: stableAlertKey(payload),
