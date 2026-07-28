@@ -393,6 +393,38 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     `every tests/agent-*.test.ts must be registered in .github/workflows/ci.yml (unregistered: ${missing.join(", ") || "none"})`);
 }
 
+// ── 30g. Session advisory locks must be held on a PINNED connection ──────────
+// pg_advisory_lock binds to the CONNECTION that took it. Taking it through the
+// pooled db.execute() meant the paired unlock ran on a different backend, returned
+// false (Postgres only warns), and the lock stayed held forever by an idle pooled
+// connection — so the next boot/node blocked on pg_advisory_lock indefinitely and
+// leaked a pool slot. Measured: lock on pid 12347, unlock on 12354 -> false, still
+// held. Ban the shape repo-wide; pg_advisory_XACT_lock is fine (released at
+// commit, and the transaction pins the connection).
+{
+  const offenders: string[] = [];
+  const walkDir = (dir: string) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, e.name);
+      if (e.isDirectory()) { walkDir(p); continue; }
+      if (!e.name.endsWith(".ts")) continue;
+      const src = readFileSync(p, "utf8").replace(/pg_advisory_xact_lock/g, "SAFE");
+      if (/(?:db|readDb\(\))\.execute\([^)]*pg_advisory_(?:un)?lock\s*\(/.test(src)) {
+        offenders.push(p.slice(ROOT.length + 1));
+      }
+    }
+  };
+  walkDir(join(ROOT, "server"));
+  ok(offenders.length === 0,
+    `no server file may take a SESSION advisory lock through the pool — it can never be released (offenders: ${offenders.join(", ") || "none"})`);
+  for (const [f, key] of [["server/outOfBoxRules.ts", 15204669], ["server/outOfBoxAgentRules.ts", 15204670], ["server/outOfBoxPlaybooks.ts", 15204671]] as const) {
+    const src = read(f);
+    ok(new RegExp(`_lockClient\\.query\\("SELECT pg_try_advisory_lock\\(\\$1\\) AS ok", \\[${key}\\]\\)`).test(src) &&
+       new RegExp(`_lockClient\\.query\\("SELECT pg_advisory_unlock\\(\\$1\\)", \\[${key}\\]\\)`).test(src),
+      `${f}: seeding must take AND release advisory lock ${key} on the same pinned client`);
+  }
+}
+
 // ── 30f. A disabled AI task assignment must stop routing ─────────────────────
 // getClientForTask checked model.isEnabled but never assignment.isEnabled, and
 // selection is sort(by priority)[0] — so a DISABLED priority-1 row shadowed an
@@ -2311,7 +2343,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // must use distinct pg_advisory_lock keys so they don't serialize against each other
   // at startup. A shared key (the playbook seeder previously reused the agent-rule key)
   // contradicts the "distinct key" invariant and needlessly stalls boot.
-  const grab = (s: string) => (s.match(/pg_advisory_lock\((\d+)\)/) || [])[1];
+  // The key now travels as a bound parameter on a PINNED client (see invariant
+  // 30g — a session lock taken through the pool can never be released), so read it
+  // from the pg_try_advisory_lock argument array rather than an inline literal.
+  const grab = (s: string) => (s.match(/pg_try_advisory_lock\(\$1\) AS ok",\s*\[(\d+)\]/) || [])[1];
   const k1 = grab(rules), k2 = grab(agent), k3 = grab(pb);
   ok(!!k1 && !!k2 && !!k3 && new Set([k1, k2, k3]).size === 3,
     `boot seeders must use distinct advisory-lock keys (rules=${k1}, agentRules=${k2}, playbooks=${k3}); a collision serializes independent seeders at boot`);

@@ -641,6 +641,8 @@ jobs:
         run: npx tsx tests/artifact-retention-legalhold-gate.test.ts
       - name: alerts.offense_id is indexed (unindexed FK — the migrations defining it never run, since db:push/db:migrate are a schema diff)
         run: npx tsx tests/alerts-offense-index.test.ts
+      - name: Session advisory locks are held on a pinned connection (a pooled unlock lands on another backend, returns false, and leaks the lock forever)
+        run: npx tsx tests/advisory-lock-pinned-connection.test.ts
       - name: Threat-intel feeds are actually fetched (no fabricated "active"/ingested counts; API key encrypted at rest and sent on the wire; SSRF guard re-applied at poll time)
         run: npx tsx tests/threat-intel-feed-fetch.test.ts
       - name: Agent poll batch storage (markAgentActionsSent/markAgentQueriesSent bulk UPDATE, getUsersByIds bulk SELECT)

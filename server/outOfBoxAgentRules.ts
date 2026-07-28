@@ -393,7 +393,18 @@ export async function seedOutOfBoxAgentDetectionRules(): Promise<{ seeded: numbe
   try {
     // Advisory lock key 15204670 — distinct from the correlation-rule seeder
     // (15204669) so the two seeders don't serialize against each other.
-    await db.execute(sql.raw(`SELECT pg_advisory_lock(15204670)`));
+    // Session-level advisory locks bind to the CONNECTION that took them, so this
+    // MUST run on a pinned client — taking it through the pooled db.execute()
+    // meant the paired unlock landed on a different backend, returned false, and
+    // the lock stayed held forever, hanging every later seed attempt.
+    const _lockClient = await (await import("./db")).pool.connect();
+    const _got = await _lockClient.query("SELECT pg_try_advisory_lock($1) AS ok", [15204670]);
+    if (!_got.rows[0]?.ok) {
+      // Another worker/node is already seeding. Seeding is idempotent, so SKIP
+      // rather than block — the blocking form could wait on a leaked lock forever.
+      _lockClient.release();
+      return { seeded: 0, skipped: 0 };
+    }
 
     try {
       const allTenants = await db.select({ id: tenants.id, name: tenants.name }).from(tenants).limit(5000);
@@ -448,7 +459,11 @@ export async function seedOutOfBoxAgentDetectionRules(): Promise<{ seeded: numbe
         rulesLog.info(`[Seed] Seeded/topped-up ${ruleValues.length} agent detection rules across ${toppedTenants} tenant(s)`);
       }
     } finally {
-      await db.execute(sql.raw(`SELECT pg_advisory_unlock(15204670)`));
+      try {
+        await _lockClient.query("SELECT pg_advisory_unlock($1)", [15204670]);
+      } finally {
+        _lockClient.release();
+      }
     }
   } catch (err: any) {
     rulesLog.error(`[Seed] Failed to seed agent detection rules: ${err?.message ?? String(err)}`, { stack: err?.stack });

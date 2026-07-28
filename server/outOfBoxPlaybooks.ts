@@ -5367,7 +5367,18 @@ export async function seedOutOfBoxPlaybooks(): Promise<{ seeded: number; skipped
     // seeders don't serialize against each other at boot. (Previously shared
     // 15204670 with the agent-rule seeder, contradicting that seeder's own
     // "distinct key" comment and needlessly serializing the two.)
-    await db.execute(sql.raw(`SELECT pg_advisory_lock(15204671)`));
+    // Session-level advisory locks bind to the CONNECTION that took them, so this
+    // MUST run on a pinned client — taking it through the pooled db.execute()
+    // meant the paired unlock landed on a different backend, returned false, and
+    // the lock stayed held forever, hanging every later seed attempt.
+    const _lockClient = await (await import("./db")).pool.connect();
+    const _got = await _lockClient.query("SELECT pg_try_advisory_lock($1) AS ok", [15204671]);
+    if (!_got.rows[0]?.ok) {
+      // Another worker/node is already seeding. Seeding is idempotent, so SKIP
+      // rather than block — the blocking form could wait on a leaked lock forever.
+      _lockClient.release();
+      return { seeded: 0, skipped: 0 };
+    }
 
     try {
       const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(5000);
@@ -5430,7 +5441,11 @@ export async function seedOutOfBoxPlaybooks(): Promise<{ seeded: number; skipped
         pbLog.info(`[Seed] Seeded ${OUT_OF_BOX_PLAYBOOKS.length} SOAR playbooks for tenant ${tenant.id}`);
       }
     } finally {
-      await db.execute(sql.raw(`SELECT pg_advisory_unlock(15204671)`));
+      try {
+        await _lockClient.query("SELECT pg_advisory_unlock($1)", [15204671]);
+      } finally {
+        _lockClient.release();
+      }
     }
   } catch (err: any) {
     pbLog.error(`[Seed] Failed to seed playbooks: ${err?.message ?? String(err)}`, { stack: err?.stack });

@@ -28130,7 +28130,18 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
   try {
     // Use a PostgreSQL advisory lock so only one cluster worker runs seeding
     // at a time. Lock key 15204669 (0xE7D36D, "ExSIEM") is arbitrary but fixed.
-    await db.execute(sql.raw(`SELECT pg_advisory_lock(15204669)`));
+    // Session-level advisory locks bind to the CONNECTION that took them, so this
+    // MUST run on a pinned client — taking it through the pooled db.execute()
+    // meant the paired unlock landed on a different backend, returned false, and
+    // the lock stayed held forever, hanging every later seed attempt.
+    const _lockClient = await (await import("./db")).pool.connect();
+    const _got = await _lockClient.query("SELECT pg_try_advisory_lock($1) AS ok", [15204669]);
+    if (!_got.rows[0]?.ok) {
+      // Another worker/node is already seeding. Seeding is idempotent, so SKIP
+      // rather than block — the blocking form could wait on a leaked lock forever.
+      _lockClient.release();
+      return { seeded: 0, skipped: 0 };
+    }
 
     try {
       const allTenants = await db.select({ id: tenants.id, name: tenants.name }).from(tenants).limit(5000);
@@ -28197,7 +28208,11 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
         rulesLog.info(`[Seed] Seeded/topped-up ${ruleValues.length} correlation rules across ${toppedTenants} tenant(s)`);
       }
     } finally {
-      await db.execute(sql.raw(`SELECT pg_advisory_unlock(15204669)`));
+      try {
+        await _lockClient.query("SELECT pg_advisory_unlock($1)", [15204669]);
+      } finally {
+        _lockClient.release();
+      }
     }
   } catch (err: any) {
     rulesLog.error(`[Seed] Failed to seed rules: ${err?.message ?? String(err)}`, { stack: err?.stack });
