@@ -2,6 +2,25 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.628.0] - 2026-07-27
+
+### Fixed (inference-time SSRF: a stored `modelType` granted full private-network reach)
+`callAIForAnalysis` chose whether to pass `allowPrivateExceptMetadata: true` to `guardedFetch` from the model's **type**:
+```ts
+const localBypassTypes = new Set([...LOCAL_MODEL_TYPES].filter(t => t !== "custom_api"));
+const trustedByType = localBypassTypes.has(modelType);
+trustedLocal = trustedByType || trustedByBase || trustedByHost;
+```
+`LOCAL_MODEL_TYPES` is `ollama, vllm, local, llamafile, gguf, huggingface, transformers, onnx, tensorrt, custom_api` — so **any** model stored with one of those types (minus `custom_api`) was trusted **regardless of its hostname**. Under that flag `guardedFetch` swaps `guardedLookup` → `guardedLookupMetadataOnly`: 10/8, 172.16/12, 192.168/16, 127/8, CGNAT and IPv6 ULA are all permitted at connect time; only metadata is refused.
+- **Why store-time validation doesn't save it:** `POST /api/ai-models` runs `isAllowedFetchUrl(endpoint, modelType)` — which for local types permits only 127.x **literals**, and otherwise merely checks the hostname doesn't *look* private — plus a pre-flight `dns.lookup`. So the only non-loopback endpoint that can be stored is a hostname that resolved **public at store time**; the rebind then happens at **inference** time. That is precisely the TOCTOU `guardedFetch`'s connect-time IP pin exists to close, re-opened by this call site.
+- **The codebase had already fixed this next door.** `aiModelProvider.shouldPinEndpoint` gates on a **loopback literal**, not `modelType`, and its comment names the bug: *"keying the skip on modelType left that hostname on the SDK's native fetch — an inference-time rebind SSRF."* The **same stored model** was safe through `aiModelProvider.chatWithModel` and unsafe through `aiService.callAIForAnalysis`.
+- **Second leg, same expression:** `trustedByBase` was a raw **string prefix** match on the URL, so an endpoint that merely *begins* with the configured base was trusted whatever host it resolves to — re-granting private reach even to `custom_api`, the one type the carve-out deliberately excluded. With `OLLAMA_BASE_URL=http://localhost:11434` the working payload is **userinfo**: `http://localhost:11434@evil.net/v1` starts with the base yet has hostname `evil.net`. *(The originally-suspected `http://localhost:11434.attacker.net/v1` is **not** a constructible URL — Node parses `11434.attacker.net` as a port and rejects it — so that shape is not the bypass. The test pins the distinction.)*
+- **Fix:** trust is now exactly — a **loopback literal** (matching `aiModelProvider.isLoopbackLiteralEndpoint`), an **exact** hostname in `AI_ALLOWED_LOCAL_HOSTS`, or an endpoint whose parsed **origin** equals `OLLAMA_BASE_URL`'s. Self-hosting a runtime on a private address is still supported — the operator names its host in the deploy environment, which a request-supplied `modelType` must not be able to assert.
+- **Guard (`tests/ai-endpoint-rebind-ssrf.test.ts`, in CI):** 37 assertions — the shipped trust expression driven across all nine local model types with a rebindable hostname, every loopback-literal form, both operator escape hatches and their exact-match boundaries, and the userinfo / port-less-base / different-port / different-scheme / malformed-base cases; plus source parity with the sibling in both directions. Reverting `aiService.ts` fails 8 of them. Six `security-regression` invariants added.
+
+### Verified
+- `tests/ai-endpoint-rebind-ssrf.test.ts` 37/37; `ai-inference-ssrf-pin`, `ai-model-ssrf`, `ssrf-rebind-guard`, `ssrf-toctou-guardedfetch`, `loggate-ai-ssrf-guard`, `ai-model-create-header-log-redaction`, `ai-output-clamp`, `ai-budget-consolidation`, `ai-prompt-fence-forensic-audit` all pass. `npx tsc --noEmit` clean. Full `security-regression` gate 1,266/0.
+
 ## [2.627.0] - 2026-07-27
 
 ### Fixed (threat-intel feeds were never actually fetched — and reported themselves healthy anyway)
