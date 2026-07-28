@@ -813,6 +813,40 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const mintTool = stripComments(read("tools/mint-license.cjs"));
   ok(/const MAX_SUPPORT_HOURS = 168;/.test(mintTool) && !/--type/.test(mintTool),
     "mint-license.cjs: the tool must only issue support grants, capped at 7 days");
+
+  // A support key unlocks nothing, so the DURABLE record that a third party was
+  // granted the operator's consent to look at this deployment is the only thing
+  // it does. The docs and code comments promised this trail before it existed.
+  const lr2 = stripComments(read("server/licenseRoutes.ts"));
+  const sec2 = stripComments(read("server/security.ts"));
+  ok(/auditLog\(SecurityEvents\.SUPPORT_ACCESS_GRANTED,/.test(lr2) &&
+     /auditLog\(SecurityEvents\.SUPPORT_ACCESS_REVOKED,/.test(lr2) &&
+     /auditLog\(SecurityEvents\.SUPPORT_ACCESS_REJECTED,/.test(lr2),
+    "licenseRoutes.ts: granting, revoking and refusing support access must each write an audit entry");
+  {
+    const durable = sec2.slice(sec2.indexOf("const DURABLE_AUDIT_EVENTS"), sec2.indexOf("export const auditLog"));
+    ok(/'support_access_granted'/.test(durable) && /'support_access_revoked'/.test(durable) &&
+       /'support_access_rejected'/.test(durable),
+      "security.ts: support-access events must be DURABLE (security_audit_events), not winston-only — a rotating file is not a compliance answer");
+  }
+  {
+    // The key must never reach the audit record; a refusal records a prefix only.
+    const grant = lr2.slice(lr2.indexOf("SUPPORT_ACCESS_GRANTED"), lr2.indexOf("Support access activated"));
+    ok(!/\bkey\b(?!Prefix)/.test(grant),
+      "licenseRoutes.ts: the grant audit record must not log the support key itself");
+    ok(/keyPrefix: key\.trim\(\)\.slice\(0, 5\)/.test(lr2),
+      "licenseRoutes.ts: a refused key is recorded by 5-char prefix only");
+  }
+  // Consent must be withdrawable, install-wide and superadmin-gated like the grant.
+  ok(/app\.delete\("\/api\/license\/activate",[\s\S]{0,180}requireRole\("superadmin"\)/.test(lr2),
+    "licenseRoutes.ts: revoking support access must exist and be superadmin-only");
+  const deact = ls.slice(ls.indexOf("export async function deactivateLicense"), ls.indexOf("export function invalidateLicenseCache"));
+  ok(/\.delete\(systemSettings\)[\s\S]{0,200}eq\(systemSettings\.key, "license_key"\)/.test(deact),
+    "licenseService.ts: revocation must delete the stored key, scoped to license_key");
+  ok(/process\.send\?\.\(\{ type: "LICENSE_CACHE_INVALIDATE" \}\)/.test(deact),
+    "licenseService.ts: revocation must fan the cache invalidation across the cluster (else other workers report it live for up to 5 minutes)");
+  ok(/envKeyStillSet: Boolean\(process\.env\.EXSIEM_LICENSE_KEY\?\.trim\(\)\)/.test(lr2),
+    "licenseRoutes.ts: a revoke must report an env-supplied key as still set — it must not merely LOOK complete");
 }
 
 // ── 54. Correlation rules must not match across tenants via empty tenantId ─────

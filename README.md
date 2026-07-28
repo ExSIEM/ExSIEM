@@ -4994,17 +4994,39 @@ If you are given one, add it any time:
 EXSIEM_LICENSE_KEY=EXS2-eyJ0eXBlIj…
 ```
 
-…or activate it on the **Support Access** page in the UI, at
-`https://<your-host>/license`. Navigate there directly — there is deliberately
-**no sidebar link**, because the page is not something a running deployment
-ever needs. Activation is **superadmin-only** (`POST /api/license/activate`);
-any authenticated user can read the resulting status for the banner, but only
-an admin sees the `company` label on it.
+…or activate it under **Platform → Support Access** in the sidebar
+(`https://<your-host>/license`). Activation is **superadmin-only**
+(`POST /api/license/activate`); any authenticated user can read the resulting
+status for the banner, but only an admin sees the `company` label on it.
 
 Activated keys are persisted in `system_settings.license_key` and take
 precedence over a stale or expired `EXSIEM_LICENSE_KEY`; a *valid* env key wins.
 Restart with `systemctl restart exsiem`. When the grant expires — or if you
 remove it — nothing changes about how the product runs.
+
+#### Seeing and withdrawing support access
+
+Granting access creates a question the operator must be able to answer: **is
+anyone able to see this deployment right now, on whose behalf, and until when.**
+The Support Access page answers it — active/inactive, the `company` label, and
+the time remaining — and lets a superadmin end a grant early with **End support
+access now** (`DELETE /api/license/activate`), rather than editing
+`system_settings` by hand or waiting out up to 7 days.
+
+All three transitions are written to the **durable** audit table
+(`security_audit_events`), not just the rotating log files, so "who could see
+this deployment, and when" survives log rotation and is queryable from the audit
+UI:
+
+| Event | When |
+|---|---|
+| `support_access_granted` | a valid key is activated (records the `company` label and expiry — never the key) |
+| `support_access_revoked` | a grant is ended early (records whether a stored key was actually removed) |
+| `support_access_rejected` | a key is submitted and refused (repeated attempts on a superadmin-only endpoint look like probing) |
+
+A key supplied through `EXSIEM_LICENSE_KEY` lives in the environment rather than
+the database, so the page reports that and points you at the `.env` instead of
+offering a button that could not remove it.
 
 #### What was removed, and why
 

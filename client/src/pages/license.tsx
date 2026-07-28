@@ -1,31 +1,72 @@
 import { useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
-import { KeyRound, ShieldCheck, ExternalLink } from "lucide-react";
+import { KeyRound, ShieldCheck, ShieldOff, ExternalLink, Clock } from "lucide-react";
+
+interface SupportStatus {
+  edition?: string;
+  active?: boolean;
+  valid?: boolean;
+  type?: string;
+  company?: string;
+  expiresAt?: string | null;
+  source?: "env" | "db";
+}
+
+/** "3d 4h" / "6h 12m" / "less than a minute" — a grant is at most 7 days. */
+function remaining(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const ms = new Date(iso).getTime() - Date.now();
+  if (!Number.isFinite(ms) || ms <= 0) return null;
+  const mins = Math.floor(ms / 60000);
+  if (mins < 1) return "less than a minute";
+  const d = Math.floor(mins / 1440), h = Math.floor((mins % 1440) / 60), m = mins % 60;
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m`;
+}
 
 export default function LicensePage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [key, setKey] = useState("");
 
+  // The page's primary job is no longer activation — it is answering "does
+  // anyone have support access to this deployment right now, and until when".
+  const { data: status } = useQuery<SupportStatus>({
+    queryKey: ["/api/license/status"],
+  });
+
+  const isActive = Boolean(status?.active ?? status?.valid);
+  const left = remaining(status?.expiresAt);
+  const fromEnv = status?.source === "env";
+
   const activateMutation = useMutation({
     mutationFn: () =>
       apiRequest("/api/license/activate", "POST", { key }).then((r) => r.json()),
     onSuccess: async (data: any) => {
       if (data.valid) {
-        toast({ title: "License activated", description: "ExSIEM is now fully unlocked." });
+        // NOT "fully unlocked" — a support grant unlocks nothing, because
+        // nothing is gated. Saying otherwise is the claim this page exists to
+        // stop making. Staying put also matters: an operator recording a grant
+        // is not starting a new install, so no redirect into onboarding.
+        toast({
+          title: "Support access granted",
+          description: data.expiresAt
+            ? `Recorded in the audit log. It ends automatically on ${new Date(data.expiresAt).toLocaleString()}.`
+            : "Recorded in the audit log.",
+        });
+        setKey("");
         queryClient.invalidateQueries({ queryKey: ["/api/license/status"] });
-        // Send to onboarding so admins can complete setup — the wizard has "Skip" buttons
-        window.location.href = "/onboarding";
       } else {
         toast({
-          title: "Invalid key",
-          description: data.message || "The license key was not accepted.",
+          title: "Key not accepted",
+          description: data.message || "The support key was invalid or has expired.",
           variant: "destructive",
         });
       }
@@ -33,7 +74,30 @@ export default function LicensePage() {
     onError: (err: any) => {
       toast({
         title: "Activation failed",
-        description: err?.message || "Could not activate license key.",
+        description: err?.message || "Could not record the support access key.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const revokeMutation = useMutation({
+    mutationFn: () => apiRequest("/api/license/activate", "DELETE").then((r) => r.json()),
+    onSuccess: (data: any) => {
+      toast({
+        title: data.removed ? "Support access ended" : "Nothing to end",
+        description: data.envKeyStillSet
+          ? "A key is also set via EXSIEM_LICENSE_KEY in the environment — remove it there and restart to fully withdraw access."
+          : data.removed
+            ? "The stored key was removed and the revocation recorded in the audit log."
+            : "There was no stored support key.",
+        variant: data.envKeyStillSet ? "destructive" : undefined,
+      });
+      queryClient.invalidateQueries({ queryKey: ["/api/license/status"] });
+    },
+    onError: (err: any) => {
+      toast({
+        title: "Could not end support access",
+        description: err?.message || "The stored key was not removed.",
         variant: "destructive",
       });
     },
@@ -58,11 +122,50 @@ export default function LicensePage() {
           </p>
         </div>
 
+        {/* Current state — the question an operator actually comes here to ask */}
+        <Card data-testid="support-access-status">
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2">
+              {isActive
+                ? <ShieldCheck className="h-4 w-4 text-amber-500" />
+                : <ShieldOff className="h-4 w-4 text-muted-foreground" />}
+              {isActive ? "Support access is active" : "No support access is active"}
+            </CardTitle>
+            <CardDescription>
+              {isActive ? (
+                <>
+                  {status?.company ? <>Granted for <strong>{status.company}</strong>. </> : null}
+                  {left
+                    ? <>It ends automatically in <strong>{left}</strong>
+                        {status?.expiresAt ? <> ({new Date(status.expiresAt).toLocaleString()})</> : null}.</>
+                    : <>It has no recorded expiry.</>}
+                  {fromEnv ? <> This key comes from <code>EXSIEM_LICENSE_KEY</code> in the environment, so it must be removed there and the service restarted.</> : null}
+                </>
+              ) : (
+                <>Nobody currently holds a support-access grant for this deployment.</>
+              )}
+            </CardDescription>
+          </CardHeader>
+          {isActive && !fromEnv ? (
+            <CardContent>
+              <Button
+                variant="destructive"
+                className="w-full"
+                onClick={() => revokeMutation.mutate()}
+                disabled={revokeMutation.isPending}
+                data-testid="button-revoke-support-access"
+              >
+                {revokeMutation.isPending ? "Ending…" : "End support access now"}
+              </Button>
+            </CardContent>
+          ) : null}
+        </Card>
+
         {/* Key entry */}
         <Card>
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4" />
+              <Clock className="h-4 w-4" />
               Support access key (optional)
             </CardTitle>
             <CardDescription>
@@ -74,7 +177,7 @@ export default function LicensePage() {
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="space-y-1.5">
-              <Label htmlFor="license-key">License Key</Label>
+              <Label htmlFor="license-key">Support access key</Label>
               <Input
                 id="license-key"
                 placeholder="EXS2-…"

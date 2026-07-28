@@ -655,6 +655,8 @@ jobs:
         run: npx tsx tests/advisory-lock-pinned-connection.test.ts
       - name: Threat-intel feeds are actually fetched (no fabricated "active"/ingested counts; API key encrypted at rest and sent on the wire; SSRF guard re-applied at poll time)
         run: npx tsx tests/threat-intel-feed-fetch.test.ts
+      - name: Support access can be withdrawn (revoke really deletes the stored grant, is scoped to license_key, and reports honestly when there was nothing to remove)
+        run: npx tsx tests/support-access-revoke.test.ts
       - name: Agent poll batch storage (markAgentActionsSent/markAgentQueriesSent bulk UPDATE, getUsersByIds bulk SELECT)
         run: npx tsx tests/agent-poll-batch.test.ts
       - name: SOC-gamification metrics-race (getOrCreate is ON CONFLICT + unique-indexed — no duplicate all-time rows under concurrency)

@@ -16,7 +16,7 @@ import {
   SlidersHorizontal, ShieldHalf, Telescope, BarChart3, Waypoints,
   ShieldAlert, Route as RouteIcon, Terminal, UserSearch, FileBox, Calculator, Handshake,
   FileSearch, Bookmark, FileStack, Table2, Laptop, BellRing, BookOpen, LifeBuoy, DownloadCloud,
-  Smartphone,
+  Smartphone, ShieldCheck,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole, type Role } from "@/hooks/useRole";
@@ -182,6 +182,10 @@ const NAV_SECTIONS: NavSection[] = [
       { icon: UserCog,      label: "Roles",           href: "/roles",                minRole: "admin" },
       { icon: Key,          label: "SSO / LDAP",      href: "/sso-config",           minRole: "admin" },
       { icon: KeyRound,     label: "API Keys",        href: "/api-keys",             minRole: "admin" },
+      // Not an activation screen — it answers "does anyone hold support access
+      // to this deployment right now, and until when", and is where that access
+      // is withdrawn. A security-status page has to be findable.
+      { icon: ShieldCheck,  label: "Support Access",  href: "/license",              minRole: "admin" },
       { icon: Fingerprint,  label: "IP Access Rules", href: "/ip-access-rules",      minRole: "admin" },
       { icon: ScrollText,   label: "Security Audit Logs", href: "/security-audit-logs", minRole: "admin" },
       { icon: Gauge,        label: "SLA Config",      href: "/sla-config",           minRole: "admin" },

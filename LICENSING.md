@@ -39,11 +39,19 @@ to run ExSIEM. You never need a key.
 
 ExSIEM issues exactly one kind of key: a short-lived **support access grant**. If
 you ask for help and want someone to look at your install, you can activate one
-on the `/license` page — navigate to it directly, there is no sidebar link,
-because a running deployment never needs it — or set `EXSIEM_LICENSE_KEY` in
-`.env`. Activating requires superadmin. It is a consent record — signed, always
-expiring (7 days maximum), and written to the audit log like any other
-activation. It unlocks nothing, because there is nothing gated to unlock.
+under **Platform → Support Access** in the sidebar (`/license`), or by setting
+`EXSIEM_LICENSE_KEY` in `.env`. Activating requires superadmin. It is a consent
+record — signed, always expiring (7 days maximum), and written to the durable
+audit log as `support_access_granted`. It unlocks nothing, because there is
+nothing gated to unlock.
+
+That same page answers the question the grant creates: **is anyone able to see
+this deployment right now, on whose behalf, and until when.** You can end a
+grant early from there at any time — revocation is recorded as
+`support_access_revoked`, and a refused key as `support_access_rejected`. A key
+supplied through `EXSIEM_LICENSE_KEY` lives in the environment rather than the
+database, so the page says so instead of offering a button that could not
+remove it; clear the variable and restart.
 
 If you never ask for help, you will never see one.
 

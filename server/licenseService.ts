@@ -195,6 +195,34 @@ export async function activateLicense(key: string): Promise<LicenseStatus> {
   return status;
 }
 
+/**
+ * End an active support grant immediately, before its expiry.
+ *
+ * Withdrawing consent is the other half of granting it. Without this the only
+ * ways to end support access early were editing `system_settings` by hand or
+ * waiting out the remaining time — up to 7 days.
+ *
+ * Returns whether a stored key was actually removed, so the caller can tell an
+ * operator who revoked something from one who revoked nothing. Note this clears
+ * the DB-activated key only: a grant supplied via EXSIEM_LICENSE_KEY lives in
+ * the deployment's environment and has to be removed there, which the status
+ * response reports via `source` so the UI can say so rather than offering a
+ * button that would appear to do nothing.
+ */
+export async function deactivateLicense(): Promise<{ removed: boolean }> {
+  const deleted = await db
+    .delete(systemSettings)
+    .where(eq(systemSettings.key, "license_key"))
+    .returning({ key: systemSettings.key });
+
+  _cache = null;
+  // Every other worker holds its own 5-minute cache, so without this fan-out a
+  // revoked grant would keep reporting as live on 7 of 8 workers depending on
+  // which one served the read.
+  try { process.send?.({ type: "LICENSE_CACHE_INVALIDATE" }); } catch { /* not in cluster */ }
+  return { removed: deleted.length > 0 };
+}
+
 export function invalidateLicenseCache(): void {
   _cache = null;
 }

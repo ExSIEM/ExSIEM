@@ -97,29 +97,93 @@ ok(/ExSIEM Cloud/.test(licDoc) && !/- \*\*Support subscriptions\*\*/.test(licDoc
 ok(/\*\*Nothing in the product\s*\n?ever read those fields\*\*/.test(licDoc),
   "…and is honest that the removed entitlement fields were never read");
 
-console.log("\n=== the ONE place a key is entered is documented and reachable ===");
-{
-  // There is deliberately no sidebar link (a running deployment never needs the
-  // page), so the route registration and the docs are the only way anyone finds
-  // it. If the route is dropped, the documented URL silently 404s.
-  const app = readFileSync(join(root, "client", "src", "App.tsx"), "utf8");
-  const shell = readFileSync(join(root, "client", "src", "components", "AppShell.tsx"), "utf8");
-  const routes = readFileSync(join(root, "server", "licenseRoutes.ts"), "utf8");
-  const readme = readFileSync(join(root, "README.md"), "utf8");
+const app = readFileSync(join(root, "client", "src", "App.tsx"), "utf8");
+const shell = readFileSync(join(root, "client", "src", "components", "AppShell.tsx"), "utf8");
+const routes = readFileSync(join(root, "server", "licenseRoutes.ts"), "utf8");
+const readme = readFileSync(join(root, "README.md"), "utf8");
+const sec = readFileSync(join(root, "server", "security.ts"), "utf8");
 
+console.log("\n=== the page is reachable, and documented ===");
+{
   ok(/<Route path="\/license" component=\{LicensePage\} \/>/.test(app),
-    "the /license page is routed (the docs send people straight to this URL)");
-  ok(!/href: "\/license"/.test(shell),
-    "…and there is no sidebar link, which is why the URL must be written down");
-  ok(/\/license`? page[\s\S]{0,200}no sidebar link/.test(licDoc),
-    "LICENSING.md gives the /license URL and says there is no sidebar link");
-  ok(/`https:\/\/<your-host>\/license`/.test(readme) && /no sidebar link/.test(readme),
-    "README gives the full URL and says the same");
-  ok(/license\/activate"[\s\S]{0,120}requireRole\("superadmin"\)/.test(routes) &&
+    "the /license page is routed");
+  ok(/\{ icon: ShieldCheck,\s+label: "Support Access",\s+href: "\/license",\s+minRole: "admin" \}/.test(shell),
+    "…and is reachable from the PLATFORM nav — a security-status page has to be findable");
+  ok(/Platform → Support Access/.test(licDoc) && /Platform → Support Access/.test(readme),
+    "both docs name the nav path rather than only a bare URL");
+  ok(/license\/activate"[\s\S]{0,140}requireRole\("superadmin"\)/.test(routes) &&
      /superadmin-only/.test(readme) && /requires superadmin/.test(licDoc),
     "activation is superadmin-only in code, and both docs say so");
   ok(/EXSIEM_LICENSE_KEY/.test(readme) && /EXSIEM_LICENSE_KEY/.test(licDoc),
     "the env-var alternative is documented in both");
+}
+
+console.log("\n=== the audit record — the ONLY thing a support key does ===");
+{
+  // The key unlocks nothing, so the durable record that a third party was
+  // granted consent to look at this deployment IS the product. Both docs and
+  // the code comments promised this audit trail long before it existed.
+  for (const ev of ["SUPPORT_ACCESS_GRANTED", "SUPPORT_ACCESS_REVOKED", "SUPPORT_ACCESS_REJECTED"]) {
+    ok(new RegExp(`${ev}: 'support_access_${ev.slice(15).toLowerCase()}'`).test(sec),
+      `security.ts defines ${ev}`);
+  }
+  const durable = sec.slice(sec.indexOf("const DURABLE_AUDIT_EVENTS"), sec.indexOf("export const auditLog"));
+  for (const e of ["support_access_granted", "support_access_revoked", "support_access_rejected"]) {
+    ok(new RegExp(`'${e}'`).test(durable),
+      `'${e}' is DURABLE — it lands in security_audit_events, not just a rotating file`);
+  }
+  ok(/auditLog\(SecurityEvents\.SUPPORT_ACCESS_GRANTED, \{[\s\S]{0,400}expiresAt: status\.expiresAt/.test(routes),
+    "granting writes an audit entry carrying the company label and expiry");
+  ok(/auditLog\(SecurityEvents\.SUPPORT_ACCESS_REVOKED, \{/.test(routes),
+    "revoking writes one too");
+  ok(/auditLog\(SecurityEvents\.SUPPORT_ACCESS_REJECTED, \{/.test(routes),
+    "a refused key is recorded (probing a superadmin-only endpoint is worth seeing)");
+  {
+    // The key itself must never reach the audit record.
+    const grants = routes.slice(routes.indexOf("SUPPORT_ACCESS_GRANTED"), routes.indexOf("res.json({ message: \"Support access activated\""));
+    ok(!/\bkey\b(?!Prefix)/.test(grants), "the grant record does NOT log the key itself");
+  }
+  ok(/keyPrefix: key\.trim\(\)\.slice\(0, 5\)/.test(routes),
+    "a rejected key is recorded by 5-char prefix only (EXS2-/EXS1-), never in full");
+}
+
+console.log("\n=== consent can be withdrawn, not just granted ===");
+{
+  ok(/app\.delete\("\/api\/license\/activate",[\s\S]{0,160}requireRole\("superadmin"\)/.test(routes),
+    "there is a superadmin-only revoke endpoint");
+  ok(/export async function deactivateLicense\(\): Promise<\{ removed: boolean \}>/.test(svc),
+    "…backed by a service function that reports whether anything was removed");
+  const deact = svc.slice(svc.indexOf("export async function deactivateLicense"), svc.indexOf("export function invalidateLicenseCache"));
+  ok(/\.delete\(systemSettings\)[\s\S]{0,160}eq\(systemSettings\.key, "license_key"\)/.test(deact),
+    "…which deletes the stored key");
+  ok(/process\.send\?\.\(\{ type: "LICENSE_CACHE_INVALIDATE" \}\)/.test(deact),
+    "…and fans the invalidation across the cluster, or 7 of 8 workers keep reporting it live");
+  ok(/envKeyStillSet: Boolean\(process\.env\.EXSIEM_LICENSE_KEY\?\.trim\(\)\)/.test(routes),
+    "an env-supplied key is reported as still set — a revocation must not merely LOOK complete");
+  ok(/isActive && !fromEnv/.test(page),
+    "the UI hides the revoke button for an env key rather than offering one that cannot work");
+}
+
+console.log("\n=== the page shows state instead of pretending to unlock ===");
+{
+  ok(/useQuery<SupportStatus>\(\{\s*queryKey: \["\/api\/license\/status"\],/.test(page),
+    "the page READS the status (it previously only invalidated it, showing nothing)");
+  ok(/Support access is active/.test(page) && /No support access is active/.test(page),
+    "…and states plainly whether anyone holds access");
+  ok(/function remaining\(/.test(page) && /It ends automatically in/.test(page),
+    "…with the time left on the grant");
+  // Strip comments: the page deliberately RETAINS a comment naming the removed
+  // claim, so only the rendered strings are checked here.
+  const rendered = page.replace(/^\s*\/\/.*$/gm, "");
+  ok(!/fully unlocked/i.test(rendered),
+    "the 'ExSIEM is now fully unlocked' toast is gone — a support grant unlocks nothing");
+  ok(/NOT "fully unlocked"/.test(page),
+    "…and a comment records why, so it is not reintroduced as a friendly-sounding toast");
+  ok(/Support access granted/.test(rendered) && /Recorded in the audit log/.test(rendered),
+    "the success toast now says what actually happened: a grant was recorded");
+  ok(!/window\.location\.href = "\/onboarding"/.test(page),
+    "…and activation no longer hijacks the operator into the onboarding wizard");
+  ok(!/>License Key</.test(page), "the field is no longer labelled 'License Key'");
 }
 
 console.log("\n=== behavioural: verification accepts only support grants ===");

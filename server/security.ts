@@ -496,6 +496,9 @@ const DURABLE_AUDIT_EVENTS: ReadonlySet<string> = new Set([
   'security_alert', 'suspicious_activity', 'tenant_isolation_violation', 'unauthorized_access',
   'audit_log_accessed', 'file_upload',
   'retention_policy_created', 'retention_policy_updated', 'retention_policy_deleted',
+  // Support access must be DURABLE: "who could see this deployment, and when"
+  // is a compliance question, and a rotating winston file is not an answer.
+  'support_access_granted', 'support_access_revoked', 'support_access_rejected',
 ]);
 
 // Enhanced audit logging for security events using structured logging
@@ -675,7 +678,13 @@ export const SecurityEvents = {
   // Retention policy events
   RETENTION_POLICY_CREATED: 'retention_policy_created',
   RETENTION_POLICY_UPDATED: 'retention_policy_updated',
-  RETENTION_POLICY_DELETED: 'retention_policy_deleted'
+  RETENTION_POLICY_DELETED: 'retention_policy_deleted',
+  // Support access — the ONLY key ExSIEM issues. It unlocks nothing, so the
+  // record that a third party was granted (or had withdrawn) the operator's
+  // consent to look at this deployment IS the entire point of the key.
+  SUPPORT_ACCESS_GRANTED: 'support_access_granted',
+  SUPPORT_ACCESS_REVOKED: 'support_access_revoked',
+  SUPPORT_ACCESS_REJECTED: 'support_access_rejected'
 } as const;
 
 // ==========================================
