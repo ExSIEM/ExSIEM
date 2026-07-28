@@ -2,6 +2,31 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.633.0] - 2026-07-28
+
+### Fixed (boot seeding could leak a Postgres advisory lock and then hang forever on every later boot)
+`pg_advisory_lock()` binds the lock to the **connection** that took it, and only that connection can release it. All three boot-time seeders took it through the **pooled** `db.execute()` helper:
+```ts
+await db.execute(sql.raw(`SELECT pg_advisory_lock(15204669)`));
+try { …seed… } finally {
+  await db.execute(sql.raw(`SELECT pg_advisory_unlock(15204669)`));
+}
+```
+The pool hands each statement whichever client is idle, and the seeding body issues dozens of queries in between (plus everything else the process does at boot), so the unlock routinely lands on a **different backend**. It returns `false` — Postgres only warns, nothing surfaces to the caller — and the lock stays held by the original pooled connection, which is never closed.
+- **Measured** against a real Postgres with the shipped shape:
+  ```
+  LOCK taken on backend pid: 12347
+  UNLOCK ran on backend pid: 12354 -> returned: false
+  advisory locks still held: 1
+  ```
+- **Consequence:** the next caller of `pg_advisory_lock(<same key>)` — the next boot, another node, another cluster worker — blocks **forever** on a lock nothing will release. Seeding is fired with `.then()` rather than awaited, so boot itself continues and nothing looks wrong: the tenant simply never receives the ~1,800-rule library it is meant to be topped up with, and a pool slot leaks on every attempt.
+- **Fix:** the correct idiom already existed in this repo — `storageTieringEngine.withColdTierLock` and `leaderElection` both `pool.connect()`, take the lock on that client, release it on that same client, and `client.release()` in a `finally`. All three seeders now do the same, and switch to `pg_TRY_advisory_lock`: seeding is idempotent, so "another worker/node is already doing it" is a reason to **skip** and return `{seeded: 0, skipped: 0}` — turning the worst case from an indefinite hang into a clean no-op even if an older build had leaked a lock.
+- **Guard (`tests/advisory-lock-pinned-connection.test.ts`, db-simulation CI job, real Postgres):** 34 assertions that execute **both** shapes and compare them — the old one is run as a **control** and shown to leave the lock held, with the unlock returning `false` on a different backend and a later acquirer refused; the new one is shown to preserve mutual exclusion while held, release cleanly, and let the next acquirer straight through. Reverting the three seeders fails 19.
+- Because this is a **pattern** rather than one site, the test and a new `security-regression` invariant both ban the shape **repo-wide** (`pg_advisory_xact_lock` is exempt — released at commit, and the transaction pins the connection anyway). Invariant 193 (seeders use distinct keys) is updated to read the key from the bound parameter instead of the removed inline literal, preserving its intent.
+
+### Verified
+- `tests/advisory-lock-pinned-connection.test.ts` 34/34 against a live Postgres. `npx tsc --noEmit` clean. Full `security-regression` gate green.
+
 ## [2.632.0] - 2026-07-28
 
 ### Fixed — cross-tier offset paging is now GLOBAL (audit F-004 closed; the last open finding of the 2.626.0 production-readiness audit)
