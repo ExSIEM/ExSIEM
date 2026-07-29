@@ -3,6 +3,25 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.667.0] - 2026-07-28
+
+### Added (curated detection sources, with a UI toggle)
+Both halves of the 2.663.0 follow-up: **default sources**, and a **switch to turn them on**.
+
+**Curated catalogue.** Five SigmaHQ sets — Windows process creation, PowerShell, Linux auditd, AWS CloudTrail, web/proxy — each declaring its licence up front. They are **listed** for every tenant and **configured for none**: nothing is polled until someone flips a switch, so a fresh install still makes no outbound request it was not asked to make. Enabling creates the source on first use; disabling leaves the row so history and any credential survive being toggled back on, and re-enabling reuses the same source rather than starting a second poller.
+
+**Directory sources.** A single raw YAML URL is one rule, which makes a poor default, so `sigma_github_dir` lists a GitHub contents endpoint and imports the `.yml` files it names as multi-document YAML, bounded per poll.
+
+> `api.github.com` is not reachable from the development sandbox (session repo scoping), so the listing parser was built against a **fixture rather than verified live**. It is therefore deliberately strict: anything that is not the documented array of `{name, type, download_url}` yields **no URLs** and the source reports an error. If the shape is not what was expected, the failure is a visibly stale source — never a silent import of something unintended.
+
+**UI.** New **Detection Content** page (admin, in the PLATFORM nav) listing the catalogue with a `Switch` per source. Each card shows its licence, last sync, rules imported, and a failed-sync badge with the reason, so a silently stale source is visible. Plus a **Sync now** button.
+
+The property the page is built around: an operator flipping a switch must not believe they have subscribed to *reading material* when they have subscribed to **executable content**. So the page states **"Imported rules arrive disabled"** and why — a rule creates alerts, which drive offenses, notifications and SOAR — **above** the toggles rather than in a footnote, and the toast after enabling repeats the server's own message naming where to review them. The wiring enforces it regardless of what the page says: `setCatalogEnabled` has no path that sets `autoEnableRules` true, the page cannot reference the field at all, and the PUT endpoint accepts only `{ isEnabled }` so nothing can ride along.
+
+**Security note:** the SSRF guard moved into `fetchOne`, which every fetch now goes through — so it covers the source URL **and each file URL a directory listing names**, meaning a hostile listing cannot redirect the fetch at internal space either. That is strictly stronger than the previous single check, and the security-regression invariant was updated to the stronger shape rather than left matching the old one.
+
+**Tests:** `detection-content-hub` grows to 73 (catalogue listed-but-unconfigured, toggle create/disable/re-enable preserving history, unknown id refused, strict listing parse across six malformed shapes, a two-file directory pack importing both rules disabled with provenance). New `detection-content-ui.test.ts`, 23 assertions on what the page tells the operator and on the wiring that keeps the safety property true — including that the warning appears *above* the switches. 6 new security-regression invariants; gate **1385/0**, tsc clean.
+
 ## [2.666.0] - 2026-07-29
 
 Round 398 — three runtime-flavored lanes (storage-lifecycle integration, fault-injection, concurrency/race). Two real runtime defects fixed; the lifecycle lane proved conservation clean and contributed a regression test. Each fix has a revert-fails test.
