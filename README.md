@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.645.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.646.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.646.0) — every honeypot announced itself in its response headers.** A trap overwrote the global CSP with `default-src 'none'; …; sandbox` and the Referrer-Policy with `no-referrer`, so one `HEAD` request against any path revealed whether it was a canary. A decoy exists to be *mistaken for the real thing* — an attacker who identifies the fake admin login will not submit credentials to it, and can map every trap in the deployment. Those headers existed because traps serve on the shared origin and a tenant admin controls the response body, so `text/html` + a script would run cross-tenant. The protection moved to **write time** instead: inert types (`text/plain`, `application/json`, `text/csv`) stay open to any tenant admin, while script-capable ones (`text/html`, XML) now require a **superadmin** author, recorded server-side and never accepted from the client. The column defaults closed and is added additively, so a pre-existing tenant HTML decoy degrades to `text/plain` rather than silently gaining script on the shared origin. Proved against a real database on a table created without the column. Gate 1319/0. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.645.0) — a tracked intrusion forked into duplicate attack chains once a tenant had 50 open ones.** The chain-dedup lookup fetched `.limit(50)` active chains with **no `ORDER BY`** and scanned them in JS for an overlapping alert id. Past 50 open chains the owning chain could be outside that page, so the merge never happened and a **duplicate chain** was created for an intrusion already being tracked — the SOC sees one attacker as N chains, each with a fraction of the evidence, and the logic that accumulates tactics, techniques, kill-chain progress and confidence never runs. Worse, with no ordering, *which* 50 rows came back was planner-dependent, so the same input could merge correctly on one 5-minute cycle and fork on the next. Now tested in SQL against every active chain, newest match first, so the merge target is deterministic. Proved against a real Postgres with 81 open chains — the test first demonstrates the old lookup missing the chain, then the new one finding it. Gate 1314/0. See [CHANGELOG.md](CHANGELOG.md).
 

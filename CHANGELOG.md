@@ -2,6 +2,27 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.646.0] - 2026-07-28
+
+### Fixed (every honeypot announced itself in its response headers)
+`sendTrapResponse` overwrote the global CSP with `default-src 'none'; …; sandbox` and the Referrer-Policy with `no-referrer`. One `HEAD` against any path told you whether it was a canary.
+
+A decoy exists to be **mistaken for the real thing.** An attacker who identifies the fake admin login will not submit credentials to it, and can map every trap in the deployment. Detection still fired on the probe itself, but the deception value — the wasted time, the captured credentials, the fake `.env` that looks worth reading — was gone.
+
+Those headers were there for a reason: traps serve on the shared product origin, same-origin with the SPA and every tenant's session cookies, and a tenant admin fully controls `responseTemplate`, so `contentType: "text/html"` plus a script body would execute in the real origin, cross-tenant. The sandbox contained that at response time. Per the owner's decision the protection moves to **write** time instead, so the response itself can be indistinguishable from any other route:
+
+- **Content types split by capability.** INERT (`text/plain`, `application/json`, `text/csv`) cannot execute under the globally-set `nosniff` and stay open to any tenant admin — they cover the `.env`, config-file and fake-API decoys. ACTIVE (`text/html`, `application/xml`, `text/xml` — an `<?xml-stylesheet?>` PI has historically been a route to script) require a **superadmin** author.
+- **Approval is recorded server-side** on the row as `active_content_approved`, decided from the session role. It is not part of either request schema, so it can never arrive from a client. A non-superadmin gets 403 naming the inert alternatives.
+- **PATCH re-authorizes only when it rewrites the body**, so flipping `isActive` or moving a path neither grants approval nor strips a superadmin's.
+- **The column is `NOT NULL DEFAULT FALSE`, added additively**, so a pre-existing tenant-authored HTML decoy — safe until now *only* because of the sandbox — degrades to `text/plain` rather than silently gaining script on the shared origin. A superadmin re-saving it restores it.
+- **The platform's own built-ins are approved by the seeder**, so the `text/html` fake admin login keeps rendering as a login page.
+
+A superadmin already controls the whole deployment, so authoring script for the shared origin is not an escalation for them; it is for a per-tenant admin.
+
+**Tests:** `tests/deception-active-content-migration.test.ts` drives the real DDL against a table created WITHOUT the column, holding a tenant-authored HTML decoy, and checks the outcome **in the database** — because the dangerous failure here is invisible: the honeypot keeps working, it just gains a capability nobody granted it. 18/18 live. `tests/deception-trap-response-xss.test.ts` is rewritten from asserting the sandbox to asserting its absence plus the write-time gate (29 checks). 5 new security-regression invariants; gate **1319/0**, tsc clean; reverting the two modules reproduces 21 failures.
+
+Two adjacent tests were made position-independent rather than left to pass vacuously: the cluster-propagation test sliced a fixed 1600 bytes to find a broadcast call, which a doc comment on the new parameter pushed out of range, and the built-ins test matched a single-line object literal that reformatted. Also avoided a `*` `/` sequence inside a line comment in both modules — the gate's `stripComments` mis-pairs it with an earlier block-comment opener and silently deletes a span of real code, which is how this surfaced.
+
 ## [2.645.0] - 2026-07-28
 
 ### Fixed (a tracked intrusion forked into duplicate attack chains once a tenant had 50 open ones)
