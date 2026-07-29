@@ -1443,58 +1443,88 @@ router.post("/alerts", isAuthenticated, requireAnalyst, enforceTenantIsolation, 
       return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
     }
     
-    // Deduplication: Check for similar recent alerts (same title, severity, category within 1 hour)
+    // Deduplication: Check for similar recent alerts (same title, severity, category within 1 hour).
+    //
+    // Concurrency: the check-then-act (SELECT-then-INSERT) below is a lost-dedup /
+    // lost-update race under parallel identical POSTs. Two requests with the same
+    // (tenant, title, severity, category) both run the SELECT before either commits,
+    // both see no existing alert, and both INSERT → two alert rows for one incident
+    // (dedup silently defeated, double SLA/notification fan-out). And when they DO both
+    // see the existing row, the old JS-side `(duplicateCount || 1) + 1` read-modify-write
+    // loses increments (both write 2, never 3). Unlike the realtime pipeline's manual
+    // alerts carry no fingerprint, so the partial-unique index on alerts.fingerprint
+    // does NOT guard them — nothing else stops the duplicate.
+    //
+    // Fix: serialize identical-identity creators on a transaction-scoped advisory lock
+    // (the same pattern realtimePipeline.createOffenseFromAlert and first-install
+    // registration use), and do the SELECT + INSERT/UPDATE inside it. A second creator
+    // blocks until the first commits, then sees its row and dedups. The increment is an
+    // atomic SQL expression too, so it can never lose an update even if the lock is ever
+    // relaxed. The exact status-aware 1-hour rolling-window dedup semantics are preserved.
     const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
-    const existingAlerts = await db.select().from(alerts)
-      .where(and(
-        eq(alerts.tenantId, tenantId),
-        eq(alerts.title, validation.data.title),
-        eq(alerts.severity, validation.data.severity),
-        eq(alerts.category, validation.data.category),
-        sql`${alerts.createdAt} >= ${oneHourAgo}`,
-        sql`${alerts.status} NOT IN ('resolved', 'closed', 'false_positive')`
-      ))
-      .limit(1);
-    
-    if (existingAlerts.length > 0) {
-      // Increment duplicate count on existing alert
-      const existingAlert = existingAlerts[0];
-      const [updatedAlert] = await db.update(alerts)
-        .set({
-          duplicateCount: (existingAlert.duplicateCount || 1) + 1,
-          updatedAt: new Date()
-        })
-        .where(eq(alerts.id, existingAlert.id))
-        .returning();
-      
+    const dedupLockKey = parseInt(
+      createHash("sha256")
+        .update(`manual-alert:${tenantId}:${validation.data.title}:${validation.data.severity}:${validation.data.category}`)
+        .digest("hex").slice(0, 15),
+      16,
+    ) % 9007199254740991;
+
+    const { alert, deduped } = await db.transaction(async (tx: typeof db) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${dedupLockKey})`);
+
+      const existingAlerts = await tx.select().from(alerts)
+        .where(and(
+          eq(alerts.tenantId, tenantId),
+          eq(alerts.title, validation.data.title),
+          eq(alerts.severity, validation.data.severity),
+          eq(alerts.category, validation.data.category),
+          sql`${alerts.createdAt} >= ${oneHourAgo}`,
+          sql`${alerts.status} NOT IN ('resolved', 'closed', 'false_positive')`
+        ))
+        .limit(1);
+
+      if (existingAlerts.length > 0) {
+        // Atomic increment (never a JS read-modify-write) on the existing alert.
+        const [updated] = await tx.update(alerts)
+          .set({
+            duplicateCount: sql`COALESCE(${alerts.duplicateCount}, 1) + 1`,
+            updatedAt: new Date(),
+          })
+          .where(eq(alerts.id, existingAlerts[0].id))
+          .returning();
+        return { alert: updated, deduped: true };
+      }
+
+      // alertNumber is a serial column — PostgreSQL assigns it atomically
+      const [created] = await tx.insert(alerts).values({
+        ...validation.data,
+        tenantId,
+        status: 'new',
+        duplicateCount: 1,
+      }).returning();
+      return { alert: created, deduped: false };
+    });
+
+    if (deduped) {
       auditLog(SecurityEvents.ALERT_UPDATED, { userId,
-        alertId: updatedAlert.id,
+        alertId: alert.id,
         action: 'duplicate_merged',
-        duplicateCount: updatedAlert.duplicateCount,
+        duplicateCount: alert.duplicateCount,
         tenantId
       });
-      
       return res.status(200).json({
-        ...updatedAlert,
+        ...alert,
         deduplicated: true,
         message: 'Alert merged with existing similar alert'
       });
     }
-    
-    // alertNumber is a serial column — PostgreSQL assigns it atomically
-    const [alert] = await db.insert(alerts).values({
-      ...validation.data,
-      tenantId,
-      status: 'new',
-      duplicateCount: 1
-    }).returning();
-    
+
     auditLog(SecurityEvents.ALERT_CREATED, { userId,
       alertId: alert.id,
       severity: alert.severity,
       tenantId
     });
-    
+
     res.status(201).json(alert);
   } catch (error: any) {
     siemLog.error(`Error creating alert: ${error?.message ?? String(error)}`, { stack: error?.stack });

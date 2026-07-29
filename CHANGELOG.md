@@ -2,6 +2,24 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.648.0] - 2026-07-28
+
+### Fixed — manual alert creation had a lost-dedup / lost-update race under concurrency (found by a concurrency/race runtime audit)
+`POST /api/siem/alerts` (`server/routes/productionSiem.ts`) deduped identical alerts — same `(tenant, title, severity, category)` within a 1-hour open-alert window — with a **lock-free check-then-act** (SELECT the match, then branch to INSERT or UPDATE) plus a JS-side `duplicateCount = (existing || 1) + 1` read-modify-write. Two failure modes under parallel identical POSTs:
+- **Lost dedup:** both requests run the SELECT before either commits, both see no match, both INSERT → **two alert rows for one incident** (double SLA timers, double notification fan-out). Manual alerts carry no `fingerprint`, so the partial-unique `idx_alerts_fingerprint_uniq` that guards the realtime pipeline's alerts does **not** cover them — nothing else stopped the duplicate.
+- **Lost update:** both see the existing row and both compute the same `+1` → `duplicate_count` lands at 2 instead of 3.
+
+The realtime pipeline path (`createAlertFromRule`) was already hardened with `INSERT … ON CONFLICT (fingerprint) DO UPDATE`; this manual endpoint had simply never been given equivalent protection. **Fix:** wrap the SELECT + INSERT/UPDATE in `db.transaction` guarded by a transaction-scoped `pg_advisory_xact_lock` keyed on `manual-alert:${tenant}:${title}:${severity}:${category}` (same lock-key derivation as `createOffenseFromAlert`), and make the increment atomic SQL (`COALESCE(duplicate_count, 1) + 1`). The status-aware 1-hour rolling-window dedup semantics are unchanged; the second creator now blocks until the first commits, then dedups. `tests/manual-alert-dedup-race.test.ts` — 10 concurrent identical creators yield exactly 1 row with `duplicate_count == 10`; revert → 2 rows (race reproduced deterministically).
+
+### Verified — two lanes swept clean (reassuring for a security product)
+This round's other two lanes found no new defects and are reported as clean, having traced each attack class to live source:
+- **Auth / RBAC / session / API-key:** per-request DB re-read of role/tenant/isActive across all four auth principals (deactivation + role-downgrade take effect immediately), API-key scopes floored *and* role-gated, user/role CRUD field-whitelisted against mass-assignment + reserved-name blocks, MFA replay/lockout guards, SAML claim clamping. Every escalation candidate resolved to a present guard or a fail-closed denial.
+- **AI/ML pipeline:** SSRF-to-metadata closed by connect-time IP pinning (DNS-rebind TOCTOU covered), cross-tenant AI-cache leak closed (tenant in hash *and* query filter), agentic tool ACLs + cross-tenant-write guards, model-output validation before any DB write, budget record-once, credential sanitization, prompt-injection fences — all present and correct.
+- The concurrency lane additionally **failed to break** (i.e. confirmed correct under true parallel load) the cross-engine offense find-or-create lock, the correlation threshold fire-gate, the atomic auth-lockout counter, hot→cold tiering during ingest, and the leader-elected singleton.
+
+### Verified
+- New: manual-alert-dedup-race (revert-proven, CI-registered). Integrated post-rebase onto 2.647.0: security gate **1325/0** · `tsc --noEmit` 0 errors · neighbors green (offense-stitch-dedup-race, cold-tier-cutover-atomicity 5, leader-election 22, tenant-quota-bucket-cap 7).
+
 ## [2.647.0] - 2026-07-28
 
 ### Fixed (the asset risk score ranked assets by how chatty they were — and the ranking was inverted)
