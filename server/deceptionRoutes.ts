@@ -31,6 +31,7 @@ import {
   getHoneypotStats,
   isReservedHoneypotPath,
   assertHoneypotPathAvailable,
+  trapContentTypeIsActive,
   type Honeypot,
 } from "./deceptionEngine";
 import { eq, and, desc, gte, ilike, sql, count } from "drizzle-orm";
@@ -89,6 +90,51 @@ const updateHoneypotSchema = z.object({
   responseTemplate: z.string().optional(),
   metadata: z.any().optional(),
 });
+
+// ── Script-capable decoy bodies are superadmin-only ──────────────────────────
+//
+// A trap serves on the shared product origin, same-origin with the SPA and every
+// tenant's session cookies, and its response deliberately carries no headers that
+// would distinguish it from any other route (that is what made every canary
+// fingerprintable). So a `text/html` or XML decoy body executes script in the
+// real origin — cross-tenant, from a per-tenant admin's input.
+//
+// A superadmin already controls the whole deployment, so authoring one is not an
+// escalation; a tenant admin authoring one is. Tenant admins keep the inert types
+// (text/plain, application/json, text/csv), which cover the .env / config / API
+// decoys; the fake login page needs superadmin.
+//
+// Returns the approval flag to persist, or an error to return. Never reads the
+// flag from request input.
+function authorizeTrapBody(
+  req: Request,
+  responseTemplate: string | undefined,
+): { ok: true; activeContentApproved: boolean } | { ok: false; message: string } {
+  if (!responseTemplate) return { ok: true, activeContentApproved: false };
+
+  let contentType: unknown;
+  try {
+    contentType = (JSON.parse(responseTemplate) as { contentType?: unknown }).contentType;
+  } catch {
+    // An unparseable template serves the generic fallback body, so there is
+    // nothing script-capable to authorize.
+    return { ok: true, activeContentApproved: false };
+  }
+
+  if (!trapContentTypeIsActive(contentType)) return { ok: true, activeContentApproved: false };
+
+  const role = (req as any).user?.role;
+  if (role !== "superadmin") {
+    return {
+      ok: false,
+      message:
+        "A decoy body of this content type can execute script on the shared application origin, " +
+        "so it may only be authored by a superadmin. Use text/plain, application/json or text/csv, " +
+        "or ask a superadmin to create this honeypot.",
+    };
+  }
+  return { ok: true, activeContentApproved: true };
+}
 
 // ── Token generators ─────────────────────────────────────────────────────────
 
@@ -172,10 +218,14 @@ export function registerDeceptionRoutes(app: Express): void {
         body.tokenValue = generateGenericApiKey();
       }
 
+      const auth = authorizeTrapBody(req, body.responseTemplate);
+      if (!auth.ok) return res.status(403).json({ message: auth.message });
+
       const hp = await createHoneypot({
         tenantId,
         createdBy: userId,
         ...body,
+        activeContentApproved: auth.activeContentApproved,
       });
 
       res.status(201).json(hp);
@@ -248,10 +298,21 @@ export function registerDeceptionRoutes(app: Express): void {
         await assertHoneypotPathAvailable(effectivePath, tenantId);
       }
 
+      // Re-authorize the body only when this PATCH actually rewrites it. A PATCH
+      // that just flips isActive or moves the path must neither grant approval
+      // nor strip a superadmin's existing one, so the column is left untouched.
+      let approvalUpdate: { activeContentApproved: boolean } | Record<string, never> = {};
+      if (body.responseTemplate !== undefined) {
+        const auth = authorizeTrapBody(req, body.responseTemplate);
+        if (!auth.ok) return res.status(403).json({ message: auth.message });
+        approvalUpdate = { activeContentApproved: auth.activeContentApproved };
+      }
+
       const [updated] = await db
         .update(honeypots)
         .set({
           ...body,
+          ...approvalUpdate,
           updatedAt: new Date(),
         })
         .where(and(eq(honeypots.id, id), eq(honeypots.tenantId, tenantId)))

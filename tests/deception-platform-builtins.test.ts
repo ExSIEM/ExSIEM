@@ -65,7 +65,7 @@ const initFn = src.slice(src.indexOf("export async function initDeceptionEngine"
 ok(!/BUILT_IN_TRAPS\.map\(trap => \(\{ tenantId, /.test(initFn),
   "the old per-tenant built-in seeding loop is gone");
 // Seeds only for the platform tenant.
-ok(/tenantId: PLATFORM_TENANT_ID, \.\.\.trap/.test(initFn),
+ok(/tenantId: PLATFORM_TENANT_ID,\s*\n?\s*\.\.\.trap/.test(initFn),
   "built-ins are seeded under PLATFORM_TENANT_ID");
 // Idempotent, non-destructive migration: deactivate system-seeded non-platform built-ins.
 ok(/set\(\{ isActive: false/.test(initFn)

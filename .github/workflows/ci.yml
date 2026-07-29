@@ -663,6 +663,8 @@ jobs:
         run: npx tsx tests/support-access-revoke.test.ts
       - name: Attack-chain dedup finds the owning chain past 50 open chains (an unordered LIMIT 50 + JS scan forked a duplicate chain for an intrusion already tracked)
         run: npx tsx tests/attack-chain-dedup-lookup.test.ts
+      - name: Script-capable decoy bodies default closed on upgrade (a pre-existing tenant text/html honeypot must not gain script on the shared origin when the sandbox CSP is removed)
+        run: npx tsx tests/deception-active-content-migration.test.ts
       - name: Agent poll batch storage (markAgentActionsSent/markAgentQueriesSent bulk UPDATE, getUsersByIds bulk SELECT)
         run: npx tsx tests/agent-poll-batch.test.ts
       - name: SOC-gamification metrics-race (getOrCreate is ON CONFLICT + unique-indexed — no duplicate all-time rows under concurrency)

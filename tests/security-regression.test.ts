@@ -1622,6 +1622,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
      /if \(isReservedHoneypotPath\(honeypot\.path\)\)/.test(de) &&
      /isReservedHoneypotPath/.test(dr),
     "deception: reserved-path guard must reject honeypots on real namespaces (/api, /downloads, …) at both registration and route validation (route-shadow DoS)");
+
+  // ── 134b. A script-capable decoy body needs a SUPERADMIN author ─────────────
+  // Trap responses carry no distinguishing headers (the old `sandbox` CSP made
+  // every canary identifiable from one HEAD request), so a text/html or XML body
+  // executes in the REAL shared origin against every tenant's session. That is a
+  // privilege a per-tenant admin must not have; a superadmin already owns the
+  // deployment, so for them it is not an escalation.
+  ok(!/applyTrapSecurityHeaders/.test(de) && !/sandbox/.test(de),
+    "deceptionEngine.ts: a trap response must not set trap-only security headers — they fingerprint every canary");
+  ok(/if \(ACTIVE_TRAP_CONTENT_TYPES\.has\(base\) && activeApproved\) return base;/.test(de),
+    "deceptionEngine.ts: a script-capable content type may only be served on a row flagged activeContentApproved");
+  ok(/activeContentApproved: boolean\("active_content_approved"\)\.notNull\(\)\.default\(false\)/.test(de) &&
+     /ALTER TABLE honeypots ADD COLUMN IF NOT EXISTS active_content_approved BOOLEAN NOT NULL DEFAULT FALSE/.test(de),
+    "deceptionEngine.ts: the approval column must default CLOSED and be added additively, so an existing tenant HTML decoy degrades to text/plain rather than gaining script");
+  ok(/role !== "superadmin"/.test(dr) && /function authorizeTrapBody\(/.test(dr),
+    "deceptionRoutes.ts: authoring a script-capable decoy body must require superadmin, decided from the server-side session role");
+  ok(!/activeContentApproved: z\./.test(dr),
+    "deceptionRoutes.ts: the approval flag must never be part of a request schema (it is granted server-side or not at all)");
 }
 
 // ── 135. Cloud poller must use the connect-time SSRF guard, not bare fetch ───────

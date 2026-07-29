@@ -82,7 +82,11 @@ for (const [fn, tail] of [
 ] as const) {
   const start = de.indexOf(`export ${fn.startsWith("reconcile") ? "function" : "async function"} ${fn}`);
   ok(start > 0, `located ${fn}`);
-  const body = de.slice(start, start + 1600);
+  // Slice to the NEXT top-level export rather than a byte count — a doc comment
+  // added to the function's params must not silently shrink the window and turn
+  // this into a vacuous pass.
+  const next = de.indexOf("\nexport ", start + 10);
+  const body = de.slice(start, next > start ? next : start + 2400);
   ok(/broadcastRouteInvalidation\(\);/.test(body), `${fn} broadcasts after mutating the registry`);
 }
 

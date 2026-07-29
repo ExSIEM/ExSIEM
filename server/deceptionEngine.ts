@@ -55,6 +55,11 @@ export const honeypots = pgTable("honeypots", {
     enum: ["critical", "high", "medium"],
   }).notNull().default("critical"),
   responseTemplate: text("response_template"), // what to return to the attacker
+  // Set SERVER-SIDE only, when a superadmin authors a decoy whose content type can
+  // execute script (text/html or XML). Traps serve on the shared product origin, so
+  // such a body runs in the real origin against every tenant's session — a
+  // privilege a per-tenant admin must not have. Never accepted from request input.
+  activeContentApproved: boolean("active_content_approved").notNull().default(false),
   metadata:         jsonb("metadata"),
   createdBy:        varchar("created_by"),
   createdAt:        timestamp("created_at").defaultNow(),
@@ -281,41 +286,61 @@ function fingerprintAttacker(ip: string, ua: string): string {
 
 // ── Response builder ─────────────────────────────────────────────────────────
 
-// Content types a decoy may claim. A tenant admin fully controls the
-// responseTemplate, and the honeypot dispatcher is mounted BEFORE helmet
-// (index.ts) and serves on the shared product origin, same-origin with the SPA
-// and every tenant's session cookies. Without constraint, `contentType:"text/html"`
-// + `content:"<script>…</script>"` would execute attacker JS in the real origin
-// — a cross-tenant stored-XSS / phishing surface. Anything outside this allowlist
-// is coerced to text/plain.
-const SAFE_TRAP_CONTENT_TYPES = new Set([
-  "text/plain", "text/html", "application/json",
-  "application/xml", "text/xml", "text/csv",
+// Content types a decoy may claim.
+//
+// Traps serve on the shared product origin, same-origin with the SPA and every
+// tenant's session cookies, so a body whose type can execute script runs in the
+// REAL origin. Types are therefore split by capability, not by taste:
+//
+//  - INERT types cannot execute under `X-Content-Type-Options: nosniff` (set
+//    globally by securityHeaders, before the dispatcher). Any tenant admin may
+//    author them.
+//  - ACTIVE types can. text/html obviously; XML because an
+//    `<?xml-stylesheet?>` PI has historically been a route to script. These
+//    require a SUPERADMIN author, recorded on the row as activeContentApproved.
+//
+// Anything else — and any active type on a row that was never approved — is
+// coerced to text/plain.
+const INERT_TRAP_CONTENT_TYPES = new Set([
+  "text/plain", "application/json", "text/csv",
+]);
+export const ACTIVE_TRAP_CONTENT_TYPES = new Set([
+  "text/html", "application/xml", "text/xml",
 ]);
 // Decoy bodies are meant to look like a small service response, not host a payload.
 const MAX_TRAP_BODY_BYTES = 64 * 1024;
 
-function resolveTrapContentType(raw: unknown): string {
-  const base = typeof raw === "string" ? raw.split(";")[0].trim().toLowerCase() : "";
-  return SAFE_TRAP_CONTENT_TYPES.has(base) ? base : "text/plain";
+/** Normalize a declared content type to its bare type, lowercased. */
+export function normalizeTrapContentType(raw: unknown): string {
+  return typeof raw === "string" ? raw.split(";")[0].trim().toLowerCase() : "";
 }
 
-// Harden every trap response so a decoy can *look* like a login/admin page
-// (text/html is a legitimate, high-value decoy) yet can never execute script or
-// touch the real origin. `sandbox` (no tokens) forces a unique opaque origin with
-// scripts/forms/same-origin all disabled; the CSP double-locks it; nosniff stops a
-// text/plain body being re-interpreted as HTML. These are set directly here so the
-// protection does not depend on middleware ordering relative to the dispatcher.
-function applyTrapSecurityHeaders(res: Response): void {
-  res.setHeader("Content-Security-Policy",
-    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'none'");
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("X-Frame-Options", "DENY");
-  res.setHeader("Referrer-Policy", "no-referrer");
+/** True when this decoy's declared type needs a superadmin author. */
+export function trapContentTypeIsActive(raw: unknown): boolean {
+  return ACTIVE_TRAP_CONTENT_TYPES.has(normalizeTrapContentType(raw));
 }
 
+function resolveTrapContentType(raw: unknown, activeApproved: boolean): string {
+  const base = normalizeTrapContentType(raw);
+  if (INERT_TRAP_CONTENT_TYPES.has(base)) return base;
+  if (ACTIVE_TRAP_CONTENT_TYPES.has(base) && activeApproved) return base;
+  return "text/plain";
+}
+
+// NOTE: a trap response deliberately carries NOTHING that distinguishes it from
+// any other response on this origin.
+//
+// It used to overwrite the global CSP with
+// `default-src 'none'; …; sandbox` and the Referrer-Policy with `no-referrer`,
+// which sandboxed a tenant-authored HTML decoy — but also made every trap
+// identifiable from its response headers alone. A decoy exists to be mistaken
+// for the real thing; an attacker who fingerprints the fake admin login knows
+// not to submit credentials to it, and can map every canary in the deployment.
+// The sandbox protected against a per-tenant admin authoring script for the
+// shared origin, so that authoring is now restricted to superadmin (see
+// ACTIVE_TRAP_CONTENT_TYPES) rather than defended against at response time.
+// Traps inherit the identical global securityHeaders as every other route.
 function sendTrapResponse(res: Response, honeypot: Honeypot): void {
-  applyTrapSecurityHeaders(res);
   try {
     if (honeypot.responseTemplate) {
       const tpl = JSON.parse(honeypot.responseTemplate) as {
@@ -326,7 +351,8 @@ function sendTrapResponse(res: Response, honeypot: Honeypot): void {
       if (Buffer.byteLength(body, "utf8") > MAX_TRAP_BODY_BYTES) {
         body = Buffer.from(body, "utf8").subarray(0, MAX_TRAP_BODY_BYTES).toString("utf8");
       }
-      res.setHeader("Content-Type", resolveTrapContentType(tpl.contentType));
+      res.setHeader("Content-Type",
+        resolveTrapContentType(tpl.contentType, honeypot.activeContentApproved === true));
       res.status(200).send(body);
       return;
     }
@@ -791,12 +817,18 @@ export async function initDeceptionEngine(app: Express): Promise<void> {
         last_triggered_at TIMESTAMP,
         alert_severity TEXT NOT NULL DEFAULT 'critical',
         response_template TEXT,
+        active_content_approved BOOLEAN NOT NULL DEFAULT FALSE,
         metadata JSONB,
         created_by VARCHAR,
         created_at TIMESTAMP DEFAULT NOW(),
         updated_at TIMESTAMP DEFAULT NOW()
       )
     `);
+    // Additive migration for deployments whose honeypots table predates the
+    // column. It defaults FALSE, so a pre-existing tenant-authored text/html
+    // decoy is served as text/plain until a superadmin re-saves it — the safe
+    // direction, since the sandbox CSP that used to contain it is gone.
+    await db.execute(sql`ALTER TABLE honeypots ADD COLUMN IF NOT EXISTS active_content_approved BOOLEAN NOT NULL DEFAULT FALSE`);
     await db.execute(sql`
       CREATE TABLE IF NOT EXISTS deception_events (
         id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -878,7 +910,17 @@ export async function initDeceptionEngine(app: Express): Promise<void> {
       if (missing.length > 0) {
         log.info(`Seeding ${missing.length} platform-owned built-in trap(s)`);
         await db.insert(honeypots)
-          .values(missing.map((trap) => ({ tenantId: PLATFORM_TENANT_ID, ...trap, createdBy: "system" })))
+          .values(missing.map((trap) => ({
+            tenantId: PLATFORM_TENANT_ID,
+            ...trap,
+            createdBy: "system",
+            // Built-ins are platform-owned and authored in this source file, not
+            // by any tenant — the Fake Admin Login is text/html and must keep
+            // rendering as a login page. This is the seeder, not request input.
+            activeContentApproved: trapContentTypeIsActive(
+              (JSON.parse(trap.responseTemplate) as { contentType?: string }).contentType,
+            ),
+          })))
           .onConflictDoNothing();
       }
     }
@@ -932,6 +974,14 @@ export async function createHoneypot(data: {
   responseTemplate?: string;
   metadata?: any;
   createdBy?: string;
+  /**
+   * Whether this decoy may serve a script-capable content type (text/html, xml).
+   * The CALLER is responsible for having established a superadmin author — see
+   * deceptionRoutes. It is never taken from request input, and it defaults to
+   * false, so forgetting it degrades the decoy to text/plain rather than opening
+   * the shared origin.
+   */
+  activeContentApproved?: boolean;
 }): Promise<Honeypot> {
   // Cross-tenant custom-path collision guard (see assertHoneypotPathAvailable).
   await assertHoneypotPathAvailable(data.path, data.tenantId);
@@ -946,6 +996,7 @@ export async function createHoneypot(data: {
     .values({
       ...data,
       tokenValue: typeof data.tokenValue === "string" ? data.tokenValue.trim() : data.tokenValue,
+      activeContentApproved: data.activeContentApproved === true,
       isActive: true,
     })
     .returning();
