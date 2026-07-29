@@ -287,7 +287,18 @@ const _IOC_SHA1     = /\b[a-fA-F0-9]{40}\b/g;
 const _IOC_SHA256   = /\b[a-fA-F0-9]{64}\b/g;
 const _IOC_URL      = /https?:\/\/[^\s"'<>{}|\\^`]+/g;
 const _IOC_CVE      = /\bCVE-\d{4}-\d{4,7}\b/gi;
-const _IOC_EMAIL    = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+// Bounded quantifiers (local ≤64, domain ≤255, TLD ≤24 — RFC 5321 ceilings) are
+// LOAD-BEARING, not cosmetic. The prior unbounded `[..._%+-]+@[...-]+\.[A-Za-z]{2,}`
+// is O(n²): on a long dotted delimiter-free run (`a.a.a…`) the local-part class
+// (which includes `.`) matches the whole tail at every start position, then
+// backtracks looking for `@`/a valid TLD. This sweep runs post-parse on every
+// event's message (up to _MAX_PARSE_BYTES = 16 KB), and `_IOC_TRIGGER` fires on a
+// lone `@` OR `http://`, so a single 16 KB line of dotted noise + one `@` costs
+// ~1.3 s of single-threaded CPU (22 s at 64 KB pre-cap) — a polynomial ReDoS that
+// stalls the ingest loop for every tenant. Bounding each quantifier caps the
+// backtracking window to a constant, making the scan linear; the ceilings still
+// admit every real-world address (see tests/parser-corpus-redos.test.ts).
+const _IOC_EMAIL    = /\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,24}\b/g;
 function _extractIOCsFromMessage(text: string): string[] | undefined {
   if (!text || text.length < 32) return undefined;
   if (!_IOC_TRIGGER.test(text)) return undefined;

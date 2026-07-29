@@ -458,18 +458,27 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
             const stPrimaryLogId = Array.isArray(stLogIds) && stLogIds.length > 0 ? stLogIds[0] : null;
             const stRank = alert.severity === "critical" ? 4 : alert.severity === "high" ? 3
               : alert.severity === "medium" ? 2 : alert.severity === "low" ? 1 : 0;
-            const linkToExisting = async (existingId: string) => {
+            const linkToExisting = async (existingId: string): Promise<boolean> => {
               // Roll the existing offense's severity UP (never down) + refresh last_updated,
-              // then re-point this alert — mirrors the pipeline's stitch branches.
-              await tx.execute(sql`
+              // then re-point this alert — mirrors the pipeline's stitch branches. The
+              // roll-up is gated on status IN ('open','investigating'); its rowCount tells
+              // us whether the offense is still active. The lookups below are not FOR
+              // UPDATE, and a concurrent close/resolve (which does NOT take this advisory
+              // lock) can settle the offense between the SELECT and here — the roll-up then
+              // matches 0 rows. Re-pointing the alert anyway would bury a fresh detection +
+              // its evidence inside a CLOSED offense. Report no-link so the caller falls
+              // through to open a new offense instead (mirrors the main stitch path's guard).
+              const rolled: any = await tx.execute(sql`
                 UPDATE offenses SET
                   severity = CASE
                     WHEN (CASE severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END) >= ${stRank}
                     THEN severity ELSE ${alert.severity} END,
                   last_updated = NOW()
                 WHERE id = ${existingId} AND status IN ('open', 'investigating')`);
+              if ((rolled?.rowCount ?? 0) === 0) return false;
               await tx.execute(sql`UPDATE alerts SET offense_id = ${existingId} WHERE id = ${alert.id}`);
               for (const k of keys) stitchIndex.set(k, { offenseId: existingId, lastSeen: now });
+              return true;
             };
             // Query shape (audit F-003): drive from the SMALL set of recent open
             // offenses and probe each via the idx_alerts_offense_id index, instead
@@ -488,7 +497,7 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
                     AND a.source_log_ids && ${sql`ARRAY[${stPrimaryLogId}]::text[]`})
                 ORDER BY o.last_updated DESC LIMIT 1`);
               const sr = (s as any).rows ?? (s as any) ?? [];
-              if (sr.length > 0) { await linkToExisting(sr[0].id); return [null]; }
+              if (sr.length > 0 && await linkToExisting(sr[0].id)) return [null];
             }
             if (alert.correlationRuleId) {
               await tx.execute(sql`SELECT pg_advisory_xact_lock(${stitchAdvisoryLock(`offense:${stTenant}:${alert.correlationRuleId}`)})`);
@@ -500,7 +509,7 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
                     AND a.correlation_rule_id = ${alert.correlationRuleId})
                 ORDER BY o.last_updated DESC LIMIT 1`);
               const er = (e as any).rows ?? (e as any) ?? [];
-              if (er.length > 0) { await linkToExisting(er[0].id); return [null]; }
+              if (er.length > 0 && await linkToExisting(er[0].id)) return [null];
             }
 
             const [newOffense] = await tx.insert(offenses).values({

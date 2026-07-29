@@ -1954,10 +1954,22 @@ export async function createOffenseFromAlert(alert: any, tenantId: string, log: 
         const stitchedRows = (stitched as any).rows ?? (stitched as any) ?? [];
         if (stitchedRows.length > 0) {
           const existingId = stitchedRows[0].id;
-          await tx.execute(rollupOffenseSql(existingId));
-          await tx.execute(sql`UPDATE alerts SET offense_id = ${existingId} WHERE id = ${alert.id}`);
-          existingOffenseId = existingId;
-          return; // stitched into the same-incident offense — no new offense
+          // Gate the alert re-point on the roll-up actually matching an ACTIVE offense.
+          // The SELECT above is not FOR UPDATE, and a concurrent close/resolve (which
+          // does NOT take this advisory lock) can settle the offense between the SELECT
+          // and here; rollupOffenseSql filters status IN ('open','investigating'), so it
+          // then updates 0 rows. Linking the alert anyway would bury a fresh detection —
+          // and its source-log evidence — inside a CLOSED/RESOLVED incident (the analyst
+          // who just settled it never sees the new alert, and the terminal offense
+          // silently re-accretes evidence). Mirrors the guard alertStitchingEngine's main
+          // stitch path already enforces. On a 0-row roll-up, fall through to the per-rule
+          // check / new-offense create so the alert opens its own offense.
+          const rolled: any = await tx.execute(rollupOffenseSql(existingId));
+          if ((rolled?.rowCount ?? 0) > 0) {
+            await tx.execute(sql`UPDATE alerts SET offense_id = ${existingId} WHERE id = ${alert.id}`);
+            existingOffenseId = existingId;
+            return; // stitched into the same-incident offense — no new offense
+          }
         }
       }
 
@@ -1979,14 +1991,21 @@ export async function createOffenseFromAlert(alert: any, tenantId: string, log: 
           const existingId = existingRows[0].id;
           // Roll offense severity UP + refresh last_updated (see incomingRank note above)
           // before re-pointing the alert, so a later higher-severity alert on the same rule
-          // isn't hidden under the offense's original severity.
-          await tx.execute(rollupOffenseSql(existingId));
-          await tx.execute(sql`UPDATE alerts SET offense_id = ${existingId} WHERE id = ${alert.id}`);
-          // log_count is NOT bumped here — it is incremented below only by the number
-          // of NEWLY-mapped unique source logs, so one log producing several stitched
-          // alerts counts once, not once per alert (FIND-02).
-          existingOffenseId = existingId;
-          return; // linked to existing → offense stays null, skip create/broadcast
+          // isn't hidden under the offense's original severity. Gate the re-point on the
+          // roll-up matching an ACTIVE offense: the SELECT is not FOR UPDATE and a
+          // concurrent close/resolve (no advisory lock) can settle it in between, making
+          // rollupOffenseSql (status IN ('open','investigating')) update 0 rows. Linking a
+          // fresh alert into a now-terminal offense buries the detection + its evidence in
+          // a closed incident, so on a 0-row roll-up fall through to create a new offense.
+          const rolled: any = await tx.execute(rollupOffenseSql(existingId));
+          if ((rolled?.rowCount ?? 0) > 0) {
+            await tx.execute(sql`UPDATE alerts SET offense_id = ${existingId} WHERE id = ${alert.id}`);
+            // log_count is NOT bumped here — it is incremented below only by the number
+            // of NEWLY-mapped unique source logs, so one log producing several stitched
+            // alerts counts once, not once per alert (FIND-02).
+            existingOffenseId = existingId;
+            return; // linked to existing → offense stays null, skip create/broadcast
+          }
         }
       }
 

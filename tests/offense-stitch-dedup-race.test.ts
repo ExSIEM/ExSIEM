@@ -108,7 +108,11 @@ async function main() {
     "stitcher create-new branch takes the (tenant,rule) advisory lock the pipeline uses");
   ok(/pg_advisory_xact_lock\(\$\{stitchAdvisoryLock\(`offense:\$\{stTenant\}:log:\$\{stPrimaryLogId\}`\)\}\)/.test(stitch),
     "stitcher also takes the (tenant,source-log) lock first (same order as the pipeline — deadlock-free)");
-  ok(/a\.correlation_rule_id = \$\{alert\.correlationRuleId\}[\s\S]{0,120}LIMIT 1[\s\S]{0,80}if \(er\.length > 0\) \{ await linkToExisting/.test(stitch),
+  // linkToExisting is now GATED on the roll-up matching an active offense (the
+  // terminal-stitch-race fix), so the call moved from `{ await linkToExisting(...) }`
+  // to `&& await linkToExisting(...)) return [null]` — same lookup-then-link wiring,
+  // just conditional on the offense still being open. Regex realigned to the new shape.
+  ok(/a\.correlation_rule_id = \$\{alert\.correlationRuleId\}[\s\S]{0,120}LIMIT 1[\s\S]{0,120}if \(er\.length > 0 && await linkToExisting/.test(stitch),
     "stitcher re-runs the existing-open-offense lookup under the lock and links instead of inserting");
 
   console.log(`\n${passed} passed, ${failed} failed`);
