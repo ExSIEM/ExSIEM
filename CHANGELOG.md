@@ -3,6 +3,28 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.666.0] - 2026-07-29
+
+Round 398 — three runtime-flavored lanes (storage-lifecycle integration, fault-injection, concurrency/race). Two real runtime defects fixed; the lifecycle lane proved conservation clean and contributed a regression test. Each fix has a revert-fails test.
+
+### Fixed — concurrency: attack-chain find-or-create forked duplicate chains / lost updates (`server/attackChainPredictor.ts`)
+
+`analyzeAttackChains` did an **unguarded check-then-act** find-or-create — SELECT the active chain, then UPDATE it or INSERT a fresh `randomUUID()` chain — with **no transaction and no lock**, and the function is reachable from **two** call sites: the 5-minute background scheduler (`startAttackChainAnalyzer`) and the on-demand route `POST /api/attack-chains/analyze` (gated only by `requireAnalyst`). Two concurrent triggers for the same tenant (two analysts, a double-click, or a manual run racing the scheduler) both read no existing chain and both INSERT — a **duplicate fork** (one tracked intrusion becomes N chains, each with a fraction of the evidence, and the tactic/technique/kill-chain accumulation logic never runs on the whole). When a chain does exist, both read the same row and both UPDATE — a **lost update** erasing one merge's `alertIds`/`tactics`. No unique constraint prevents either. Deterministically reproduced: 12 concurrent identical triggers × 5 iterations produced 6 and 5 active chains where exactly 1 should exist. Fix: wrap the per-group find-or-create in `db.transaction`, taking `pg_advisory_xact_lock(hashtext(tenantId + ":chain:" + group.sourceIp))` first and running the SELECT + UPDATE/INSERT on the pinned tx — the same guard its sibling `causalityEngine` already uses for the identical pattern. Concurrent callers serialize per (tenant, sourceIp); independent groups still run in parallel.
+
+**Test:** `tests/attack-chain-find-or-create-race.test.ts` (live PG) — 12 concurrent `analyzeAttackChains` × 5 iterations, asserts exactly one active chain per tenant. Passes with the fix; reverting produces 5–6 forked chains.
+
+### Fixed — resilience: the ingest spool crashed the hot path on a full disk (`server/ingestSpool.ts`)
+
+`append()`'s documented contract is that a disk-full is "the ONLY sanctioned loss — counted and surfaced," returning `false`, never an exception. But the mkdir + write block had no try/catch, so on a physically full / read-only disk (ENOSPC/EROFS/EDQUOT/EACCES) it **threw**, and the throw escaped through `batchLogWriter.spill()` on the ingest hot path — aborting `enqueueMany`'s per-entry loop mid-batch and turning a graceful, counted disk-full into a **crash in the ingest pipeline** (its callers depend on the `false` return: `enqueue` does `if (spill([e])) return true; totalDropped++`, `drainAllToSpool` keeps the batch in heap on `false`). Fix: wrap the write block in try/catch — on failure report `appended: 0` **without throwing** and **without** counting a false `dropped` (the caller still holds the events and decides their fate), rolling back a segment opened-but-never-written this call so no phantom 0-byte entry leaks into the in-memory view. Pre-existing spooled data is untouched and stays replayable.
+
+**Test:** `tests/spool-disk-full-append-total.test.ts` (no DB) — injects ENOSPC at the fs write layer: `spill()` returns `false` not throws, `append()` reports `appended:0`, the un-writable events are not counted as `dropped`, no phantom segment, pre-failure events replay intact, and after the disk frees append resumes with zero loss / zero duplication. 13 assertions; reverting fails 5.
+
+### Verified clean — storage tiering lifecycle conservation (`tests/tiering-lifecycle-conservation.test.ts`)
+
+Drove the real engine (`runTieringCycle`, `getStorageTierStats`, `searchColdTier`, `purgeObjectReferencesOlderThan`) through the full hot→warm→cold→frozen→purge lifecycle against live Postgres, adjusting each tenant's `retention_policies` row to isolate one transition at a time. Conservation held at every step: NULL-tier rows treated as hot everywhere; warm→cold exports to gzip-NDJSON with the PG source deleted in the same transaction and ids decodable back out; cold→frozen keeps ids queryable; the destructive purge is gated on `maxTimestamp` (conservative — an object whose newest row is still in-window is spared, a fully-past one is purged) and on `autoDelete`/`legal_hold`; and `warm→cold` run concurrently with a same-window ingest stream landed every row in PG-or-cold exactly once (no loss, no double-move). No production defect — the `transitionColdToFrozen`-on-`minTimestamp` vs `purge`-on-`maxTimestamp` asymmetry is intentional and is exactly what preserves mixed-age objects. Added a 25-assertion conservation regression test (revert-fails confirmed by flipping the purge gate to `minTimestamp`).
+
+Security-regression gate **1379/0**; `tsc --noEmit` clean.
+
 ## [2.665.0] - 2026-07-29
 
 Round 397 — a targeted round: a runtime integration audit plus closing two verified follow-ups this session had surfaced. One HIGH silent-detection-blackout defect (runtime), one detection-honesty completion, and one backlog item resolved as correct-by-design.

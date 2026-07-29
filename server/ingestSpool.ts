@@ -170,19 +170,42 @@ export function createIngestSpool<T = unknown>(options: IngestSpoolOptions): Ing
       const chunk = lines.join("\n") + "\n";
       const chunkBytes = Buffer.byteLength(chunk);
 
-      // 0o700 dir / 0o600 files: spooled events can contain secrets (raw syslog,
-      // auth logs, detection payloads) — never world-readable on a multi-user host.
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const cap = Math.min(segmentMaxBytes, maxDiskBytes);
-      if (!activeSegment || ((sizes.get(activeSegment) || 0) > 0 && (sizes.get(activeSegment) || 0) + chunkBytes > cap)) {
-        rollSegment();
+      // append() is a TOTAL function — it must NEVER throw. A physically full or
+      // read-only disk (ENOSPC/EROFS/EDQUOT/EACCES) makes mkdir/write throw, and
+      // an escaping throw propagates straight into the ingest hot path: spill()
+      // (batchLogWriter) calls this from enqueue()/drainAllToSpool(), and its own
+      // contract is "returns false only when the spool is off or the append
+      // itself failed" — a false, not an exception. A throw there aborts the
+      // enqueueMany() batch loop mid-flight and turns a graceful, counted
+      // disk-full into a crash. So catch the write failure and report appended:0:
+      // NOTHING was durably accepted, and — unlike the enforceBound() drop of
+      // OLD segments — these NEW events are not counted as `dropped` here, because
+      // the caller still holds them and decides their fate (keep in the in-memory
+      // lane for a later flush, or count a genuine drop).
+      let rolledThisCall = false;
+      try {
+        // 0o700 dir / 0o600 files: spooled events can contain secrets (raw syslog,
+        // auth logs, detection payloads) — never world-readable on a multi-user host.
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        const cap = Math.min(segmentMaxBytes, maxDiskBytes);
+        if (!activeSegment || ((sizes.get(activeSegment) || 0) > 0 && (sizes.get(activeSegment) || 0) + chunkBytes > cap)) {
+          rollSegment();
+          rolledThisCall = true;
+        }
+        const segPath = path.join(dir, activeSegment as string);
+        const existedBefore = fs.existsSync(segPath);
+        writeChunk(segPath, chunk);
+        if (!existedBefore) { try { fs.chmodSync(segPath, 0o600); } catch { /* best effort */ } }
+        sizes.set(activeSegment as string, (sizes.get(activeSegment as string) || 0) + chunkBytes);
+        return { appended: lines.length, dropped: enforceBound() };
+      } catch {
+        // Roll back a segment we opened this call but never wrote to, so it does
+        // not linger as a phantom 0-byte entry in the in-memory view.
+        if (rolledThisCall && activeSegment && !fs.existsSync(path.join(dir, activeSegment))) {
+          removeSegment(activeSegment);
+        }
+        return { appended: 0, dropped: 0 };
       }
-      const segPath = path.join(dir, activeSegment as string);
-      const existedBefore = fs.existsSync(segPath);
-      writeChunk(segPath, chunk);
-      if (!existedBefore) { try { fs.chmodSync(segPath, 0o600); } catch { /* best effort */ } }
-      sizes.set(activeSegment as string, (sizes.get(activeSegment as string) || 0) + chunkBytes);
-      return { appended: lines.length, dropped: enforceBound() };
     },
 
     nextBatch(limit?: number): SpoolBatch<T> | null {

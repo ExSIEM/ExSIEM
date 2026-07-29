@@ -484,7 +484,21 @@ export async function analyzeAttackChains(tenantId: string): Promise<void> {
       // the most recently active match wins deterministically when more than one
       // chain shares an alert. (An array can't bind to `= ANY($1)` through
       // Drizzle, hence the json_array_elements_text form used elsewhere here.)
-      const [existing] = await db
+      // find-or-create is a check-then-act: SELECT the active chain that shares an
+      // alert, then UPDATE it or INSERT a new one. Reachable from BOTH the 5-minute
+      // scheduler AND POST /api/attack-chains/analyze (requireAnalyst), so two
+      // concurrent triggers for the same tenant race — both find no existing chain
+      // and both INSERT, forking a duplicate chain for one intrusion (a real,
+      // deterministically-reproducible fork); when a chain exists both read the same
+      // row and both UPDATE, a lost update. Serialize per correlating entity with a
+      // transaction + xact advisory lock keyed on (tenant, sourceIp) — the same key
+      // every concurrent caller derives for this group — exactly as the sibling
+      // causalityEngine guards its chain-path find-or-create. Different sourceIps
+      // (independent groups) still proceed in parallel.
+      await db.transaction(async (tx: typeof db) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${(tenantId || "") + ":chain:" + group.sourceIp}))`);
+
+      const [existing] = await tx
         .select()
         .from(attackChains)
         .where(and(
@@ -575,7 +589,7 @@ export async function analyzeAttackChains(tenantId: string): Promise<void> {
           updatedAt: new Date(),
         };
 
-        await db
+        await tx
           .update(attackChains)
           .set({
             observedTactics: mergedTactics,
@@ -593,7 +607,7 @@ export async function analyzeAttackChains(tenantId: string): Promise<void> {
           .where(eq(attackChains.id, existing.id));
       } else {
         // Create new chain
-        await db.insert(attackChains).values({
+        await tx.insert(attackChains).values({
           id: randomUUID(),
           tenantId,
           chainName: generateChainName(),
@@ -613,6 +627,7 @@ export async function analyzeAttackChains(tenantId: string): Promise<void> {
           updatedAt: new Date(),
         });
       }
+      });
     }
 
     log.info(`[attack-chain] Analysis complete for tenant ${tenantId}: ${groups.length} groups processed`);
