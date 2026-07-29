@@ -329,6 +329,25 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
+// stripSyslogPri removes a leading RFC3164/5424 priority marker "<N>" from a
+// line, returning the remainder (the BSD "Mon DD HH:MM:SS host app: msg" body).
+// Used to hand the inner payload to the vendor chain without the <PRI> that the
+// vendor parsers' header anchors (parseAuthLogLine's "^\w{3} …") don't expect.
+// Returns the input unchanged when there is no well-formed leading PRI.
+func stripSyslogPri(line string) string {
+	if len(line) < 3 || line[0] != '<' {
+		return line
+	}
+	i := 1
+	for i < len(line) && line[i] >= '0' && line[i] <= '9' {
+		i++
+	}
+	if i == 1 || i >= len(line) || line[i] != '>' {
+		return line // no digits, or missing closing '>'
+	}
+	return line[i+1:]
+}
+
 func parseSyslog5424(line string) *ParsedLog {
 	m := reSys5424.FindStringSubmatch(line)
 	if m == nil {
@@ -359,6 +378,17 @@ func parseSyslog5424(line string) *ParsedLog {
 	}
 	if idx := strings.Index(line, "LEEF:"); idx >= 0 {
 		if p := parseLEEF(line[idx:]); p != nil {
+			return p
+		}
+	}
+	// Vendor formats forwarded inside an RFC5424 envelope — same shadowing/parity
+	// concern as the RFC3164 path (see parseSyslog3164). The 5424 message field
+	// (m[8]) carries the raw vendor payload (e.g. a Cisco "%ASA-6-…:" record), so
+	// run the vendor chain on it and, on a hit, return the full-fidelity parse with
+	// the original line preserved as RawLine.
+	if len(m) > 8 {
+		if p := parseVendorLine(m[8]); p != nil {
+			p.RawLine = line
 			return p
 		}
 	}
@@ -409,6 +439,26 @@ func parseSyslog3164(line string) *ParsedLog {
 	}
 	if idx := strings.Index(line, "LEEF:"); idx >= 0 {
 		if p := parseLEEF(line[idx:]); p != nil {
+			return p
+		}
+	}
+	// Vendor formats (Cisco %FAC-SEV-MNEM, sshd/sudo/su auth, Palo Alto CSV,
+	// FortiGate/SonicWall kv, Juniper RT_FLOW, Meraki) are routinely forwarded
+	// inside a 3164 <PRI>+header envelope. Any whose payload begins with an
+	// "appname:" token (Cisco "%ASA-6-…:", "sshd[pid]:") matches reSys3164 FIRST
+	// and is stored as generic syslog with EVERY identity field (src/dst/port/
+	// user/action) dropped and level taken from the PRI — while the Node lane
+	// (parseLogLine's recursive re-parse of the inner payload) claims it with the
+	// real vendor parser and extracts those fields. Same raw line, different
+	// fidelity per transport (the F-03 telemetry-completeness class). Strip only
+	// the <PRI> (keeping the BSD date+host the auth parser anchors on) and let the
+	// vendor chain claim it, mirroring the Node re-dispatch and the iptables/CEF/
+	// LEEF delegations above. parseVendorLine's parsers carry distinctive
+	// signatures, so a genuine plain-syslog line is not mis-claimed (it returns
+	// nil and we fall through to the generic parse below).
+	if inner := stripSyslogPri(line); inner != line {
+		if p := parseVendorLine(inner); p != nil {
+			p.RawLine = line
 			return p
 		}
 	}

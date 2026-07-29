@@ -193,6 +193,16 @@ const KNOWN_SAFE_PACKAGES = [
   "dotenv", "cors", "redux", "zod", "prisma", "knex", "fastify", "koa",
   "hono", "nestjs", "deno", "turbo", "nx", "ruff", "mypy", "pytest",
   "poetry", "celery", "redis", "pino", "rimraf",
+  // Ubiquitous, legitimately-published packages that sit within edit-distance ≤2
+  // of a POPULAR_PACKAGES name and were false-fired as HIGH-severity typosquats on
+  // ordinary installs. Each is a real, well-known project (not a plausible attacker
+  // squat handle), so exempting the EXACT normalized name is safe — a real squat has
+  // a different spelling and is still caught:
+  //   preact → react (1)   vuex   → vue   (1)   cypress → express (2)
+  //   scrapy → scipy (2)   scapy  → scipy (1)   tonic   → tokio   (2)
+  //   surge  → serde (2)   pydash → lodash(2)   mui     → vue     (2)
+  "preact", "vuex", "cypress", "scrapy", "scapy", "tonic",
+  "surge", "pydash", "mui",
 ];
 
 /** CI/CD process indicators */

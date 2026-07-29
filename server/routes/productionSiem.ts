@@ -1836,6 +1836,93 @@ router.post("/alerts/:id/resolve", isAuthenticated, requireAnalyst, enforceTenan
   }
 });
 
+// Compute SLA acknowledge/resolve breaches + warnings for a set of open alerts
+// against a SINGLE tenant SLA policy row. `slaConfig` is one `sla_configurations`
+// row (per-severity targets live in COLUMNS on that one row — there is NO
+// `severity` column, so callers must pick the default/any policy row, NOT
+// `.find(s => s.severity === ...)`, which matches nothing and skips every alert).
+// Pure + exported so the SLA breach math is regression-testable without a DB.
+export function computeSlaBreaches(
+  openAlerts: Array<any>,
+  slaConfig: any,
+  now: Date = new Date(),
+): { breaches: any[]; warnings: any[] } {
+  const cfg = slaConfig ?? {};
+  const breaches: any[] = [];
+  const warnings: any[] = [];
+
+  for (const alert of openAlerts) {
+    const alertAge = (now.getTime() - new Date(alert.createdAt!).getTime()) / 1000 / 60; // in minutes
+
+    // Resolve severity-specific SLA thresholds from the DB schema column names
+    const sev = (alert.severity ?? 'medium') as string;
+    const ackThreshold: number =
+      sev === 'critical' ? (cfg.criticalResponseMinutes ?? 15) :
+      sev === 'high'     ? (cfg.highResponseMinutes     ?? 60) :
+      sev === 'medium'   ? (cfg.mediumResponseMinutes   ?? 240) :
+                           (cfg.lowResponseMinutes      ?? 1440);
+    const resolveThreshold: number =
+      sev === 'critical' ? (cfg.criticalResolutionMinutes ?? 60) :
+      sev === 'high'     ? (cfg.highResolutionMinutes     ?? 240) :
+      sev === 'medium'   ? (cfg.mediumResolutionMinutes   ?? 1440) :
+                           (cfg.lowResolutionMinutes      ?? 4320);
+
+    // Check acknowledge SLA
+    if (alert.status === 'new' && !alert.acknowledgedAt) {
+      if (alertAge > ackThreshold) {
+        breaches.push({
+          alertId: alert.id,
+          alertNumber: alert.alertNumber,
+          title: alert.title,
+          severity: alert.severity,
+          slaType: 'acknowledge',
+          thresholdMinutes: ackThreshold,
+          actualMinutes: Math.round(alertAge),
+          breachMinutes: Math.round(alertAge - ackThreshold)
+        });
+      } else if (alertAge > ackThreshold * 0.8) {
+        warnings.push({
+          alertId: alert.id,
+          alertNumber: alert.alertNumber,
+          title: alert.title,
+          severity: alert.severity,
+          slaType: 'acknowledge',
+          thresholdMinutes: ackThreshold,
+          actualMinutes: Math.round(alertAge),
+          remainingMinutes: Math.round(ackThreshold - alertAge)
+        });
+      }
+    }
+
+    // Check resolve SLA
+    if (alertAge > resolveThreshold && !alert.resolvedAt) {
+      breaches.push({
+        alertId: alert.id,
+        alertNumber: alert.alertNumber,
+        title: alert.title,
+        severity: alert.severity,
+        slaType: 'resolve',
+        thresholdMinutes: resolveThreshold,
+        actualMinutes: Math.round(alertAge),
+        breachMinutes: Math.round(alertAge - resolveThreshold)
+      });
+    } else if (alertAge > resolveThreshold * 0.8 && !alert.resolvedAt) {
+      warnings.push({
+        alertId: alert.id,
+        alertNumber: alert.alertNumber,
+        title: alert.title,
+        severity: alert.severity,
+        slaType: 'resolve',
+        thresholdMinutes: resolveThreshold,
+        actualMinutes: Math.round(alertAge),
+        remainingMinutes: Math.round(resolveThreshold - alertAge)
+      });
+    }
+  }
+
+  return { breaches, warnings };
+}
+
 // SLA breach checking endpoint
 router.get("/alerts/sla/breaches", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
@@ -1843,7 +1930,7 @@ router.get("/alerts/sla/breaches", isAuthenticated, enforceTenantIsolation, asyn
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
-    
+
     // Get active SLA configurations
     const slaConfigs = await db.select().from(slaConfigurations)
       .where(eq(slaConfigurations.tenantId, tenantId))
@@ -1856,83 +1943,16 @@ router.get("/alerts/sla/breaches", isAuthenticated, enforceTenantIsolation, asyn
         sql`${alerts.status} NOT IN ('resolved', 'closed', 'false_positive')`
       ))
       .limit(10000);
-    
+
     const now = new Date();
-    const breaches: any[] = [];
-    const warnings: any[] = [];
-    
-    for (const alert of openAlerts) {
-      const slaConfig = slaConfigs.find((s: any) => s.severity === alert.severity);
-      if (!slaConfig) continue;
-      
-      const alertAge = (now.getTime() - new Date(alert.createdAt!).getTime()) / 1000 / 60; // in minutes
-      
-      // Resolve severity-specific SLA thresholds from the DB schema column names
-      const sev = (alert.severity ?? 'medium') as string;
-      const ackThreshold: number =
-        sev === 'critical' ? (slaConfig.criticalResponseMinutes ?? 15) :
-        sev === 'high'     ? (slaConfig.highResponseMinutes     ?? 60) :
-        sev === 'medium'   ? (slaConfig.mediumResponseMinutes   ?? 240) :
-                             (slaConfig.lowResponseMinutes      ?? 1440);
-      const resolveThreshold: number =
-        sev === 'critical' ? (slaConfig.criticalResolutionMinutes ?? 60) :
-        sev === 'high'     ? (slaConfig.highResolutionMinutes     ?? 240) :
-        sev === 'medium'   ? (slaConfig.mediumResolutionMinutes   ?? 1440) :
-                             (slaConfig.lowResolutionMinutes      ?? 4320);
+    // sla_configurations has NO `severity` column — per-severity targets are COLUMNS
+    // on a single policy row keyed by isDefault. The prior `.find(s => s.severity ===
+    // alert.severity)` therefore matched nothing, `continue`d past every alert, and this
+    // endpoint ALWAYS reported zero breaches even for grossly overdue alerts. Read the
+    // default (or any) policy row, mirroring the sibling /alerts/sla/metrics handler.
+    const slaConfig: any = slaConfigs.find((s: any) => s.isDefault) ?? slaConfigs[0] ?? {};
+    const { breaches, warnings } = computeSlaBreaches(openAlerts, slaConfig, now);
 
-      // Check acknowledge SLA
-      if (alert.status === 'new' && !alert.acknowledgedAt) {
-        if (alertAge > ackThreshold) {
-          breaches.push({
-            alertId: alert.id,
-            alertNumber: alert.alertNumber,
-            title: alert.title,
-            severity: alert.severity,
-            slaType: 'acknowledge',
-            thresholdMinutes: ackThreshold,
-            actualMinutes: Math.round(alertAge),
-            breachMinutes: Math.round(alertAge - ackThreshold)
-          });
-        } else if (alertAge > ackThreshold * 0.8) {
-          warnings.push({
-            alertId: alert.id,
-            alertNumber: alert.alertNumber,
-            title: alert.title,
-            severity: alert.severity,
-            slaType: 'acknowledge',
-            thresholdMinutes: ackThreshold,
-            actualMinutes: Math.round(alertAge),
-            remainingMinutes: Math.round(ackThreshold - alertAge)
-          });
-        }
-      }
-
-      // Check resolve SLA
-      if (alertAge > resolveThreshold && !alert.resolvedAt) {
-        breaches.push({
-          alertId: alert.id,
-          alertNumber: alert.alertNumber,
-          title: alert.title,
-          severity: alert.severity,
-          slaType: 'resolve',
-          thresholdMinutes: resolveThreshold,
-          actualMinutes: Math.round(alertAge),
-          breachMinutes: Math.round(alertAge - resolveThreshold)
-        });
-      } else if (alertAge > resolveThreshold * 0.8 && !alert.resolvedAt) {
-        warnings.push({
-          alertId: alert.id,
-          alertNumber: alert.alertNumber,
-          title: alert.title,
-          severity: alert.severity,
-          slaType: 'resolve',
-          thresholdMinutes: resolveThreshold,
-          actualMinutes: Math.round(alertAge),
-          remainingMinutes: Math.round(resolveThreshold - alertAge)
-        });
-      }
-    }
-    
     res.json({
       breaches,
       warnings,

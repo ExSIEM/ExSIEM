@@ -3,6 +3,37 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.661.0] - 2026-07-29
+
+Round 393 — a three-lane multi-agent hunt (endpoint agents + Go dispatch, deception/refsets/supply-chain, metrics/SLA/cost). Three defects (two HIGH detection/data-integrity, one HIGH-noise false-positive), each with a revert-fails regression test.
+
+### Fixed — Go dispatch: syslog-enveloped vendor logs mis-dispatched to the generic parser (`go-processor/internal/parser/parser.go`)
+
+Vendor logs are routinely forwarded inside a syslog `<PRI>` envelope. Any whose payload begins with an `appname:` token matched `reSys3164`/`reSys5424` **first** in `Parse()`'s dispatch and was claimed by the generic syslog parser *before* `parseVendorLine` (Cisco/auth/Palo Alto/…) ran. Confirmed by driving `Parse()`:
+- `<134>… %ASA-6-106023: Deny tcp src outside:203.0.113.5/443 …` → was `ParserUsed=syslog3164`, `category=syslog`, `level=info` (from PRI), `src/dst/action=""`; now `cisco`/`firewall`/`src=203.0.113.5`/`action=blocked`.
+- `<38>… sshd[123]: Failed password for invalid user admin from 1.2.3.4 …` → was `syslog3164`/`syslog`/`info` with no user/src; now `authlog`/`authentication`/`warn`/`user=admin`/`src=1.2.3.4`/`action=login_failed`.
+
+The Node lane recursively re-parses the inner payload (`parseLogLineInternal` re-dispatch), so it extracts the real vendor fields; the Go firehose stored the same raw line as generic syslog with every identity field dropped, the wrong `category`, and `level` from the PRI instead of the verdict. A detection/retention gate keyed on `category=firewall`/`authentication`, `level=warn`, `action=blocked`, or the source IP fires in one lane but not the other — telemetry completeness depending on transport, and failed-SSH auth losing user/src/category is a **brute-force-detection blind spot** on the Go lane. The parity harness misses it because it only flags *non-empty* Go fields that contradict Node (Go under-extracting is invisible) and the corpus has no enveloped-vendor lines. Fix: mirror Node — after the existing iptables/CEF/LEEF delegations, strip the `<PRI>` (keeping the BSD date+host the auth parser anchors on) via a new `stripSyslogPri` helper and hand the inner payload to `parseVendorLine`; on a hit, return the full-fidelity parse with the original line preserved in `RawLine`. `parseVendorLine`'s parsers carry distinctive signatures so genuine plain syslog is not over-claimed (returns nil → falls through); not recursive, so no hang. Verified: re-routing all 22 `<PRI>`-prefixed corpus lines gives an **identical** routing distribution — the change adds extraction only for cases the corpus doesn't cover.
+
+**Test:** `go-processor/internal/parser/vendor_over_syslog_test.go` — Cisco-over-3164, sshd-over-3164, Cisco-over-5424 route to the vendor parser with correct category/level/src/action/user + preserved RawLine; a generic app-syslog line still routes to `syslog3164`. Reverting fails all three delegation cases. (A stale bench sample that was itself an sshd auth line was replaced with a real non-vendor syslog line.)
+
+### Fixed — SLA: the breach endpoint always reported zero breaches (`server/routes/productionSiem.ts`)
+
+`GET /api/production/alerts/sla/breaches` selected the tenant policy per-alert with `slaConfigs.find(s => s.severity === alert.severity)`, but `sla_configurations` has **no `severity` column** — per-severity targets are *columns* (`criticalResponseMinutes`, `highResolutionMinutes`, …) on a single row keyed by `isDefault`. So `s.severity` was always `undefined`, `.find` never matched, and `if (!slaConfig) continue` skipped **every** alert — a completely dead breach detector even for tenants with a configured SLA policy. The sibling `/sla/metrics` handler documents this exact bug as already fixed; `/breaches` was left unfixed. Fix: select the policy row via `slaConfigs.find(s => s.isDefault) ?? slaConfigs[0] ?? {}` (mirroring the metrics handler) and extract the per-alert breach/warning math into a pure exported `computeSlaBreaches(openAlerts, slaConfig, now)`; thresholds and the 80% warning band are unchanged.
+
+**Test:** `tests/sla-breach-detection.test.ts` — critical @30m unack → ack breach (`breachMinutes=15`); critical @120m → both ack+resolve breaches (the core regression: policy row has no `severity` yet breaches fire); high @55m → ack *warning* not breach; acknowledged critical → no breach; empty policy `{}` → medium default. 13 assertions; reverting fails 7. No DB.
+
+### Fixed — supply-chain: typosquat detector fired HIGH false positives on ubiquitous packages (`server/supplyChainMonitor.ts`)
+
+`isTyposquat` flags any install candidate within Levenshtein ≤2 of a popular package name unless it's in the normalized exempt set — but that set missed a batch of extremely common, legitimately-published packages, so an everyday `npm install cypress` / `preact` / `vuex`, `pip install scrapy`, or `cargo install tonic` produced a false `typosquat` risk row + a **HIGH-severity supply-chain alert** (`preact`→react, `vuex`→vue, `cypress`→express, `scrapy`→scipy, `scapy`→scipy, `tonic`→tokio, `surge`→serde, `pydash`→lodash, `mui`→vue). Fix: add those exact normalized names to `KNOWN_SAFE_PACKAGES`. The exempt check matches on exact normalized name, so genuine typosquats (different spelling — `numpr`, `panda`, `serdes`, `axois`) still fire; those were deliberately **not** exempted.
+
+**Test:** `tests/supply-chain-typosquat-ubiquitous.test.ts` — 9 assertions that the ubiquitous packages no longer flag + 6 that real typosquats still fire on the correct target. 15 assertions; reverting fails 9 (the real-typosquat assertions pass in both states, proving detection wasn't blunted). No DB.
+
+### Verified clean (traced, no change)
+Agent file-tail rotation/watermark, spool at-least-once/dedup, flush reentrancy + spool replay, Windows event cursor, syslog UDP forwarder, netmon beaconing, Go ClickHouse writer (async-insert durability, retry/backoff, DSN), Kafka per-message topic routing (Lane A); suppression engine (no over/under-suppression), honey-token case-insensitive hit + immediate arming, reference-set membership (consistent lowercasing), zero-trust scoring, saved-search scheduling (Lane B); EPS/`getEPS`, source-health, MTTR/MTTD, cost/usage accounting, rollup bucketing (Lane C).
+
+Security-regression gate **1367/0**; `tsc --noEmit` clean; `go build`/`go vet`/`go test ./...` pass (incl. adversarial fuzz suite).
+
 ## [2.660.0] - 2026-07-29
 
 Round 392 — a three-lane multi-agent hunt (cloud/EDR collectors, compliance/export/backup, realtime/scheduler/client). Five defects: four HIGH data-loss/data-integrity, one low-severity client contract fix. Each server fix has a revert-fails regression test.
