@@ -77,6 +77,7 @@ import enterpriseRoutes from './enterpriseRoutes';
 import securityRoutes from './securityRoutes';
 import { registerApiKeyRoutes } from "./apiKeyRoutes";
 import { registerBackupRoutes } from "./backupRoutes";
+import { buildLogExportResponse } from "./logExportResponse";
 import { autoCreateCaseForOffense } from "./caseRoutes";
 import { registerAiHarnessRoutes } from "./aiHarnessRoutes";
 import { registerAttackChainRoutes } from "./attackChainRoutes";
@@ -6575,30 +6576,39 @@ Be specific, actionable, and concise. Use security terminology.`;
         category: log.category
       }));
 
+      // Build the body + truncation metadata. getSecurityLogsPaginated returns
+      // `total` (full matching-row COUNT, no LIMIT); when it exceeds the rows we
+      // return, the export was capped at maxLimit and MUST say so — otherwise a
+      // >10k-match forensic/compliance log pull is delivered as a plain 200 that
+      // reads as the complete period (silent truncation). Mirrors the per-table
+      // export + report download, which already surface X-Export-Truncated.
+      const built = buildLogExportResponse(exportLogs, result.total, String(format), convertLogsToCSV);
+      if (!built) {
+        return res.status(400).json({ message: "Unsupported format. Use 'csv' or 'json'" });
+      }
+
       // Bulk data egress — up to 10k raw security logs (message + source/dest IPs +
-      // threat score). Record WHO exported, in what format, how many rows, in the
-      // queryable audit trail, exactly like every sibling export path (forensic
-      // bundle L2489, IOC export, offense-evidence export). Previously this left no
-      // audit record of a bulk log pull.
+      // threat score). Record WHO exported, in what format, how many rows, whether
+      // the pull was truncated, in the queryable audit trail — exactly like every
+      // sibling export path (forensic bundle L2489, IOC export, offense-evidence
+      // export). Previously this left no audit record of a bulk log pull.
       auditLog(SecurityEvents.DATA_EXPORT, {
         export: "logs_export",
         format,
-        rowCount: exportLogs.length,
+        rowCount: built.rowCount,
+        total: built.total,
+        truncated: built.truncated,
         timeRange,
       }, req);
 
-      if (format === 'csv') {
-        const csv = convertLogsToCSV(exportLogs);
-        res.setHeader('Content-Type', 'text/csv');
-        res.setHeader('Content-Disposition', `attachment; filename=logs-${Date.now()}.csv`);
-        res.send(csv);
-      } else if (format === 'json') {
-        res.setHeader('Content-Type', 'application/json');
-        res.setHeader('Content-Disposition', `attachment; filename=logs-${Date.now()}.json`);
-        res.json(exportLogs);
-      } else {
-        res.status(400).json({ message: "Unsupported format. Use 'csv' or 'json'" });
-      }
+      res.setHeader('Content-Type', built.contentType);
+      res.setHeader('Content-Disposition', `attachment; filename=${built.filename}`);
+      // Surface truncation so a caller can't mistake a capped export for a complete
+      // one. truncated=true means matching rows were withheld at the export cap.
+      res.setHeader('X-Export-Truncated', String(built.truncated));
+      res.setHeader('X-Export-Row-Count', String(built.rowCount));
+      res.setHeader('X-Export-Total', String(built.total));
+      res.send(built.body);
     } catch (error: any) {
       routeLog.error(`GET /api/logs/export failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to export logs" });

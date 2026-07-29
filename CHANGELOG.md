@@ -3,6 +3,34 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.660.0] - 2026-07-29
+
+Round 392 — a three-lane multi-agent hunt (cloud/EDR collectors, compliance/export/backup, realtime/scheduler/client). Five defects: four HIGH data-loss/data-integrity, one low-severity client contract fix. Each server fix has a revert-fails regression test.
+
+### Fixed — cloud/EDR collectors: three pollers leaked their watermark on a timestamp-less record (`server/edrCollectors.ts`)
+
+All three are the same class the codebase already standardized `advanceWatermark()` to prevent (zero-loss: never advance the cursor on a missing/invalid timestamp; ~11 pollers were converted, and `tests/edr-watermark-advance.test.ts` already treats this as a real defect). Three pollers were left on the old idiom — `raw ?? now(); if (t > cursor) cursor = t`. Mechanism: a single vendor record without a parseable timestamp falls back to `now()`, becomes the page maximum, the cursor **leaps to wall-clock now**, and since the next poll filters `<ts> > cursor`, **every real event between the old cursor and now is silently skipped** — one malformed record drops the rest of the backlog.
+
+- `pollGithubAudit` — `created` fell back to `new Date().toISOString()` and set the cursor.
+- `pollPaloAlto` — a missing/zero/non-numeric `creation_time` leapt the cursor.
+- `pollCiscoUmbrella` — the epoch-ms path defaulted a missing `timestamp` to `now`.
+
+Each now derives the advance value only from a finite vendor timestamp and calls `advanceWatermark(cursor, validValue)`; the *stored* event time still falls back to `now()` so nothing is dropped from the batch. `cloudApiPoller` and the EDR dispatcher (cross-node claim, overlap guard, backoff, SSRF re-validation, secret encryption) were traced clean.
+
+**Test:** `tests/edr-watermark-missing-ts.test.ts` — drives all three real pollers through the mocked vendor-fetch seam with a two-record page (one valid ts, one timestamp-less) and asserts the returned cursor equals the *valid* event instant and did not leap past 2025. 9 assertions; reverting fails 6. No DB.
+
+### Fixed — export: `GET /api/logs/export` silently truncated bulk log exports (`server/routes.ts`, `server/logExportResponse.ts`)
+
+The route fetched `getSecurityLogsPaginated({ limit: min(requested, 10000), maxLimit: 10000 })` — whose result `total` is the full `COUNT(*)` ignoring the LIMIT — but used only `result.logs` (capped at 10k) and **ignored `result.total` entirely**, sending the capped page as a plain 200 (CSV or bare JSON array) with no indication the set was partial. A raw-security-log export is exactly what an analyst pulls for a forensic timeline or a compliance evidence request; for any tenant/window matching >10,000 logs the download delivered a partial set that read as the complete period. Every sibling egress path already surfaces truncation (`X-Export-Truncated`/`-Row-Count` on the per-table export, the report download, the backup `truncatedTables`, the forensic bundle's `aiInsightsTruncated`) — this was the one gap, and the exact `total` needed to close it was already computed and discarded. Fix: extracted `buildLogExportResponse(logs, total, format, toCsv)` (pure, DI'd CSV converter) that computes `truncated = total > rowsReturned` exactly (falling back to `rowCount` for a missing/non-finite/impossible total so it never *falsely* flags), and the route now emits `X-Export-Truncated`/`X-Export-Row-Count`/`X-Export-Total` on both CSV and JSON paths and folds `total`/`truncated` into the `DATA_EXPORT` audit event. JSON body shape unchanged (still a bare array). (Noted for backlog: `/api/logs/ocsf/export` shares the 10k cap but its query returns no `total`, so an exact signal there needs an added COUNT — deferred to keep this fix tight.) Compliance control evaluation, report generation, backup permissions/contents, and forensic timeline ordering were traced clean.
+
+**Test:** `tests/log-export-truncation-surfacing.test.ts` — total>returned ⇒ truncated with exact counts (csv+json), total==returned ⇒ not truncated, explicit-small-limit still reports more-exist, missing/NaN/impossible total never false-flags, unsupported format ⇒ null (route 400). 17 assertions; reverting fails 3. No DB.
+
+### Fixed — client: UEBA realtime toast read fields the server never sends (`client/src/pages/ueba.tsx`)
+
+The server broadcasts `ueba_anomalies` as `{ count, detectors, timestamp }` (an aggregate cycle summary), but the client toast read `data.anomalyType`/`data.severity` — always `undefined` — so every BLADE realtime toast degraded to a bare "Anomaly Detected" with no count (the panel `invalidateQueries` refresh still worked, so only the notification text was wrong; the sibling `threat_intel_match` handler reads its payload correctly). Fixed to render the real `count` ("N new anomalies detected"). Low-impact, client-only drift — precise both-ends citation, no runtime test feasible.
+
+Security-regression gate **1367/0**; `tsc --noEmit` clean.
+
 ## [2.659.0] - 2026-07-29
 
 Round 391 — a three-lane multi-agent hunt (log parsers + Go↔Node parity, auth/RBAC/API-key scoping, UEBA/BLADE + threat-intel). Three HIGH-confidence defects, each with a revert-fails regression test.

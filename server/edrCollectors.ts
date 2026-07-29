@@ -910,8 +910,15 @@ export async function pollGithubAudit(c: EdrCollector): Promise<{ events: BatchL
     // Guard against a truthy-but-invalid @timestamp: new Date(bad).toISOString()
     // throws inside events.map() and would drop the entire poll batch. Fall back to now().
     const ghMs = Number(event["@timestamp"]);
-    const created = Number.isFinite(ghMs) && ghMs > 0 ? new Date(ghMs).toISOString() : new Date().toISOString();
-    if (created > newCursor) newCursor = created;
+    const validIso = Number.isFinite(ghMs) && ghMs > 0 ? new Date(ghMs).toISOString() : undefined;
+    const created = validIso ?? new Date().toISOString();
+    // Advance the cursor ONLY on a valid event timestamp (via advanceWatermark),
+    // NEVER on the now() fallback: a single @timestamp-less entry previously made
+    // `created` = now, and `created > newCursor` leapt the watermark to wall-clock,
+    // so every real event between the old cursor and now was silently skipped on the
+    // next poll (filter is created:>cursor). Mirrors the GCP/Duo pollers' zero-loss
+    // stance — re-fetch, never skip. The stored event time still falls back to now().
+    newCursor = advanceWatermark(newCursor, validIso);
     return toNormalizedLog(c.tenantId, {
       source:   "github_audit",
       timestamp: eventTimestamp(created),
@@ -1206,8 +1213,14 @@ export async function pollPaloAlto(c: EdrCollector): Promise<{ events: BatchLogE
   let newCursor = cur;
   const events: BatchLogEntry[] = alerts.map((alert) => {
     const tsMs = Number(alert.creation_time ?? 0);
-    const ts = tsMs ? new Date(tsMs).toISOString() : new Date().toISOString();
-    if (ts > newCursor) newCursor = ts;
+    const validIso = Number.isFinite(tsMs) && tsMs > 0 ? new Date(tsMs).toISOString() : undefined;
+    const ts = validIso ?? new Date().toISOString();
+    // Advance the cursor ONLY on a valid creation_time (via advanceWatermark),
+    // NEVER on the now() fallback: a missing/zero/non-numeric creation_time made
+    // `ts` = now and jumped the watermark to wall-clock, skipping the rest of the
+    // backlog on the next poll (filter is creation_time gte cursor). Zero-loss:
+    // re-fetch the window rather than skip. The stored event time may still fall back.
+    newCursor = advanceWatermark(newCursor, validIso);
     const sev = (alert.severity as string | undefined) ?? "low";
     const level = sev === "high" || sev === "critical" ? "error" : sev === "medium" ? "warn" : "info";
     return toNormalizedLog(c.tenantId, {
@@ -1937,9 +1950,19 @@ export async function pollCiscoUmbrella(c: EdrCollector): Promise<{ events: Batc
 
   let newCursorMs = fromMs;
   const events: BatchLogEntry[] = items.map((act: Record<string, unknown>) => {
-    const tsRaw = (act.timestamp as number | string | undefined) ?? toMs;
-    const tsMs = typeof tsRaw === "number" ? tsRaw : new Date(tsRaw).getTime();
-    if (tsMs > newCursorMs) newCursorMs = tsMs;
+    const tsRaw = act.timestamp as number | string | undefined;
+    const parsedMs = typeof tsRaw === "number" ? tsRaw
+                   : typeof tsRaw === "string" ? new Date(tsRaw).getTime()
+                   : NaN;
+    const validMs = Number.isFinite(parsedMs) && parsedMs > 0;
+    // Advance the watermark ONLY on a valid event timestamp. A missing/invalid
+    // timestamp previously fell back to toMs (now()) and became the page max, so a
+    // single malformed activity record leapt the watermark to wall-clock and skipped
+    // every real event between the old cursor and now on the next poll (from=cursor).
+    // Zero-loss: re-fetch the window rather than skip. The stored event time may
+    // still fall back to now() (toMs) — only the cursor is protected.
+    if (validMs && (parsedMs as number) > newCursorMs) newCursorMs = parsedMs as number;
+    const tsMs = validMs ? (parsedMs as number) : toMs;
     const verdict = String(act.verdict ?? act.action ?? "").toLowerCase();
     const level = verdict === "blocked" || verdict === "block" ? "warn"
                 : verdict === "allowed" || verdict === "allow" ? "info"

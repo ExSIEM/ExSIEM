@@ -521,7 +521,13 @@ export default function UebaPage() {
     const unsubAnomaly = subscribe("ueba_anomalies", (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/ueba/anomalies"] });
       queryClient.invalidateQueries({ queryKey: ["/api/ueba/user-profiles"] });
-      toast({ title: `BLADE: ${data.anomalyType || "Anomaly Detected"}`, description: data.severity ? `Severity: ${data.severity}` : undefined });
+      // The server's `ueba_anomalies` broadcast payload is { count, detectors, timestamp }
+      // (uebaEngine.ts) — an aggregate cycle summary, NOT a single anomaly. The old toast
+      // read data.anomalyType / data.severity, which never exist on this payload, so it
+      // always degraded to a bare "Anomaly Detected" with no detail. Reflect the real
+      // count instead (mirrors the sibling threat_intel_match handler below).
+      const n = Number(data?.count) || 0;
+      toast({ title: "BLADE Anomaly Detection", description: n > 0 ? `${n} new anomal${n === 1 ? "y" : "ies"} detected` : "New anomaly detected" });
     });
     const unsubThreat = subscribe("threat_intel_match", (data: any) => {
       toast({ title: `Threat Intel Match`, description: `${data.matches || 0} IOC matches from ${data.feed || "feed"}` });
