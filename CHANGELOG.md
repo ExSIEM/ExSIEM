@@ -3,6 +3,27 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.674.0] - 2026-07-28
+
+### Fixed (the 24-hour breach-likelihood trend lived only on the leader worker)
+Fourth find from the sweep for process-local state in a multi-worker server. `GET /api/breach-likelihood/history` read a module-level Map directly:
+
+```ts
+const scoreHistory = new Map<string, BreachLikelihoodScore[]>();
+const history = scoreHistory.get(tenantId) ?? [];
+res.json({ tenantId, count: history.length, entries: history });
+```
+
+with **no fallback**, and nothing in the module persisted it — there was no `INSERT` and no table anywhere. The scheduler that fills that Map runs under `onBecomeLeader`, so it existed on exactly **one worker of one node**. Every request the load balancer sent anywhere else got `{count: 0, entries: []}`: roughly **7 of 8** on a default 8-worker box, and **all** of them on any non-leader node. The trend chart was therefore empty or fragmentary depending on which worker answered, and changed between page loads.
+
+And because nothing persisted it, even the leader lost the whole window on restart — which for a *"last 24 hours"* trend means it is wrong for 24 hours after every deploy.
+
+Scores now persist to `breach_likelihood_scores`, created lazily under an advisory lock (the pattern used by `backup_records` / `attack_chains` / `investigation_reports`, so no drizzle migration on an upgraded install), with age-based retention. The history route reads that, tenant-scoped and time-windowed. The in-memory Map stays as a per-worker fast path for the *current* score, but it is no longer the system of record.
+
+**Deliberately not changed**, having checked rather than assumed: `GET /api/breach-likelihood` (the current score) was never broken — `getLatestScore` falls back to recomputing on a cache miss, so a cold worker returns a correct answer, just at the cost of recomputation. Only the history had no fallback, and the test asserts that distinction so the fix is not over-claimed.
+
+**Test:** `tests/breach-likelihood-history.test.ts` drives a real Postgres, because the defect is entirely about state crossing a process boundary — a second module instance stands in for a worker that never ran the scheduler. 18 assertions: the trend served from a worker that computed nothing, chronological ordering (a trend line renders wrong otherwise), the 24h window honoured with a wider window as a parameter, tenant scoping, an empty list rather than an error for a tenant with no history. Reverting reproduces 12 failures; the test shims the removed exports with the OLD in-process semantics so a revert names *which* property broke. 5 new security-regression invariants; gate **1390/0**, tsc clean.
+
 ## [2.673.0] - 2026-07-29
 
 Round 404 — three runtime-weighted lanes (ingest/batch-writer/quota accounting, compliance evaluation + reporting export, realtime WS/SSE + scheduler delivery). One more static-review-resistant runtime defect fixed (HIGH); the ingest and realtime lanes came back clean and were codified as behavioral regressions. Each fix has a revert-fails test.
