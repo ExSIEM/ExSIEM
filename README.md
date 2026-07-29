@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.646.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.647.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.647.0) — the asset risk score ranked assets by how chatty they were, and the ranking was inverted.** Scores came from `security_logs` counts bucketed by log *level*, where `low` is the `COALESCE` default that every routine `info` line falls into — scored linearly at 1 point each. **498 informational lines (16.6/day) pegged an asset at 100/"critical"**, so in any real deployment every asset scored 100 and the sorted ranking carried no information. Worse, it was *inverted*: a host with 20 genuine critical events scored **40**, below a silent box that merely logs at **100**. Informational volume no longer scores at all, and the response to severity-bearing events is now logarithmic so the whole 0-100 band stays in use — a fleet that scored `100/100/100/100/100` now scores `0/22/36/55/78`. The same score was also read as if it were 0-10 in the network view (`riskScore > 7`, `Risk: {n}/10`), so every scored asset rendered a red "100/10" and the "High Risk Assets" count was the whole inventory. Tested on properties — monotonicity, ordering, noise-immunity — not on constants, with three regression witnesses that run the old formula and assert it fails. Gate 1325/0. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.646.0) — every honeypot announced itself in its response headers.** A trap overwrote the global CSP with `default-src 'none'; …; sandbox` and the Referrer-Policy with `no-referrer`, so one `HEAD` request against any path revealed whether it was a canary. A decoy exists to be *mistaken for the real thing* — an attacker who identifies the fake admin login will not submit credentials to it, and can map every trap in the deployment. Those headers existed because traps serve on the shared origin and a tenant admin controls the response body, so `text/html` + a script would run cross-tenant. The protection moved to **write time** instead: inert types (`text/plain`, `application/json`, `text/csv`) stay open to any tenant admin, while script-capable ones (`text/html`, XML) now require a **superadmin** author, recorded server-side and never accepted from the client. The column defaults closed and is added additively, so a pre-existing tenant HTML decoy degrades to `text/plain` rather than silently gaining script on the shared origin. Proved against a real database on a table created without the column. Gate 1319/0. See [CHANGELOG.md](CHANGELOG.md).
 

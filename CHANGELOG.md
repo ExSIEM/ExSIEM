@@ -2,6 +2,31 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.647.0] - 2026-07-28
+
+### Fixed (the asset risk score ranked assets by how chatty they were — and the ranking was inverted)
+```
+alertScore = critical*10 + high*7 + medium*3 + low*1     // raw LOG counts
+riskScore  = min(100, round(criticality * alertScore * exposure / 5))
+```
+The counts come from `security_logs` over 30 days, bucketed by the log `level` column — and `low` is the `COALESCE` default, so every routine `info`/`debug` line scored a point. Measured:
+
+- **498 informational lines pegs the score at 100/"critical".** That is 16.6 lines per day; an idle workstation clears it. In any real deployment **every** asset scores 100, so the risk ranking carries no information at all — while being presented, sorted, as though it does.
+- **It was not merely uninformative, it was inverted.** A host with 20 genuine critical events and little other traffic scored **40** ("medium"); a silent box that merely logs scored **100** ("critical"). The quantity being measured was chattiness, and the sort put the quiet compromised host *below* the noisy healthy one. Nothing in the output revealed this — the numbers looked plausible and the categories looked populated.
+
+Two changes:
+1. **Informational volume no longer contributes.** Only severity-bearing events (critical / high+error / medium+warn) score. The `low` count stays in the breakdown because "this asset is noisy" is useful context — it just is not risk.
+2. **The response is logarithmic rather than linear.** Risk is not proportional to event count: 0 vs 10 critical events matters enormously, 500 vs 510 does not. A linear sum with any divisor either saturates immediately (as this one did) or cannot distinguish the top of the range. The saturation point is now one named exported constant instead of a magic `/5`.
+
+The criticality and exposure multipliers keep their meaning — they scale the *effective* event weight, which under a log curve is a bounded shift rather than a term that re-saturates everything it touches. A fleet that used to score `100/100/100/100/100` now scores `0/22/36/55/78`. The single-asset and batch paths each carried their own copy of the expression and had already drifted; both now call one shared pure function.
+
+### Fixed (the same score was read as 0-10 in the network view)
+`/api/network-assets` joins `asset_risk_scores` onto each asset, so `riskScore` reaches the client as **0-100**. `network-hierarchy.tsx` thresholded `riskScore > 7` for "high risk" in a badge, a second badge, the **High Risk Assets** summary count and the asset filter, and labelled it `Risk: {n}/10`. Every scored asset therefore rendered a red **"Risk: 100/10"** and the high-risk count was the entire inventory. All four sites now share one predicate banding on the engine's own `riskCategory`. The Assets page tooltip stated the removed linear formula and now describes what actually drives the number.
+
+**Test:** `tests/asset-risk-scoring.test.ts`, 40 assertions, deliberately about **properties** rather than constants — discrimination, monotonicity in each severity, severity ordering, immunity to informational volume, bounds, and that business context shifts the score without swamping the evidence. Three are *regression witnesses* that compute the OLD formula inline and assert it fails, so the defect stays documented in executable form. Reverting reproduces 25 failures; the import falls back to the old formula when the export is missing, so a revert reports which properties broke rather than dying on an undefined call. 6 new security-regression invariants; gate **1325/0**, tsc clean.
+
+> **Operator note:** stored scores are rewritten on the next 15-minute cycle, so existing dashboards will show materially different — and far lower — numbers. That is the point: the previous ones were all 100.
+
 ## [2.646.0] - 2026-07-28
 
 ### Fixed (every honeypot announced itself in its response headers)
