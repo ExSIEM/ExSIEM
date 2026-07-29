@@ -3,6 +3,33 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.662.0] - 2026-07-29
+
+Round 395 — a three-lane multi-agent hunt (cold-tier read completeness, shipped detection-rule content, attack-chain/causality/MITRE). Three defects, all in the detection/data-integrity honesty class, each with a revert-fails regression test.
+
+### Fixed — cold tier: a query spanning >1000 cold objects silently read a subset and reported complete (`server/coldTierQuery.ts`)
+
+The cold read selected candidate objects with `.limit(maxFiles)` (default 1000, clamped ≤5000) and exposed **no signal when that cap dropped candidates** — `filesEligible` was the *post-cap* count, `truncated` meant only "row `limit` reached", and `remoteTruncated` covers only the remote transfer cap. So a query over more than `maxFiles` cold objects returned a partial result that read as the complete period — the exact honesty gap the module already closes for read errors (`filesFailed`) and the remote cap (`remoteTruncated`). Fix: fetch `.limit(maxFiles + 1)` to detect the cap, set new result fields `filesTruncated` + `filesTruncatedCount` (the exact eligible-but-unread count via one indexed `COUNT(*)`, only in the rare cap-hit case), and emit a loud warn mirroring the remote-cap path. (Follow-up noted: wiring the flag into the ExQL query-plan `WARNING:` line the way `filesFailed`/`remoteTruncated` already are — `server/exqlEngine.ts` was out of scope this round; and the separate per-file-limit-in-writer-sort-order item was verified as a bounded streaming tradeoff, not a clean-drop defect.)
+
+**Test:** `tests/cold-files-truncated-signalling.test.ts` (live PG) — cap-bites (flag true, exact count, only `maxFiles` opened, no row from a dropped over-cap object leaks in), exact-boundary (no off-by-one false positive), above-cap-healthy (flag false). 11 assertions; reverting to `.limit(maxFiles)` fails the load-bearing assertions.
+
+### Fixed — detection content: the "Azure Global Administrator Role Assigned" rule was inert (`server/outOfBoxRules.ts`)
+
+The shipped correlation rule AND-ed `source contains "azure-ad"` with a role-add message regex. But the AAD `Add member to role` audit event is handled by `parseAzureLog`, which sets `source` to the `resourceId` (e.g. `/tenants/…/Microsoft.aadiam` — no `azure-ad` substring); `source = "azure-ad"` is emitted **only** by `parseAzureADSignIn`, whose message is a sign-in string that can never contain "Add member to role". So the two conditions could never both be true — a **Global Administrator grant fired no detection** on the exact stream it targets. Its two sibling AAD-audit rules had already been migrated to gate on `category contains "AuditLogs"` in a prior round; this one was missed. Fix: replace the dead `source` gate with `category contains "AuditLogs"` (the message regex — the real discriminator — is unchanged). Verified end-to-end: a realistic Azure Monitor AAD `AuditLogs` role-add JSON through the real `parseLogLine` + compiled matcher fires post-fix, was inert pre-fix, and does not over-fire on a benign sign-in. Removing the last `azure-ad` token required updating two security-regression invariants (§235 dead-token proxy, §579 rule-family pin); gate is now **1368**. (Two other Azure rules with contrived PowerShell/prose regexes were left as aspirational content — a rewrite, not an inert-token fix — since the real behaviors are already covered by the cloud pack.)
+
+**Test:** `tests/cloud-aad-role-assign-inert-source.test.ts` — drives the real parser + compiled matcher: routes to `azure`, source lacks `azure-ad`, category carries `AuditLogs`, pre-fix inert / post-fix fires, no over-broadening onto sign-ins, + source-of-truth assertions on the shipped rule. 10 assertions; reverting fails the source-of-truth pins.
+
+### Fixed — MITRE: T1218 (LOLBAS / System Binary Proxy Execution) mapped to the wrong tactic (`server/mitreAttackLibrary.ts`)
+
+The `T1218` technique object sat under the **Execution** tactic (`TA0002`); ATT&CK classifies it and every sub-technique (rundll32/regsvr32/mshta/certutil/bitsadmin, `.001–.015`) under **Defense Evasion** (`TA0005`) — proxying execution through a trusted signed binary is an evasion act, and the platform's own authoritative `MITRE_FRAMEWORK` catalog already listed it under `TA0005`. A cross-catalog diff showed T1218 as the *sole* disagreement. Live impact: `matchMitrePatterns` returns `{technique, tactic}` and `realtimePipeline` writes `mitreTacticId` verbatim onto auto-generated alerts, so LOLBAS activity (`certutil -urlcache`, mshta, regsvr32, bitsadmin) was stamped `TA0002 Execution`; and `killChain`'s technique→tactic map placed the 30+ out-of-box rules tagging T1218 into the Execution phase of the kill-chain view instead of Defense Evasion. Fix: relocate T1218 from Execution to Defense Evasion (and update its stale name "Signed Binary Proxy Execution" → "System Binary Proxy Execution"). Post-fix cross-catalog diff: zero discrepancies.
+
+**Test:** `tests/mitre-t1218-tactic.test.ts` — `tacticForTechnique("T1218"/subs/case-insensitive) === "TA0005"`, a control that `T1059.001` still maps to Execution, `tacticsForTechniques` has no Execution leak, library structure, and `matchMitrePatterns("certutil -urlcache …")` yields `TA0005`. 12 assertions; reverting fails 10.
+
+### Verified clean (traced, no change)
+Causality engine (edge direction, chronological timeline, confidence clamp), attack-chain predictor (technique→tactic map, merge/dedup, confidence), MITRE coverage denominators (deduped by technique id); the cloud rule pack and agent rule pack (every enabled rule matches parser-emitted fields); provisioning/tenant/quota/licensing and the cold-tier crypto/read path (from Round 394's clean sweep).
+
+Security-regression gate **1368/0**; `tsc --noEmit` clean.
+
 ## [2.661.0] - 2026-07-29
 
 Round 393 — a three-lane multi-agent hunt (endpoint agents + Go dispatch, deception/refsets/supply-chain, metrics/SLA/cost). Three defects (two HIGH detection/data-integrity, one HIGH-noise false-positive), each with a revert-fails regression test.

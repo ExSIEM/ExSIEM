@@ -3107,14 +3107,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // 27 rules AND-ed a `source contains "<VendorToken>"` guard whose value no parser
   // emits (CloudTrail/AzureAD/GCP/Kubernetes), so the whole rule was inert (e.g. AWS
   // root-console-login never alerted). Parsers emit source = eventSource
-  // (…amazonaws.com) / "azure-ad" / serviceName (…googleapis.com) / kube-apiserver|
-  // k8s-audit. The dead tokens must be gone; the real ones present.
+  // (…amazonaws.com) / serviceName (…googleapis.com) / kube-apiserver|k8s-audit. The
+  // dead tokens must be gone; the AWS/GCP real ones present.
+  //
+  // AAD-AUDIT rules are the exception: source="azure-ad" is emitted ONLY by the
+  // sign-in parser (parseAzureADSignIn), while AAD *audit* events (role adds, OAuth
+  // consent, conditional-access) go through parseAzureLog → source=resourceId
+  // (`/tenants/.../Microsoft.aadiam`, no "azure-ad"). So a `source contains "azure-ad"`
+  // guard on an audit rule is ALSO inert. Round 356 re-gated the OAuth-consent /
+  // CA-policy audit rules on `category contains "AuditLogs"`; Round 395 completed the
+  // set by re-gating the "Azure Global Administrator Role Assigned" audit rule the same
+  // way (its azure-ad guard was the last one, now correctly gone). Azure real-token
+  // coverage is therefore asserted by the category-"AuditLogs" family below (§579), not
+  // by an azure-ad presence proxy here.
   const dead = /operator: "contains", value: "(CloudTrail|AzureAD|GCP|Kubernetes)"/.test(ob);
   ok(!dead &&
      /operator: "contains", value: "amazonaws\.com"/.test(ob) &&
-     /operator: "contains", value: "azure-ad"/.test(ob) &&
-     /operator: "contains", value: "googleapis\.com"/.test(ob),
-    "outOfBoxRules.ts: cloud rule source guards must use parser-emitted tokens (amazonaws.com/azure-ad/googleapis.com; k8s guard dropped), not the dead CloudTrail/AzureAD/GCP/Kubernetes values that make the rules inert");
+     /operator: "contains", value: "googleapis\.com"/.test(ob) &&
+     // No AAD-audit rule may resurrect the inert `source contains "azure-ad"` guard.
+     !/operator: "contains", value: "azure-ad"/.test(ob),
+    "outOfBoxRules.ts: cloud rule source guards must use parser-emitted tokens (amazonaws.com/googleapis.com; k8s guard dropped), not the dead CloudTrail/AzureAD/GCP/Kubernetes values or the inert AAD-audit `azure-ad` guard that make the rules never fire");
 }
 
 // ── 236. CrowdStrike Falcon severity must use the numeric value, not a truthiness gate ─
@@ -7982,6 +7994,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "outOfBoxRules.ts: OAuth-consent rule must gate on category 'AuditLogs' (not the broken source 'azure')");
   ok(/name: "Azure AD Conditional Access Policy Disabled"[\s\S]{0,700}field: "category", operator: "contains", value: "AuditLogs" \}/.test(ob),
     "outOfBoxRules.ts: CA-policy-disabled rule must gate on category 'AuditLogs' (not the broken source 'azure')");
+  // Round 395: the "Azure Global Administrator Role Assigned" rule was the last AAD-audit
+  // rule still on the inert `source contains "azure-ad"` guard (source=azure-ad is a
+  // sign-in-only token; the role-add event goes through parseAzureLog → source=resourceId).
+  // Re-gated on the same runtime-proven `category contains "AuditLogs"` discriminator.
+  ok(/name: "Azure Global Administrator Role Assigned"[\s\S]{0,900}field: "category", operator: "contains", value: "AuditLogs" \}/.test(ob),
+    "outOfBoxRules.ts: Global-Admin-role-assigned rule must gate on category 'AuditLogs' (not the inert source 'azure-ad')");
 }
 
 // ── 580. proctree/credguard Windows pollers use oldest-first XML (no burst data-loss) (Round 342) ──

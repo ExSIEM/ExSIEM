@@ -298,20 +298,6 @@ const execution: MitreTactic = {
       iocTypes: ["ip"],
       dataSources: ["process", "windows"],
     },
-    {
-      id: "T1218", name: "Signed Binary Proxy Execution (LOLBAS)",
-      description: "Abuse of trusted Windows binaries (mshta, rundll32, regsvr32, certutil, bitsadmin) to execute malicious code",
-      severity: "high",
-      logPatterns: [
-        /\b(mshta|rundll32|regsvr32|certutil|bitsadmin|wscript|cscript)\b.*\b(http|ftp|\\\\)\b/i,
-        /\bcertutil\b.*-urlcache\b/i,
-        /\bregsvr32\b.*\/s\b.*\/n\b.*\/u\b/i,
-        /\bmshta\.exe\b.*\b(vbscript|javascript)\b/i,
-        /\bbitsadmin\b.*\/(transfer|download|addfile)\b/i,
-      ],
-      iocTypes: ["url", "hash"],
-      dataSources: ["process"],
-    },
   ],
   aiPrompt: `You are analyzing security logs for EXECUTION activity (MITRE ATT&CK TA0002).
 Look for: encoded PowerShell commands, download cradles (IEX, Invoke-WebRequest), living-off-the-land binaries (LOLBins: certutil, mshta, regsvr32, rundll32, bitsadmin), reverse shell patterns, scripting engine abuse (wscript, cscript, python, perl), malicious scheduled tasks/cron jobs, WMI execution, Office macro execution.
@@ -526,6 +512,28 @@ const defenseEvasion: MitreTactic = {
       ],
       iocTypes: ["url"],
       dataSources: ["process", "file"],
+    },
+    {
+      // T1218 System Binary Proxy Execution (LOLBAS) is a DEFENSE EVASION technique
+      // (TA0005) in ATT&CK — the whole point of proxying execution through a
+      // trusted/signed system binary is to EVADE detection, not merely to run code.
+      // It was previously mis-filed under Execution (TA0002), so matchMitrePatterns
+      // stamped mitreTacticId TA0002 on auto-tagged alerts and the offense kill-chain
+      // (via lib/killChain's technique→tactic map) placed the 30+ out-of-box T1218
+      // rules in the wrong phase. This matches the authoritative MITRE_FRAMEWORK
+      // catalog (mitreCoverageRoutes), which already lists T1218 under TA0005.
+      id: "T1218", name: "System Binary Proxy Execution (LOLBAS)",
+      description: "Abuse of trusted Windows binaries (mshta, rundll32, regsvr32, certutil, bitsadmin) to proxy execution of malicious code and evade defenses",
+      severity: "high",
+      logPatterns: [
+        /\b(mshta|rundll32|regsvr32|certutil|bitsadmin|wscript|cscript)\b.*\b(http|ftp|\\\\)\b/i,
+        /\bcertutil\b.*-urlcache\b/i,
+        /\bregsvr32\b.*\/s\b.*\/n\b.*\/u\b/i,
+        /\bmshta\.exe\b.*\b(vbscript|javascript)\b/i,
+        /\bbitsadmin\b.*\/(transfer|download|addfile)\b/i,
+      ],
+      iocTypes: ["url", "hash"],
+      dataSources: ["process"],
     },
   ],
   aiPrompt: `You are analyzing security logs for DEFENSE EVASION activity (MITRE ATT&CK TA0005).

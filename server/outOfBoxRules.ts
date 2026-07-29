@@ -1619,7 +1619,17 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects assignment of the Global Administrator role in Azure AD, the highest privilege role in Microsoft 365 / Entra ID.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "azure-ad" },
+      // Gate on `category contains "AuditLogs"`, NOT `source` — same fix as the sibling
+      // OAuth-consent / conditional-access AAD-audit rules below. The "Add member to
+      // role" event is handled by parseAzureLog, which sets source = obj.resourceId
+      // (e.g. "/tenants/.../providers/Microsoft.aadiam") — it never contains "azure-ad"
+      // (that source value is emitted only by parseAzureADSignIn, whose sign-in message
+      // can't contain "Add member to role"). So the old `source contains "azure-ad"`
+      // gate made this rule INERT. parseAzureLog sets category = obj.category =
+      // "AuditLogs" for AAD role-assignment events (verified), and surfaces the role
+      // name from targetResources.modifiedProperties into the message, so the
+      // operation+role regex below is the real discriminator.
+      { field: "category", operator: "contains", value: "AuditLogs" },
       { field: "message", operator: "regex", value: "(?i)(Add member to role|RoleAssignment).*(Global Administrator|Company Administrator|62e90394-69f5-4237-9190-012177145e10)" },
     ],
     ruleLogic: { threshold: 1 },

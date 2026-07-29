@@ -90,6 +90,25 @@ export interface ColdSearchResult {
    * means the row `limit` was reached.
    */
   remoteTruncated?: boolean;
+  /**
+   * True when the CANDIDATE-FILE selection itself was capped by `maxFiles`
+   * (default 1000) — MORE eligible cold objects matched the tenant+time+filter
+   * predicate than we agreed to open, so the ones past the cap were never read
+   * and the answer is PARTIAL. Distinct from `truncated` (row `limit` reached)
+   * and from `remoteTruncated` (per-query remote transfer cap): this is the
+   * FILE-COUNT cap on the indexed selection in step 1. Surfaced exactly like
+   * `filesFailed` so a query spanning >maxFiles cold objects can never look
+   * complete — the gap was that the cap silently dropped candidates with no
+   * signal at all.
+   */
+  filesTruncated?: boolean;
+  /**
+   * How many eligible cold objects were dropped by the `maxFiles` cap (total
+   * matching candidates − maxFiles). Only computed when `filesTruncated` is
+   * true; the extra COUNT is one indexed query, run only in the (rare) cap-hit
+   * case. Lets the caller say "N objects unread" rather than just "some".
+   */
+  filesTruncatedCount?: number;
 }
 
 /**
@@ -175,12 +194,35 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
   // otherwise be nondeterministic — the same tail query could return different
   // rows run-to-run, and a mid-day file could fill the row limit while a
   // genuinely-older same-day file is never read.
-  const refs = await db.select().from(logObjectReferences)
+  // Fetch ONE past the cap so we can distinguish "exactly maxFiles matched"
+  // (complete) from ">maxFiles matched" (the cap dropped candidates → PARTIAL).
+  // Without the +1 sentinel, refs.length === maxFiles is ambiguous and the
+  // truncation would stay silent — the exact failure mode this signal fixes.
+  const rawRefs = await db.select().from(logObjectReferences)
     .where(and(...conds))
     .orderBy(...(input.order === "oldest"
       ? [asc(logObjectReferences.partitionDate), asc(logObjectReferences.minTimestamp)]
       : [desc(logObjectReferences.partitionDate), desc(logObjectReferences.maxTimestamp)]))
-    .limit(maxFiles);
+    .limit(maxFiles + 1);
+  const filesTruncated = rawRefs.length > maxFiles;
+  // Drop the sentinel (and anything past the cap): we only ever OPEN maxFiles.
+  const refs = filesTruncated ? rawRefs.slice(0, maxFiles) : rawRefs;
+  // Exact count of eligible-but-unread objects, for an honest "N unread" in the
+  // caller's plan. Only pay the extra COUNT when the cap actually bit.
+  let filesTruncatedCount = 0;
+  if (filesTruncated) {
+    try {
+      const [cnt] = await db.select({ c: sql<number>`count(*)::int` })
+        .from(logObjectReferences)
+        .where(and(...conds));
+      filesTruncatedCount = Math.max(0, Number(cnt?.c ?? 0) - maxFiles);
+    } catch (err: any) {
+      clog.warn(`filesTruncated count failed: ${err?.message ?? String(err)}`);
+    }
+    // Loud, same spirit as the remote-cap warning: a file-count cap that drops
+    // candidates must never be silent.
+    clog.warn(`cold tier: candidate selection capped at maxFiles=${maxFiles} — ${filesTruncatedCount || "additional"} eligible cold object(s) NOT read (raise maxFiles); results are PARTIAL`);
+  }
 
   // ── 2. Resolve each ref to a readable local path ─────────────────────
   // Local-backed refs are read in place. Remote (S3/GCS/MinIO) refs are
@@ -452,6 +494,8 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
     filesFailed: localFailed,
     remoteBytesFetched,
     remoteTruncated: remoteSkippedOverCap > 0,
+    filesTruncated,
+    filesTruncatedCount,
   };
 }
 
