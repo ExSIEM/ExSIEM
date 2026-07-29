@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.673.0] - 2026-07-29
+
+Round 404 — three runtime-weighted lanes (ingest/batch-writer/quota accounting, compliance evaluation + reporting export, realtime WS/SSE + scheduler delivery). One more static-review-resistant runtime defect fixed (HIGH); the ingest and realtime lanes came back clean and were codified as behavioral regressions. Each fix has a revert-fails test.
+
+### Fixed — silent truncation: MITRE coverage report understated detection coverage for busy tenants (`server/mitreCoverageRoutes.ts`)
+
+`computeCoverage` (behind `GET /api/mitre-coverage`, `/gaps`, and the `/export` compliance CSV) pulled alert rows with `.limit(5000)` (no `ORDER BY`) into JS and counted techniques per row. For a tenant with **more than 5000 alerts in the window**, coverage was computed from an arbitrary truncated subset: `alertCount` under-counted, `lastDetected` could be stale, and a technique detected **only** by alerts in the dropped tail (and carried by no enabled rule) was mis-reported as an **uncovered gap** — a compliance coverage export silently **understating real detection coverage**, with no truncation signal. The same "count rows in JS → silent truncation for busy tenants" class already fixed in `executiveRiskRoutes` survived here. Fix: replaced the capped JS loop with a single SQL aggregation — `unnest(mitre_technique_ids)` + `regexp_replace(upper(btrim(...)))` (mirroring the exact JS normalization) + `GROUP BY` + `MAX(created_at)` — complete and deterministic at any scale. `computeCoverage` exported for the test; now-unused imports removed.
+
+**Test:** `tests/mitre-coverage-alert-truncation.test.ts` (live PG) — inserts 5005 alerts mapping to one technique (incl. lowercase, pinning the SQL normalization) and asserts `alertCount === 5005`, technique present, valid `lastDetected`. Reverting to `LIMIT 5000` caps the count to 5000 and fails.
+
+### Verified clean — ingest / batch-writer / quota & usage accounting
+
+Traced every count/charge against the true event set: `batchLogWriter` enqueue/flush/EPS-window and the `_pgOnly` CH-succeeds/PG-fails retry (each success side-effect fires exactly once, no re-charge), `ingestQueue`/`ingestQueueDrain`, `ingestForwarder`, `ingestSpool`, `tenantQuotas` (correct-tenant fixed-window), `capacityMonitor`, `syslogServer`, cloud/EDR pollers, and the OTLP/HTTP ingest endpoints. No reachable event-loss, double-count, or EPS/quota drift.
+
+**Test:** `tests/ingest-queue-resend-charge.test.ts` (live PG) — 9 assertions locking the exactly-once usage-charge on a client resend of the same row ids (`enqueueToIngestQueue` counts DB-admitted rows, not submitted rows). Reverting the count to `rows.length` double-charges and fails 4/9. No product change.
+
+### Verified clean — realtime WS/SSE + scheduler delivery
+
+Every `wsManager.broadcast*` and SSE publish is scoped to the resource's own tenant (subscribe key == broadcast key + a defense-in-depth `client.tenantId` re-check; per-tenant `EventEmitter`s for SSE); the cross-worker relay preserves tenant/channel and excludes the origin worker. Every scheduler (report, compliance, saved-search, hunt, monitors) uses an atomic time-guarded claim; every `onBecomeLeader` engine has a matching `onLoseLeader` stop. No cross-tenant leak, no double-fire, no subscription leak.
+
+**Test:** `tests/compliance-schedule-catchup.test.ts` — 16 assertions locking `computeNext` missed-catch-up semantics (after an outage, advance to the first strictly-future slot — fire once, not per-missed-slot, not at-`now`) across daily/weekly/monthly/quarterly/annually + the `<=` boundary. Dropping the catch-up loop or the boundary each fails. No product change.
+
+Security-regression gate **1385/0**; `tsc --noEmit` clean.
+
 ## [2.672.0] - 2026-07-29
 
 Round 403 — three runtime-weighted lanes (auth/RBAC/tenant-isolation, retention/backup/cold-tier lifecycle, threat-intel/IOC + correlation matching). The threat-intel lane closed the last two of the four Domain-IOC ingest paths that stored wildcard zones verbatim; the auth and retention lanes came back clean and were codified as behavioral regressions. Each fix has a revert-fails test.

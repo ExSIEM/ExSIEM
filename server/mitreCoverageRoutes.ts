@@ -1,6 +1,6 @@
-import { sql, eq, gte, and, inArray } from "drizzle-orm";
+import { sql, eq } from "drizzle-orm";
 import { db } from "./db";
-import { alerts, correlationRules } from "@shared/schema";
+import { correlationRules } from "@shared/schema";
 import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation } from "./security";
 import { CacheService } from "./cacheService";
@@ -427,7 +427,7 @@ interface TechniqueStats {
   lastDetected: string | null;
 }
 
-async function computeCoverage(tenantId: string): Promise<Map<string, TechniqueStats>> {
+export async function computeCoverage(tenantId: string): Promise<Map<string, TechniqueStats>> {
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
   const stats = new Map<string, TechniqueStats>();
 
@@ -468,32 +468,35 @@ async function computeCoverage(tenantId: string): Promise<Map<string, TechniqueS
   }
 
   // ── Alerts coverage (last 30 days) ───────────────────────────────────────
+  // Aggregate per-technique in SQL over EVERY in-window alert. The prior code
+  // pulled up to 5000 alert rows into JS (`.limit(5000)`, no ORDER BY) and
+  // counted them, so a tenant with >5000 alerts/30d had its detection coverage
+  // computed from an arbitrary truncated subset — under-counting alertCount and,
+  // for a technique detected ONLY by alerts in the dropped tail (and carried by
+  // no enabled rule), mis-reporting it as an uncovered GAP in the compliance
+  // coverage export/heatmap (a report silently understating real coverage).
+  // This is the same "count rows in JS → silent truncation for busy tenants"
+  // defect the exec-risk dashboard (executiveRiskRoutes) was already fixed for;
+  // unnest + GROUP BY is exact at any scale and deterministic. The SQL mirrors
+  // the JS normalization: upper/trim, then collapse a raw technique id (incl.
+  // sub-technique + any trailing text) to T#### or T####.### via the same regex.
   try {
-    const recentAlerts = await db
-      .select({
-        mitreTechniqueIds: alerts.mitreTechniqueIds,
-        createdAt: alerts.createdAt,
-      })
-      .from(alerts)
-      .where(
-        and(
-          eq(alerts.tenantId, tenantId),
-          gte(alerts.createdAt, thirtyDaysAgo),
-        )
-      )
-      .limit(5000);
-
-    for (const alert of recentAlerts) {
-      const techIds: string[] = alert.mitreTechniqueIds ?? [];
-      for (const tid of techIds) {
-        const key = tid.trim().toUpperCase().replace(/^(T\d{4}(?:\.\d{3})?).*$/, "$1");
-        const existing = stats.get(key);
-        if (existing) {
-          existing.alertCount += 1;
-          const alertDate = alert.createdAt ? alert.createdAt.toISOString() : null;
-          if (!existing.lastDetected || (alertDate && alertDate > existing.lastDetected)) {
-            existing.lastDetected = alertDate;
-          }
+    const aggRows: any = await db.execute(sql`
+      SELECT
+        regexp_replace(upper(btrim(tech)), '^(T[0-9]{4}(\\.[0-9]{3})?).*$', '\\1') AS key,
+        COUNT(*)::int AS cnt,
+        MAX(a.created_at) AS last_detected
+      FROM alerts a, unnest(a.mitre_technique_ids) AS tech
+      WHERE a.tenant_id = ${tenantId} AND a.created_at >= ${thirtyDaysAgo}
+      GROUP BY 1
+    `);
+    for (const r of (aggRows.rows ?? aggRows) as Array<{ key: string; cnt: number; last_detected: any }>) {
+      const existing = stats.get(String(r.key));
+      if (existing) {
+        existing.alertCount += Number(r.cnt) || 0;
+        const ld = r.last_detected ? new Date(r.last_detected as any).toISOString() : null;
+        if (ld && (!existing.lastDetected || ld > existing.lastDetected)) {
+          existing.lastDetected = ld;
         }
       }
     }
