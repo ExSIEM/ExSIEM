@@ -24,10 +24,67 @@
 import { ParquetSchema, ParquetWriter } from "@dsnp/parquetjs";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { Writable } from "node:stream";
 import { createChildLogger } from "./logger";
 import { buildBloom } from "./messageBloom";
 
 const log = createChildLogger("parquet-cold-writer");
+
+/**
+ * A Writable that sinks parquet bytes to a file descriptor but NEVER lets an
+ * underlying write/close error reach its caller as a callback error.
+ *
+ * Why this exists: @dsnp/parquetjs issues several writes it does NOT await —
+ * `ParquetWriter`'s constructor calls `writeHeader()` fire-and-forget, and
+ * `writeBloomFilters()`/`writeIndex()` call `writeSection()` without awaiting.
+ * Each of those is an `oswrite` promise (`stream.write(buf, cb)`), so when the
+ * disk is full (ENOSPC), the pipe is broken (EPIPE), or a quota trips (EDQUOT)
+ * and the write callback receives an error, the un-awaited promise REJECTS with
+ * no handler. That unhandled rejection escapes `writeParquet`'s own try/catch
+ * and, via the process-level handler, crashes the tiering worker — even though
+ * the caller (storageTieringEngine) wraps the call in a per-tenant try/catch and
+ * relies on a *catchable throw* to skip deleting the warm source rows.
+ *
+ * The stream therefore ALWAYS calls parquetjs's write/end callbacks with success
+ * (so no internal promise can reject), records the FIRST real error in
+ * `capturedError`, and no-ops every write once it has errored. `writeParquet`
+ * reads `capturedError` after `writer.close()` and throws it — turning a
+ * process-killing unhandled rejection into an ordinary, catchable failure whose
+ * on-disk file is discarded and whose source rows survive for the next cycle.
+ */
+class CapturingFileSink extends Writable {
+  capturedError: Error | null = null;
+  private fd: number | null;
+  constructor(fd: number) {
+    super();
+    this.fd = fd;
+  }
+  _write(chunk: Buffer, _enc: BufferEncoding, cb: (err?: Error | null) => void): void {
+    if (this.fd === null || this.capturedError) { cb(); return; } // swallow after first error
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    fs.write(this.fd, buf, 0, buf.length, null, (err) => {
+      if (err && !this.capturedError) this.capturedError = err;
+      cb(); // ALWAYS succeed — never surface the error to parquetjs's un-awaited promise
+    });
+  }
+  _final(cb: (err?: Error | null) => void): void {
+    const fd = this.fd;
+    this.fd = null;
+    if (fd === null) { cb(); return; }
+    fs.close(fd, (err) => {
+      if (err && !this.capturedError) this.capturedError = err;
+      cb();
+    });
+  }
+}
+
+/** Open `outputPath` for writing and wrap it in a CapturingFileSink. */
+async function openCapturingSink(outputPath: string): Promise<CapturingFileSink> {
+  const fd: number = await new Promise((resolve, reject) => {
+    fs.open(outputPath, "w", 0o600, (err, f) => (err ? reject(err) : resolve(f)));
+  });
+  return new CapturingFileSink(fd);
+}
 
 export type ParquetCompression = "GZIP" | "BROTLI" | "SNAPPY" | "UNCOMPRESSED";
 
@@ -223,7 +280,12 @@ export async function writeParquet(
   await fs.promises.mkdir(path.dirname(opts.outputPath), { recursive: true });
 
   const schema = buildSchema(compression);
-  const writer = await ParquetWriter.openFile(schema, opts.outputPath, { rowGroupSize });
+  // Write through a CapturingFileSink instead of ParquetWriter.openFile so a
+  // disk-full/broken-pipe write error can't escape as an unhandled rejection
+  // (see CapturingFileSink) — the tiering engine depends on this call THROWING,
+  // not crashing the worker, so it keeps the warm source rows on failure.
+  const sink = await openCapturingSink(opts.outputPath);
+  const writer = await ParquetWriter.openStream(schema, sink as any, { rowGroupSize });
   let written = 0;
   try {
     for (const r of rows) {
@@ -235,6 +297,13 @@ export async function writeParquet(
   } finally {
     await writer.close();
   }
+
+  // The sink swallowed any write/close error to keep parquetjs's un-awaited
+  // internal writes from rejecting unhandled; surface it now as a catchable
+  // throw. A non-null capturedError means the on-disk file is incomplete, so we
+  // must NOT return a success result the caller would trust (and then delete the
+  // source rows for).
+  if (sink.capturedError) throw sink.capturedError;
 
   const compressedBytes = (await fs.promises.stat(opts.outputPath)).size;
 

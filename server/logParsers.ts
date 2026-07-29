@@ -276,6 +276,36 @@ function mapSeverity(s: string | undefined | null): "error" | "warn" | "info" | 
   return normalizeLevel(String(s));
 }
 
+// Rank of a normalized level (higher = more severe) so a parser can take the
+// WORST of two independent signals (e.g. an explicit severity field AND an
+// action keyword) instead of letting one silently mask the other.
+const _LEVEL_RANK: Record<string, number> = { debug: 0, info: 1, warn: 2, error: 3 };
+function worstLevel(a: "error" | "warn" | "info" | "debug", b: "error" | "warn" | "info" | "debug"): "error" | "warn" | "info" | "debug" {
+  return (_LEVEL_RANK[a] ?? 1) >= (_LEVEL_RANK[b] ?? 1) ? a : b;
+}
+
+// Check Point's `severity` (Threat Prevention / IPS / Anti-Bot / Anti-Virus)
+// uses its OWN scale — NOT the syslog 0-7 PRI scale. Textual values are
+// N/A|Informational|Low|Medium|High|Critical; the numeric encoding is
+// 1=Low 2=Medium 3=High 4=Critical (Log Exporter). normalizeLevel() would
+// mis-map both — it lets "medium"/"high" fall to info/warn and reads the
+// numeric "4" on the 0-10 CEF scale (→warn) instead of Check Point's Critical
+// (→error). Map explicitly; return null for absent/unknown so plain firewall
+// connection logs (no threat severity) keep their action-derived level.
+function checkPointSeverityLevel(sev: string | undefined | null): "error" | "warn" | "info" | "debug" | null {
+  const s = String(sev ?? "").trim().toLowerCase();
+  if (!s || s === "n/a" || s === "na" || s === "unknown" || s === "informational" || s === "info") return null;
+  if (/^\d+$/.test(s)) {
+    const n = parseInt(s, 10);
+    return n >= 4 ? "error" : n === 3 ? "warn" : n === 2 ? "warn" : "info"; // 4 Critical, 3 High, 2 Medium, 1 Low
+  }
+  if (s.startsWith("crit")) return "error";
+  if (s.startsWith("high")) return "warn";
+  if (s.startsWith("med"))  return "warn";
+  if (s.startsWith("low"))  return "info";
+  return null;
+}
+
 // ── Fast IOC extractor (post-parse) ─────────────────────────────────────────
 // Runs once per parsed event from parseLogLine() so every parser surfaces
 // hashes / URLs / CVEs / emails without per-parser changes. Costs ~3-5us per
@@ -4413,10 +4443,23 @@ function parseCheckPoint(line: string): NormalizedLog | null {
   let m;
   while ((m = re.exec(line)) !== null) kv[m[1] || m[3]] = m[2] !== undefined ? m[2] : m[4];
   const action = kv.action || kv.alert || "";
+  // Level is the WORST of two independent signals: (1) Check Point's explicit
+  // Threat-Prevention `severity`/`loglevel` field and (2) the action keyword.
+  // Deriving level from the action keyword ALONE silently under-alerted every
+  // IPS/Anti-Bot/Anti-Virus detection running in Detect mode — a Critical
+  // "SMB Remote Code Execution (MS17-010)" hit logs action=Detect (not
+  // drop/reject/block), so the old code leveled it `info`, sinking it below
+  // the `warn` floor that threat detection/alerting gates key on. Read the
+  // severity field so a Critical/High detection is error/warn regardless of
+  // whether the blade was in Detect or Prevent mode.
+  const denyLevel: "error" | "warn" | "info" | "debug" =
+    /drop|reject|block|deny|malicious/i.test(action) ? "warn" : "info";
+  const cpSevLevel = checkPointSeverityLevel(kv.severity ?? kv.loglevel);
+  const level = cpSevLevel ? worstLevel(cpSevLevel, denyLevel) : denyLevel;
   return {
     timestamp: kv.time ? new Date(parseInt(kv.time) * 1000) : new Date(),
     source: kv.product || kv.orig || "checkpoint",
-    level: /drop|reject|block|deny|malicious/i.test(action) ? "warn" : "info",
+    level,
     category: /vpn/i.test(kv.product || "") ? "vpn" : "firewall",
     message: kv.message || kv.rule_name || kv.reason || line.substring(0, 300),
     sourceIp: kv.src,

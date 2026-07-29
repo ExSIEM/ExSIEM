@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.670.0] - 2026-07-29
+
+Round 401 — three runtime-weighted lanes (fault-injection round 4, offense/case lifecycle concurrency, log-parser corpus correctness). Two more static-review-resistant runtime defects fixed (both HIGH); the concurrency lane came back clean and was codified as a regression. Each fix has a revert-fails test.
+
+### Fixed — resilience: cold-tier parquet writer crashed the tiering worker on disk-full instead of throwing catchably (`server/parquetColdWriter.ts`)
+
+`writeParquet()` relied on a catchable throw so `storageTieringEngine._transitionWarmToColdLocked` could roll back, unlink the tmp file, and leave the warm rows in Postgres for the next cycle (rows are hard-DELETEd from PG only after a **successful** export). But `@dsnp/parquetjs` issues writes it never awaits — the `ParquetWriter` constructor fires `writeHeader()` fire-and-forget, and `writeBloomFilters()`/`writeIndex()` fire un-awaited `writeSection()` calls. On a write-callback error (ENOSPC / EPIPE / EDQUOT) those un-awaited promises **reject with no handler** → an unhandled rejection that escapes `writeParquet`'s own try/catch and **crashes the whole tiering worker**, bypassing the caller's per-tenant guard. Reproduced against `/dev/full`. Fix: route parquetjs through a new `CapturingFileSink` (a `Writable` over an `fs.open` fd) that always calls parquetjs's write/end callbacks with success (so no internal promise can reject), records the first real error, and no-ops after erroring; after `writer.close()`, `writeParquet` throws the captured error — converting a process-killing unhandled rejection into an ordinary catchable failure. The success path is byte-identical.
+
+**Test:** `tests/cold-parquet-writer-diskfull-contract.test.ts` (no DB) — 5 assertions including **zero escaping unhandled rejections** under `/dev/full`. Reverting to `ParquetWriter.openFile` fails with an escaped rejection (4/5).
+
+### Fixed — detection blind spot: Check Point Threat-Prevention `severity` field ignored, Critical exploit detections leveled `info` (`server/logParsers.ts`)
+
+`parseCheckPoint` (Check Point Log Exporter `splunk`/`generic` key=value output) derived `level` from the **action keyword alone** (`drop|reject|block|deny|malicious` → warn, else info). Check Point IPS / Anti-Bot / Anti-Virus blades in **Detect mode** emit `action=Detect`/`Inform` — not a drop keyword — so the explicit `severity=` field was never read: a real `severity=Critical` exploit attempt (e.g. MS17-010/EternalBlue) normalized to **`level=info`**, below the `warn` floor that threat-detection, alerting, and retention gates key on. Same collapse for `severity=High`/`Medium` and the numeric `severity=4` (which `normalizeLevel` mis-maps as CEF-scale warn, not Critical). Fix: added `checkPointSeverityLevel()` (maps Check Point's own textual + numeric scale) and a `worstLevel()` rank helper, wiring `level` = worst of (severity-derived, action-derived). Plain firewall accept (info), drop (warn), and `severity=Informational` are unchanged; returns `null` for absent/Informational so benign logs keep action-derived level (no over-alerting).
+
+**Test:** `tests/checkpoint-severity.test.ts` (no DB) — 7 assertions (4 threat-severity + 3 unchanged-baseline). Reverting drops it to 3/7 (the 4 threat cases collapse to `info`). `tests/parser-corpus.test.ts` 685/0 unchanged.
+
+### Verified clean — offense/case/alert lifecycle concurrency & counter accounting
+
+Audited offense merge/close/reopen, alert→offense stitching + dedup, correlation offense creation, BLADE + auto-case find-or-create, and `offense.log_count`/`artifact_count`/`case.evidence_count` accounting. Every find-or-create is advisory-lock-serialized on canonical keys; every counter uses atomic SQL-expression increments and the `uq_log_offense_mapping_log_offense` unique index makes each (log,offense) map exactly once, so concurrent maps can't double-count. No defect. Codified the FIND-02 invariant (`offense.log_count` == count of UNIQUE mapped source logs) as a regression.
+
+**Test:** `tests/offense-logcount-unique-accounting.test.ts` (live PG) — 11 assertions driving the real `recordOffenseLogMappings` (sequential dedup + 7 overlapping concurrent batches settling to `|union|`). No product change.
+
+Security-regression gate **1385/0**; `tsc --noEmit` clean.
+
 ## [2.669.0] - 2026-07-29
 
 Round 400 — three runtime-weighted lanes (find-or-create concurrency sweep, threat-intel enrichment integration audit, fault-injection round 3). Two more static-review-resistant runtime defects fixed; the fault-injection lane drove malformed vendor responses through the cloud poller and came back clean. Each fix has a revert-fails test.
