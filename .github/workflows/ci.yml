@@ -667,6 +667,8 @@ jobs:
         run: npx tsx tests/threat-intel-feed-fetch.test.ts
       - name: Support access can be withdrawn (revoke really deletes the stored grant, is scoped to license_key, and reports honestly when there was nothing to remove)
         run: npx tsx tests/support-access-revoke.test.ts
+      - name: Investigation reports survive a worker boundary (an in-process Map made GET /api/investigate/report/:id 404 on ~7 of 8 requests, and the 409 guard only saw one worker)
+        run: npx tsx tests/investigation-report-persistence.test.ts
       - name: Attack-chain dedup finds the owning chain past 50 open chains (an unordered LIMIT 50 + JS scan forked a duplicate chain for an intrusion already tracked)
         run: npx tsx tests/attack-chain-dedup-lookup.test.ts
       - name: Script-capable decoy bodies default closed on upgrade (a pre-existing tenant text/html honeypot must not gain script on the shared origin when the sandbox CSP is removed)

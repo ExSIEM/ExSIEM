@@ -61,16 +61,72 @@ export interface InvestigationReport {
   rawLogCount: number;
 }
 
-// ── In-memory report store (keyed by reportId, LRU-capped at 500) ─────────────
+// ── Report store ──────────────────────────────────────────────────────────────
+//
+// This was a module-level Map, which made GET /api/investigate/report/:id return
+// 404 for roughly (N-1)/N of requests in production. The POST that runs the
+// investigation stores the report in the Map of whichever worker served it; the
+// later GET is load-balanced to any of up to CLUSTER_WORKERS_MAX workers —
+// default 8 — so an analyst retrieving a report they just generated got
+// "Report not found" seven times out of eight. Every worker restart discarded
+// them all, and the Map evicted oldest-first at 500 regardless of age.
+//
+// That is a poor trade for this artifact in particular: each report is the output
+// of a full LLM pipeline (the routes gate it behind aiSearchLimiter precisely
+// because it costs real money), and it is evidence attached to an incident. It
+// belongs in the database.
+//
+// Table is created lazily on first use — same pattern as backup_records and
+// attack_chains — so no drizzle migration is needed on an upgraded install.
+const REPORT_RETENTION_DAYS = 90;
 
-const MAX_REPORT_STORE = 500;
-const reportStore = new Map<string, InvestigationReport>();
+let _reportTableReady = false;
+let _reportTableInit: Promise<void> | null = null;
 
-function storeReport(id: string, report: InvestigationReport): void {
-  if (reportStore.size >= MAX_REPORT_STORE) {
-    reportStore.delete(reportStore.keys().next().value!); // evict oldest
+export async function ensureInvestigationReportTable(): Promise<void> {
+  if (_reportTableReady) return;
+  if (!_reportTableInit) {
+    _reportTableInit = db.transaction(async (tx: typeof db) => {
+      // Serialize the DDL across cluster workers: concurrent bare
+      // CREATE TABLE IF NOT EXISTS can still error in Postgres (duplicate
+      // pg_type key / tuple concurrently updated).
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('exsiem:investigation_reports'))`);
+      await tx.execute(sql`
+        CREATE TABLE IF NOT EXISTS investigation_reports (
+          id TEXT PRIMARY KEY,
+          tenant_id TEXT NOT NULL,
+          triggered_by TEXT NOT NULL,
+          trigger_id TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'running',
+          report JSONB NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+      `);
+      // Retrieval is always tenant-scoped; the running-list and retention sweep
+      // both filter on (tenant_id, status, created_at).
+      await tx.execute(sql`CREATE INDEX IF NOT EXISTS idx_investigation_reports_tenant_created ON investigation_reports (tenant_id, created_at DESC)`);
+      await tx.execute(sql`CREATE INDEX IF NOT EXISTS idx_investigation_reports_trigger ON investigation_reports (tenant_id, triggered_by, trigger_id, status)`);
+    }).then(() => { _reportTableReady = true; })
+      .catch((e: any) => { _reportTableInit = null; throw e; }); // reset so a transient failure can retry
   }
-  reportStore.set(id, report);
+  await _reportTableInit;
+}
+
+async function storeReport(id: string, report: InvestigationReport): Promise<void> {
+  await ensureInvestigationReportTable();
+  await db.execute(sql`
+    INSERT INTO investigation_reports (id, tenant_id, triggered_by, trigger_id, status, report, created_at, updated_at)
+    VALUES (${id}, ${report.tenantId}, ${report.triggeredBy}, ${report.triggerId}, ${report.status}, ${JSON.stringify(report)}::jsonb, now(), now())
+    ON CONFLICT (id) DO UPDATE SET
+      status = EXCLUDED.status, report = EXCLUDED.report, updated_at = now()
+  `);
+  // Age-based retention instead of the old count-based eviction: a busy day of
+  // investigations must not silently discard last week's evidence.
+  await db.execute(sql`
+    DELETE FROM investigation_reports
+    WHERE created_at < now() - (${REPORT_RETENTION_DAYS} || ' days')::interval
+  `);
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -340,7 +396,11 @@ async function runInvestigation(
     durationMs: 0,
     rawLogCount: 0,
   };
-  storeReport(reportId, running);
+  // Persist the running marker BEFORE the (long, expensive) pipeline below, so
+  // another worker asked to investigate the same trigger can see it is already in
+  // flight — the old per-process `_running` Set in investigatorRoutes could not.
+  await storeReport(reportId, running).catch((e: any) =>
+    log.warn(`Could not persist investigation start: ${e?.message ?? String(e)}`));
 
   try {
     // ── Step 1: Gather entity context ─────────────────────────────────────
@@ -659,7 +719,8 @@ async function runInvestigation(
       // to keep humans in the loop for destructive response actions.
     }
 
-    storeReport(reportId, report);
+    await storeReport(reportId, report).catch((e: any) =>
+      log.error(`Investigation completed but could not be persisted — it will not be retrievable: ${e?.message ?? String(e)}`));
 
     log.info("Investigation complete", {
       reportId,
@@ -681,7 +742,7 @@ async function runInvestigation(
       summary: `Investigation failed: ${err instanceof Error ? err.message : String(err)}`,
       durationMs: Date.now() - t0,
     };
-    storeReport(reportId, failed);
+    await storeReport(reportId, failed).catch(() => { /* already failing; original error is reported below */ });
     log.error(`Investigation failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack, reportId });
     return failed;
   }
@@ -716,7 +777,67 @@ export async function investigateOffense(
  * Returns null if not found.
  */
 export async function getInvestigationReport(
-  id: string
+  id: string,
+  tenantId?: string,
 ): Promise<InvestigationReport | null> {
-  return reportStore.get(id) ?? null;
+  await ensureInvestigationReportTable();
+  // Scope the QUERY by tenant when the caller knows it, rather than relying only
+  // on a post-fetch comparison: a cross-tenant id then returns "not found" and
+  // never reaches the caller at all.
+  const r: any = tenantId
+    ? await db.execute(sql`SELECT report FROM investigation_reports WHERE id = ${id} AND tenant_id = ${tenantId} LIMIT 1`)
+    : await db.execute(sql`SELECT report FROM investigation_reports WHERE id = ${id} LIMIT 1`);
+  const row = (r.rows ?? r)[0];
+  return row ? (row.report as InvestigationReport) : null;
+}
+
+/**
+ * Investigations currently in flight for a tenant, across the WHOLE cluster.
+ *
+ * The routes used a per-process `Set` for this, so the "already in progress"
+ * guard only saw the current worker: the same alert could be investigated
+ * concurrently on every worker, each burning a full LLM pipeline, and
+ * GET /api/investigate/running showed roughly 1/N of what was actually running.
+ *
+ * A row is written with status "running" before the pipeline starts, so this is
+ * visible to every worker. `staleAfterMs` bounds it: a worker killed mid-
+ * investigation would otherwise leave a "running" row that blocks the trigger
+ * forever.
+ */
+export async function getRunningInvestigations(
+  tenantId: string,
+  staleAfterMs = 30 * 60 * 1000,
+): Promise<Array<{ id: string; triggeredBy: string; triggerId: string; startedAt: Date }>> {
+  await ensureInvestigationReportTable();
+  const cutoff = new Date(Date.now() - staleAfterMs);
+  const r: any = await db.execute(sql`
+    SELECT id, triggered_by, trigger_id, created_at
+    FROM investigation_reports
+    WHERE tenant_id = ${tenantId} AND status = 'running' AND created_at >= ${cutoff}
+    ORDER BY created_at DESC
+  `);
+  return (r.rows ?? r).map((x: any) => ({
+    id: x.id,
+    triggeredBy: x.triggered_by,
+    triggerId: x.trigger_id,
+    startedAt: new Date(x.created_at),
+  }));
+}
+
+/** True when this trigger already has a live investigation on ANY worker. */
+export async function investigationInFlight(
+  tenantId: string,
+  triggeredBy: "alert" | "offense",
+  triggerId: string,
+  staleAfterMs = 30 * 60 * 1000,
+): Promise<boolean> {
+  await ensureInvestigationReportTable();
+  const cutoff = new Date(Date.now() - staleAfterMs);
+  const r: any = await db.execute(sql`
+    SELECT 1 FROM investigation_reports
+    WHERE tenant_id = ${tenantId} AND triggered_by = ${triggeredBy}
+      AND trigger_id = ${triggerId} AND status = 'running' AND created_at >= ${cutoff}
+    LIMIT 1
+  `);
+  return (r.rows ?? r).length > 0;
 }

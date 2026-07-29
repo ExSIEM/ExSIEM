@@ -339,6 +339,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
 }
 
+// ── 25c. Expensive AI artifacts must not live in a per-process Map ────────────
+{
+  const ai = stripComments(read("server/autonomousInvestigator.ts"));
+  const ir = stripComments(read("server/investigatorRoutes.ts"));
+  // An investigation report is the output of a full LLM pipeline (the routes gate
+  // it behind aiSearchLimiter because it costs real money) and is evidence on an
+  // incident. Held in a module-level Map, GET /api/investigate/report/:id returned
+  // 404 for ~(N-1)/N of requests — the retrieving worker was almost never the one
+  // that produced it — and every restart discarded them all.
+  ok(!/const reportStore = new Map/.test(ai) && !/reportStore\.get\(/.test(ai),
+    "autonomousInvestigator.ts: reports must not be held in a per-process Map (a different worker cannot read it, and a restart loses it)");
+  ok(/CREATE TABLE IF NOT EXISTS investigation_reports/.test(ai) &&
+     /pg_advisory_xact_lock\(hashtext\('exsiem:investigation_reports'\)\)/.test(ai),
+    "autonomousInvestigator.ts: reports must be persisted, with the lazily-created table serialized across workers");
+  ok(/WHERE id = \$\{id\} AND tenant_id = \$\{tenantId\}/.test(ai),
+    "autonomousInvestigator.ts: report retrieval must be tenant-scoped in the QUERY, not only compared after the fetch");
+  // The same per-process assumption made the 409 guard and the running list wrong.
+  ok(/investigationInFlight\(tenantId, "alert", alertId\)/.test(ir) &&
+     /investigationInFlight\(tenantId, "offense", offenseId\)/.test(ir),
+    "investigatorRoutes.ts: the already-in-progress guard must be cluster-wide (a per-process Set let every worker start its own paid LLM run for the same trigger)");
+  ok(/getRunningInvestigations\(tenantId\)/.test(ir),
+    "investigatorRoutes.ts: /investigate/running must report the CLUSTER's in-flight set, not this worker's");
+  ok(/status = 'running' AND created_at >= \$\{cutoff\}/.test(ai),
+    "autonomousInvestigator.ts: a 'running' row must age out, so a worker killed mid-investigation cannot wedge the trigger forever");
+}
+
 // ── 26. Alert-email dispatch must HTML-escape (route through sendEmailNotification) ──
 {
   const rp = stripComments(read("server/realtimePipeline.ts"));

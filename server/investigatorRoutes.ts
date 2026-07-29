@@ -13,6 +13,8 @@ import {
   investigateAlert,
   investigateOffense,
   getInvestigationReport,
+  getRunningInvestigations,
+  investigationInFlight,
 } from "./autonomousInvestigator";
 import { createChildLogger } from "./logger";
 
@@ -35,7 +37,12 @@ export function registerInvestigatorRoutes(
   app.post("/api/investigate/alert/:alertId", aiSearchLimiter, apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     const { alertId } = req.params;
     const tenantId = (req as any).tenantId;
-    if (_running.has(`alert:${tenantId}:${alertId}`)) {
+    // Cluster-wide, not per-process: `_running` alone only saw this worker, so
+    // the same alert could be investigated concurrently on every worker — each
+    // burning a full LLM pipeline. The DB check is authoritative; the local Set
+    // is kept as a cheap first gate and for the same-worker race.
+    if (_running.has(`alert:${tenantId}:${alertId}`) ||
+        await investigationInFlight(tenantId, "alert", alertId).catch(() => false)) {
       return res.status(409).json({ error: "Investigation already in progress for this alert" });
     }
     _running.add(`alert:${tenantId}:${alertId}`);
@@ -55,7 +62,8 @@ export function registerInvestigatorRoutes(
   app.post("/api/investigate/offense/:offenseId", aiSearchLimiter, apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     const { offenseId } = req.params;
     const tenantId = (req as any).tenantId;
-    if (_running.has(`offense:${tenantId}:${offenseId}`)) {
+    if (_running.has(`offense:${tenantId}:${offenseId}`) ||
+        await investigationInFlight(tenantId, "offense", offenseId).catch(() => false)) {
       return res.status(409).json({ error: "Investigation already in progress for this offense" });
     }
     _running.add(`offense:${tenantId}:${offenseId}`);
@@ -74,10 +82,11 @@ export function registerInvestigatorRoutes(
   // GET /api/investigate/report/:id — retrieve a cached report by ID
   app.get("/api/investigate/report/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const report = await getInvestigationReport(req.params.id);
+      const tenantId = (req as any).tenantId;
+      const report = await getInvestigationReport(req.params.id, tenantId);
       if (!report) return res.status(404).json({ error: "Report not found" });
-      // Tenant isolation check
-      if (report.tenantId !== (req as any).tenantId) return res.status(403).json({ error: "Forbidden" });
+      // Belt-and-braces: the query above is already tenant-scoped.
+      if (report.tenantId !== tenantId) return res.status(403).json({ error: "Forbidden" });
       res.json(report);
     } catch (err: any) {
       log.error(`GET /api/investigate/report/:id failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -87,12 +96,21 @@ export function registerInvestigatorRoutes(
 
   // GET /api/investigate/running — list in-progress investigations
   app.get("/api/investigate/running", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    // _running is a process-global set with tenant-qualified keys
-    // (type:tenantId:id). Filter to the caller's tenant — dumping the whole set
-    // leaked other tenants' live alert/offense IDs.
+    // Read the CLUSTER-wide set from the DB. This used to filter the local
+    // process's `_running` Set, so it reported roughly 1/N of what was actually
+    // running — an analyst saw an empty list while investigations were in flight
+    // on other workers. Still tenant-scoped (dumping everything leaked other
+    // tenants' live alert/offense ids).
     const tenantId = (req as any).tenantId;
-    const prefixes = [`alert:${tenantId}:`, `offense:${tenantId}:`];
-    const running = [..._running].filter((k) => prefixes.some((p) => k.startsWith(p)));
-    res.json({ running });
+    try {
+      const inflight = await getRunningInvestigations(tenantId);
+      // Keep the historical `running` key (array of type:tenant:id strings) so
+      // existing clients keep working, and add the richer form alongside it.
+      const running = inflight.map((r) => `${r.triggeredBy}:${tenantId}:${r.triggerId}`);
+      res.json({ running, investigations: inflight });
+    } catch (err: any) {
+      log.error(`GET /api/investigate/running failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ error: "Failed to list running investigations" });
+    }
   });
 }
