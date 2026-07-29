@@ -2,6 +2,29 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.649.0] - 2026-07-28
+
+### Fixed (an ingest-only API key could mint and download the entire tenant)
+An API key authenticates **as its owner**, so its scope list is the only thing confining it. Both scope floors are deliberately lenient for paths they do not map, so long-tail routes keep working — and the bulk-export namespace was unmapped by **both**. The full chain, starting from a key the UI labels *"Ingest logs"*:
+
+| step | floor | outcome |
+|---|---|---|
+| `POST /api/backups` | unmapped write → coarse floor: **any** write-ish scope passes | `write:logs` **mints** a full backup |
+| `GET /api/backups` | unmapped read → allowed | returns its id |
+| `GET /api/backups/:id/download` | unmapped read → allowed | returns the **entire tenant** — every table, only field-level auth redaction |
+| `GET /api/exports/:tableName` | unmapped read → allowed | dumps any single table wholesale, **including `security_audit_events`** — the audit trail itself |
+
+So an ingest-only key walked the whole chain, and a read-only key scoped to one data type read every data type. **This defeats every other rule in the read floor simultaneously:** the floor gates `/api/logs`, `/api/alerts`, `/api/cases` and `/api/iocs` individually, then left open a route returning all of them at once. The route handlers' own audit comments already call these *"bulk exfiltration point"*s.
+
+Fixed with a dedicated **`export:data`** scope, mapped on **both** floors. Deliberately not folded into `manage:config`: a key that manages integrations has no business dumping the database, and a key that dumps the database is not a config key. Nothing else implies it; only `admin` bypasses, as before. `/api/storage-info` (backup directory path, counts, sizes) is configuration rather than data, so it maps to `read:config`/`manage:config` instead.
+
+> **Breaking for existing scoped keys:** a key minted with explicit scopes and used to automate backups or table exports now needs `export:data` added. Empty-scope and `admin` keys are unaffected. That is the intended direction — those keys previously held a capability nobody granted them.
+
+**Test:** `tests/api-key-bulk-export-floor.test.ts` drives the **real** exported floor functions rather than matching source text, so it exercises the decision the auth middleware actually makes. 52 assertions: the ingest chain blocked at every step, each granular read scope denied the download that would have handed it everything, `export:data` granting exactly its namespace and nothing else, neither config scope implying it nor the reverse, the `admin`/empty-scope escape hatches still behaving as documented, and sub-path coverage. Reverting reproduces 28 failures. 4 new security-regression invariants; gate **1329/0**, tsc clean.
+
+### Fixed (a CI test was asserting the old, insecure behaviour)
+`tests/api-key-read-scope-floor.test.ts` is registered in CI and had been failing 6 assertions since the data-tier read floor landed: it still asserted that a `read:logs` key is **ALLOWED** `/api/offenses`, `/api/alerts`, `/api/analytics`, `/api/dashboards`, `/api/iocs` and `/api/assets`. That was true when only the admin tier was gated, and became wrong — and dangerously so — when the data tier made the granular read scopes real rather than cosmetic. A red CI test encoding a superseded security posture invites someone to "fix" the code back to it. Those six paths are now asserted **denied**, alongside the scopes that do grant them, and the block that remains tests the actual invariant: an *unmapped* path stays allowed.
+
 ## [2.648.0] - 2026-07-28
 
 ### Fixed — manual alert creation had a lost-dedup / lost-update race under concurrency (found by a concurrency/race runtime audit)

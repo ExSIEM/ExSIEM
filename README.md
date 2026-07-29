@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.648.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.649.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.649.0) — an API key scoped only to "Ingest logs" could mint and download the entire tenant.** An API key authenticates *as its owner*, and both scope floors are deliberately lenient for paths they do not map — but the bulk-export namespace was unmapped by both. `POST /api/backups` fell to the coarse write floor where any write-ish scope passes, so `write:logs` **minted** a full backup; the listing and `GET /api/backups/:id/download` were unmapped reads, returning **every table in the tenant**; and `GET /api/exports/:tableName` dumped any single table wholesale, including `security_audit_events` — the audit trail itself. That one route defeated every other rule in the read floor at once: the floor gates `/api/logs`, `/api/alerts`, `/api/cases` and `/api/iocs` individually, then left open a route returning all of them together. Now confined by a dedicated `export:data` scope on both floors, deliberately *not* folded into `manage:config`. **Breaking:** a scoped key automating backups needs `export:data` added. Tested by driving the real floor functions, not by matching source text. Also repairs a CI test that had been asserting the pre-data-tier (insecure) read behaviour. Gate 1329/0. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.648.0) — a concurrency/race runtime audit caught a lost-dedup race in manual alert creation; two other lanes swept clean.** `POST /api/siem/alerts` deduped identical alerts with a lock-free check-then-act plus a JS-side read-modify-write, so two parallel identical POSTs either both INSERT (two alert rows for one incident → double SLA timers + notification fan-out) or both compute the same `+1` (lost `duplicate_count` update). The realtime pipeline path was already `ON CONFLICT`-hardened; this manual endpoint wasn't. Fixed with a transaction-scoped advisory lock + atomic SQL increment (10 concurrent creators → exactly 1 row, `duplicate_count == 10`; revert → 2 rows). The round's other two lanes — **auth/RBAC/session/API-key** and the **AI/ML pipeline** — traced every attack class to live source and came back **clean**; the concurrency lane also failed to break the offense find-or-create lock, correlation fire-gate, auth-lockout counter, tiering-during-ingest, and leader election under true parallel load. Gate 1325/0. See [CHANGELOG.md](CHANGELOG.md).
 
