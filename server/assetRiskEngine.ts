@@ -1,7 +1,13 @@
 /**
  * Asset Risk Scoring Engine
- * Formula: riskScore = criticalityWeight × alertScore × exposureMultiplier
- * Normalized to 0–100.
+ *
+ * riskScore = 100 · ln(1 + criticalityWeight · exposureMultiplier · severityPoints)
+ *                 / ln(1 + RISK_SATURATION_POINTS)
+ *
+ * where severityPoints counts only severity-bearing events (critical/high/medium)
+ * — informational log volume is reported but never scored. See the note above
+ * computeAssetRiskScore for why the previous linear formula ranked assets by how
+ * chatty they were rather than by risk.
  */
 
 import { db } from "./db";
@@ -63,12 +69,84 @@ function riskCategory(score: number): AssetRiskResult["riskCategory"] {
   return "minimal";
 }
 
+// ── Scoring ───────────────────────────────────────────────────────────────────
+//
+// The score used to be:
+//
+//     alertScore = critical*10 + high*7 + medium*3 + low*1     // raw LOG counts
+//     riskScore  = min(100, round(criticality * alertScore * exposure / 5))
+//
+// where the counts come from `security_logs` over 30 days, bucketed by the log
+// `level` column — so `low` is where every routine `info`/`debug` line lands.
+// Two consequences, measured:
+//
+//   - 498 informational log lines pegs the score at 100/"critical". That is
+//     16.6 lines per day: an idle workstation clears it. In any real deployment
+//     EVERY asset scores 100, so the risk ranking carries no information at all
+//     — while presenting itself, sorted, as though it does.
+//   - It is worse than uninformative, it is INVERTED. A host with 20 genuine
+//     critical alerts and little other traffic scored 40 ("medium"); a silent
+//     box that merely logs scored 100 ("critical"). The quantity being measured
+//     was chattiness.
+//
+// Two changes:
+//
+//  1. Informational volume no longer contributes. Only severity-bearing events
+//     (critical / high+error / medium+warn) score. The `low` count is still
+//     reported in the breakdown, because "this asset is noisy" is useful
+//     context — it just is not risk.
+//  2. The response is LOGARITHMIC rather than linear. Risk is not proportional
+//     to event count: the difference between 0 and 10 critical events matters
+//     enormously, between 500 and 510 not at all. A linear sum with any divisor
+//     either saturates immediately (as this one did) or cannot distinguish the
+//     top of the range. A log curve keeps the whole 0-100 band in use.
+//
+// The criticality and exposure multipliers keep their meaning — they scale the
+// EFFECTIVE event weight — which under the log curve becomes a bounded shift
+// instead of a term that re-saturates everything it touches.
+const SEVERITY_POINTS = { critical: 10, high: 7, medium: 3 } as const;
+
+// The effective weighted-point total that maps to 100. Reached by ~100 critical
+// events on an ordinary asset, or ~13 on a business-critical public-facing one
+// (4.0 criticality x 2.0 exposure). This constant sets where the curve tops out;
+// it is deliberately a single named number rather than a divisor buried in an
+// expression, so it can be tuned without re-deriving the formula.
+export const RISK_SATURATION_POINTS = 8000;
+
+/**
+ * Risk score (0-100) for one asset. Pure — shared by the single-asset and batch
+ * paths, which previously carried two copies of the expression and could drift.
+ */
+export function computeAssetRiskScore(
+  breakdown: { critical: number; high: number; medium: number; low: number },
+  criticalityWeight: number,
+  exposureMultiplier: number,
+): number {
+  const points =
+    breakdown.critical * SEVERITY_POINTS.critical +
+    breakdown.high * SEVERITY_POINTS.high +
+    breakdown.medium * SEVERITY_POINTS.medium;
+  // No severity-bearing events means no evidence of risk, however loud the asset.
+  if (points <= 0) return 0;
+
+  const effective = criticalityWeight * exposureMultiplier * points;
+  const score = 100 * (Math.log1p(effective) / Math.log1p(RISK_SATURATION_POINTS));
+  return Math.max(0, Math.min(100, Math.round(score)));
+}
+
 // ── Core scoring function ──────────────────────────────────────────────────────
 
 /**
  * Calculate the risk score for a single asset.
- * Uses securityLogs (which has source_ip / destination_ip) joined via alert severity
- * from the alerts table via the tenant's recent alert counts against this IP.
+ *
+ * Counts `security_logs` rows referencing the asset's IP (as source OR
+ * destination) over 30 days, bucketed by the log `level` column. NOTE: these are
+ * LOG levels, not `alerts` rows — the docstring here used to claim the severity
+ * came "from the alerts table", and the local variable was called `alertScore`,
+ * which is how informational log volume ended up driving the risk ranking.
+ * `alerts` carries no IP column (only `sourceLogIds`), so relating an alert to an
+ * asset means joining back through `security_logs` anyway; scoring off log level
+ * is the approximation actually in use, and is now named as such.
  */
 export async function calcAssetRiskScore(
   assetId: string,
@@ -94,9 +172,10 @@ export async function calcAssetRiskScore(
   const exposureMultiplier = isPublicIp(asset.ipAddress) ? 2.0 : 1.0;
   const ip = asset.ipAddress;
 
-  // 2. Count alerts linked to this asset's IP in the last 30 days (by severity).
-  //    We query securityLogs (which carries source_ip / destination_ip) and aggregate
-  //    via the same tenant + 30-day window used in the task spec.
+  // 2. Count security_logs referencing this IP in the last 30 days, bucketed by
+  //    the log LEVEL column. These are log levels, not alert severities — see the
+  //    docstring. `low` collects everything uncategorised (info/debug) and is
+  //    reported for context but does not score.
   let breakdown = { critical: 0, high: 0, medium: 0, low: 0 };
 
   if (ip) {
@@ -125,14 +204,7 @@ export async function calcAssetRiskScore(
   }
 
   // 3. Compute score
-  const alertScore =
-    breakdown.critical * 10 +
-    breakdown.high * 7 +
-    breakdown.medium * 3 +
-    breakdown.low * 1;
-
-  const rawScore = criticalityWeight * alertScore * exposureMultiplier;
-  const riskScore = Math.min(100, Math.round(rawScore / 5));
+  const riskScore = computeAssetRiskScore(breakdown, criticalityWeight, exposureMultiplier);
 
   return {
     riskScore,
@@ -247,9 +319,7 @@ export async function updateAllAssetRiskScores(tenantId: string): Promise<void> 
     const breakdown = asset.ipAddress
       ? (logCountMap.get(asset.ipAddress) ?? { critical: 0, high: 0, medium: 0, low: 0 })
       : { critical: 0, high: 0, medium: 0, low: 0 };
-    const alertScore = breakdown.critical * 10 + breakdown.high * 7 + breakdown.medium * 3 + breakdown.low;
-    const rawScore = criticalityWeight * alertScore * exposureMultiplier;
-    const riskScore = Math.min(100, Math.round(rawScore / 5));
+    const riskScore = computeAssetRiskScore(breakdown, criticalityWeight, exposureMultiplier);
     upsertRows.push({
       id: asset.id,
       riskScore,

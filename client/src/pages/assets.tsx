@@ -1020,7 +1020,7 @@ export default function AssetsPage() {
                         {typeof (asset as any).riskScore === 'number' && (
                           <Badge
                             variant="outline"
-                            title={`Risk score = criticalityWeight × alertScore × exposureMultiplier (last 30 days)`}
+                            title={`Risk score (0-100) from critical/high/medium events on this asset over the last 30 days, scaled by business criticality and internet exposure. Informational log volume does not count.`}
                             className={
                               (asset as any).riskCategory === 'critical' ? 'border-red-500 text-red-500' :
                               (asset as any).riskCategory === 'high'     ? 'border-orange-500 text-orange-500' :

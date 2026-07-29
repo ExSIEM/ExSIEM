@@ -563,6 +563,8 @@ jobs:
         run: npx tsx tests/license-support-only.test.ts
       - name: Backup files are owner-only on disk (0600 set at creation — a whole-tenant dump was 0644, and the secure path chmod'd only AFTER the write)
         run: npx tsx tests/backup-file-permissions.test.ts
+      - name: Asset risk score ranks by risk (informational log volume pegged every asset at 100/critical and sorted a compromised host BELOW a merely chatty one)
+        run: npx tsx tests/asset-risk-scoring.test.ts
       - name: OpenTelemetry (OTLP) log ingestion transform
         run: npx tsx tests/otlp-ingest.test.ts
       - name: OTLP embedded agent receiver (parity with server flatten/decode + HTTP behavior)

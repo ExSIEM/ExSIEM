@@ -61,10 +61,21 @@ interface NetworkAsset {
   segmentId: string;
   status: "active" | "inactive" | "maintenance" | "decommissioned";
   lastSeen: string;
+  // 0-100, joined out of asset_risk_scores by /api/network-assets — NOT 0-10.
   riskScore?: number;
+  riskCategory?: "critical" | "high" | "medium" | "low" | "minimal";
   aiAnalyzed?: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+// The asset risk score is 0-100 (assetRiskEngine), joined in by
+// /api/network-assets. Every use here previously read it as 0-10 — `riskScore > 7`
+// for "high risk" and a `Risk: {n}/10` label — so once the engine had scored an
+// asset at all, it counted as high risk and rendered a red "100/10" badge. Band on
+// the engine's own riskCategory instead of re-deriving a threshold from the number.
+function isHighRiskAsset(a: NetworkAsset): boolean {
+  return a.riskCategory === "critical" || a.riskCategory === "high";
 }
 
 export default function NetworkHierarchy() {
@@ -423,12 +434,13 @@ export default function NetworkHierarchy() {
                             </span>
                             <div className={`w-2 h-2 rounded-full ${getStatusColor(asset.status)}`} />
                             <span className="text-xs text-gray-500 dark:text-gray-400 capitalize">{asset.status}</span>
-                            {asset.riskScore && (
-                              <Badge 
-                                variant={asset.riskScore > 7 ? "destructive" : 
-                                       asset.riskScore > 4 ? "default" : "secondary"}
+                            {typeof asset.riskScore === 'number' && (
+                              <Badge
+                                variant={isHighRiskAsset(asset) ? "destructive"
+                                       : asset.riskCategory === 'medium' ? "default" : "secondary"}
+                                title="Asset risk score, 0-100, over the last 30 days"
                               >
-                                Risk: {asset.riskScore}/10
+                                Risk {asset.riskScore}
                               </Badge>
                             )}
                           </div>
@@ -596,7 +608,7 @@ export default function NetworkHierarchy() {
                 <div>
                   <p className="text-sm font-medium text-gray-600 dark:text-gray-300">High Risk Assets</p>
                   <p className="text-lg font-bold text-orange-600">
-                    {assets.filter(a => a.riskScore && a.riskScore > 7).length}
+                    {assets.filter(isHighRiskAsset).length}
                   </p>
                 </div>
               </div>
@@ -935,7 +947,7 @@ Core Router,router,10.0.0.1,AA:BB:CC:DD:EE:03,core-rtr.local,Cisco IOS,online,Co
                   {(() => {
                     const filteredAssets = assetListFilter === "all" ? assets :
                       assetListFilter === "online" ? assets.filter(a => a.status === "active") :
-                      assets.filter(a => a.riskScore && a.riskScore > 7);
+                      assets.filter(isHighRiskAsset);
                     
                     if (filteredAssets.length === 0) {
                       return <p className="text-gray-500 dark:text-gray-400 text-center py-8">No assets found</p>;
@@ -955,12 +967,13 @@ Core Router,router,10.0.0.1,AA:BB:CC:DD:EE:03,core-rtr.local,Cisco IOS,online,Co
                           <div className="flex items-center gap-2">
                             <div className={`w-2 h-2 rounded-full ${getStatusColor(asset.status)}`} />
                             <span className="text-sm capitalize">{asset.status}</span>
-                            {asset.riskScore && (
-                              <Badge 
-                                variant={asset.riskScore > 7 ? "destructive" : 
-                                       asset.riskScore > 4 ? "default" : "secondary"}
+                            {typeof asset.riskScore === 'number' && (
+                              <Badge
+                                variant={isHighRiskAsset(asset) ? "destructive"
+                                       : asset.riskCategory === 'medium' ? "default" : "secondary"}
+                                title="Asset risk score, 0-100, over the last 30 days"
                               >
-                                Risk: {asset.riskScore}/10
+                                Risk {asset.riskScore}
                               </Badge>
                             )}
                             <Button

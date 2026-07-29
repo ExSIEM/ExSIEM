@@ -1951,6 +1951,29 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
      /MAX_ASSETS_PER_CYCLE/.test(are) &&
      /allAssets\.length >= MAX_ASSETS_PER_CYCLE/.test(are),
     "assetRiskEngine.ts: scheduler must paginate all tenants (no LIMIT 1000) and cap per-cycle asset accumulation (OOM guard)");
+
+  // ── 149b. The risk score must rank by risk, not by log volume ────────────────
+  // The counts come from security_logs bucketed by LOG LEVEL, where `low` is the
+  // COALESCE default that every routine info/debug line falls into. Scoring it
+  // linearly meant 498 info lines (16.6/day) pegged an asset at 100/"critical",
+  // so every asset scored 100 — and a host with 20 real critical events scored 40,
+  // BELOW a silent box that merely logged. The sort was inverted.
+  ok(!/breakdown\.low \* 1/.test(are) && !/breakdown\.medium \* 3 \+ breakdown\.low/.test(are),
+    "assetRiskEngine.ts: informational log volume must not contribute to the risk score");
+  ok(!/Math\.min\(100, Math\.round\(rawScore \/ 5\)\)/.test(are),
+    "assetRiskEngine.ts: the linear score that saturated at 498 info lines must stay gone");
+  ok(/Math\.log1p\(effective\) \/ Math\.log1p\(RISK_SATURATION_POINTS\)/.test(are),
+    "assetRiskEngine.ts: the response to event counts must stay logarithmic, so the 0-100 band is actually used");
+  ok(/if \(points <= 0\) return 0;/.test(are),
+    "assetRiskEngine.ts: an asset with no severity-bearing events must score 0 however loud it is");
+  ok((are.match(/computeAssetRiskScore\(breakdown, criticalityWeight, exposureMultiplier\)/g) || []).length === 2,
+    "assetRiskEngine.ts: the single-asset and batch paths must share one scoring function (they carried two copies that had already drifted)");
+
+  // The score reaches the client as 0-100 via /api/network-assets. Reading it as
+  // 0-10 made every scored asset "high risk" and rendered "Risk: 100/10".
+  const nh = stripComments(read("client/src/pages/network-hierarchy.tsx"));
+  ok(!/riskScore > 7|riskScore > 4/.test(nh),
+    "network-hierarchy.tsx: the 0-100 asset risk score must not be thresholded as if it were 0-10");
 }
 
 // ── 152. Log-storage bucket creds must be decrypted before use ───────────────────
