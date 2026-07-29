@@ -3,6 +3,27 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.663.0] - 2026-07-28
+
+### Added (scheduled import of community detection content)
+A detection library that tracks upstream instead of being whatever someone last pasted into the Sigma import box.
+
+**On detections.ai specifically:** it is a community platform for detection engineers — 20,000+ detections across Sigma, KQL, SPL, YARA and others, plus AI-assisted rule generation — but it is **invite-based and exposes no public API that could be verified**: the site returns 403 to automated fetches and publishes no developer documentation. Rather than write a client against invented endpoints, this ships the general capability a detections.ai driver would slot into, and which works today against any Sigma pack over HTTPS (SigmaHQ, a vendor pack, a team's own git-published rules).
+
+New `server/detectionContentHub.ts`, modelled on `threatIntelHub`: a source is a URL + optional credential + poll interval, fetched through the same SSRF-guarded, byte-budgeted path, with an injectable `fetchBody` seam so poll logic is testable without network. Plus `detectionContentRoutes.ts` (list / add / enable / remove / poll-now, content-dev gated) and a leader-gated hourly sweep.
+
+Remote *detection* content is a different risk class from remote *indicator* content, so the design is built around three properties rather than around throughput:
+
+1. **Imported rules arrive DISABLED.** A correlation rule is executable content — it creates alerts, which drive offenses, notifications and SOAR playbooks. `convertSigmaToCorrelationRule` hardcoded `isEnabled: true`, which is right for a human pasting into `/api/sigma/import` and wrong for anything on a timer. `importSigmaRules` now takes options: the interactive path is unchanged (a person pasting a rule is a deliberate act) and the scheduled path imports inert. `autoEnableRules` is an explicit per-source opt-in, defaulted false in the schema, the API *and* the type, and the poll-now response says which happened so an operator is never left assuming new detections are live.
+2. **Provenance and licence travel with each rule.** Community detections carry per-rule licences that are not all mutually compatible — Sigma content is typically DRL, some vendors' rules forbid redistribution. Content is imported at **runtime** into the operator's own database and **never vendored into this repository**, and every rule records source id/name/url, licence and import time so the question stays answerable later. This keeps ExSIEM's GPLv2 clean.
+3. **A source cannot probe the internal network.** The URL is operator-supplied and fetched *by the server*, so `isAllowedFetchUrl` runs on **every poll** — not only when the source was added, since DNS for a hostname can be repointed at internal space afterwards — and again at write time so a bad URL fails where the operator can see it. The body is byte-budgeted and time-bounded; credentials are encrypted at rest and stripped before a source is returned over the API.
+
+The hub starts under `onBecomeLeader` and stops on demotion and shutdown: it polls remote sources and writes shared correlation rules, so running it per-worker would poll each source N times and race the same inserts — the failure class this release series has been sweeping for.
+
+**Test:** `tests/detection-content-hub.test.ts`, 46 assertions against a real Postgres — SSRF refusal (loopback, link-local metadata, RFC1918), credential encrypted at rest and absent from the API shape, same-URL re-add updating rather than creating a second poller and not wiping the stored credential, interval flooring, the disabled-by-default import with full provenance, the explicit opt-in producing an enabled rule, the interactive paste path still enabled and carrying no remote provenance, a failing source recorded rather than thrown, per-source scheduling, tenant scoping on read/update/delete, and idempotent start. 12 new security-regression invariants pin the three properties above; gate **1379/0**, tsc clean, all four existing Sigma suites re-run green.
+
+**Not built, deliberately:** a detections.ai-specific client. When their API or an export format is available it becomes one more source driver here, not a rewrite.
+
 ## [2.662.0] - 2026-07-29
 
 Round 395 — a three-lane multi-agent hunt (cold-tier read completeness, shipped detection-rule content, attack-chain/causality/MITRE). Three defects, all in the detection/data-integrity honesty class, each with a revert-fails regression test.

@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.662.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.663.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.663.0) — scheduled import of community detection content.** Your detection library can now track upstream Sigma sources instead of being whatever was last pasted into the import box: a source is a URL + optional credential + poll interval, polled on a leader-gated schedule. Built around the fact that remote *detection* content is a different risk class from remote *indicator* content — **a correlation rule is executable content**, so rules pulled on a timer **arrive disabled** pending review (the explicit per-source opt-in defaults off in the schema, the API and the type), every rule records **source and licence** so redistribution terms stay answerable, and the operator-supplied URL is SSRF-checked on **every poll** rather than only when added. Credentials are encrypted at rest and never returned over the API. On **detections.ai** specifically: it is invite-based with no public API that could be verified, so rather than code against invented endpoints this ships the general capability a detections.ai driver slots into — and which works today against any Sigma pack over HTTPS. Gate 1379/0. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.662.0) — a three-lane hunt fixed three detection/data-integrity honesty defects.** **(1)** a cold-tier query spanning **more than 1000 archived objects silently read a subset and reported it as complete** — the read capped candidate objects at `maxFiles` with no truncation signal, the one gap in a module that already surfaces `filesFailed` and `remoteTruncated`. Now surfaces `filesTruncated` + the exact count of dropped objects. **(2)** the shipped **"Azure Global Administrator Role Assigned"** correlation rule was **inert**: it AND-ed `source contains "azure-ad"` with the role-add message regex, but the AAD audit parser sets `source` to the resourceId (no `azure-ad` substring) — `source="azure-ad"` only comes from the *sign-in* parser, whose message can never say "Add member to role". So a Global-Admin grant fired nothing. Fixed to gate on `category contains "AuditLogs"` (matching its already-migrated siblings), verified firing end-to-end through the real parser + matcher. **(3)** MITRE **T1218 (LOLBAS / System Binary Proxy Execution)** was filed under the Execution tactic instead of **Defense Evasion** — the platform's own framework catalog already had it right, and it was the sole cross-catalog disagreement — so LOLBAS activity (certutil/mshta/regsvr32/bitsadmin) was tactic-mis-tagged on alerts and mis-placed in the kill-chain view for 30+ rules. Now correctly under Defense Evasion. Each fix has a revert-fails test. Gate 1368/0, tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
