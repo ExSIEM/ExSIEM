@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 import { securityLogs } from "@shared/schema";
 import { isAuthenticated } from "./auth";
 import { apiLimiter, auditLog, SecurityEvents } from "./security";
+import { enforceClusterTransport } from "./lib/clusterTls";
 import { createChildLogger } from "./logger";
 import { randomUUID, timingSafeEqual } from "crypto";
 
@@ -119,7 +120,7 @@ function checkClusterKey(req: any, res: any): boolean {
 
 export function registerNodeRegistryRoutes(app: Express): void {
   // POST /api/cluster/nodes/register
-  app.post("/api/cluster/nodes/register", apiLimiter, async (req: any, res) => {
+  app.post("/api/cluster/nodes/register", apiLimiter, enforceClusterTransport, async (req: any, res) => {
     try {
       if (!checkClusterKey(req, res)) return;
 
@@ -306,7 +307,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
   // so a node can only update its own metrics. Previously any node holding
   // the shared CLUSTER_KEY could pump fake EPS / heartbeat values for any
   // other node by setting the nodeId field in the body.
-  app.post("/api/cluster/nodes/heartbeat", apiLimiter, async (req: any, res) => {
+  app.post("/api/cluster/nodes/heartbeat", apiLimiter, enforceClusterTransport, async (req: any, res) => {
     try {
       if (!checkClusterKey(req, res)) return;
 
@@ -491,7 +492,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
   // forwarding). The forwarded logs are written with the *registered* node's
   // tenantId — the body's tenantId is ignored to prevent any node holding
   // the shared CLUSTER_KEY from writing to another tenant.
-  app.post("/api/cluster/logs/forward", apiLimiter, async (req: any, res) => {
+  app.post("/api/cluster/logs/forward", apiLimiter, enforceClusterTransport, async (req: any, res) => {
     try {
       if (!checkClusterKey(req, res)) return;
 

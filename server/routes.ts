@@ -1,6 +1,8 @@
 import type { Express } from "express";
 import express from "express";
 import { createServer, type Server } from "http";
+import { createServer as createHttpsServer } from "https";
+import { getClusterServerTlsOptions, clusterServerTlsEnabled } from "./lib/clusterTls";
 import { startPuntConsumer } from "./puntConsumer";
 import passport from "passport";
 import { storage, computeBatchRollupStatus } from "./storage";
@@ -19879,6 +19881,17 @@ Be specific, actionable, and concise. Use security terminology.`;
   startPuntConsumer(processIngestedLogs as any).catch((err) =>
     routeLog.error(`punt consumer failed to start: ${err?.message ?? String(err)}`));
 
+  // EX-003: when a cluster serving cert is configured, terminate TLS at the app
+  // (HTTPS) so cluster traffic — and every request — is encrypted end to end and
+  // clients can be asked for a certificate for mutual TLS. requestCert is on but
+  // not rejected at the handshake, so browser/UI clients without a cert still
+  // work; the cluster routes enforce the client cert themselves. With no cert
+  // configured this is plain HTTP exactly as before.
+  const tlsOptions = getClusterServerTlsOptions();
+  if (tlsOptions) {
+    routeLog.info(`Cluster TLS enabled — serving HTTPS (mutual-TLS ${clusterServerTlsEnabled() ? "capable" : "off"})`);
+    return createHttpsServer(tlsOptions, app);
+  }
   const httpServer = createServer(app);
   return httpServer;
 }

@@ -8877,6 +8877,58 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "ingestForwarder: the ingest node sends EXSIEM_ENROLLMENT_TOKEN as x-enrollment-token on register");
 }
 
+// ── 623. Cluster transport is TLS + mutual-TLS with no insecure fallback (2.646 audit EX-003) ──
+{
+  // Inter-node cluster traffic (log forwarding, register/heartbeat, fleet polling,
+  // the update trigger = remote code execution) carried the shared CLUSTER_KEY and
+  // per-node secrets over plaintext HTTP (CWE-319). The fix routes every cluster
+  // call through clusterFetch (CA-pinned https + client cert) and enforces the
+  // transport server-side; plaintext is refused when required — no auto fallback.
+  const ct = stripComments(read("server/lib/clusterTls.ts"));
+  // Outbound: a plaintext cluster URL is REFUSED when TLS is required — this is
+  // the audit's "do not permit an automatic insecure fallback".
+  ok(/clusterTlsRequired\(\)/.test(ct) && /Refusing plaintext cluster request/.test(ct),
+    "clusterTls: clusterFetch refuses a plaintext cluster URL when TLS is required (no insecure fallback)");
+  // Outbound https pins the operator CA (rejectUnauthorized stays true) and can
+  // present a client cert for mutual TLS.
+  ok(/rejectUnauthorized:\s*true/.test(ct) && /opts\.ca = _caCache/.test(ct) && /opts\.cert = _certCache/.test(ct),
+    "clusterTls: outbound agent pins the cluster CA (rejectUnauthorized:true) and presents a client cert for mTLS");
+  // Inbound server: requestCert asks for a client cert without breaking certless
+  // browser clients (rejectUnauthorized:false); the cluster CA validates client certs.
+  ok(/requestCert:\s*true/.test(ct) && /rejectUnauthorized:\s*false/.test(ct),
+    "clusterTls: server TLS requests a client cert but does not reject certless clients at the handshake (browsers still work)");
+  // Enforcement middleware: reject non-TLS when required; reject unauthorized peer
+  // (cert must chain to the cluster CA) when mTLS is required.
+  ok(/clusterTlsRequired\(\) && !requestIsTls\(req\)/.test(ct) &&
+     /req\.socket\?\.authorized === true/.test(ct),
+    "clusterTls: enforceClusterTransport refuses plaintext (when required) and refuses a peer whose cert does not chain to the cluster CA (when mTLS)");
+  // The server becomes HTTPS when a serving cert is configured.
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/getClusterServerTlsOptions\(\)/.test(rt) && /createHttpsServer\(tlsOptions, app\)/.test(rt),
+    "routes.ts: the HTTP server is created as HTTPS when a cluster serving cert is configured");
+  // Every cluster call site goes through clusterFetch — no bare fetch to a peer.
+  for (const [file, marker] of [
+    ["server/ingestForwarder.ts", "clusterFetch(`${managerUrl}/api/cluster/logs/forward`"],
+    ["server/updateService.ts", "clusterFetch(\n          `${clusterScheme()}://"],
+    ["server/fleetRoutes.ts", "return await clusterFetch(url"],
+    ["server/fleetMonitor.ts", "return await clusterFetch(url"],
+  ] as const) {
+    ok(read(file).includes(marker), `${file}: cluster traffic goes through clusterFetch (marker: ${marker.slice(0, 32)}…)`);
+  }
+  // The three node-facing endpoints + the node-side update enforce the transport.
+  const nr2 = stripComments(read("server/nodeRegistry.ts"));
+  ok((nr2.match(/enforceClusterTransport/g) || []).length >= 4,
+    "nodeRegistry: register/heartbeat/forward carry the enforceClusterTransport middleware");
+  ok(/app\.post\("\/api\/system\/update"[^)]*enforceClusterTransport/.test(stripComments(read("server/updateService.ts"))),
+    "updateService: the node-side /api/system/update enforces the cluster transport");
+  // Installer provisions the PKI: cluster CA + manager server cert + node-cert helper.
+  const sh = read("install.sh");
+  ok(/setup_cluster_pki\(\)/.test(sh) && /CN=ExSIEM Cluster CA/.test(sh) && /issue-node-cert\.sh/.test(sh),
+    "install.sh: generates a cluster CA + manager cert and an issue-node-cert helper");
+  ok(/EXSIEM_CLUSTER_TLS_CERT=.*manager\.crt/.test(sh) && /EXSIEM_CLUSTER_MTLS=true/.test(sh),
+    "install.sh: the manager .env is wired to the serving cert and mutual TLS when cluster TLS is enabled");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

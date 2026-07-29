@@ -1,6 +1,7 @@
 import type { Express } from "express";
 import { db } from "./db";
 import { clusterCidrAllows } from "./lib/ssrfGuard";
+import { clusterFetch, clusterScheme, type ClusterResponse } from "./lib/clusterTls";
 import { sql } from "drizzle-orm";
 import { isAuthenticated } from "./auth";
 import { requireRole } from "./rbac";
@@ -22,11 +23,13 @@ async function fetchWithTimeout(
   url: string,
   options: RequestInit,
   timeoutMs: number,
-): Promise<Response> {
+): Promise<ClusterResponse> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
+    // EX-003: fleet polling reaches cluster nodes over the shared cluster
+    // transport (https + CA pinning + mTLS when configured).
+    return await clusterFetch(url, { ...options, signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }
@@ -175,7 +178,7 @@ export function registerFleetRoutes(app: Express): void {
           // EX-007: bracket IPv6 literals for a valid URL.
           const hostSeg = node.ip_address.includes(":") && !node.ip_address.includes(".") && !node.ip_address.startsWith("[")
             ? `[${node.ip_address}]` : node.ip_address;
-          const url = `http://${hostSeg}:${node.port}/api/alerts?severity=critical,high&limit=20`;
+          const url = `${clusterScheme()}://${hostSeg}:${node.port}/api/alerts?severity=critical,high&limit=20`;
           const response = await fetchWithTimeout(url, { headers: authHeaders }, 5_000);
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const data = (await response.json()) as any[];

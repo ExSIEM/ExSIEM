@@ -57,6 +57,10 @@ MANAGER_PORT="5000"
 NODE_NAME=""
 CLUSTER_KEY=""
 ENROLLMENT_TOKEN=""     # superadmin-issued token that binds an ingest node to a tenant (EX-001/EX-002)
+CLUSTER_TLS=""          # "yes" enables TLS + mutual TLS for cluster traffic (EX-003)
+CLUSTER_CA_SRC=""       # ingest: path to the manager's cluster CA cert to pin
+CLUSTER_NODE_CERT_SRC="" # ingest: path to this node's client cert (mTLS)
+CLUSTER_NODE_KEY_SRC="" # ingest: path to this node's client key (mTLS)
 DB_LOCATION="1"         # 1 = local, 2 = remote
 DB_HOST_REMOTE=""
 DB_PORT_REMOTE="5432"
@@ -524,6 +528,18 @@ select_deployment_mode() {
 
             echo ""
             read -rp "  List any Ingest Node IPs to pre-authorize (comma-separated, or Enter to skip): " INGEST_NODE_IPS
+
+            echo ""
+            echo "  Cluster transport security (recommended for multi-node):"
+            echo "  Encrypt inter-node traffic (log forwarding, control credentials) with"
+            echo "  TLS and mutual certificates. The installer generates a cluster CA and a"
+            echo "  manager server certificate; use 'exsiem issue-node-cert' to mint a client"
+            echo "  certificate for each ingest node. Plaintext cluster traffic is then refused."
+            read -rp "  Enable TLS + mutual TLS for cluster traffic? [y/N]: " _cluster_tls_ans
+            case "${_cluster_tls_ans,,}" in
+                y|yes) CLUSTER_TLS="yes" ;;
+                *)     CLUSTER_TLS="" ;;
+            esac
             ;;
 
         ingest)
@@ -562,6 +578,25 @@ select_deployment_mode() {
             echo "  this node registers unbound and its forwarded logs are rejected until"
             echo "  it is enrolled."
             read -rp "  Enter the enrollment token (or Enter to enroll later): " ENROLLMENT_TOKEN
+
+            echo ""
+            echo "  Cluster transport security (EX-003): if the Manager was installed with"
+            echo "  TLS enabled, provide the cluster CA and this node's client certificate"
+            echo "  (issued on the Manager via 'issue-node-cert.sh'). Traffic then runs over"
+            echo "  https with mutual TLS; plaintext is refused."
+            read -rp "  Is the Manager using cluster TLS? [y/N]: " _ingest_tls_ans
+            case "${_ingest_tls_ans,,}" in
+                y|yes)
+                    CLUSTER_TLS="yes"
+                    while [[ -z "$CLUSTER_CA_SRC" || ! -f "$CLUSTER_CA_SRC" ]]; do
+                        read -rp "  Path to the cluster CA cert (ca.crt): " CLUSTER_CA_SRC
+                        [[ -f "$CLUSTER_CA_SRC" ]] || print_warning "File not found: $CLUSTER_CA_SRC"
+                    done
+                    read -rp "  Path to this node's client cert (<name>.crt): " CLUSTER_NODE_CERT_SRC
+                    read -rp "  Path to this node's client key (<name>.key): " CLUSTER_NODE_KEY_SRC
+                    ;;
+                *) CLUSTER_TLS="" ;;
+            esac
             ;;
 
         database)
@@ -592,6 +627,79 @@ select_deployment_mode() {
     esac
 
     echo ""
+}
+
+# ── Cluster PKI (EX-003) ─────────────────────────────────────────────────────────
+# Generate a self-signed cluster CA + a manager server certificate (with the
+# manager IP as a SAN) under $INSTALL_DIR/cluster-tls, and install an
+# `exsiem issue-node-cert` helper that mints a CA-signed client certificate for
+# each ingest node. Idempotent: an existing CA is reused so re-running the
+# installer never invalidates already-issued node certs. All key material is
+# 0600 and owned by the service user.
+setup_cluster_pki() {
+    local tls_dir="$INSTALL_DIR/cluster-tls"
+    local ca_key="$tls_dir/ca.key" ca_crt="$tls_dir/ca.crt"
+    local mgr_key="$tls_dir/manager.key" mgr_crt="$tls_dir/manager.crt"
+
+    command -v openssl >/dev/null 2>&1 || { print_error "openssl is required for cluster TLS but was not found"; exit 1; }
+    mkdir -p "$tls_dir"; chmod 750 "$tls_dir"
+
+    if [[ ! -f "$ca_crt" || ! -f "$ca_key" ]]; then
+        print_status "Generating cluster CA (10-year)…"
+        openssl genrsa -out "$ca_key" 4096 >/dev/null 2>&1
+        openssl req -x509 -new -nodes -key "$ca_key" -sha256 -days 3650 \
+            -subj "/CN=ExSIEM Cluster CA" -out "$ca_crt" >/dev/null 2>&1
+    else
+        print_status "Reusing existing cluster CA at $ca_crt"
+    fi
+
+    # (Re)issue the manager server cert with the current manager IP in the SAN.
+    print_status "Issuing manager server certificate (SAN: ${MANAGER_IP})…"
+    openssl genrsa -out "$mgr_key" 2048 >/dev/null 2>&1
+    openssl req -new -key "$mgr_key" -subj "/CN=exsiem-manager" -out "$tls_dir/manager.csr" >/dev/null 2>&1
+    cat > "$tls_dir/manager.ext" <<EXT
+subjectAltName = IP:${MANAGER_IP},DNS:localhost,IP:127.0.0.1
+extendedKeyUsage = serverAuth
+EXT
+    openssl x509 -req -in "$tls_dir/manager.csr" -CA "$ca_crt" -CAkey "$ca_key" \
+        -CAcreateserial -days 825 -sha256 -extfile "$tls_dir/manager.ext" -out "$mgr_crt" >/dev/null 2>&1
+    rm -f "$tls_dir/manager.csr" "$tls_dir/manager.ext"
+
+    # Node-cert issuance helper — run on the MANAGER, then copy ca.crt + the
+    # node's cert/key to that ingest node.
+    cat > "$tls_dir/issue-node-cert.sh" <<'ISSUE'
+#!/usr/bin/env bash
+# Mint a CA-signed cluster client certificate for an ingest node.
+# Usage: issue-node-cert.sh <node-name> [output-dir]
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+NAME="${1:?usage: issue-node-cert.sh <node-name> [output-dir]}"
+OUT="${2:-$DIR/nodes/$NAME}"
+mkdir -p "$OUT"; chmod 700 "$OUT"
+openssl genrsa -out "$OUT/$NAME.key" 2048 >/dev/null 2>&1
+openssl req -new -key "$OUT/$NAME.key" -subj "/CN=$NAME" -out "$OUT/$NAME.csr" >/dev/null 2>&1
+cat > "$OUT/$NAME.ext" <<EXT
+subjectAltName = DNS:$NAME
+extendedKeyUsage = clientAuth
+EXT
+openssl x509 -req -in "$OUT/$NAME.csr" -CA "$DIR/ca.crt" -CAkey "$DIR/ca.key" \
+    -CAcreateserial -days 825 -sha256 -extfile "$OUT/$NAME.ext" -out "$OUT/$NAME.crt" >/dev/null 2>&1
+cp "$DIR/ca.crt" "$OUT/ca.crt"
+rm -f "$OUT/$NAME.csr" "$OUT/$NAME.ext"
+chmod 600 "$OUT/$NAME.key"
+echo "Issued client cert for '$NAME' in $OUT"
+echo "Copy $OUT/ca.crt, $OUT/$NAME.crt and $OUT/$NAME.key to that ingest node and set"
+echo "EXSIEM_CLUSTER_CA / EXSIEM_CLUSTER_CERT / EXSIEM_CLUSTER_KEY_FILE in its .env."
+ISSUE
+    chmod 750 "$tls_dir/issue-node-cert.sh"
+
+    chmod 600 "$ca_key" "$mgr_key"
+    chmod 644 "$ca_crt" "$mgr_crt"
+    if id "$SERVICE_USER" >/dev/null 2>&1; then
+        chown -R "$SERVICE_USER":"$SERVICE_USER" "$tls_dir" 2>/dev/null || true
+    fi
+    print_success "Cluster PKI ready in $tls_dir (CA fingerprint below)"
+    openssl x509 -in "$ca_crt" -noout -fingerprint -sha256 2>/dev/null | sed 's/^/  /'
 }
 
 # ── System update ──────────────────────────────────────────────────────────────
@@ -1694,6 +1802,26 @@ EOF
                 echo "INGEST_NODE_IPS=${INGEST_NODE_IPS}" >> "$INSTALL_DIR/.env"
             fi
 
+            # EX-003: cluster transport security. Generate the PKI and point the
+            # manager at its serving cert + the cluster CA (used to validate node
+            # client certs). Requiring TLS + mTLS means plaintext cluster traffic
+            # is refused and each node must present a CA-signed client cert.
+            if [[ "$CLUSTER_TLS" == "yes" ]]; then
+                setup_cluster_pki
+                cat >> "$INSTALL_DIR/.env" <<EOF
+# Cluster transport security (EX-003) — TLS + mutual TLS for inter-node traffic.
+EXSIEM_CLUSTER_TLS_CERT=${INSTALL_DIR}/cluster-tls/manager.crt
+EXSIEM_CLUSTER_TLS_KEY=${INSTALL_DIR}/cluster-tls/manager.key
+EXSIEM_CLUSTER_CA=${INSTALL_DIR}/cluster-tls/ca.crt
+EXSIEM_CLUSTER_TLS_REQUIRE=true
+EXSIEM_CLUSTER_MTLS=true
+EOF
+                echo ""
+                print_success "Cluster TLS enabled. Issue an ingest-node cert with:"
+                echo "    sudo ${INSTALL_DIR}/cluster-tls/issue-node-cert.sh <node-name>"
+                echo "  then copy ca.crt + <node-name>.crt/.key to that node."
+            fi
+
             cat >> "$INSTALL_DIR/.env" <<'EOF'
 
 # ── AI (add at least one key or local server to enable AI analysis) ───────────
@@ -1724,10 +1852,14 @@ EOF
             local db_host="${DB_HOST_REMOTE:-$MANAGER_IP}"
             local db_port="${DB_PORT_REMOTE:-5432}"
 
+            # EX-003: speak https to the manager when cluster TLS is in use.
+            local mgr_scheme="http"
+            [[ "$CLUSTER_TLS" == "yes" ]] && mgr_scheme="https"
+
             cat > "$INSTALL_DIR/.env" <<EOF
 NODE_ENV=production
 EXSIEM_MODE=ingest
-EXSIEM_MANAGER_URL=http://${MANAGER_IP}:${MANAGER_PORT}
+EXSIEM_MANAGER_URL=${mgr_scheme}://${MANAGER_IP}:${MANAGER_PORT}
 EXSIEM_NODE_NAME=${NODE_NAME}
 CLUSTER_KEY=${CLUSTER_KEY}
 # Superadmin-issued, single-use enrollment token that binds this node to a
@@ -1750,6 +1882,24 @@ EXSIEM_REGISTRATION_URL=
 # short-lived support-access grant. Leave blank.
 EXSIEM_LICENSE_KEY=
 EOF
+            # EX-003: install the cluster CA (pinned) + this node's client cert for
+            # mutual TLS, and require TLS so a plaintext forward is refused.
+            if [[ "$CLUSTER_TLS" == "yes" && -f "$CLUSTER_CA_SRC" ]]; then
+                local tls_dir="$INSTALL_DIR/cluster-tls"
+                mkdir -p "$tls_dir"; chmod 750 "$tls_dir"
+                cp "$CLUSTER_CA_SRC" "$tls_dir/ca.crt"; chmod 644 "$tls_dir/ca.crt"
+                echo "EXSIEM_CLUSTER_CA=${tls_dir}/ca.crt" >> "$INSTALL_DIR/.env"
+                echo "EXSIEM_CLUSTER_TLS_REQUIRE=true" >> "$INSTALL_DIR/.env"
+                if [[ -f "$CLUSTER_NODE_CERT_SRC" && -f "$CLUSTER_NODE_KEY_SRC" ]]; then
+                    cp "$CLUSTER_NODE_CERT_SRC" "$tls_dir/node.crt"; chmod 644 "$tls_dir/node.crt"
+                    cp "$CLUSTER_NODE_KEY_SRC" "$tls_dir/node.key"; chmod 600 "$tls_dir/node.key"
+                    echo "EXSIEM_CLUSTER_CERT=${tls_dir}/node.crt" >> "$INSTALL_DIR/.env"
+                    echo "EXSIEM_CLUSTER_KEY_FILE=${tls_dir}/node.key" >> "$INSTALL_DIR/.env"
+                else
+                    print_warning "No client cert provided — mutual TLS will fail until EXSIEM_CLUSTER_CERT/KEY_FILE are set."
+                fi
+                id "$SERVICE_USER" >/dev/null 2>&1 && chown -R "$SERVICE_USER":"$SERVICE_USER" "$tls_dir" 2>/dev/null || true
+            fi
             ;;
 
         # ── Database (no Node.js — handled separately by setup_database_node) ──

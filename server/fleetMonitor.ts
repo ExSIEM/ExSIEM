@@ -1,6 +1,7 @@
 import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { clusterCidrAllows } from "./lib/ssrfGuard";
+import { clusterFetch, clusterScheme, type ClusterResponse } from "./lib/clusterTls";
 import { createChildLogger } from "./logger";
 import ipaddr from "ipaddr.js";
 
@@ -82,11 +83,12 @@ async function fetchWithTimeout(
   url: string,
   options: RequestInit,
   timeoutMs: number,
-): Promise<Response> {
+): Promise<ClusterResponse> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
+    // EX-003: node polling uses the shared cluster transport.
+    return await clusterFetch(url, { ...options, signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }
@@ -161,7 +163,7 @@ export async function pollNode(node: NodeDescriptor): Promise<void> {
   // (ERR_INVALID_URL); it must be `http://[2001:db8::1]:5000`.
   const hostSeg = node.ip.includes(":") && !node.ip.includes(".") && !node.ip.startsWith("[")
     ? `[${node.ip}]` : node.ip;
-  const base = `http://${hostSeg}:${node.port}`;
+  const base = `${clusterScheme()}://${hostSeg}:${node.port}`;
   const clusterKey = process.env.CLUSTER_KEY ?? "";
   // In standalone mode (no CLUSTER_KEY), only poll /api/health — the protected
   // endpoints require cluster auth which isn't available without a key.

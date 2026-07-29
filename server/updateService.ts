@@ -2,6 +2,7 @@ import type { Express } from "express";
 import { EventEmitter } from "events";
 import { spawn } from "child_process";
 import { clusterCidrAllows } from "./lib/ssrfGuard";
+import { clusterFetch, clusterScheme, enforceClusterTransport, type ClusterResponse } from "./lib/clusterTls";
 import { timingSafeEqual } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
@@ -375,10 +376,13 @@ export async function triggerClusterUpdate(opts: {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 5 * 60 * 1000); // 5 minutes
 
-      let fetchResponse: Response;
+      let fetchResponse: ClusterResponse;
       try {
-        fetchResponse = await fetch(
-          `http://${hostForUrl(node.ip_address)}:${node.port}/api/system/update`,
+        // EX-003: cluster control traffic (the update trigger is effectively
+        // remote code execution) goes over the cluster transport — https + CA
+        // pinning + mTLS when configured, refused if plaintext is disallowed.
+        fetchResponse = await clusterFetch(
+          `${clusterScheme()}://${hostForUrl(node.ip_address)}:${node.port}/api/system/update`,
           {
             method: "POST",
             signal: controller.signal,
@@ -561,7 +565,7 @@ export function registerUpdateRoutes(app: Express): void {
 
   // ── POST /api/system/update ────────────────────────────────────────────────
   // Auth: isAuthenticated OR valid x-cluster-key
-  app.post("/api/system/update", apiLimiter, async (req: any, res) => {
+  app.post("/api/system/update", apiLimiter, enforceClusterTransport, async (req: any, res) => {
     // Auth check: cluster key OR session
     const clusterKey = process.env.CLUSTER_KEY;
     const providedKey = req.headers["x-cluster-key"] as string | undefined;

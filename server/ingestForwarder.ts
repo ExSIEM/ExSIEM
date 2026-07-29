@@ -1,6 +1,7 @@
 import os from "os";
 import { createChildLogger } from "./logger";
 import { workerId } from "./cluster";
+import { clusterFetch } from "./lib/clusterTls";
 
 const fwdLog = createChildLogger("ingest-forwarder");
 
@@ -108,7 +109,7 @@ export async function forwardLogsToManager(
     // tenantId in the body is informational only — the manager uses the
     // tenantId bound to the registered node row. We still pass it so
     // older managers (pre-PR #5) accept the request.
-    const response = await fetch(`${managerUrl}/api/cluster/logs/forward`, {
+    const response = await clusterFetch(`${managerUrl}/api/cluster/logs/forward`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -259,7 +260,7 @@ export function startHeartbeatCycle(): void {
         const enrollmentToken = (process.env.EXSIEM_ENROLLMENT_TOKEN ?? "").trim();
         if (enrollmentToken) registerHeaders["x-enrollment-token"] = enrollmentToken;
 
-        const response = await fetch(`${managerUrl}/api/cluster/nodes/register`, {
+        const response = await clusterFetch(`${managerUrl}/api/cluster/nodes/register`, {
           method: "POST",
           headers: registerHeaders,
           body: JSON.stringify({
@@ -301,7 +302,7 @@ export function startHeartbeatCycle(): void {
           heartbeatHeaders["x-node-id"] = currentNodeId;
           heartbeatHeaders["x-node-secret"] = currentNodeSecret;
         }
-        const response = await fetch(`${managerUrl}/api/cluster/nodes/heartbeat`, {
+        const response = await clusterFetch(`${managerUrl}/api/cluster/nodes/heartbeat`, {
           method: "POST",
           headers: heartbeatHeaders,
           body: JSON.stringify({
