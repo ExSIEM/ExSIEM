@@ -17,7 +17,7 @@
  */
 import { readFileSync } from "fs";
 import { join } from "path";
-import { withSseSessionCheck } from "../server/liveLogBus";
+import { withSseSessionCheck, sseUserStateInvalid } from "../server/liveLogBus";
 
 let passed = 0, failed = 0;
 const failures: string[] = [];
@@ -33,7 +33,14 @@ function decide(auth: any): "valid" | "invalid" {
   return out as "valid" | "invalid";
 }
 
-function main() {
+// Async variant: the DB re-check (getUser) resolves on a microtask, so await the branch.
+function decideAsync(auth: any): Promise<"valid" | "invalid"> {
+  return new Promise((resolve) => {
+    withSseSessionCheck(auth, () => resolve("valid"), () => resolve("invalid"));
+  });
+}
+
+async function main() {
   const U = "user-123";
   // Live session that still maps to the connect-time user → keep streaming.
   ok(decide({ sessionId: "s1", userId: U, sessionStore: store({ session: { user: { id: U } } }) }) === "valid",
@@ -60,6 +67,43 @@ function main() {
   ok(decide(undefined) === "valid", "no auth object at all → onValid");
   ok(decide({ sessionId: "s1", userId: U, sessionStore: {} }) === "valid", "a store without a .get method → onValid (no crash)");
 
+  // ── DB re-check parity with the WS path: suspend / re-tenant drops the stream ──
+  // The pure user-state decision (mirrors websocket.ts socketDropReasonForUserState).
+  ok(sseUserStateInvalid("tenant-A", { id: U, isActive: true, tenantId: "tenant-A" }, "default") === false,
+    "sseUserStateInvalid: same tenant + active → keep");
+  ok(sseUserStateInvalid("tenant-A", null, "default") === true,
+    "sseUserStateInvalid: user row gone → drop");
+  ok(sseUserStateInvalid("tenant-A", { id: U, isActive: false, tenantId: "tenant-A" }, "default") === true,
+    "sseUserStateInvalid: suspended (isActive=false) → drop");
+  ok(sseUserStateInvalid("tenant-A", { id: U, isActive: true, tenantId: "tenant-B" }, "default") === true,
+    "sseUserStateInvalid: RE-TENANTED (A→B) → drop — the cross-tenant-leak fix");
+  ok(sseUserStateInvalid("default", { id: U, isActive: true, tenantId: null }, "default") === false,
+    "sseUserStateInvalid: NULL db tenant resolves to defaultTenantId (matches connect derivation)");
+
+  // End-to-end through withSseSessionCheck with a live session but a re-tenanted DB user.
+  const liveSess = store({ session: { user: { id: U } } });
+  ok(await decideAsync({
+    sessionId: "s1", userId: U, tenantId: "tenant-A", defaultTenantId: "default",
+    sessionStore: liveSess, getUser: async () => ({ id: U, isActive: true, tenantId: "tenant-B" }),
+  }) === "invalid",
+    "withSseSessionCheck: live session but user re-tenanted A→B → onInvalid (stream dropped)");
+  ok(await decideAsync({
+    sessionId: "s1", userId: U, tenantId: "tenant-A", defaultTenantId: "default",
+    sessionStore: liveSess, getUser: async () => ({ id: U, isActive: false, tenantId: "tenant-A" }),
+  }) === "invalid",
+    "withSseSessionCheck: live session but user suspended → onInvalid");
+  ok(await decideAsync({
+    sessionId: "s1", userId: U, tenantId: "tenant-A", defaultTenantId: "default",
+    sessionStore: liveSess, getUser: async () => ({ id: U, isActive: true, tenantId: "tenant-A" }),
+  }) === "valid",
+    "withSseSessionCheck: live session + same tenant + active → onValid (stream continues)");
+  // Fail OPEN on a getUser (DB) blip — never drop a legitimate stream on a transient error.
+  ok(await decideAsync({
+    sessionId: "s1", userId: U, tenantId: "tenant-A", defaultTenantId: "default",
+    sessionStore: liveSess, getUser: async () => { throw new Error("db blip"); },
+  }) === "valid",
+    "withSseSessionCheck: getUser throws (db blip) → onValid (fail open)");
+
   // ── Source-invariants: both SSE routes + the bus heartbeat wire the check in ──
   const bus = read("server/liveLogBus.ts");
   ok(/withSseSessionCheck\(auth,/.test(bus), "the /api/logs/live heartbeat calls withSseSessionCheck");
@@ -69,12 +113,18 @@ function main() {
   // Both routes derive the session from the request (not client input).
   ok(/sessionId:\s*req\.sessionID/.test(rt) && /sessionStore:\s*req\.sessionStore/.test(rt),
     "the SSE auth is derived from req.sessionID / req.sessionStore (server-side, not client-supplied)");
+  // Both SSE auth objects thread the connect tenant + a getUser so the heartbeat can
+  // re-derive active-status/tenant from the DB (suspend / re-tenant drop parity with WS).
+  ok((rt.match(/getUser:\s*\(id: string\)\s*=>\s*storage\.getUser\(id\)/g) || []).length >= 2,
+    "both SSE routes wire storage.getUser into the revalidation auth (DB re-check)");
+  ok((rt.match(/defaultTenantId:\s*DEFAULT_TENANT_ID/g) || []).length >= 2,
+    "both SSE routes pass DEFAULT_TENANT_ID so a NULL db tenant resolves consistently");
 
   console.log("\n═══════════════════════════════════════════════════");
   console.log(`  SSE session revalidation: ${passed} passed, ${failed} failed`);
   console.log("═══════════════════════════════════════════════════");
   if (failed > 0) { console.log("\nFailures:\n  - " + failures.join("\n  - ")); process.exit(1); }
-  console.log("\n✅ SSE live streams drop on session revocation/deactivation and fail open on a blip — matching the WS path.");
+  console.log("\n✅ SSE live streams drop on session revocation/deactivation/suspend/re-tenant and fail open on a blip — matching the WS path.");
   process.exit(0);
 }
 

@@ -2867,6 +2867,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       sessionId: req.sessionID,
       userId: (req.session as any)?.user?.id || (req.session as any)?.nativeUserId,
       sessionStore: req.sessionStore,
+      // Same DB re-check as /api/logs/live: drop the threat-map feed for a suspended
+      // or re-tenanted user rather than streaming the connect-time tenant's data on.
+      tenantId,
+      defaultTenantId: DEFAULT_TENANT_ID,
+      getUser: (id: string) => storage.getUser(id) as any,
     };
     let _tick = 0;
     const tick = () => {
@@ -6312,6 +6317,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       sessionId: req.sessionID,
       userId: (req.session as any)?.user?.id || (req.session as any)?.nativeUserId,
       sessionStore: req.sessionStore,
+      // Re-derive active-status + tenant each heartbeat so a suspended / re-tenanted
+      // user is dropped instead of streaming the OLD tenant's live log tail (a tenant
+      // change does not revoke sessions). Mirrors the WS revalidateSession DB re-check.
+      tenantId,
+      defaultTenantId: DEFAULT_TENANT_ID,
+      getUser: (id: string) => storage.getUser(id) as any,
     };
     const unsubscribe = subscribeLiveLogs(tenantId, res, {
       levelFilter,

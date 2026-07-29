@@ -4258,7 +4258,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   queryPlan.tiers = ["hot_warm", "clickhouse", "cold_parquet"];
                   queryPlan.perTier.push({ tier: "cold_parquet", rows: gapFiltered.length,
                     ...(gapCold.remoteFilesFetched ? { remoteFilesFetched: gapCold.remoteFilesFetched } : {}),
-                    ...(gapCold.remoteFilesFailed ? { remoteFilesFailed: gapCold.remoteFilesFailed } : {}) });
+                    ...(gapCold.remoteFilesFailed ? { remoteFilesFailed: gapCold.remoteFilesFailed } : {}),
+                    ...(gapCold.filesFailed ? { filesFailed: gapCold.filesFailed } : {}) });
                   queryPlan.reason += `; +cold tier for the (${CH_RAW_TTL_DAYS}d, retention] window CH's TTL no longer covers`;
                 }
                 // A failed/truncated remote read means the cold contribution may be
@@ -4267,6 +4268,9 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 // failed remote read yields zero rows and still must be surfaced).
                 if ((gapCold.remoteFilesFailed ?? 0) > 0) {
                   queryPlan.reason += `; WARNING: ${gapCold.remoteFilesFailed} remote cold object(s) could not be read — results may be incomplete`;
+                }
+                if ((gapCold.filesFailed ?? 0) > 0) {
+                  queryPlan.reason += `; WARNING: ${gapCold.filesFailed} local cold object(s) could not be read (missing/corrupt/undecryptable) — results may be incomplete`;
                 }
                 if (gapCold.remoteTruncated) {
                   queryPlan.reason += `; WARNING: remote cold read truncated at a per-query cap (COLD_REMOTE_MAX_FILES / COLD_REMOTE_MAX_TOTAL_BYTES) — results may be incomplete`;
@@ -4364,6 +4368,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               const filesPruned = Math.max(0, cold.filesEligible - cold.filesScanned);
               const remoteWarn =
                 ((cold.remoteFilesFailed ?? 0) > 0 ? `; WARNING: ${cold.remoteFilesFailed} remote cold object(s) could not be read — results may be incomplete` : "") +
+                ((cold.filesFailed ?? 0) > 0 ? `; WARNING: ${cold.filesFailed} local cold object(s) could not be read (missing/corrupt/undecryptable) — results may be incomplete` : "") +
                 (cold.remoteTruncated ? `; WARNING: remote cold read truncated at a per-query cap (COLD_REMOTE_MAX_FILES / COLD_REMOTE_MAX_TOTAL_BYTES) — results may be incomplete` : "");
               queryPlan = {
                 tiers: ["hot_warm", "cold_parquet"],
@@ -4372,7 +4377,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   { tier: "hot_warm", rows: pgKept },
                   { tier: "cold_parquet", rows: coldKept, ms: cold.ms, filesScanned: cold.filesScanned, filesPruned, bytesRead: cold.bytesRead,
                     ...(cold.remoteFilesFetched ? { remoteFilesFetched: cold.remoteFilesFetched } : {}),
-                    ...(cold.remoteFilesFailed ? { remoteFilesFailed: cold.remoteFilesFailed } : {}) },
+                    ...(cold.remoteFilesFailed ? { remoteFilesFailed: cold.remoteFilesFailed } : {}),
+                    ...(cold.filesFailed ? { filesFailed: cold.filesFailed } : {}) },
                 ],
               };
             } catch (err: any) {

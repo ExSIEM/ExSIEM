@@ -117,8 +117,13 @@ export async function readParquetFile(
   try {
     reader = await parquet.ParquetReader.openFile(filePath);
   } catch (err: any) {
+    // A present-but-unreadable parquet (corrupt footer / truncated) must NOT be
+    // swallowed as an empty file — that silently drops the object's rows from a
+    // cold search. Throw so searchParquetFiles counts it as a failed file and the
+    // caller can mark the answer partial. (Genuinely-missing files are already
+    // filtered out upstream via fs.access, so reaching here means corruption.)
     rlog.warn(`open failed for ${filePath}: ${err?.message ?? String(err)}`);
-    return [];
+    throw err;
   }
   const out: ColdRow[] = [];
   try {
@@ -242,7 +247,7 @@ function cpuCount(): number {
 export async function searchParquetFiles(
   filePaths: string[],
   q: ColdQuery,
-  opts: { concurrency?: number; useWorkerPool?: boolean } = {},
+  opts: { concurrency?: number; useWorkerPool?: boolean; failures?: { count: number } } = {},
 ): Promise<ColdRow[]> {
   const limit = q.limit ?? DEFAULT_LIMIT;
   const cores = cpuCount();
@@ -282,6 +287,7 @@ export async function searchParquetFiles(
       } catch (err: any) {
         rlog.warn(`worker failed on ${fp}: ${err?.message ?? String(err)}`);
         perFile[i] = []; // a failed file yields nothing, same as serial
+        if (opts.failures) opts.failures.count++; // surface it — not a silent empty read
       }
       if (completedPrefixRows(perFile) >= limit) { stopped = true; return; }
     }

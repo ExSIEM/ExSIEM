@@ -68,6 +68,16 @@ export interface ColdSearchResult {
   /** Remote objects that could NOT be read (missing bucket row, fetch error). */
   remoteFilesFailed?: number;
   /**
+   * LOCAL cold objects that were eligible but could NOT be read — the on-disk
+   * file is missing (ref exists, blob gone), its gzip/parquet body is
+   * corrupt/truncated, or a local encrypted blob failed to decrypt (wrong IV /
+   * bad GCM tag). Counted + surfaced exactly like `remoteFilesFailed` so a
+   * partial cold answer over locally-tiered data can never look complete: the
+   * bare `continue` that used to swallow these made the search return fewer rows
+   * with `truncated=false` and no failure signal.
+   */
+  filesFailed?: number;
+  /**
    * Bytes transferred from object storage. Tracked separately from `bytesRead`
    * (which counts bytes fed to the decoders) so the staged tmp copy of a remote
    * object isn't counted twice.
@@ -187,6 +197,11 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
   const tmpDecryptDirs: string[] = [];
   let bloomPruned = 0;
   let remoteFetched = 0, remoteFailed = 0, remoteSkippedOverCap = 0, remoteBytesFetched = 0;
+  // LOCAL cold objects that were eligible but unreadable (missing on disk,
+  // corrupt/truncated body, or a local encrypted blob that failed to decrypt).
+  // These used to be swallowed by a bare `continue`, so the result reported
+  // fewer rows as if complete. Counted here and surfaced as `filesFailed`.
+  let localFailed = 0;
   // One storage-service instance per query, created lazily on the first remote
   // ref — not one per object (each construction pulls in the storage layer).
   let remoteReader: any = null;
@@ -278,7 +293,15 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
         clog.warn(`skipping path-traversal candidate ${ref.objectKey}`);
         continue;
       }
-      try { await fs.access(localPath); } catch { continue; }
+      // A ref that points at a local blob which is no longer on disk (lost to a
+      // disk failure, an out-of-band delete, or a botched restore) is a FAILED
+      // read, not an empty file: surface it (like a missing remote object) so the
+      // answer is honestly marked partial instead of silently short.
+      try { await fs.access(localPath); }
+      catch {
+        clog.warn(`local cold object missing for ref ${ref.id} (key=${(ref as any).objectKey}, path=${localPath}) — results may be incomplete`);
+        localFailed++; continue;
+      }
     }
 
     // Encryption-at-rest decryption. If the ref has encryption metadata,
@@ -305,10 +328,12 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
         readPath = await writeQueryTmp(tmpDecryptDirs, (ref as any).objectKey, plaintext);
       } catch (err: any) {
         clog.error(`decrypt failed for ref ${ref.id}: ${err?.message ?? String(err)} — skipping`);
-        // A downloaded-but-undecryptable remote object is a FAILED remote read:
-        // without this a wrong/rotated KEK reports remoteFilesFetched=N,
-        // remoteFilesFailed=0 while returning zero rows.
-        if (isRemote) remoteFailed++;
+        // An undecryptable object (wrong/rotated KEK, bad GCM tag, truncated
+        // ciphertext) is a FAILED read, not an empty file. A downloaded remote
+        // object counts under remoteFilesFailed; a LOCAL encrypted blob counts
+        // under filesFailed — without it a corrupt local cold blob reported
+        // filesFailed=0 while returning zero rows (partial answer looks complete).
+        if (isRemote) remoteFailed++; else localFailed++;
         continue;
       }
     } else if (remoteBytes) {
@@ -342,6 +367,11 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
   try {
   // ── 3a. Parquet reader — column-projected, bounded by limit ──────────
   if (parquetFiles.length > 0 && rows.length < limit) {
+    // A local parquet body that is present but unreadable (corrupt footer,
+    // truncated row group) used to be swallowed inside the reader (open failure
+    // returned []), so a corrupt cold parquet silently dropped its rows. Collect
+    // per-file failures and fold them into `filesFailed`.
+    const pqFail = { count: 0 };
     const pq = await searchParquetFiles(parquetFiles, {
       tenantId: input.tenantId,
       startTime: input.startTime ?? null,
@@ -350,7 +380,8 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
       filters: input.filters,
       columns: input.columns,
       limit: limit - rows.length,
-    }, { concurrency: 4 });
+    }, { concurrency: 4, failures: pqFail });
+    localFailed += pqFail.count;
     rows.push(...pq);
     for (const f of parquetFiles) {
       try { bytesRead += (await fs.stat(f)).size; } catch {}
@@ -361,6 +392,7 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
   if (rows.length < limit) {
     for (const ref of ndjsonRefs as any[]) {
       if (rows.length >= limit) break;
+      const refIsRemote = ((ref as any).storageBackend ?? "local") !== "local";
       try {
         const raw = await fs.readFile(ref._localPath);
         bytesRead += raw.length;
@@ -376,6 +408,9 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
           try { txt = gunzipSync(raw).toString("utf-8"); }
           catch (gzErr: any) {
             clog.error(`cold object ${ref.objectKey ?? ref._localPath} has gzip magic but failed to decompress (corrupt/truncated) — SKIPPING, results may be incomplete: ${gzErr?.message ?? String(gzErr)}`);
+            // Count the corrupt object as a failed read so the caller marks the
+            // answer partial — not a silent short read.
+            if (refIsRemote) remoteFailed++; else localFailed++;
             continue;
           }
         } else {
@@ -385,7 +420,8 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
         const matched = scanNdjson(txt, input, linesToTake);
         rows.push(...matched);
       } catch (err: any) {
-        clog.warn(`ndjson read failed for ${ref._localPath}: ${err?.message ?? String(err)}`);
+        clog.warn(`ndjson read failed for ${ref._localPath}: ${err?.message ?? String(err)} — results may be incomplete`);
+        if (refIsRemote) remoteFailed++; else localFailed++;
       }
     }
   }
@@ -413,6 +449,7 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
     ms: Date.now() - startedAt,
     remoteFilesFetched: remoteFetched,
     remoteFilesFailed: remoteFailed,
+    filesFailed: localFailed,
     remoteBytesFetched,
     remoteTruncated: remoteSkippedOverCap > 0,
   };

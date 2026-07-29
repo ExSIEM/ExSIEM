@@ -698,12 +698,32 @@ function broadcastRouteInvalidation(): void {
   try { process.send?.({ type: "DECEPTION_ROUTES_INVALIDATE" }); } catch { /* not in cluster */ }
 }
 
+// Honey tokens have NO route, so broadcastRouteInvalidation/reloadActiveRoutes
+// (which only load path-bearing honeypots) never touch the token cache. That cache
+// is otherwise refreshed only every 120s (startHoneyTokenScanner) and per node — so
+// a JUST-planted honey token was scanned by nobody until the next tick: an attacker
+// who already holds the bait and uses it within that window trips a silent canary
+// (no alert), and in cluster mode other workers stayed blind even longer. Refresh
+// this node immediately and fan the same refresh out to every other worker, mirroring
+// the route-invalidation path — so a newly created/updated token is armed at once.
+export async function refreshAndBroadcastHoneyTokens(): Promise<void> {
+  // Kick the local refresh and the cross-worker fan-out, then await the LOCAL
+  // refresh so a caller that awaits us (createHoneypot) guarantees this node's cache
+  // is armed before it returns the 201 — no create/use race on the origin worker.
+  const local = refreshHoneyTokenCache();
+  try { process.send?.({ type: "DECEPTION_TOKENS_INVALIDATE" }); } catch { /* not in cluster */ }
+  await local;
+}
+
 // Worker side: the primary fans the invalidation out here.
 if (typeof process !== "undefined" && process.on) {
   process.on("message", (msg: any) => {
     if (msg?.type === "DECEPTION_ROUTES_INVALIDATE") {
       reloadActiveRoutes().catch((e: any) =>
         log.error(`Honeypot route reload failed: ${e?.message ?? String(e)}`));
+    } else if (msg?.type === "DECEPTION_TOKENS_INVALIDATE") {
+      refreshHoneyTokenCache().catch((e: any) =>
+        log.error(`Honey-token cache reload failed: ${e?.message ?? String(e)}`));
     }
   });
 }
@@ -736,6 +756,9 @@ export function reconcileHoneypotRoute(honeypot: Honeypot): void {
   }
   registerHoneypotRoute(_app, honeypot);
   broadcastRouteInvalidation();
+  // A token's VALUE or active state may have changed on this update; re-arm the
+  // scan cache cluster-wide so the confirm path matches the new value at once.
+  if (honeypot.honeypotType === "honey_token") void refreshAndBroadcastHoneyTokens();
 }
 
 /**
@@ -932,6 +955,10 @@ export async function createHoneypot(data: {
   }
   // A trap that only exists on this worker fires on 1/N of touches.
   broadcastRouteInvalidation();
+  // A honey token has no route, so the line above never arms it. Arm the scan
+  // cache immediately (this node + every worker) instead of waiting up to 120s for
+  // the next refresh tick — otherwise a token used right after planting fires nothing.
+  if (hp.honeypotType === "honey_token") await refreshAndBroadcastHoneyTokens();
   return hp;
 }
 
@@ -955,6 +982,9 @@ export async function deactivateHoneypot(id: string, tenantId?: string): Promise
     log.info(`Deactivated trap: ${hp.path}`);
   }
   broadcastRouteInvalidation();
+  // Drop a deactivated token from the scan cache promptly (only ACTIVE tokens are
+  // cached), cluster-wide — so a retired canary stops confirming on the next hit.
+  if (hp?.honeypotType === "honey_token") void refreshAndBroadcastHoneyTokens();
 }
 
 export async function getHoneypotStats(tenantId: string): Promise<{
@@ -1074,6 +1104,11 @@ export async function refreshHoneyTokenCache(): Promise<void> {
 export function __setHoneyTokenCacheForTests(entries: Map<string, HoneyTokenEntry[]>): void {
   honeyTokenCache.clear();
   for (const [k, v] of entries) honeyTokenCache.set(k, v);
+}
+
+/** Test hook: read the live cache (used to assert immediate arming on create). */
+export function __getHoneyTokenCacheForTests(): Map<string, HoneyTokenEntry[]> {
+  return new Map(honeyTokenCache);
 }
 
 /**

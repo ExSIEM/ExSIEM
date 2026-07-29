@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.643.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.644.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.644.0) — a fault-injection resilience audit + two static lanes fixed four silent-data defects.** **(1)** cold-tier LOCAL reads silently dropped rows on a corrupt/missing object and reported `truncated=false` — a partial forensic answer presented as complete (the remote path was accounted, local wasn't); now a `filesFailed` counter surfaces it in the query plan. **(2)** a cross-tenant leak on the SSE realtime channel: a re-tenanted user's open `/api/logs/live` stream kept delivering the old tenant's live log tail (the WebSocket path already re-checked tenant every heartbeat; SSE didn't) — now mirrored, fail-open on a DB blip. **(3)** the supply-chain typosquat detector fired HIGH alerts on `npm install vite`/`cargo install bazel` and other ubiquitous tools — now allowlisted. **(4)** a freshly-planted honey token was unarmed for ~120s (silent canary) — now refreshed and cross-worker-broadcast on create. The audit also confirmed writer-drop, ClickHouse-down, spool-replay, and SIGTERM paths degrade cleanly. Gate 1312/0. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.643.0) — a runtime integration audit caught a detection rule silently dying at boot, plus 3 notification-delivery fixes and a licensing-tool crash.** The headline (invisible to 1,300+ static invariants — only a running multi-worker process shows it): the correlation-rule ReDoS budget probe timed regexes on **wall-clock**, so an OS context switch during boot (when each worker compiles ~1,700 rule regexes under load) could make a benign 0.37 ms regex appear to blow the 25 ms budget — and that spike was **cached as a permanent rejection**, turning an enabled, shipped rule into a phantom that never fires. Fixed by measuring CPU time (catastrophic backtracking is CPU-bound, so real ReDoS is still caught); runtime-proven the dead rule fires after the fix. Also: OpsGenie now dedups (was re-paging on-call every cycle), VictorOps `info` severity no longer inverts to WARNING, long-titled Slack alerts no longer silently drop (150-char header cap), and `mint-license.cjs` no longer crashes on every successful mint. Gate 1312/0. See [CHANGELOG.md](CHANGELOG.md).
 

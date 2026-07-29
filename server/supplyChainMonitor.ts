@@ -170,6 +170,31 @@ const POPULAR_PACKAGES = [
   "log4j", "spring", "jackson", "guava", "mockito",
 ];
 
+/**
+ * Known-legitimate package/tool names that sit WITHIN edit-distance ≤2 of a name
+ * in POPULAR_PACKAGES and must therefore be exempted from typosquat flagging.
+ * Without this, ubiquitous real packages fired HIGH-severity false typosquat
+ * risks + alerts on ordinary installs:
+ *     vite  → "vue"   (dist 2)     black → "flask" (dist 2)
+ *     bazel → "babel" (dist 1)     bun   → "vue"   (dist 2)
+ * `bazel` and `vite` are even in this module's own BUILD_TOOLS list of trusted
+ * tools, yet `npm install vite` / `cargo install bazel` tripped the detector.
+ * The exempt set is matched on the SAME normalized form as the candidate (lower-
+ * cased, "-"/"_" stripped), so it can only ever suppress an EXACT legitimate name
+ * — a real typosquat has a different spelling and is still flagged. Because that
+ * is safe, the set is generous: it folds in the trusted build tools + package
+ * managers plus a curated set of very common ecosystem packages that collide with
+ * (or sit near) a popular name.
+ */
+const KNOWN_SAFE_PACKAGES = [
+  // Common ecosystem packages/tools that collide with a popular name within dist ≤2
+  "vite", "vitest", "black", "bun", "bazel", "esbuild", "rollup", "gulp",
+  "grunt", "next", "nuxt", "svelte", "jest", "mocha", "chai", "chalk",
+  "dotenv", "cors", "redux", "zod", "prisma", "knex", "fastify", "koa",
+  "hono", "nestjs", "deno", "turbo", "nx", "ruff", "mypy", "pytest",
+  "poetry", "celery", "redis", "pino", "rimraf",
+];
+
 /** CI/CD process indicators */
 const CICD_PROCESSES = [
   "jenkins", "gitlab-runner", "github-actions", "circleci",
@@ -240,16 +265,30 @@ function levenshtein(a: string, b: string): number {
 // scan path — an event-loop-blocking / OOM DoS.
 const MAX_PKG_NAME_LEN = 64;
 
-function isTyposquat(packageName: string): { isTyposquat: boolean; target?: string; distance?: number } {
+/** Normalized (lower-cased, "-"/"_" stripped) set of names that are never a
+ *  typosquat: the popular list itself, the known-safe allowlist, and the module's
+ *  trusted build tools + package managers. Built once at load. Defined here (not
+ *  beside POPULAR_PACKAGES) so BUILD_TOOLS/PKG_MANAGERS are already initialised. */
+const TYPOSQUAT_EXEMPT = new Set<string>(
+  [...POPULAR_PACKAGES, ...KNOWN_SAFE_PACKAGES, ...BUILD_TOOLS, ...PKG_MANAGERS]
+    .map((p) => p.toLowerCase().replace(/[-_]/g, "")),
+);
+
+export function isTyposquat(packageName: string): { isTyposquat: boolean; target?: string; distance?: number } {
   if (packageName.length > MAX_PKG_NAME_LEN) return { isTyposquat: false };
   const clean = packageName.toLowerCase().replace(/[-_]/g, "");
   const cleaned = POPULAR_PACKAGES.map((p) => p.replace(/[-_]/g, ""));
-  // Whole-set exact-match check FIRST. Doing it per-iteration meant a legit popular
-  // package within edit-distance ≤2 of an EARLIER-listed popular package was flagged
-  // before the loop reached its own exact entry — e.g. `reqwest` (a real Rust crate)
-  // matched `requests` (dist 2, listed first) and got a false "high" typosquat risk
-  // + alert.
-  if (cleaned.includes(clean)) return { isTyposquat: false };
+  // Exempt-set check FIRST (superset of the popular list). Two reasons:
+  //   1. A legit popular package within edit-distance ≤2 of an EARLIER-listed
+  //      popular package was flagged before the loop reached its own exact entry —
+  //      e.g. `reqwest` (a real Rust crate) matched `requests` (dist 2, listed
+  //      first) and got a false "high" typosquat risk + alert.
+  //   2. Ubiquitous real tools/packages that sit within dist ≤2 of a popular name
+  //      but aren't themselves "popular"-listed — `vite`→vue, `black`→flask,
+  //      `bazel`→babel, `bun`→vue — likewise false-fired on every ordinary install.
+  // Matching on the SAME normalized form means only an EXACT legit name is exempt;
+  // a real typosquat has a different spelling and is still caught below.
+  if (TYPOSQUAT_EXEMPT.has(clean)) return { isTyposquat: false };
   for (let i = 0; i < POPULAR_PACKAGES.length; i++) {
     const dist = levenshtein(clean, cleaned[i]);
     if (dist > 0 && dist <= 2) {

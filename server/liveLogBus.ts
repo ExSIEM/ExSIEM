@@ -33,22 +33,72 @@ const tenantEmitters = new Map<string, EventEmitter>();
 // heartbeat (websocket.ts revalidateSession); this is the SSE analog so the two
 // channels enforce session revocation identically. Bounds stale exposure to one
 // heartbeat interval.
-export interface SseAuth { sessionId?: string; userId?: string; sessionStore?: any }
+export interface SseAuth {
+  sessionId?: string;
+  userId?: string;
+  sessionStore?: any;
+  // Connect-time tenant the stream is bound to. When set alongside getUser, the
+  // revalidation ALSO re-derives the user's CURRENT active-status + tenant from the
+  // DB (see sseUserStateInvalid) so a suspended or RE-TENANTED user is dropped —
+  // the SSE analog of the WS revalidateSession/socketDropReasonForUserState check.
+  // A tenant change does NOT revoke sessions (only role/isActive change does), so
+  // the session-existence check alone would let a re-tenanted user keep streaming
+  // their OLD tenant's live feed — a cross-tenant leak. Optional so the pure
+  // session-existence behavior (and its tests) are unchanged when omitted.
+  tenantId?: string;
+  defaultTenantId?: string;
+  getUser?: (id: string) => Promise<{ id?: string; isActive?: boolean | null; tenantId?: string | null } | null | undefined>;
+}
+
+/** True when a live SSE stream must be dropped given the user's CURRENT db state vs
+ *  the (userId, tenantId) fixed at connect. Pure + exported so the policy is unit-
+ *  testable without a store or DB. Mirrors websocket.ts socketDropReasonForUserState:
+ *    - user row gone       → drop (deleted)
+ *    - isActive === false  → drop (suspended)
+ *    - current tenant moved → drop (re-tenanted; else it streams the OLD tenant's feed)
+ *  A NULL db tenant resolves to defaultTenantId, matching the connect-time derivation. */
+export function sseUserStateInvalid(
+  connectTenantId: string | undefined,
+  dbUser: { id?: string; isActive?: boolean | null; tenantId?: string | null } | null | undefined,
+  defaultTenantId: string,
+): boolean {
+  if (!dbUser) return true;                       // deleted
+  if (dbUser.isActive === false) return true;     // suspended
+  const currentTenant = dbUser.tenantId || defaultTenantId;
+  if (connectTenantId && currentTenant !== connectTenantId) return true; // re-tenanted
+  return false;
+}
 
 /** Re-check an SSE stream's backing session, then branch. Calls onValid when the
  *  session still exists and (if a connect-time userId was captured) still maps to the
- *  same user; onInvalid when it's gone / no longer authenticated / user changed. With
- *  no recoverable session id or store (e.g. dev without a session store) it can't
- *  revalidate, so it fails OPEN to onValid — matching the WS path, which no-ops the
- *  same case. A transient store error also keeps the stream open (don't drop on a blip). */
+ *  same user; onInvalid when it's gone / no longer authenticated / user changed. When
+ *  auth carries { getUser, userId, tenantId } it ALSO re-derives the user's current
+ *  active-status + tenant from the DB and drops on suspend / re-tenant (parity with
+ *  the WS revalidateSession). With no recoverable session id or store (e.g. dev without
+ *  a session store) it can't revalidate, so it fails OPEN to onValid — matching the WS
+ *  path, which no-ops the same case. A transient store OR db error also keeps the stream
+ *  open (don't drop on a blip). */
 export function withSseSessionCheck(auth: SseAuth | undefined, onValid: () => void, onInvalid: () => void): void {
   const store = auth?.sessionStore, sid = auth?.sessionId;
   if (!store || !sid || typeof store.get !== "function") { onValid(); return; }
   store.get(sid, (err: any, sess: any) => {
     if (err) { onValid(); return; }                       // transient blip → keep open
     const uid = sess && (sess.user?.id || sess.nativeUserId);
-    if (!sess || !uid || (auth!.userId && uid !== auth!.userId)) onInvalid();
-    else onValid();
+    if (!sess || !uid || (auth!.userId && uid !== auth!.userId)) { onInvalid(); return; }
+    // Session still authenticates the same user. Defense-in-depth: re-derive the
+    // user's CURRENT active-status + tenant from the DB when the caller wired it in,
+    // so a suspended / re-tenanted user (whose session was NOT revoked) is dropped
+    // instead of streaming stale-privilege / cross-tenant live data until disconnect.
+    if (auth!.getUser && auth!.userId && auth!.tenantId) {
+      auth!.getUser(auth!.userId)
+        .then((dbUser) => {
+          if (sseUserStateInvalid(auth!.tenantId, dbUser, auth!.defaultTenantId || "default")) onInvalid();
+          else onValid();
+        })
+        .catch(() => { onValid(); });                     // db blip → keep open
+      return;
+    }
+    onValid();
   });
 }
 
