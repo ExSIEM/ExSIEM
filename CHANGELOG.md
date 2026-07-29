@@ -3,6 +3,34 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.675.0] - 2026-07-29
+
+### Fixed (the dark-web circuit breaker and manual-scan cooldown were per-worker, not shared)
+Fifth find from the sweep for process-local state in a multi-worker server, and the one where the code says out loud what it is supposed to do:
+
+```ts
+// ── Circuit Breaker (shared state for HIBP) ──
+let hibpConsecutiveFailures = 0;
+let hibpCircuitOpenUntil = 0;
+
+const manualScanCooldown = new Map<string, number>();
+```
+
+Neither was shared. `scanDomainNow` is reached from `POST /api/darkweb/domains/:id/scan`, so it runs on whichever of the (default 8) workers served the request:
+
+- **The cooldown bounded one manual scan per domain per minute *per worker*.** A client looping the endpoint got roughly **N scans a minute against the shared HIBP API key** — the exact abuse the comment directly above it says it exists to stop ("fired unbounded HIBP requests on the SHARED api key, tripping the module-global circuit breaker and halting the automated scan cycle for EVERY tenant"). The throttle was, in production, ~1/8th of a throttle.
+- **The breaker counted failures per worker.** Worker 3 could reach five failures and open *its* breaker while the other seven, each still at zero, kept calling HIBP — so the fleet needed ~N times as many failures to back off, and never backed off completely. The automated cycle is leader-gated and so held yet another copy, meaning the leader opening its breaker did not stop manual scans anywhere else.
+
+Two further defects in the same code, found while fixing it: the cooldown was **check-then-set with an `await db.select()` between the read and the write**, so concurrent requests on a single worker all saw the old timestamp and all proceeded; and the Map was bounded by `if (size > 10_000) clear()` — a *full* clear, so the ten-thousand-and-first domain scanned released every other domain's window at once.
+
+Both guards now live in Postgres. The breaker is a single `darkweb_provider_state` row (one external API key is one shared resource, whatever the tenant), incremented **in SQL** so two workers failing at once cannot lose an increment, and created lazily under `pg_advisory_xact_lock` — the pattern used by `backup_records` / `attack_chains` / `investigation_reports` / `breach_likelihood_scores`, so no drizzle migration on an upgraded install. The cooldown became a `last_manual_scan_at` timestamp **on the domain row it throttles** (no new table), claimed by one tenant-scoped conditional `UPDATE … WHERE last_manual_scan_at < now() - interval RETURNING id` that tests and takes the window in a single statement — closing the race as well as the per-worker split.
+
+The claim also **moved below the ownership/verification checks**. Previously it ran first, so a request rejected for the wrong tenant or an unverified domain still consumed the caller's window — and answered `DARKWEB_SCAN_COOLDOWN` where it should have answered not-found, a small existence oracle.
+
+The breaker deliberately **fails closed-as-in-permissive**: if the state row is unreadable the scan proceeds. A monitoring-database hiccup must not silently stop breach detection for every tenant, which is the failure mode this whole subsystem exists to avoid.
+
+**Test:** `tests/darkweb-shared-throttle.test.ts` drives a real Postgres, because the defect is entirely about state crossing a process boundary — two module instances stand in for two workers. 28 assertions: five failures split across the two workers open the breaker **once** (the old per-process counter needed five on *each*), a worker that never saw a failure observes it open, a success on either clears the shared count, exactly **one of eight concurrent claims** wins, the window expires and is tenant-scoped, and a rejected request does not burn it. Reverting the module fails **20 of the 28** — the test shims the removed exports with the OLD per-process semantics, a fresh closure per instance, so a revert names *which* property broke rather than dying on an undefined call. 7 new security-regression invariants; gate **1397/0**, tsc clean.
+
 ## [2.674.0] - 2026-07-28
 
 ### Fixed (the 24-hour breach-likelihood trend lived only on the leader worker)
