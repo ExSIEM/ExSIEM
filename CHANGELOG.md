@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.659.0] - 2026-07-29
+
+Round 391 — a three-lane multi-agent hunt (log parsers + Go↔Node parity, auth/RBAC/API-key scoping, UEBA/BLADE + threat-intel). Three HIGH-confidence defects, each with a revert-fails regression test.
+
+### Fixed — API-key read floor: a confused-deputy bypass exposed the raw log table (`server/apiKeyService.ts`)
+
+The API-key READ floor (`keyAllowsReadToPath`, wired in `auth.ts` for GET/HEAD) gates the raw log table under `read:logs`: a key whose explicit scope list lacks `read:logs`/`manage:search` is denied `/api/logs`. But three sibling routes return the **exact same data** — `storage.getSecurityLogs()` over the primary `security_logs` table: `GET /api/security-logs`, `GET /api/siem/security-logs` and `GET /api/audit/get-siem-logs` (both URL-rewritten to `/api/security-logs` before route auth), and `GET /api/dashboard-data/security-logs`. None were in the `read:logs` prefix list, so the read floor fell through to its lenient default (`return true`). A key scoped e.g. `["read:alerts"]` was correctly **denied** `/api/logs` yet could read the tenant's entire ingested log history via `/api/security-logs` — the granular scope was bypassable for the very data it protects. The read floor's own comment already *asserted* `/api/security-logs` was "gated by read:logs" — an intent the code did not realize, confirming an oversight rather than deliberate leniency. This is the recurring "an unmapped route falls through the coarse floor" class. Fix: add the three paths to the `read:logs` data-tier prefix list. **Behavior tightening (not a scope-contract break):** a key lacking `read:logs`/`manage:search` is now denied these routes (previously wrongly allowed); keys holding `read:logs` are unchanged.
+
+**Test:** `tests/api-key-security-logs-read-floor.test.ts` — `["read:alerts"]` denied all four path spellings; `read:logs`/`manage:search` granted; empty/null/`admin` unaffected; boundary guards (`read:logs` does not grant the distinct `/api/security-audit-logs`; `read:audit` alone does not grant `/api/security-logs`). 19 assertions; reverting fails 5. No DB.
+
+### Fixed — UEBA: the archive-creation axis of the data-staging detector was inert (`server/uebaEngine.ts`)
+
+`detectDataStaging` (MITRE T1074.001, "Local Data Staged") gated an archive event on `archivePatterns.test(msg) && /\b(creat|writ|copy|mov)\b/i.test(msg)`. The **trailing** `\b` forbids each verb stem from being the prefix of a longer word, so `\bcreat\b` never matches `create`/`created`/`creating`, `\bwrit\b` never matches `write`/`written`, and `\bmov\b` never matches `moved`/`moving` — the **only** message that ever satisfied the gate was the standalone word `copy`. Runtime-confirmed: every realistic archive log (`"created archive out.zip"`, `"user copied secrets.7z"`, `"moved dump.tar.gz"`) yielded `archiveCount = 0`. So a user zipping/raring/tarring collected data before exfiltration — a classic staging signal, often *outside* a temp directory so the separate staging-directory branch also misses it — produced no `data_staging` anomaly, no risk contribution, no UEBA feed entry. Fix: anchor only the *start* of each stem and add irregulars/synonyms (`/\b(creat|wrote|writ|copy|copie|mov|archiv|compress)/i`); still ANDed with the archive-extension test and gated by `archiveCount >= 3`, so it cannot over-fire.
+
+**Test:** `tests/ueba-data-staging-archive-verb.test.ts` — fires on 3 realistic archive-creation events (emits `T1074.001`); every dropped conjugation now counts; negative guards (archive-ext-without-verb, verb-without-archive-ext, sub-threshold) stay quiet. 16 assertions; reverting fails 13. No DB.
+
+### Fixed — Go parser: numeric JSON `severity`/`level` was under-leveled to `info` (`go-processor/internal/parser/parser.go`)
+
+Node's generic-JSON builder reads `normalizeLevel(_str(obj.level) || _str(obj.severity) || …)` and `_str` stringifies numbers, so `{"severity":9}` → `error`, `5` → `warn`, `0` → `debug`. The Go log-processor used `stringField`, which only reads **string**-typed values, silently dropping every numeric severity/level and defaulting to `info`. Since the Go firehose and the Node lane can each ingest the same line, a `severity:9` event was `error` in Node but `info` in Go — **under-alerting on any retention/alert gate keyed on level**, for a very common JSON-logger shape (Winston, GCP, many app frameworks). Fix: a `levelField()` helper that reads the field as string **or** JSON number (float64 → integer-stringified like JS `String(n)`), with the key list (`level`, `severity`, `log_level`, `s`) now mirroring Node exactly (Go previously read `loglevel`, which Node never reads, and missed `log_level`/`s`). Out-of-range/fractional numbers fall through to `info` on both lanes. Measured on the 685-line CI corpus: Go↔Node level diffs dropped 126 → 123 with zero regressions; identity-field parity harness still 0 mis-claims.
+
+**Test:** `go-processor/internal/parser/json_numeric_level_test.go` — drives the real `Parse()` dispatch: numeric severity 9/10→error, 5/4→warn, 0/1→debug, 2→info, numeric level 9→error, string `"9"`→error (regression guard), out-of-range 15→info. Reverting fails the numeric cases.
+
+Security-regression gate **1367/0**; `tsc --noEmit` clean; `go build ./...` + `go test ./internal/parser/` pass.
+
 ## [2.658.0] - 2026-07-29
 
 Round 390 — a three-lane multi-agent hunt (ExQL/search, ingest/quota/storage, incident/offense/notification). Two HIGH-confidence data-loss/data-hiding defects, each with a revert-fails regression test; the incident lane traced clean.

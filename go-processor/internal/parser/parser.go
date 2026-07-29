@@ -682,8 +682,7 @@ func parseJSON(line string) *ParsedLog {
 	if msg == "" {
 		msg = truncRunes(line, 200)
 	}
-	level := stringField(obj, "level", "severity", "loglevel")
-	level = normalizeLevel(level)
+	level := normalizeLevel(levelField(obj, "level", "severity", "log_level", "s"))
 	ip := stringField(obj, "src_ip", "source_ip", "ClientIP", "ipAddress", "callerIp")
 	// Actor-ish keys BEFORE subject/member-ish ones: audit records (GitHub
 	// et al) carry both the actor ("actor") and the affected account ("user")
@@ -1036,6 +1035,35 @@ func stringField(obj map[string]interface{}, keys ...string) string {
 			if s, ok := v.(string); ok && s != "" {
 				return s
 			}
+		}
+	}
+	return ""
+}
+
+// levelField reads a log-level field the way the Node reference (_buildGenericJsonResult
+// in logParsers.ts) does: as a string OR a JSON number. JSON numbers decode to float64,
+// and Node stringifies a numeric severity/level via _str(number) before normalizeLevel —
+// so an event carrying `"severity":9` (numeric) normalizes to error in Node. The old
+// stringField-only read dropped every numeric level/severity, under-leveling those events
+// to "info" in the Go firehose while Node leveled them error/warn/debug — a level-parity
+// break on any retention/alert gate keyed on level. Key names + order mirror Node exactly
+// (level → severity → log_level → s), including the MongoDB-style single-letter "s".
+func levelField(obj map[string]interface{}, keys ...string) string {
+	for _, k := range keys {
+		switch v := obj[k].(type) {
+		case string:
+			if v != "" {
+				return v
+			}
+		case float64:
+			// Render like JS String(number): an integral value prints with no decimal
+			// point (String(9) === "9"), which is all normalizeLevel's 0..10 buckets
+			// care about; anything else stringifies and falls through to "info" in both
+			// lanes, so the exact rendering is immaterial to the leveled outcome.
+			if v == float64(int64(v)) && v >= -1e15 && v <= 1e15 {
+				return strconv.FormatInt(int64(v), 10)
+			}
+			return strconv.FormatFloat(v, 'g', -1, 64)
 		}
 	}
 	return ""

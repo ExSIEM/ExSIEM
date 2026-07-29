@@ -408,7 +408,16 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   // Integrations / connectors / system config / SSO — stored-secret configuration.
   { prefixes: ["/api/config", "/api/settings", "/api/integrations", "/api/siem/integrations", "/api/connectors", "/api/sso", "/api/sso-config"], scopes: ["read:config", "manage:config"] },
   // ── Data surface (granular read scopes are now enforced, not cosmetic) ──────
-  { prefixes: ["/api/logs", "/api/search", "/api/siem/logs", "/api/siem/search", "/api/live-tail", "/api/livetail", "/api/log-search"], scopes: ["read:logs", "manage:search"] },
+  // `/api/security-logs` (+ its aliases /api/siem/security-logs, /api/audit/get-siem-logs
+  // which the URL rewriter maps to /api/security-logs) and /api/dashboard-data/security-logs
+  // all return getSecurityLogs() — the SAME security_logs table /api/logs serves. They were
+  // NOT in this prefix list, so they fell through to the lenient default below: a key scoped
+  // e.g. ["read:alerts"] was correctly DENIED /api/logs yet could read the identical raw log
+  // data via /api/security-logs — a confused-deputy read that made read:logs bypassable for
+  // the very data it protects. (The audit rule above intentionally does NOT capture
+  // /api/security-logs — the `pre + "/"` boundary keeps /api/security from matching it — so
+  // it must be gated HERE, under read:logs, exactly as the audit-rule comment asserts.)
+  { prefixes: ["/api/logs", "/api/search", "/api/siem/logs", "/api/siem/search", "/api/live-tail", "/api/livetail", "/api/log-search", "/api/security-logs", "/api/siem/security-logs", "/api/dashboard-data/security-logs"], scopes: ["read:logs", "manage:search"] },
   { prefixes: ["/api/alerts", "/api/siem/alerts"], scopes: ["read:alerts"] },
   { prefixes: ["/api/offenses", "/api/siem/offenses"], scopes: ["read:offenses"] },
   { prefixes: ["/api/cases", "/api/siem/cases"], scopes: ["read:cases"] },

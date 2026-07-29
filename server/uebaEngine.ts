@@ -1766,7 +1766,16 @@ function detectDataStaging(tenantId: string, logs: any[]): DetectedAnomaly[] {
   for (const l of logs) {
     if (!l.user || !l.message) continue;
     const isStaging = stagingPatterns.test(l.message);
-    const isArchive = archivePatterns.test(l.message) && /\b(creat|writ|copy|mov)\b/i.test(l.message);
+    // Verb stems are PREFIXES — a trailing `\b` was fatal: `\bcreat\b` never
+    // matches "create"/"created"/"creating" (the 't' is mid-word), `\bwrit\b`
+    // never matches "write"/"written", `\bmov\b` never matches "moved"/"moving",
+    // so the ONLY thing that ever matched was the exact word "copy". The whole
+    // archive-staging axis of this T1074 detector (attackers zip/rar/tar collected
+    // data before exfil, frequently OUTSIDE a temp dir so the staging-path branch
+    // misses it) was therefore inert. Anchor only the start of each stem so real
+    // conjugations match; still gated by the archive-extension test above and the
+    // ≥3 count below, so broadening the verb can't fire on everything.
+    const isArchive = archivePatterns.test(l.message) && /\b(creat|wrote|writ|copy|copie|mov|archiv|compress)/i.test(l.message);
     if (!isStaging && !isArchive) continue;
     if (!byUser.has(l.user)) byUser.set(l.user, { stagingCount: 0, archiveCount: 0, logs: [] });
     const u = byUser.get(l.user)!;
