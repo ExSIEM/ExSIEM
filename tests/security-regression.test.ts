@@ -365,6 +365,43 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "autonomousInvestigator.ts: a 'running' row must age out, so a worker killed mid-investigation cannot wedge the trigger forever");
 }
 
+// ── 25d. Remote detection content must not fire without human review ──────────
+{
+  const dch = stripComments(read("server/detectionContentHub.ts"));
+  const si = stripComments(read("server/sigmaImporter.ts"));
+  const dcr = stripComments(read("server/detectionContentRoutes.ts"));
+  // A correlation rule is EXECUTABLE content: it creates alerts, which drive
+  // offenses, notifications and SOAR playbooks. Anything pulled from the internet
+  // on a timer must be reviewed before it can fire, so the scheduled path imports
+  // disabled and the opt-in is explicit and per-source.
+  ok(/isEnabled: source\.autoEnableRules === true/.test(dch),
+    "detectionContentHub.ts: scheduled imports must inherit the source's explicit opt-in, not default to enabled");
+  ok(/auto_enable_rules BOOLEAN NOT NULL DEFAULT FALSE/.test(dch),
+    "detectionContentHub.ts: autoEnableRules must default FALSE in the schema, so a source added without thought imports inert rules");
+  ok(/isEnabled: options\.isEnabled !== false/.test(si),
+    "sigmaImporter.ts: the enabled state must be caller-controlled (the interactive paste path stays enabled; the scheduled path does not)");
+  ok(/autoEnableRules: z\.boolean\(\)\.default\(false\)/.test(dcr),
+    "detectionContentRoutes.ts: the API default for autoEnableRules must be false");
+  // Provenance: community detections carry per-rule licences that are not all
+  // mutually compatible, and content is imported at runtime rather than vendored.
+  ok(/if \(options\.provenance\) ruleLogic\.provenance = options\.provenance;/.test(si),
+    "sigmaImporter.ts: an imported rule must record its provenance (source + licence), so redistribution terms stay answerable");
+  ok(/licence: source\.licence \?\? null/.test(dch),
+    "detectionContentHub.ts: the source's licence must travel onto each imported rule");
+  // The source URL is operator-supplied and fetched BY THE SERVER.
+  ok(/if \(!isAllowedFetchUrl\(source\.url\)\)/.test(dch),
+    "detectionContentHub.ts: the source URL must be SSRF-checked at POLL time, not only when added (DNS can change afterwards)");
+  ok(/if \(!isAllowedFetchUrl\(src\.url\)\)/.test(dch),
+    "detectionContentHub.ts: …and rejected at write time too, so a bad URL fails where the operator can see it");
+  ok(/SOURCE_MAX_BYTES/.test(dch) && /Source body exceeds/.test(dch),
+    "detectionContentHub.ts: the fetch must be byte-budgeted so a hostile endpoint cannot exhaust memory");
+  // The stored credential must not come back out.
+  ok(/apiKey \? encryptField\(src\.apiKey\)/.test(dch),
+    "detectionContentHub.ts: a source credential must be encrypted at rest");
+  ok(/const \{ apiKey, \.\.\.rest \} = s;/.test(dch) && /toSafeSource/.test(dcr),
+    "detectionContentHub.ts: …and stripped before a source is returned over the API");
+}
+
 // ── 26. Alert-email dispatch must HTML-escape (route through sendEmailNotification) ──
 {
   const rp = stripComments(read("server/realtimePipeline.ts"));

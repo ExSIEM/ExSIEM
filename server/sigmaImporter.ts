@@ -704,9 +704,39 @@ function extractMitreTactics(tags?: string[]): string[] {
 /**
  * Convert a parsed SigmaRule to an ExSIEM InsertCorrelationRule.
  */
+/**
+ * Provenance recorded on a rule imported from a remote content source, so
+ * "where did this rule come from, and under what licence" stays answerable.
+ * Community detections carry per-rule licences that are not all mutually
+ * compatible, and content is imported at runtime into the operator's database
+ * rather than vendored into this repository.
+ */
+export interface SigmaImportProvenance {
+  sourceId: string;
+  sourceName: string;
+  sourceUrl: string;
+  licence: string | null;
+  importedAt: string;
+}
+
+export interface SigmaImportOptions {
+  /**
+   * Whether imported rules are live immediately.
+   *
+   * Defaults to TRUE, preserving the interactive POST /api/sigma/import path: a
+   * person pasting a rule is a deliberate act. The scheduled remote-source path
+   * (detectionContentHub) passes FALSE — a correlation rule is executable
+   * content that creates alerts, offenses and SOAR runs, so anything pulled from
+   * the internet on a timer must be reviewed by a human before it can fire.
+   */
+  isEnabled?: boolean;
+  provenance?: SigmaImportProvenance;
+}
+
 export function convertSigmaToCorrelationRule(
   sigma: SigmaRule,
-  tenantId: string
+  tenantId: string,
+  options: SigmaImportOptions = {}
 ): InsertCorrelationRule {
   const detection = (sigma.detection ?? {}) as Record<string, unknown>;
   const conditions = parseDetection(detection);
@@ -727,12 +757,13 @@ export function convertSigmaToCorrelationRule(
     falsepositives: sigma.falsepositives ?? [],
     tags: sigma.tags ?? [],
   };
+  if (options.provenance) ruleLogic.provenance = options.provenance;
 
   return {
     tenantId,
     name: sigma.title,
     description: sigma.description ?? `Imported from SigmaHQ: ${sigma.title}`,
-    isEnabled: true,
+    isEnabled: options.isEnabled !== false,
     ruleType: 'pattern_match',
     conditions: conditions as unknown as any[],
     ruleLogic: ruleLogic as unknown as any,
@@ -754,7 +785,8 @@ export function convertSigmaToCorrelationRule(
  */
 export async function importSigmaRules(
   yamlText: string,
-  tenantId: string
+  tenantId: string,
+  options: SigmaImportOptions = {}
 ): Promise<{ imported: number; skipped: number; errors: string[] }> {
   const result = { imported: 0, skipped: 0, errors: [] as string[] };
 
@@ -808,7 +840,7 @@ export async function importSigmaRules(
         continue;
       }
       seenKeys.add(key);
-      toInsert.push(convertSigmaToCorrelationRule(sigma, tenantId));
+      toInsert.push(convertSigmaToCorrelationRule(sigma, tenantId, options));
     } catch (err: any) {
       result.errors.push(`Rule "${sigma.title}": ${err.message}`);
     }

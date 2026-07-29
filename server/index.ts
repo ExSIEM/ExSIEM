@@ -45,6 +45,8 @@ import { startCustomParserRefresh, tryCustomParsers, isBuiltInOverridden } from 
 import { setCustomParserHook } from "./logParsers";
 import { startCausalityEngine } from "./causalityEngine";
 import { startThreatIntelHub } from "./threatIntelHub";
+import { startDetectionContentHub } from "./detectionContentHub";
+import { registerDetectionContentRoutes } from "./detectionContentRoutes";
 import { db, warmupPool } from "./db";
 import { storage } from "./storage";
 import * as schema from "../shared/schema";
@@ -185,12 +187,13 @@ async function stopSingletonEngines(): Promise<void> {
   for (const h of _staggerTimers.splice(0)) { try { clearTimeout(h); } catch { /* noop */ } }
   const mod = async (p: string): Promise<any> => { try { return await import(p); } catch { return {}; } };
   const [
-    causality, threatIntel, savedSearch, ueba, darkWeb, retention,
+    causality, threatIntel, savedSearch, detectionContent, ueba, darkWeb, retention,
     alertStitch, tiering, artifact, maintenance, assetDisc, assetRisk,
     attackChain, federated, community, supplyChain, zeroTrust, nodeReg,
     fleet, update, breach, enrichment, rollup, distinctRollup,
   ] = await Promise.all([
     mod("./causalityEngine"), mod("./threatIntelHub"), mod("./savedSearches"),
+    mod("./detectionContentHub"),
     mod("./uebaEngine"), mod("./darkWebMonitor"), mod("./retentionEngine"),
     mod("./alertStitchingEngine"), mod("./storageTieringEngine"), mod("./artifactLifecycle"),
     mod("./maintenanceMonitor"), mod("./assetDiscovery"), mod("./assetRiskEngine"),
@@ -239,6 +242,7 @@ async function stopSingletonEngines(): Promise<void> {
     ["sourceHealthMonitor",  () => stopSourceHealthMonitor()],
     ["detectionValidation",  () => stopDetectionValidation()],
     ["threatIntelHub",       () => threatIntel.stopThreatIntelHub?.()],
+    ["detectionContentHub",  () => detectionContent.stopDetectionContentHub?.()],
     ["causalityEngine",      () => causality.stopCausalityEngine?.()],
   ];
   for (const [name, stop] of stops) {
@@ -479,6 +483,9 @@ async function startServer(): Promise<void> {
   // Cluster node registry routes must be registered BEFORE registerRoutes so the
   // unauthenticated heartbeat/register/forward endpoints are not shadowed by the
   // app.use('/api', isAuthenticated, ...) middleware registered inside registerRoutes.
+  // Detection content source management (list/add/remove/poll-now).
+  registerDetectionContentRoutes(app);
+
   registerNodeRegistryRoutes(app);
 
   const server = await registerRoutes(app);
@@ -761,6 +768,12 @@ async function startServer(): Promise<void> {
       // Start threat intelligence hub (IOC feed polling + log correlation, 30-min cycle)
       _stagger(() => startThreatIntelHub());
 
+      // Detection content sources (community Sigma packs). Leader-gated like the
+      // threat-intel hub: it polls remote sources and writes shared correlation
+      // rules, so running it per-worker would poll each source N times and race
+      // the same inserts.
+      _stagger(() => startDetectionContentHub());
+
       // Start source health monitor (detects silent/dead log sources, 5-min cycle)
       _stagger(() => startSourceHealthMonitor());
 
@@ -967,6 +980,7 @@ async function startServer(): Promise<void> {
       const { stopCustomParserRefresh } = await import("./customParserEngine");
       const { stopCausalityEngine } = await import("./causalityEngine");
       const { stopThreatIntelHub } = await import("./threatIntelHub");
+      const { stopDetectionContentHub } = await import("./detectionContentHub");
       const { stopSavedSearchScheduler } = await import("./savedSearches");
 
       const engineStops: Array<[string, () => void]> = [
@@ -979,6 +993,7 @@ async function startServer(): Promise<void> {
         ["customParserRefresh", stopCustomParserRefresh],
         ["causalityEngine",   stopCausalityEngine],
         ["threatIntelHub",    stopThreatIntelHub],
+        ["detectionContentHub", stopDetectionContentHub],
         ["sourceHealthMonitor", stopSourceHealthMonitor],
         ["detectionValidation", stopDetectionValidation],
         ["cloudApiPoller",    stopCloudApiPoller],
