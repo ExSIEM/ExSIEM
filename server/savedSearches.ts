@@ -52,6 +52,26 @@ export async function ensureCacheColumns(): Promise<void> {
   }
 }
 
+/**
+ * Coerce a request-supplied alertMinResults into a bounded positive integer.
+ *
+ * The alert threshold ("fire when the scheduled search returns >= N rows") binds
+ * into an int column and gates alert firing. The route previously gated it with
+ * `Number.isFinite(alertMinResults)` on the RAW body value — but Number.isFinite
+ * does NOT coerce, so a string threshold ("100") — which arrives via
+ * application/x-www-form-urlencoded (express.urlencoded is enabled) or any JSON
+ * client that serialises the number as a string — returned false and the value
+ * silently fell back to 1. Effect: a search meant to alert only at >=100 results
+ * instead alerts on the FIRST matching row (alert-storm) and the analyst's
+ * configured threshold is silently discarded. Mirror the hunt-workbench sibling
+ * (coerceAlertThreshold), which does Number(v) first, so string/number/float all
+ * coerce to the same bounded integer.
+ */
+export function coerceAlertMinResults(v: any): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(1, Math.min(100_000, Math.floor(n))) : 1;
+}
+
 // ── Types ────────────────────────────────────────────────────────────────────
 
 export interface SavedSearch {
@@ -204,21 +224,30 @@ export async function runSavedSearch(id: string, tenantId?: string): Promise<Run
   // can serve dashboard pins in O(1) instead of re-running ExQL.
   // Cap rows so a 100k-row result doesn't bloat the row.
   await ensureCacheColumns();
-  const cachedRows = (result.success && Array.isArray(result.rows))
-    ? result.rows.slice(0, CACHED_RESULT_MAX_ROWS)
-    : null;
 
-  // Persist execution stats + cache to DB
-  await db.update(savedSearchesTable).set({
+  // Persist execution stats always; the materialised CACHE only on a SUCCESSFUL
+  // run. executeExQL returns a graceful { success:false, totalCount:0, rows:[] }
+  // on a transient failure (parse error, tier timeout, …) rather than throwing,
+  // so unconditionally writing cachedRows/cachedTotalCount/cachedAt would clobber
+  // the last-good materialised result with an empty set stamped cachedAt=now —
+  // and the /cached endpoint would then serve `cached:true` with 0 rows, silently
+  // blanking a pinned dashboard until the next healthy run. Keep the prior cache
+  // intact across a failed refresh; only overwrite it with real, complete data.
+  const setValues: Record<string, any> = {
     lastRunAt: new Date(),
     lastRunResults: result.totalCount,
     lastRunMs: duration,
     runCount: sql`${savedSearchesTable.runCount} + 1`,
-    cachedRows: cachedRows as any,
-    cachedTotalCount: result.totalCount ?? null,
-    cachedAt: new Date(),
     updatedAt: new Date(),
-  }).where(eq(savedSearchesTable.id, id));
+  };
+  if (result.success) {
+    setValues.cachedRows = (Array.isArray(result.rows)
+      ? result.rows.slice(0, CACHED_RESULT_MAX_ROWS)
+      : []) as any;
+    setValues.cachedTotalCount = result.totalCount ?? null;
+    setValues.cachedAt = new Date();
+  }
+  await db.update(savedSearchesTable).set(setValues).where(eq(savedSearchesTable.id, id));
 
   let alertCreated = false;
 

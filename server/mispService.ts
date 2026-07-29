@@ -377,9 +377,22 @@ export class MispService {
       ? threatLevelMapping[attribute.Event.threat_level_id] || 'medium'
       : 'medium';
 
+    // Normalize a Domain IOC's stored value so it can actually match. MISP domain
+    // attributes may carry a leading "*." wildcard (isUnsafeIocValue already
+    // anticipates this — it strips "^\*\." before its poison check) or a trailing
+    // "." (FQDN root). Stored verbatim, "*.evil.com" / "evil.com." never
+    // string-equals a log host, so the indicator would silently never fire in the
+    // live matcher or the backfill correlator — an imported known-bad zone that
+    // detects nothing. Strip the wildcard/trailing dot (Domain only; a URL value
+    // is a full URL and matched differently); the live matcher (matchDomainIocs)
+    // then covers the whole zone including subdomains.
+    const iocValue = iocType === 'Domain' && typeof attribute.value === 'string'
+      ? attribute.value.trim().replace(/^\*\./, '').replace(/\.$/, '')
+      : attribute.value;
+
     return {
       type: iocType,
-      value: attribute.value,
+      value: iocValue,
       confidence: attribute.to_ids ? 90 : 70, // Higher confidence for to_ids attributes
       source: 'MISP',
       description: attribute.comment || `${eventInfo} (${attribute.type})`,

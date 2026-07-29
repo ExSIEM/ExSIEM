@@ -1039,10 +1039,19 @@ export async function getStorageTierStats(tenantId: string): Promise<{
   // "integer out of range". A busy tenant easily exceeds that over the
   // cold-tier retention window. bigint comes back as a string, so read
   // every count through Number() (as sizeBytes already does).
+  // Count NULL storage_tier as HOT, matching the rest of the lifecycle: the
+  // schema default is 'hot', ingest (COPY/unnest) writes 'hot' explicitly, and
+  // transitionHotToWarm moves rows WHERE storage_tier = 'hot' OR storage_tier IS
+  // NULL. A NULL-tier row (legacy/batch residue the engine deliberately defends
+  // against — the original CRITICAL storage_tier lifecycle bug) is therefore a
+  // hot row. Counting only storage_tier = 'hot' made every such row invisible to
+  // the storage dashboard's tier stats — the same NULL-invisibility class as that
+  // bug, re-surfacing in the cost/size accounting path: hot under-reported, so
+  // capacity/cost projections built on these counts under-count silently.
   const hotStats = await db.select({
     count: sql<number>`count(*)::bigint`,
     oldest: sql<string>`min(timestamp)`,
-  }).from(securityLogs).where(and(eq(securityLogs.tenantId, tenantId), eq(securityLogs.storageTier, "hot")));
+  }).from(securityLogs).where(and(eq(securityLogs.tenantId, tenantId), sql`(${securityLogs.storageTier} = 'hot' OR ${securityLogs.storageTier} IS NULL)`));
 
   const warmStats = await db.select({
     count: sql<number>`count(*)::bigint`,

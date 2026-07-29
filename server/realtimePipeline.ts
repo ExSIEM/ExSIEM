@@ -461,6 +461,35 @@ export function extractLogDomains(log: any): string[] {
   return Array.from(out);
 }
 
+// Resolve which Domain-side IOC hit (if any) to fire for ONE log. A Domain IOC
+// covers the domain AND its subdomains: a log host `c2.evil.com` must match the
+// known-bad indicator `evil.com`. The live matcher previously did an exact
+// Map.get on the full extracted host only (`lookupIoc(tenantId, dom)`), so an
+// attacker beaconing to ANY subdomain of a known-bad zone never fired a
+// real-time alert — even though the threatIntelHub backfill matcher
+// (domainBoundaryMatch) already treats a label-aligned dotted suffix as a match,
+// and every threat-intel norm treats a domain indicator as covering its zone.
+// Mirror the backfill here: for each extracted host, test the host and each
+// parent suffix down to two labels against the cache. Suffixes are label-aligned
+// by construction, so `evil.com` matches `c2.evil.com` but NOT `notevil.com`
+// (whose only suffixes are `notevil.com` / `com`) and NOT `evil.com.attacker.net`
+// (suffixes `…attacker.net` / `attacker.net` / `net`). Returns at most ONE hit
+// per log (first matching host, then its longest→shortest suffixes), preserving
+// the prior one-domain-alert-per-log behavior; `hitValue` is the host exactly as
+// it appeared in the log, while the IOC's own stored value drives dedup/count.
+// Exported for tests/ioc-domain-subdomain-match.test.ts.
+export function matchDomainIocs(tenantId: string, log: any): { hitValue: string; ioc: CachedIOC } | null {
+  for (const host of extractLogDomains(log)) {
+    const labels = host.split(".");
+    for (let i = 0; i + 2 <= labels.length; i++) {
+      const cand = labels.slice(i).join(".");
+      const ioc = lookupIoc(tenantId, cand);
+      if (ioc) return { hitValue: host, ioc };
+    }
+  }
+  return null;
+}
+
 // Raise a deduped IOC-match alert. Shared by IP and Domain matching. The
 // fingerprint dedup buckets on the LOG's timestamp (not processing time) so the
 // streaming and batch paths (or two workers) can't straddle a window boundary
@@ -1633,12 +1662,14 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
       for (const hit of matchIpIocs(tenantId, srcIp, dstIp)) {
         fireIocAlert(log, tenantId, hit.hitValue, "IP", hit.ioc);
       }
-      // Domain IOC matching (only when the cache actually holds domains).
+      // Domain IOC matching (only when the cache actually holds domains). A
+      // Domain IOC matches the host AND any of its subdomains (matchDomainIocs
+      // walks parent suffixes), mirroring the threatIntelHub backfill matcher —
+      // the exact-only lookup here previously missed every subdomain of a
+      // known-bad zone.
       if (iocCacheHasDomains) {
-        for (const dom of extractLogDomains(log)) {
-          const domIoc = lookupIoc(tenantId, dom);
-          if (domIoc) { fireIocAlert(log, tenantId, dom, "Domain", domIoc); break; }
-        }
+        const domHit = matchDomainIocs(tenantId, log);
+        if (domHit) fireIocAlert(log, tenantId, domHit.hitValue, "Domain", domHit.ioc);
       }
     }
   }

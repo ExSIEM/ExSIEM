@@ -151,7 +151,7 @@ import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, 
 import { detectHardware } from './hardwareDetector';
 import { autoDiscoverLocalAi, probeAnyEndpoint, registerDiscoveredModels } from './localAiDiscovery';
 import { getFeeds as tiGetFeeds, addFeed as tiAddFeed, removeFeed as tiRemoveFeed, runThreatIntelCycle } from './threatIntelHub';
-import { listSavedSearches, getSavedSearch, createSavedSearch, updateSavedSearch, deleteSavedSearch, runSavedSearch } from './savedSearches';
+import { listSavedSearches, getSavedSearch, createSavedSearch, updateSavedSearch, deleteSavedSearch, runSavedSearch, coerceAlertMinResults } from './savedSearches';
 import { getIpReputation, batchIpReputation } from './ipReputationEngine';
 import { enrichIndicator, getEnrichment, getEnrichmentStats, startEnrichmentWorker } from './iocEnrichmentService';
 import { computeIpBaseline, detectNetworkAnomalies, getTopActiveIps } from './networkBaseline';
@@ -12718,7 +12718,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         isEnabled: isEnabled !== false,
         alertOnResults: !!alertOnResults,
         alertSeverity: sev,
-        alertMinResults: Number.isFinite(alertMinResults) ? Math.max(1, Math.min(100000, Number(alertMinResults))) : 1,
+        alertMinResults: alertMinResults === undefined ? 1 : coerceAlertMinResults(alertMinResults),
         tags: Array.isArray(tags) ? tags.slice(0, 50).map((t: any) => String(t).slice(0, 100)) : [],
         createdBy: (req as any).user?.claims?.sub,
       });
@@ -12758,7 +12758,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (isEnabled !== undefined)       patch.isEnabled = !!isEnabled;
       if (alertOnResults !== undefined)  patch.alertOnResults = !!alertOnResults;
       if (alertSeverity !== undefined && ["critical","high","medium","low"].includes(alertSeverity)) patch.alertSeverity = alertSeverity;
-      if (alertMinResults !== undefined && Number.isFinite(alertMinResults))   patch.alertMinResults = Math.max(1, Math.min(100000, Number(alertMinResults)));
+      if (alertMinResults !== undefined)   patch.alertMinResults = coerceAlertMinResults(alertMinResults);
       if (Array.isArray(tags))           patch.tags = tags.slice(0, 50).map((t: any) => String(t).slice(0, 100));
       const updated = await updateSavedSearch(String(req.params.id), patch, tenantId);
       if (!updated) return res.status(404).json({ message: "Saved search not found" });
