@@ -3,6 +3,31 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.676.0] - 2026-07-29
+
+### Changed (ExSIEM stopped naming itself as its own vendor; product and vendor identity are now pinned)
+**ExSIEM** names the software. **Stump Industries, LLC** names the company that publishes it. Those are two different things, and every field that wanted the second one had the first.
+
+The vendor appeared in exactly one file in the repository — `LICENSE` — while each interchange field whose spec reads *"the organisation that makes this product"* carried the **product** name:
+
+```ts
+product: { name: "ExSIEM", vendor_name: "ExSIEM" }      // OCSF metadata.product
+["CEF:0", "ExSIEM", "ExSIEM", "1.0", …]                 // CEF Device Vendor | Device Product
+["LEEF:1.0", "ExSIEM", "ExSIEM", "1.0", …]              // LEEF Vendor | Product
+```
+
+So every detection forwarded to ArcSight, QRadar, Splunk or an OCSF lake announced ExSIEM as its own vendor. Alongside that: the UI footer read `© {year} ExSIEM. All rights reserved.` — a *product* asserting copyright rather than a legal entity — the Free Software Notice users are asked to accept named no copyright holder at all, and `package.json` carried no `author`, `description`, `repository` or `homepage`.
+
+New **`shared/brand.ts`** is the single place either name is written, read by the client bundle, the server and the tests. The copyright range is **pinned to `LICENSE`** rather than to the wall clock — a copyright notice states when a work was published, so it must not silently advance on New Year's Day in one file and not another — and an invariant asserts the notice string appears verbatim in `LICENSE`, so extending the range means editing both.
+
+Wired through: OCSF `vendor_name`, the CEF **Device Vendor** and LEEF **Vendor** header fields (escaped through the existing header escapers like any other field, even though neither constant contains a delimiter today), the UI footer copyright, the Free Software Notice, the HTML `author`/`copyright` meta, `package.json` identity keys, and the vendor attribution in README / LICENSING / CONTRIBUTING / SECURITY.
+
+> **⚠️ Downstream-visible.** The CEF/LEEF/OCSF vendor fields are read by receiving systems. A rule or index keyed on `deviceVendor=ExSIEM` (CEF), the LEEF `Vendor` field, or OCSF `metadata.product.vendor_name` must key on the **product** field instead — `deviceProduct` / `product.name`, which still read `ExSIEM`. The vendor field is the correct home for the company name, but this is a wire-visible change and is called out here rather than buried.
+
+**Deliberately unchanged**, having checked each one: `EULA_VERSION` stays at `2.0`, because acceptance is keyed on that string alone (`users.eula_version`) and a bump would re-prompt every existing user — naming the copyright holder adds no term, it supplies the attribution GPLv2 §1 expects a distributed copy to carry. And the product-name surfaces are correct as they stand: the TOTP issuer, the PWA title, the agent service name, the `platform_name` white-label default and the backup manifest all name the *software*.
+
+**Test:** `tests/brand-identity.test.ts` — 44 assertions. The two names are distinct (a vendor field holding the product name fails here); the copyright is pinned to `LICENSE` and degrades sanely for a year before first publication, a far-future year, and `NaN`; each surface carries the right one of the two; a **rendered** CEF/LEEF/OCSF record really emits the company in the vendor slot, because the static checks alone could be satisfied by dead code; and no file re-types either name behind the constants' back. Reverting the five source files fails **15 of the 44**. 8 new security-regression invariants; gate **1407/0**, tsc clean, client bundle builds.
+
 ## [2.675.0] - 2026-07-29
 
 ### Fixed (the dark-web circuit breaker and manual-scan cooldown were per-worker, not shared)
