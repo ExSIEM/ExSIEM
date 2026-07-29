@@ -1370,7 +1370,16 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
     case "not_in_referenceset": return !referenceSetHas(String((log as any).tenantId ?? ""), cond.value.toLowerCase().trim(), lower);
     case "exists":        return raw !== undefined && raw !== null && raw !== "";
     case "not_exists":    return raw === undefined || raw === null || raw === "";
-    default:              return lower.includes(condLower);
+    // Unknown operator (author typo / not-yet-wired op) MUST fail closed here to
+    // agree with compileRule's default case (which pushes () => false). This
+    // interpreted path is the threshold-window recount (fireIfThresholdMet →
+    // evaluateRule) and the documented fallback matcher when rule.match is absent;
+    // the old `lower.includes(condLower)` aliased an unknown op to a field-`contains`,
+    // so a rule the compiled matcher treats as inert would COUNT/MATCH here — the exact
+    // compile-vs-evaluate divergence the invariant above forbids (a positive alias
+    // over-counts the window → spurious offense; a negation typo like "not-contains"
+    // matches every log). Fail closed: an unknown op never matches on either path.
+    default:              return false;
   }
 }
 

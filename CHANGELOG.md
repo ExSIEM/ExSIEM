@@ -3,6 +3,40 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.657.0] - 2026-07-29
+
+Round 389 — a three-lane multi-agent hunt (SOAR execution runtime, correlation/Sigma engine, vuln/asset/CVSS + NetFlow). Four verified defects, each with a revert-fails regression test.
+
+### Fixed — SOAR: two containment actions reported success on a no-op (`server/soarEngine.ts`)
+
+Both are the same class: an executor that performs no work but still reports success, so an automated response *looks* applied while nothing happened.
+
+- **`tag_entity` swallowed a zero-row UPDATE.** The tag UPDATE is scoped `WHERE id=$entityId AND tenant_id=$tenant` against the alerts **or** offenses table. When the target row does not exist for that tenant/type — a stale/deleted entity, an id left as an unresolved `{{token}}`, a cross-tenant id, or (the common case) an **offense-triggered playbook whose `tag_entity` kept the DEFAULT `entityType:"alert"`** so the offense id is matched against the alerts table — the UPDATE affects **0 rows but does not throw**, and the step reported `{action:"tagged"}` success. An audit/legal tag (`legal-hold-do-not-delete`, `compliance-incident-under-review`) therefore read as applied while the entity stayed **untagged and purgeable**. Root cause: the result `rowCount` was never inspected, and an unsupported `entityType` also silently no-op'd. Fix: capture `rowCount`, throw on a 0-row tag, and reject unknown entityTypes. A matched row is always updated (the tag append is unconditional), so `rowCount>0` iff the entity genuinely exists — the fix never false-fails a legitimate tag.
+- **`isolate_host` reported success while isolating `undefined`.** When neither the resolved config host nor `triggerData.hostname` yielded a target, it returned `host_isolation_requested for undefined` as a *successful* containment step (its sibling `block_ip` already threw `"No IP address specified"`). Fix: throw `"No host specified for isolate_host"` when the host is missing or an unresolved `{{token}}`.
+
+**Test:** `tests/soar-tag-isolate-noop.test.ts` — drives the real `executePlaybook` against live Postgres and asserts the DB outcome (10 assertions): ghost-id tag fails, offense-as-`alert`-default fails, unsupported entityType fails, real alert/offense tags succeed *and the tag actually lands*, isolate-no-host / unresolved-token fail, a resolvable host isolates the right host. Passes 10/10; reverting the fix fails 5/10.
+
+### Fixed — correlation: unknown-operator matcher diverged from the compiler (`server/realtimePipeline.ts`)
+
+`compileRule`'s default (unknown-operator) case fails **closed** — it warns once and pushes `() => false`. The interpreted `evaluateCondition` default did `return lower.includes(condLower)`, silently aliasing an unknown operator to a field-`contains`. The two switches otherwise handle an identical set of 20 operators with matching semantics; this default was the only divergent path — a direct violation of the documented invariant that the interpreted path must agree with the compiled one. `evaluateCondition` is the threshold-window recount (`fireIfThresholdMet → evaluateRule`) and the documented fallback matcher when `rule.match` is absent, so a positive-op author typo would **over-count the window** (spurious offense with unrelated evidence) and a negation typo like `not-contains` would match **every** log. Latent today (the compiled matcher gates every fire and fails closed, so the recount only runs after a trigger whose operators are all known), but a real regression vector: it resurrects exactly the false-positive-storm behavior `compileRule` was already fixed to prevent. Fix: default `→ return false` on both paths.
+
+**Test:** `tests/detection-unknown-operator.test.ts` extended with a source-invariant section for the interpreted path (+2 assertions). 18 passed; reverting the fix fails 16/2.
+
+### Fixed — NetFlow: horizontal-scan detector was blind to actual horizontal scans (`server/netflowCollector.ts`)
+
+The `horizontal-scan` tag in `computeThreatScore` fired only when one source hit `dstPorts.size >= 5 && dstHosts.size >= 5` — a *block* scan (many ports × many hosts). A true horizontal scan sweeps a **single service port across many hosts** (e.g. probing tcp/445 or tcp/22 across a /24 — the single most common recon technique), so `dstPorts.size == 1`. That case matched **neither** the vertical port-scan branch (needs ≥15 ports) nor the horizontal-scan branch, and produced **zero** detection signal. Since the NetFlow collector is the primary flow-based scan detector (agent netmon does per-host beaconing, not network-wide sweeps), classic subnet reconnaissance — a lateral-movement precursor — went completely unscored. Fix: a dedicated internal-fan-out branch `else if (tracker.intHosts.size >= 15)` where `intHosts` counts only distinct **RFC1918** destinations, so a subnet sweep scores while normal high-fanout browsing (a browser opening ≥15 external CDN hosts on 443) stays quiet. The legacy block-scan and vertical port-scan branches are unchanged.
+
+**Test:** `tests/netflow-horizontal-scan.test.ts` (7 assertions) — single-port and two-port internal sweeps fire; external browsing and low fan-out stay quiet; block-scan and vertical port-scan still behave. Reverting fails the two single-port-sweep assertions.
+
+### Verified clean (traced against source, no change)
+
+- **CVSS v3.0/3.1 base-score math** (`parseCvssBaseScore`): every constant (AV/AC/PR/UI/CIA weights, scope-changed 1.08 and `^13`/`^15` exponents, 6.42/7.52/8.22 coefficients, Appendix-A roundup) matches the first.org spec; tested against 6 published reference vectors (9.8, 7.8, 5.9, 10.0, 9.9, 9.1). Severity bucketing correct.
+- **Sigma modifiers** (`|contains/|all/|re/|startswith/|endswith`, `*`/`?` globs, OR-collapse, long-literal-list → `contains_any`) consistent with the engine; unsupported modifiers (`|cidr`, `|base64`, `|windash`, `|gt/|lt`) fail loud into `errors[]` by design.
+- **Vuln ingest/dedup/reconcile**, **asset discovery/merge**, **asset risk scoring**, and the rest of the NetFlow parse/aggregation surface — reviewed against source, clean.
+- The SOAR engine's other executors (`condition`, `block_ip` variants, `enrichment`→`storeAs`→token, `create_ticket`, `add_to_watchlist`, `wait`, `set_variable`, `query_logs`, `retry`/`onFailure`) were driven end-to-end against live Postgres and verified correct.
+
+Security-regression gate **1354/0**; `tsc --noEmit` clean.
+
 ## [2.656.0] - 2026-07-29
 
 ### Security — cluster transport is TLS + mutual TLS with no insecure fallback (2.646 audit EX-003, CWE-319)

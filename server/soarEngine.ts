@@ -344,6 +344,16 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         const rawHost = config.hostname && !String(config.hostname).startsWith("{{") ? config.hostname
           : config.ip && !String(config.ip).startsWith("{{") ? config.ip : null;
         const host = rawHost || context.triggerData?.hostname;
+        // Guard against a no-op success: when neither the (resolved) config host nor
+        // triggerData.hostname yields a target, the executor used to report
+        // "host_isolation_requested for undefined" as a SUCCESSFUL step — a
+        // containment action recorded as done while isolating nothing. Sibling
+        // block_ip already throws "No IP address specified"; mirror it so an
+        // isolate_host that can't resolve a host fails loudly instead of masquerading
+        // as a contained incident.
+        if (!host || String(host).startsWith("{{")) {
+          throw new Error("No host specified for isolate_host");
+        }
         output = {
           action: "host_isolation_requested",
           host,
@@ -856,18 +866,39 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         const entityId = resolvedTarget(config.entityId) || context.triggerData?.id || context.triggerEntityId;
         const tag = config.tag || "soar-tagged";
         if (!entityId) throw new Error("No entityId specified for tag_entity");
+        // The UPDATE below is scoped by (id, tenant_id) AND by table (alerts vs
+        // offenses). When the target row does NOT exist for this tenant/type — a
+        // stale/deleted entity, an id left as an unresolved token, a cross-tenant
+        // id, or (very common) an OFFENSE-triggered playbook whose tag_entity step
+        // kept the DEFAULT entityType "alert" so the offense id is matched against
+        // the alerts table — the UPDATE affects ZERO rows but does NOT throw. The
+        // executor previously reported `{action:"tagged"}` SUCCESS regardless, so
+        // an audit/compliance tag ("legal-hold-do-not-delete",
+        // "compliance-incident-under-review") read as applied while nothing was
+        // written and the entity stayed untagged (and purgeable). Capture rowCount
+        // and fail loudly on a no-op tag, matching the sibling executors that refuse
+        // to report success without a real effect (block_ip → "No IP", disable_user
+        // → non-2xx). A matched row is always updated (append is unconditional), so
+        // rowCount>0 iff the entity genuinely exists for this tenant/type.
+        let tagRes: any;
         if (entityType === "alert") {
-          await db.execute(sql`
+          tagRes = await db.execute(sql`
             UPDATE alerts SET tags = COALESCE(tags, '[]'::jsonb) || ${JSON.stringify([tag])}::jsonb
             WHERE id = ${entityId} AND tenant_id = ${context.tenantId}
           `);
         } else if (entityType === "offense") {
-          await db.execute(sql`
+          tagRes = await db.execute(sql`
             UPDATE offenses SET tags = COALESCE(tags, '[]'::jsonb) || ${JSON.stringify([tag])}::jsonb
             WHERE id = ${entityId} AND tenant_id = ${context.tenantId}
           `);
+        } else {
+          throw new Error(`tag_entity: unsupported entityType "${entityType}" (expected "alert" or "offense")`);
         }
-        output = { action: "tagged", entityType, entityId, tag };
+        const tagged = Number((tagRes as any)?.rowCount ?? 0);
+        if (tagged === 0) {
+          throw new Error(`tag_entity: no ${entityType} found with id ${entityId} for this tenant — tag "${tag}" not applied`);
+        }
+        output = { action: "tagged", entityType, entityId, tag, updated: tagged };
         break;
       }
 

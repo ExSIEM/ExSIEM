@@ -79,6 +79,7 @@ const C2_PORTS = new Set([4444, 1337, 31337, 8080, 9999, 6666, 1234, 54321]);
 interface SrcTracker {
   dstPorts: Set<number>;
   dstHosts: Set<string>;
+  intHosts: Set<string>; // distinct RFC1918 destination hosts (horizontal-scan signal)
   windowStart: number; // EVENT time (see evtAnchorMs in computeThreatScore)
   lastSeen: number;    // wall clock, for the staleness prune
 }
@@ -310,16 +311,29 @@ export function computeThreatScore(f: FlowData, now: number = Date.now()): { sco
     // so a busy NAT gateway / proxy / web server that legitimately touched ≥15 ports
     // over minutes stayed PERMANENTLY tagged port-scan until a ≥5-min idle gap.
     if (!tracker || evtAnchorMs - tracker.windowStart > SCAN_WINDOW_MS) {
-      tracker = { dstPorts: new Set(), dstHosts: new Set(), windowStart: evtAnchorMs, lastSeen: now };
+      tracker = { dstPorts: new Set(), dstHosts: new Set(), intHosts: new Set(), windowStart: evtAnchorMs, lastSeen: now };
     }
     if (tracker.dstPorts.size < 10_000) tracker.dstPorts.add(f.dstPort);
     if (tracker.dstHosts.size < 10_000) tracker.dstHosts.add(f.dstIp);
+    // Distinct INTERNAL destinations only — the horizontal-scan signal. Scoping to
+    // RFC1918 keeps ordinary high-fanout browsing (a browser opening ≥15 external
+    // CDN hosts on 443 while loading a page) from tripping the many-hosts branch.
+    if (isRfc1918(f.dstIp) && tracker.intHosts.size < 10_000) tracker.intHosts.add(f.dstIp);
     tracker.lastSeen = now; // the staleness prune above is a wall-clock concept
     capInsert(lateralTrackers, f.srcIp, tracker);
     if (tracker.dstPorts.size >= 15) {
       score += 4;
-      tags.push("port-scan");
+      tags.push("port-scan"); // vertical scan: one source, many ports
+    } else if (tracker.intHosts.size >= 15) {
+      // Horizontal scan: one source sweeping a single/few service port(s) across
+      // MANY distinct INTERNAL hosts (classic subnet recon — e.g. probing tcp/445
+      // or tcp/22 across a /24). A true single-port sweep has dstPorts.size == 1, so
+      // the block-scan branch below (which requires ≥5 DISTINCT PORTS) never fired
+      // for it and it produced NO signal at all — the exact pattern this tag names.
+      score += 4;
+      tags.push("horizontal-scan");
     } else if (tracker.dstPorts.size >= 5 && tracker.dstHosts.size >= 5) {
+      // Block scan: several ports across several hosts (kept for back-compat).
       score += 3;
       tags.push("horizontal-scan");
     }

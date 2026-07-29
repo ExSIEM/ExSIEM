@@ -89,6 +89,24 @@ console.log("\n=== source invariant: default case warns + fails closed ===");
     "the old silent field-blind contains fallback (checks.push(...)) is gone");
 }
 
+console.log("\n=== source invariant: evaluateCondition default AGREES with compileRule (fails closed) ===");
+{
+  // The interpreted matcher (evaluateCondition) is the threshold-window recount
+  // (fireIfThresholdMet → evaluateRule) and the documented fallback when rule.match
+  // is absent. Its unknown-operator `default` case MUST fail closed to agree with
+  // compileRule's `() => false`. The old `return lower.includes(condLower)` aliased an
+  // unknown op to a field-`contains`, so a rule the compiled matcher treats as inert
+  // would still MATCH/COUNT on this path — a compile-vs-evaluate divergence.
+  const src = read("server/realtimePipeline.ts");
+  const evalStart = src.indexOf("function evaluateCondition");
+  const body = src.slice(evalStart, evalStart + 5000);
+  const def = body.slice(body.lastIndexOf("default:"), body.indexOf("}", body.lastIndexOf("default:")));
+  ok(/default:\s*return false;/.test(def),
+    "evaluateCondition default fails closed (return false), matching compileRule");
+  ok(!/default:\s*return lower\.includes\(condLower\)/.test(def),
+    "the old field-blind contains alias on the interpreted path is gone (no compile-vs-evaluate divergence)");
+}
+
 console.log(`\n=== detection-unknown-operator: ${passed} passed, ${failed} failed ===`);
 if (failed > 0) { console.log("❌ FAILURES"); process.exit(1); }
 console.log("✅ unknown rule operators fail loud + closed; no silent field-blind contains, no accidental AND-rule fire.");
