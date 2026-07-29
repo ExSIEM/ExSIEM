@@ -3,6 +3,33 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.665.0] - 2026-07-29
+
+Round 397 — a targeted round: a runtime integration audit plus closing two verified follow-ups this session had surfaced. One HIGH silent-detection-blackout defect (runtime), one detection-honesty completion, and one backlog item resolved as correct-by-design.
+
+### Fixed — HIGH: benign correlation rules permanently disabled by GC-misattributed ReDoS budget (`server/realtimePipeline.ts`)
+
+The runtime audit booted the real server and observed the live log **rejecting ~16 shipped correlation rules** at startup — atom-bombing, HTTP-flood DDoS, bootkit, DNS-exfil, WMI persistence, K8s RBAC and more — each with *"exceeded the 25 ms execution budget on an adversarial 512-char input — the rule will NOT fire."* A clean-process re-measure of those exact patterns runs **0.28–6.4 ms** of CPU, far under budget: the boot rejections are **false positives**, and each is cached permanently (`redosProbeCache.set(source, false)`), so `safeRegex` returns `undefined`, the rule's matcher becomes `rx?.test() ?? false`, and the detection **never fires for the life of the worker** — a silent detection blackout across a swath of the shipped rule pack.
+
+Root cause: `withinExecutionBudget` times each `re.test()` with `process.cpuUsage()`, which is **process-wide and includes stop-the-world GC**. During boot's heavy-allocation storm (every worker compiling ~1,700 rule regexes while seeding runs), a major-GC pause lands inside one probe's `re.test()` and is charged, in full, to that synchronous window — inflating a ~0.3 ms benign regex past 25 ms. (The Round 384 fix moved the probe from wall-clock to CPU time, which closed *preemption* misattribution but not *GC* misattribution.) Reproduced deterministically: under retained-heap + allocation churn the real `withinExecutionBudget` falsely rejected the benign atom-bombing pattern ~3/4000 times; a libuv-threadpool load did not reproduce it, isolating GC as the trigger.
+
+Fix: **re-measure** — a transient GC pause does not recur inside the *same* probe across independent passes, so the first clean pass proves a pattern benign (`REDOS_PROBE_PASSES = 3`, early-abort per pass). A genuinely catastrophic pattern is over budget on *every* pass and is still rejected — re-measuring can only remove a false positive, never create a false negative (GC only adds time). Benign rules (the majority) still pay exactly one pass; only suspected-slow patterns pay the bounded retries.
+
+**Test:** `tests/correlation-regex-budget-gc-misattribution.test.ts` — a fake `RegExp` that burns >budget CPU on the **first** probe pass only (a transient spike) must now be accepted, while a **persistently** over-budget fake is still rejected; the real shipped patterns are accepted and the real ~22 s-class pattern is still rejected. 8 assertions; reverting to a single pass fails the "spiked-once is accepted" assertion. Existing `tests/correlation-regex-execution-budget.test.ts` still 17/0.
+
+### Fixed — ExQL: cold-object truncation now surfaces in the query plan (`server/exqlEngine.ts`)
+
+Completes the Round-cold-tier follow-up: `coldTierQuery` already computed `filesTruncated`/`filesTruncatedCount` (candidate cold objects capped at `maxFiles`), but ExQL did not surface it the way it already surfaces `filesFailed` and `remoteTruncated`. Now a query that hits the cold-object cap adds `WARNING: N cold object(s) not scanned — candidate set capped at maxFiles; narrow the time range for complete results` to `queryPlan.reason`. Implemented by extracting the previously-duplicated warning assembly into one exported `buildColdWarnings(cold)` helper (covering all four causes) and wiring both cold-consult sites plus the `perTier` entries through it; cold-tier semantics unchanged.
+
+**Test:** `tests/exql-cold-truncation-warning.test.ts` — drives `buildColdWarnings` directly (the function both engine sites call): warning present with exact count when truncated, `"additional"` fallback at count 0, silent on a clean result, all four causes coexist, and source-wiring assertions (helper referenced at both call sites, phrasing exists once). 20 assertions; reverting the clause fails 9.
+
+### Resolved correct-by-design — AI local-model discovery dedup (`server/localAiDiscovery.ts`)
+A prior round flagged the global (non-tenant-scoped) model-name dedup in `registerDiscoveredModels` as possibly skipping a tenant's own registration. Traced to schema: `aiModels.name` is **globally unique** (`shared/schema.ts` — a deliberate cross-tenant-leak guard, per the comments in `storage.createAiModel`/`getAiModels`), so two tenants cannot own a same-named model and the global dedup is correct. Scoping the check would introduce a false-success/over-count regression (the insert would still hit the global constraint and `onConflictDoNothing`), so no change — the item is closed as not-a-bug.
+
+Runtime audit also confirmed clean: the stitch→offense→SmartScore pipeline (offense auto-create, accurate `log_count`, severity roll-up, SmartScore progression) and all ~35 leader-gated engines starting with `onBecomeLeader`/`stopSingletonEngines` fully paired.
+
+Security-regression gate **1379/0**; `tsc --noEmit` clean.
+
 ## [2.664.0] - 2026-07-29
 
 Round 396 — a three-lane multi-agent hunt (AI/ML pipeline, threat-hunting/reference-sets/saved-search, cross-cutting date/time & unit correctness). All three lanes came back **clean** — a maturity signal for those subsystems — but the AI lane surfaced one genuine defence-in-depth gap in the shared SSRF primitive, remediated here.

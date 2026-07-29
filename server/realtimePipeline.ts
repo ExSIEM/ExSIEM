@@ -801,36 +801,61 @@ const REDOS_PROBE_INPUTS: string[] = [
 ];
 const redosProbeCache = new Map<string, boolean>();
 const REDOS_PROBE_CACHE_MAX = 20_000;
+// Max number of full-battery passes before condemning a pattern. A genuinely
+// catastrophic regex is over budget on EVERY pass; a benign one only tips over
+// when a GC pause is charged to it (see below), which does not recur across
+// independent passes — so the FIRST clean pass proves it benign and we stop.
+// Benign rules (the overwhelming majority) pay exactly one pass; only a
+// suspected-slow pattern pays the extra ones, and each failing pass early-aborts
+// the instant it crosses the budget, so the retry cost is bounded (~1 slow input
+// per pass, not the full battery).
+const REDOS_PROBE_PASSES = 3;
+
+// Run the adversarial battery once; true if it stayed within the CPU budget.
+function probeBatteryOnce(re: RegExp): boolean {
+  let totalMs = 0;
+  for (const input of REDOS_PROBE_INPUTS) {
+    const c0 = process.cpuUsage();
+    try { re.test(input); } catch { /* engine error is a correctness issue, not a timing one */ }
+    const c = process.cpuUsage(c0);
+    totalMs += (c.user + c.system) / 1000; // cpuUsage is microseconds → ms
+    if (totalMs > REDOS_PROBE_BUDGET_MS) return false; // abort early; don't finish a slow battery
+  }
+  return true;
+}
 
 /**
- * True when `re` stays inside the wall-clock budget across the adversarial battery.
+ * True when `re` stays inside the CPU budget across the adversarial battery.
  * Exported (with the constants) for tests/correlation-regex-execution-budget.test.ts.
  */
 export function withinExecutionBudget(re: RegExp, source: string): boolean {
   const cached = redosProbeCache.get(source);
   if (cached !== undefined) return cached;
-  let totalMs = 0;
-  let ok = true;
-  for (const input of REDOS_PROBE_INPUTS) {
-    // Measure CPU time, NOT wall-clock. Catastrophic backtracking is pure
-    // CPU-bound user-space work, so a genuinely-slow regex spends its whole cost
-    // inside process.cpuUsage(); a benign regex measures ~0. Wall-clock
-    // (process.hrtime) ALSO counts time the process was DESCHEDULED by the OS —
-    // so under the CPU contention of boot (every cluster worker compiling ~1,700
-    // rules while ingest runs), a 0.3 ms regex could wall-clock past the 25 ms
-    // budget purely because a context switch landed mid-test. That transient
-    // false spike was then CACHED as a PERMANENT rejection (redosProbeCache),
-    // silently killing a legitimate shipped rule — regex undefined →
-    // `rx?.test() ?? false` → the rule never fires — for the life of the worker.
-    // CPU time is immune to preemption, so the probe result is now deterministic:
-    // the real ~22 s-class rule still burns ~140 ms of CPU at 512 chars and is
-    // still rejected, while a benign rule is never falsely condemned by a
-    // scheduling hiccup.
-    const c0 = process.cpuUsage();
-    try { re.test(input); } catch { /* engine error is a correctness issue, not a timing one */ }
-    const c = process.cpuUsage(c0);
-    totalMs += (c.user + c.system) / 1000; // cpuUsage is microseconds → ms
-    if (totalMs > REDOS_PROBE_BUDGET_MS) { ok = false; break; } // abort early; don't finish a slow battery
+  // Measure CPU time, NOT wall-clock. Catastrophic backtracking is pure CPU-bound
+  // user-space work, so a genuinely-slow regex spends its whole cost inside
+  // process.cpuUsage(); a benign regex measures ~0. Wall-clock (process.hrtime)
+  // ALSO counts time the process was DESCHEDULED by the OS, so a context switch
+  // mid-test could push a 0.3 ms regex past the budget — CPU time fixed that.
+  //
+  // But CPU time is NOT enough on its own: process.cpuUsage() is PROCESS-WIDE and
+  // includes stop-the-world GC — a multi-core major-GC pause is charged, in full,
+  // to whichever synchronous window happens to be open. During boot (every worker
+  // compiling ~1,700 rules while seeding runs, a heavy-allocation storm) a GC pause
+  // regularly lands INSIDE one probe's re.test(), inflating a ~0.3 ms benign regex
+  // past 25 ms. The old single-pass code then CACHED that transient spike as a
+  // PERMANENT rejection (regex undefined → `rx?.test() ?? false` → the rule never
+  // fires for the life of the worker) — a silent detection blackout that measurably
+  // killed ~16 shipped rules per boot on a busy node (reproduced in
+  // tests/correlation-regex-budget-gc-misattribution.test.ts).
+  //
+  // Fix: re-measure. A GC pause does not recur inside the same probe across
+  // independent passes, so the first clean pass proves the pattern benign; a truly
+  // catastrophic pattern (the ~22 s-class rule burns ~140 ms of CPU at 512 chars)
+  // is over budget on every pass and is still rejected. Re-measuring can only ever
+  // REMOVE a false positive, never create a false negative — GC only ADDS time.
+  let ok = false;
+  for (let pass = 0; pass < REDOS_PROBE_PASSES; pass++) {
+    if (probeBatteryOnce(re)) { ok = true; break; }
   }
   if (redosProbeCache.size >= REDOS_PROBE_CACHE_MAX) redosProbeCache.clear();
   redosProbeCache.set(source, ok);

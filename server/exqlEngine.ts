@@ -4272,22 +4272,16 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   queryPlan.perTier.push({ tier: "cold_parquet", rows: gapFiltered.length,
                     ...(gapCold.remoteFilesFetched ? { remoteFilesFetched: gapCold.remoteFilesFetched } : {}),
                     ...(gapCold.remoteFilesFailed ? { remoteFilesFailed: gapCold.remoteFilesFailed } : {}),
-                    ...(gapCold.filesFailed ? { filesFailed: gapCold.filesFailed } : {}) });
+                    ...(gapCold.filesFailed ? { filesFailed: gapCold.filesFailed } : {}),
+                    ...(gapCold.filesTruncated ? { filesTruncated: true, filesTruncatedCount: gapCold.filesTruncatedCount ?? 0 } : {}) });
                   queryPlan.reason += `; +cold tier for the (${CH_RAW_TTL_DAYS}d, retention] window CH's TTL no longer covers`;
                 }
-                // A failed/truncated remote read means the cold contribution may be
+                // A failed/truncated cold read means the cold contribution may be
                 // INCOMPLETE — say so in the plan instead of presenting a partial
                 // answer as a complete one (runs outside the rows>0 gate: a fully
-                // failed remote read yields zero rows and still must be surfaced).
-                if ((gapCold.remoteFilesFailed ?? 0) > 0) {
-                  queryPlan.reason += `; WARNING: ${gapCold.remoteFilesFailed} remote cold object(s) could not be read — results may be incomplete`;
-                }
-                if ((gapCold.filesFailed ?? 0) > 0) {
-                  queryPlan.reason += `; WARNING: ${gapCold.filesFailed} local cold object(s) could not be read (missing/corrupt/undecryptable) — results may be incomplete`;
-                }
-                if (gapCold.remoteTruncated) {
-                  queryPlan.reason += `; WARNING: remote cold read truncated at a per-query cap (COLD_REMOTE_MAX_FILES / COLD_REMOTE_MAX_TOTAL_BYTES) — results may be incomplete`;
-                }
+                // failed/dropped read yields zero rows and still must be surfaced).
+                // Same causes, same phrasing as the CH-off cold-only path below.
+                queryPlan.reason += buildColdWarnings(gapCold);
               } catch (gapErr) {
                 log.warn(`cold-tier gap-fill after CH fan-out failed: ${String(gapErr)}`);
               }
@@ -4379,10 +4373,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 coldMs: cold.ms,
               } as any;
               const filesPruned = Math.max(0, cold.filesEligible - cold.filesScanned);
-              const remoteWarn =
-                ((cold.remoteFilesFailed ?? 0) > 0 ? `; WARNING: ${cold.remoteFilesFailed} remote cold object(s) could not be read — results may be incomplete` : "") +
-                ((cold.filesFailed ?? 0) > 0 ? `; WARNING: ${cold.filesFailed} local cold object(s) could not be read (missing/corrupt/undecryptable) — results may be incomplete` : "") +
-                (cold.remoteTruncated ? `; WARNING: remote cold read truncated at a per-query cap (COLD_REMOTE_MAX_FILES / COLD_REMOTE_MAX_TOTAL_BYTES) — results may be incomplete` : "");
+              const remoteWarn = buildColdWarnings(cold);
               queryPlan = {
                 tiers: ["hot_warm", "cold_parquet"],
                 reason: `time range crosses the ${fanoutBoundaryDays}d warm-retention boundary; ClickHouse off — using Parquet cold tier${filesPruned ? ` (${filesPruned} files pruned via column_stats/bloom)` : ""}${remoteWarn}`,
@@ -4391,7 +4382,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   { tier: "cold_parquet", rows: coldKept, ms: cold.ms, filesScanned: cold.filesScanned, filesPruned, bytesRead: cold.bytesRead,
                     ...(cold.remoteFilesFetched ? { remoteFilesFetched: cold.remoteFilesFetched } : {}),
                     ...(cold.remoteFilesFailed ? { remoteFilesFailed: cold.remoteFilesFailed } : {}),
-                    ...(cold.filesFailed ? { filesFailed: cold.filesFailed } : {}) },
+                    ...(cold.filesFailed ? { filesFailed: cold.filesFailed } : {}),
+                    ...(cold.filesTruncated ? { filesTruncated: true, filesTruncatedCount: cold.filesTruncatedCount ?? 0 } : {}) },
                 ],
               };
             } catch (err: any) {
@@ -7767,6 +7759,35 @@ export function sliceTierEnd<T>(arr: T[], n: number, tailMode: boolean): T[] {
  */
 export function tierReadsOldestFirst(tailMode: boolean, displayAsc: boolean): boolean {
   return tailMode !== displayAsc;
+}
+
+/**
+ * Assemble the "results may be incomplete" WARNING suffix for a cold-tier read
+ * result, so a PARTIAL cold answer can never be presented in the query plan as a
+ * complete one. Each cause is surfaced identically wherever the cold tier is
+ * consulted (the CH gap-fill path and the CH-off cold-only path both call this):
+ *   - remoteFilesFailed  — remote objects that couldn't be fetched/decoded
+ *   - filesFailed        — local objects missing/corrupt/undecryptable
+ *   - remoteTruncated    — per-query remote transfer cap (files/bytes) hit
+ *   - filesTruncated      — candidate-file SELECTION capped at maxFiles: MORE
+ *     eligible cold objects matched than we agreed to open, so the overflow was
+ *     never read. This last one was the gap: the cap dropped candidates silently.
+ * Returns a "; WARNING: …" string (possibly empty) to append to queryPlan.reason.
+ * Exported for tests.
+ */
+export function buildColdWarnings(cold: {
+  remoteFilesFailed?: number;
+  filesFailed?: number;
+  remoteTruncated?: boolean;
+  filesTruncated?: boolean;
+  filesTruncatedCount?: number;
+}): string {
+  return (
+    ((cold.remoteFilesFailed ?? 0) > 0 ? `; WARNING: ${cold.remoteFilesFailed} remote cold object(s) could not be read — results may be incomplete` : "") +
+    ((cold.filesFailed ?? 0) > 0 ? `; WARNING: ${cold.filesFailed} local cold object(s) could not be read (missing/corrupt/undecryptable) — results may be incomplete` : "") +
+    (cold.remoteTruncated ? `; WARNING: remote cold read truncated at a per-query cap (COLD_REMOTE_MAX_FILES / COLD_REMOTE_MAX_TOTAL_BYTES) — results may be incomplete` : "") +
+    (cold.filesTruncated ? `; WARNING: ${cold.filesTruncatedCount || "additional"} cold object(s) not scanned — candidate set capped at maxFiles; narrow the time range for complete results` : "")
+  );
 }
 
 /** Extract CH-pushable equality filters; ok:false if ANY filter can't be represented. Exported for tests. */
