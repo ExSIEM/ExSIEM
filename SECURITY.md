@@ -1,5 +1,8 @@
 # Security Policy
 
+ExSIEM is published by **Stump Industries, LLC**. Reports below reach the vendor
+directly.
+
 ## Supported Versions
 
 ExSIEM follows semantic versioning. Security fixes are applied to the latest

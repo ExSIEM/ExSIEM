@@ -4,11 +4,18 @@ import { apiRequest } from "@/lib/queryClient";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { BRAND_PRODUCT, BRAND_VENDOR, brandCopyright } from "@shared/brand";
 
+// Deliberately NOT bumped for the copyright-holder line below. Acceptance is
+// keyed on this string alone (users.eula_version), so a bump re-prompts every
+// existing user — and naming the copyright holder adds no term, it supplies the
+// attribution GPLv2 §1 asks a distributed copy to carry.
 export const EULA_VERSION = "2.0";
 
 const EULA_TEXT = `EXSIEM — FREE SOFTWARE NOTICE
 Version ${EULA_VERSION}
+
+${brandCopyright()}. ${BRAND_PRODUCT} is published by ${BRAND_VENDOR}.
 
 ExSIEM is free and open-source software. The entire product is licensed to you
 under the GNU General Public License, version 2 (GPLv2). The full license text
@@ -91,7 +98,7 @@ export function EulaModal({ open, onAccepted }: EulaModalProps) {
       >
         <DialogHeader>
           <DialogTitle className="text-xl font-bold text-cyan-400">
-            ExSIEM — Free Software Notice
+            {BRAND_PRODUCT} — Free Software Notice
           </DialogTitle>
           <p className="text-sm text-gray-400 mt-1">
             ExSIEM is free and open source (GPLv2). Please read this short notice before proceeding. Scroll to the bottom to enable acceptance.

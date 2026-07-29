@@ -1,5 +1,6 @@
 import { cn } from "@/lib/utils";
 import BrandLogo from "./BrandLogo";
+import { BRAND_PRODUCT, BRAND_VENDOR, brandCopyright } from "@shared/brand";
 
 interface BrandFooterProps {
     className?: string;
@@ -33,7 +34,7 @@ export default function BrandFooter({
                             <BrandLogo variant="icon" size="sm" />
                             <div className="text-sm">
                                 <p className="font-semibold text-gray-900 dark:text-white">
-                                    ExSIEM
+                                    {BRAND_PRODUCT}
                                 </p>
                                 <p className="text-xs text-gray-600 dark:text-gray-400">
                                     Enterprise Security Platform
@@ -45,7 +46,7 @@ export default function BrandFooter({
                     {/* Copyright and Branding */}
                     <div className="text-center md:text-right">
                         <p className="text-sm text-gray-600 dark:text-gray-300">
-                            © {currentYear} ExSIEM. All rights reserved.
+                            {brandCopyright(currentYear)}. All rights reserved.
                         </p>
                         <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
                             Advanced cybersecurity threat detection platform
@@ -56,7 +57,9 @@ export default function BrandFooter({
                 {/* Security Notice - Optional */}
                 <div className="mt-4 pt-4 border-t border-gray-200 dark:border-gray-800">
                     <p className="text-xs text-center text-gray-500 dark:text-gray-400">
-                        🔒 Secured by ExSIEM | Built for MSSPs and Security Operations Centers
+                        🔒 Secured by {BRAND_PRODUCT} | Built for MSSPs and Security Operations Centers
+                        <br />
+                        <span className="opacity-80">A {BRAND_VENDOR} product · Free and open source under the GPLv2</span>
                     </p>
                 </div>
             </div>

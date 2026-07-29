@@ -8169,6 +8169,9 @@ _Consolidated from commit history between v1.3.0 and v2.3.0 (intermediate versio
 
 ## License
 
+**ExSIEM** is published by **Stump Industries, LLC**.
+`Copyright (C) 2024-2026 Stump Industries, LLC`
+
 ExSIEM is **free and open source** under the **GNU General Public License v2.0**
 ([LICENSE](LICENSE)). You may run, study, modify, and redistribute the whole
 product under the GPLv2, with no "enterprise-only" code and no feature gating
@@ -8188,3 +8191,7 @@ disclaimer). Contributions are accepted under the GPLv2 — see
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Bug reports and PRs welcome at https://github.com/Arkus626/ExSIEM-fixed/issues.
+
+---
+
+<sub>ExSIEM — a Stump Industries, LLC product. Copyright (C) 2024-2026 Stump Industries, LLC. Free software under the GNU GPL v2.</sub>

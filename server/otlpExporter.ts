@@ -53,6 +53,7 @@ import { join } from "path";
 import { createHmac } from "crypto";
 import { safeFetchJson } from "./lib/ssrfGuard";
 import { createChildLogger } from "./logger";
+import { BRAND_PRODUCT, BRAND_VENDOR } from "@shared/brand";
 
 const expLog = createChildLogger("otlp-export");
 
@@ -198,7 +199,11 @@ const leefHeader = (v: string) => String(v).replace(/\\/g, "\\\\").replace(/\|/g
 /** One alert → a CEF:0 record. Pure + exported for tests. */
 export function alertToCef(a: ExportableAlert): string {
   const e = alertToExportEvent(a);
-  const head = ["CEF:0", "ExSIEM", "ExSIEM", "1.0",
+  // CEF header is `CEF:Version|Device Vendor|Device Product|Device Version|…`.
+  // Field 2 is the VENDOR (the company); it carried the product name, so ExSIEM
+  // announced itself downstream as its own vendor. Escaped like any other
+  // header field even though the constants contain no delimiter today.
+  const head = ["CEF:0", cefHeader(BRAND_VENDOR), cefHeader(BRAND_PRODUCT), "1.0",
     cefHeader(String(e.ruleId ?? "detection")), cefHeader(String(e.ruleName ?? "ExSIEM detection")),
     String(cefSeverity(a.severity))].join("|");
   const rtMs = a.timestamp ? Date.parse(a.timestamp) : NaN;
@@ -215,7 +220,9 @@ export function alertToCef(a: ExportableAlert): string {
 /** One alert → a LEEF:1.0 record (tab-delimited attributes). Pure + exported for tests. */
 export function alertToLeef(a: ExportableAlert): string {
   const e = alertToExportEvent(a);
-  const head = ["LEEF:1.0", "ExSIEM", "ExSIEM", "1.0", leefHeader(String(e.ruleId ?? "detection"))].join("|");
+  // LEEF header is `LEEF:Version|Vendor|Product|Version|EventID` — same split.
+  const head = ["LEEF:1.0", leefHeader(BRAND_VENDOR), leefHeader(BRAND_PRODUCT), "1.0",
+    leefHeader(String(e.ruleId ?? "detection"))].join("|");
   const attrs = [
     a.timestamp ? `devTime=${leefVal(a.timestamp)}` : "",
     a.timestamp ? `devTimeFormat=yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` : "",

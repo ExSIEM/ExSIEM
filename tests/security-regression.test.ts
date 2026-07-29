@@ -9060,6 +9060,49 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "darkWebMonitor.ts: the manual scan path still honours the (now shared) circuit breaker");
 }
 
+// ── 625. Product and vendor identity are distinct, and both are pinned (Round 359) ──
+{
+  // "ExSIEM" names the software; "Stump Industries, LLC" names the company that
+  // publishes it. The vendor appeared in exactly one file — LICENSE — and every
+  // field whose spec means "the organisation that makes this product" carried
+  // the PRODUCT name, so ExSIEM announced itself downstream as its own vendor.
+  const brand = read("shared/brand.ts");
+  ok(/export const BRAND_PRODUCT = "ExSIEM"/.test(brand) &&
+     /export const BRAND_VENDOR = "Stump Industries, LLC"/.test(brand),
+    "shared/brand.ts: product and vendor are declared once, as two separate constants");
+  ok(read("LICENSE").includes("Copyright (C) 2024-2026 Stump Industries, LLC"),
+    "LICENSE carries the copyright notice the brand module pins to (extending the range means editing both)");
+
+  const ocsf = stripComments(read("server/ocsf.ts"));
+  ok(/product: \{ name: BRAND_PRODUCT, vendor_name: BRAND_VENDOR \}/.test(ocsf),
+    "ocsf.ts: OCSF metadata.product carries the product as name and the COMPANY as vendor_name");
+
+  const otlp = stripComments(read("server/otlpExporter.ts"));
+  // CEF:Version|Device Vendor|Device Product|… and LEEF:Version|Vendor|Product|…
+  ok(/\["CEF:0", cefHeader\(BRAND_VENDOR\), cefHeader\(BRAND_PRODUCT\)/.test(otlp),
+    "otlpExporter.ts: the CEF Device Vendor field is the company, escaped like any other header field");
+  ok(/\["LEEF:1\.0", leefHeader\(BRAND_VENDOR\), leefHeader\(BRAND_PRODUCT\)/.test(otlp),
+    "otlpExporter.ts: the LEEF Vendor field is the company, escaped like any other header field");
+  ok(!/"ExSIEM", "ExSIEM"/.test(otlp),
+    "…and neither interchange header names the product twice where a vendor belongs");
+
+  // The UI copyright belongs to a legal entity, not to a product.
+  const footer = stripComments(read("client/src/components/BrandFooter.tsx"));
+  ok(/brandCopyright\(currentYear\)/.test(footer) && !/© \{currentYear\} ExSIEM/.test(footer),
+    "BrandFooter.tsx: the copyright line names the publisher, rendered from the shared helper");
+  // GPLv2 §1 expects a distributed copy to carry an appropriate copyright notice;
+  // the Free Software Notice is the copy the user is actually shown.
+  const eula = read("client/src/components/EulaModal.tsx");
+  ok(/\$\{brandCopyright\(\)\}\. \$\{BRAND_PRODUCT\} is published by \$\{BRAND_VENDOR\}\./.test(eula),
+    "EulaModal.tsx: the Free Software Notice names the copyright holder");
+  ok(/export const EULA_VERSION = "2\.0"/.test(eula),
+    "…and EULA_VERSION is unchanged — acceptance is keyed on it, so attribution must not re-prompt every user");
+
+  const pkg = JSON.parse(read("package.json"));
+  ok(pkg.author === "Stump Industries, LLC" && pkg.license === "GPL-2.0-only",
+    "package.json names the publisher as author and the GPLv2 as licence");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

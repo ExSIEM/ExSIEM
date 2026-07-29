@@ -1,5 +1,9 @@
 # Contributing to ExSIEM
 
+ExSIEM is published by **Stump Industries, LLC** and licensed to everyone under the
+GNU GPL v2. Contributions are accepted under the same licence — you keep the
+copyright in what you write.
+
 Thank you for your interest in contributing to ExSIEM! This guide will help you get started with contributing to our open source MSSP AI SIEM intelligence platform.
 
 ## Table of Contents

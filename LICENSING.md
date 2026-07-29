@@ -1,5 +1,8 @@
 # ExSIEM Licensing
 
+**ExSIEM** is published by **Stump Industries, LLC**.
+`Copyright (C) 2024-2026 Stump Industries, LLC`
+
 **ExSIEM is 100% free and open source.** The entire product — everything in this
 repository — is licensed under the **GNU General Public License, version 2**
 (see [`LICENSE`](LICENSE)). It's a fully open-source product, funded by

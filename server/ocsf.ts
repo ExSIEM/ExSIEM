@@ -16,6 +16,8 @@
  *   - type_uid = class_uid * 100 + activity_id (OCSF's canonical event type id).
  */
 
+import { BRAND_PRODUCT, BRAND_VENDOR } from "@shared/brand";
+
 export const OCSF_VERSION = "1.1.0";
 
 // severity_id per OCSF: 0 Unknown, 1 Informational, 2 Low, 3 Medium, 4 High,
@@ -116,7 +118,10 @@ export function toOcsf(log: ExsiemLogLike): Record<string, any> {
     message: log.message ?? "",
     metadata: {
       version: OCSF_VERSION,
-      product: { name: "ExSIEM", vendor_name: "ExSIEM" },
+      // OCSF `vendor_name` is the ORGANISATION that makes the product, not the
+      // product itself — it carried "ExSIEM" for both, so every exported event
+      // named ExSIEM as its own vendor.
+      product: { name: BRAND_PRODUCT, vendor_name: BRAND_VENDOR },
       uid: log.id,
       log_name: log.source,
     },

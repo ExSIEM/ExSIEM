@@ -28,6 +28,7 @@ import {
   __setSenderForTest, __setSpoolForTest, __setNowForTest, __setRetryConfigForTest, __resetForTest,
   type OtlpDestination, type SpoolStore, type SpooledEntry,
 } from "../server/otlpExporter";
+import { BRAND_PRODUCT, BRAND_VENDOR } from "../shared/brand";
 
 let pass = 0, fail = 0; const fails: string[] = [];
 const ok = (c: boolean, m: string, d = "") => { if (c) { pass++; console.log("  ✓ " + m); } else { fail++; fails.push(m + (d ? " — " + d : "")); console.log("  ✗ FAIL: " + m + (d ? " — " + d : "")); } };
@@ -53,7 +54,15 @@ async function main() {
   ok(cefSeverity("critical") === 10 && cefSeverity("high") === 8 && cefSeverity("low") === 3 && cefSeverity("x") === 1,
     "severity maps onto CEF's 0–10 scale");
   const cef = alertToCef(ALERT);
-  ok(cef.startsWith("CEF:0|ExSIEM|ExSIEM|1.0|r-42|Brute force|10|"), `well-formed CEF header (${cef.slice(0, 46)}…)`);
+  // CEF header is `CEF:Version|Device Vendor|Device Product|Device Version|…`.
+  // Assert the vendor/product SPLIT, not two copies of one literal — both fields
+  // used to carry the product name.
+  const cefFields = cef.split("|");
+  ok(cefFields[0] === "CEF:0" && cefFields[1] === BRAND_VENDOR && cefFields[2] === BRAND_PRODUCT,
+    `CEF names the vendor company then the product (${cefFields.slice(0, 3).join("|")})`);
+  ok(BRAND_VENDOR !== BRAND_PRODUCT, "…and those are genuinely two different names");
+  ok(cef.startsWith(`CEF:0|${BRAND_VENDOR}|${BRAND_PRODUCT}|1.0|r-42|Brute force|10|`),
+    `well-formed CEF header (${cef.slice(0, 46)}…)`);
   ok(cef.includes("msg=5 failed logins"), "message rides in the extension");
   ok(cef.includes("rt=1700000000000"), "rt= is epoch MILLISECONDS (CEF spec), not ISO text");
   // A pipe in a header field, or an `=` in an extension value, would corrupt the record.
@@ -66,7 +75,11 @@ async function main() {
 
   console.log("\n=== webhook LEEF ===");
   const leef = alertToLeef(ALERT);
-  ok(leef.startsWith("LEEF:1.0|ExSIEM|ExSIEM|1.0|r-42|"), `well-formed LEEF header (${leef.slice(0, 32)}…)`);
+  const leefFields = leef.split("|");
+  ok(leefFields[1] === BRAND_VENDOR && leefFields[2] === BRAND_PRODUCT,
+    `LEEF names the vendor company then the product (${leefFields.slice(0, 3).join("|")})`);
+  ok(leef.startsWith(`LEEF:1.0|${BRAND_VENDOR}|${BRAND_PRODUCT}|1.0|r-42|`),
+    `well-formed LEEF header (${leef.slice(0, 32)}…)`);
   ok(leef.includes("\t") && leef.includes("msg=5 failed logins"), "attributes are tab-delimited");
   ok(leef.includes("devTimeFormat="), "devTime's format is declared so QRadar can parse it");
   ok(!alertToLeef({ ...ALERT, message: "a\tb" }).split("|")[5].split("\t").some((kv) => !kv.includes("=")),

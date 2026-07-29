@@ -1,0 +1,61 @@
+/**
+ * Product and vendor identity — the one place either name is written.
+ *
+ * These are two different things and the distinction is load-bearing:
+ *
+ *   - PRODUCT ("ExSIEM") names the software. It is what an operator sees in the
+ *     UI, the PWA title, the TOTP issuer, the agent service name.
+ *   - VENDOR ("Stump Industries, LLC") names the company that publishes it. It
+ *     is what belongs in a copyright notice, and in the fields that interchange
+ *     formats define as "the organisation that makes the product": CEF's Device
+ *     Vendor, LEEF's Vendor, OCSF's `metadata.product.vendor_name`.
+ *
+ * Those vendor fields previously carried the PRODUCT name, so ExSIEM identified
+ * itself downstream as its own vendor, and the company appeared nowhere outside
+ * LICENSE. Both names now come from here, so neither can drift and neither can
+ * be substituted for the other by accident.
+ *
+ * Deliberately dependency-free and in shared/: the client bundle, the server,
+ * and the tests all read the same constants.
+ */
+
+/** The software. Shown to operators; used in interchange "product" fields. */
+export const BRAND_PRODUCT = "ExSIEM";
+
+/** The company that publishes it. Used in copyright and interchange "vendor" fields. */
+export const BRAND_VENDOR = "Stump Industries, LLC";
+
+/** Without the entity suffix, for prose where "LLC" reads as noise. */
+export const BRAND_VENDOR_SHORT = "Stump Industries";
+
+/**
+ * The copyright range. Pinned to LICENSE rather than to the wall clock: a
+ * copyright notice states when the work was published, so it must not silently
+ * advance on New Year's Day in one place and not another. A regression
+ * invariant asserts BRAND_COPYRIGHT_NOTICE appears verbatim in LICENSE, so
+ * extending the range means editing both — which is the point.
+ */
+export const BRAND_COPYRIGHT_SINCE = 2024;
+export const BRAND_COPYRIGHT_UNTIL = 2026;
+
+/** Byte-for-byte the notice line in LICENSE. */
+export const BRAND_COPYRIGHT_NOTICE =
+  `Copyright (C) ${BRAND_COPYRIGHT_SINCE}-${BRAND_COPYRIGHT_UNTIL} ${BRAND_VENDOR}`;
+
+/**
+ * "© 2024–2026 Stump Industries, LLC", for UI chrome.
+ *
+ * Takes an optional end year so a footer can show a live year without letting
+ * the range run backwards or start before first publication.
+ */
+export function brandCopyright(year: number = BRAND_COPYRIGHT_UNTIL): string {
+  const end = Math.max(Math.trunc(year) || BRAND_COPYRIGHT_UNTIL, BRAND_COPYRIGHT_SINCE);
+  const range = end > BRAND_COPYRIGHT_SINCE ? `${BRAND_COPYRIGHT_SINCE}–${end}` : String(BRAND_COPYRIGHT_SINCE);
+  return `© ${range} ${BRAND_VENDOR}`;
+}
+
+/** "ExSIEM — a Stump Industries, LLC product". For footers and about screens. */
+export const BRAND_ATTRIBUTION = `${BRAND_PRODUCT} — a ${BRAND_VENDOR} product`;
+
+/** The licence the whole repository ships under. Matches package.json + LICENSE. */
+export const BRAND_LICENSE = "GPL-2.0-only";
