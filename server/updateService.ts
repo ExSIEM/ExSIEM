@@ -1,6 +1,7 @@
 import type { Express } from "express";
 import { EventEmitter } from "events";
 import { spawn } from "child_process";
+import { clusterCidrAllows } from "./lib/ssrfGuard";
 import { timingSafeEqual } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
@@ -32,8 +33,21 @@ interface ClusterUpdateResult {
     nodeName: string;
     nodeType: string;
     success: boolean;
+    skipped?: boolean;
     error?: string;
   }>;
+}
+
+// Build a URL host segment that is valid for an IPv6 literal. Node's URL/fetch
+// rejects `http://2001:db8::1:5000/...` (ERR_INVALID_URL) — an IPv6 host MUST be
+// bracketed: `http://[2001:db8::1]:5000/...`. IPv4 and hostnames pass through
+// unchanged; an already-bracketed literal is left as-is.
+function hostForUrl(ip: string): string {
+  const h = (ip ?? "").trim();
+  if (h.startsWith("[") && h.endsWith("]")) return h;
+  // Unbracketed IPv6 literal = contains ':' and is not an IPv4:port (no dots).
+  if (h.includes(":") && !h.includes(".")) return `[${h}]`;
+  return h;
 }
 
 // ── Module-level state ────────────────────────────────────────────────────────
@@ -287,6 +301,10 @@ export async function triggerClusterUpdate(opts: {
     if (h === "metadata.google.internal") return false;
     if (/^::ffff:/i.test(h)) return false;
     if (/^\d+$/.test(h) || /^0x[0-9a-f]+$/i.test(h)) return false;
+    // EX-004: permit operator-approved private CIDRs (the documented private
+    // deployment topology) — but NEVER cloud-metadata / link-local, which stay
+    // hard-blocked regardless of the allowlist.
+    if (!/^169\.254\./.test(h) && !/^fe80:/i.test(h) && !/^fe[89ab][0-9a-f]:/i.test(h) && clusterCidrAllows(ip)) return true;
     const BLOCKED = [
       /^127\./, /^10\./, /^192\.168\./,
       /^172\.(1[6-9]|2\d|3[01])\./,
@@ -331,6 +349,22 @@ export async function triggerClusterUpdate(opts: {
   const nonManagerNodes = rows.filter((r) => r.node_type !== "manager" && isSafeClusterIp(r.ip_address) && nodeAllowed(r.ip_address));
   const managerNodes = rows.filter((r) => r.node_type === "manager" && isSafeClusterIp(r.ip_address) && nodeAllowed(r.ip_address));
 
+  // EX-005: nodes filtered out by the SSRF/allowlist guards were previously
+  // dropped from the target set with NO result entry — so `results.every()`
+  // over the survivors (or an empty array) could report overall success while
+  // those nodes were never updated, leaving a silent mixed-version cluster.
+  // Record every intended-but-skipped node as an explicit non-success result so
+  // it is visible in the report AND cannot be counted as a success below.
+  const targetedIds = new Set([...nonManagerNodes, ...managerNodes].map((r) => r.id));
+  for (const r of rows) {
+    if (targetedIds.has(r.id)) continue;
+    const reason = !isSafeClusterIp(r.ip_address)
+      ? `skipped: address ${r.ip_address} rejected by SSRF guard`
+      : `skipped: address ${r.ip_address} not in CLUSTER_NODE_ALLOWLIST`;
+    onProgress(`  ⚠ Node ${r.node_name} ${reason}`);
+    results.push({ nodeId: r.id, nodeName: r.node_name, nodeType: r.node_type, success: false, skipped: true, error: reason });
+  }
+
   const clusterKey = process.env.CLUSTER_KEY ?? "";
 
   // Update non-manager nodes one at a time
@@ -344,7 +378,7 @@ export async function triggerClusterUpdate(opts: {
       let fetchResponse: Response;
       try {
         fetchResponse = await fetch(
-          `http://${node.ip_address}:${node.port}/api/system/update`,
+          `http://${hostForUrl(node.ip_address)}:${node.port}/api/system/update`,
           {
             method: "POST",
             signal: controller.signal,
@@ -417,14 +451,35 @@ export async function triggerClusterUpdate(opts: {
     });
   }
 
-  // If no manager node in the list, still update self
+  // If no manager node in the list, still update self — but RECORD the result.
+  // EX-005: this previously discarded the self-update's success/error, so a
+  // failed manager self-update produced no failed entry and could be reported as
+  // an overall success.
   if (managerNodes.length === 0) {
     onProgress("Updating this manager node (self)...");
-    await triggerSelfUpdate({ onProgress });
+    const selfResult = await triggerSelfUpdate({ onProgress });
+    results.push({
+      nodeId: "self",
+      nodeName: "manager (self)",
+      nodeType: "manager",
+      success: selfResult.success,
+      error: selfResult.error,
+    });
   }
 
-  const overallSuccess = results.every((r) => r.success);
-  onProgress(overallSuccess ? "Cluster update complete." : "Cluster update finished with some errors.");
+  // EX-005: overall success requires a NON-EMPTY intended target set AND success
+  // for every target (skipped/failed nodes are non-success). `[].every()` is
+  // true, which is exactly how an all-filtered/empty run used to report success.
+  const overallSuccess = results.length > 0 && results.every((r) => r.success);
+  const skippedCount = results.filter((r) => r.skipped).length;
+  const failedCount = results.filter((r) => !r.success && !r.skipped).length;
+  onProgress(
+    overallSuccess
+      ? "Cluster update complete."
+      : results.length === 0
+        ? "Cluster update ran against ZERO nodes — nothing was updated (not a success)."
+        : `Cluster update finished with issues: ${failedCount} failed, ${skippedCount} skipped.`,
+  );
 
   return { success: overallSuccess, nodes: results };
 }

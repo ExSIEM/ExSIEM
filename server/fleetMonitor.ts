@@ -1,5 +1,6 @@
 import { db } from "./db";
 import { sql } from "drizzle-orm";
+import { clusterCidrAllows } from "./lib/ssrfGuard";
 import { createChildLogger } from "./logger";
 import ipaddr from "ipaddr.js";
 
@@ -120,6 +121,10 @@ function isValidNodeAddress(ip: string, port: number): boolean {
   // reserved, multicast, unspecified, teredo/6to4/mapped tunnels).
   {
     const stripped = h.replace(/^\[|\]$/g, "");
+    // EX-004: operator-approved private CIDRs bypass the private/unicast-only
+    // rejection so the documented private topology is manageable — metadata /
+    // link-local are never re-permitted.
+    if (!/^169\.254\./.test(stripped) && !/^fe80:/i.test(stripped) && !/^fe[89ab][0-9a-f]:/i.test(stripped) && clusterCidrAllows(stripped)) return true;
     try {
       if (ipaddr.isValid(stripped)) {
         const addr = ipaddr.process(stripped); // maps IPv4-in-IPv6 → IPv4
@@ -152,7 +157,11 @@ export async function pollNode(node: NodeDescriptor): Promise<void> {
     });
     return;
   }
-  const base = `http://${node.ip}:${node.port}`;
+  // EX-007: bracket IPv6 literals — `http://2001:db8::1:5000` is an invalid URL
+  // (ERR_INVALID_URL); it must be `http://[2001:db8::1]:5000`.
+  const hostSeg = node.ip.includes(":") && !node.ip.includes(".") && !node.ip.startsWith("[")
+    ? `[${node.ip}]` : node.ip;
+  const base = `http://${hostSeg}:${node.port}`;
   const clusterKey = process.env.CLUSTER_KEY ?? "";
   // In standalone mode (no CLUSTER_KEY), only poll /api/health — the protected
   // endpoints require cluster auth which isn't available without a key.

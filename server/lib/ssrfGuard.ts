@@ -99,6 +99,40 @@ export function isMetadataHost(host: string): boolean {
   return false;
 }
 
+// EX-004: operator-controlled cluster private-CIDR allowlist. The cluster
+// fleet/update SSRF guards reject ALL private ranges (RFC1918/ULA/link-local),
+// which also rejects the DOCUMENTED private-network deployment topology, so
+// private clusters can't be polled/updated. This lets an operator explicitly
+// re-permit their own trusted private CIDRs (e.g. "10.0.0.0/8,192.168.0.0/16,
+// fd00::/8") via EXSIEM_CLUSTER_PRIVATE_CIDRS. Default empty = unchanged
+// (private still rejected). Cloud metadata (169.254/fe80/…) is NEVER re-permitted
+// by this — callers must still run isMetadataHost() as a hard block.
+let _clusterCidrCache: { raw: string; nets: Array<[any, number]> } | null = null;
+export function clusterCidrAllows(ip: string): boolean {
+  const raw = process.env.EXSIEM_CLUSTER_PRIVATE_CIDRS ?? "";
+  if (!raw.trim()) return false;
+  if (!_clusterCidrCache || _clusterCidrCache.raw !== raw) {
+    // Lazy require so a missing optional dep never breaks module load.
+    let ipaddr: any;
+    try { ipaddr = require("ipaddr.js"); } catch { return false; }
+    const nets: Array<[any, number]> = [];
+    for (const part of raw.split(",").map((s) => s.trim()).filter(Boolean)) {
+      try { nets.push(ipaddr.parseCIDR(part)); } catch { /* skip malformed entry */ }
+    }
+    _clusterCidrCache = { raw, nets };
+  }
+  if (_clusterCidrCache.nets.length === 0) return false;
+  let ipaddr: any;
+  try { ipaddr = require("ipaddr.js"); } catch { return false; }
+  const h = ip.trim().replace(/^\[|\]$/g, "");
+  let addr: any;
+  try { addr = ipaddr.parse(h); } catch { return false; }
+  for (const net of _clusterCidrCache.nets) {
+    try { if (addr.kind() === net[0].kind() && addr.match(net)) return true; } catch { /* kind mismatch */ }
+  }
+  return false;
+}
+
 /**
  * Validate an outbound integration URL against SSRF. Requires http(s), rejects
  * private/loopback/metadata hosts by literal AND by DNS-resolved IP (closing

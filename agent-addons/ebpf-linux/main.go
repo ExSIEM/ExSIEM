@@ -17,8 +17,8 @@ package main
 
 import (
 	"bufio"
-	_ "embed"
 	"bytes"
+	_ "embed"
 	"encoding/binary"
 	"encoding/json"
 	"flag"
@@ -67,19 +67,19 @@ const (
 
 // KTEL NDJSON line — matches the contract exsiem-ktelemetry.js consumes.
 type ktelLine struct {
-	T         string `json:"t"`
-	Ts        int64  `json:"ts"`
-	Pid       int    `json:"pid,omitempty"`
-	Ppid      int    `json:"ppid,omitempty"`
-	Comm      string `json:"comm,omitempty"`
-	Exe       string `json:"exe,omitempty"`
-	Args      string `json:"args,omitempty"`
-	User      string `json:"user,omitempty"`
-	Process   string `json:"process,omitempty"`
-	Raddr     string `json:"raddr,omitempty"`
-	Rport     int    `json:"rport,omitempty"`
-	Proto     string `json:"proto,omitempty"`
-	Direction string `json:"direction,omitempty"`
+	T          string `json:"t"`
+	Ts         int64  `json:"ts"`
+	Pid        int    `json:"pid,omitempty"`
+	Ppid       int    `json:"ppid,omitempty"`
+	Comm       string `json:"comm,omitempty"`
+	Exe        string `json:"exe,omitempty"`
+	Args       string `json:"args,omitempty"`
+	User       string `json:"user,omitempty"`
+	Process    string `json:"process,omitempty"`
+	Raddr      string `json:"raddr,omitempty"`
+	Rport      int    `json:"rport,omitempty"`
+	Proto      string `json:"proto,omitempty"`
+	Direction  string `json:"direction,omitempty"`
 	Target     int    `json:"target,omitempty"`     // ptrace/signal: target pid
 	Newuid     int    `json:"newuid,omitempty"`     // setuid: new uid
 	Signal     int    `json:"signal,omitempty"`     // signal: signal number
@@ -312,12 +312,12 @@ func run() error {
 		links = append(links, l)
 		attached = append(attached, group+":"+tp)
 	}
-	attach("ktel_exec", "sched", "sched_process_exec")       // T1059 exec
-	attach("ktel_connect", "sock", "inet_sock_set_state")    // T1071 connect
-	attach("ktel_exit", "sched", "sched_process_exit")       // lineage exit
-	attach("ktel_ptrace", "syscalls", "sys_enter_ptrace")    // T1003 credential access
-	attach("ktel_setuid", "syscalls", "sys_enter_setuid")    // T1548 priv change
-	attach("ktel_signal", "signal", "signal_generate")       // T1562.001/T1489 kill
+	attach("ktel_exec", "sched", "sched_process_exec")    // T1059 exec
+	attach("ktel_connect", "sock", "inet_sock_set_state") // T1071 connect
+	attach("ktel_exit", "sched", "sched_process_exit")    // lineage exit
+	attach("ktel_ptrace", "syscalls", "sys_enter_ptrace") // T1003 credential access
+	attach("ktel_setuid", "syscalls", "sys_enter_setuid") // T1548 priv change
+	attach("ktel_signal", "signal", "signal_generate")    // T1562.001/T1489 kill
 	if len(attached) == 0 {
 		return fmt.Errorf("no tracepoints could be attached; last errors: %v", skipped)
 	}

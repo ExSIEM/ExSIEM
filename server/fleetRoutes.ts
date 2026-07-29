@@ -1,5 +1,6 @@
 import type { Express } from "express";
 import { db } from "./db";
+import { clusterCidrAllows } from "./lib/ssrfGuard";
 import { sql } from "drizzle-orm";
 import { isAuthenticated } from "./auth";
 import { requireRole } from "./rbac";
@@ -45,6 +46,9 @@ export function isSafeNodeAddress(ipAddress: string | null | undefined, port: nu
   if (ip === "metadata.google.internal") return false;
   if (/^::ffff:/i.test(ip)) return false;
   if (/^\d+$/.test(ip) || /^0x[0-9a-f]+$/i.test(ip)) return false; // decimal/hex IP forms
+  // EX-004: permit operator-approved private CIDRs (documented private topology);
+  // metadata / link-local can never be re-permitted this way.
+  if (!/^169\.254\./.test(ip) && !/^fe80:/i.test(ip) && !/^fe[89ab][0-9a-f]:/i.test(ip) && clusterCidrAllows(ipAddress)) return true;
   const BLOCKED = [
     /^127\./, /^10\./, /^192\.168\./,
     /^172\.(1[6-9]|2\d|3[01])\./,
@@ -168,7 +172,10 @@ export function registerFleetRoutes(app: Express): void {
 
       const fetchResults = await Promise.allSettled(
         safeNodes.map(async (node) => {
-          const url = `http://${node.ip_address}:${node.port}/api/alerts?severity=critical,high&limit=20`;
+          // EX-007: bracket IPv6 literals for a valid URL.
+          const hostSeg = node.ip_address.includes(":") && !node.ip_address.includes(".") && !node.ip_address.startsWith("[")
+            ? `[${node.ip_address}]` : node.ip_address;
+          const url = `http://${hostSeg}:${node.port}/api/alerts?severity=critical,high&limit=20`;
           const response = await fetchWithTimeout(url, { headers: authHeaders }, 5_000);
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const data = (await response.json()) as any[];

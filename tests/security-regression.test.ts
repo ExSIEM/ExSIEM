@@ -8760,6 +8760,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts: each OTLP handler must decode a Buffer body via the matching decoder before flattening");
 }
 
+// ── 621. Cluster-control audit fixes: update accounting, IPv6 URLs, private-CIDR allowlist (2.646 audit EX-004/005/007) ──
+{
+  const us = read("server/updateService.ts");
+  // EX-005: overall success requires a non-empty target set AND all-success —
+  // the old `results.every(...)` alone is true for [] (false success).
+  ok(/results\.length > 0 && results\.every\(\(r\) => r\.success\)/.test(us),
+    "updateService: cluster-update success requires a non-empty target set (no empty-array false success)");
+  // EX-005: filtered-out nodes get an explicit skipped result entry (accounted, not vanished).
+  ok(/skipped: true/.test(us) && /targetedIds\.has\(r\.id\)/.test(us),
+    "updateService: SSRF/allowlist-filtered nodes are recorded as skipped results, not silently dropped");
+  // EX-005: the no-manager self-update result is captured, not discarded.
+  ok(/nodeName: "manager \(self\)"[\s\S]{0,120}success: selfResult\.success/.test(us),
+    "updateService: the no-manager self-update result is recorded (not discarded)");
+  // EX-007: IPv6 hosts are bracketed for valid URLs.
+  ok(/function hostForUrl\(/.test(us) && /hostForUrl\(node\.ip_address\)/.test(us),
+    "updateService: node URLs bracket IPv6 literals via hostForUrl");
+  ok(/\[\$\{node\.ip\}\]/.test(read("server/fleetMonitor.ts")) && /\[\$\{node\.ip_address\}\]/.test(read("server/fleetRoutes.ts")),
+    "fleetMonitor/fleetRoutes: IPv6 node addresses are bracketed in constructed URLs");
+  // EX-004: operator private-CIDR allowlist exists and is wired into all 3 validators,
+  // and never re-permits metadata/link-local.
+  const sg = read("server/lib/ssrfGuard.ts");
+  ok(/export function clusterCidrAllows\(/.test(sg) && /EXSIEM_CLUSTER_PRIVATE_CIDRS/.test(sg),
+    "ssrfGuard: clusterCidrAllows(EXSIEM_CLUSTER_PRIVATE_CIDRS) helper exists");
+  ok(/clusterCidrAllows\(/.test(us) && /clusterCidrAllows\(/.test(read("server/fleetRoutes.ts")) && /clusterCidrAllows\(/.test(read("server/fleetMonitor.ts")),
+    "cluster validators: private-CIDR allowlist wired into updateService + fleetRoutes + fleetMonitor");
+  ok(/!\/\^169\\\.254\\\.\/\.test\([^)]*\)[\s\S]{0,80}clusterCidrAllows/.test(us),
+    "updateService: the allowlist bypass still hard-blocks 169.254 metadata/link-local");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

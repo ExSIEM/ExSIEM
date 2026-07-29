@@ -2,6 +2,52 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+
+## [2.650.0] - 2026-07-29
+
+### Fixed (Round 374 — external 2.646.0 code-review audit: control-plane findings, wave 1)
+An external full code review (`ExSIEM_2.646.0_Full_Code_Review`) reported 1 Critical +
+4 High + 2 Medium + 1 Low against the multi-node control plane (NO-GO for multi-node).
+All 8 were verified against current code (all confirmed still open). This wave
+remediates the four self-contained findings; the architectural ones are scoped as
+follow-ups (see Notes).
+
+- **EX-005 (HIGH) — cluster update could report false success + discarded the self-update result.**
+  `server/updateService.ts` computed `overallSuccess = results.every((r) => r.success)`
+  which is `true` for an empty array — so a run where every node was filtered out (private/
+  not-allowlisted) and the manager self-update was reached via the no-manager branch (whose
+  result was **discarded**) reported "Cluster update complete." Fix: overall success now
+  requires a **non-empty** target set AND success for every target; every SSRF/allowlist-
+  filtered node is recorded as an explicit `skipped:true` result (no longer silently dropped);
+  and the no-manager self-update result is captured as a `manager (self)` result entry.
+- **EX-004 (HIGH) — public-IP-only SSRF rule rejected the documented private deployment topology.**
+  The fleet/update validators (`updateService.ts`, `fleetRoutes.ts`, `fleetMonitor.ts`)
+  rejected all RFC1918/ULA/link-local addresses, so the README's own 10.x/192.168.x cluster
+  topology could not be polled, alert-aggregated, pinged, or updated. Added an opt-in operator
+  allowlist **`EXSIEM_CLUSTER_PRIVATE_CIDRS`** (comma-separated CIDRs) via a shared
+  `clusterCidrAllows()` helper in `server/lib/ssrfGuard.ts`, wired into all three validators.
+  Default empty = unchanged (private still rejected). Cloud-metadata / link-local
+  (169.254.x, fe80::/10) are **never** re-permitted by the allowlist.
+- **EX-007 (MEDIUM) — IPv6 node addresses passed validation but built invalid URLs.**
+  `http://2001:db8::1:5000/...` throws `ERR_INVALID_URL`; IPv6 hosts must be bracketed.
+  URL construction in `updateService.ts` (new `hostForUrl` helper), `fleetRoutes.ts`, and
+  `fleetMonitor.ts` now bracket IPv6 literals.
+- **EX-008 (LOW) — gofmt.** `agent-addons/ebpf-linux/main.go` and
+  `agent-addons/etw-windows/ktel_test.go` reformatted; `gofmt -l` is clean.
+
+### Notes
+- Verification: new gate invariant **#621** (`1333/1333`); tsc clean; smoke passing;
+  `gofmt -l` clean on the two files.
+- **Deferred to dedicated follow-up rounds (larger / architectural):**
+  **EX-001 (CRITICAL) + EX-002 (HIGH)** — default ingest enrollment creates NULL-tenant
+  nodes (403 → buffer-drop) and a CLUSTER_KEY holder can bind a node to an arbitrary tenant;
+  both share one root cause (caller-asserted tenant identity) and need a tenant-scoped,
+  single-use **enrollment-token** mechanism (new DB table + admin endpoint + installer +
+  forwarder changes). **EX-003 (HIGH)** — cluster traffic over plaintext HTTP; needs
+  mTLS/HTTPS transport + installer CA provisioning. **EX-006 (MEDIUM)** — fleet-alerts
+  aggregation returns a bare array with no partial/degraded marker; needs a completeness
+  envelope coordinated with the client consumer. These are tracked and unstarted.
+
 ## [2.649.0] - 2026-07-28
 
 ### Fixed (an ingest-only API key could mint and download the entire tenant)

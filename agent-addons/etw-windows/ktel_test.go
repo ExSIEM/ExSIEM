@@ -4,12 +4,12 @@ import "testing"
 
 func TestBaseName(t *testing.T) {
 	cases := map[string]string{
-		`C:\Windows\System32\cmd.exe`:                      "cmd.exe",
-		`\Device\HarddiskVolume2\Windows\explorer.exe`:     "explorer.exe",
-		`powershell.exe`:                                   "powershell.exe",
-		`/usr/bin/sh`:                                      "sh",
-		`C:\Program Files\App\`:                            "App",
-		``:                                                 "",
+		`C:\Windows\System32\cmd.exe`:                  "cmd.exe",
+		`\Device\HarddiskVolume2\Windows\explorer.exe`: "explorer.exe",
+		`powershell.exe`:                               "powershell.exe",
+		`/usr/bin/sh`:                                  "sh",
+		`C:\Program Files\App\`:                        "App",
+		``:                                             "",
 	}
 	for in, want := range cases {
 		if got := baseName(in); got != want {
