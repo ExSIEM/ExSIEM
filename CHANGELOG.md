@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.677.0] - 2026-07-29
+
+### Security — fleet alert aggregation reports completeness; no false all-clear (2.646 audit EX-006, CWE-392/CWE-755)
+The last open finding from the external 2.646 code review. Fleet alert aggregation silently omitted unreachable/unsafe nodes and returned an apparently complete result, so a partial answer read as a fleet-wide all-clear.
+
+- **`GET /api/fleet/alerts` returned a false negative during an outage (EX-006, MEDIUM).** The route fanned out to every online node and returned a bare `200` array assembled only from the fetches that succeeded; nodes that were SSRF-filtered (unsafe/unroutable stored address) or unreachable (timeout, auth failure, connection refused) were dropped with no marker. A superadmin saw an empty/short list and interpreted it as "no alerts across the fleet" — precisely the false all-clear an attacker interfering with a node, or a plain outage, would produce on the surface meant to detect it.
+- **Completeness envelope.** The response is now `{ alerts, coverage }`. Every online node is accounted for as `ok` / `skipped` / `failed` with a `reason`, and `coverage` reports `partial`, `requestedNodes`, `queriedNodes`, `successfulNodes`, `skippedNodes`, `failedNodes`, and the per-node list. `partial` is true whenever any online node was not successfully queried, so an empty/short list under partial coverage is explicitly *unknown*, not clean. (`Promise.allSettled` order is used to map each result back to its node; SSRF-filtered nodes are recorded as `skipped` before the fan-out rather than filtered away.)
+- **UI never shows a false zero.** `client/src/pages/fleet-dashboard.tsx` consumes the envelope: a `CoverageBanner` names the skipped/failed nodes and their reasons, and an empty alert list under partial coverage renders an amber "no alerts from the nodes that responded — coverage is partial, so this is not a fleet-wide all-clear" state instead of the green "No critical or high alerts across fleet" all-clear.
+
+### Verified
+- **Live against Postgres + a superadmin session:** one unsafe (`10.255.255.7`, blocked by the SSRF/routability guard) + one unreachable (`203.0.113.200`) online node → `partial:true`, `queriedNodes:1` short of requested, `skippedNodes:1`, `failedNodes` each with a reason, `alerts:[]`; with zero online nodes → `partial:false` (a genuine all-clear). Both the partial-coverage warning and the clean path were exercised end to end.
+- New gate invariant **#626** (envelope not a bare array; skipped/failed nodes recorded with reasons; `partial` set on any miss; UI refuses a green all-clear under partial coverage). `tsc --noEmit` clean; smoke **13,938/0**.
+- **This closes the last of the eight 2.646 code-review findings** (EX-001…EX-008). The multi-node control plane now passes every item the audit filed: tenant-scoped enrollment tokens (EX-001/EX-002), TLS + mutual TLS transport (EX-003), private-CIDR allowlist (EX-004), update accounting (EX-005), fleet completeness (EX-006), IPv6 URLs (EX-007), gofmt (EX-008).
+
+
 ## [2.676.0] - 2026-07-29
 
 ### Changed (ExSIEM stopped naming itself as its own vendor; product and vendor identity are now pinned)
@@ -27,6 +42,7 @@ Wired through: OCSF `vendor_name`, the CEF **Device Vendor** and LEEF **Vendor**
 **Deliberately unchanged**, having checked each one: `EULA_VERSION` stays at `2.0`, because acceptance is keyed on that string alone (`users.eula_version`) and a bump would re-prompt every existing user — naming the copyright holder adds no term, it supplies the attribution GPLv2 §1 expects a distributed copy to carry. And the product-name surfaces are correct as they stand: the TOTP issuer, the PWA title, the agent service name, the `platform_name` white-label default and the backup manifest all name the *software*.
 
 **Test:** `tests/brand-identity.test.ts` — 44 assertions. The two names are distinct (a vendor field holding the product name fails here); the copyright is pinned to `LICENSE` and degrades sanely for a year before first publication, a far-future year, and `NaN`; each surface carries the right one of the two; a **rendered** CEF/LEEF/OCSF record really emits the company in the vendor slot, because the static checks alone could be satisfied by dead code; and no file re-types either name behind the constants' back. Reverting the five source files fails **15 of the 44**. 8 new security-regression invariants; gate **1407/0**, tsc clean, client bundle builds.
+
 
 ## [2.675.0] - 2026-07-29
 
