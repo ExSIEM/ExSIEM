@@ -691,14 +691,19 @@ export async function computeBreachLikelihood(
     previousScore:         previous?.probability4h,
   };
 
-  // Persist to in-memory cache
+  // In-memory cache: a fast path for getLatestScore on THIS worker only.
   latestScores.set(tenantId, score);
 
-  // Ring-buffer history
+  // Ring-buffer history, likewise per-worker. Kept because it makes the common
+  // read cheap, but it is no longer the system of record — see persistScore.
   const history = scoreHistory.get(tenantId) ?? [];
   history.push(score);
   if (history.length > HISTORY_LIMIT) history.shift();
   scoreHistory.set(tenantId, history);
+
+  // Durable: the trend endpoint reads this, not the Map above.
+  await persistScore(tenantId, score).catch((e: any) =>
+    log.warn("[breach-likelihood] Could not persist score", { error: e?.message ?? String(e) }));
 
   log.info("[breach-likelihood] Score computed", {
     tenantId,
@@ -708,6 +713,80 @@ export async function computeBreachLikelihood(
   });
 
   return score;
+}
+
+// ── Durable score history ────────────────────────────────────────────────────
+//
+// `scoreHistory` above is a module-level Map, and the scheduler that fills it
+// runs under onBecomeLeader — so it existed on exactly ONE worker of ONE node.
+// GET /api/breach-likelihood/history read that Map directly with no fallback,
+// so it answered `{count: 0, entries: []}` for every request the load balancer
+// sent anywhere else: roughly 7 of 8 on a default box, and all of them on any
+// non-leader node. The 24-hour trend chart was empty or fragmentary depending on
+// which worker happened to answer, and changed between page loads.
+//
+// Nothing persisted it either, so even on the leader a restart erased the whole
+// window — which for a "last 24 hours" trend means it is wrong for 24 hours
+// after every deploy.
+//
+// Table created lazily under an advisory lock (the pattern used by
+// backup_records / attack_chains / investigation_reports).
+const HISTORY_RETENTION_HOURS = 48;
+
+let _scoreTableReady = false;
+let _scoreTableInit: Promise<void> | null = null;
+
+export async function ensureBreachScoreTable(): Promise<void> {
+  if (_scoreTableReady) return;
+  if (!_scoreTableInit) {
+    _scoreTableInit = db.transaction(async (tx: typeof db) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('exsiem:breach_likelihood_scores'))`);
+      await tx.execute(sql`
+        CREATE TABLE IF NOT EXISTS breach_likelihood_scores (
+          id BIGSERIAL PRIMARY KEY,
+          tenant_id TEXT NOT NULL,
+          computed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          score JSONB NOT NULL
+        )
+      `);
+      await tx.execute(sql`CREATE INDEX IF NOT EXISTS idx_breach_scores_tenant_time ON breach_likelihood_scores (tenant_id, computed_at DESC)`);
+    }).then(() => { _scoreTableReady = true; })
+      .catch((e: any) => { _scoreTableInit = null; throw e; });
+  }
+  await _scoreTableInit;
+}
+
+async function persistScore(tenantId: string, score: BreachLikelihoodScore): Promise<void> {
+  await ensureBreachScoreTable();
+  await db.execute(sql`
+    INSERT INTO breach_likelihood_scores (tenant_id, computed_at, score)
+    VALUES (${tenantId}, ${new Date(score.computedAt)}, ${JSON.stringify(score)}::jsonb)
+  `);
+  // Age-based retention: the endpoint serves a 24h window, so keep a little more
+  // and drop the rest rather than growing without bound.
+  await db.execute(sql`
+    DELETE FROM breach_likelihood_scores
+    WHERE tenant_id = ${tenantId} AND computed_at < now() - (${HISTORY_RETENTION_HOURS} || ' hours')::interval
+  `);
+}
+
+/**
+ * The tenant's score history over the last `hours`, newest last — read from the
+ * DB so it is the same on every worker and survives a restart.
+ */
+export async function getScoreHistory(
+  tenantId: string,
+  hours = 24,
+): Promise<BreachLikelihoodScore[]> {
+  await ensureBreachScoreTable();
+  const cutoff = new Date(Date.now() - hours * 3600_000);
+  const r: any = await db.execute(sql`
+    SELECT score FROM breach_likelihood_scores
+    WHERE tenant_id = ${tenantId} AND computed_at >= ${cutoff}
+    ORDER BY computed_at ASC
+    LIMIT ${HISTORY_LIMIT}
+  `);
+  return (r.rows ?? r).map((x: any) => x.score as BreachLikelihoodScore);
 }
 
 /**
@@ -831,12 +910,15 @@ export function registerBreachLikelihoodRoutes(
     apiLimiter,
     isAuthenticated,
     enforceTenantIsolation,
-    (req: any, res: any) => {
+    async (req: any, res: any) => {
       try {
         const tenantId: string = (req as any).tenantId;
         if (!tenantId) return res.status(400).json({ error: "Tenant context missing" });
 
-        const history = scoreHistory.get(tenantId) ?? [];
+        // From the DB, not the process-local Map: the scheduler that fills that
+        // Map runs on the leader only, so reading it here returned an empty
+        // trend on every other worker.
+        const history = await getScoreHistory(tenantId);
         res.json({
           tenantId,
           count: history.length,

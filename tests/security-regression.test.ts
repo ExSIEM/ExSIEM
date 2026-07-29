@@ -425,6 +425,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "detectionContentHub.ts: a directory poll must be bounded in file count");
 }
 
+// ── 25e. The breach-likelihood trend must not live only on the leader ─────────
+{
+  const bl = stripComments(read("server/breachLikelihoodEngine.ts"));
+  // scoreHistory is a module-level Map filled by a scheduler that runs under
+  // onBecomeLeader, so it existed on exactly ONE worker of ONE node. The history
+  // route read it directly with no fallback and nothing persisted it — so the
+  // 24h trend was empty on ~7 of 8 workers, empty on every non-leader node, and
+  // erased entirely by any restart.
+  ok(/const history = await getScoreHistory\(tenantId\);/.test(bl),
+    "breachLikelihoodEngine.ts: /breach-likelihood/history must read the DB, not the process-local scoreHistory Map");
+  ok(/CREATE TABLE IF NOT EXISTS breach_likelihood_scores/.test(bl) &&
+     /pg_advisory_xact_lock\(hashtext\('exsiem:breach_likelihood_scores'\)\)/.test(bl),
+    "breachLikelihoodEngine.ts: scores must be persisted, with the lazily-created table serialized across workers");
+  ok(/await persistScore\(tenantId, score\)/.test(bl),
+    "breachLikelihoodEngine.ts: every computed score must be persisted, not only cached in-process");
+  ok(/tenant_id = \$\{tenantId\} AND computed_at >= \$\{cutoff\}/.test(bl),
+    "breachLikelihoodEngine.ts: the trend query must be tenant-scoped and time-windowed");
+  ok(/DELETE FROM breach_likelihood_scores/.test(bl) && /HISTORY_RETENTION_HOURS/.test(bl),
+    "breachLikelihoodEngine.ts: …under age-based retention so the table cannot grow without bound");
+}
+
 // ── 26. Alert-email dispatch must HTML-escape (route through sendEmailNotification) ──
 {
   const rp = stripComments(read("server/realtimePipeline.ts"));
