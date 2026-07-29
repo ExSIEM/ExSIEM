@@ -661,6 +661,8 @@ jobs:
         run: npx tsx tests/threat-intel-feed-fetch.test.ts
       - name: Support access can be withdrawn (revoke really deletes the stored grant, is scoped to license_key, and reports honestly when there was nothing to remove)
         run: npx tsx tests/support-access-revoke.test.ts
+      - name: Attack-chain dedup finds the owning chain past 50 open chains (an unordered LIMIT 50 + JS scan forked a duplicate chain for an intrusion already tracked)
+        run: npx tsx tests/attack-chain-dedup-lookup.test.ts
       - name: Agent poll batch storage (markAgentActionsSent/markAgentQueriesSent bulk UPDATE, getUsersByIds bulk SELECT)
         run: npx tsx tests/agent-poll-batch.test.ts
       - name: SOC-gamification metrics-race (getOrCreate is ON CONFLICT + unique-indexed — no duplicate all-time rows under concurrency)

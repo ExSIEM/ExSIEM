@@ -899,6 +899,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const ac = stripComments(read("server/attackChainPredictor.ts"));
   ok(/\.offset\(offset\)/.test(ac) && !/from\(tenants\)\.limit\(100\)/.test(ac),
     "attackChainPredictor.ts: analyzer cycle must paginate over all tenants (no capped tenant subset)");
+  // Same class, one level down: the chain-dedup lookup used to fetch an
+  // UNORDERED page of 50 active chains and scan them in JS. Past 50 open chains
+  // the owning chain could be outside the page, so a duplicate chain was created
+  // for an intrusion already tracked — and with no ORDER BY, whether that
+  // happened varied run to run.
+  ok(!/\.limit\(50\)/.test(ac),
+    "attackChainPredictor.ts: the chain-dedup lookup must not page over a capped subset of active chains");
+  ok(/jsonb_array_elements_text\(\$\{attackChains\.alertIds\}\)/.test(ac) &&
+     /\.orderBy\(desc\(attackChains\.lastActivityAt\), attackChains\.id\)/.test(ac),
+    "attackChainPredictor.ts: chain dedup must test alert-id containment in SQL, with a total ordering so the merge target is deterministic");
 }
 
 // ── 60. IOC indicator must be control-char-stripped before logging ─────────────

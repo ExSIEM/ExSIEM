@@ -466,22 +466,40 @@ export async function analyzeAttackChains(tenantId: string): Promise<void> {
       const killChainProgress = calculateKillChainProgress(observedTactics);
       const attackerProfile = inferAttackerProfile(observedTactics, group.alerts.length, isInternalIp(group.sourceIp));
 
-      // Check for existing chain matching these alert IDs
-      const existingChains = await db
+      // Find the active chain that already contains any of these alert IDs.
+      //
+      // This used to `.limit(50)` the tenant's active chains with NO ORDER BY and
+      // then scan them in JS. Two failures, both silent:
+      //
+      //  - A tenant with more than 50 active chains could simply not have the
+      //    matching chain in the fetched page, so `existing` came back undefined
+      //    and a DUPLICATE chain was created for an intrusion already being
+      //    tracked. It degrades exactly when it matters — a busy environment is
+      //    the one with many open chains.
+      //  - With no ORDER BY, *which* 50 rows come back is planner- and
+      //    heap-order-dependent, so the same input could merge correctly on one
+      //    cycle and fork a duplicate on the next.
+      //
+      // Done in SQL instead: overlap is tested against every active chain, and
+      // the most recently active match wins deterministically when more than one
+      // chain shares an alert. (An array can't bind to `= ANY($1)` through
+      // Drizzle, hence the json_array_elements_text form used elsewhere here.)
+      const [existing] = await db
         .select()
         .from(attackChains)
-        .where(and(eq(attackChains.tenantId, tenantId), eq(attackChains.status, "active")))
-        .limit(50);
-
-      // Look for a chain that already contains any of these alert IDs
-      let existing: AttackChain | undefined;
-      for (const chain of existingChains) {
-        const chainAlertIds = (chain.alertIds as string[]) ?? [];
-        if (group.alertIds.some((id) => chainAlertIds.includes(id))) {
-          existing = chain;
-          break;
-        }
-      }
+        .where(and(
+          eq(attackChains.tenantId, tenantId),
+          eq(attackChains.status, "active"),
+          sql`EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements_text(${attackChains.alertIds}) AS chain_alert(id)
+            WHERE chain_alert.id IN (
+              SELECT value FROM json_array_elements_text(${JSON.stringify(group.alertIds)}::json)
+            )
+          )`,
+        ))
+        .orderBy(desc(attackChains.lastActivityAt), attackChains.id)
+        .limit(1);
 
       // Build a fake chain object for prediction
       const tempChain = {
