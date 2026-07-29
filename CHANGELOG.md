@@ -3,6 +3,23 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.664.0] - 2026-07-29
+
+Round 396 — a three-lane multi-agent hunt (AI/ML pipeline, threat-hunting/reference-sets/saved-search, cross-cutting date/time & unit correctness). All three lanes came back **clean** — a maturity signal for those subsystems — but the AI lane surfaced one genuine defence-in-depth gap in the shared SSRF primitive, remediated here.
+
+### Fixed — SSRF: the literal-parse guard missed per-octet-hex dotted IPv4 (`server/lib/ssrfGuard.ts`)
+
+`isPrivateHost` already normalizes the alternative IPv4 encodings a resolver (`inet_aton`/`dns.lookup`) accepts — pure decimal-integer (`2130706433`), pure hex-integer (`0x7f000001`), and a leading-zero/octal first octet (`0177.0.0.1`) — but **missed the per-octet-hex dotted form** `0x7f.0.0.1` (and mixed forms like `0x7f.0x0.0x0.0x1`), which a resolver still maps to `127.0.0.1`. In every live AI path this is caught by the connect-time `guardedLookup`/`isPublicFetchUrlSafe` DNS re-check (so it was **not exploitable**), but a complete literal-parse layer should not depend solely on the resolve-time check. Fix: when the host is a 4-octet dotted quad whose octets are hex (`0x..`), octal (`0..`), or decimal, canonicalize each octet to decimal and re-test against the loopback/RFC1918/link-local/CGNAT/`0.0.0.0` set — while never over-blocking a genuine public address in any radix (`0x08.0x08.0x08.0x08` → `8.8.8.8` stays public). The 2-/3-part inet_aton short forms (`127.1`, `127.0.1`) are intentionally left to the resolve-time check rather than duplicated here.
+
+**Test:** `tests/ssrf-guard-hex-octet-ipv4.test.ts` (pure, no DB) — hex/mixed-radix loopback/RFC1918/link-local are private; public addresses in hex stay public; all pre-existing forms (plain, pure-integer, pure-hex-integer, IPv6, hostnames) preserved. 18 assertions; reverting fails the 6 new hex-octet cases. Existing SSRF suites (`ssrf-guard-dynamic` 9/0, `ssrf-rebind-guard` 13/0, `object-store-ssrf` 31/0) unchanged.
+
+### Verified clean (traced, no change)
+- **AI/ML pipeline** — cache keys tenant-scoped (double-filtered), budget charged exactly once with enforcement in every path, agentic tools tenant-scoped, malformed-response paths guarded, narrative attaches to the `{offenseId, tenantId}` pair. (Also noted for backlog: `localAiDiscovery` global model-name dedup can skip a tenant's own registration on a name collision — a low-severity functional gap, not a cross-tenant leak.)
+- **Threat-hunting / reference-sets / saved-search** — reference-set import idempotent, membership case-folded + tenant-isolated with correct operator polarity, hunt scheduler CAS claim genuinely exactly-once cluster-wide, hunt→alert threshold uses the true COUNT, saved-search cache invalidates on query change and survives a failed run.
+- **Date/time & units** — retention cutoffs, hour-aligned rollups, DST-safe `addMonthsUTC`, RFC3164 year-rollover, OTLP nano→ms, HLL overflow guard, EPS/quota windows, session/lockout timers, MTTR/SLA math — all traced correct.
+
+Security-regression gate **1379/0**; `tsc --noEmit` clean.
+
 ## [2.663.0] - 2026-07-28
 
 ### Added (scheduled import of community detection content)

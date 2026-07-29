@@ -46,6 +46,33 @@ export function isPrivateHost(host: string): boolean {
   ];
   if (ipv4Private.some((p) => p.test(h))) return true;
 
+  // Mixed-radix dotted IPv4 — a resolver (inet_aton / dns.lookup) accepts octets
+  // written in hex (0x7f) or octal (0177) as well as decimal, but the plain-decimal
+  // regexes above do not, so e.g. `0x7f.0.0.1` or `0177.0.0.1` would otherwise slip
+  // past as a non-private host. Canonicalize each octet to decimal and re-test.
+  // (This is the literal-parse defence-in-depth layer; the connect-time guardedLookup
+  // resolves and re-checks the address regardless, incl. the 2-/3-part inet_aton short
+  // forms like `127.1` that this 4-octet normaliser intentionally does not cover.)
+  {
+    const parts = h.split(".");
+    if (parts.length === 4 && parts.every((p) => /^(0x[0-9a-f]+|\d+)$/i.test(p))) {
+      const octs = parts.map((p) =>
+        /^0x/i.test(p) ? parseInt(p, 16)
+        : /^0[0-7]+$/.test(p) ? parseInt(p, 8)
+        : parseInt(p, 10),
+      );
+      if (octs.every((n) => Number.isFinite(n) && n >= 0 && n <= 255)) {
+        const dotted = octs.join(".");
+        if (
+          dotted !== h &&
+          (dotted === "0.0.0.0" || dotted.startsWith("127.") || ipv4Private.some((p) => p.test(dotted)))
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+
   // IPv6 loopback / unspecified / ULA / link-local
   if (h === "::" || h === "0:0:0:0:0:0:0:0" || h === "0:0:0:0:0:0:0:1") return true;
   if (/^f[cd][0-9a-f][0-9a-f]:/i.test(h)) return true; // fc00::/7 ULA (fc & fd)
