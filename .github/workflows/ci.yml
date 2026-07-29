@@ -567,6 +567,8 @@ jobs:
         run: npx tsx tests/asset-risk-scoring.test.ts
       - name: API-key bulk-export floor (an ingest-only write:logs key could mint AND download a full-tenant backup — /api/backups and /api/exports were unmapped by both floors)
         run: npx tsx tests/api-key-bulk-export-floor.test.ts
+      - name: WebSocket broadcasts reach every worker (a per-worker client map delivered ~1/8 of alerts, and worker-1 engine events to nobody else — while the socket stayed connected)
+        run: npx tsx tests/websocket-cluster-broadcast.test.ts
       - name: OpenTelemetry (OTLP) log ingestion transform
         run: npx tsx tests/otlp-ingest.test.ts
       - name: OTLP embedded agent receiver (parity with server flatten/decode + HTTP behavior)

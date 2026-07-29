@@ -447,6 +447,25 @@ function setupPrimaryMetrics(): void {
       }
       return;
     }
+    // Third instance of the same class, on the product's primary real-time
+    // surface. Each worker runs its OWN WebSocketServer with a process-local
+    // client map, but both the browser sockets and the work that produces events
+    // are spread across workers: startRealtimePipeline() runs on every worker, and
+    // the cluster-wide singleton engines (UEBA, breach likelihood, threat-intel,
+    // source health, causality) run only on worker 1. So a broadcast reached only
+    // the analysts who happened to share a worker with the producer — roughly 1/N
+    // of alerts, and NONE of the worker-1 engine events for anyone else — while the
+    // socket stayed connected and the dashboard looked live. Fan every broadcast
+    // out to the other workers, which apply it locally without re-relaying.
+    if (msg?.type === "WS_BROADCAST") {
+      for (const id in cluster.workers) {
+        const w = cluster.workers[id];
+        if (w && w.process.pid !== worker.process.pid) {
+          try { w.send(msg); } catch { /* worker dying */ }
+        }
+      }
+      return;
+    }
     if (msg?.type === "WORKER_STATS") {
       workerStats.set(worker.id, {
         workerId: worker.id,

@@ -516,15 +516,76 @@ class WebSocketManager {
     this.clientSubCount.delete(ws);
   }
 
-  broadcastToTenant(tenantId: string, type: string, payload: any) {
-    const message: BroadcastMessage = {
-      type,
-      payload,
-      tenantId,
-      timestamp: new Date().toISOString()
-    };
-    const messageStr = JSON.stringify(message);
+  // ── Cross-worker fan-out ────────────────────────────────────────────────────
+  //
+  // `this.clients` is PROCESS-LOCAL and each worker runs its own WebSocketServer
+  // (index.ts calls wsManager.initialize per worker), while production runs up to
+  // CLUSTER_WORKERS_MAX workers — default 8 — with the kernel spreading both the
+  // browser WebSocket connections AND the work that produces events across them.
+  //
+  // So a broadcast reached only the clients that happened to land on the SAME
+  // worker as the producer:
+  //
+  //  - startRealtimePipeline() runs on EVERY worker, so an alert is broadcast by
+  //    whichever worker ingested the batch. An analyst's socket lives on one
+  //    worker, so they saw roughly 1/N of alerts — 12.5% on a default box.
+  //  - The cluster-wide singleton engines (UEBA, breach likelihood, threat-intel
+  //    matches, source health, causality) are gated to worker 1, so their events
+  //    reached ONLY the analysts who happened to connect to worker 1. Everyone
+  //    else never saw them at all.
+  //  - Route-triggered broadcasts (hunt alerts, saved-search alerts) fire on the
+  //    worker serving that HTTP request, which is usually not the analyst's.
+  //
+  // The socket stays connected and the UI keeps rendering, so nothing surfaces
+  // the loss. Not reproducible in development: resolveWorkerCount() returns 1
+  // unless NODE_ENV=production.
+  //
+  // Fixed the way this codebase already fixes this class — cluster.ts relays
+  // LICENSE_CACHE_INVALIDATE and DECEPTION_ROUTES_INVALIDATE. The producing
+  // worker delivers locally, then asks the primary to fan the same delivery out
+  // to every other worker. Relayed deliveries are applied locally ONLY, so they
+  // cannot re-relay and loop.
+  private static readonly MAX_RELAY_BYTES = 256 * 1024;
 
+  private relayBroadcast(msg: Record<string, unknown>): void {
+    if (typeof process.send !== "function") return; // not a cluster worker
+    try {
+      const encoded = JSON.stringify(msg);
+      if (encoded.length > WebSocketManager.MAX_RELAY_BYTES) {
+        // Loud rather than silent: dropping the relay would recreate exactly the
+        // bug this exists to fix, but only for large payloads, which is worse
+        // than either extreme because it would look like it works.
+        wsLog.error(
+          `WS broadcast too large to relay across workers (${encoded.length}B > ${WebSocketManager.MAX_RELAY_BYTES}B) — ` +
+          `clients on other workers will NOT receive this "${String(msg.msgType)}" event`,
+        );
+        return;
+      }
+      process.send({ type: "WS_BROADCAST", ...msg });
+    } catch {
+      /* primary gone / channel closed — local delivery already happened */
+    }
+  }
+
+  /**
+   * Apply a broadcast that arrived from another worker via the primary.
+   * Local delivery only — never re-relays.
+   */
+  applyRelayedBroadcast(msg: any): void {
+    switch (msg?.msgType) {
+      case "tenant":
+        this.deliverToTenant(msg.tenantId, msg.messageStr);
+        break;
+      case "channel":
+        this.deliverToChannel(msg.tenantId, msg.channel, msg.messageStr);
+        break;
+      case "all":
+        this.deliverToAll(msg.messageStr);
+        break;
+    }
+  }
+
+  private deliverToTenant(tenantId: string, messageStr: string): void {
     const tenantClients = this.clients.get(tenantId);
     if (tenantClients) {
       // Defense-in-depth tenant re-check (mirrors broadcastToChannel): Set
@@ -537,15 +598,18 @@ class WebSocketManager {
     }
   }
 
-  broadcastToChannel(tenantId: string, channel: string, type: string, payload: any) {
-    const message: BroadcastMessage = {
+  broadcastToTenant(tenantId: string, type: string, payload: any) {
+    const messageStr = JSON.stringify({
       type,
       payload,
       tenantId,
-      timestamp: new Date().toISOString()
-    };
-    const messageStr = JSON.stringify(message);
+      timestamp: new Date().toISOString(),
+    } as BroadcastMessage);
+    this.deliverToTenant(tenantId, messageStr);
+    this.relayBroadcast({ msgType: "tenant", tenantId, messageStr });
+  }
 
+  private deliverToChannel(tenantId: string, channel: string, messageStr: string): void {
     const key = `channel:${tenantId}:${channel}`;
     const channelClients = this.clients.get(key);
     if (channelClients) {
@@ -555,6 +619,17 @@ class WebSocketManager {
     }
   }
 
+  broadcastToChannel(tenantId: string, channel: string, type: string, payload: any) {
+    const messageStr = JSON.stringify({
+      type,
+      payload,
+      tenantId,
+      timestamp: new Date().toISOString(),
+    } as BroadcastMessage);
+    this.deliverToChannel(tenantId, channel, messageStr);
+    this.relayBroadcast({ msgType: "channel", tenantId, channel, messageStr });
+  }
+
   broadcastToAll(type: string, payload: any, isTenantAgnostic: boolean = false) {
     if (!isTenantAgnostic) {
       if (process.env.NODE_ENV === "production") {
@@ -562,13 +637,16 @@ class WebSocketManager {
       }
       wsLog.warn("broadcastToAll called without isTenantAgnostic flag - ensure payload contains no tenant-specific data");
     }
-    const message: BroadcastMessage = {
+    const messageStr = JSON.stringify({
       type,
       payload,
-      timestamp: new Date().toISOString()
-    };
-    const messageStr = JSON.stringify(message);
+      timestamp: new Date().toISOString(),
+    } as BroadcastMessage);
+    this.deliverToAll(messageStr);
+    this.relayBroadcast({ msgType: "all", messageStr });
+  }
 
+  private deliverToAll(messageStr: string): void {
     this.wss?.clients.forEach((client) => this.safeSend(client as WebSocketClient, messageStr));
   }
 
@@ -648,3 +726,13 @@ export function socketDropReasonForUserState(
 }
 
 export const wsManager = new WebSocketManager();
+
+// Worker side of the cross-worker fan-out. The primary (cluster.ts) relays a
+// WS_BROADCAST from the producing worker to every OTHER worker; each applies it
+// to its own local client set. Applied locally only — never re-relayed, so this
+// cannot loop.
+if (typeof process !== "undefined" && process.on) {
+  process.on("message", (msg: any) => {
+    if (msg?.type === "WS_BROADCAST") wsManager.applyRelayedBroadcast(msg);
+  });
+}

@@ -311,6 +311,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "websocket.ts: broadcasts must terminate a client whose send backlog exceeds MAX_BUFFERED_BYTES");
   ok(!/tenantClients\.forEach\(\(client\) => \{[\s\S]{0,120}client\.send\(messageStr\)/.test(ws),
     "websocket.ts: broadcastToTenant must route through safeSend, not raw client.send");
+
+  // ── 25b. Broadcasts must reach every WORKER, not just the producer's ─────────
+  // `clients` is process-local and each worker runs its own WebSocketServer, while
+  // production runs up to 8 workers. startRealtimePipeline() runs on every worker
+  // and the singleton engines (UEBA/breach/threat-intel/source-health) only on
+  // worker 1 — so an analyst received ~1/N of alerts and NONE of the worker-1
+  // engine events, with the socket connected and the dashboard looking live.
+  const cl2 = stripComments(read("server/cluster.ts"));
+  for (const [fn, kind] of [
+    ["broadcastToTenant", "tenant"],
+    ["broadcastToChannel", "channel"],
+    ["broadcastToAll", "all"],
+  ] as const) {
+    const start = ws.indexOf(`  ${fn}(`);
+    const body = start > 0 ? ws.slice(start, ws.indexOf("\n  }", start)) : "";
+    ok(new RegExp(`this\\.relayBroadcast\\(\\{ msgType: "${kind}"`).test(body),
+      `websocket.ts: ${fn} must fan out to the other cluster workers (msgType "${kind}")`);
+  }
+  ok(/if \(msg\?\.type === "WS_BROADCAST"\) \{/.test(cl2) &&
+     /w\.process\.pid !== worker\.process\.pid/.test(cl2),
+    "cluster.ts: the primary must relay WS_BROADCAST to every worker except the sender");
+  {
+    const apply = ws.slice(ws.indexOf("applyRelayedBroadcast(msg: any)"), ws.indexOf("private deliverToTenant"));
+    ok(apply.length > 0 && !/relayBroadcast/.test(apply),
+      "websocket.ts: a relayed broadcast must be applied LOCALLY only — re-relaying would loop and multiply traffic by N per hop");
+  }
 }
 
 // ── 26. Alert-email dispatch must HTML-escape (route through sendEmailNotification) ──
