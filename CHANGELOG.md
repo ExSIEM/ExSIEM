@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.654.0] - 2026-07-29
+
+### Security — tenant-scoped enrollment tokens close the cluster control-plane's headline NO-GO (2.646 audit EX-001/EX-002)
+A cluster node's tenant identity was **caller-asserted, not authority-issued** — the root cause the external audit flagged as the platform's blocking finding. Fixed by making a superadmin-issued, single-use, expiring enrollment token the *only* way to bind a node to a tenant; the manager derives tenant identity from the token, never from request data.
+
+- **A `CLUSTER_KEY` holder could bind a node to an arbitrary victim tenant (EX-002, HIGH).** `POST /api/cluster/nodes/register` is gated only by the shared `CLUSTER_KEY` and used to accept a `tenantId` **from the request body**. Any holder of that one shared secret could therefore register a node under *any* tenant id and cross-feed/observe that tenant's telemetry. Tenant identity is now derived from a superadmin-issued enrollment token (`x-enrollment-token`); a body `tenantId` presented **without** a token is rejected **403** unless the operator explicitly opts into the legacy migration mode (`EXSIEM_ALLOW_LEGACY_CLUSTER_ENROLLMENT=true`).
+- **A default install produced a NULL-tenant node whose logs were dropped forever (EX-001, CRITICAL).** With no `tenantId` sent, the node registered with a NULL tenant binding and every forwarded batch was 403'd downstream — silent, permanent telemetry loss on the default path. An enrollment token now gives the installer a real binding; a node with neither token nor tenant stays unbound and fail-closed until it is enrolled (register again with a token), rather than silently black-holing data under a misleading "registered" state.
+- **New authority-issued token lifecycle.** `cluster_enrollment_tokens` (token, tenant_id, node_type, created_by, created_at, expires_at, used_at, used_by_node). `POST /api/cluster/enrollment-tokens` is **superadmin-only** (server-stamped DB role, never an IdP claim), mints a 256-bit token bound to a tenant, TTL-clamped to [1 minute, 7 days] (default 60 min), and emits a `CONFIG_CHANGED` audit event. Consumption is a single atomic `UPDATE cluster_enrollment_tokens SET used_at = NOW(), used_by_node = … WHERE token = … AND used_at IS NULL AND expires_at > NOW() RETURNING tenant_id` — the same statement is the single-use race guard *and* the sole source of the node's tenant binding (two concurrent registers with one token → exactly one succeeds). Re-binding an already-bound node to a different tenant is refused (`ON CONFLICT` keeps `COALESCE(existing, new)`).
+- **End-to-end wiring.** `server/ingestForwarder.ts` presents `EXSIEM_ENROLLMENT_TOKEN` as `x-enrollment-token` on registration; `install.sh` prompts for the token on ingest nodes and persists it into the ingest `.env`; Cluster Management gains a superadmin **Generate token** panel (TTL selector, copy-once display) so the operator flow the installer references actually exists in the UI.
+
+### Verified
+- **Live against Postgres** (booted the stack, exercised the real endpoint): caller-asserted `tenantId` without a token → **403**; bogus/expired/reused token → **403**; unauthenticated mint → **401**; a valid token → **200** with the stored node's `tenant_id` equal to the **token's** tenant (not the body-supplied `default`), the token consumed (`used_at`/`used_by_node` set), and a same-token re-register → **403** (single-use).
+- New gate invariant **#622** (atomic single-use consume; register derives tenant from token; body `tenantId` refused without the legacy opt-in; superadmin-gated mint endpoint; TTL clamp + audit; forwarder sends the header). Security gate **1348/0**; `tsc --noEmit` clean; smoke **13,938/0**.
+- Remaining 2.646 audit follow-ups (scoped as dedicated rounds): **EX-003 (HIGH)** cluster mTLS/HTTPS transport + installer CA provisioning; **EX-006 (MEDIUM)** fleet-alerts completeness envelope.
+
+
 ## [2.653.0] - 2026-07-29
 
 ### Fixed — five defects across storage lifecycle, threat-intel, and saved searches; four are silent detection/accounting blind spots
