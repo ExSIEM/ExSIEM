@@ -3,6 +3,23 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.656.0] - 2026-07-29
+
+### Security — cluster transport is TLS + mutual TLS with no insecure fallback (2.646 audit EX-003, CWE-319)
+Inter-node cluster traffic carried privileged credentials and raw telemetry over plaintext HTTP. It now runs over CA-pinned, mutually-authenticated TLS, enforced fail-closed, with plaintext refused when required.
+
+- **Plaintext cluster transport exposed credentials and telemetry (EX-003, HIGH).** Ingest→manager log forwarding, node register/heartbeat, manager→node fleet polling, and the cluster update trigger (effectively remote code execution) sent the shared `CLUSTER_KEY`, per-node secrets, and security events over `http://`. An on-path attacker on the LAN/VLAN/VPC/Wi-Fi could read those credentials, alter events, or replay the privileged update call. New `server/lib/clusterTls.ts` centralizes the transport so every call site shares one policy.
+- **Outbound — `clusterFetch()` with CA pinning + client cert.** For `https://` cluster URLs it trusts **only** the operator-provided cluster CA (`EXSIEM_CLUSTER_CA`, `rejectUnauthorized:true`) — not the public root store — verifies the server SAN, and presents this node's client certificate (`EXSIEM_CLUSTER_CERT`/`EXSIEM_CLUSTER_KEY_FILE`) for mutual TLS. A `http://` cluster URL is **refused outright** when `EXSIEM_CLUSTER_TLS_REQUIRE=true`: **no automatic insecure fallback**, exactly as the audit demands. Wired into `ingestForwarder` (forward/register/heartbeat), `updateService` (node update), and `fleetRoutes`/`fleetMonitor` (node polling); each peer URL's scheme follows `clusterScheme()`.
+- **Inbound — HTTPS + selective mutual TLS.** When a serving cert is configured (`EXSIEM_CLUSTER_TLS_CERT`/`_KEY`) the app server is created as **HTTPS** (`routes.ts`). `requestCert:true` + `rejectUnauthorized:false` asks every client for a certificate **without breaking certless browser/UI clients** on the same port; the cluster CA validates the certs that are presented. `enforceClusterTransport` on the node-facing endpoints (register/heartbeat/forward + node-side `/api/system/update`) is **fail-closed**: a non-TLS request is refused when `EXSIEM_CLUSTER_TLS_REQUIRE`, and a peer whose client cert does not chain to the cluster CA is refused when `EXSIEM_CLUSTER_MTLS`. The browser-facing `/api/cluster/enrollment-tokens` mint and `GET /api/cluster/nodes` are deliberately **not** enforced (no client cert to present).
+- **Installer PKI provisioning.** `install.sh` `setup_cluster_pki` generates a self-signed **cluster CA** (10-year, reused idempotently so re-running never invalidates issued node certs) + a **manager server certificate** with the manager IP in the SAN, and installs an `issue-node-cert` helper that mints a CA-signed **client certificate** per ingest node. Manager/ingest `.env` are wired to the certs and to require TLS + mTLS when cluster TLS is chosen at install time.
+- **Opt-in and backward compatible.** With none of the TLS env set, `clusterFetch`/`getClusterServerTlsOptions`/`enforceClusterTransport` are transparent pass-throughs and the platform serves plain HTTP exactly as before.
+
+### Verified
+- **Live against a real self-signed CA** (booted the app as HTTPS with `EXSIEM_CLUSTER_MTLS`/`_TLS_REQUIRE`): mTLS client cert + valid enrollment token → **200** (node bound to the token's tenant); **no** client cert → **403** (mTLS refused); a client pinning the **wrong** CA → **TLS handshake fails** (server cert isn't trusted from the public root); plain HTTP → refused. A focused client harness proved `clusterFetch` refuses `http://` under `TLS_REQUIRE`, fetches `https://` with CA pin + client cert (200), and rejects a wrong-CA pin. The installer `setup_cluster_pki` + `issue-node-cert` produced a CA, manager cert (SAN correct), and node cert that all `openssl verify` against the CA.
+- New gate invariant **#623**; security gate **1367/0**; `tsc --noEmit` clean; smoke **13,938/0**.
+- Remaining 2.646 audit follow-up: **EX-006 (MEDIUM)** fleet-alerts completeness envelope.
+
+
 ## [2.655.0] - 2026-07-28
 
 ### Fixed (an investigation report 404'd on roughly 7 of 8 retrievals)
