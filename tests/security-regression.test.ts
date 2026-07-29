@@ -9030,6 +9030,36 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "install.sh: the manager .env is wired to the serving cert and mutual TLS when cluster TLS is enabled");
 }
 
+// ── 624. Dark-web throttles must be cluster-wide, not per worker (Round 358) ──
+{
+  const dwm = stripComments(read("server/darkWebMonitor.ts"));
+  // The HIBP circuit breaker and the per-domain manual-scan cooldown lived in
+  // module-level `let`s and a Map, under a comment claiming "shared state for
+  // HIBP". `scanDomainNow` is reached from an HTTP route, so it runs on whichever
+  // of the (default 8) workers served the request: the cooldown allowed one scan
+  // per domain per minute PER WORKER against the SHARED HIBP key — the exact
+  // abuse its own comment says it exists to stop — and the breaker needed ~N
+  // times as many failures before the fleet backed off at all.
+  ok(!/let hibpConsecutiveFailures/.test(dwm) && !/let hibpCircuitOpenUntil/.test(dwm) &&
+     !/const manualScanCooldown = new Map/.test(dwm),
+    "darkWebMonitor.ts: neither the HIBP breaker nor the manual-scan cooldown may live in per-process module state");
+  ok(/CREATE TABLE IF NOT EXISTS darkweb_provider_state/.test(dwm) &&
+     /pg_advisory_xact_lock\(hashtext\('exsiem:darkweb_provider_state'\)\)/.test(dwm),
+    "darkWebMonitor.ts: the shared breaker row is lazily created under an advisory lock, so concurrent workers cannot race the migration");
+  ok(/consecutive_failures = darkweb_provider_state\.consecutive_failures \+ 1/.test(dwm),
+    "darkWebMonitor.ts: the failure count increments in SQL, so two workers failing at once cannot lose an increment");
+  ok(/UPDATE credential_monitoring_domains[\s\S]{0,400}last_manual_scan_at < now\(\)[\s\S]{0,200}RETURNING id/.test(dwm),
+    "darkWebMonitor.ts: the manual-scan window is test-and-set in ONE conditional UPDATE (the old check-then-set let concurrent callers both through)");
+  ok(/AND tenant_id = \$\{tenantId\}/.test(dwm),
+    "darkWebMonitor.ts: …and the claim is tenant-scoped, so one tenant cannot consume another's window");
+  // Ordering: the window must be claimed only after ownership+verification pass,
+  // otherwise a rejected request burns the caller's own cooldown.
+  ok(dwm.indexOf("DARKWEB_DOMAIN_UNVERIFIED") < dwm.indexOf("if (!await claimManualScanWindow("),
+    "darkWebMonitor.ts: scanDomainNow claims the cooldown window AFTER the ownership/verification checks");
+  ok(/if \(await hibpCircuitIsOpen\(\)\)/.test(dwm) && /DARKWEB_CIRCUIT_OPEN/.test(dwm),
+    "darkWebMonitor.ts: the manual scan path still honours the (now shared) circuit breaker");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

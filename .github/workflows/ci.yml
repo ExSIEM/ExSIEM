@@ -673,6 +673,8 @@ jobs:
         run: npx tsx tests/detection-content-hub.test.ts
       - name: Breach-likelihood trend is durable (the history Map lived only on the leader worker, so /history answered {count:0} on every other worker and lost 24h on restart)
         run: npx tsx tests/breach-likelihood-history.test.ts
+      - name: Dark-web throttles are cluster-wide (a per-worker Map let N workers each grant a manual scan per minute on the SHARED HIBP key, and the breaker needed N times the failures to back off)
+        run: npx tsx tests/darkweb-shared-throttle.test.ts
       - name: Detection content catalogue toggle (a curated source can be enabled from the UI, and the toggle can enable the SOURCE but never its rules)
         run: npx tsx tests/detection-content-ui.test.ts
       - name: Attack-chain dedup finds the owning chain past 50 open chains (an unordered LIMIT 50 + JS scan forked a duplicate chain for an intrusion already tracked)

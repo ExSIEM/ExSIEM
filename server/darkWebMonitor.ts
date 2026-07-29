@@ -16,11 +16,121 @@ import { credentialMonitoringDomains, credentialBreaches, tenants } from "@share
 import { eq, and, sql, lte } from "drizzle-orm";
 import { createHash } from "crypto";
 
-// ── Circuit Breaker (shared state for HIBP) ──────────────────────────────────
-let hibpConsecutiveFailures = 0;
-let hibpCircuitOpenUntil = 0;
+// ── Circuit breaker + manual-scan cooldown (genuinely shared) ────────────────
+//
+// These were module-level `let`s and a module-level Map, under a comment that
+// claimed "shared state for HIBP". They were not shared: production runs up to
+// CLUSTER_WORKERS_MAX workers (default 8), and `scanDomainNow` is reached from an
+// HTTP route, so it runs on whichever worker served the request. Consequences,
+// both of which defeat the stated purpose of these guards:
+//
+//  - The per-domain manual cooldown bounded one scan per minute PER WORKER, so a
+//    user looping POST …/scan got ~N scans per minute against the SHARED HIBP
+//    API key — the exact abuse its own comment says it exists to stop.
+//  - The breaker counted failures per worker. Worker 3 could see five failures
+//    and open its own breaker while the other seven, each still at zero, kept
+//    calling HIBP. So the fleet needed ~N times as many failures to actually back
+//    off, and never backed off completely. The leader-gated automated cycle has
+//    its own copy again, so the leader opening its breaker did not stop manual
+//    scans anywhere else — precisely the cross-tenant suppression scenario the
+//    comments describe.
+//
+// Both now live in Postgres. The breaker is a single row (one external API key is
+// one shared resource, whatever the tenant), and the cooldown is a per-domain
+// timestamp on the domain row, so no new table is needed for it.
 const HIBP_FAILURE_THRESHOLD = 5;
 const HIBP_CIRCUIT_OPEN_MS = 30 * 60 * 1000;
+const MANUAL_SCAN_COOLDOWN_MS = 60_000;
+
+let _dwStateReady = false;
+let _dwStateInit: Promise<void> | null = null;
+
+export async function ensureDarkWebStateTable(): Promise<void> {
+  if (_dwStateReady) return;
+  if (!_dwStateInit) {
+    _dwStateInit = db.transaction(async (tx: typeof db) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('exsiem:darkweb_provider_state'))`);
+      await tx.execute(sql`
+        CREATE TABLE IF NOT EXISTS darkweb_provider_state (
+          provider TEXT PRIMARY KEY,
+          consecutive_failures INTEGER NOT NULL DEFAULT 0,
+          circuit_open_until TIMESTAMPTZ,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+      `);
+      // Per-domain manual-scan cooldown, on the row it throttles.
+      await tx.execute(sql`ALTER TABLE credential_monitoring_domains ADD COLUMN IF NOT EXISTS last_manual_scan_at TIMESTAMPTZ`);
+    }).then(() => { _dwStateReady = true; })
+      .catch((e: any) => { _dwStateInit = null; throw e; });
+  }
+  await _dwStateInit;
+}
+
+/** True while the shared breaker is open. Fails CLOSED (allows) if unreadable — a
+ *  monitoring outage must not silently stop breach detection for everyone. */
+export async function hibpCircuitIsOpen(): Promise<boolean> {
+  try {
+    await ensureDarkWebStateTable();
+    const r: any = await db.execute(sql`
+      SELECT circuit_open_until FROM darkweb_provider_state WHERE provider = 'hibp'
+    `);
+    const until = (r.rows ?? r)[0]?.circuit_open_until;
+    return Boolean(until) && new Date(until).getTime() > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+/** When the breaker reopens, for operator-facing messages. */
+export async function hibpCircuitOpenUntilAt(): Promise<Date | null> {
+  try {
+    await ensureDarkWebStateTable();
+    const r: any = await db.execute(sql`
+      SELECT circuit_open_until FROM darkweb_provider_state WHERE provider = 'hibp'
+    `);
+    const until = (r.rows ?? r)[0]?.circuit_open_until;
+    return until ? new Date(until) : null;
+  } catch { return null; }
+}
+
+/** A successful call: clear the shared failure count. */
+async function hibpRecordSuccess(): Promise<void> {
+  try {
+    await ensureDarkWebStateTable();
+    await db.execute(sql`
+      INSERT INTO darkweb_provider_state (provider, consecutive_failures, circuit_open_until, updated_at)
+      VALUES ('hibp', 0, NULL, now())
+      ON CONFLICT (provider) DO UPDATE SET consecutive_failures = 0, circuit_open_until = NULL, updated_at = now()
+    `);
+  } catch { /* telemetry only — never fail a scan over it */ }
+}
+
+/**
+ * A failed call. Increments the SHARED counter and opens the breaker once the
+ * threshold is crossed, so every worker backs off together. Returns whether the
+ * breaker is now open, for logging.
+ */
+async function hibpRecordFailure(): Promise<boolean> {
+  try {
+    await ensureDarkWebStateTable();
+    const r: any = await db.execute(sql`
+      INSERT INTO darkweb_provider_state (provider, consecutive_failures, updated_at)
+      VALUES ('hibp', 1, now())
+      ON CONFLICT (provider) DO UPDATE SET
+        consecutive_failures = darkweb_provider_state.consecutive_failures + 1,
+        circuit_open_until = CASE
+          WHEN darkweb_provider_state.consecutive_failures + 1 >= ${HIBP_FAILURE_THRESHOLD}
+          THEN now() + (${HIBP_CIRCUIT_OPEN_MS} || ' milliseconds')::interval
+          ELSE darkweb_provider_state.circuit_open_until END,
+        updated_at = now()
+      RETURNING consecutive_failures, circuit_open_until
+    `);
+    const row = (r.rows ?? r)[0];
+    return Boolean(row?.circuit_open_until) && new Date(row.circuit_open_until).getTime() > Date.now();
+  } catch {
+    return false;
+  }
+}
 
 // ── Breach Check Providers ───────────────────────────────────────────────────
 
@@ -60,30 +170,26 @@ async function checkHIBP(domain: string): Promise<BreachResult[]> {
     );
 
     if (response.status === 404) {
-      hibpConsecutiveFailures = 0; // successful (empty) response resets counter
+      await hibpRecordSuccess(); // successful (empty) response resets the SHARED counter
       return []; // No breaches found
     }
     if (response.status === 429) {
-      hibpConsecutiveFailures++;
-      if (hibpConsecutiveFailures >= HIBP_FAILURE_THRESHOLD) {
-        hibpCircuitOpenUntil = Date.now() + HIBP_CIRCUIT_OPEN_MS;
-        dwlog.error(`HIBP circuit opened after ${hibpConsecutiveFailures} failures — pausing for 30 min`);
+      if (await hibpRecordFailure()) {
+        dwlog.error(`HIBP circuit opened after ${HIBP_FAILURE_THRESHOLD} failures — pausing every worker for 30 min`);
       } else {
         dwlog.warn(" HIBP rate limited, will retry next cycle");
       }
       return [];
     }
     if (!response.ok) {
-      hibpConsecutiveFailures++;
-      if (hibpConsecutiveFailures >= HIBP_FAILURE_THRESHOLD) {
-        hibpCircuitOpenUntil = Date.now() + HIBP_CIRCUIT_OPEN_MS;
-        dwlog.error(`HIBP circuit opened after ${hibpConsecutiveFailures} failures — pausing for 30 min`);
+      if (await hibpRecordFailure()) {
+        dwlog.error(`HIBP circuit opened after ${HIBP_FAILURE_THRESHOLD} failures — pausing every worker for 30 min`);
       } else {
         dwlog.warn(`HIBP returned ${response.status} for ${domain}`);
       }
       return [];
     }
-    hibpConsecutiveFailures = 0; // reset on success
+    await hibpRecordSuccess(); // reset the SHARED counter on success
 
     const breaches = await response.json() as any[];
 
@@ -234,8 +340,9 @@ export function startDarkWebMonitor(): void {
 
   async function cycle() {
     // Respect the circuit breaker — don't hammer a down service
-    if (Date.now() < hibpCircuitOpenUntil) {
-      dwlog.warn(`HIBP circuit open — skipping scan cycle (reopens at ${new Date(hibpCircuitOpenUntil).toISOString()})`);
+    if (await hibpCircuitIsOpen()) {
+      const until = await hibpCircuitOpenUntilAt();
+      dwlog.warn(`HIBP circuit open — skipping scan cycle${until ? ` (reopens at ${until.toISOString()})` : ""}`);
       return;
     }
     try {
@@ -280,26 +387,47 @@ export function stopDarkWebMonitor(): void {
   if (scanTimer) { clearInterval(scanTimer); scanTimer = null; }
 }
 
-// Per-domain manual-scan cooldown. The manual path used to call scanDomain with no
-// throttle or breaker check, so a user looping POST …/scan fired unbounded HIBP
-// requests on the SHARED api key, tripping the module-global circuit breaker and
-// halting the automated scan cycle for EVERY tenant (cross-tenant breach-detection
-// suppression). Bound one manual scan per domain per cooldown window.
-const manualScanCooldown = new Map<string, number>();
-const MANUAL_SCAN_COOLDOWN_MS = 60_000;
+/**
+ * Claim the manual-scan cooldown window for a domain, atomically.
+ *
+ * One conditional UPDATE both tests and takes the window, so two concurrent
+ * requests — on the same worker or on different ones — cannot both pass. The
+ * previous in-memory Map could not do either: it was per-worker (so N workers
+ * allowed N scans per window against the SHARED HIBP key, the exact abuse it
+ * existed to stop) and check-then-set (so two requests racing on one worker both
+ * saw the old timestamp).
+ *
+ * Returns false when the window is still held.
+ */
+async function claimManualScanWindow(domainId: string, tenantId: string): Promise<boolean> {
+  await ensureDarkWebStateTable();
+  const r: any = await db.execute(sql`
+    UPDATE credential_monitoring_domains
+    SET last_manual_scan_at = now()
+    WHERE id = ${domainId}
+      AND tenant_id = ${tenantId}
+      AND (last_manual_scan_at IS NULL
+           OR last_manual_scan_at < now() - (${MANUAL_SCAN_COOLDOWN_MS} || ' milliseconds')::interval)
+    RETURNING id
+  `);
+  return (r.rows ?? r).length > 0;
+}
+
+// Test hooks. The breaker mutators and the window claim are internal — they are
+// only reachable in production through a live HIBP call — but the whole point of
+// the fix is that their state crosses a process boundary, which cannot be
+// asserted without driving them directly from two module instances.
+export const _testRecordSuccess = hibpRecordSuccess;
+export const _testRecordFailure = hibpRecordFailure;
+export const _testClaimWindow = claimManualScanWindow;
 
 // Manual trigger for immediate scan
 export async function scanDomainNow(domainId: string, callerTenantId: string): Promise<{ newBreaches: number }> {
   // Respect the shared circuit breaker — the manual path previously bypassed it,
   // letting one tenant's failures (and one tenant's abuse) suppress scans for all.
-  if (Date.now() < hibpCircuitOpenUntil) {
+  if (await hibpCircuitIsOpen()) {
     throw Object.assign(new Error("Breach-check provider temporarily unavailable (circuit open); try again shortly"),
       { code: "DARKWEB_CIRCUIT_OPEN" });
-  }
-  const last = manualScanCooldown.get(domainId) ?? 0;
-  if (Date.now() - last < MANUAL_SCAN_COOLDOWN_MS) {
-    throw Object.assign(new Error("This domain was scanned very recently; please wait before scanning again"),
-      { code: "DARKWEB_SCAN_COOLDOWN" });
   }
 
   const [domain] = await db.select().from(credentialMonitoringDomains)
@@ -318,8 +446,13 @@ export async function scanDomainNow(domainId: string, callerTenantId: string): P
       { code: "DARKWEB_DOMAIN_UNVERIFIED" });
   }
 
-  manualScanCooldown.set(domainId, Date.now());
-  if (manualScanCooldown.size > 10_000) manualScanCooldown.clear(); // bound memory
+  // Claimed AFTER the ownership checks, so a rejected request does not consume
+  // the window, and atomically, so concurrent callers cannot both proceed.
+  if (!await claimManualScanWindow(domainId, callerTenantId)) {
+    throw Object.assign(new Error("This domain was scanned very recently; please wait before scanning again"),
+      { code: "DARKWEB_SCAN_COOLDOWN" });
+  }
+
   const newBreaches = await scanDomain(domain);
   return { newBreaches };
 }
