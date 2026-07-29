@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.671.0] - 2026-07-29
+
+Round 402 — three runtime-weighted lanes (SOAR execution + integration/notification delivery, ExQL/search cross-tier correctness, Go log-processor ingest resilience). Two more static-review-resistant runtime defects fixed (both HIGH); the Go ingest lane came back clean and was codified with two pinning tests. Each fix has a revert-fails test.
+
+### Fixed — silent delivery loss: one connector's decrypt failure aborted the entire notification fan-out (`server/integrationService.ts`)
+
+`sendNotificationToAllIntegrations()` decoded each connector's stored secrets — `decryptConfigSecrets(connector.config)` + `decryptWebhookEndpoint(connector.apiEndpoint)` — **outside** the per-connector `try/catch` (inside only the loop-wide outer `try`). `decryptField` **throws** on an undecryptable secret (FIELD_ENCRYPTION_KEY rotation mismatch or corrupt ciphertext — a scenario the codebase anticipates elsewhere). So when an alert fired and a tenant had several enabled connectors (Slack + PagerDuty + email…), one connector with a bad secret threw, escaped the per-send guard, hit the loop-wide catch (which just logs), and **aborted the whole loop** — every connector not yet processed was silently skipped, the alert never delivered to the healthy channels, with nothing surfaced per-connector. Connector order has no `ORDER BY`, so any bad connector before the last dropped delivery for the rest. Fix: moved the decode **inside** the per-connector `try/catch` so a decode throw is caught, recorded as that connector's failure result, and the loop continues to the healthy connectors — the same per-row isolation `dataExportRoutes` already applies to its drain refresh. (The circuit-breaker check now runs before the decode — an open breaker skips without decrypting.)
+
+**Test:** `tests/notification-decrypt-isolation.test.ts` (live PG) — 6 assertions: two active connectors for one tenant (one with fabricated ciphertext that fails GCM, one healthy) both yield a result and the corrupt one surfaces a decryption error. Reverting the decode outside the `try` fails 4/6 (the healthy connector is never delivered to).
+
+### Fixed — cross-tier query correctness: long-range grouped COUNT dropped the caller's trailing `sort`/`head`/`tail` (`server/exqlEngine.ts`)
+
+For a long-range `stats count by X` with ClickHouse enabled, `executeAggregation` applies the trailing pipes to PG's per-group rows and returns — but `fanoutCountAggregation` then calls `mergeGroupCounts`, which re-sorts the merged PG+CH pool by total-count DESC and returns the **full union** of groups (up to CH's 5000-group slice), verbatim, silently overriding the caller's ordering and limit. So `logs last 60d | stats count by source | sort source asc` returned count-DESC order; `| head 5` returned every merged group; `| sort count asc` came back inverted. Fix: extracted a shared pure helper `applyAggTrailingPipes(rows, allPipes)` (byte-identical to the block `executeAggregation` inlined) and re-applied it to the merged pool in `fanoutCountAggregation` after the merge; refactored `executeAggregation` to call the same helper. The re-applied `head N` is also strictly more correct — a true cross-tier top-N instead of an unbounded, mis-ordered union.
+
+**Test:** `tests/exql-count-fanout-trailing-pipes.test.ts` (no DB) — 18 assertions pinning sort-asc survival, no forced count-flip, `head N` limiting the merged pool, order-then-limit, `tail N`, and the fan-out/`executeAggregation` shared-helper wiring. Reverting the fan-out fix fails 3/18. `exql-count-fanout` 19/0 and `exql-tail-fanout` 27/0 unchanged.
+
+### Verified clean — Go log-processor ingest resilience (`go-processor/`)
+
+Traced the consume loop, punt lane, shutdown drain (`cancel → wg.Wait → chWriter.Flush`), and the `BatchWriter`: `Flush` installs a fresh backing slice (no aliasing), the timer is always re-armed under lock, drops are accounted, `wait_for_async_insert=1` gives durability, and all batch state is mutex-guarded. The one real offset-vs-persist gap (kafka-go `CommitInterval` auto-commit decoupled from ClickHouse durability) is explicitly documented as an accepted, separately-tracked limitation. No defect. Added coverage for the previously-untested buffering path.
+
+**Test:** `go-processor/internal/writer/clickhouse_buffer_test.go` — `TestBatchWriterConcurrentNoLoss` (8 goroutines × 5000 rows, every row Sent exactly once; under `-race` guards backing-array isolation) and `TestBatchWriterCloseDrainsTail` (a sub-`flushSize` tail survives shutdown). Reverting `Flush`'s fresh-slice to `batch[:0]` trips the race detector; injecting a full-batches-only flush drops the tail — both fail as designed. No product change.
+
+Security-regression gate **1385/0**; `tsc --noEmit` clean; `go build ./...` + `go test ./...` clean.
+
 ## [2.670.0] - 2026-07-29
 
 Round 401 — three runtime-weighted lanes (fault-injection round 4, offense/case lifecycle concurrency, log-parser corpus correctness). Two more static-review-resistant runtime defects fixed (both HIGH); the concurrency lane came back clean and was codified as a regression. Each fix has a revert-fails test.

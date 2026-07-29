@@ -7827,6 +7827,39 @@ export function mergeGroupCounts(pgRows: any[], groupKey: string, countKey: stri
   return [...map.values()].sort((a, b) => Number(b[countKey] || 0) - Number(a[countKey] || 0));
 }
 
+/**
+ * Apply an aggregation query's trailing `sort` + `head`/`tail` pipes to
+ * already-computed group rows. Shared by the single-tier SQL agg path
+ * (executeAggregation) and the cross-tier COUNT fan-out (fanoutCountAggregation):
+ * the fan-out's mergeGroupCounts re-sorts the merged PG+CH groups by total-count
+ * DESC and returns the FULL union, so without re-applying these pipes AFTER the
+ * merge a long-range `stats count by X | sort X asc` came back in count-desc order
+ * (the caller's `sort` silently overridden) and a `| head N` returned every merged
+ * group instead of N. Behaviour-identical to the block executeAggregation used to
+ * inline. Pure; exported for tests.
+ */
+export function applyAggTrailingPipes(rows: any[], allPipes?: Pipe[]): any[] {
+  if (!allPipes) return rows;
+  let out = rows;
+  const sortPipeDown = allPipes.find(p => p.type === "sort");
+  if (sortPipeDown) {
+    const sf = sortPipeDown.args.field, sd = sortPipeDown.args.direction;
+    out = [...out].sort((a, b) => {
+      const av = a[sf], bv = b[sf];
+      if (av === null && bv === null) return 0;
+      if (av === null) return 1;
+      if (bv === null) return -1;
+      const diff = typeof av === "number" && typeof bv === "number" ? av - bv : String(av).localeCompare(String(bv));
+      return sd === "asc" ? diff : -diff;
+    });
+  }
+  for (const pipe of allPipes) {
+    if (pipe.type === "head") out = out.slice(0, pipe.args.n);
+    else if (pipe.type === "tail") out = pipe.args.n > 0 ? out.slice(-pipe.args.n) : [];
+  }
+  return out;
+}
+
 function stripWarning(result: ExQLResult, warning: string): ExQLResult {
   if (!result.warnings) return result;
   const w = result.warnings.filter(x => x !== warning);
@@ -7890,7 +7923,13 @@ async function fanoutCountAggregation(
     const countKey = ctx.aggPipe.args.fnAlias || "count";
     const chRows = await clickhouse.countBy({ ...chOpts, groupColumn: chCol, limit: 5000 });
     const merged = mergeGroupCounts(result.rows ?? [], groupKey, countKey, chRows);
-    return stripIfComplete({ ...result, rows: merged, totalCount: merged.length });
+    // mergeGroupCounts re-sorts the merged pool by total-count DESC and returns the
+    // FULL union of groups, so the caller's trailing `sort`/`head`/`tail` pipes —
+    // already applied to PG's rows inside executeAggregation — must be RE-APPLIED to
+    // the merged pool, or a long-range `stats count by X | sort X asc | head N`
+    // comes back count-desc and un-limited.
+    const finalRows = applyAggTrailingPipes(merged, ctx.parsed.pipes);
+    return stripIfComplete({ ...result, rows: finalRows, totalCount: finalRows.length });
   } catch (err: any) {
     log.warn(`count fan-out to ClickHouse failed (keeping partial result): ${err?.message ?? String(err)}`);
     return result;
@@ -8093,29 +8132,10 @@ async function executeAggregation(
     return isRare ? av - bv : bv - av;
   });
 
-  // Apply downstream sort pipe if present (e.g. | stats count by X | sort count desc)
-  if (allPipes) {
-    const sortPipeDown = allPipes.find(p => p.type === "sort");
-    if (sortPipeDown) {
-      const sf = sortPipeDown.args.field, sd = sortPipeDown.args.direction;
-      rows.sort((a, b) => {
-        const av = a[sf], bv = b[sf];
-        if (av === null && bv === null) return 0;
-        if (av === null) return 1;
-        if (bv === null) return -1;
-        const diff = typeof av === "number" && typeof bv === "number" ? av - bv : String(av).localeCompare(String(bv));
-        return sd === "asc" ? diff : -diff;
-      });
-    }
-  }
-
-  // Apply head/tail pipes in pipe order (supports chaining: | head 5 | tail 3)
-  if (allPipes) {
-    for (const pipe of allPipes) {
-      if (pipe.type === "head") rows = rows.slice(0, pipe.args.n);
-      else if (pipe.type === "tail") rows = pipe.args.n > 0 ? rows.slice(-pipe.args.n) : [];
-    }
-  }
+  // Apply the trailing `sort` + `head`/`tail` pipes (e.g. | stats count by X |
+  // sort count desc | head 5). Shared with the cross-tier COUNT fan-out so the
+  // same ordering/limit is honoured after a PG+CH merge — see applyAggTrailingPipes.
+  rows = applyAggTrailingPipes(rows, allPipes);
 
   // Apply post-processing pipes that executeAggregation otherwise bypasses
   if (allPipes) {

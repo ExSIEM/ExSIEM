@@ -1051,12 +1051,6 @@ export async function sendNotificationToAllIntegrations(
         continue;
       }
 
-      // Decrypt credential sub-keys once here so every sender below gets plaintext.
-      const config = decryptConfigSecrets(connector.config as Record<string, any>);
-      // The apiEndpoint column is a bearer secret for webhook providers and is encrypted
-      // at rest — decrypt it here so the senders below fetch the real URL (dual-read: a
-      // legacy plaintext value passes through).
-      const apiEndpoint = decryptWebhookEndpoint(connector.apiEndpoint);
       let result: IntegrationResult;
 
       // Per-destination circuit breaker (opt-in, OUTBOUND_BREAKER_ENABLED). Every
@@ -1076,6 +1070,23 @@ export async function sendNotificationToAllIntegrations(
       }
 
       try {
+        // Decrypt credential sub-keys so every sender below gets plaintext. The
+        // apiEndpoint column is a bearer secret for webhook providers and is encrypted
+        // at rest — decrypt it here too so the senders fetch the real URL (dual-read: a
+        // legacy plaintext value passes through).
+        //
+        // decryptField THROWS on an undecryptable secret (FIELD_ENCRYPTION_KEY rotation
+        // mismatch or corrupt ciphertext). Doing the decode INSIDE this per-connector
+        // try/catch (not before it) is what isolates the failure: an uncaught throw here
+        // used to escape to the loop-wide catch and abort the ENTIRE fan-out — silently
+        // dropping THIS alert for every connector not yet processed (one connector's
+        // stale/rotated webhookUrl would kill delivery to the tenant's Slack + PagerDuty
+        // + email connectors alike, and the healthy ones never even got called). Now a
+        // decode throw is caught below, recorded as THIS connector's failure, and the
+        // loop continues — mirroring the per-row isolation the data-export drain refresh
+        // already uses.
+        const config = decryptConfigSecrets(connector.config as Record<string, any>);
+        const apiEndpoint = decryptWebhookEndpoint(connector.apiEndpoint);
         switch (connector.provider) {
           case 'slack':
             result = await sendSlackNotification(apiEndpoint || config.webhookUrl, payload);
