@@ -1007,19 +1007,9 @@ export async function autoCreateCaseForOffense(
   try {
     if (severity !== "critical" && severity !== "high") return;
 
-    // Check for existing case linked to this offense to avoid duplicates
-    const existing = await db
-      .select({ id: cases.id })
-      .from(cases)
-      .where(and(eq(cases.offenseId, offenseId), eq(cases.tenantId, tenantId)))
-      .limit(1);
-
-    if (existing.length > 0) {
-      caseAutoLog.info("Case already exists for offense, skipping auto-creation", { offenseId });
-      return;
-    }
-
-    // Fetch offense title + status — scoped to same tenant
+    // Fetch offense title + status — scoped to same tenant. Read outside the lock:
+    // it's an immutable-ish read that doesn't participate in the find-or-create
+    // decision, only decorates the new case.
     const offenseRows = await db
       .select({ title: offenses.title, status: offenses.status })
       .from(offenses)
@@ -1050,28 +1040,58 @@ export async function autoCreateCaseForOffense(
     }
 
     const id = randomUUID();
-    await db.insert(cases).values({
-      id,
-      tenantId,
-      title: offenseTitle,
-      description: "Auto-created from offense escalation",
-      status: offenseSettled ? "closed" : "open",
-      priority: severity as "critical" | "high" | "medium" | "low",
-      severity: severity as "critical" | "high" | "medium" | "low",
-      offenseId,
-      slaDeadline: offenseSettled ? null : slaDeadline,
-      slaBreached: false,
-      closedAt: offenseSettled ? now : null,
-      resolutionNotes: offenseSettled
-        ? `Auto-closed at creation: linked offense was already ${offenseStatus} when escalated to ${severity}`
-        : null,
-      evidenceCount: 0,
-      activityCount: 0,
-      createdAt: now,
-      updatedAt: now,
+
+    // Find-or-create is a check-then-act: SELECT for an existing case linked to
+    // this offense, and only INSERT if none. There is NO unique index on
+    // cases.offense_id, so two concurrent triggers for the SAME offense — two
+    // analysts escalating at once, a double-click, a client retry, or offense
+    // create racing an immediate escalate (both un-awaited best-effort calls) —
+    // both SELECT no case and both INSERT, forking duplicate cases for one
+    // offense (deterministically reproducible: 12 parallel calls → 12 cases).
+    // Serialize per (tenant, offense) with a transaction + xact advisory lock —
+    // the same key every concurrent caller derives — and re-check existence
+    // INSIDE the lock. Different offenses still proceed in parallel. Mirrors the
+    // attackChainPredictor / causalityEngine find-or-create guard.
+    const created = await db.transaction(async (tx: typeof db) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${(tenantId || "") + ":case-for-offense:" + offenseId}))`);
+
+      const existing = await tx
+        .select({ id: cases.id })
+        .from(cases)
+        .where(and(eq(cases.offenseId, offenseId), eq(cases.tenantId, tenantId)))
+        .limit(1);
+
+      if (existing.length > 0) {
+        caseAutoLog.info("Case already exists for offense, skipping auto-creation", { offenseId });
+        return false;
+      }
+
+      await tx.insert(cases).values({
+        id,
+        tenantId,
+        title: offenseTitle,
+        description: "Auto-created from offense escalation",
+        status: offenseSettled ? "closed" : "open",
+        priority: severity as "critical" | "high" | "medium" | "low",
+        severity: severity as "critical" | "high" | "medium" | "low",
+        offenseId,
+        slaDeadline: offenseSettled ? null : slaDeadline,
+        slaBreached: false,
+        closedAt: offenseSettled ? now : null,
+        resolutionNotes: offenseSettled
+          ? `Auto-closed at creation: linked offense was already ${offenseStatus} when escalated to ${severity}`
+          : null,
+        evidenceCount: 0,
+        activityCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      });
+      return true;
     });
 
-    caseAutoLog.info("Auto-created case for offense", { caseId: id, offenseId, severity, priority, bornClosed: offenseSettled });
+    if (created) {
+      caseAutoLog.info("Auto-created case for offense", { caseId: id, offenseId, severity, priority, bornClosed: offenseSettled });
+    }
   } catch (err: any) {
     caseAutoLog.error(`Failed to auto-create case for offense ${offenseId}: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }

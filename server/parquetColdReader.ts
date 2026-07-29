@@ -261,7 +261,12 @@ export async function searchParquetFiles(
   // then exits, so the pool naturally back-pressures.
   const useWorkers = opts.useWorkerPool ?? (filePaths.length >= WORKER_POOL_THRESHOLD);
   if (useWorkers) {
-    return await searchViaWorkerPool(filePaths, q, concurrency, limit);
+    // Thread the failure counter through: a corrupt/unreadable file must be
+    // surfaced as a FAILED file on THIS path too, exactly like the in-process
+    // path below. Without it, coldTierQuery's `filesFailed` under-reported when
+    // the worker pool was engaged (COLD_WORKER_THRESHOLD lowered) — a corrupt
+    // cold parquet dropped its rows and the partial answer looked complete.
+    return await searchViaWorkerPool(filePaths, q, concurrency, limit, opts.failures);
   }
 
   // Path B: in-process async. Faster for small file counts.
@@ -340,6 +345,7 @@ async function searchViaWorkerPool(
   q: ColdQuery,
   concurrency: number,
   limit: number,
+  failures?: { count: number },
 ): Promise<ColdRow[]> {
   const perFile: (ColdRow[] | undefined)[] = new Array(filePaths.length);
   let nextIdx = 0;
@@ -352,27 +358,35 @@ async function searchViaWorkerPool(
     endTime: q.endTime ? new Date(q.endTime).toISOString() : null,
   };
 
-  async function runOne(fp: string, perFileLimit: number): Promise<ColdRow[]> {
+  // Returns the file's rows plus whether the read FAILED (corrupt/unreadable
+  // object, worker crash, or the worker exiting before it posted a result).
+  // A failed file yields [] — same as the in-process path — but must be counted
+  // so the answer is honestly marked partial, not silently short.
+  async function runOne(fp: string, perFileLimit: number): Promise<{ rows: ColdRow[]; failed: boolean }> {
     return await new Promise((resolve) => {
       const w = new Worker(WORKER_URL, {
         workerData: { filePath: fp, q: { ...qWire, limit: perFileLimit } },
       });
       let settled = false;
-      const done = (rows: ColdRow[]) => {
+      const done = (rows: ColdRow[], failed: boolean) => {
         if (settled) return;
         settled = true;
         w.terminate().catch(() => {});
-        resolve(rows);
+        resolve({ rows, failed });
       };
       w.on("message", (msg: any) => {
-        if (msg?.error) rlog.warn(`worker thread error on ${fp}: ${msg.error}`);
-        done(Array.isArray(msg?.rows) ? msg.rows : []);
+        // The worker reports an open/read error inline (empty rows + error); that
+        // is a FAILED file, not a legitimately-empty one.
+        if (msg?.error) { rlog.warn(`worker thread error on ${fp}: ${msg.error}`); done([], true); }
+        else done(Array.isArray(msg?.rows) ? msg.rows : [], false);
       });
       w.on("error", (err) => {
         rlog.warn(`worker thread crashed on ${fp}: ${err?.message ?? String(err)}`);
-        done([]);
+        done([], true);
       });
-      w.on("exit", () => done([]));
+      // If a message already settled this file, `settled` makes exit a no-op;
+      // an exit that fires FIRST means the worker died before posting — a failure.
+      w.on("exit", () => done([], true));
     });
   }
 
@@ -382,7 +396,9 @@ async function searchViaWorkerPool(
       if (i >= filePaths.length) return;
       // Full `limit` per file + ordered assembly below — mirrors the in-process
       // path so a limit-bounded result is deterministic (see searchParquetFiles).
-      perFile[i] = await runOne(filePaths[i], limit);
+      const r = await runOne(filePaths[i], limit);
+      perFile[i] = r.rows;
+      if (r.failed && failures) failures.count++; // surface it — not a silent empty read
       if (completedPrefixRows(perFile) >= limit) { stopped = true; return; }
     }
   }

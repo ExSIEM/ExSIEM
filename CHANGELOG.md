@@ -3,6 +3,28 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.668.0] - 2026-07-29
+
+Round 399 — three runtime-flavored lanes (SOAR execution-engine integration, fault-injection round 2, concurrency round 2). Two more static-review-resistant runtime defects fixed; the SOAR-execution lane drove `executePlaybook` end-to-end and came back clean. Each fix has a revert-fails test.
+
+### Fixed — concurrency: duplicate auto-created cases (`server/caseRoutes.ts`)
+
+`autoCreateCaseForOffense` did an **unguarded check-then-act** find-or-create — SELECT an existing case on `offense_id`, INSERT if none — with no transaction/lock and **no unique index on `cases.offense_id`**. It's fired best-effort (un-awaited) from two call sites: offense-create (`routes.ts:9668`) and PATCH escalation (`routes.ts:10920`). Two concurrent triggers for the same offense (two analysts escalating to high/critical, a double-click, a client retry, or create racing escalate) all read "no case" and all INSERT — **12 concurrent calls produced 12 duplicate cases**, every iteration. Fix: wrap the existence-check + insert in `db.transaction` taking `pg_advisory_xact_lock(hashtext(tenant + ":case-for-offense:" + offenseId))` first and re-checking inside the lock — the same guard `attackChainPredictor`/`causalityEngine` use. Every concurrent caller derives the same key; different offenses still parallelize.
+
+**Test:** `tests/case-auto-create-race.test.ts` (live PG) — 12 concurrent `autoCreateCaseForOffense` × 5 iterations, asserts exactly one case per offense. Reverting produces 12 cases for one offense.
+
+### Fixed — resilience: cold-tier worker-pool read silently dropped rows from a failed file (`server/parquetColdReader.ts`)
+
+The cold parquet reader has two paths; the **worker-pool** path (`searchViaWorkerPool`/`runOne`/`poolWorker`, engaged when `filePaths.length >= COLD_WORKER_THRESHOLD` — an operator knob — or `useWorkerPool:true`) returned the good rows from healthy files but **reported `failures.count === 0`** when a file failed to read (missing `PAR1` magic → `ParquetReader.openFile` throws): the worker error was only `warn`'d and `done([])` treated the corrupt file as a legitimately-empty read. `coldTierQuery` folds `failures.count` into `filesFailed` to mark a cold answer PARTIAL, so with the worker pool engaged a corrupt/failed cold object **dropped its rows while the partial answer looked COMPLETE** — the exact silent-partial-loss the in-process path (Path B) was already hardened against, left open on Path A. Fix: thread `opts.failures` into `searchViaWorkerPool`; `runOne` now returns `{ rows, failed }` distinguishing a failed read (inline worker error, `error` event, or exit-before-message) from a legitimately-empty one; `poolWorker` increments `failures.count` on a failed file. Healthy-file rows and result ordering are unchanged.
+
+**Test:** `tests/cold-parquet-worker-failure-accounting.test.ts` (no DB) — drives the real reader over a valid parquet + a corrupt file on **both** paths and asserts the good rows are still returned and the corrupt file is counted in `opts.failures`. 4 assertions; reverting drops the worker-pool count to 0 and fails. Existing `cold-remote-byte-ceiling` 22/0 unchanged.
+
+### Verified clean — SOAR execution engine end-to-end (`server/soarEngine.ts`)
+
+Drove the real `executePlaybook`/`checkPlaybookTriggers` against live Postgres — 75 assertions — asserting observable DB side effects: onFailure stop/continue/goto (correct terminal status + stepsFailed/stepsCompleted), retry (retryCount=2 ran exactly 1+2 then honored onFailure), step-timeout (terminal, not retried, no 3× hang, `timedOut:true`), cooperative cancel (no later steps, late-cancel not resurrected), entity-dedup idempotency (double-trigger → 1 execution/1 block; cooldown; manual re-runs double-apply by design), cross-step `{{token}}`/`storeAs` (unresolved token halts loudly, no wrong-entity action), condition/branch skip-next + goto-loop guard (fails in ~50ms, no hang), DB executors (enrichment→block resolves the enriched value not the trigger IP; watchlist canonical type + authored confidence; tag_entity fails loudly on a ghost entity), and approval/concurrency gates (waiting_approval blocks steps, replay fail-closed, maxConcurrentExecutions=1). No defects.
+
+Security-regression gate **1385/0**; `tsc --noEmit` clean.
+
 ## [2.667.0] - 2026-07-28
 
 ### Added (curated detection sources, with a UI toggle)
