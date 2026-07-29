@@ -8,6 +8,8 @@
  *   - View run history per hunt
  *
  * Tables: saved_hunts, hunt_results (defined in shared/schema.ts)
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { sql, and, eq, desc } from "drizzle-orm";

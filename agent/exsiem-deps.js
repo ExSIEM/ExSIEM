@@ -21,6 +21,8 @@
  *
  * Ecosystems (OSV names): npm, PyPI, Maven, Go, RubyGems, Packagist,
  * crates.io, NuGet.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

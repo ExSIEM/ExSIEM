@@ -14,6 +14,8 @@
  *     iocs, protocol, action) go into `unmapped`, per OCSF guidance, so a
  *     round-trip is loss-free.
  *   - type_uid = class_uid * 100 + activity_id (OCSF's canonical event type id).
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { BRAND_PRODUCT, BRAND_VENDOR } from "@shared/brand";

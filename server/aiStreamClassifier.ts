@@ -15,6 +15,8 @@
  *   mitreTechnique   "T1110.001" | "T1055" | ...
  *   confidence       0.0–1.0
  *   recommendedAction "investigate" | "block" | "escalate" | "monitor" | "ignore"
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { createChildLogger } from "./logger";

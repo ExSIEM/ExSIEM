@@ -18,6 +18,8 @@
  *     (the default), OR
  *   - Load a local .zip / .csv already on disk (air-gapped installs, and how
  *     the feature is tested without shipping a real license key).
+ *
+ * #StumpIndustriesLLC;)
  */
 import AdmZip from "adm-zip";
 import fs from "fs";

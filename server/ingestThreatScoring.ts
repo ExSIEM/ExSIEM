@@ -35,6 +35,8 @@
  *
  * Performance: ~2–8 µs per log on the dev container. Tested against
  * 100k events in <800 ms inline. Doesn't measurably slow ingest.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 /** Sliding-window state for per-IP novelty + burst detection. */

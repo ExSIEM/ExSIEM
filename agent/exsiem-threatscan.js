@@ -55,6 +55,8 @@
  *   - Piggybacks FIM: it only ever sees files on the FIM watch list, and only
  *     when they are added/modified — a file already malicious at first baseline
  *     is not scanned until it next changes.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

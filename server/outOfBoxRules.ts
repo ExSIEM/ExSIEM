@@ -13,6 +13,8 @@
  *   - Defense evasion (log clearing, AV disable)
  *   - C2 beaconing heuristics
  *   - Credential dumping indicators
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { correlationRules, tenants } from "@shared/schema";

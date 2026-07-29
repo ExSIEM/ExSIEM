@@ -4,6 +4,8 @@
  * Matches observed MITRE ATT&CK technique IDs against a curated database of
  * known threat actors (APT groups, ransomware gangs, FIN groups).
  * Returns ranked matches with confidence scores.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 // ── Threat Actor Database ────────────────────────────────────────────────────

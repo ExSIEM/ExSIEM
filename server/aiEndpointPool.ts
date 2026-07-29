@@ -5,6 +5,8 @@
  *
  * NOTE: This file provides the cluster-level endpoint pool functions.
  * The existing aiLoadBalancer.ts handles per-tenant model routing.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import type { Express } from "express";

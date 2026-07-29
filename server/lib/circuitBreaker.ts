@@ -18,6 +18,8 @@
  * The class is deterministic and side-effect-free (no timers, no Date.now baked in —
  * every method takes `now`, defaulting to Date.now() only at the call boundary), so
  * the full state machine is unit-testable with a virtual clock.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 export type BreakerState = "closed" | "open" | "half_open";

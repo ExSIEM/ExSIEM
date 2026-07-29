@@ -19,6 +19,8 @@
  *
  * Kept pure so the machine config-pull route and the tests share exactly the
  * same code.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 function isPlainObject(v: any): v is Record<string, any> {

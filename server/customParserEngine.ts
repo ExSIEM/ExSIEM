@@ -30,6 +30,8 @@
  *   - "type": "number" — converts extracted string to integer
  *   - "value" (no regex) — sets a static value
  *   - "default" — fallback if regex doesn't match
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

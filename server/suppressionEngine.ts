@@ -5,6 +5,8 @@
  *
  * Storage: uses a dedicated suppression_rules table created inline with raw SQL,
  * so no migration is needed. Rules are cached in memory and reloaded every 60s.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

@@ -3,6 +3,8 @@
  *
  * 50+ cloud-specific detection rules for AWS CloudTrail, Azure AD, and GCP Audit Logs.
  * Each rule follows the correlationRules schema and is keyed by sigmaId for idempotent seeding.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { randomUUID } from "crypto";

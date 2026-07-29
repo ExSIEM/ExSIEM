@@ -1,6 +1,8 @@
 /**
  * AI Dashboard Service
  * Generates custom dashboards from natural language prompts.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { callAIForAnalysis } from './aiService';

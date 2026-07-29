@@ -3,6 +3,8 @@
  *
  * Cron-based report scheduler using node-cron.
  * Manages scheduled_reports table and executes report generation on schedule.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import cron from "node-cron";

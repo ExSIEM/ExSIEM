@@ -33,6 +33,8 @@
  *   - BLADE anomalies (behavioral detections)
  *   - Security logs (supporting evidence)
  *   - Offenses (stitched alert groups)
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

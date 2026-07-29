@@ -31,6 +31,8 @@
  * request whose presented client-cert fingerprint doesn't match the pinned one,
  * so a stolen Bearer key ALONE is useless — the attacker also needs the private
  * key backing the pinned certificate.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import crypto from "crypto";

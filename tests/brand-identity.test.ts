@@ -30,7 +30,7 @@ import { dirname, join } from "path";
 import {
   BRAND_PRODUCT, BRAND_VENDOR, BRAND_VENDOR_SHORT, BRAND_COPYRIGHT_SINCE,
   BRAND_COPYRIGHT_UNTIL, BRAND_COPYRIGHT_NOTICE, BRAND_ATTRIBUTION, BRAND_LICENSE,
-  brandCopyright,
+  BRAND_HASHTAG, brandCopyright,
 } from "../shared/brand";
 
 let passed = 0, failed = 0;
@@ -185,6 +185,65 @@ console.log("\n=== nothing re-hardcodes either name behind the constants' back =
   const brand = read("shared/brand.ts");
   ok(brand.includes(`"${BRAND_VENDOR}"`) && brand.includes(`"${BRAND_PRODUCT}"`),
     "shared/brand.ts is where both names are defined");
+}
+
+console.log("\n=== the house tag is present, and stays out of the two places it must not go ===");
+{
+  ok(BRAND_HASHTAG === "#StumpIndustriesLLC;)", `the tag is defined once (${BRAND_HASHTAG})`);
+
+  // Present: it should genuinely be sprinkled around, not declared and unused.
+  const { readdirSync, statSync } = await import("fs");
+  const walk = (dir: string, out: string[] = []): string[] => {
+    for (const e of readdirSync(join(ROOT, dir))) {
+      const rel = `${dir}/${e}`;
+      if (e === "node_modules" || e.startsWith(".")) continue;
+      if (statSync(join(ROOT, rel)).isDirectory()) walk(rel, out);
+      else if (/\.(ts|tsx|js)$/.test(e)) out.push(rel);
+    }
+    return out;
+  };
+  const sources = [...walk("server"), ...walk("shared"), ...walk("client/src"), ...walk("agent")];
+  const tagged = sources.filter((f) => read(f).includes(BRAND_HASHTAG));
+  ok(tagged.length >= 150, `the tag is carried through the source headers (${tagged.length} files)`);
+  ok(read("client/src/components/BrandFooter.tsx").includes("BRAND_HASHTAG"),
+    "…and rendered in the UI footer from the constant, not re-typed");
+  ok(/log\(`\$\{BRAND_PRODUCT\} — \$\{BRAND_VENDOR\} \$\{BRAND_HASHTAG\}`\)/.test(read("server/index.ts")),
+    "…and on the boot line");
+
+  // ── Guard 1: never in a machine-read wire field. ──────────────────────────
+  // A customer's SIEM parses these. Render real records and prove the tag is
+  // absent from every byte of them — a source grep would miss an interpolation.
+  const { alertToCef, alertToLeef, alertsToWebhookPayload, alertsToHecPayload, alertsToOtlpLogs } =
+    await import("../server/otlpExporter");
+  const { toOcsf } = await import("../server/ocsf");
+  const a = { ruleId: "r-1", ruleName: "Test", severity: "high", message: "m", tenantId: "t1",
+              timestamp: "2026-01-01T00:00:00.000Z" };
+  const emitted: Array<[string, string]> = [
+    ["CEF record", alertToCef(a as any)],
+    ["LEEF record", alertToLeef(a as any)],
+    ["webhook JSON batch", JSON.stringify(alertsToWebhookPayload([a as any], "json"))],
+    ["webhook CEF batch", String(alertsToWebhookPayload([a as any], "cef"))],
+    ["webhook LEEF batch", String(alertsToWebhookPayload([a as any], "leef"))],
+    ["Splunk HEC batch", String(alertsToHecPayload([a as any], {} as any))],
+    ["OTLP logs batch", JSON.stringify(alertsToOtlpLogs([a as any]))],
+    ["OCSF event", JSON.stringify(toOcsf({ id: "l-1", message: "m", source: "s",
+      category: "authentication", severity: "high" } as any))],
+  ];
+  for (const [what, wire] of emitted) {
+    ok(!wire.includes(BRAND_HASHTAG) && !wire.includes("StumpIndustries"),
+      `no house tag anywhere in an emitted ${what} — downstream parsers read this`);
+  }
+
+  // ── Guard 2: never in legal text. ─────────────────────────────────────────
+  ok(!read("LICENSE").includes(BRAND_HASHTAG), "no house tag in LICENSE");
+  const eula = read("client/src/components/EulaModal.tsx");
+  const eulaText = eula.slice(eula.indexOf("const EULA_TEXT"), eula.indexOf("export function") >>> 0 || eula.length);
+  ok(!eulaText.includes(BRAND_HASHTAG),
+    "no house tag in the Free Software Notice — a copyright notice is not the place for a joke");
+  ok(!BRAND_COPYRIGHT_NOTICE.includes(BRAND_HASHTAG) && !brandCopyright().includes(BRAND_HASHTAG),
+    "…nor in the copyright strings themselves");
+  ok(JSON.parse(read("package.json")).author === BRAND_VENDOR,
+    "…nor in the package author, which registries and SBOM tools read");
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

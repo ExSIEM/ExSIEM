@@ -29,6 +29,8 @@
  *
  * Why not TimescaleDB continuous aggregates? They'd be simpler but require
  * the extension. We stay pure-Postgres.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

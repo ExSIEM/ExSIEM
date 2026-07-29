@@ -13,6 +13,8 @@
  * enough for the typical "last 24h across N partitions" SIEM query;
  * we can swap in DuckDB later for predicate-pushdown SQL without
  * changing the call sites that go through `searchParquet()`.
+ *
+ * #StumpIndustriesLLC;)
  */
 import parquet from "@dsnp/parquetjs";
 import fs from "node:fs/promises";

@@ -15,6 +15,8 @@
  *   GET  /api/purple-team/runs               — list recent runs for tenant
  *   GET  /api/purple-team/runs/:id           — get specific run result
  *   GET  /api/purple-team/coverage           — aggregate coverage matrix by MITRE tactic
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import type { Express, Request, Response } from "express";

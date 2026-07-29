@@ -62,6 +62,8 @@
  *   - The 11 built-in process rules (DEFAULT_PROCESS_RULES) are always compiled
  *     in first so out-of-the-box behavior is preserved with no server rules;
  *     server + inline rules ADD to them.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

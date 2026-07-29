@@ -12,6 +12,8 @@
  * sustained drain throughput — enough to keep pace with 300k rows/sec ingest.
  *
  * Query visibility lags by at most STAGING_FLUSH_MS (default 500ms).
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { copyPool } from "./db";

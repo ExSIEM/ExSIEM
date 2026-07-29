@@ -22,6 +22,8 @@
  * an operator populates the add-ons dist directory from the signed CI release
  * (see .github/workflows/agent-addons.yml). When the directory is absent or
  * empty the manifest is simply `{ addons: [] }` and the agent stays on polling.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { createHash } from "crypto";

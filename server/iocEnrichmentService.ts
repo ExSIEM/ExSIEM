@@ -10,6 +10,8 @@
  * - In-process LRU cache with 1-hour TTL (max 10,000 entries)
  * - Semaphore-limited external API concurrency (max 4 concurrent)
  * - Graceful degradation with no API keys configured
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from './db';

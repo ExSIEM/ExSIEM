@@ -5,6 +5,8 @@
  * those task types (e.g. "log_search" but not "anomaly_detection"); a user with
  * no rows may use every task (default-allow, backward compatible). Enforced in
  * aiModelProvider.chat() and managed via /api/users/:id/task-access.
+ *
+ * #StumpIndustriesLLC;)
  */
 import { db } from "./db";
 import { sql } from "drizzle-orm";

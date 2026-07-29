@@ -27,6 +27,8 @@
  * Zero dependencies; all I/O (exec, fs, clock) is injectable through
  * createWhodata() options so the parse/join/bookkeeping logic is fully
  * unit-testable without a live auditd (same pattern as exsiem-rootcheck.js).
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

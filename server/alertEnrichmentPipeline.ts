@@ -8,6 +8,8 @@
  * - MITRE ATT&CK technique mapping from categories
  * - Threat actor attribution hints
  * - Risk score calculation
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

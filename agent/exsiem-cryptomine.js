@@ -67,6 +67,8 @@
  * injectable via createCryptoMine() so the enumeration / parse / %CPU / classify /
  * dedupe logic is fully unit-testable without a live OS — same testability pattern
  * as exsiem-dnsmon.js / exsiem-kmod.js.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

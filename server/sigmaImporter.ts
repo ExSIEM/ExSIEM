@@ -3,6 +3,8 @@
  *
  * Parses Sigma YAML rules (https://sigmahq.io) and converts them to
  * ExSIEM correlation rules. Supports single and multi-document YAML.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import yaml from 'js-yaml';

@@ -7,6 +7,8 @@
  *     triggerType="alert"       // or "offense"
  *     onClose={() => setOpen(false)}
  *   />
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { useState, useEffect, useRef } from "react";

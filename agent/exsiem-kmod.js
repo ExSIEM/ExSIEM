@@ -58,6 +58,8 @@
  * injectable via createKmod() so the enumeration / parse / diff logic is fully
  * unit-testable without a live OS — same testability pattern as exsiem-fwmon.js /
  * exsiem-usbmon.js.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

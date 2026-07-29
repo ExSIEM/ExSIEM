@@ -34,6 +34,8 @@
  * exec, clock) is injectable through createLiveQuery() so the allowlist,
  * structural validation and each collector are fully unit-testable without a
  * live host (same pattern as exsiem-actions.js / exsiem-netmon.js).
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

@@ -4,6 +4,8 @@
  * Auto-generates structured AI incident narratives for high/critical offenses.
  * Stored as offense notes (noteType: 'analysis', tags: ['ai-narrative']).
  * Non-blocking — queued and processed asynchronously.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

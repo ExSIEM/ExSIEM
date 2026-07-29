@@ -583,7 +583,7 @@ jobs:
         run: npx tsx tests/otlp-export-metrics.test.ts
       - name: Data Export webhook + Splunk HEC live delivery (JSON/CEF/LEEF, HEC NDJSON, secret never spooled)
         run: npx tsx tests/data-export-live-delivery.test.ts
-      - name: Brand identity (product vs vendor are distinct and pinned to shared/brand.ts; CEF/LEEF/OCSF vendor fields carry the company, not the product name)
+      - name: Brand identity (product vs vendor are distinct and pinned to shared/brand.ts; CEF/LEEF/OCSF vendor fields carry the company; the #StumpIndustriesLLC;) tag never reaches a wire field or the licence text)
         run: npx tsx tests/brand-identity.test.ts
       - name: Shipped correlation-rule regexes are ReDoS-safe (every seeded rule under budget on a 4 KB adversarial input)
         run: npx tsx tests/redos-shipped-rules.test.ts

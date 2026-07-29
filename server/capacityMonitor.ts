@@ -23,6 +23,8 @@
  *
  * The core decision (decideCapacityState) is a PURE function of a sample, so it
  * is unit-tested without timers, DB, or network.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { createChildLogger } from "./logger";

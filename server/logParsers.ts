@@ -51,6 +51,8 @@
  *
  * All parsers return NormalizedLog or null (if the line doesn't match).
  * The master parseLogLine() function tries all parsers in priority order.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 // ── Shared Types ─────────────────────────────────────────────────────────────

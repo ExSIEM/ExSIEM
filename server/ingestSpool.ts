@@ -18,6 +18,8 @@
  *    sanctioned loss — physically out of disk — and it is counted + surfaced).
  *
  * Dependency-free (node fs/path only) so it is unit-testable without a DB.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import fs from "fs";

@@ -11,6 +11,8 @@
  * Pure + dependency-free so it can be unit-tested in isolation. Tolerant of both
  * the proto-JSON camelCase form (resourceLogs, timeUnixNano, severityNumber) and
  * the snake_case form some encoders emit.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 export interface OtlpLogEntry {

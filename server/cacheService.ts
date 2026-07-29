@@ -5,6 +5,8 @@
  * - MISP correlation results
  * - AI response deduplication
  * - Frequent query results
+ *
+ * #StumpIndustriesLLC;)
  */
 
 interface CacheEntry<T> {

@@ -10,6 +10,8 @@
  * - ExQL + tagging smoke-tests
  *
  * Run: DB_POOL_MAX=5 npx tsx --env-file=.env server/megaSeeder.ts
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

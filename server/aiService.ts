@@ -8,6 +8,8 @@
  *
  * All local models are treated as OpenAI-compatible (/v1/chat/completions).
  * Ollama, vLLM, llama.cpp server, LM Studio, and llamafile all speak this protocol.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { createChildLogger } from "./logger";

@@ -19,6 +19,8 @@
  * SAFETY BOUNDARY: every query type is READ-ONLY and allowlisted. There is NO
  * arbitrary command execution — the agent maps each queryType to one fixed
  * collector and refuses anything else.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { timingSafeEqual } from "crypto";

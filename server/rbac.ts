@@ -11,6 +11,8 @@
  * Usage:
  *   app.post('/api/rules', isAuthenticated, requireRole('admin','content_developer'), handler)
  *   app.delete('/api/users/:id', isAuthenticated, requireAdmin, handler)
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import type { Request, Response, NextFunction } from "express";

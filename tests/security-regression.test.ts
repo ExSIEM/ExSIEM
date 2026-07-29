@@ -9101,6 +9101,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const pkg = JSON.parse(read("package.json"));
   ok(pkg.author === "Stump Industries, LLC" && pkg.license === "GPL-2.0-only",
     "package.json names the publisher as author and the GPLv2 as licence");
+
+  // The house tag rides in the source headers and the UI chrome, and must stay
+  // out of the two places where it stops being a joke: fields a customer's SIEM
+  // parses, and legal text. Both are proven against RENDERED output in
+  // tests/brand-identity.test.ts; pinned here so a refactor can't quietly move it.
+  ok(/export const BRAND_HASHTAG = "#StumpIndustriesLLC;\)"/.test(brand),
+    "shared/brand.ts: the house tag is declared once, like the other two names");
+  ok(!read("LICENSE").includes("#StumpIndustriesLLC"),
+    "LICENSE carries no house tag — a copyright notice is not the place for a joke");
+  const eulaSrc = read("client/src/components/EulaModal.tsx");
+  ok(!eulaSrc.slice(eulaSrc.indexOf("const EULA_TEXT"), eulaSrc.indexOf("export function")).includes("#StumpIndustriesLLC"),
+    "the Free Software Notice carries no house tag");
+  ok(!/#StumpIndustriesLLC/.test(otlp.replace(/^\s*\*.*$/gm, "")) &&
+     !/#StumpIndustriesLLC/.test(ocsf.replace(/^\s*\*.*$/gm, "")),
+    "no house tag in executable export code — CEF/LEEF/OCSF are parsed downstream (header comments excepted)");
 }
 
 // ── 626. Fleet alert aggregation reports completeness — no false all-clear (2.646 audit EX-006) ──

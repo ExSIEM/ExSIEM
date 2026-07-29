@@ -10,6 +10,8 @@
  *   <RoleGuard minimum="content_developer" fallback={null}>
  *     <CreateRuleButton />
  *   </RoleGuard>
+ *
+ * #StumpIndustriesLLC;)
  */
 import { useRole, type Role } from "@/hooks/useRole";
 import { useLocation } from "wouter";

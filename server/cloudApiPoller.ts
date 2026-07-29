@@ -13,6 +13,8 @@
  *
  * Pagination: after each fetch, pollCursor is updated with the last event's
  * ISO timestamp or event ID so subsequent polls only fetch new events.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

@@ -4,6 +4,8 @@
  * Exposes /api/ai/harness/* endpoints for hardware profiling,
  * task policy inspection, inference metrics, feedback, and
  * improvement recommendations.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { Router, Express } from "express";

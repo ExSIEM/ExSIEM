@@ -12,6 +12,8 @@
  *
  * Pure string/Buffer templating plus a tiny ar+tar+gzip writer for the .deb —
  * no new dependencies (Node's zlib is built in).
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { gzipSync } from "zlib";

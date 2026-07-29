@@ -6,6 +6,8 @@
  * installers can never silently drift.
  *
  * Pure data + one pure helper — safe to import from the client, server, or tests.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 export type AgentInstallerOs = "windows" | "linux" | "debian" | "macos" | "docker";

@@ -15,6 +15,8 @@
  *   - mistral:7b     (7GB RAM, fast)
  *   - qwen2.5:7b     (7GB RAM, strong reasoning)
  *   - llama3.1:70b   (40GB+ RAM, GPU recommended)
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

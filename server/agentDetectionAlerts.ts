@@ -17,6 +17,8 @@
  * created an ENABLED `alert_based` playbook whose trigger conditions match, and
  * checkPlaybookTriggers already skips manual-approval playbooks in auto paths.
  * We add NO new auto-execution outside checkPlaybookTriggers.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { createHash } from "crypto";

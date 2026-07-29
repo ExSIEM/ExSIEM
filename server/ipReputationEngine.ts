@@ -1,6 +1,8 @@
 /**
  * Multi-source IP reputation scoring
  * Aggregates data from multiple threat intel sources and internal DB
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from './db';

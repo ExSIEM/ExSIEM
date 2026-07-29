@@ -52,6 +52,8 @@
  * injectable via createCredGuard() so the parse / classification / rule
  * bookkeeping / rate-limit logic is fully unit-testable without a live auditd,
  * Sysmon, ps or Windows — same pattern as exsiem-proctree.js / exsiem-whodata.js.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

@@ -6,6 +6,8 @@
  * this ships alongside exsiem-agent.js with nothing extra to install.
  * Every collector degrades to an empty/neutral result rather than throwing
  * when the underlying command isn't available.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

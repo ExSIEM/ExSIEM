@@ -22,6 +22,8 @@
  * login outright would be pointless — every auth path already needs the DB to load the
  * user, so a DB outage fails the login anyway — and the fallback still blocks the
  * same-worker replay it always did.
+ *
+ * #StumpIndustriesLLC;)
  */
 import { db } from "./db";
 import { sql } from "drizzle-orm";

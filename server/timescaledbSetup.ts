@@ -4,6 +4,8 @@
  * Converts security_logs to a hypertable on first run.
  * Safe to call on every startup — all operations are idempotent.
  * Gracefully no-ops if TimescaleDB extension is not installed.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

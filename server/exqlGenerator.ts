@@ -8,6 +8,8 @@
  * self-corrects once if needed, and only returns a query the engine fully
  * understands. Successful generations are persisted so future prompts get
  * better few-shot examples — the system learns the org's query patterns.
+ *
+ * #StumpIndustriesLLC;)
  */
 import { aiModelProvider } from "./aiModelProvider";
 import { validateExQL, EXQL_SYNTAX_HELP } from "./exqlEngine";

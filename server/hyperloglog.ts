@@ -27,6 +27,8 @@
  * for a second 32-bit value supplying the leading-zero count. Combining the
  * two gives an effective 64-bit hash without pulling in a BigInt dependency
  * — enough headroom to count distincts well past 10^9 with p=14.
+ *
+ * #StumpIndustriesLLC;)
  */
 const PRECISION = 14;
 const M = 1 << PRECISION;          // 16384 registers

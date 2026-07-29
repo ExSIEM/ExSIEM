@@ -9,6 +9,8 @@
  * Layer 5  AI batch classify   — 200ms window for unknown formats; auto-promotes to custom parser
  *
  * Env knobs: LOG_GATE_ENABLED, LOG_GATE_MIN_SCORE, LOG_GATE_DEDUP_TTL
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { createHash } from 'crypto';

@@ -14,6 +14,8 @@
  *   partial   → alert fired but lower-than-expected severity     → 50 pts
  *   missed    → no alert                                         → 0 pts
  *   overall   = Σ(pts) / (total_scenarios × 100) × 100
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { randomUUID } from "crypto";

@@ -53,6 +53,8 @@
  * All impurity (exec, fs reads, clock, log, and the pre-detect evalConnection
  * hook) is injectable through createNetMon() so the module is fully unit-testable
  * without a live system — same testability pattern as exsiem-rootcheck.js.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

@@ -15,6 +15,8 @@
  * at-least-once redelivery to exactly-once. No queued log is ever lost.
  *
  * Flag: INGEST_QUEUE_MODE=pg (default off ⇒ this worker never starts).
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { copyPool } from "./db";

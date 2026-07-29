@@ -7,6 +7,8 @@
  *
  * Storage: PostgreSQL via Drizzle ORM (persists across restarts)
  * Run history: in-memory ring buffer (last 50 per search)
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { executeExQL, type ExQLResult } from "./exqlEngine";

@@ -47,6 +47,8 @@
  *
  * SSRF-SAFE. Delivery goes through `safeFetchJson` (pins the guard-resolved IP,
  * refuses 3xx redirects, blocks private/loopback/metadata hosts).
+ *
+ * #StumpIndustriesLLC;)
  */
 import { mkdirSync, writeFileSync, renameSync, readdirSync, readFileSync, unlinkSync } from "fs";
 import { join } from "path";

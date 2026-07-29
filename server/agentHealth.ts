@@ -34,6 +34,8 @@
  *       active-response action (reusing computeActionSignature + createAgentAction).
  *   This is DEFAULT OFF and gated on reachability precisely because containment
  *   is only meaningful while the agent can still act on it.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { computeActionSignature } from "./activeResponse";

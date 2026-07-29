@@ -48,6 +48,8 @@
  * pre-detect) is injectable via createPersist() so the enumeration / parse / diff
  * logic is fully unit-testable without a live OS — same testability pattern as
  * exsiem-credguard.js / exsiem-container.js.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

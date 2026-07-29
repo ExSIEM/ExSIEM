@@ -12,6 +12,8 @@
  *   SOURCE_RATE_BLOCK  — above this → block source entirely (default 10000 EPS)
  *
  * Source entries evict automatically after 10 s of silence.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { createChildLogger } from './logger';

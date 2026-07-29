@@ -6,6 +6,8 @@
  *  - a prerelease/build suffix (after "-" or "+") is dropped
  *  - missing numeric parts default to 0 (1.2 == 1.2.0)
  *  - only major.minor.patch are compared
+ *
+ * #StumpIndustriesLLC;)
  */
 
 /** Parse "v1.2.3-rc1" → [1,2,3]; non-numeric parts become 0. */

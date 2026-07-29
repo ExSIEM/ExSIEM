@@ -14,6 +14,8 @@
  * implementations are kept in lockstep and each has its own test
  * (tests/log-pipeline-api.test.ts here, tests/agent-logpipe.test.ts for the
  * agent). If you change the rule grammar, change BOTH.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import type { LogPipelineRule } from "@shared/schema";

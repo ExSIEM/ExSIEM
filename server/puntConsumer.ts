@@ -12,6 +12,8 @@
  *
  * Opt-in: PUNT_CONSUMER=on (plus KAFKA_BROKERS). Topic: KAFKA_PUNT_TOPIC
  * (default "exsiem.punt-logs" — must match the Go side's PUNT_TOPIC).
+ *
+ * #StumpIndustriesLLC;)
  */
 import { randomUUID } from "node:crypto";
 import { kafka, type RawLogMessage } from "./kafkaClient";

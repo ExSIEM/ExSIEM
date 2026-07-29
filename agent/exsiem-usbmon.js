@@ -51,6 +51,8 @@
  * is injectable via createUsbMon() so the enumeration / parse / diff logic is
  * fully unit-testable without a live OS — same testability pattern as
  * exsiem-persist.js / exsiem-identity.js.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

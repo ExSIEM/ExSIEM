@@ -14,6 +14,8 @@
  *   - Same target asset within time window → group
  *   - Alerts referencing same IOC → group
  *   - Sequential MITRE tactics (recon → initial access → execution) → chain
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

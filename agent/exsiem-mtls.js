@@ -22,6 +22,8 @@
  * Zero dependencies. All I/O (fs, crypto, openssl exec) is injectable through
  * createMtls() so the whole thing is unit-testable without a real host, a real
  * cert, or a real openssl (same pattern as exsiem-actions.js / exsiem-netmon.js).
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

@@ -6,6 +6,8 @@
  *
  * No external npm dependencies — Node.js built-ins only (crypto, zlib, fs,
  * path, os).
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import crypto from "crypto";

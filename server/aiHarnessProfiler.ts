@@ -5,6 +5,8 @@
  *  - Spec-compliant tier classification (cpu_small → enterprise_large)
  *  - DB persistence to hardware_profiles table
  *  - 30-minute cache so the rest of the harness always has a fast answer
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { detectHardware } from "./hardwareDetector";

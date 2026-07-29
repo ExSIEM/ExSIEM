@@ -20,6 +20,8 @@
  *
  * Like rollupRefresher.ts: every REFRESH_MS (default 60s) we re-aggregate
  * the trailing REAGG_HOURS (default 2) to absorb late-arriving events.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

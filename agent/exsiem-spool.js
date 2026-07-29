@@ -14,6 +14,8 @@
  *
  * Zero dependencies — same constraint as exsiem-agent.js, which requires
  * this file from the same directory.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

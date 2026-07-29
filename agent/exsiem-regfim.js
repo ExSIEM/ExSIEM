@@ -28,6 +28,8 @@
  *
  * Zero dependencies; exec/fs are injectable via createRegistryFim() options
  * (same testability pattern as exsiem-rootcheck.js).
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

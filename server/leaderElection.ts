@@ -22,6 +22,8 @@
  * back to the historical `workerId() <= 1` gate, so single-node / current
  * deployments behave byte-for-byte as before and onBecomeLeader fires immediately
  * on worker 1. Turn it ON for multi-node clusters sharing one Postgres.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { copyPool } from "./db";

@@ -99,6 +99,7 @@ import { setupTimescaleDB } from "./timescaledbSetup";
 import { clickhouse } from "./clickhouseClient";
 import { startEdrCollectors, stopEdrCollectors } from "./edrCollectors";
 import { apiLimiter, enforceTenantIsolation } from "./security";
+import { BRAND_HASHTAG, BRAND_PRODUCT, BRAND_VENDOR } from "@shared/brand";
 
 // ── Process-level error handlers ─────────────────────────────────────────────
 // Catch async errors that escape all route try/catch blocks
@@ -585,6 +586,8 @@ async function startServer(): Promise<void> {
     const wid = workerId();
     const label = wid ? `Worker ${wid}` : "Server";
     log(`${label} serving on port ${port}`);
+    // House tag on the boot line, once per node. Log text only — never a wire field.
+    if (wid <= 1) log(`${BRAND_PRODUCT} — ${BRAND_VENDOR} ${BRAND_HASHTAG}`);
 
     initializePerformanceMonitoring(workerId());
 

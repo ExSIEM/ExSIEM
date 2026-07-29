@@ -34,6 +34,8 @@
  * Zero dependencies (crypto/fs/path are built in) — same constraint as
  * exsiem-agent.js. Every external effect (fetch manifest, download, restart,
  * event emit) is injected so this file is fully unit-testable.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

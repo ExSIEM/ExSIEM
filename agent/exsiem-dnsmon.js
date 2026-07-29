@@ -55,6 +55,8 @@
  * Zero dependencies (Node core only). All impurity (exec, fs reads, clock, emit) is
  * injectable via createDnsMon() so the enumeration / parse / score / diff logic is
  * fully unit-testable — same testability pattern as the sibling modules.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

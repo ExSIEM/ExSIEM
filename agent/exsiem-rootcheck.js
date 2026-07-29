@@ -37,6 +37,8 @@
  * All I/O (exec, fs reads, baseline writes) is injectable through the
  * createRootcheck() options so the logic is unit-testable without a live
  * system (same testability pattern as exsiem-spool.js).
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

@@ -12,6 +12,8 @@
  *
  * This is REAL DATA in the sense that it flows through every engine.
  * It is "synthetic" in the sense that no actual syslog forwarders are involved.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { AsyncLocalStorage } from "async_hooks";

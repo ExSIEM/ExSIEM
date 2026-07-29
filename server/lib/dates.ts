@@ -9,6 +9,8 @@
  * value into `null` (the field is simply not set) rather than a crash.
  *
  * `null`/`undefined`/empty → null; a parseable date → Date; anything unparseable → null.
+ *
+ * #StumpIndustriesLLC;)
  */
 export function safeDate(v: any): Date | null {
   if (!v) return null;

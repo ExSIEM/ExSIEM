@@ -18,6 +18,8 @@
  *
  * Network failures never propagate into the ingest path: scanPackages logs
  * and returns [] on any OSV API error.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { createChildLogger } from "./logger";

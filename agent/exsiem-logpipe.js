@@ -78,6 +78,8 @@
  *   - Redaction is REGEX-based, not semantic: it masks what the patterns match,
  *     no more, no less. Tune patterns to your data; a novel secret format slips
  *     through until a pattern covers it.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

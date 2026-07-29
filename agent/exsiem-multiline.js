@@ -11,6 +11,8 @@
  * ISO/BSD timestamp, bracketed date, or JSON object start. Everything else —
  * leading whitespace, "at ...", "Caused by:", continuation dumps — joins the
  * open event. Override with config.multilineStartPattern (regex string).
+ *
+ * #StumpIndustriesLLC;)
  */
 const MULTILINE_DEFAULT_START = /^(?:<\d{1,3}>|\d{4}-\d{2}-\d{2}[T ]|\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}|\[\d{4}-\d{2}-\d{2}|\{)/;
 const MULTILINE_MAX_LINES = 50;

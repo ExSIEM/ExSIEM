@@ -15,6 +15,8 @@
  *    tenants' notification channels + their emails — not to customer tenants.
  *  - Fail-safe: a probe that throws is caught; a notification error never stops
  *    the cycle; the table is created with CREATE TABLE IF NOT EXISTS.
+ *
+ * #StumpIndustriesLLC;)
  */
 import { db, pool } from "./db";
 import { sql } from "drizzle-orm";

@@ -63,6 +63,8 @@
  * injectable through createContainerMonitor() so the module is fully unit-
  * testable without a live runtime — same testability pattern as
  * exsiem-netmon.js / exsiem-rootcheck.js.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

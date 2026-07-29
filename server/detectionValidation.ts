@@ -23,6 +23,8 @@
  *     avoid a schema migration in a fast-moving branch.
  *   - Opt-in scheduler: DETECTION_VALIDATION=on. Leader-only (registered in the
  *     singleton-engine set) so a multi-node deployment runs ONE validator.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

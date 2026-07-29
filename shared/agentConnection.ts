@@ -8,6 +8,8 @@
  * just past it "stale", well past it "offline". Both stale and offline are
  * "down" for filtering/counting so the Agents list can never contradict the
  * Fleet Health view.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 export type AgentConnLevel = "online" | "stale" | "offline" | "never";

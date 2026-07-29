@@ -23,6 +23,8 @@
  *
  * Flag: INGEST_QUEUE_MODE (off|pg|kafka, default off). `off` ⇒ this module is
  * never touched and behavior is byte-for-byte the forwarder path.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { copyPool } from "./db";

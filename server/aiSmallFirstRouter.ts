@@ -4,6 +4,8 @@
  * Implements the spec's adaptive routing: try the smallest compatible model
  * first, escalate on low confidence / invalid output / timeout.
  * Records a full audit trail in ai_inference_events and ai_health_events.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import crypto from "crypto";

@@ -44,6 +44,8 @@
  *   openssl enc -d -aes-256-gcm -K <hex-master-key>
  *               -iv <hex-iv-from-db> -tag <hex-tag-from-db>
  *               -in cold/<tenant>/<date>/<file>.parquet
+ *
+ * #StumpIndustriesLLC;)
  */
 import * as crypto from "node:crypto";
 import { createChildLogger } from "./logger";

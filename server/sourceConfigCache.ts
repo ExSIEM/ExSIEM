@@ -20,6 +20,8 @@
  * Refreshes every 30s from Postgres; lookups are O(1) by exact device IP with
  * a bounded linear scan for CIDR entries. Fail-open: no row / refresh failure
  * means "no per-source overrides", never dropped traffic.
+ *
+ * #StumpIndustriesLLC;)
  */
 import { db } from "./db";
 import { logIngestionSources } from "@shared/schema";

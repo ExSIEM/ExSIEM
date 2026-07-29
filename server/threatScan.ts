@@ -14,6 +14,8 @@
  * bundled server. The two implementations are kept in lockstep and each has its
  * own test (tests/threat-rules-api.test.ts here, tests/agent-threatscan.test.ts
  * for the agent). If you change the rule grammar, change BOTH.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import type { ThreatRule } from "@shared/schema";

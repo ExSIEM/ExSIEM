@@ -4,6 +4,8 @@
  * Connects to an LDAP/AD server and imports users into ExSIEM.
  * Runs on a configurable schedule (default: every 4 hours).
  * Maps AD groups to ExSIEM roles.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import * as ldap from "ldapjs";

@@ -9,6 +9,8 @@
  *
  * Everything degrades gracefully: if no model is assigned, the functions return
  * null/empty and BLADE keeps working without AI. All state is tenant-scoped.
+ *
+ * #StumpIndustriesLLC;)
  */
 import { aiModelProvider } from "./aiModelProvider";
 import { db } from "./db";

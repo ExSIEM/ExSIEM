@@ -12,6 +12,8 @@
  *
  * Storage is a dedicated raw-DDL table (like the other feature tables) cached in
  * memory for 60s so the auth hot path never hits the DB per request.
+ *
+ * #StumpIndustriesLLC;)
  */
 import { db } from "./db";
 import { sql } from "drizzle-orm";

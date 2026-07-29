@@ -6,6 +6,8 @@
  * technique IDs (alerts.mitreTechniqueIds) or loose category vocabularies
  * (alerts.category enum, securityLogs.category, uebaAnomalies.anomalyCategory),
  * so both derivation paths are provided.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { MITRE_TACTICS } from "../mitreAttackLibrary";

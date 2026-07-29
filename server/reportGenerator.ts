@@ -1,6 +1,8 @@
 /**
  * Executive Security Report Generator
  * Generates polished PDF security briefings with AI-written narratives
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import PDFDocument from 'pdfkit';

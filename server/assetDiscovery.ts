@@ -3,6 +3,8 @@
  * Periodically scans recent security logs for new source/destination IPs
  * and upserts them into networkAssets so the asset inventory stays current.
  * Runs in the background — safe to disable by not calling startAssetDiscovery().
+ *
+ * #StumpIndustriesLLC;)
  */
 import { db } from "./db";
 import { securityLogs, networkAssets } from "@shared/schema";

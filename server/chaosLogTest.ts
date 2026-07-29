@@ -3,6 +3,8 @@
  * HTTP ingest pipeline. Shows exactly what the platform accepts, normalizes, or rejects.
  *
  * Run: npx tsx --env-file=.env server/chaosLogTest.ts
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

@@ -18,6 +18,8 @@
  * without standing up the whole Express app + DB — the route delegates to this
  * verbatim, so a test asserting on the returned struct asserts on exactly what the
  * client receives.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 export interface LogExportResponse {

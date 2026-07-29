@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils";
 import BrandLogo from "./BrandLogo";
-import { BRAND_PRODUCT, BRAND_VENDOR, brandCopyright } from "@shared/brand";
+import { BRAND_HASHTAG, BRAND_PRODUCT, BRAND_VENDOR, brandCopyright } from "@shared/brand";
 
 interface BrandFooterProps {
     className?: string;
@@ -60,6 +60,8 @@ export default function BrandFooter({
                         🔒 Secured by {BRAND_PRODUCT} | Built for MSSPs and Security Operations Centers
                         <br />
                         <span className="opacity-80">A {BRAND_VENDOR} product · Free and open source under the GPLv2</span>
+                        <br />
+                        <span className="opacity-60">{BRAND_HASHTAG}</span>
                     </p>
                 </div>
             </div>

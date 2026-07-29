@@ -8,6 +8,8 @@
  * Express 4 stores mounted sub-routers as layers with a `handle.stack` and a
  * `regexp` describing the mount prefix; direct routes carry the full path on
  * `route.path`. We recurse, decoding each mount prefix back to a path string.
+ *
+ * #StumpIndustriesLLC;)
  */
 import type { Express } from "express";
 import { isDecoyPath } from "./deceptionEngine";

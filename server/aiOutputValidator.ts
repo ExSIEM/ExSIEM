@@ -3,6 +3,8 @@
  *
  * Validates LLM output per task type: JSON schema checks, required field
  * extraction, confidence scoring, and retry-with-schema-prompt logic.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { AiTaskPolicy } from "./aiTaskPolicies";

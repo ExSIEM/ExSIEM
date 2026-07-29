@@ -57,5 +57,18 @@ export function brandCopyright(year: number = BRAND_COPYRIGHT_UNTIL): string {
 /** "ExSIEM — a Stump Industries, LLC product". For footers and about screens. */
 export const BRAND_ATTRIBUTION = `${BRAND_PRODUCT} — a ${BRAND_VENDOR} product`;
 
+/**
+ * The house tag. Sprinkled through the source headers and the release notes for
+ * the fun of it.
+ *
+ * It must NEVER reach two places, and a test enforces both:
+ *   1. Machine-read wire fields — the CEF/LEEF header, OCSF `metadata`, the
+ *      webhook/HEC payloads. Those are parsed by a customer's SIEM, and a
+ *      winking hashtag in a vendor field is someone else's parse error.
+ *   2. Legal text — LICENSE and the Free Software Notice a user is asked to
+ *      accept. A copyright notice is not the place for a joke.
+ */
+export const BRAND_HASHTAG = "#StumpIndustriesLLC;)";
+
 /** The licence the whole repository ships under. Matches package.json + LICENSE. */
 export const BRAND_LICENSE = "GPL-2.0-only";

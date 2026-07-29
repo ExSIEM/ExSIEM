@@ -19,6 +19,8 @@
  * Self-contained: the two tables are created with CREATE TABLE IF NOT EXISTS
  * (no migration required), matching the bladeAI ensure-table pattern. Every
  * path fails OPEN — a budget-table error never blocks AI, it just doesn't cap.
+ *
+ * #StumpIndustriesLLC;)
  */
 import { db } from "./db";
 import { sql } from "drizzle-orm";

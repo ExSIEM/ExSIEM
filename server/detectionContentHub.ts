@@ -30,6 +30,8 @@
  *  3. A SOURCE CANNOT BE USED TO PROBE THE INTERNAL NETWORK. The URL is
  *     operator-supplied and fetched by the server, so it goes through
  *     `isAllowedFetchUrl` on every poll — not merely at the time it was added.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

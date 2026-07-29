@@ -16,6 +16,8 @@
  *   5. ENRICH — Provides context to the AI analyst and BLADE engine
  *
  * BACKGROUND CYCLE: Every 30 minutes (configurable per feed)
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

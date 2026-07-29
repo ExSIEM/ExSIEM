@@ -62,6 +62,8 @@
  *   169.254.169.254 address, so AWS is probed with its token PUT / v1 marker
  *   first; a non-AWS box fails that fast and falls through). None respond →
  *   cloud=null (no enrichment, no findings).
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

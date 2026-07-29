@@ -44,6 +44,8 @@
  * createProcTree() so the parse / correlation / lineage / rate-limit logic is
  * fully unit-testable without a live auditd, /proc, Windows or ps — same pattern
  * as exsiem-whodata.js / exsiem-netmon.js.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

@@ -35,6 +35,8 @@
  *   - Minimum 100 log entries per entity before baselines activate
  *   - Minimum 14 days stored data for full profiling
  *   - More data sources = more detector coverage
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { createHash } from "crypto";

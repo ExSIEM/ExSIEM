@@ -12,6 +12,8 @@
  * when the agent reports a result, which detects tampering/replay of the
  * action row between enqueue and completion. See agent/exsiem-actions.js for
  * the agent-side structural validation that complements this.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { createHmac, timingSafeEqual } from "crypto";

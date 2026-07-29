@@ -9,6 +9,8 @@
  *
  * Flag: METRICS_ENABLED (default off ⇒ 404, endpoint absent). Optional
  * METRICS_TOKEN adds a Bearer gate for scrapers on an untrusted network.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { Request, Response } from "express";

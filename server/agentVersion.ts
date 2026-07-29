@@ -17,6 +17,8 @@
  * wants true end-to-end verification can set the agent's `updateVerifyToken`
  * to the server's HMAC signing secret; the agent then re-derives and checks the
  * signature itself. Default path is sha256-per-file + TLS.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { createHash } from "crypto";

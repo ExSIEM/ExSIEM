@@ -19,6 +19,8 @@
  * NOTE: this is the AGENT-SIDE pre-detection engine (source 'pre-detection'),
  * distinct from the server-side correlation engine backed by the detection_rules
  * table. The agent rules live in agent_detection_rules.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import type { AgentDetectionRule } from "@shared/schema";

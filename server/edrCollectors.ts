@@ -10,6 +10,8 @@
  *  - Errors update last_error in DB and continue — never crash the process
  *  - Credentials (client_secret, api_token) are AES-256-GCM encrypted at rest
  *  - Failed polls use exponential backoff (1x→2x→4x→8x base interval, capped at 30 min)
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import crypto from "crypto";

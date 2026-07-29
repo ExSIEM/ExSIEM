@@ -10,6 +10,8 @@
  *    backing up the old ones, then reloads nginx. If the app lacks permission
  *    (it usually runs as a non-root service user), it stages the files in a
  *    writable dir and returns ONE copy-paste command to finish as root.
+ *
+ * #StumpIndustriesLLC;)
  */
 import { X509Certificate, createPrivateKey } from "crypto";
 import { promises as fs } from "fs";

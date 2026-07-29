@@ -37,6 +37,8 @@
  * guardrails, structural validation and command construction are fully
  * unit-testable without touching a live firewall (same pattern as
  * exsiem-rootcheck.js / exsiem-whodata.js).
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

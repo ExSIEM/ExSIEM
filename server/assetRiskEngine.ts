@@ -8,6 +8,8 @@
  * — informational log volume is reported but never scored. See the note above
  * computeAssetRiskScore for why the previous linear formula ranked assets by how
  * chatty they were rather than by risk.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

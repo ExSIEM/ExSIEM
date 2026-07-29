@@ -25,6 +25,8 @@
  *   with a GPU endpoint), it is placed in the "gpu" pool.  Heavy analytical
  *   tasks (multi-log correlation, threat hunting) are routed to GPU models.
  *   Lightweight single-log classification is routed to CPU models first.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import type { BatchLogEntry } from "./batchLogWriter";

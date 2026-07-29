@@ -24,6 +24,8 @@
  *
  * Self-contained: no external dependency, only Node's http. Binds loopback by
  * default (like the syslog forwarder) — a non-loopback bind is opt-in and warned.
+ *
+ * #StumpIndustriesLLC;)
  */
 const http = require("http");
 const crypto = require("crypto");

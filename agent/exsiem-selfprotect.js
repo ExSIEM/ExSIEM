@@ -62,6 +62,8 @@
  * log) is injectable through createSelfProtect() — same testability pattern as
  * exsiem-selfupdate.js / exsiem-netmon.js. A check failure logs once and never
  * throws into the loop or breaks shutdown.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

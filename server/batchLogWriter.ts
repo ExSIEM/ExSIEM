@@ -15,6 +15,8 @@
  * GPU / CPU AI analysis is handled by AIAnalysisSampler (ai-sampler.ts),
  * which decides which logs to forward to the AI pipeline based on severity,
  * threat score, and a per-tenant rate cap.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { randomUUID } from "crypto";

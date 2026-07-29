@@ -4,6 +4,8 @@
  * Publishers call `publishLog(tenantId, entry)` when a log is written.
  * Consumers connect to GET /api/logs/live and receive a JSON stream.
  * Each SSE connection is filtered to the authenticated tenant.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { EventEmitter } from "events";

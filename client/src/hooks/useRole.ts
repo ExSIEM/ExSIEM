@@ -7,6 +7,8 @@
  *   content_developer — analyst + create/edit detection content (rules, playbooks, IOCs, MITRE)
  *   admin             — content_developer + system config, users, billing, storage
  *   superadmin        — admin + cross-tenant operations
+ *
+ * #StumpIndustriesLLC;)
  */
 import { useAuth } from "@/hooks/useAuth";
 

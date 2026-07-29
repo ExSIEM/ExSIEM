@@ -4,6 +4,8 @@
  * Exposes the autonomous investigation engine. A single POST triggers a full
  * pipeline: context fetch → IOC enrichment → MITRE mapping → AI summary →
  * remediation steps → recommended playbooks. No human needed.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import type { Express } from "express";

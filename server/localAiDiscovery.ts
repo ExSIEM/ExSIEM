@@ -21,6 +21,8 @@
  *
  * Any OpenAI-compatible endpoint (responds to /v1/models or /v1/chat/completions)
  * is automatically accepted, regardless of the underlying software.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from './db';

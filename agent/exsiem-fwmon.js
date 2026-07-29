@@ -61,6 +61,8 @@
  * Zero dependencies (Node core only). All impurity (exec, fs reads, clock, emit)
  * is injectable via createFwMon() so the enumeration / parse / diff logic is fully
  * unit-testable without a live OS — same testability pattern as exsiem-usbmon.js.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

@@ -7,6 +7,8 @@
  *   3. Request size limits
  *   4. Parameter pollution prevention
  *   5. Sensitive field redaction in logs
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { Request, Response, NextFunction } from "express";

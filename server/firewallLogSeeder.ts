@@ -3,6 +3,8 @@
  * across all configured firewall sources (Palo Alto, FortiGate, Cisco ASA, Check Point, pfSense).
  *
  * Usage: npx tsx server/firewallLogSeeder.ts
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

@@ -17,6 +17,8 @@
  *   MITRE:       check_mitre_patterns, get_mitre_coverage
  *   Response:    block_ip, isolate_host, create_ticket, run_playbook
  *   Extract:     extract_iocs
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

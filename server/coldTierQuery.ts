@@ -13,6 +13,8 @@
  * filters indexed on `log_object_references` so old files are pruned
  * before we ever touch the object store. The body-decode pass is
  * bounded by `limit` so cancelling early skips remaining files.
+ *
+ * #StumpIndustriesLLC;)
  */
 import { db } from "./db";
 import { logObjectReferences } from "@shared/schema";

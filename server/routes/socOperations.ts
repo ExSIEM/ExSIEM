@@ -11,6 +11,8 @@
  *
  * Designed for: curl, Python scripts, Ansible, Terraform, SOAR tools,
  * custom integrations, CI/CD pipelines, and SOC automation platforms.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { Router, Request, Response } from "express";

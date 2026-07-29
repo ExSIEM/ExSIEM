@@ -31,6 +31,8 @@
  *     unlimited — leaving it unset applies TENANT_DEFAULT_QUOTA, not a bypass.
  *   - Default per-tenant limit via TENANT_DEFAULT_QUOTA env (default 1000/min).
  *   - Set tenant to 0 to mark "trusted internal" — bypasses quota.
+ *
+ * #StumpIndustriesLLC;)
  */
 import type { Request, Response, NextFunction } from "express";
 import { db } from "./db";

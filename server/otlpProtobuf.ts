@@ -16,6 +16,8 @@
  * pairs as { key, value: AnyValue }, AnyValue as { stringValue } / { intValue } /
  * …, trace/span ids as lowercase hex strings, and 64-bit unix-nano timestamps as
  * decimal strings (so precision survives past 2^53).
+ *
+ * #StumpIndustriesLLC;)
  */
 
 // ── low-level wire reader ───────────────────────────────────────────────────────

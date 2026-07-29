@@ -30,6 +30,8 @@
  * `null` result is always safe; only a non-null result must be exactly right.
  *
  * The regex shape itself is left untouched — no rule is rewritten or rejected.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 /** Max literal alternatives per clause, and max clauses — keeps the prefilter itself cheap. */

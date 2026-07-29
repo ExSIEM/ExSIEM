@@ -11,6 +11,8 @@
  *   exsiem.alerts          — final alerts for WebSocket push (consumed by Node.js)
  *
  * Disabled gracefully when KAFKA_BROKERS is not set (falls back to direct PostgreSQL path).
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { Kafka, type Producer, type Consumer, type Admin, Partitioners, logLevel } from "kafkajs";

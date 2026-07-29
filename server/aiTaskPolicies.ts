@@ -4,6 +4,8 @@
  * Defines per-task routing rules: which hardware tiers are allowed,
  * what confidence threshold to require, and when to escalate.
  * Seeded from built-in defaults on first startup; overridable via DB.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

@@ -72,6 +72,8 @@
  *   last week / last month / last quarter / last year
  *   after YYYY-MM-DD / before YYYY-MM-DD
  *   between YYYY-MM-DD and YYYY-MM-DD
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

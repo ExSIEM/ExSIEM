@@ -4,6 +4,8 @@
  * Seeds the database with production-ready SOAR playbooks on first startup.
  * Each playbook includes structured steps covering detection, containment,
  * investigation, remediation, and notification phases.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { soarPlaybooks, soarPlaybookSteps, tenants } from "@shared/schema";

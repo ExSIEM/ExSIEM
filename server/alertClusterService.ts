@@ -4,6 +4,8 @@
  * Clusters alerts by: same category + similar source IP (same /24 subnet),
  * same normalized message pattern, and time proximity (last N hours).
  * No extra DB tables required — pure in-memory aggregation over security_logs.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { createHash } from "crypto";

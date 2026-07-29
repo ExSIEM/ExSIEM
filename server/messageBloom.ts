@@ -21,6 +21,8 @@
  * Storage: base64-encoded inside log_object_references.column_stats
  * under the `_msg_bloom` key. Keeps us on the existing JSONB column
  * with the existing GIN index — no schema migration.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 const M = 131_072; // 2^17 bits

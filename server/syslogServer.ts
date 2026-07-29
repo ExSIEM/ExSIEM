@@ -16,6 +16,8 @@
  *   SYSLOG_PORT         — default 5514
  *   SYSLOG_WORKERS      — Piscina worker count (default: CPU count, max 8)
  *   SYSLOG_FAST_LANE    — set to "true" to skip all gating (raw ingest, max EPS)
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import dgram from "dgram";

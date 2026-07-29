@@ -4,6 +4,8 @@
  * Provides two enterprise export channels:
  *  1. Webhooks — push SIEM events to any HTTP endpoint (JSON / CEF / LEEF)
  *  2. Splunk HEC — forward events to a Splunk HTTP Event Collector endpoint
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import type { Express } from "express";

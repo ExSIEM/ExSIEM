@@ -32,6 +32,8 @@
  *   CRITICAL — EPS exceeds CPU capacity; GPU required for reliable analysis.
  *   INFO     — Tier promoted/demoted automatically.
  *   RESOLVED — Alert condition cleared.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { EventEmitter } from "events";

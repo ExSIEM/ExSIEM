@@ -17,6 +17,8 @@
  *     owner's full access" (back-compat); any explicit scope list limits the key
  *     to those scopes. The `admin` scope is an explicit grant of everything.
  *   - Per-key IP allowlist and expiry are enforced at authentication time.
+ *
+ * #StumpIndustriesLLC;)
  */
 import type { Request, Response, NextFunction } from "express";
 import { createHash, randomBytes } from "crypto";

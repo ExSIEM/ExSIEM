@@ -8,6 +8,8 @@
  * "already installed" state, backed by the real manifest.json + service worker. This
  * route now renders that real flow instead of a placeholder, so the "Mobile App"
  * navigation item leads to a working install path.
+ *
+ * #StumpIndustriesLLC;)
  */
 import MobileInstall from "./mobile-install";
 

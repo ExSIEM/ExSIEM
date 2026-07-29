@@ -5,6 +5,8 @@
  * models; a user with no rows inherits the full tenant model set
  * (default-allow, backward compatible). Enforced in aiModelProvider at the
  * model-selection chokepoint, and managed via /api/users/:id/model-access.
+ *
+ * #StumpIndustriesLLC;)
  */
 import { db } from "./db";
 import { sql } from "drizzle-orm";

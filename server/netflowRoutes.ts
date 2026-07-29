@@ -4,6 +4,8 @@
  * All routes require authentication and tenant isolation middleware.
  * Endpoints provide paginated flow queries, aggregated stats, timeline data,
  * top conversations, collector listings, and bulk cleanup.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { Router, Request, Response, type Express } from "express";

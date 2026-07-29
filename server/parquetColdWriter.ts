@@ -20,6 +20,8 @@
  * being handed to parquetjs. Runs of identical low-cardinality values
  * then cluster in the same Parquet pages → dictionary + run-length
  * encoding squeeze them harder.
+ *
+ * #StumpIndustriesLLC;)
  */
 import { ParquetSchema, ParquetWriter } from "@dsnp/parquetjs";
 import * as fs from "node:fs";

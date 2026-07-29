@@ -33,6 +33,8 @@
  *   written chmod 600, but that guarantee does not travel with the file. A full
  *   whole-file envelope-encryption mode is the planned hardening; until then the
  *   operator is responsible for at-rest protection of the backup file.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from './db';

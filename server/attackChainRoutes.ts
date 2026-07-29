@@ -4,6 +4,8 @@
  * Exposes the attack chain predictor engine via REST.
  * The background analyzer runs every 5 minutes; these routes let the UI
  * read its output, trigger manual analysis, and retrieve predictions.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import type { Express } from "express";

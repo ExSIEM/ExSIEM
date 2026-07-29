@@ -63,6 +63,8 @@
  * createKTelemetry() so the parse / normalize / line-buffering / rate-limit /
  * supervise logic is fully unit-testable with an injected fake spawn — the same
  * testability pattern as exsiem-proctree.js / exsiem-cryptomine.js.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

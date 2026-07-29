@@ -7,6 +7,8 @@
  *   /api/billing/*              — Usage metering, invoices, tenant usage
  *   /api/ai-analyses            — AI analyst conversation history
  *   /api/auth/mfa-config        — MFA configuration status
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { Router, Request, Response } from "express";

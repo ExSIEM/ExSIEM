@@ -7,6 +7,8 @@
  *
  * Zero dependencies (no npm packages, JSON instead of a hand-rolled YAML
  * parser) so this ships alongside exsiem-agent.js with nothing to install.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 "use strict";

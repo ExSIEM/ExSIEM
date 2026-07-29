@@ -14,6 +14,8 @@
  * a re-fetched event IS persisted as a duplicate row (at-least-once, NOT dedup).
  * This is a deliberate tradeoff: duplicate rows on a backpressure re-fetch are
  * always preferable to permanently losing a real security log.
+ *
+ * #StumpIndustriesLLC;)
  */
 export function nextPollCursor(
   dropped: number,

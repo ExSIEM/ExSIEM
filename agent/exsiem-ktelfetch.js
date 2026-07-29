@@ -23,6 +23,8 @@
  * as exsiem-selfupdate.js / exsiem-ktelemetry.js.
  *
  * GPLv2.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 const nodeFs = require("fs");

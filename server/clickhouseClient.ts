@@ -9,6 +9,8 @@
  *   - Materialized views for pre-aggregated dashboards
  *
  * Falls back gracefully to PostgreSQL if ClickHouse is not configured.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { createClient, type ClickHouseClient } from "@clickhouse/client";

@@ -27,6 +27,8 @@
  *                     0 or unset → auto (os.cpus().length in prod, 1 in dev)
  *                     1          → single-process mode (no cluster overhead)
  *   NODE_ENV          "production" enables auto cluster; dev defaults to 1 worker
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import cluster from "cluster";

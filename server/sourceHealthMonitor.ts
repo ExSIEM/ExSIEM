@@ -6,6 +6,8 @@
  *
  * This catches a critical SOC failure mode: an attacker disabling logging
  * on a compromised host, or a misconfigured forwarder silently failing.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { db } from "./db";

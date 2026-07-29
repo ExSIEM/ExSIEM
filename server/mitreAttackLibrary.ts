@@ -12,6 +12,8 @@
  *   - realtimePipeline.ts (AI analysis of sampled logs)
  *   - aiService.ts (file upload analysis)
  *   - Out-of-box correlation rules (seeded on first install)
+ *
+ * #StumpIndustriesLLC;)
  */
 
 // ── MITRE ATT&CK Tactic Definitions ─────────────────────────────────────────

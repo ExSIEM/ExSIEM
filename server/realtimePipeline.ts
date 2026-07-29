@@ -18,6 +18,8 @@
  *   - Everything runs in setImmediate() to never block the flush path
  *   - AI calls are rate-capped per tenant (default 20/sec)
  *   - Correlation evaluation is O(rules × batch_size) but rules are few (<100)
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { batchLogWriter, type BatchLogEntry, type LogPriority } from "./batchLogWriter";

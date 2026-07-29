@@ -28,6 +28,8 @@
  * true` (`OTLP_GRPC_PORT` 4317, `OTLP_GRPC_BIND` 0.0.0.0, `OTLP_GRPC_MAX_BODY_MB`
  * 16). Auth is identical to the HTTP path — Bearer agent token or `x-api-key`
  * gRPC metadata; no anonymous ingest.
+ *
+ * #StumpIndustriesLLC;)
  */
 import http2 from "http2";
 import zlib from "zlib";

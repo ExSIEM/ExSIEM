@@ -16,6 +16,8 @@
  * assembleDetectionRuleBlock — see tests/outofbox-agent-rules.test.ts.
  *
  * All content is original wording; no third-party product branding.
+ *
+ * #StumpIndustriesLLC;)
  */
 
 import { agentDetectionRules, tenants } from "@shared/schema";
