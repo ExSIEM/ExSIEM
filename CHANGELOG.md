@@ -3,6 +3,31 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.655.0] - 2026-07-28
+
+### Fixed (an investigation report 404'd on roughly 7 of 8 retrievals)
+Continuing the systemic sweep for process-local state in a multi-worker server. `autonomousInvestigator` kept reports in a module-level Map:
+
+```ts
+const reportStore = new Map<string, InvestigationReport>();
+export async function getInvestigationReport(id) { return reportStore.get(id) ?? null; }
+```
+
+The POST that runs the investigation stores the report in the Map of whichever worker served it. The later `GET /api/investigate/report/:id` is load-balanced across up to `CLUSTER_WORKERS_MAX` workers — **default 8** — so an analyst retrieving a report they had just generated got **"Report not found" about seven times out of eight**, every restart discarded all of them, and the Map evicted oldest-first at 500 entries regardless of age.
+
+That is a bad trade for this artifact in particular: each report is the output of a full LLM pipeline — the routes gate it behind `aiSearchLimiter` *precisely because it costs real money* — and it is evidence attached to an incident. Reports now live in `investigation_reports`, created lazily under an advisory lock (the same pattern as `backup_records` and `attack_chains`, so no drizzle migration on an upgraded install), with **age-based** retention instead of count-based eviction.
+
+### Fixed (the same assumption made the concurrency guard and the running list wrong)
+`_running` was a `Set` in `investigatorRoutes`:
+- The **409 "already in progress"** check only saw the current worker, so the same alert could be investigated concurrently on all N workers, **each paying for its own LLM run**. The running marker is now written to the DB *before* the pipeline starts and the check consults it; the local Set stays as a cheap first gate for the same-worker race.
+- **`GET /api/investigate/running`** reported roughly 1/N of what was actually running — an analyst saw an empty list while investigations were in flight elsewhere. It now reads the cluster's set, still tenant-scoped, keeping the historical `running` key alongside a richer `investigations` array so existing clients keep working.
+
+A `running` row ages out after a bounded window, so a worker killed mid-investigation cannot wedge that trigger forever. Report retrieval is now tenant-scoped **in the query** rather than only compared after the fetch, so a cross-tenant id returns not-found and never reaches the caller.
+
+**Test:** `tests/investigation-report-persistence.test.ts` drives a real Postgres, because the defect is entirely about state crossing a process boundary — an in-process check would prove nothing. A second module instance stands in for "a different worker". 29 assertions. Reverting reproduces 11 failures; the test shims the removed exports with the OLD in-process semantics so a revert reports *which property* broke rather than dying on an undefined call. 6 new security-regression invariants; gate **1354/0**, tsc clean.
+
+**Checked and deliberately NOT changed**, having verified them rather than assuming: custom parsers self-refresh from the DB every 60s on every worker, so they converge; and the alert-stitching index already has a DB seed on start (`seedStitchIndex`), with its wall-clock time-bucketing being a deliberate incident-duration cap rather than a defect.
+
 ## [2.654.0] - 2026-07-29
 
 ### Security — tenant-scoped enrollment tokens close the cluster control-plane's headline NO-GO (2.646 audit EX-001/EX-002)
