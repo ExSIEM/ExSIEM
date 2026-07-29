@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.644.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.645.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.645.0) — a tracked intrusion forked into duplicate attack chains once a tenant had 50 open ones.** The chain-dedup lookup fetched `.limit(50)` active chains with **no `ORDER BY`** and scanned them in JS for an overlapping alert id. Past 50 open chains the owning chain could be outside that page, so the merge never happened and a **duplicate chain** was created for an intrusion already being tracked — the SOC sees one attacker as N chains, each with a fraction of the evidence, and the logic that accumulates tactics, techniques, kill-chain progress and confidence never runs. Worse, with no ordering, *which* 50 rows came back was planner-dependent, so the same input could merge correctly on one 5-minute cycle and fork on the next. Now tested in SQL against every active chain, newest match first, so the merge target is deterministic. Proved against a real Postgres with 81 open chains — the test first demonstrates the old lookup missing the chain, then the new one finding it. Gate 1314/0. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.644.0) — a fault-injection resilience audit + two static lanes fixed four silent-data defects.** **(1)** cold-tier LOCAL reads silently dropped rows on a corrupt/missing object and reported `truncated=false` — a partial forensic answer presented as complete (the remote path was accounted, local wasn't); now a `filesFailed` counter surfaces it in the query plan. **(2)** a cross-tenant leak on the SSE realtime channel: a re-tenanted user's open `/api/logs/live` stream kept delivering the old tenant's live log tail (the WebSocket path already re-checked tenant every heartbeat; SSE didn't) — now mirrored, fail-open on a DB blip. **(3)** the supply-chain typosquat detector fired HIGH alerts on `npm install vite`/`cargo install bazel` and other ubiquitous tools — now allowlisted. **(4)** a freshly-planted honey token was unarmed for ~120s (silent canary) — now refreshed and cross-worker-broadcast on create. The audit also confirmed writer-drop, ClickHouse-down, spool-replay, and SIGTERM paths degrade cleanly. Gate 1312/0. See [CHANGELOG.md](CHANGELOG.md).
 

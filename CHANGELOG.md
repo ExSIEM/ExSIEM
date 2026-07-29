@@ -2,6 +2,25 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.645.0] - 2026-07-28
+
+### Fixed (a tracked intrusion forked into duplicate attack chains once a tenant had 50 open ones)
+`analyzeAttackChains` groups recent alerts, then looks for an existing chain containing any of the group's alert ids so the intrusion **merges** instead of forking. That lookup fetched an arbitrary page and scanned it in JS:
+
+```ts
+const existingChains = await db.select().from(attackChains)
+  .where(and(eq(tenantId, …), eq(status, "active")))
+  .limit(50);                       // no ORDER BY
+for (const chain of existingChains) { …alertIds.includes(id)… }
+```
+
+- **Past 50 active chains the owning chain may not be in the page at all**, so `existing` came back undefined and a DUPLICATE chain was created for an intrusion already being tracked. The SOC then sees one attacker as N chains, each holding a fraction of the evidence, and the merge logic that accumulates tactics, techniques, kill-chain progress and confidence never runs. It degrades exactly when it matters — a busy environment is the one with many open chains.
+- **With no `ORDER BY`,** which 50 rows come back is planner- and heap-order-dependent, so the same input could merge correctly on one 5-minute cycle and fork a duplicate on the next, with nothing in the output saying which happened.
+
+The containment test now runs in SQL against **every** active chain for the tenant, `ORDER BY last_activity_at DESC, id LIMIT 1`, so the most recently active overlapping chain wins and the choice is reproducible. Kept inside Drizzle's query builder rather than a raw `db.execute`, so column mapping stays generated rather than hand-written. (A JS array cannot bind to `= ANY($1)` through Drizzle, hence the `json_array_elements_text` form already used elsewhere in this repo.)
+
+**Test:** `tests/attack-chain-dedup-lookup.test.ts` is a DB test on purpose — the defect is entirely in the query, so a source check would prove nothing. It builds a tenant with 81 active chains, puts the owning chain last, and **first demonstrates the OLD lookup failing to find it** before asserting the new one succeeds; plus single-id / full-set / mixed-group matching, no match for a genuinely new intrusion, an empty alert set, deterministic selection across repeated runs when two chains overlap, tenant scoping, and that a resolved chain is never merged into. 16/16 live; reverting the source reproduces 4 failures. 2 new security-regression invariants (gate **1314/0**), tsc clean.
+
 ## [2.644.0] - 2026-07-28
 
 ### Fixed — four "silent wrong/lost data" defects (fault-injection resilience audit + two static lanes)
