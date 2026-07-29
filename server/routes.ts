@@ -11999,7 +11999,22 @@ Be specific, actionable, and concise. Use security terminology.`;
         // below so callers that omit it still pass NOT NULL validation.
         ...req.body,
         type: normalizedType,
-        value: typeof req.body.value === "string" ? req.body.value.trim() : req.body.value,
+        // Normalize a Domain value so it can actually match. A manually-added
+        // Domain IOC may carry a leading "*." wildcard or a trailing "." (FQDN
+        // root) copy-pasted from a threat report. Stored verbatim, "*.evil.com"
+        // / "evil.com." never string-equals a log host: the live matcher
+        // (realtimePipeline.matchDomainIocs) lowercases the cache key but does
+        // NOT strip these, so the indicator silently never fires — an imported
+        // known-bad zone that detects nothing. Mirror the MISP ingest path
+        // (mispService.mispAttributeToIoc), which already strips them for exactly
+        // this reason; the live matcher then covers the whole zone incl.
+        // subdomains. Domain only — a URL value is a full URL matched
+        // differently, and a hash is case/character-significant.
+        value: typeof req.body.value === "string"
+          ? (normalizedType === "Domain"
+              ? req.body.value.trim().replace(/^\*\./, "").replace(/\.$/, "")
+              : req.body.value.trim())
+          : req.body.value,
         // `source` is a NOT NULL column; default it when the caller omits it
         // (e.g. manually-added IOCs) so creation doesn't 400 on validation.
         source: req.body.source || "manual",

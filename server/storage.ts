@@ -2688,7 +2688,20 @@ export class DatabaseStorage implements IStorage {
 
   // IOC management operations
   async createIocEntry(ioc: InsertIocEntry): Promise<IocEntry> {
-    const [result] = await db.insert(iocEntries).values(ioc).returning();
+    // Normalize a Domain value so it can actually match. A Domain IOC may carry a
+    // leading "*." wildcard or a trailing "." (FQDN root) — copy-pasted from a
+    // threat report. Stored verbatim, "*.evil.com" / "evil.com." never
+    // string-equals a log host: the live matcher (realtimePipeline.matchDomainIocs)
+    // lowercases the cache key but does NOT strip these, so the indicator silently
+    // never fires — an imported known-bad zone that detects nothing. Mirror the
+    // MISP ingest path (mispService.mispAttributeToIoc), which strips them for
+    // exactly this reason; the live matcher then covers the whole zone incl.
+    // subdomains. Domain only — a URL value is a full URL matched differently and
+    // a hash is character-significant.
+    const normalized: InsertIocEntry = ioc.type === "Domain" && typeof (ioc as any).value === "string"
+      ? { ...ioc, value: (ioc as any).value.trim().replace(/^\*\./, "").replace(/\.$/, "") }
+      : ioc;
+    const [result] = await db.insert(iocEntries).values(normalized).returning();
     return result;
   }
 

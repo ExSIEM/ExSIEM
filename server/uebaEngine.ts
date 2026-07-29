@@ -68,7 +68,7 @@ const BLADE_TACTIC_TO_CATEGORY: Record<string, string> = {
  * open BLADE offense for the same entity+detector in the last 24h, enriched with
  * the AI triage verdict, and queued for an AI incident narrative.
  */
-async function createBladeOffense(anomaly: any, triage: any | null, tenantId: string, alertId?: string): Promise<void> {
+export async function createBladeOffense(anomaly: any, triage: any | null, tenantId: string, alertId?: string): Promise<void> {
   try {
     const title = `BLADE: ${String(anomaly.detectorName).replace(/_/g, " ")} — ${anomaly.entityId}`;
     const relatedLogIds: string[] = Array.isArray(anomaly.relatedLogIds)
@@ -115,19 +115,15 @@ async function createBladeOffense(anomaly: any, triage: any | null, tenantId: st
     }
 
     // Dedup: reuse an open/investigating BLADE offense with the same title in 24h.
-    const existing: any = await db.execute(sql`
-      SELECT id FROM offenses
-      WHERE tenant_id = ${tenantId} AND source = 'blade_engine' AND title = ${title}
-        AND status IN ('open','investigating') AND last_updated >= NOW() - INTERVAL '24 hours'
-      LIMIT 1`);
-    if ((existing.rows ?? []).length > 0) {
-      // F-003: map new evidence + recompute log_count from real mappings on reuse
-      // (the old path incremented log_count without mapping the new source logs).
-      await linkAlert(existing.rows[0].id);
-      await mapEvidence(existing.rows[0].id);
-      return;
-    }
-
+    // This is a find-or-create check-then-act: the UEBA cycle runs on the cluster
+    // LEADER, but the leader gate has an acknowledged split-brain handoff window
+    // (server/index.ts) where a demoted ex-leader and the new leader both run the
+    // cycle. Two cycles surfacing the same behavior derive the SAME title, both
+    // SELECT no offense, and both INSERT — forking duplicate BLADE offenses (there
+    // is NO unique index on offenses.title). Serialize per (tenant, title) with a
+    // transaction + pg_advisory_xact_lock — the key every concurrent caller derives —
+    // and re-check existence INSIDE the lock. Different titles still parallelize.
+    // Mirrors the realtimePipeline / caseRoutes / attackChainPredictor guards.
     const aiBlock = triage
       ? `\n\nAI triage (${triage.verdict}, threat≈${Math.round((triage.threatLikelihood ?? 0) * 100)}%): ${triage.explanation}` +
         (Array.isArray(triage.recommendations) && triage.recommendations.length
@@ -143,38 +139,65 @@ async function createBladeOffense(anomaly: any, triage: any | null, tenantId: st
 
     const category = BLADE_TACTIC_TO_CATEGORY[anomaly.mitreTactic ?? ""] ?? "anomalous_behavior";
 
-    const [offense] = await db.insert(offenses).values({
-      tenantId,
-      title,
-      description,
-      severity: anomaly.severity,
-      status: "open",
-      source: "blade_engine",
-      category,
-      riskScore: anomaly.severity === "critical" ? 90 : 70,
-      // Starts at 0; recordOffenseLogMappings below bumps it by the unique logs it
-      // actually maps, so the count never overstates the Logs-tab evidence (F-003).
-      logCount: 0,
-      // Attribute to the system actor so the incident-narrative engine can proceed:
-      // generateOffenseNarrative needs a non-null author (offense_notes.author_id is
-      // NOT NULL) and otherwise early-returns, so BLADE offenses got no narrative.
-      // Matches the auto-offense path in routes.ts.
-      createdBy: "system",
-      lastUpdated: new Date(),
-    } as any).returning();
+    const outcome = await db.transaction(async (tx: typeof db) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${tenantId + ":blade-offense:" + title}))`);
 
-    if (!offense) return;
+      // The dedup existence check now lives INSIDE the lock so the SELECT and the
+      // INSERT are one serialized critical section per (tenant, title): a concurrent
+      // caller either created the offense before us (we reuse it) or is blocked here
+      // until we commit (it then reuses ours). Matches the caseRoutes guard.
+      const locked: any = await tx.execute(sql`
+        SELECT id FROM offenses
+        WHERE tenant_id = ${tenantId} AND source = 'blade_engine' AND title = ${title}
+          AND status IN ('open','investigating') AND last_updated >= NOW() - INTERVAL '24 hours'
+        LIMIT 1`);
+      if ((locked.rows ?? []).length > 0) {
+        return { id: locked.rows[0].id as string, created: false };
+      }
 
-    // F-002: link the BLADE alert to this offense so the stitching engine won't
-    // create a parallel one. F-003: map the related logs via the shared evidence
-    // recorder so log_count reflects unique mappings.
-    await linkAlert(offense.id);
+      const [inserted] = await tx.insert(offenses).values({
+        tenantId,
+        title,
+        description,
+        severity: anomaly.severity,
+        status: "open",
+        source: "blade_engine",
+        category,
+        riskScore: anomaly.severity === "critical" ? 90 : 70,
+        // Starts at 0; recordOffenseLogMappings below bumps it by the unique logs it
+        // actually maps, so the count never overstates the Logs-tab evidence (F-003).
+        logCount: 0,
+        // Attribute to the system actor so the incident-narrative engine can proceed:
+        // generateOffenseNarrative needs a non-null author (offense_notes.author_id is
+        // NOT NULL) and otherwise early-returns, so BLADE offenses got no narrative.
+        // Matches the auto-offense path in routes.ts.
+        createdBy: "system",
+        lastUpdated: new Date(),
+      } as any).returning();
+      return inserted ? { id: inserted.id as string, created: true } : null;
+    });
+
+    if (!outcome) return;
+
+    // F-002: link the BLADE alert to whichever offense we settled on so the
+    // stitching engine won't create a parallel one.
+    await linkAlert(outcome.id);
+
+    if (!outcome.created) {
+      // A concurrent caller won the create; behave like the reuse path — F-003: map
+      // new evidence + recompute log_count from real mappings on reuse.
+      await mapEvidence(outcome.id);
+      return;
+    }
+
+    // F-003: map the related logs via the shared evidence recorder so log_count
+    // reflects unique mappings.
     if (relatedLogIds.length) {
-      await recordOffenseLogMappings(relatedLogIds, offense.id, "primary", 70).catch(() => {});
+      await recordOffenseLogMappings(relatedLogIds, outcome.id, "primary", 70).catch(() => {});
     }
 
     // Phase-3 incident narrative (BLADE offenses here are always high/critical).
-    enqueueNarrativeGeneration(offense.id, tenantId);
+    enqueueNarrativeGeneration(outcome.id, tenantId);
   } catch (e: any) {
     log.warn(`createBladeOffense failed: ${e?.message ?? String(e)}`);
   }

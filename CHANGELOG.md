@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.669.0] - 2026-07-29
+
+Round 400 — three runtime-weighted lanes (find-or-create concurrency sweep, threat-intel enrichment integration audit, fault-injection round 3). Two more static-review-resistant runtime defects fixed; the fault-injection lane drove malformed vendor responses through the cloud poller and came back clean. Each fix has a revert-fails test.
+
+### Fixed — concurrency: duplicate BLADE offenses under leader-handoff split-brain (`server/uebaEngine.ts`)
+
+`createBladeOffense` did an **unguarded check-then-act** find-or-create — SELECT an open/investigating `blade_engine` offense with the same title inside a 24h window, INSERT if none — with no transaction/lock and **no unique index on `offenses.title`**. During the documented leader-handoff split-brain window (two UEBA engines briefly both leader) or on any concurrent re-fire of the same behavior, every caller reads "no offense" and all INSERT — **12 concurrent calls produced up to 12 duplicate BLADE offenses**, splitting one anomaly's evidence across several offenses and multiplying analyst noise. Fix: wrap the dedup-check + insert in `db.transaction` taking `pg_advisory_xact_lock(hashtext(tenant + ":blade-offense:" + title))` first and re-checking inside the lock — the same guard `attackChainPredictor`/`caseRoutes` use — with side-effects (linkAlert / mapEvidence / recordOffenseLogMappings / narrative) applied after commit. Every concurrent caller for the same (tenant, title) derives the same key; distinct behaviors still parallelize.
+
+**Test:** `tests/blade-offense-find-or-create-race.test.ts` (live PG) — 12 concurrent `createBladeOffense` × 5 iterations asserts exactly one offense per (tenant, title); 6 distinct behaviors still yield 6 offenses. Reverting produces 12 duplicate offenses.
+
+### Fixed — detection blind spot: manually-added wildcard / trailing-dot Domain IOCs never matched (`server/storage.ts`, `server/routes.ts`)
+
+`createIocEntry` (and the `POST /api/iocs` handler feeding it) only `.trim()`'d a Domain IOC value, so an analyst pasting `*.evil.com` or `evil.com.` — the exact forms threat feeds and copy-paste produce — stored the value **verbatim**. The live matcher `realtimePipeline.matchDomainIocs` does not strip a leading `*.` or a trailing `.`, so those IOCs **never fired against real traffic** — a silent detection blind spot on the manual/API enrichment path, while MISP-imported IOCs (which normalize via `mispAttributeToIoc`) matched fine. Fix: mirror the MISP normalization (strip `^\*\.` and a trailing `.`) for `type === "Domain"` on both write paths, keeping `iocData.value` coherent with the 23505 idempotent-dup lookup. URL and Hash types are untouched.
+
+**Test:** `tests/ioc-domain-wildcard-normalize.test.ts` (live PG) — 8 assertions driving the real `storage.createIocEntry` plus the live matcher via `__setIocCacheForTests`. Reverting fails 6 of 8.
+
+### Verified clean — cloud-poller watermark under malformed vendor responses (`server/cloudConnectorPoller.ts`)
+
+Fault-injection round 3 drove the cloud poller against truncated JSON, an HTTP-200 error-envelope body, and a valid page — asserting the poll cursor/watermark is **held** (never advanced) on any malformed or error response and only advances on a genuinely-parsed page, so a bad vendor reply can never skip past un-ingested events. No defect; codified as a 10-assertion regression.
+
+**Test:** `tests/cloud-poller-badbody-watermark.test.ts` (live PG) — 10 assertions, no product-code change.
+
+Security-regression gate **1385/0**; `tsc --noEmit` clean.
+
 ## [2.668.0] - 2026-07-29
 
 Round 399 — three runtime-flavored lanes (SOAR execution-engine integration, fault-injection round 2, concurrency round 2). Two more static-review-resistant runtime defects fixed; the SOAR-execution lane drove `executePlaybook` end-to-end and came back clean. Each fix has a revert-fails test.
