@@ -803,6 +803,14 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         const rawType = config.iocType || "ip";
         const iocType = IOC_TYPE_MAP[String(rawType).toLowerCase()] || rawType;
         if (!ioc) throw new Error("No IOC specified for add_to_watchlist");
+        // Normalise Domain values the same way the manual/bulk/MISP IOC-ingest paths do
+        // (strip a leading `*.` wildcard and a trailing `.` FQDN root). The live matcher
+        // `matchDomainIocs` does NOT strip these, so a playbook watchlisting `*.evil.com`
+        // or `evil.com.` would persist an enabled IOC that never fires — a detection blind
+        // spot. URL/Hash/IP are char-significant and left untouched.
+        const iocValue = iocType === "Domain"
+          ? String(ioc).trim().replace(/^\*\./, "").replace(/\.$/, "")
+          : String(ioc);
         // Honor the authored confidence. It was hardcoded to 80, so playbooks that set
         // confidence 90/95/75 all persisted as 80 — and because IOC enrichment orders by
         // `confidence DESC`, that silently mis-ranked watchlisted IOCs. Clamp to 0–100,
@@ -815,10 +823,10 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
           // "skipped" while nothing landed in the DB. Target the real constraint.
           await db.execute(sql`
             INSERT INTO ioc_entries (id, tenant_id, value, type, confidence, source, first_seen, last_seen)
-            VALUES (gen_random_uuid(), ${context.tenantId}, ${ioc}, ${iocType}, ${iocConfidence}, ${"soar_playbook"}, NOW(), NOW())
+            VALUES (gen_random_uuid(), ${context.tenantId}, ${iocValue}, ${iocType}, ${iocConfidence}, ${"soar_playbook"}, NOW(), NOW())
             ON CONFLICT (tenant_id, type, value) DO UPDATE SET last_seen = NOW(), confidence = GREATEST(ioc_entries.confidence, ${iocConfidence})
           `);
-          output = { action: "added_to_watchlist", ioc, iocType, confidence: iocConfidence, persisted: true };
+          output = { action: "added_to_watchlist", ioc: iocValue, iocType, confidence: iocConfidence, persisted: true };
         } catch (err: any) {
           // A failed persist is NOT a benign skip — the operator would otherwise
           // believe the IOC is being monitored when nothing landed in ioc_entries.

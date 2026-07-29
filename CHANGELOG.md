@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.672.0] - 2026-07-29
+
+Round 403 — three runtime-weighted lanes (auth/RBAC/tenant-isolation, retention/backup/cold-tier lifecycle, threat-intel/IOC + correlation matching). The threat-intel lane closed the last two of the four Domain-IOC ingest paths that stored wildcard zones verbatim; the auth and retention lanes came back clean and were codified as behavioral regressions. Each fix has a revert-fails test.
+
+### Fixed — detection blind spot: bulk IOC import + SOAR watchlist stored wildcard Domain zones verbatim (`server/routes/socOperations.ts`, `server/soarEngine.ts`)
+
+R400 normalized three of the four Domain-IOC ingest paths (MISP import, `storage.createIocEntry`, `POST /api/ioc`) to strip a leading `*.` wildcard and a trailing `.` FQDN root — the forms threat-report lists routinely use for a whole zone (`*.evil.com`, `evil.com.`). Two paths were missed and still stored the value verbatim: **`POST /iocs/bulk/import`** (`String(ioc.value).trim().slice(0, 2048)`) and the **`add_to_watchlist` SOAR executor**. The live matcher `realtimePipeline.matchDomainIocs` only lowercases the cache key — it does not strip `*.` / trailing `.` — so a content-dev bulk-importing, or a containment playbook watchlisting, a known-bad zone got an enabled IOC that **silently never fired and whose `detection_count` never moved**. Fix: extracted a pure exported `normalizeIocValueForStorage(type, value)` (Domain-only strip; URL/Hash/IP untouched) + `buildBulkIocRows` and routed the bulk route through it (degenerate `*.` → empty → dropped, not stored dead); mirrored the same normalization inline in the SOAR executor's INSERT, keeping the value coherent with the `(tenant_id, type, value)` upsert. Both close the same class R400 opened.
+
+**Tests:** `tests/ioc-bulk-import-domain-normalize.test.ts` (14 assertions) drives the real `buildBulkIocRows` + live cache/matcher — an imported `*.evil.com` now fires against `c2.evil.com`, a look-alike `notevil.com` still does not; revert fails 9/14. `tests/soar-watchlist-domain-normalize.test.ts` (live PG, 7 assertions) drives the **real `executePlaybook`** end-to-end: a one-step `add_to_watchlist` playbook watchlisting `*.evil-<run>.com` persists the normalized zone and fires against a subdomain beacon; revert fails 4/7.
+
+### Verified clean — auth / RBAC / session / API-key / tenant isolation
+
+Traced the whole reachable authorization surface — core middleware (`auth.ts`, `rbac.ts`, `security.ts`), local/SAML flows, API-key read/write floors, WebSocket tenant-prefixing, and every route module (by-id fetches followed by a per-row tenant check, mutations RBAC-guarded, superadmin `isSuperAdmin ? eq(id) : and(id, tenant)` branches). No missing role guard, no query filtering by id but not tenant, no IDOR. Codified the guard invariants behaviorally.
+
+**Test:** `tests/tenant-isolation-guard-invariants.test.ts` (live PG) — 17 assertions invoking the real `enforceTenantIsolation` / `assertTenantAccess` / `getEffectiveTenantId` (unauthenticated→401, cross-tenant→403, forged superadmin claim ignored, superadmin-owned API key hard-bound, fail-closed on null resource tenant). No product change.
+
+### Verified clean — retention / backup / cold-tier lifecycle
+
+Traced every purge/transition/restore predicate against what is durable at each step: `retentionEngine` cutoffs (security-logs clamped to `min(logDays, warmDays)`, closed-state-only alert/offense purge, inactive-only IOC purge, archived cold/frozen purge at `logRetentionDays`), `storageTieringEngine` atomic cutovers and bytes-then-ref ordering, `artifactLifecycle` gates, backup/restore round-trips. No reachable data-loss / premature-delete / mis-transition. Codified the row-deletion behavior.
+
+**Test:** `tests/retention-engine-purge-behavior.test.ts` (live PG) — 21 assertions driving the real `runRetentionEnforcement()` across 4 tenants (past-window purge, open/active rows spared, archived purge keyed on newest row, the log<warm clamp protecting un-archived warm rows, autoDelete/legal-hold gates). No product change.
+
+Security-regression gate **1385/0**; `tsc --noEmit` clean.
+
 ## [2.671.0] - 2026-07-29
 
 Round 402 — three runtime-weighted lanes (SOAR execution + integration/notification delivery, ExQL/search cross-tier correctness, Go log-processor ingest resilience). Two more static-review-resistant runtime defects fixed (both HIGH); the Go ingest lane came back clean and was codified with two pinning tests. Each fix has a revert-fails test.

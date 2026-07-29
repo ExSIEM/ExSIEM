@@ -3667,7 +3667,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // watchlisted IOCs (IOC enrichment orders by confidence DESC). Must read
   // config.confidence (clamped) and bind it.
   ok(/const iocConfidence = Math\.min\(100, Math\.max\(0, Math\.round\(Number\(config\.confidence\)\) \|\| 80\)\)/.test(se) &&
-     /VALUES \(gen_random_uuid\(\), \$\{context\.tenantId\}, \$\{ioc\}, \$\{iocType\}, \$\{iocConfidence\}/.test(se) &&
+     // Domain values are normalized (strip `*.`/trailing-`.`) into iocValue before the
+     // INSERT so a watchlisted "*.evil.com" zone actually matches the live matcher.
+     /VALUES \(gen_random_uuid\(\), \$\{context\.tenantId\}, \$\{iocValue\}, \$\{iocType\}, \$\{iocConfidence\}/.test(se) &&
      /confidence = GREATEST\(ioc_entries\.confidence, \$\{iocConfidence\}\)/.test(se),
     "soarEngine.ts add_to_watchlist: IOC confidence must come from config.confidence (clamped), not a hardcoded 80, in both the INSERT and the ON CONFLICT GREATEST");
 }

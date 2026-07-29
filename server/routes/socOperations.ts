@@ -38,6 +38,41 @@ const log = createChildLogger("soc-api");
 // (whole-batch 500), an off-enum string persists as garbage. Shared by both the
 // bulk and quick IOC import handlers.
 const IOC_LEVELS = new Set(["low", "medium", "high", "critical"]);
+const IOC_TYPES = new Set(["IP", "Domain", "URL", "Hash", "Email", "Registry", "File"]);
+
+// Normalize an IOC value for STORAGE so the live matcher can actually match it.
+// A Domain IOC copy-pasted from a threat report routinely carries a leading "*."
+// (a whole-zone wildcard convention) or a trailing "." (FQDN root). Stored verbatim,
+// "*.evil.com" / "evil.com." never string-equals a log host: the live matcher
+// (realtimePipeline.matchDomainIocs / buildIocCache) only lowercases the cache key —
+// it does NOT strip these — so the imported known-bad zone silently NEVER fires and
+// its detection_count never moves. Mirror the sibling ingest paths that already strip
+// them for exactly this reason (mispService.mispAttributeToIoc, storage.createIocEntry,
+// POST /api/ioc); the matcher then covers the whole zone including subdomains. Domain
+// only — a URL value is a full URL matched differently and a hash is char-significant.
+export function normalizeIocValueForStorage(type: string, rawValue: string): string {
+  const v = String(rawValue).trim();
+  return type === "Domain" ? v.replace(/^\*\./, "").replace(/\.$/, "") : v;
+}
+
+// Build the validated ioc_entries rows for POST /iocs/bulk/import. Pure — exported for
+// tests/ioc-bulk-import-domain-normalize.test.ts (which proves a wildcard-zone import
+// actually matches a subdomain log after this normalization, and fails on revert).
+export function buildBulkIocRows(iocs: any[], tenantId: string): any[] {
+  return iocs
+    .filter((ioc: any) => ioc && typeof ioc === "object" && typeof ioc.value === "string" && IOC_TYPES.has(ioc.type))
+    .map((ioc: any) => ({
+      tenantId,
+      value: normalizeIocValueForStorage(ioc.type, ioc.value).slice(0, 2048),
+      type: ioc.type,
+      threatLevel: IOC_LEVELS.has(ioc.threatLevel) ? ioc.threatLevel : "medium",
+      source: typeof ioc.source === "string" ? ioc.source.slice(0, 255) : "bulk-import",
+      isActive: true,
+      description: typeof ioc.description === "string" ? ioc.description : undefined,
+      tags: Array.isArray(ioc.tags) ? ioc.tags.filter((t: any) => typeof t === "string") : undefined,
+    }))
+    .filter((r: any) => r.value.length > 0);
+}
 
 // Apply rate limiting to all SOC operation routes
 router.use(apiLimiter);
@@ -357,23 +392,14 @@ router.post("/iocs/bulk/import", isAuthenticated, requireContentDev, enforceTena
     //    only), so an untrusted value could store garbage/`__proto__` types that
     //    never match correlation — validate it against the real enum;
     //  - coerce `value` to a trimmed non-empty string.
-    const IOC_TYPES = new Set(["IP", "Domain", "URL", "Hash", "Email", "Registry", "File"]);
-    // threatLevel is the same class as `type`: a Drizzle enum with no DB CHECK. A
-    // non-string element (e.g. threatLevel:{}) threw inside the batch INSERT and
-    // the outer catch discarded the WHOLE batch (up to 50k IOCs) as a 500; an
-    // off-enum string persisted as garbage and was silently under-scored/filtered.
-    // Whitelist to a valid level, defaulting to "medium" (IOC_LEVELS is module-scoped).
-    const validRows = iocs
-      .filter((ioc: any) => ioc && typeof ioc === "object" && typeof ioc.value === "string" && IOC_TYPES.has(ioc.type))
-      .map((ioc: any) => ({
-        tenantId, value: String(ioc.value).trim().slice(0, 2048), type: ioc.type,
-        threatLevel: IOC_LEVELS.has(ioc.threatLevel) ? ioc.threatLevel : "medium",
-        source: typeof ioc.source === "string" ? ioc.source.slice(0, 255) : "bulk-import",
-        isActive: true,
-        description: typeof ioc.description === "string" ? ioc.description : undefined,
-        tags: Array.isArray(ioc.tags) ? ioc.tags.filter((t: any) => typeof t === "string") : undefined,
-      } as any))
-      .filter((r: any) => r.value.length > 0);
+    // threatLevel/type are Drizzle enums with no DB CHECK, so buildBulkIocRows
+    // whitelists them at runtime (a non-string threatLevel would otherwise throw
+    // inside the batch INSERT → whole-batch 500; an off-enum string persists as
+    // garbage). It ALSO normalizes Domain values (strips a leading "*." wildcard /
+    // trailing "." root) so a bulk-imported zone like "*.evil.com" actually matches
+    // a subdomain log in the live matcher instead of being stored verbatim and
+    // silently never firing — matching the mispService/storage/POST-/api/ioc paths.
+    const validRows = buildBulkIocRows(iocs, tenantId);
 
     // Insert in batches of 1000 to stay within PG parameter limits
     const CHUNK = 1000;
