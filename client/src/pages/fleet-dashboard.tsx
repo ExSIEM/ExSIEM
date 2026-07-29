@@ -89,6 +89,30 @@ interface FleetAlert {
   category?: string;
 }
 
+// EX-006: fleet alert coverage. `partial` means at least one online node was not
+// successfully queried, so an empty/short alert list must NOT be read as a
+// fleet-wide all-clear.
+interface FleetCoverageNode {
+  nodeId: string;
+  nodeName: string;
+  nodeIp: string;
+  status: "ok" | "skipped" | "failed";
+  reason?: string;
+}
+interface FleetCoverage {
+  partial: boolean;
+  requestedNodes: number;
+  queriedNodes: number;
+  successfulNodes: number;
+  skippedNodes: number;
+  failedNodes: number;
+  nodes: FleetCoverageNode[];
+}
+interface FleetAlertsResponse {
+  alerts: FleetAlert[];
+  coverage: FleetCoverage;
+}
+
 interface StorageNode {
   nodeId: string;
   nodeName: string;
@@ -465,7 +489,32 @@ function NodeCard({ node }: { node: FleetNode }) {
 
 // ─── Alert Feed ───────────────────────────────────────────────────────────────
 
-function AlertFeed({ alerts }: { alerts: FleetAlert[] | undefined }) {
+// EX-006: a partial-coverage banner. When one or more online nodes were skipped
+// (unsafe address) or failed (timeout / auth / unreachable), the alert list is
+// INCOMPLETE — surfaced here so the operator never reads it as a fleet-wide state.
+function CoverageBanner({ coverage }: { coverage: FleetCoverage | undefined }) {
+  if (!coverage || !coverage.partial) return null;
+  const missing = coverage.nodes.filter((n) => n.status !== "ok");
+  return (
+    <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2" data-testid="fleet-alerts-coverage-warning">
+      <div className="flex items-center gap-2 text-amber-300 text-xs font-medium">
+        <AlertTriangle className="w-4 h-4 shrink-0" />
+        Partial coverage — {coverage.successfulNodes}/{coverage.requestedNodes} nodes reported.
+        This list may be incomplete.
+      </div>
+      <ul className="mt-1.5 space-y-0.5 text-[11px] text-amber-200/80">
+        {missing.slice(0, 6).map((n) => (
+          <li key={n.nodeId} className="font-mono">
+            {n.status === "skipped" ? "⤫" : "✕"} {n.nodeName} ({n.nodeIp}) — {n.status}: {n.reason ?? "unknown"}
+          </li>
+        ))}
+        {missing.length > 6 && <li>…and {missing.length - 6} more</li>}
+      </ul>
+    </div>
+  );
+}
+
+function AlertFeed({ alerts, coverage }: { alerts: FleetAlert[] | undefined; coverage?: FleetCoverage }) {
   const [, setLocation] = useLocation();
   const displayed = alerts ? alerts.slice(0, 50) : [];
 
@@ -484,6 +533,19 @@ function AlertFeed({ alerts }: { alerts: FleetAlert[] | undefined }) {
   );
 
   if (criticalOrHigh.length === 0 && displayed.length === 0) {
+    // EX-006: never present a green "no alerts" all-clear when coverage is
+    // partial — an empty list under partial coverage is UNKNOWN, not clean.
+    if (coverage?.partial) {
+      return (
+        <div>
+          <CoverageBanner coverage={coverage} />
+          <div className="flex items-center gap-2 py-4 justify-center text-amber-300 text-sm">
+            <AlertTriangle className="w-5 h-5" />
+            No alerts from the nodes that responded — coverage is partial, so this is not a fleet-wide all-clear.
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="flex items-center gap-2 py-6 justify-center text-green-400 text-sm">
         <Wifi className="w-5 h-5" />
@@ -494,6 +556,7 @@ function AlertFeed({ alerts }: { alerts: FleetAlert[] | undefined }) {
 
   return (
     <div className="overflow-x-auto">
+      <CoverageBanner coverage={coverage} />
       <table className="w-full text-xs">
         <thead>
           <tr className="border-b border-gray-700 text-gray-400">
@@ -692,11 +755,13 @@ export default function FleetDashboard() {
     refetchInterval: 60_000,
   });
 
-  const { data: alerts } = useQuery<FleetAlert[]>({
+  const { data: alertsResponse } = useQuery<FleetAlertsResponse>({
     queryKey: ["/api/fleet/alerts"],
-    queryFn: () => apiJson<FleetAlert[]>("/api/fleet/alerts"),
+    queryFn: () => apiJson<FleetAlertsResponse>("/api/fleet/alerts"),
     refetchInterval: 60_000,
   });
+  const alerts = alertsResponse?.alerts;
+  const coverage = alertsResponse?.coverage;
 
   const { data: storage } = useQuery<StorageNode[]>({
     queryKey: ["/api/fleet/storage"],
@@ -811,7 +876,7 @@ export default function FleetDashboard() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <AlertFeed alerts={alerts} />
+                  <AlertFeed alerts={alerts} coverage={coverage} />
                 </CardContent>
               </Card>
 

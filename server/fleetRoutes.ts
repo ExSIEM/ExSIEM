@@ -170,8 +170,30 @@ export function registerFleetRoutes(app: Express): void {
       const clusterKey = process.env.CLUSTER_KEY ?? "";
       const authHeaders = { "x-cluster-key": clusterKey };
 
-      // Validate each node address before connecting (SSRF guard, shared helper)
-      const safeNodes = onlineNodes.filter(node => isSafeNodeAddress(node.ip_address, node.port));
+      // EX-006: a fleet alert query that silently drops unsafe/unreachable nodes
+      // and returns a bare 200 array reads as a fleet-wide "no alerts" all-clear —
+      // a false negative during an outage, misconfiguration, or active
+      // interference. We now report explicit COMPLETENESS metadata: every online
+      // node is accounted for as ok / skipped / failed with a reason, and the
+      // response carries a `partial` flag so the UI never presents a false zero.
+      type NodeStatus = "ok" | "skipped" | "failed";
+      const nodeReports: Array<{
+        nodeId: string; nodeName: string; nodeIp: string; status: NodeStatus; reason?: string;
+      }> = [];
+
+      // SSRF guard: nodes whose stored address is unsafe/unroutable are recorded
+      // as skipped (not silently dropped).
+      const safeNodes: typeof onlineNodes = [];
+      for (const node of onlineNodes) {
+        if (isSafeNodeAddress(node.ip_address, node.port)) {
+          safeNodes.push(node);
+        } else {
+          nodeReports.push({
+            nodeId: node.id, nodeName: node.node_name, nodeIp: node.ip_address,
+            status: "skipped", reason: "address failed SSRF/routability guard",
+          });
+        }
+      }
 
       const fetchResults = await Promise.allSettled(
         safeNodes.map(async (node) => {
@@ -192,12 +214,22 @@ export function registerFleetRoutes(app: Express): void {
       );
 
       const allAlerts: any[] = [];
-      for (const result of fetchResults) {
+      // allSettled preserves order, so result[i] ↔ safeNodes[i].
+      fetchResults.forEach((result, i) => {
+        const node = safeNodes[i];
         if (result.status === "fulfilled") {
           allAlerts.push(...result.value);
+          nodeReports.push({
+            nodeId: node.id, nodeName: node.node_name, nodeIp: node.ip_address, status: "ok",
+          });
+        } else {
+          const reason = (result.reason as Error)?.message ?? "request failed";
+          nodeReports.push({
+            nodeId: node.id, nodeName: node.node_name, nodeIp: node.ip_address,
+            status: "failed", reason,
+          });
         }
-        // unreachable / unsafe nodes are silently skipped
-      }
+      });
 
       // Sort by timestamp DESC, return top 100
       allAlerts.sort((a, b) => {
@@ -206,7 +238,22 @@ export function registerFleetRoutes(app: Express): void {
         return tb - ta;
       });
 
-      return res.json(allAlerts.slice(0, 100));
+      const skippedNodes = nodeReports.filter((n) => n.status === "skipped").length;
+      const failedNodes = nodeReports.filter((n) => n.status === "failed").length;
+      const successfulNodes = nodeReports.filter((n) => n.status === "ok").length;
+      const coverage = {
+        // partial = at least one online node was not successfully queried, so an
+        // empty/short alert list may NOT mean the fleet is clean.
+        partial: skippedNodes + failedNodes > 0,
+        requestedNodes: onlineNodes.length,
+        queriedNodes: safeNodes.length,
+        successfulNodes,
+        skippedNodes,
+        failedNodes,
+        nodes: nodeReports,
+      };
+
+      return res.json({ alerts: allAlerts.slice(0, 100), coverage });
     } catch (error: any) {
       log.error(`Error fetching fleet alerts: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });

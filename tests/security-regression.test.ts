@@ -9103,6 +9103,36 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "package.json names the publisher as author and the GPLv2 as licence");
 }
 
+// ── 626. Fleet alert aggregation reports completeness — no false all-clear (2.646 audit EX-006) ──
+{
+  // GET /api/fleet/alerts used to return a bare 200 array, silently dropping
+  // nodes that were SSRF-filtered (unsafe address) or unreachable (timeout/auth).
+  // An operator reads an empty/short list as a fleet-wide "no alerts" all-clear —
+  // a false negative during an outage or active interference (CWE-392/CWE-755).
+  // The response now carries a completeness envelope and the UI refuses to show a
+  // green all-clear when coverage is partial.
+  const fr = stripComments(read("server/fleetRoutes.ts"));
+  // Response is an envelope { alerts, coverage } — not a bare array.
+  ok(/res\.json\(\{ alerts: allAlerts\.slice\(0, 100\), coverage \}\)/.test(fr),
+    "fleetRoutes: /api/fleet/alerts returns an { alerts, coverage } envelope, not a bare array");
+  // Unsafe nodes are recorded as skipped (accounted, not silently dropped).
+  ok(/status: "skipped", reason: "address failed SSRF\/routability guard"/.test(fr),
+    "fleetRoutes: SSRF-filtered nodes are recorded as skipped with a reason (not dropped)");
+  // Failed fetches are recorded with their reason.
+  ok(/status: "failed",\s*reason,/.test(fr) && /result\.reason as Error/.test(fr),
+    "fleetRoutes: unreachable/failed nodes are recorded as failed with the error reason");
+  // partial is true whenever any online node was not successfully queried.
+  ok(/partial:\s*skippedNodes \+ failedNodes > 0/.test(fr) &&
+     /requestedNodes: onlineNodes\.length/.test(fr) && /queriedNodes: safeNodes\.length/.test(fr),
+    "fleetRoutes: coverage.partial is set when any node is skipped/failed; requested/queried counts reported");
+  // The UI never shows a green all-clear under partial coverage.
+  const fd = stripComments(read("client/src/pages/fleet-dashboard.tsx"));
+  ok(/coverage\?\.partial/.test(fd) && /not a fleet-wide all-clear/.test(fd),
+    "fleet-dashboard: an empty alert list under partial coverage renders a warning, not a green all-clear");
+  ok(/function CoverageBanner\(/.test(fd) && /Partial coverage —/.test(fd),
+    "fleet-dashboard: a partial-coverage banner surfaces the skipped/failed nodes to the operator");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
