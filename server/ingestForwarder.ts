@@ -252,6 +252,12 @@ export function startHeartbeatCycle(): void {
           "x-cluster-key": clusterKey,
         };
         if (currentNodeSecret) registerHeaders["x-node-secret"] = currentNodeSecret;
+        // EX-001/EX-002: present the superadmin-issued enrollment token so the
+        // manager can derive this node's tenant binding from authority-issued
+        // state (not caller-asserted data). Set by the installer into the ingest
+        // .env. Only needed on first registration (before we have a node id).
+        const enrollmentToken = (process.env.EXSIEM_ENROLLMENT_TOKEN ?? "").trim();
+        if (enrollmentToken) registerHeaders["x-enrollment-token"] = enrollmentToken;
 
         const response = await fetch(`${managerUrl}/api/cluster/nodes/register`, {
           method: "POST",

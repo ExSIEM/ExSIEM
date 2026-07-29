@@ -1,6 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { useState } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useRole } from "@/hooks/useRole";
+import { useToast } from "@/hooks/use-toast";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -21,6 +23,8 @@ import {
   Loader2,
   RefreshCw,
   Network,
+  KeyRound,
+  Copy,
 } from "lucide-react";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -405,9 +409,118 @@ function AiPoolPanel({ pool, isLoading, isError, refetch }: {
   );
 }
 
+// ─── Enroll Node (mint token) ─────────────────────────────────────────────────
+
+interface EnrollmentTokenResponse {
+  token: string;
+  tenantId: string;
+  expiresInMinutes: number;
+}
+
+// EX-001/EX-002: an ingest node's tenant binding is established by a superadmin-
+// issued, single-use, expiring enrollment token — never by node-supplied data.
+// This panel mints one and shows it once for the operator to paste into the
+// installer prompt.
+function EnrollNodePanel() {
+  const { toast } = useToast();
+  const [token, setToken] = useState<string | null>(null);
+  const [ttl, setTtl] = useState<number>(60);
+
+  const mint = useMutation({
+    mutationFn: () =>
+      apiJson<EnrollmentTokenResponse>("/api/cluster/enrollment-tokens", "POST", {
+        ttlMinutes: ttl,
+      }),
+    onSuccess: (data) => {
+      setToken(data.token);
+      toast({
+        title: "Enrollment token issued",
+        description: `Single-use, expires in ${data.expiresInMinutes} minutes. Copy it now — it is shown only once.`,
+      });
+    },
+    onError: (err: any) => {
+      toast({
+        title: "Could not issue token",
+        description: err?.message ?? "Request failed",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const copy = () => {
+    if (!token) return;
+    try {
+      navigator.clipboard?.writeText(token);
+      toast({ title: "Copied", description: "Enrollment token copied to clipboard." });
+    } catch {
+      /* clipboard unavailable — the value is still shown for manual copy */
+    }
+  };
+
+  return (
+    <div className="mb-4 rounded-lg border border-gray-700 bg-gray-900/40 p-3">
+      <p className="text-xs font-medium uppercase tracking-wider text-gray-400 flex items-center gap-2 mb-2">
+        <KeyRound className="w-3.5 h-3.5 text-yellow-400" />
+        Enrollment token
+      </p>
+      <p className="text-xs text-gray-400 mb-3">
+        Binds the new node to <span className="text-gray-200">your tenant</span>. Single-use and
+        expiring — paste it into the installer's enrollment-token prompt.
+      </p>
+      <div className="flex items-center gap-2 mb-2">
+        <label className="text-xs text-gray-400">Expires in</label>
+        <select
+          value={ttl}
+          onChange={(e) => setTtl(parseInt(e.target.value, 10))}
+          className="bg-gray-800 border border-gray-700 rounded px-2 py-1 text-xs text-gray-200"
+          data-testid="select-enroll-ttl"
+        >
+          <option value={15}>15 minutes</option>
+          <option value={60}>1 hour</option>
+          <option value={720}>12 hours</option>
+          <option value={1440}>1 day</option>
+        </select>
+        <Button
+          size="sm"
+          onClick={() => mint.mutate()}
+          disabled={mint.isPending}
+          className="bg-green-600 hover:bg-green-700 text-white"
+          data-testid="button-mint-enrollment-token"
+        >
+          {mint.isPending ? (
+            <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+          ) : (
+            <KeyRound className="w-3.5 h-3.5 mr-1.5" />
+          )}
+          Generate token
+        </Button>
+      </div>
+      {token && (
+        <div className="flex items-center gap-2">
+          <code
+            className="flex-1 px-2 py-1.5 rounded bg-gray-900 border border-gray-700 text-xs text-yellow-300 font-mono break-all"
+            data-testid="text-enrollment-token"
+          >
+            {token}
+          </code>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={copy}
+            className="border-gray-600 text-gray-300 hover:bg-gray-700 shrink-0"
+            data-testid="button-copy-enrollment-token"
+          >
+            <Copy className="w-3.5 h-3.5" />
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ─── Add Node Instructions ────────────────────────────────────────────────────
 
-function AddNodeCard() {
+function AddNodeCard({ isSuperAdmin }: { isSuperAdmin: boolean }) {
   return (
     <Card className="bg-gray-800/50 border-gray-700 flex flex-col">
       <CardHeader className="pb-3">
@@ -417,6 +530,7 @@ function AddNodeCard() {
         </CardTitle>
       </CardHeader>
       <CardContent className="flex-1">
+        {isSuperAdmin && <EnrollNodePanel />}
         <p className="text-xs text-gray-400 mb-3 font-medium uppercase tracking-wider">How to expand your cluster:</p>
         <ol className="space-y-3 text-sm text-gray-300">
           <li className="flex gap-2">
@@ -453,6 +567,10 @@ function AddNodeCard() {
                 <p>
                   <span className="text-gray-500 dark:text-gray-400">Cluster Key: </span>
                   <span className="text-yellow-300">&lt;shown in Manager .env as CLUSTER_KEY&gt;</span>
+                </p>
+                <p>
+                  <span className="text-gray-500 dark:text-gray-400">Enrollment Token: </span>
+                  <span className="text-yellow-300">&lt;generated above — binds the node to your tenant&gt;</span>
                 </p>
               </div>
             </div>
@@ -613,7 +731,7 @@ export default function ClusterManagement() {
             isError={aiError}
             refetch={refetchAi}
           />
-          <AddNodeCard />
+          <AddNodeCard isSuperAdmin={isSuperAdmin} />
         </div>
 
       </div>

@@ -56,6 +56,7 @@ MANAGER_IP=""
 MANAGER_PORT="5000"
 NODE_NAME=""
 CLUSTER_KEY=""
+ENROLLMENT_TOKEN=""     # superadmin-issued token that binds an ingest node to a tenant (EX-001/EX-002)
 DB_LOCATION="1"         # 1 = local, 2 = remote
 DB_HOST_REMOTE=""
 DB_PORT_REMOTE="5432"
@@ -553,6 +554,14 @@ select_deployment_mode() {
                 read -rp "  Enter the CLUSTER_KEY from the Manager's .env file: " CLUSTER_KEY
                 [[ -z "$CLUSTER_KEY" ]] && print_warning "CLUSTER_KEY is required."
             done
+
+            echo ""
+            echo "  An enrollment token binds this ingest node to a tenant. A superadmin"
+            echo "  mints one on the Manager UI (Cluster Management → Add an Ingest Node →"
+            echo "  Generate token), or via POST /api/cluster/enrollment-tokens. Without it"
+            echo "  this node registers unbound and its forwarded logs are rejected until"
+            echo "  it is enrolled."
+            read -rp "  Enter the enrollment token (or Enter to enroll later): " ENROLLMENT_TOKEN
             ;;
 
         database)
@@ -1721,6 +1730,10 @@ EXSIEM_MODE=ingest
 EXSIEM_MANAGER_URL=http://${MANAGER_IP}:${MANAGER_PORT}
 EXSIEM_NODE_NAME=${NODE_NAME}
 CLUSTER_KEY=${CLUSTER_KEY}
+# Superadmin-issued, single-use enrollment token that binds this node to a
+# tenant (EX-001/EX-002). The manager derives tenant identity from this token,
+# never from node-supplied data. Blank = register unbound and enroll later.
+EXSIEM_ENROLLMENT_TOKEN=${ENROLLMENT_TOKEN}
 DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${db_host}:${db_port}/${DB_NAME}
 SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}

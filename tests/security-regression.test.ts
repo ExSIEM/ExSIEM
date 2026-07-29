@@ -8815,6 +8815,42 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "updateService: the allowlist bypass still hard-blocks 169.254 metadata/link-local");
 }
 
+// ── 622. Cluster node tenant binding is authority-issued via enrollment tokens (2.646 audit EX-001/EX-002) ──
+{
+  // EX-002 (HIGH): the register endpoint used to accept a caller-supplied tenantId,
+  // so any CLUSTER_KEY holder could bind a node to an arbitrary victim tenant.
+  // EX-001 (CRITICAL): a default install that sent no tenantId produced a NULL-tenant
+  // node whose forwarded logs were 403'd forever (silent telemetry loss).
+  // The fix: tenant identity is derived from a superadmin-issued, single-use,
+  // expiring enrollment token (x-enrollment-token) — never from request data.
+  const nr = stripComments(read("server/nodeRegistry.ts"));
+  // The single-use consume is an atomic UPDATE guarded on unused + unexpired,
+  // returning the bound tenant_id — the race guard AND the tenant source.
+  ok(/UPDATE cluster_enrollment_tokens[\s\S]*?SET used_at = NOW\(\)[\s\S]*?WHERE token =[\s\S]*?used_at IS NULL AND expires_at > NOW\(\)[\s\S]*?RETURNING tenant_id/.test(nr),
+    "nodeRegistry: enrollment token is consumed atomically (unused+unexpired) and yields the bound tenant_id");
+  // Register derives tenant from the token, and a token that fails to consume is a 403.
+  ok(/consumeEnrollmentToken\(enrollmentToken, nodeName\)/.test(nr) &&
+     /Invalid, expired, or already-used enrollment token/.test(nr),
+    "nodeRegistry: register derives tenant from the token; an invalid/expired/used token is rejected (403)");
+  // A caller-asserted tenantId WITHOUT a token is rejected unless the legacy
+  // migration opt-in is explicitly set — this is the EX-002 close.
+  ok(/EXSIEM_ALLOW_LEGACY_CLUSTER_ENROLLMENT === "true"/.test(nr) &&
+     /An enrollment token is required to bind a node to a tenant/.test(nr),
+    "nodeRegistry: caller-asserted tenantId without a token is refused unless the legacy opt-in is set (EX-002)");
+  // The mint endpoint is superadmin-only and NEVER trusts a role claim from the IdP.
+  ok(/app\.post\("\/api\/cluster\/enrollment-tokens"/.test(nr) &&
+     /req\.user\?\.role[\s\S]{0,40}!==[\s\S]{0,10}"superadmin"/.test(nr),
+    "nodeRegistry: POST /api/cluster/enrollment-tokens exists and is superadmin-gated (server DB role)");
+  // Tokens are time-bounded (TTL clamp) and issuance is audited.
+  ok(/Math\.min\(Math\.max\(parseInt\(String\(ttlMinutes/.test(nr) &&
+     /cluster_enrollment_token_issued/.test(nr),
+    "nodeRegistry: enrollment tokens are TTL-clamped and issuance emits a CONFIG_CHANGED audit event");
+  // The ingest forwarder presents the installer-provided token on registration.
+  const fwd = stripComments(read("server/ingestForwarder.ts"));
+  ok(/EXSIEM_ENROLLMENT_TOKEN/.test(fwd) && /registerHeaders\["x-enrollment-token"\] = enrollmentToken/.test(fwd),
+    "ingestForwarder: the ingest node sends EXSIEM_ENROLLMENT_TOKEN as x-enrollment-token on register");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

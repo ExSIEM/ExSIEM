@@ -3,7 +3,7 @@ import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { securityLogs } from "@shared/schema";
 import { isAuthenticated } from "./auth";
-import { apiLimiter } from "./security";
+import { apiLimiter, auditLog, SecurityEvents } from "./security";
 import { createChildLogger } from "./logger";
 import { randomUUID, timingSafeEqual } from "crypto";
 
@@ -47,6 +47,55 @@ async function ensureClusterNodesTable(): Promise<void> {
   }
 }
 
+// EX-001/EX-002: tenant-scoped, single-use enrollment tokens. The register
+// endpoint is gated only by the shared CLUSTER_KEY and used to accept a
+// caller-controlled tenantId — so any CLUSTER_KEY holder could bind a node to an
+// arbitrary victim tenant (EX-002), and a default install that sent no tenantId
+// produced a NULL-tenant node that the forward path 403s forever, dropping
+// telemetry (EX-001). An enrollment token is issued by a superadmin FOR a
+// specific tenant, is single-use and expiring, and is the ONLY way to establish
+// a node's tenant binding: the manager derives tenant_id from the token row, not
+// from request data.
+async function ensureEnrollmentTokensTable(): Promise<void> {
+  try {
+    await db.execute(sql.raw(`
+      CREATE TABLE IF NOT EXISTS cluster_enrollment_tokens (
+        token TEXT PRIMARY KEY,
+        tenant_id VARCHAR NOT NULL,
+        node_type TEXT,
+        created_by TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        expires_at TIMESTAMPTZ NOT NULL,
+        used_at TIMESTAMPTZ,
+        used_by_node TEXT
+      )
+    `));
+  } catch {
+    // Table already exists — no action needed.
+  }
+}
+
+// Validate + atomically consume an enrollment token. Returns the bound tenantId
+// on success, or null if the token is missing/unknown/expired/already-used. The
+// UPDATE ... WHERE used_at IS NULL AND expires_at > NOW() is the single-use race
+// guard: two concurrent registers with the same token — only one row updates.
+async function consumeEnrollmentToken(token: string, nodeName: string): Promise<string | null> {
+  if (!token || token.trim().length === 0) return null;
+  try {
+    const r = await db.execute(sql`
+      UPDATE cluster_enrollment_tokens
+      SET used_at = NOW(), used_by_node = ${nodeName}
+      WHERE token = ${token.trim()} AND used_at IS NULL AND expires_at > NOW()
+      RETURNING tenant_id
+    `);
+    const row = (r.rows as Array<{ tenant_id: string }>)[0];
+    return row?.tenant_id ?? null;
+  } catch (e: any) {
+    log.error(`Enrollment token consume failed: ${e?.message ?? String(e)}`);
+    return null;
+  }
+}
+
 // ── Auth helper ───────────────────────────────────────────────────────────────
 
 function checkClusterKey(req: any, res: any): boolean {
@@ -87,12 +136,39 @@ export function registerNodeRegistryRoutes(app: Express): void {
         return res.status(400).json({ error: "nodeName, nodeType, and ipAddress are required" });
       }
 
-      // Normalize empty-string tenantId to null. cluster_nodes.tenant_id is a
-      // VARCHAR (no FK yet), but the convention everywhere else in the schema
-      // is "missing" == NULL not "". Passing '' as a tenant id silently
-      // mismatches every legitimate lookup later.
-      const effectiveTenantIdForRegister: string | null =
-        (tenantId && tenantId.trim().length > 0) ? tenantId.trim() : null;
+      // EX-001/EX-002: tenant identity must be AUTHORITY-ISSUED, not caller-
+      // asserted. The tenant a node binds to comes from a superadmin-issued,
+      // single-use enrollment token (x-enrollment-token) — never from the request
+      // body. This simultaneously (a) stops a CLUSTER_KEY holder from binding a
+      // node to an arbitrary victim tenant [EX-002] and (b) gives the default
+      // installer a real binding instead of the NULL-tenant → 403 → drop chain
+      // [EX-001]. `EXSIEM_ALLOW_LEGACY_CLUSTER_ENROLLMENT=true` restores the old
+      // caller-tenantId behaviour for a controlled migration window only.
+      const enrollmentToken = (req.headers["x-enrollment-token"] as string | undefined)?.trim();
+      const legacyEnrollment = process.env.EXSIEM_ALLOW_LEGACY_CLUSTER_ENROLLMENT === "true";
+      let effectiveTenantIdForRegister: string | null = null;
+
+      if (enrollmentToken) {
+        const boundTenant = await consumeEnrollmentToken(enrollmentToken, nodeName);
+        if (!boundTenant) {
+          log.warn(`Register rejected: invalid/expired/used enrollment token for ${nodeName} @ ${ipAddress}`);
+          return res.status(403).json({ error: "Invalid, expired, or already-used enrollment token" });
+        }
+        effectiveTenantIdForRegister = boundTenant;
+      } else if (tenantId && tenantId.trim().length > 0) {
+        // A caller tried to assert a tenant WITHOUT a token. Reject unless the
+        // operator has explicitly opted into the legacy migration mode.
+        if (!legacyEnrollment) {
+          log.warn(`Register rejected: caller asserted tenantId=${tenantId} without an enrollment token (${nodeName} @ ${ipAddress})`);
+          return res.status(403).json({
+            error: "An enrollment token is required to bind a node to a tenant. Ask a superadmin to issue one via POST /api/cluster/enrollment-tokens.",
+          });
+        }
+        effectiveTenantIdForRegister = tenantId.trim(); // legacy opt-in only
+      }
+      // else: no token and no tenantId → an unbound (NULL-tenant) node. It will
+      // register but the forward path 403s until it is bound (register again with
+      // a token), preserving the fail-closed posture.
 
       // Issue a per-node secret. The node uses this for subsequent
       // heartbeat / forward calls so the shared CLUSTER_KEY alone can't be
@@ -271,6 +347,41 @@ export function registerNodeRegistryRoutes(app: Express): void {
       return res.json({ ok: true });
     } catch (error: any) {
       log.error(`Error processing heartbeat: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // POST /api/cluster/enrollment-tokens — superadmin mints a single-use,
+  // expiring, tenant-scoped enrollment token (EX-001/EX-002). The token is the
+  // ONLY way to bind a new cluster node to a tenant. Body: { tenantId?, nodeType?,
+  // ttlMinutes? }. tenantId defaults to the caller's own tenant.
+  app.post("/api/cluster/enrollment-tokens", isAuthenticated, async (req: any, res) => {
+    try {
+      const userRole = req.user?.role /* server-stamped DB role only; never the IdP claim */;
+      if (userRole !== "superadmin") {
+        return res.status(403).json({ error: "Superadmin access required" });
+      }
+      const { tenantId, nodeType, ttlMinutes } = req.body ?? {};
+      const boundTenant = (typeof tenantId === "string" && tenantId.trim().length > 0)
+        ? tenantId.trim()
+        : (req.user?.tenantId as string | undefined);
+      if (!boundTenant) {
+        return res.status(400).json({ error: "tenantId is required (no tenant on caller)" });
+      }
+      // Clamp TTL to [1 minute, 7 days]; default 60 minutes.
+      const ttl = Math.min(Math.max(parseInt(String(ttlMinutes ?? 60), 10) || 60, 1), 7 * 24 * 60);
+      const token = randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, "");
+      await db.execute(sql`
+        INSERT INTO cluster_enrollment_tokens (token, tenant_id, node_type, created_by, expires_at)
+        VALUES (${token}, ${boundTenant}, ${nodeType ?? null}, ${req.user?.id ?? null}, NOW() + (${ttl} * INTERVAL '1 minute'))
+      `);
+      auditLog(SecurityEvents.CONFIG_CHANGED, {
+        action: "cluster_enrollment_token_issued", tenantId: boundTenant, nodeType: nodeType ?? null, ttlMinutes: ttl,
+      }, req);
+      log.info(`Enrollment token issued for tenant=${boundTenant} (ttl=${ttl}m) by ${req.user?.id ?? "?"}`);
+      return res.json({ token, tenantId: boundTenant, expiresInMinutes: ttl });
+    } catch (error: any) {
+      log.error(`Error issuing enrollment token: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -478,9 +589,12 @@ export function registerNodeRegistryRoutes(app: Express): void {
     }
   });
 
-  // Ensure table exists when routes are registered
+  // Ensure tables exist when routes are registered
   ensureClusterNodesTable().catch((err) =>
     log.error(`Failed to create cluster_nodes table: ${err?.message ?? String(err)}`, { stack: err?.stack })
+  );
+  ensureEnrollmentTokensTable().catch((err) =>
+    log.error(`Failed to create cluster_enrollment_tokens table: ${err?.message ?? String(err)}`, { stack: err?.stack })
   );
 }
 
