@@ -92,6 +92,12 @@ export const API_KEY_SCOPES: ApiScope[] = [
   { id: "manage:config", label: "Manage configuration", group: "Administration", description: "Manage integrations, storage, notifications, and system settings." },
   { id: "read:audit", label: "Read audit logs", group: "Administration", description: "View security audit logs and access history." },
   { id: "manage:tenants", label: "Manage tenants", group: "Administration", description: "Create and manage tenants (multi-tenant administration)." },
+  // Deliberately its own scope rather than folded into manage:config. A backup is
+  // the WHOLE tenant in one response and a table export is any single table
+  // wholesale, so this is the most concentrated exfiltration capability in the
+  // product — strictly more than "read the settings". Nothing else implies it;
+  // only `admin` bypasses.
+  { id: "export:data", label: "Bulk data export", group: "Administration", description: "Create and download full backups and per-table exports. A backup contains the entire tenant — grant sparingly." },
 
   // Full access
   { id: "admin", label: "Full access", group: "Full Access", description: "Unrestricted access to every API the owner is permitted to call. Grant sparingly." },
@@ -278,6 +284,14 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // the coarse write-floor and can register an attacker-owned webhook that streams every
   // alert/offense/log/ioc/audit event out (full event exfiltration).
   { prefixes: ["/api/config", "/api/settings", "/api/integrations", "/api/siem/integrations", "/api/connectors", "/api/storage", "/api/notifications", "/api/siem/log-sources", "/api/siem/sla-configs", "/api/data-export"], scopes: ["manage:config"] },
+  // Bulk export. POST /api/backups was UNMAPPED, so it fell to the coarse write
+  // floor where any write-ish scope passes — an ingest-only ["write:logs"] key
+  // could MINT a full-tenant backup, then (reads being unmapped too) list it and
+  // download it. Creating a backup is part of the export capability, not a
+  // configuration change, so it is confined to export:data rather than
+  // manage:config: a key that manages integrations has no business dumping the
+  // database.
+  { prefixes: ["/api/backups", "/api/exports"], scopes: ["export:data"] },
 ];
 
 // AI sub-actions can hang off many namespaces (e.g. /api/alerts/:id/investigate).
@@ -411,6 +425,19 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   { prefixes: ["/api/reports", "/api/report-templates"], scopes: ["read:analytics", "manage:reports"] },
   { prefixes: ["/api/assets", "/api/network-assets", "/api/network"], scopes: ["read:assets"] },
   { prefixes: ["/api/compliance", "/api/siem/compliance-reports"], scopes: ["read:compliance", "manage:compliance"] },
+  // Bulk export — the single most concentrated read in the product, and it was
+  // UNMAPPED, so it fell through to the lenient default below. GET
+  // /api/backups/:id/download returns the ENTIRE TENANT (every table, only
+  // field-level auth redaction) and GET /api/exports/:tableName dumps any single
+  // table — including security_audit_events, the audit trail itself. A key scoped
+  // ["read:logs"] therefore inherited both, which defeats every other rule in this
+  // list at once: the floor carefully gates /api/logs, /api/alerts, /api/cases and
+  // /api/iocs, then left open a route returning all of them together.
+  { prefixes: ["/api/backups", "/api/exports"], scopes: ["export:data"] },
+  // Storage settings/metadata (backup directory path, counts, sizes). This is
+  // configuration rather than data, so read:config covers it; export:data does not
+  // need to imply it, and vice versa.
+  { prefixes: ["/api/storage-info"], scopes: ["read:config", "manage:config"] },
 ];
 
 export function keyAllowsReadToPath(scopes: string[] | null | undefined, path: string): boolean {

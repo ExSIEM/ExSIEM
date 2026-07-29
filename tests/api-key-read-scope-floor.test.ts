@@ -50,12 +50,45 @@ ok(keyAllowsReadToPath(["admin"], "/api/users") === true, "admin scope grants ev
 ok(keyAllowsReadToPath([], "/api/users") === true, "empty (unrestricted) key is owner-bounded, not floored");
 ok(keyAllowsReadToPath(null, "/api/users") === true, "null scopes = unrestricted");
 
-console.log("\n=== non-sensitive reads stay allowed (no coarse read-floor, no breakage) ===");
-for (const path of ["/api/logs", "/api/offenses", "/api/alerts", "/api/search",
-                    "/api/analytics", "/api/dashboards", "/api/iocs", "/api/assets",
+console.log("\n=== UNMAPPED reads stay allowed (no coarse read-floor, no breakage) ===");
+// This block used to list /api/offenses, /api/alerts, /api/analytics,
+// /api/dashboards, /api/iocs and /api/assets as "non-sensitive" and assert a
+// read:logs key could read them. That was true when only the ADMIN tier was
+// gated, and it stopped being true when the DATA tier landed — the granular read
+// scopes had been advertised in the key UI while only the admin tier was
+// enforced, so read:logs inherited the whole investigation surface. Those six
+// paths are now deliberately DENIED, and are asserted as such below.
+//
+// Left here is the actual invariant: a path the floor does not map stays allowed,
+// so long-tail routes keep working for scoped integrations.
+for (const path of ["/api/logs", "/api/search",
                     "/api/users-export", "/api/configuration-wizard"]) {
   ok(keyAllowsReadToPath(["read:logs"], path) === true,
-    `read:logs key is ALLOWED non-sensitive ${path}`);
+    `read:logs key is ALLOWED unmapped/own-scope ${path}`);
+}
+
+console.log("\n=== the DATA tier is enforced, not merely advertised ===");
+// The granular read scopes (read:alerts, read:cases, …) were listed in the key UI
+// while only the admin tier was gated, so a key scoped read:logs inherited the
+// entire investigation/threat-intel surface it was never granted. Each data
+// namespace now requires its own scope.
+for (const [path, granting] of [
+  ["/api/offenses", "read:offenses"],
+  ["/api/alerts", "read:alerts"],
+  ["/api/cases", "read:cases"],
+  ["/api/iocs", "read:ioc"],
+  ["/api/analytics", "read:analytics"],
+  ["/api/dashboards", "read:analytics"],
+  ["/api/assets", "read:assets"],
+  ["/api/ueba", "read:ueba"],
+  ["/api/soar", "read:soar"],
+  ["/api/threat-intel", "read:threat-intel"],
+  ["/api/compliance", "read:compliance"],
+] as const) {
+  ok(keyAllowsReadToPath(["read:logs"], path) === false,
+    `read:logs is DENIED ${path} — it holds no scope covering it`);
+  ok(keyAllowsReadToPath([granting], path) === true,
+    `…and ${granting} grants it`);
 }
 
 console.log("\n=== prefix boundary: no over-match on sibling namespaces ===");

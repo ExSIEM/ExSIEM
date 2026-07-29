@@ -1710,6 +1710,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
      /fullWritePath\s*=\s*\(req\.baseUrl\b/.test(au) &&
      /export function keyAllowsWriteToPath/.test(ak) && /WRITE_PATH_RULES/.test(ak),
     "auth.ts must enforce the resource-aware write-floor (keyAllowsWriteToPath) with the mount-safe full path so a scope can't mutate unrelated resources");
+
+  // ── 138b. Bulk export must be confined by BOTH floors ────────────────────────
+  // /api/backups and /api/exports were unmapped by both, and both are lenient for
+  // unmapped paths. So an ingest-only ["write:logs"] key could POST /api/backups
+  // (coarse write floor: any write-ish scope), list it, then GET
+  // /api/backups/:id/download — the ENTIRE tenant, every table. And a ["read:logs"]
+  // key could GET /api/exports/security_audit_events, dumping the audit trail. That
+  // single route defeats every other rule in the read floor at once.
+  ok(/\{ prefixes: \["\/api\/backups", "\/api\/exports"\], scopes: \["export:data"\] \}/.test(ak),
+    "apiKeyService.ts: /api/backups and /api/exports must be mapped in BOTH floors to export:data (a full-tenant dump is not covered by any data-type read scope)");
+  ok((ak.match(/\{ prefixes: \["\/api\/backups", "\/api\/exports"\], scopes: \["export:data"\] \}/g) || []).length === 2,
+    "apiKeyService.ts: …mapped on the WRITE floor too — minting a backup must not fall through to the coarse any-write-scope floor");
+  ok(/id: "export:data"/.test(ak),
+    "apiKeyService.ts: export:data must be a real, grantable scope (a rule referencing an unmintable scope would deny everyone but admin)");
+  {
+    // A key that manages configuration must not thereby be able to dump the DB.
+    const exportRules = ak.match(/scopes: \["export:data"\]/g) || [];
+    ok(exportRules.length === 2 && !/["']\/api\/backups["'][^\]]*\]\s*,\s*scopes: \[[^\]]*manage:config/.test(ak),
+      "apiKeyService.ts: bulk export must NOT be folded into manage:config");
+  }
 }
 
 // ── 139. Leader failover must stop singleton engines (no split-brain) ──────────
