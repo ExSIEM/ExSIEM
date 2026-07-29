@@ -157,11 +157,19 @@ class BatchLogWriter {
   spillPendingToSpoolSync(maxEvents = 500_000): number {
     try {
       if (!SPOOL_ENABLED) return 0;
-      const pending: BatchLogEntry[] = [];
+      let pending: BatchLogEntry[] = [];
       for (const [priority, lane] of Object.entries(this.lanes) as [LogPriority, PriorityLane][]) {
         if (lane.buffer.length) {
-          pending.push(...lane.buffer.splice(0));
+          // concat, NOT push(...spread): lanes hold up to 800k entries and the
+          // spread form throws RangeError above ~130k args (see the sibling
+          // concat fixes in flush()). Inside this crash-drain the throw was caught
+          // by the outer try→return 0, but splice(0) had ALREADY emptied the lane,
+          // so every drained event was silently LOST — the exact opposite of this
+          // method's purpose. Swap the buffer by reference and concat instead.
+          const drained = lane.buffer;
+          lane.buffer = [];
           this.stats.queueDepths[priority] = 0; // keep the depth stat honest after the drain
+          pending = pending.length === 0 ? drained : pending.concat(drained);
         }
         if (pending.length >= maxEvents) break;
       }

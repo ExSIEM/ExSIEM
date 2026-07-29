@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.658.0] - 2026-07-29
+
+Round 390 — a three-lane multi-agent hunt (ExQL/search, ingest/quota/storage, incident/offense/notification). Two HIGH-confidence data-loss/data-hiding defects, each with a revert-fails regression test; the incident lane traced clean.
+
+### Fixed — ingest: a fatal crash under load silently lost an entire saturated lane (`server/batchLogWriter.ts`)
+
+The `uncaughtException` crash-drain (`spillPendingToSpoolSync`, wired at `server/index.ts`) exists so a worker about to `exit(1)` spills its un-flushed batches to the spool for replay on next boot — instead of taking them down with it. It collected each lane with `pending.push(...lane.buffer.splice(0))`. A JS **spread of a large array throws `RangeError: Maximum call stack size exceeded`** above ~130k arguments — and `splice(0)` empties the lane *before* the spread throws, so the events are gone from the buffer but never reach `pending`. The `RangeError` is then swallowed by the method's own `catch { return 0 }`, so on a real crash the drain returned 0 and **every event in that lane was silently lost** — the exact opposite of the method's purpose. Lanes routinely hold ≥130k events under load (medium 250k, low 500k, FAST up to 800k), which is precisely the crash-under-load scenario the drain is for. This is the same spread-vs-`concat` hazard the rest of the file already guards against in `flush()`; this one call site was the exception. Fix: drain each lane by reference-swap (`const drained = lane.buffer; lane.buffer = [];`) + `pending.concat(drained)` — no spread — preserving the depth-stat reset, the `maxEvents` cap, and the no-throw contract.
+
+**Test:** `tests/crash-drain-spool-large-lane.test.ts` enqueues 200,000 events (above the spread threshold), runs the real `spillPendingToSpoolSync`, and asserts the tail is durably spooled, lanes cleared, no throw. 4 assertions; on the original code it fails 3/4 (drain returns 0, 0 recoverable — all 200k lost). No DB (temp spool dir).
+
+### Fixed — ExQL: descending row-sort put NULLs on top, hiding the highest-value rows (`server/exqlEngine.ts`)
+
+The plain SQL row-sort emitted `ORDER BY "col" DESC` with no null placement. Postgres defaults `DESC` to **NULLS FIRST**, so `sort <nullableField> desc` (e.g. `threatScore`, `port`) ranked rows with **no value** ahead of the highest-value rows. Proven end-to-end against live Postgres: `last 24h | sort threatScore desc` returned `[null,50,40,30,20,10]`, and `… | head 3` returned `[null,50,40]` — a null/0-threat row in the top triage slot, hiding score 30. With `| head N` the SQL only fetches N rows in the wrong order, so the genuinely dangerous events are never fetched and are silently pushed off the page — an in-memory re-sort cannot recover them. It also made short-range disagree with long-range: the fan-out/tier-merge (`sortMergedTierRows`), computed-field sort, and aggregation re-sort all already put NULLS LAST. Fix: emit `"col" <dir> NULLS LAST` on the mainline fetch (matching the engine's established contract), and fix the inverted `tail` fetch to the exact reverse (`opposite-dir NULLS FIRST`) so `tail N` on a `desc` display correctly includes the display-order-last (null) rows. `asc` already defaulted to NULLS LAST (made explicit for symmetry).
+
+**Test:** `tests/exql-sort-nulls-last.test.ts` — desc nulls-last, the head-N triage case, `sort port desc | head 1`, the tail inversion, asc-unchanged. 8 assertions; reverting fails 6/8 (incl. `head 3` → `[0,50,40]`). Needs live Postgres.
+
+### Verified clean (traced, no change)
+
+- **Incident/offense/case/notification lane** — SmartScore (no spurious `lastUpdated` bump on rescore; `blade_engine` self-score clobber guard; alert-less-offense skip) confirmed with a live-Postgres probe; offense forward-only transitions + terminal-freeze + `resolvedAt = COALESCE(...)` consistent across all four write paths; born-closed cases carry no phantom SLA; every notification severity map (PagerDuty/OpsGenie/VictorOps/ServiceNow/Jira/ntfy) verified with no inversion; on-call dedup keys timestamp-independent; secret masking round-trips. (One low-impact consistency gap noted for the backlog: `routes/socOperations.ts` bulk offense update mutates `severity`/`assignedTo` on terminal offenses where the single-item PATCH freezes them — no phantom case or rescore results, so deferred.)
+- **ExQL** — `computeStatValue` (dc/median/stddev/variance/pN/mode/first/last), SQL aggregation (median/p75/stddev/dc, composite `by X,Y`, top/rare), pagination (head/offset/tail/dedup/offset-beyond-total), tier-merge/fan-out residual operators — all traced correct.
+- **Ingest/storage** — ClickHouse dual-write retry accounting (counted exactly once), COPY→unnest→bisect, spool at-least-once idempotency, retention `min(logDays, warmDays)` clamp, NULL-tier-as-hot across transitions, tenant-quota eviction — clean.
+
+Security-regression gate **1367/0**; `tsc --noEmit` clean.
+
 ## [2.657.0] - 2026-07-29
 
 Round 389 — a three-lane multi-agent hunt (SOAR execution runtime, correlation/Sigma engine, vuln/asset/CVSS + NetFlow). Four verified defects, each with a revert-fails regression test.

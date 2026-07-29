@@ -3624,8 +3624,17 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const rawSortField = sortPipe?.args.field;
         const sortFieldIsDB = rawSortField && SECURITY_LOG_DB_FIELDS.has(rawSortField);
         const sortField = sortFieldIsDB ? rawSortField : "timestamp";
+        // NULLS LAST on BOTH directions: a nullable DB field (threatScore/port/…)
+        // sorted `desc` gets Postgres' default NULLS FIRST, so `sort threatScore
+        // desc | head N` filled the page with null-threat rows and pushed the
+        // genuinely-highest-threat events off it — a silent triage-hiding wrong
+        // result. The in-memory sorts this path merges with (sortMergedTierRows,
+        // the computed-field sort, and the aggregation re-sort) all put nulls last;
+        // make the SQL fetch agree so the RIGHT rows are fetched in the first place
+        // (an in-memory re-sort can't recover rows SQL never returned). asc already
+        // defaults to NULLS LAST — spell it out for symmetry.
         const orderCol = sortPipe?.type === "timeline" ? desc(securityLogs.timestamp) :
-          (sortPipe && sortFieldIsDB) ? (sortPipe.args.direction === "asc" ? asc(sql.raw(`"${dbColName(sortField)}"`)) : desc(sql.raw(`"${dbColName(sortField)}"`))) :
+          (sortPipe && sortFieldIsDB) ? sql.raw(`"${dbColName(sortField)}" ${sortPipe.args.direction === "asc" ? "asc" : "desc"} nulls last`) :
           desc(securityLogs.timestamp);
         // Direction of the effective tier sort (timeline forces newest-first).
         const tierSortAsc = sortPipe?.type !== "timeline" && sortPipe?.args?.direction === "asc";
@@ -3745,11 +3754,15 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // time-windows of the range.
         const coldFetchOrder: "newest" | "oldest" =
           (tierFetchOldestFirst && sortField === "timestamp") ? "oldest" : "newest";
+        // The tail fetch reads the REVERSE of the display order (then reverses in
+        // memory). Display order is "value dir NULLS LAST" (see orderCol), so its
+        // exact reverse is "value (opposite dir) NULLS FIRST" — without the NULLS
+        // FIRST the null-valued rows that belong at the tail end of a `desc` display
+        // were fetched at the wrong end and `tail N` dropped them.
         const plainOrderCol = !tailOnlyPlain ? orderCol
           : sortPipe?.type === "timeline" ? asc(securityLogs.timestamp)
-          : (sortPipe && sortFieldIsDB) ? (sortPipe.args.direction === "asc"
-              ? desc(sql.raw(`"${dbColName(sortField)}"`))
-              : asc(sql.raw(`"${dbColName(sortField)}"`)))
+          : (sortPipe && sortFieldIsDB)
+              ? sql.raw(`"${dbColName(sortField)}" ${sortPipe.args.direction === "asc" ? "desc" : "asc"} nulls first`)
           : asc(securityLogs.timestamp);
         const plainTiebreak = tailOnlyPlain ? asc(securityLogs.id) : desc(securityLogs.id);
 
