@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.651.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.652.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.652.0) — a SOC analyst's live dashboard was receiving about 1/8 of events, while looking perfectly connected.** `wsManager` keeps clients in a **process-local** map and every worker runs its own WebSocket server, but production runs up to 8 workers with the kernel spreading both the browser sockets *and* the work that produces events across them — and nothing relayed a broadcast. `startRealtimePipeline()` runs on every worker, so an alert reached only the analysts sharing a worker with the ingesting one (**12.5%** on a default box); the cluster-wide singleton engines (UEBA, breach likelihood, threat-intel matches, source health, causality) are gated to worker 1, so **their events reached nobody except analysts who happened to connect to worker 1**. The socket stays connected and the UI keeps rendering, so the missing events are simply never drawn — and it is invisible in dev, where the worker count is 1. Fixed with the relay `cluster.ts` already uses for the license cache and honeypot routes: deliver locally, then fan out to every other worker, applied locally only so it cannot loop. Proved by forking 8 real processes over real IPC: **8/8 delivery, was 1/8**, tenant scoping intact. Gate 1342/0. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.651.0) — a parser-fuzzing lane and a lifecycle lane each caught a HIGH; the soak lane proved the data plane stays flat.** **(1)** the post-parse IOC email extractor had a polynomial (O(n²)) ReDoS reachable on the ingest hot path — one 16 KB log line of dotted noise carrying a single `@` cost ~1.3 s of CPU per line, stalling ingest for every tenant (a try/catch can't help; it's CPU, not a throw). Bounded to RFC 5321 ceilings → linear (~1300 ms → <25 ms). **(2)** a TOCTOU let a fresh alert be stitched into a *closed/resolved* offense — the roll-up matched 0 rows but the alert was re-pointed anyway, burying a new detection (and its evidence) inside a settled incident. Now gated on the roll-up's rowcount → falls through to a new offense. **(3)** a sustained-load soak (450k–1.2M distinct-key events) confirmed every accumulator holds its bound and heap stays flat (15 MB delta after 452k events). The rest of the parse surface held under heavy fuzzing (10 MB fields, 100k KV pairs, prototype-key injection, bad UTF-8; Go: 45,000 random inputs, zero panics). Gate 1337/0. See [CHANGELOG.md](CHANGELOG.md).
 

@@ -3,6 +3,25 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.652.0] - 2026-07-28
+
+### Fixed (a SOC analyst's live dashboard received ~1/8 of events, while looking perfectly connected)
+`wsManager` keeps its clients in a **process-local** Map and each worker runs its own `WebSocketServer` (`index.ts` calls `wsManager.initialize` per worker), while production runs up to `CLUSTER_WORKERS_MAX` workers — **default 8** — with the kernel spreading both the browser sockets *and* the work that produces events across them. Nothing relayed a broadcast, so it reached only the clients that happened to share a worker with the producer:
+
+- **`startRealtimePipeline()` runs on EVERY worker** (ungated in `index.ts`), so an alert is broadcast by whichever worker ingested that batch. An analyst's socket lives on exactly one worker → they received roughly **1/N of alerts**, 12.5% on a default box.
+- **The cluster-wide singleton engines are gated to `workerId() <= 1`** — UEBA anomalies, breach-likelihood updates, threat-intel matches, source-health alerts, causality/attack-chain discoveries. Those reached **only** the analysts who happened to connect to worker 1. For everyone else they never arrived at all.
+- **Route-triggered broadcasts** (hunt alerts, saved-search alerts) fire on the worker serving that HTTP request, which is usually not the analyst's.
+
+Nothing surfaces the loss: the socket stays connected, the UI keeps rendering, and the missing events are simply never drawn. On the primary real-time surface of a SIEM that is a detection-latency defect wearing the costume of a working dashboard. **Not reproducible in development** — `resolveWorkerCount()` returns 1 unless `NODE_ENV=production`, which is why it survived.
+
+Fixed the way this codebase already fixes this class: `cluster.ts` was already relaying `LICENSE_CACHE_INVALIDATE` and `DECEPTION_ROUTES_INVALIDATE` for the identical "one worker updated its own copy" bug, and the WebSocket layer simply never used it. The producing worker delivers locally, then asks the primary to fan the same delivery out to every other worker.
+
+- Relayed deliveries go through the `deliver*` helpers **only**, so they never re-relay and cannot loop — a re-relaying worker would multiply traffic by N per hop.
+- Relaying is a no-op when `process.send` is absent, so single-process mode is byte-for-byte unchanged, and a dead IPC channel cannot break the local delivery that already happened.
+- An oversized payload is logged as an **error naming the event** rather than silently not reaching other workers — a silent drop would recreate this bug for large payloads only, which is worse than either extreme because it would look like it works.
+
+**Test:** `tests/websocket-cluster-broadcast.test.ts` forks **8 real child processes** and drives the real IPC message shape. It proves delivery reaches **8/8** for a pipeline-produced alert (was 1/8), **8/8** for a worker-1-only engine event (was 1/8, and *never* for the other seven), that exactly 2 relays occur for 2 produced events so the fan-out cannot loop, and that **tenant scoping survives the fan-out** — an other-tenant socket receives it on no worker. Plus source invariants pinning the preconditions, so the test fails loudly if the pipeline later becomes leader-gated. 30/30; reverting the two modules reproduces 15 failures. 5 new security-regression invariants; gate **1342/0**, tsc clean.
+
 ## [2.651.0] - 2026-07-29
 
 ### Fixed — a parser-fuzzing lane and a lifecycle lane each found one real defect; the soak lane confirmed the data plane stays flat
