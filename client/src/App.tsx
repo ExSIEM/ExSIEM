@@ -16,6 +16,7 @@ import LoginPage from "@/pages/login";
 import Home from "@/pages/home";
 import AppShell from "@/components/AppShell";
 import LicensePage from "@/pages/license";
+import DetectionContentPage from "@/pages/detection-content";
 
 // All other pages are lazy-loaded — downloaded only when navigated to
 const Tenants             = lazyWithReload(() => import("@/pages/tenants"));
@@ -279,6 +280,7 @@ function Router() {
       <Route path="/branding" component={BrandingPage} />
       <Route path="/update-center" component={UpdateCenter} />
       <Route path="/license" component={LicensePage} />
+      <Route path="/detection-content" component={DetectionContentPage} />
       <Route component={NotFound} />
     </Switch>
     </Suspense>

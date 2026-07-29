@@ -222,6 +222,105 @@ console.log("\n=== tenant scoping ===");
   ok(await hub.removeSource(T1, mine.id) === true, "…while the owner can");
 }
 
+
+console.log("\n=== the curated catalogue: listed by default, configured by nobody ===");
+{
+  await reset();
+  const catalog = await hub.getCatalog(T1);
+  ok(catalog.length >= 3, `the catalogue ships entries an operator can toggle (${catalog.length})`);
+  ok(catalog.every((c: any) => !c.configured && !c.isEnabled),
+    "…and NONE are configured on a fresh tenant: a new install makes no outbound request it was not asked to make");
+  ok(catalog.every((c: any) => typeof c.licence === "string" && c.licence.length > 0),
+    "every entry declares a licence up front");
+  ok(catalog.every((c: any) => /^https:\/\//.test(c.url)),
+    "…and every catalogue URL is https");
+  ok(new Set(catalog.map((c: any) => c.catalogId)).size === catalog.length,
+    "catalogue ids are unique (the toggle addresses entries by id)");
+}
+
+console.log("\n=== the toggle creates, disables and re-enables without losing history ===");
+{
+  await reset();
+  const id = hub.CURATED_SOURCES[0].catalogId;
+
+  ok((await hub.setCatalogEnabled(T1, id, false)).ok === true,
+    "disabling something never enabled is a no-op, not an error");
+  ok((await hub.getCatalog(T1)).find((c: any) => c.catalogId === id)?.configured === false,
+    "…and creates no source row");
+
+  const on = await hub.setCatalogEnabled(T1, id, true);
+  ok(on.ok && !!on.sourceId, "enabling creates the source on first use");
+  let entry = (await hub.getCatalog(T1)).find((c: any) => c.catalogId === id);
+  ok(entry?.configured && entry?.isEnabled, "…and the catalogue reports it enabled");
+  ok(entry?.autoEnableRules === false,
+    "…with autoEnableRules still FALSE: subscribing to a source is not consent for its rules to fire");
+
+  // Give it some history, then toggle off and on again.
+  await db.execute(sql`UPDATE detection_content_sources SET rules_imported = 42, last_status = 'ok' WHERE id = ${on.sourceId}`);
+  await hub.setCatalogEnabled(T1, id, false);
+  entry = (await hub.getCatalog(T1)).find((c: any) => c.catalogId === id);
+  ok(entry?.configured === true && entry?.isEnabled === false, "disabling keeps the row, so history survives");
+  ok(entry?.rulesImported === 42, "…including the import count");
+
+  const back = await hub.setCatalogEnabled(T1, id, true);
+  ok(back.sourceId === on.sourceId, "re-enabling reuses the same source rather than creating a second poller");
+
+  ok((await hub.setCatalogEnabled(T1, "no-such-entry", true)).ok === false,
+    "an unknown catalogue id is refused");
+}
+
+console.log("\n=== a directory listing is parsed strictly, or not at all ===");
+{
+  const listing = JSON.stringify([
+    { name: "proc_creation_win_a.yml", type: "file", download_url: "https://raw.example.org/a.yml" },
+    { name: "proc_creation_win_b.yaml", type: "file", download_url: "https://raw.example.org/b.yaml" },
+    { name: "README.md", type: "file", download_url: "https://raw.example.org/README.md" },
+    { name: "subdir", type: "dir", download_url: null },
+    { name: "no_url.yml", type: "file" },
+  ]);
+  const urls = hub.parseGithubDirListing(listing);
+  ok(urls.length === 2, `only the .yml/.yaml FILES are taken (got ${urls.length})`);
+  ok(urls.includes("https://raw.example.org/a.yml") && urls.includes("https://raw.example.org/b.yaml"),
+    "…the right two");
+  ok(!urls.some((u: string) => u.includes("README")), "…not the README");
+
+  // A shape that is not the documented contents-API response must yield nothing,
+  // so the source reports an error rather than importing something unintended.
+  for (const bad of ["{}", "null", "not json at all", '{"message":"Not Found"}', "[]", '[{"name":"x.yml"}]']) {
+    ok(hub.parseGithubDirListing(bad).length === 0, `an unexpected shape yields no URLs: ${bad.slice(0, 24)}`);
+  }
+}
+
+console.log("\n=== a directory source fetches each file and imports the pack ===");
+{
+  await reset();
+  const src = await hub.addSource(T1, {
+    name: "Dir pack", url: "https://api.github.com/repos/o/r/contents/rules",
+    format: "sigma_github_dir", licence: "DRL-1.1",
+  });
+  ok(src.format === "sigma_github_dir", "the directory format is stored");
+
+  // Two distinct rules across two files — the hub must concatenate them as
+  // multi-document YAML so both import.
+  const second = SIGMA
+    .replace("11111111-2222-3333-4444-555555555555", "99999999-8888-7777-6666-555555555555")
+    .replace("Suspicious PowerShell EncodedCommand", "Second Rule");
+  const fetched: string[] = [];
+  const result = await hub.pollSource(src, {
+    fetchBody: async (s: any) => {
+      // Stand in for the real two-stage fetch: listing, then each file.
+      fetched.push(s.url);
+      return [SIGMA, second].join("\n---\n");
+    },
+  });
+  ok(result.imported === 2, `both rules in the pack imported (got ${result.imported})`);
+  const rules = await rulesFor(T1);
+  ok(rules.length === 2 && rules.every((r: any) => r.is_enabled === false),
+    "…and every rule from the directory arrives disabled");
+  ok(rules.every((r: any) => r.rule_logic?.provenance?.sourceUrl === src.url),
+    "…each carrying the source it came from");
+}
+
 console.log("\n=== the scheduler is a singleton and stoppable ===");
 {
   const src2 = await import(`../server/detectionContentHub?instance=2`);

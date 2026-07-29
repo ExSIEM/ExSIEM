@@ -5,6 +5,8 @@ import { requireContentDev } from "./rbac";
 import { apiLimiter, enforceTenantIsolation } from "./security";
 import { createChildLogger } from "./logger";
 import {
+  getCatalog,
+  setCatalogEnabled,
   getSources,
   addSource,
   removeSource,
@@ -21,7 +23,7 @@ const sourceSchema = z.object({
   // Bounded, and revalidated as a public URL by addSource (isAllowedFetchUrl) —
   // the server fetches this, so it is an SSRF surface, not a display string.
   url: z.string().url().max(2048),
-  format: z.literal("sigma").default("sigma"),
+  format: z.enum(["sigma", "sigma_github_dir"]).default("sigma"),
   licence: z.string().max(200).optional().nullable(),
   // Deliberately defaults to false. See detectionContentHub: rules pulled on a
   // timer are executable content and must be reviewed before they can fire.
@@ -31,6 +33,46 @@ const sourceSchema = z.object({
 });
 
 export function registerDetectionContentRoutes(app: Express): void {
+  // The curated catalogue: sources an operator can turn on with a toggle rather
+  // than having to know a URL. Listed for every tenant, configured for none —
+  // nothing is polled until someone enables it, so a fresh install makes no
+  // outbound request it was not asked to make.
+  app.get("/api/detection-content/catalog", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation,
+    async (req: Request, res: Response) => {
+      try {
+        const tenantId = (req as any).tenantId as string;
+        res.json(await getCatalog(tenantId));
+      } catch (err: any) {
+        log.error(`GET /detection-content/catalog failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+        res.status(500).json({ message: "Failed to load the detection content catalogue" });
+      }
+    });
+
+  app.put("/api/detection-content/catalog/:catalogId", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation,
+    async (req: Request, res: Response) => {
+      try {
+        const tenantId = (req as any).tenantId as string;
+        const { isEnabled } = z.object({ isEnabled: z.boolean() }).parse(req.body);
+        const result = await setCatalogEnabled(tenantId, req.params.catalogId, isEnabled);
+        if (!result.ok) return res.status(404).json({ message: "Unknown catalogue entry" });
+        res.json({
+          catalogId: req.params.catalogId,
+          isEnabled,
+          sourceId: result.sourceId ?? null,
+          // Say the safety property out loud at the moment it matters.
+          message: isEnabled
+            ? "Source enabled. Rules will import DISABLED — review and enable them on the Detection Rules page."
+            : "Source disabled. Already-imported rules are left alone.",
+        });
+      } catch (err: any) {
+        if (err instanceof z.ZodError) {
+          return res.status(400).json({ message: "Validation error", errors: err.errors });
+        }
+        log.error(`PUT /detection-content/catalog/:id failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+        res.status(500).json({ message: "Failed to update the catalogue entry" });
+      }
+    });
+
   // List sources. Credentials are stripped by toSafeSource — a source row holds
   // an operator's API key for a paid content feed.
   app.get("/api/detection-content/sources", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation,

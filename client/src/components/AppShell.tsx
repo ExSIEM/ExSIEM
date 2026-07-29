@@ -185,6 +185,7 @@ const NAV_SECTIONS: NavSection[] = [
       // Not an activation screen — it answers "does anyone hold support access
       // to this deployment right now, and until when", and is where that access
       // is withdrawn. A security-status page has to be findable.
+      { icon: BookOpen,     label: "Detection Content", href: "/detection-content",  minRole: "admin" },
       { icon: ShieldCheck,  label: "Support Access",  href: "/license",              minRole: "admin" },
       { icon: Fingerprint,  label: "IP Access Rules", href: "/ip-access-rules",      minRole: "admin" },
       { icon: ScrollText,   label: "Security Audit Logs", href: "/security-audit-logs", minRole: "admin" },

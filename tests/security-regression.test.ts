@@ -389,8 +389,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/licence: source\.licence \?\? null/.test(dch),
     "detectionContentHub.ts: the source's licence must travel onto each imported rule");
   // The source URL is operator-supplied and fetched BY THE SERVER.
-  ok(/if \(!isAllowedFetchUrl\(source\.url\)\)/.test(dch),
-    "detectionContentHub.ts: the source URL must be SSRF-checked at POLL time, not only when added (DNS can change afterwards)");
+  // The guard lives in fetchOne, which every fetch goes through — so it covers
+  // the source URL AND each file URL named by a directory listing, meaning a
+  // hostile listing cannot redirect the fetch at internal space either.
+  ok(/async function fetchOne\(url: string[\s\S]{0,200}if \(!isAllowedFetchUrl\(url\)\)/.test(dch),
+    "detectionContentHub.ts: every fetched URL must be SSRF-checked at POLL time, not only when the source was added (DNS can be repointed afterwards)");
+  ok(/return fetchOne\(source\.url, source\.apiKey\)/.test(dch) && /docs\.push\(await fetchOne\(fileUrl, source\.apiKey\)\)/.test(dch),
+    "detectionContentHub.ts: …including each file a directory listing names");
   ok(/if \(!isAllowedFetchUrl\(src\.url\)\)/.test(dch),
     "detectionContentHub.ts: …and rejected at write time too, so a bad URL fails where the operator can see it");
   ok(/SOURCE_MAX_BYTES/.test(dch) && /Source body exceeds/.test(dch),
@@ -400,6 +405,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "detectionContentHub.ts: a source credential must be encrypted at rest");
   ok(/const \{ apiKey, \.\.\.rest \} = s;/.test(dch) && /toSafeSource/.test(dcr),
     "detectionContentHub.ts: …and stripped before a source is returned over the API");
+
+  // The curated catalogue exists so an operator can subscribe with one toggle.
+  // That toggle must be able to turn the SOURCE on, and never its rules.
+  const setCat = dch.slice(dch.indexOf("export async function setCatalogEnabled"), dch.indexOf("// ── Poll"));
+  ok(setCat.length > 0 && /autoEnableRules: false,/.test(setCat) && !/autoEnableRules: true/.test(setCat),
+    "detectionContentHub.ts: enabling a curated source must create it with autoEnableRules FALSE — subscribing is not consent for remote rules to fire");
+  const dcp = stripComments(read("client/src/pages/detection-content.tsx"));
+  ok(!/autoEnableRules/.test(dcp),
+    "detection-content.tsx: the UI must not be able to set autoEnableRules — the toggle is source on/off only");
+  ok(/z\.object\(\{ isEnabled: z\.boolean\(\) \}\)\.parse\(req\.body\)/.test(dcr),
+    "detectionContentRoutes.ts: the catalogue toggle must accept ONLY isEnabled, so no extra field can ride along");
+  // A listing whose shape is not the documented one must import NOTHING rather
+  // than guess — the GitHub contents API could not be reached to verify live.
+  ok(/if \(!Array\.isArray\(parsed\)\) return \[\];/.test(dch) &&
+     /if \(!\/\\\.ya\?ml\$\/i\.test\(name\) \|\| !url\) continue;/.test(dch),
+    "detectionContentHub.ts: an unexpected directory-listing shape must yield no URLs (fail loud and empty, never import something unintended)");
+  ok(/MAX_DIR_FILES/.test(dch),
+    "detectionContentHub.ts: a directory poll must be bounded in file count");
 }
 
 // ── 26. Alert-email dispatch must HTML-escape (route through sendEmailNotification) ──

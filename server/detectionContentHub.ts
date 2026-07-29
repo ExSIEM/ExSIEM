@@ -48,7 +48,11 @@ const SOURCE_MAX_BYTES = 20 * 1024 * 1024;
 const CYCLE_INTERVAL_MS = 60 * 60 * 1000; // hourly sweep; per-source interval gates the actual poll
 const MIN_POLL_INTERVAL_MINUTES = 15;
 
-export type DetectionContentFormat = "sigma";
+export type DetectionContentFormat = "sigma" | "sigma_github_dir";
+
+// A GitHub directory listing can hold hundreds of rule files. Bound how many a
+// single poll will pull so one source cannot monopolise a cycle or the API quota.
+const MAX_DIR_FILES = 300;
 
 export interface DetectionContentSource {
   id: string;
@@ -199,17 +203,41 @@ export async function setSourceEnabled(tenantId: string, id: string, isEnabled: 
  * when the source was added — DNS for an operator-supplied hostname can change
  * to point at internal space after the fact.
  */
-export async function fetchSourceBody(source: DetectionContentSource): Promise<string> {
-  if (!isAllowedFetchUrl(source.url)) {
+/**
+ * Parse a GitHub "contents" listing into the raw URLs of its .yml files.
+ *
+ * Deliberately strict and non-throwing about SHAPE: if the response is not the
+ * documented array of `{ name, type, download_url }`, this returns an empty list
+ * and the caller reports an error, rather than guessing. A source whose endpoint
+ * changed shape must go visibly stale, never silently import the wrong thing.
+ */
+export function parseGithubDirListing(body: string): string[] {
+  let parsed: unknown;
+  try { parsed = JSON.parse(body); } catch { return []; }
+  if (!Array.isArray(parsed)) return [];
+  const out: string[] = [];
+  for (const entry of parsed as Array<Record<string, unknown>>) {
+    if (!entry || entry.type !== "file") continue;
+    const name = typeof entry.name === "string" ? entry.name : "";
+    const url = typeof entry.download_url === "string" ? entry.download_url : "";
+    if (!/\.ya?ml$/i.test(name) || !url) continue;
+    out.push(url);
+    if (out.length >= MAX_DIR_FILES) break;
+  }
+  return out;
+}
+
+async function fetchOne(url: string, apiKey?: string | null): Promise<string> {
+  if (!isAllowedFetchUrl(url)) {
     throw new Error("Source URL is not allowed (must be a public HTTP/HTTPS URL)");
   }
-  const headers: Record<string, string> = { Accept: "text/plain, application/x-yaml, text/yaml, */*" };
-  if (source.apiKey) headers.Authorization = `Bearer ${source.apiKey}`;
+  const headers: Record<string, string> = { Accept: "text/plain, application/x-yaml, text/yaml, application/json, */*" };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), SOURCE_FETCH_TIMEOUT_MS);
   try {
-    const res = await fetch(source.url, { headers, signal: ac.signal, redirect: "follow" });
+    const res = await fetch(url, { headers, signal: ac.signal, redirect: "follow" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
     // Stream against a byte budget so a hostile or accidentally-huge endpoint
@@ -236,6 +264,145 @@ export async function fetchSourceBody(source: DetectionContentSource): Promise<s
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Fetch a source body as Sigma YAML.
+ *
+ * The SSRF guard is applied HERE, on every poll and on every URL — not merely
+ * when the source was added — because DNS for an operator-supplied hostname can
+ * be repointed at internal space afterwards. For a directory source that means
+ * every file URL the listing names is checked too, so a hostile listing cannot
+ * redirect the fetch inward.
+ */
+export async function fetchSourceBody(source: DetectionContentSource): Promise<string> {
+  if (source.format !== "sigma_github_dir") return fetchOne(source.url, source.apiKey);
+
+  const listing = await fetchOne(source.url, source.apiKey);
+  const fileUrls = parseGithubDirListing(listing);
+  if (fileUrls.length === 0) {
+    throw new Error("Directory listing contained no .yml files (or was not the expected contents-API shape)");
+  }
+  const docs: string[] = [];
+  for (const fileUrl of fileUrls) {
+    try {
+      docs.push(await fetchOne(fileUrl, source.apiKey));
+    } catch (e: any) {
+      // One unreachable file must not lose the rest of the pack.
+      log.debug(`Skipping ${fileUrl}: ${e?.message ?? String(e)}`);
+    }
+  }
+  if (docs.length === 0) throw new Error("No rule files could be fetched from the directory listing");
+  // Multi-document YAML — parseMultipleSigmaYaml already handles the separator.
+  return docs.join("\n---\n");
+}
+
+// ── Curated catalogue ────────────────────────────────────────────────────────
+//
+// Sources an operator can turn on with one toggle, rather than having to know a
+// URL. These are LISTED by default and CONFIGURED BY NOBODY: nothing is polled
+// until someone enables it, so a fresh install still makes no outbound requests
+// it was not asked to make. Licences are recorded per entry and travel onto every
+// rule imported from them.
+export interface CuratedSource {
+  catalogId: string;
+  name: string;
+  description: string;
+  url: string;
+  format: DetectionContentFormat;
+  licence: string;
+}
+
+export const CURATED_SOURCES: CuratedSource[] = [
+  {
+    catalogId: "sigmahq-windows-process-creation",
+    name: "SigmaHQ — Windows process creation",
+    description: "The largest and most actively maintained Sigma rule set: command-line and process-creation detections for Windows.",
+    url: "https://api.github.com/repos/SigmaHQ/sigma/contents/rules/windows/process_creation",
+    format: "sigma_github_dir",
+    licence: "DRL-1.1",
+  },
+  {
+    catalogId: "sigmahq-windows-powershell",
+    name: "SigmaHQ — Windows PowerShell",
+    description: "PowerShell script-block and module-logging detections.",
+    url: "https://api.github.com/repos/SigmaHQ/sigma/contents/rules/windows/powershell/powershell_script",
+    format: "sigma_github_dir",
+    licence: "DRL-1.1",
+  },
+  {
+    catalogId: "sigmahq-linux-auditd",
+    name: "SigmaHQ — Linux auditd",
+    description: "Linux auditd detections: privilege escalation, persistence and suspicious execution.",
+    url: "https://api.github.com/repos/SigmaHQ/sigma/contents/rules/linux/auditd",
+    format: "sigma_github_dir",
+    licence: "DRL-1.1",
+  },
+  {
+    catalogId: "sigmahq-cloud-aws",
+    name: "SigmaHQ — AWS CloudTrail",
+    description: "AWS CloudTrail detections: IAM abuse, key exposure and control-plane tampering.",
+    url: "https://api.github.com/repos/SigmaHQ/sigma/contents/rules/cloud/aws/cloudtrail",
+    format: "sigma_github_dir",
+    licence: "DRL-1.1",
+  },
+  {
+    catalogId: "sigmahq-web",
+    name: "SigmaHQ — Web / proxy",
+    description: "Web-server and proxy detections: exploitation attempts, webshells and suspicious user agents.",
+    url: "https://api.github.com/repos/SigmaHQ/sigma/contents/rules/web",
+    format: "sigma_github_dir",
+    licence: "DRL-1.1",
+  },
+];
+
+/** The catalogue, annotated with whether this tenant has each entry configured. */
+export async function getCatalog(tenantId: string): Promise<Array<CuratedSource & {
+  configured: boolean; isEnabled: boolean; sourceId: string | null;
+  lastPolledAt: Date | null; lastStatus: string | null; lastError: string | null;
+  rulesImported: number; autoEnableRules: boolean;
+}>> {
+  const existing = await getSources(tenantId);
+  const byUrl = new Map(existing.map((s) => [s.url, s]));
+  return CURATED_SOURCES.map((c) => {
+    const s = byUrl.get(c.url);
+    return {
+      ...c,
+      configured: Boolean(s),
+      isEnabled: s?.isEnabled === true,
+      sourceId: s?.id ?? null,
+      lastPolledAt: s?.lastPolledAt ?? null,
+      lastStatus: s?.lastStatus ?? null,
+      lastError: s?.lastError ?? null,
+      rulesImported: s?.rulesImported ?? 0,
+      autoEnableRules: s?.autoEnableRules === true,
+    };
+  });
+}
+
+/**
+ * Flip a curated source on or off for a tenant. Enabling creates the source row
+ * on first use; disabling leaves it in place so its history (last poll, import
+ * count) and any credential survive being toggled back on.
+ */
+export async function setCatalogEnabled(
+  tenantId: string, catalogId: string, isEnabled: boolean,
+): Promise<{ ok: boolean; sourceId?: string }> {
+  const entry = CURATED_SOURCES.find((c) => c.catalogId === catalogId);
+  if (!entry) return { ok: false };
+  const existing = (await getSources(tenantId)).find((s) => s.url === entry.url);
+  if (existing) {
+    await setSourceEnabled(tenantId, existing.id, isEnabled);
+    return { ok: true, sourceId: existing.id };
+  }
+  if (!isEnabled) return { ok: true }; // nothing to disable
+  const created = await addSource(tenantId, {
+    name: entry.name, url: entry.url, format: entry.format, licence: entry.licence,
+    // Imported rules still arrive DISABLED. Turning a source on subscribes to the
+    // content; it does not consent to arbitrary remote rules firing.
+    autoEnableRules: false,
+  });
+  return { ok: true, sourceId: created.id };
 }
 
 // ── Poll ─────────────────────────────────────────────────────────────────────

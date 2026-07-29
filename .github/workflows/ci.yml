@@ -671,6 +671,8 @@ jobs:
         run: npx tsx tests/investigation-report-persistence.test.ts
       - name: Detection content sources (scheduled Sigma import arrives DISABLED with source/licence provenance; source URL is SSRF-guarded on every poll; credential encrypted at rest)
         run: npx tsx tests/detection-content-hub.test.ts
+      - name: Detection content catalogue toggle (a curated source can be enabled from the UI, and the toggle can enable the SOURCE but never its rules)
+        run: npx tsx tests/detection-content-ui.test.ts
       - name: Attack-chain dedup finds the owning chain past 50 open chains (an unordered LIMIT 50 + JS scan forked a duplicate chain for an intrusion already tracked)
         run: npx tsx tests/attack-chain-dedup-lookup.test.ts
       - name: Script-capable decoy bodies default closed on upgrade (a pre-existing tenant text/html honeypot must not gain script on the shared origin when the sandbox CSP is removed)
