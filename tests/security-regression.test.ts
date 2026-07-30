@@ -7420,12 +7420,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 {
   // Five confirmed long-uptime failure modes found by an adversarial reliability
   // audit, each of which independently produces "all pages fail/blank after hours".
-  // (A1) Session store must reuse the budgeted pool, not open its own uncounted one.
+  // (A1) Session store must use a BUDGETED db.ts pool, never a `conString` (which
+  // spins up its own uncounted per-worker pg.Pool that can overflow
+  // max_connections). It now runs on the dedicated INTERACTIVE pool (still
+  // budgeted, gate #630) so the session lookup — on every authed request — is
+  // isolated from analytics main-pool contention and doesn't 500 every page under
+  // sustained ingest.
   const au = read("server/auth.ts");
-  ok(/import \{ pool \} from "\.\/db";/.test(au),
-    "auth: imports the shared budgeted pool from db");
-  ok(/new pgStore\(\{\s*pool,/.test(au) && !/new pgStore\(\{\s*conString:/.test(au),
-    "auth: session store reuses the shared pool (no uncounted per-worker pg pool that overflows max_connections)");
+  ok(/import \{ interactivePool \} from "\.\/db";/.test(au),
+    "auth: imports a budgeted db.ts pool (the dedicated interactive pool)");
+  ok(/new pgStore\(\{\s*pool: interactivePool,/.test(au) && !/new pgStore\(\{\s*conString:/.test(au),
+    "auth: session store runs on the budgeted interactive pool (no uncounted per-worker pg pool that overflows max_connections)");
   // (C1) WebSocket upgrade must guard the raw socket BEFORE the async auth window.
   const ws = read("server/websocket.ts");
   ok(/socket\.on\("error", \(\) => \{ try \{ socket\.destroy\(\); \} catch/.test(ws)
@@ -9308,6 +9313,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     ok(/try \{[\s\S]{0,120}batchLogWriter\.getStats\(\)[\s\S]{0,400}reportWorkerStats\([\s\S]{0,400}\} catch/.test(s),
       "index.ts: the worker-stats IPC report is guarded (ERR_IPC_CHANNEL_CLOSED can't kill the worker)");
   }
+}
+
+// ── 630. Session + health run on a dedicated interactive DB pool, isolated from analytics ──
+{
+  // The load test showed the session lookup (on EVERY authed request) and the
+  // /api/health DB ping share the analytics main pool; under sustained ingest
+  // that pool's query queue backs up for seconds, so a session read times out and
+  // every page 500s ("all pages failing to load") and health flaps 503. A
+  // dedicated, budgeted interactive pool keeps auth + health responsive no matter
+  // how saturated the analytics pool is (verified: auth/user + health stay <20ms
+  // under a load that pushed the main pool to multi-second latency).
+  const dbsrc = stripComments(read("server/db.ts"));
+  ok(/let INTERACTIVE_POOL_SIZE = Math\.max\(2,/.test(dbsrc),
+    "db.ts: a dedicated interactive pool size is defined (floored so it is never starved)");
+  ok(/POOL_PER_WORKER \* replicaFactor \+ COPY_POOL_SIZE \+ INTERACTIVE_POOL_SIZE/.test(dbsrc),
+    "db.ts: the interactive pool is counted in the F-001 connection budget (not an uncounted extra pool)");
+  ok(/export \{ pool, db, copyPool, replicaPool, interactivePool, interactiveDb \}/.test(dbsrc),
+    "db.ts: the interactive pool + drizzle instance are exported");
+  ok(/interactivePool\.on\?\.\("error"/.test(dbsrc),
+    "db.ts: the interactive pool has an idle-error listener (a DB restart can't crash the worker via it)");
+  // The session store uses the interactive pool, not the analytics main pool.
+  const authsrc = stripComments(read("server/auth.ts"));
+  ok(/import \{ interactivePool \} from "\.\/db"/.test(authsrc) && /pool: interactivePool/.test(authsrc),
+    "auth.ts: the session store runs on the dedicated interactive pool (isolated from analytics contention)");
+  // Health/readiness DB pings use the interactive pool.
+  const hsrc = stripComments(read("server/routes/health.ts"));
+  ok(/interactiveDb/.test(hsrc) && !/\bdb\.execute\(sql`SELECT 1`\)/.test(hsrc),
+    "health.ts: the health/readiness DB pings run on the interactive pool (probes don't flap under ingest)");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

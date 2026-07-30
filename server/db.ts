@@ -56,6 +56,18 @@ let COPY_POOL_SIZE = Math.max(
   Math.floor(parseInt(process.env.COPY_POOL_SIZE ?? "16", 10) / Math.max(1, RESOLVED_WORKER_COUNT))
 );
 
+// Dedicated INTERACTIVE pool (per worker) for latency-sensitive, short-lived
+// queries — the session-store lookup that gates EVERY authenticated request, and
+// the /api/health DB ping the supervisor/LB polls. These MUST NOT queue behind
+// the analytics/correlation queries on the main pool: under sustained ingest the
+// main pool's query queue backs up for seconds, so a shared session lookup times
+// out and every page 500s ("all pages failing to load"), and the health ping
+// flaps 503 and can trip a health-checking supervisor into restarting a healthy
+// node. Isolating these onto their own small pool keeps auth + health responsive
+// no matter how saturated the analytics pool is. Small because the queries are
+// sub-millisecond; a couple of connections per worker is plenty.
+let INTERACTIVE_POOL_SIZE = Math.max(2, parseInt(process.env.INTERACTIVE_POOL_SIZE ?? "4", 10) || 4);
+
 // ── F-001 global connection-budget clamp ────────────────────────────────────
 // The old code only LOGGED an error when the resolved cluster total exceeded the
 // server ceiling — it still opened oversubscribed pools, so a high-core host
@@ -67,12 +79,16 @@ let COPY_POOL_SIZE = Math.max(
 {
   const replicaFactor = (process.env.DATABASE_REPLICA_URL?.trim()) ? 2 : 1;
   const budget = Math.max(1, Math.floor(DB_MAX_CONNECTIONS * 0.85));
-  const resolvedTotal = () => (POOL_PER_WORKER * replicaFactor + COPY_POOL_SIZE) * RESOLVED_WORKER_COUNT;
+  const resolvedTotal = () => (POOL_PER_WORKER * replicaFactor + COPY_POOL_SIZE + INTERACTIVE_POOL_SIZE) * RESOLVED_WORKER_COUNT;
   if (resolvedTotal() > budget) {
     const scale = budget / resolvedTotal();
     POOL_PER_WORKER = Math.max(1, Math.floor(POOL_PER_WORKER * scale));
     COPY_POOL_SIZE  = Math.max(1, Math.floor(COPY_POOL_SIZE * scale));
-    dbConnLog.warn(`[DB] connection budget clamped to fit DB_MAX_CONNECTIONS=${DB_MAX_CONNECTIONS} (15% headroom → ${budget}): main ${POOL_PER_WORKER} + copy ${COPY_POOL_SIZE} per worker × ${RESOLVED_WORKER_COUNT} workers${replicaFactor > 1 ? " + replica" : ""} = ${resolvedTotal()}`);
+    // Floor the interactive pool higher (2): it must always be able to serve a
+    // session lookup + a health ping concurrently even on a tight budget — that
+    // isolation is the whole reason it exists.
+    INTERACTIVE_POOL_SIZE = Math.max(2, Math.floor(INTERACTIVE_POOL_SIZE * scale));
+    dbConnLog.warn(`[DB] connection budget clamped to fit DB_MAX_CONNECTIONS=${DB_MAX_CONNECTIONS} (15% headroom → ${budget}): main ${POOL_PER_WORKER} + copy ${COPY_POOL_SIZE} + interactive ${INTERACTIVE_POOL_SIZE} per worker × ${RESOLVED_WORKER_COUNT} workers${replicaFactor > 1 ? " + replica" : ""} = ${resolvedTotal()}`);
   }
 }
 
@@ -133,6 +149,40 @@ if (isNeon) {
   });
 }
 
+// Dedicated interactive pool + drizzle instance (session store + health ping).
+// Isolated from the analytics main pool so auth/health never queue behind
+// correlation/dashboard queries under sustained ingest. Kept small; a SHORTER
+// statement_timeout (10s) than the main pool (30s) ensures a pathological
+// interactive query can't monopolise this reserved capacity.
+let interactivePool: any;
+let interactiveDb: any;
+if (isNeon) {
+  const { Pool: NeonPool } = await import('@neondatabase/serverless');
+  const { drizzle } = await import('drizzle-orm/neon-serverless');
+  interactivePool = new NeonPool({
+    connectionString: process.env.DATABASE_URL,
+    max: INTERACTIVE_POOL_SIZE,
+    min: 1,
+    idleTimeoutMillis: IDLE_TIMEOUT,
+    connectionTimeoutMillis: 5_000,
+    statement_timeout: 10_000,
+  });
+  interactiveDb = drizzle({ client: interactivePool, schema });
+} else {
+  const { Pool: PgPool } = await import('pg');
+  const { drizzle } = await import('drizzle-orm/node-postgres');
+  interactivePool = new PgPool({
+    connectionString: process.env.DATABASE_URL,
+    options: '-c synchronous_commit=off',
+    max: INTERACTIVE_POOL_SIZE,
+    min: 1,
+    idleTimeoutMillis: IDLE_TIMEOUT,
+    connectionTimeoutMillis: 5_000,
+    statement_timeout: 10_000,
+  });
+  interactiveDb = drizzle({ client: interactivePool, schema });
+}
+
 // node-postgres emits 'error' on the Pool when an IDLE backend connection dies
 // (DB restart, failover, network reset). With no listener that surfaces as an
 // uncaughtException — and since every worker holds idle connections, a single
@@ -144,6 +194,9 @@ pool.on?.("error", (err: any) => {
 copyPool.on?.("error", (err: any) => {
   dbConnLog.error(`[DB] idle COPY client error (recovered): ${err?.message ?? String(err)}`);
 });
+interactivePool.on?.("error", (err: any) => {
+  dbConnLog.error(`[DB] idle interactive client error (recovered): ${err?.message ?? String(err)}`);
+});
 
 // Surface the combined connection budget so exhaustion is visible at boot, not
 // discovered under load. main + copy are per-worker × worker count; the replica
@@ -151,10 +204,10 @@ copyPool.on?.("error", (err: any) => {
 // total could exceed the server's max_connections.
 {
   const replicaConfigured = !!(process.env.DATABASE_REPLICA_URL?.trim());
-  const perWorker = POOL_PER_WORKER + COPY_POOL_SIZE;
+  const perWorker = POOL_PER_WORKER + COPY_POOL_SIZE + INTERACTIVE_POOL_SIZE;
   const clusterTotal = perWorker * RESOLVED_WORKER_COUNT
     + (replicaConfigured ? POOL_PER_WORKER * RESOLVED_WORKER_COUNT : 0);
-  dbConnLog.info(`[DB] connection budget: ${perWorker}/worker (main ${POOL_PER_WORKER} + copy ${COPY_POOL_SIZE}) × ${RESOLVED_WORKER_COUNT} workers${replicaConfigured ? " + replica" : ""} = ${clusterTotal} max`);
+  dbConnLog.info(`[DB] connection budget: ${perWorker}/worker (main ${POOL_PER_WORKER} + copy ${COPY_POOL_SIZE} + interactive ${INTERACTIVE_POOL_SIZE}) × ${RESOLVED_WORKER_COUNT} workers${replicaConfigured ? " + replica" : ""} = ${clusterTotal} max`);
   if (clusterTotal > DB_MAX_CONNECTIONS) {
     dbConnLog.error(`[DB] connection budget ${clusterTotal} EXCEEDS DB_MAX_CONNECTIONS=${DB_MAX_CONNECTIONS} — raise Postgres max_connections or lower DB_POOL_MAX / COPY_POOL_SIZE to avoid "remaining connection slots reserved" errors under load.`);
   }
@@ -277,7 +330,7 @@ export async function readQuery<T>(fn: (d: typeof db) => Promise<T>): Promise<T>
   );
 }
 
-export { pool, db, copyPool, replicaPool };
+export { pool, db, copyPool, replicaPool, interactivePool, interactiveDb };
 
 /**
  * Warm up the connection pool by establishing POOL_MIN connections immediately

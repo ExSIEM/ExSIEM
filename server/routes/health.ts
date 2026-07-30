@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import { createChildLogger } from "../logger";
 const healthLog = createChildLogger("health");
-import { db, isReplicaConfigured, isReplicaHealthy } from '../db';
+import { db, interactiveDb, isReplicaConfigured, isReplicaHealthy } from '../db';
 import { sql } from 'drizzle-orm';
 import { getIngestMetrics, isIngestReady, getCapacityState } from '../capacityMonitor';
 import { areRulesReady } from '../realtimePipeline';
@@ -35,9 +35,9 @@ async function getCachedModuleStatuses(): Promise<Record<string, 'ready' | 'degr
     return _moduleCache.modules;
   }
   const tableChecks = await Promise.allSettled([
-    db.execute(sql`SELECT 1 FROM information_schema.tables WHERE table_name='scheduled_reports'`),
-    db.execute(sql`SELECT 1 FROM information_schema.tables WHERE table_name='data_export_webhooks'`),
-    db.execute(sql`SELECT 1 FROM information_schema.tables WHERE table_name='threat_hunts'`),
+    interactiveDb.execute(sql`SELECT 1 FROM information_schema.tables WHERE table_name='scheduled_reports'`),
+    interactiveDb.execute(sql`SELECT 1 FROM information_schema.tables WHERE table_name='data_export_webhooks'`),
+    interactiveDb.execute(sql`SELECT 1 FROM information_schema.tables WHERE table_name='threat_hunts'`),
   ]);
   const tableExists = (result: PromiseSettledResult<any>) =>
     result.status === 'fulfilled' && (result.value?.rows?.length ?? result.value?.rowCount ?? 0) > 0;
@@ -64,7 +64,7 @@ export async function healthCheck(req: Request, res: Response) {
     
     try {
       const dbStart = Date.now();
-      await db.execute(sql`SELECT 1`);
+      await interactiveDb.execute(sql`SELECT 1`);
       dbResponseTime = Date.now() - dbStart;
     } catch (error) {
       dbStatus = 'unhealthy';
@@ -148,7 +148,7 @@ export async function healthCheck(req: Request, res: Response) {
 export async function readinessCheck(req: Request, res: Response) {
   try {
     // Test critical dependencies
-    await db.execute(sql`SELECT 1`);
+    await interactiveDb.execute(sql`SELECT 1`);
 
     // Ingest readiness: pull this node out of rotation ONLY when capacity is
     // `critical` (active loss / spool disk near full / deep queue not draining).

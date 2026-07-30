@@ -8,7 +8,7 @@ import session from "express-session";
 import type { Express, RequestHandler, Request } from "express";
 import memoize from "memoizee";
 import connectPg from "connect-pg-simple";
-import { pool } from "./db";
+import { interactivePool } from "./db";
 import { storage } from "./storage";
 import { auditLog, securityLog, performanceLog, errorLog } from "./logger";
 import { SecurityEvents, authLimiter } from "./security";
@@ -181,19 +181,21 @@ const getOidcConfig = memoize(
 
 const sessionTtl = 7 * 24 * 60 * 60 * 1000; // 1 week in ms
 const pgStore = connectPg(session);
-// Reuse the SHARED, budget-clamped main pool (server/db.ts) instead of passing
-// `conString` — with a conString, connect-pg-simple spins up its OWN pg.Pool at
-// the pg default max:10 PER WORKER, entirely invisible to the F-001 connection
-// budget. On the default 8-worker deployment that is up to 80 extra, uncounted
-// connections on top of the ~80 counted ones → ~160 attempted vs Postgres
-// max_connections=100. Under sustained authenticated load over hours the cluster
-// crosses max_connections; Postgres then refuses new backends, session lookups
-// and read queries fail, and pages return zeros / hang / 401 — while the db.ts
-// budget log still says "80 ≤ 100, OK". Sharing the pool keeps every connection
-// inside the budget. Every authenticated request already hits this pool for its
-// session, so there is no new contention — just correct accounting.
+// Use the dedicated INTERACTIVE pool (server/db.ts), NOT a `conString` and NOT
+// the analytics main pool. Two reasons:
+//   1. A `conString` makes connect-pg-simple spin up its OWN uncounted pg.Pool
+//      (pg default max:10/worker), invisible to the F-001 budget → the cluster
+//      can silently exceed Postgres max_connections. The interactive pool IS in
+//      the budget, so accounting stays correct.
+//   2. The session lookup runs on EVERY authenticated request. On the shared
+//      main pool it queues behind correlation/dashboard/analytics queries, so
+//      under sustained ingest a session read hits connectionTimeoutMillis and
+//      every page 500s ("all pages failing to load") — the exact load-test
+//      symptom. The interactive pool is reserved for these short, hot queries
+//      (+ the health ping), so auth stays responsive no matter how saturated the
+//      analytics pool is.
 const globalSessionStore = new pgStore({
-  pool,
+  pool: interactivePool,
   createTableIfMissing: true,
   ttl: sessionTtl / 1000,        // connect-pg-simple expects seconds
   pruneSessionInterval: 3600,    // prune expired rows every hour (seconds)
