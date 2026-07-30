@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.691.0] - 2026-07-30
+
+### Performance — dedicated interactive DB pool isolates session + health from analytics contention
+Follow-up to the 2.688.0 load-test round. That round removed the hangs, leaks, heap-recycles and worker-deaths; the remaining symptom was that under *sustained* high-EPS ingest, DB-backed pages still degraded because the session store and health ping shared the analytics main pool.
+
+- **The session lookup gates every authenticated request, and shared the contended main pool.** Under sustained ingest the main pool's query queue backs up for seconds (correlation, threshold, offense, dashboard queries), so the per-request session read hit `connectionTimeoutMillis` and returned 500/401 — i.e. **every page failed to load** — while `/api/health`'s DB ping flapped 503 (which can trip a health-checking supervisor into restarting a healthy node). Diagnostic from the load test: a DB-free `/api/liveness` stayed at single-digit ms throughout, isolating the fault to DB-pool access, not the event loop.
+- **Added a dedicated, budgeted interactive pool** (`server/db.ts`): `INTERACTIVE_POOL_SIZE` per worker (default 4, floored at 2 through the F-001 budget clamp so it is never starved), **counted in the connection budget** so it cannot silently overflow `max_connections` (unlike a `conString`-spawned pool). Exposes `interactivePool` (raw pg/neon) and `interactiveDb` (drizzle), with a 10 s `statement_timeout` and an idle-error listener.
+- **Wired the latency-sensitive, short-lived queries onto it:** the session store (`server/auth.ts`, `connect-pg-simple`) and the health/readiness DB pings (`server/routes/health.ts`). Everything else — analytics, correlation, dashboards — still uses the main pool.
+
+### Verified
+- **Live** under the same load that pushed the analytics main pool to multi-second latency (4-worker cluster, default `DB_POOL_MAX=50`, ~540 accepted EPS): session-authenticated `/api/auth/user` stayed **6–19 ms** and `/api/health` **2–4 ms**; health went **0/6 → 6/6** returning 200. Heavy analytics dashboards still take time under peak ingest — they legitimately use the main pool — but no longer lock out auth or light authenticated pages.
+- New gate invariant **#630** (interactive pool defined + budget-counted + exported + idle-error-guarded; session store and health pings run on it); the prior auth-pool invariants were updated to the new design. Security gate **1454/0**; `tsc --noEmit` clean; smoke **13,938/0**.
+
+
 ## [2.690.0] - 2026-07-30
 
 Round 407 — three runtime-weighted lanes (Go processor/agent parsing, reference-sets/suppression/saved-searches/hunt, provisioning/tenant/quota/licensing). One more static-review-resistant defect fixed (HIGH); the ref-set and provisioning lanes came back clean and were codified as behavioral regressions. Each fix has a revert-fails test.
