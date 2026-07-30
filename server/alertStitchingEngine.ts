@@ -141,8 +141,13 @@ function calculateSmartScore(factors: SmartScoreFactors): number {
   // IOC density (0-10 points)
   score += Math.min(10, factors.iocDensity * 5);
 
-  // Time compression — many events in short window (0-5 points)
-  score += Math.min(5, factors.timeCompression * 2.5);
+  // Time compression — many events in short window (0-5 points). timeCompression is
+  // normalized to [0,1] by contract (see SmartScoreFactors), so the multiplier must be
+  // 5 for a maximally-compressed burst to span the documented 0-5 band and reach the
+  // Math.min(5, …) cap. A 2.5 multiplier capped the factor at 2.5 (making the min(5)
+  // clamp unreachable dead code) — every OTHER factor's multiplier is calibrated to hit
+  // its min() cap, so rapid burst incidents were the sole factor scored at half weight.
+  score += Math.min(5, factors.timeCompression * 5);
 
   // Tactic breadth bonus — multiple tactics indicate sophisticated attack (0-5 points)
   if (factors.distinctTacticCount && factors.distinctTacticCount > 2) {

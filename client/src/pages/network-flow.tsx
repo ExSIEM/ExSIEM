@@ -1,6 +1,6 @@
 import { useState, useCallback } from "react";
 import { ThreatWorldMap } from "@/components/ThreatWorldMap";
-import { RoleGuard } from "@/components/RoleGuard";
+import { RoleGuard, AdminOnly } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -323,16 +323,25 @@ export default function NetworkFlowPage() {
                 <RefreshCw className="h-4 w-4 mr-2" />
                 Refresh
               </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className="text-red-600 border-red-200 hover:bg-red-50"
-                onClick={() => deleteMutation.mutate(30)}
-                disabled={deleteMutation.isPending}
-              >
-                {deleteMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-                Purge &gt;30d
-              </Button>
+              {/* Purging flow records is admin-only server-side (DELETE
+                  /api/netflow/flows rejects non-admins with 403 "Admin access
+                  required to delete flow records"). The page itself is
+                  analyst-visible, so gate JUST this destructive control to
+                  admins — otherwise every analyst/content-developer saw a Purge
+                  button that 403'd on click. Mirrors the admin-only destructive
+                  actions on the dark-web page. */}
+              <AdminOnly>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="text-red-600 border-red-200 hover:bg-red-50"
+                  onClick={() => deleteMutation.mutate(30)}
+                  disabled={deleteMutation.isPending}
+                >
+                  {deleteMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
+                  Purge &gt;30d
+                </Button>
+              </AdminOnly>
             </div>
           </div>
 

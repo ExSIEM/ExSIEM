@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.689.0] - 2026-07-30
+
+Round 406 — three runtime-weighted lanes (incident/offense/case lifecycle correctness, client React contract/role-guard drift, cloud connector + EDR poller correctness). Three static-review-resistant defects fixed (2 HIGH data/scoring, 1 access-control UX), each with a revert-fails test.
+
+### Fixed — data loss: Duo auth-log poller skipped older events at the page cap (`server/edrCollectors.ts`)
+
+`pollDuo` caps each poll at `limit=1000` and advances its cursor to the max `isotimestamp` of the returned page. But Duo's Admin API v2 `/admin/v2/logs/authentication` **defaults to `sort=ts:desc` (newest-first)** and the poller requested no sort — so when a poll window holds more than 1000 auth events (routine for a large tenant at the 120s default), Duo returns only the **newest** 1000, the watermark leaps to ~now, and the next poll's `mintime` **skips every older, un-returned event** — permanent silent loss of MFA/auth evidence. Every sibling capped poller forces ascending order for exactly this reason (CrowdStrike `created_timestamp.asc`, Okta `sortOrder=ASCENDING`, Splunk `| sort _time`, …); Duo was the lone capped poller missing it. Fix: append `sort=ts%3Aasc` (kept alphabetically after `mintime` so Duo's RFC-3986 signed-param HMAC canonicalization — pinned by security-regression #160 — still holds) so the cap returns the OLDEST 1000 and the window drains over successive polls; also added the page-cap warning the siblings emit.
+
+**Test:** `tests/duo-poll-ascending-sort.test.ts` — 6 assertions (outgoing request forces `sort=ts:asc`, signed params stay alphabetically ordered, mapping/cursor intact). Reverting the sort suffix fails. `edr-collectors-mock` 116/0 unchanged.
+
+### Fixed — scoring: SmartScore `timeCompression` factor weighted at half its band (`server/alertStitchingEngine.ts`)
+
+`calculateSmartScore` scored `timeCompression` — a `[0,1]`-normalized factor (producer `Math.min(1, alertsPerMinute / 10)`) — as `Math.min(5, factors.timeCompression * 2.5)`, so with the input capped at 1 its contribution maxed at **2.5**, making the documented "0-5 points" band and the `Math.min(5, …)` clamp unreachable. Every other factor's multiplier is calibrated to reach its cap; `timeCompression` was the sole outlier. A maximally time-compressed incident — an aggressive burst of ~10+ alerts/min, exactly what this factor exists to surface — earned only 2.5 of the intended 5 points, systematically under-scoring and under-prioritizing fast-moving offenses. Fix: `* 2.5` → `* 5` (input already clamped, so the clamp remains a correct defensive bound).
+
+**Test:** `tests/smartscore-timecompression-band.test.ts` — 3 assertions isolating the factor (`timeCompression` 0 vs 1, other terms exact) assert the delta equals the full 5-point band. Reverting to `* 2.5` yields delta 3 and fails 2/3. `smoke` SmartScore range assertions unchanged.
+
+### Fixed — access-control drift: netflow purge button shown to roles the server rejects (`client/src/pages/network-flow.tsx`)
+
+The red "Purge >30d" button (`DELETE /api/netflow/flows`) rendered unconditionally inside a page gated only to `RoleGuard minimum="analyst"`, but the server route rejects any non-`admin`/`superadmin` caller with `403 "Admin access required"`. So every analyst / content_developer saw a prominent destructive control that always 403s — inconsistent with the codebase's own norm (the dark-web page wraps its admin-only destructive actions in `<AdminOnly>`). Fix: wrapped just the purge button in `<AdminOnly>`, mirroring the dark-web pattern; the read-only analysis page stays analyst-visible.
+
+**Test:** `tests/netflow-purge-admin-guard.test.ts` — 7 source-invariant assertions pinning both sides (server keeps purge admin-only; client encloses the button in `<AdminOnly>`). Removing the wrapper fails 2/7.
+
+Security-regression gate **1448/0**; `tsc --noEmit` clean. Rebased onto `origin/main` 2.688.0 (parallel session advanced 2.687→2.688; no source overlap).
+
 ## [2.688.0] - 2026-07-30
 
 ### Fixed — backend reliability & performance under sustained ingest ("services dying/hanging" after install)

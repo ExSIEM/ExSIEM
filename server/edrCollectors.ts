@@ -1022,10 +1022,26 @@ export async function pollDuo(c: EdrCollector): Promise<{ events: BatchLogEntry[
   const path = "/admin/v2/logs/authentication";
   // Duo's Admin API canonicalization sorts the query params alphabetically by key
   // before building the signed string (and re-sorts server-side to verify). The params
-  // must therefore be in sorted order — "limit" before "mintime" — in BOTH the signed
+  // must therefore be in sorted order — "limit" < "mintime" < "sort" — in BOTH the signed
   // canonical string and the request URL, or every poll fails signature verification
   // (401) and the Duo auth-log collector ingests nothing.
-  const params = `limit=1000&mintime=${mintimeMs}`;
+  //
+  // sort=ts:asc is REQUIRED for the limit=1000 page cap to drain without loss. Duo's
+  // authentication-log endpoint DEFAULTS to sort=ts:desc (NEWEST-first); left at the
+  // default, a poll window holding >1000 auth events returns only the newest 1000, the
+  // watermark below (advanceWatermark → max isotimestamp) leaps to ~now, and the next
+  // poll's mintime skips every older un-returned event — permanent silent loss of Duo
+  // MFA/auth evidence on a busy tenant (a large org easily exceeds 1000 auths per
+  // poll interval). Ascending order makes the cap return the OLDEST 1000 so the window
+  // drains over successive polls — mirroring every sibling poller that has a page cap
+  // (CrowdStrike created_timestamp.asc, Okta sortOrder=ASCENDING, Splunk `| sort _time`,
+  // Elastic @timestamp asc, …). The ':' is percent-encoded (ts%3Aasc) so the signed
+  // canonical string and the request URL both carry Duo's own RFC-3986 param encoding.
+  // NOTE: kept as `limit=1000&mintime=${mintimeMs}` + the sort suffix (not one
+  // literal) so the alphabetical limit<mintime<sort ordering the signer relies on
+  // stays obvious and verifiable; the concatenation yields exactly
+  // "limit=1000&mintime=<ms>&sort=ts%3Aasc".
+  const params = `limit=1000&mintime=${mintimeMs}` + `&sort=ts%3Aasc`;
   const canon  = [date, "GET", host.replace(/^https?:\/\//, ""), path, params].join("\n");
   const sig    = crypto.createHmac("sha1", skey).update(canon).digest("hex");
   const authHeader = `Basic ${Buffer.from(`${ikey}:${sig}`).toString("base64")}`;
@@ -1039,6 +1055,13 @@ export async function pollDuo(c: EdrCollector): Promise<{ events: BatchLogEntry[
   const data = await res.json() as { response?: { authlogs?: Record<string, unknown>[] } };
   const logs = data?.response?.authlogs ?? [];
   if (logs.length === 0) return { events: [], cursor: cursor(c) }; // keep the watermark; advancing to now() drops late-arriving events
+  if (logs.length >= 1000) {
+    // Page cap hit: the window held ≥1000 auth events. With the ascending sort
+    // (sort=ts:asc, set above) the watermark = the 1000th-OLDEST timestamp and the
+    // window drains over successive polls with no gap; surface it so a persistent
+    // backlog (or an accidental revert to Duo's ts:desc default) is never invisible.
+    log.warn(`Duo poll for collector ${c.id} hit the 1000-record page cap — window draining over successive polls (ascending sort); shorten the poll interval if the backlog persists.`);
+  }
 
   let newCursor = mintime;
   const events: BatchLogEntry[] = logs.map((entry) => {
