@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.684.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.685.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.685.0) — the first-time-user journey is now driven in a real browser, on a virgin install.** `first visit → INITIAL SETUP → create the first admin → dashboard`, end to end. It exists because a fresh install was **unusable while every unit test and the installer's own 75-check self-verification passed**: two reload loops threw the page away ~1.4×/second with **zero JavaScript errors**, and before that a stale bundle served a licence screen no key could satisfy. Both needed a **real browser across multiple document loads** to be visible at all, so the headline assertion is that the first visit produces **exactly one document load** — counted in `sessionStorage`, which survives a reload. That number is what separates "the app rendered" from "the app rendered and was discarded 25 times". 11 assertions covering the load count, visible content, no licence copy pre-auth, first-admin creation, reaching the dashboard, and zero JS errors / 5xx. It **refuses to pass on a non-virgin database** rather than report a green it did not earn. Gate 1440/0. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.684.0) — the whole UI was a blank white page: two reload loops, plus a cache header that made them unfixable.** A fresh install rendered nothing while the backend was healthy (`/api/health` 200, installer self-check 75/75). Reproduced in a real browser against the real build: the page reloaded **~1.4×/second, unbounded, with zero JavaScript errors** — React mounted and rendered every time, and the reload discarded it *and the console* before anything was visible. **Two loops, one mistake:** a guard that the reload it bounds destroys. `register-sw.js` reloaded on `controllerchange` behind a page-scoped `var` (erased by the reload; and `controllerchange` fires on the first `clients.claim()`, which is not a version change) — that auto-reload is now **removed**, not guarded, since every guard for it is self-referential and it only ever saved one manual refresh. `lazyWithReload`'s boolean guard was cleared by any **successful** import, so a success/failure pair looped forever; it is now a count that only grows, and past the budget the error reaches the ErrorBoundary. **And why it was unrecoverable:** `/register-sw.js` and `/sw.js` were served `immutable, max-age=1y` despite not being content-hashed, so a browser pinned the broken bootstrap for a year and no deploy could replace it. **25+ loads and climbing before, 1 after.** Gate 1440/0. See [CHANGELOG.md](CHANGELOG.md).
 

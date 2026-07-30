@@ -3,6 +3,25 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.685.0] - 2026-07-30
+
+### Added (the first-time-user journey is now driven in a real browser, on a virgin install)
+Every other test in this repository checks a part. This one asks the only question a new user asks — *I installed it, does it work?* — and walks the path an operator actually walks:
+
+```
+first visit → INITIAL SETUP → create the first admin → the dashboard
+```
+
+It exists because a fresh install was **unusable while every unit test and the installer's own 75-check self-verification passed**. Two reload loops reloaded the page ~1.4 times a second, forever, with **zero JavaScript errors**: React rendered every time, and the reload discarded it — and the console with it. Before that, a stale bundle served a licence screen no key could satisfy. Both were invisible to source-level tests because both needed a **real browser across multiple document loads** to appear at all.
+
+So the headline assertion is that the first visit produces **exactly one document load**, counted in `sessionStorage` (which survives a reload). That single number is what distinguishes *"the app rendered"* from *"the app rendered and was thrown away 25 times"*.
+
+**11 assertions:** one document load; the app renders visible content; no licence/activation copy anywhere in the pre-auth path; the first admin can actually be created; the authenticated app reaches the dashboard; and no uncaught JS errors or 5xx responses throughout.
+
+It **refuses to pass on a database that already has an admin** — `/api/auth/setup-status` is checked first, and a non-virgin install exits 2 with an explanation, so it can never report a green it did not earn.
+
+**Verified against a fresh database and the real production build: 11/11**, one document load, `INITIAL SETUP` → dashboard, zero errors. Registered in the `http-integration` job ahead of `integration-http`, which consumes first-user registration. Gate **1440/0**.
+
 ## [2.684.0] - 2026-07-30
 
 ### Fixed (the whole UI was a blank white page — two reload loops, and a cache header that made them unfixable)
