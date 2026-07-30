@@ -784,6 +784,25 @@ jobs:
         run: npx tsx tests/fresh-install-no-license.test.ts
         env:
           FRESH_INSTALL_REQUIRE_BUILD: "1"
+      - name: 'First-run journey in a real browser (virgin install → INITIAL SETUP → first admin → dashboard; asserts exactly ONE document load, because two reload loops once made this a blank page with zero JS errors)'
+        run: |
+          set -e
+          npx playwright install --with-deps chromium >/dev/null 2>&1 || true
+          PORT=5210 node dist/index.js > firstrun-server.log 2>&1 &
+          SRV=$!
+          for i in $(seq 1 60); do
+            curl -sf -o /dev/null http://127.0.0.1:5210/api/health && break
+            sleep 2
+          done
+          set +e
+          node tests/first-run-journey.mjs http://127.0.0.1:5210
+          RC=$?
+          set -e
+          kill "$SRV" 2>/dev/null || true
+          if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -60 firstrun-server.log; fi
+          exit "$RC"
+        env:
+          PORT: "5210"
       - name: HTTP integration (boots dist/index.js, drives it over HTTP)
         run: npx tsx tests/integration-http.test.ts
       - name: API coverage (boots server, sweeps every GET endpoint + CRUD smoke)

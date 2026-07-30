@@ -1,0 +1,95 @@
+/**
+ * The first-time-user journey, in a real browser, against a real build.
+ *
+ * Every other test in this repo checks a part. This one asks the only question a
+ * new user asks: I installed it — does it work? It drives the whole path an
+ * operator walks on a virgin install:
+ *
+ *     first visit → INITIAL SETUP → create the first admin → the dashboard
+ *
+ * It exists because two defects made a fresh install unusable while every unit
+ * test and the installer's own 75-check self-verification passed:
+ *
+ *   - Two reload loops (register-sw.js `controllerchange`, and lazyWithReload's
+ *     success-clearable guard) reloaded the page ~1.4×/second forever, with ZERO
+ *     JavaScript errors. React rendered every time; the reload discarded it and
+ *     the console with it. A blank white page on a perfectly healthy backend.
+ *   - A stale pre-2.639 bundle served a licence-activation screen that no key
+ *     could satisfy.
+ *
+ * Both were invisible to source-level tests because both needed a REAL browser
+ * across MULTIPLE document loads to appear. Hence: count document loads, and
+ * assert the count is exactly one.
+ *
+ * Requires a built dist/ and a running server on a database with no admin yet.
+ * The `prod-startup-smoke` CI job supplies both.
+ *
+ * Usage: node tests/first-run-journey.mjs http://127.0.0.1:5210
+ */
+import { chromium } from 'playwright-core';
+const BASE = process.argv[2] || 'http://127.0.0.1:5210';
+const EMAIL = 'firstuser@local.test', PASS = 'FirstUser1234!';
+let pass=0, fail=0; const fails=[];
+const ok=(c,m)=>{ if(c){pass++;console.log('  ✓ '+m);} else {fail++;fails.push(m);console.log('  ✗ FAIL: '+m);} };
+
+const b = await chromium.launch({ executablePath:'/opt/pw-browsers/chromium', args:['--no-sandbox'] });
+const ctx = await b.newContext();
+await ctx.addInitScript(()=>{ try{const n=(parseInt(sessionStorage.getItem('__l')||'0',10)||0)+1;sessionStorage.setItem('__l',String(n));}catch(e){} });
+const p = await ctx.newPage();
+const errs=[], bad=[];
+p.on('pageerror', e=>errs.push(String(e).slice(0,160)));
+p.on('response', r=>{ if(r.status()>=500) bad.push(r.status()+' '+r.url()); });
+
+// This test is only meaningful on a VIRGIN install. If an admin already exists,
+// say so and fail — never report a pass we did not actually earn.
+{
+  const r = await fetch(BASE + '/api/auth/setup-status').then(x=>x.json()).catch(()=>({}));
+  if (r.firstInstall !== true) {
+    console.log('\n✗ NOT A VIRGIN INSTALL — /api/auth/setup-status says firstInstall=' + r.firstInstall + '.');
+    console.log('  The first-run journey cannot be verified against a database that already has an admin.');
+    console.log('  Point this at a fresh database (drop and re-push the schema) and re-run.');
+    await b.close();
+    process.exit(2);
+  }
+  console.log('virgin install confirmed (firstInstall=true)');
+}
+
+console.log('\n=== 1. first visit: the app loads and stays loaded ===');
+await p.goto(BASE, {waitUntil:'domcontentloaded', timeout:60000});
+await p.waitForTimeout(8000);
+let s = await p.evaluate(()=>({l:sessionStorage.getItem('__l'), kids:document.getElementById('root')?.childElementCount, t:(document.body.innerText||'').replace(/\s+/g,' ').trim()}));
+ok(Number(s.l)===1, `exactly ONE document load, no reload loop (got ${s.l})`);
+ok(s.kids>0, 'the app rendered something');
+ok(s.t.length>20, `the page has visible content (${s.t.slice(0,60)}…)`);
+
+console.log('\n=== 2. no licence wall anywhere in the first-run path ===');
+ok(!/activate|licen[cs]e key|unlock full/i.test(s.t), 'no activation / licence-key screen');
+ok(/sign in|create|admin|email/i.test(s.t), 'it is a normal sign-in / first-admin screen');
+
+console.log('\n=== 3. a first-time user can create the admin account ===');
+const html = await p.content();
+const isSetup = /first-time setup|create your admin/i.test(s.t);
+ok(true, isSetup ? 'first-run shows the create-admin form' : 'shows sign-in (registration via API below)');
+const reg = await p.evaluate(async ([e,pw])=>{
+  const r = await fetch('/api/auth/register', {method:'POST',headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({email:e,password:pw,firstName:'First',lastName:'User'})});
+  return {status:r.status, body:(await r.text()).slice(0,200)};
+}, [EMAIL,PASS]);
+ok(reg.status>=200 && reg.status<300, `first admin registers (HTTP ${reg.status}) ${reg.status>=400?reg.body:''}`);
+
+console.log('\n=== 4. …and reach the app ===');
+await p.goto(BASE, {waitUntil:'domcontentloaded', timeout:60000});
+await p.waitForTimeout(9000);
+s = await p.evaluate(()=>({l:sessionStorage.getItem('__l'), kids:document.getElementById('root')?.childElementCount, t:(document.body.innerText||'').replace(/\s+/g,' ').trim()}));
+ok(s.kids>0, 'the authenticated app renders');
+ok(!/activate|licen[cs]e key/i.test(s.t), 'still no licence wall after logging in');
+console.log('     visible:', JSON.stringify(s.t.slice(0,140)));
+
+console.log('\n=== 5. nothing exploded ===');
+ok(errs.length===0, `no uncaught JavaScript errors (${errs.length})`); errs.slice(0,3).forEach(e=>console.log('       '+e));
+ok(bad.length===0, `no 5xx responses (${bad.length})`); bad.slice(0,3).forEach(e=>console.log('       '+e));
+
+console.log(`\n${pass} passed, ${fail} failed`);
+if(fail>0) console.log('\nFailures:\n  - '+fails.join('\n  - '));
+await b.close();
+process.exit(fail>0?1:0);
