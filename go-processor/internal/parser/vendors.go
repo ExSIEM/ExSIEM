@@ -50,7 +50,37 @@ var (
 	reRtFlow     = regexp.MustCompile(`RT_FLOW[_-](\w+).*?(\d+\.\d+\.\d+\.\d+)/(\d+)->(\d+\.\d+\.\d+\.\d+)/(\d+)`)
 	reKVQuoted   = regexp.MustCompile(`(\w+)=(?:"([^"]*)"|(\S+))`)
 	reMerakiPair = regexp.MustCompile(`\bsrc=(\d{1,3}(?:\.\d{1,3}){3})(?::(\d+))?\s.*?\bdst=(\d{1,3}(?:\.\d{1,3}){3})(?::(\d+))?`)
+
+	// reProcSep splits a syslog process tag into its constituent tokens
+	// (systemd-logind → "systemd","logind") for the auth-daemon allowlist below.
+	reProcSep = regexp.MustCompile(`[^a-z0-9]+`)
 )
+
+// authProcSet is the set of syslog process tags whose events parseAuthLogLine
+// claims. It is matched against the tag's TOKENS (split on separators) rather
+// than as raw substrings: the old strings.Contains(proc,"login") / Contains
+// (proc,"su") also fired for a DISTINCT VENDOR whose tag merely ends in an auth
+// word — OneLogin's "onelogin:" tag contains "login", so its key=value SSO line
+// ("event_type=user_locked_out user_name=jdoe ipaddr=203.0.113.40 …") was
+// mis-claimed as generic authlog with EVERY identity field DROPPED (the Node
+// onelogin-syslog parser keeps user=jdoe + the IP). Because a claim suppresses
+// the punt to the Node vendor chain, those fields were lost for good, and the
+// event was mis-leveled/mis-categorized. Token matching keeps every genuine
+// auth daemon (sshd, sudo, su, login, systemd-logind, CRON/crond, pam) while a
+// glued vendor name like "onelogin" no longer matches and is punted instead.
+var authProcSet = map[string]bool{
+	"sshd": true, "sudo": true, "su": true, "login": true, "logind": true,
+	"pam": true, "systemd": true, "cron": true, "crond": true,
+}
+
+func isAuthProc(proc string) bool {
+	for _, tok := range reProcSep.Split(strings.ToLower(proc), -1) {
+		if authProcSet[tok] {
+			return true
+		}
+	}
+	return false
+}
 
 // parseVendorLine tries the ported vendor formats in order. Called from
 // Parse() after the structural formats (CEF/LEEF/JSON/syslog) have declined.
@@ -178,11 +208,7 @@ func parseAuthLogLine(line string) *ParsedLog {
 		return nil
 	}
 	host, proc, body := m[1], strings.TrimRight(m[2], ":"), m[3]
-	lp := strings.ToLower(proc)
-	if !strings.Contains(lp, "sshd") && !strings.Contains(lp, "sudo") &&
-		!strings.Contains(lp, "su") && !strings.Contains(lp, "login") &&
-		!strings.Contains(lp, "pam") && !strings.Contains(lp, "systemd") &&
-		!strings.Contains(lp, "cron") {
+	if !isAuthProc(proc) {
 		return nil
 	}
 	failed := regexp.MustCompile(`(?i)fail|invalid|error|denied`).MatchString(body)

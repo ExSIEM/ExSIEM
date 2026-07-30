@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.690.0] - 2026-07-30
+
+Round 407 — three runtime-weighted lanes (Go processor/agent parsing, reference-sets/suppression/saved-searches/hunt, provisioning/tenant/quota/licensing). One more static-review-resistant defect fixed (HIGH); the ref-set and provisioning lanes came back clean and were codified as behavioral regressions. Each fix has a revert-fails test.
+
+### Fixed — detection blind spot: Go auth parser over-claimed OneLogin SSO lines, dropping their identity fields (`go-processor/internal/parser/vendors.go`)
+
+`parseAuthLogLine`'s process allowlist gated on `strings.Contains(lp, "login")` (and `Contains(lp, "su")`). A OneLogin syslog line — `… onelogin: event_type=user_locked_out user_name=jdoe ipaddr=203.0.113.40 …` — has the process tag `onelogin`, which **contains the substring `login`**, so the Go auth parser **claimed** the SSO line as `authlog`. Its auth regexes don't understand OneLogin's `key=value` format, so it extracted nothing (`user=""`, `sourceIP=""`, wrong category/action) — and because a Go claim **suppresses the punt** to the Node vendor chain, `user=jdoe` and `sourceIp=203.0.113.40` were lost for good (the Node `onelogin-syslog` parser extracts both). Fix: replaced the substring allowlist with token-boundary matching — `isAuthProc` splits the process tag on separators (`systemd-logind` → `systemd`,`logind`) and matches whole tokens against `{sshd,sudo,su,login,logind,pam,systemd,cron,crond}`, so genuine auth daemons (incl. compound tags) still claim while a glued vendor name like `onelogin` no longer does. The change is strictly stricter (claims a subset), so punting is always parity-safe.
+
+**Test:** `go-processor/internal/parser/vendors_test.go` — `TestOneLoginNotMisclaimedAsAuthlog` (the OneLogin line must punt, not be claimed) + `TestAuthDaemonCompoundTagsStillClaimed` (`systemd-logind`/`crond` still claimed). Reverting `isAuthProc` to the substring logic reproduces the bug (`parserUsed=authlog`, empty user/IP) and fails. Parity harness over the 685-line corpus: 0 identity violations.
+
+### Verified clean — reference-sets / suppression / saved-searches / hunt-workbench
+
+Verified `referenceSetHas` (exact, case-folded, tenant-isolated `Set.has`); proved the compiled `in_referenceset`/`not_in_referenceset` operators (rule-tenant) and the interpreted `evaluateCondition` (log-tenant) can never diverge (the match loop gates `rule.tenantId === log.tenantId`); suppression fail-open + ReDoS-reject + `MAX_SUPPRESS_HOURS`; saved-search/hunt threshold clamps, atomic cluster claim, and all 6 cron presets. No defect.
+
+**Test:** `tests/reference-set-exact-match-guard.test.ts` — 13 assertions locking exact-match (a member `203.0.113.9` must NOT match `203.0.113.90` / prefix / superstring via both `referenceSetHas` and the compiled operator; case-fold bounded to case; `not_in_referenceset` null-inclusive + exact). No product change.
+
+### Verified clean — provisioning / tenant / quota / licensing
+
+Verified EXS2 Ed25519 license verify is byte-consistent with the minter (signs the base64url payload), expiry-rejecting, no hardcoded/bypass key (README "no key needed" holds); quota boundaries correct (allow exactly `limit`, shed at `limit+1`; `limit===0` = trusted-unlimited bypass) across tenant/AI/source/API-key/notification limiters, each correctly tenant-keyed; provisioning rejects negative quotas on create+patch. No defect.
+
+**Test:** `tests/tenant-quota-unlimited-bypass.test.ts` (live PG) — 6 assertions locking the `api_quota_per_minute = 0` trusted-internal never-429 bypass end-to-end through the real middleware, plus the positive-limit boundary and per-tenant isolation. No product change.
+
+Security-regression gate **1448/0**; `tsc --noEmit` clean; `go build ./...` + `go test ./...` clean.
+
 ## [2.689.0] - 2026-07-30
 
 Round 406 — three runtime-weighted lanes (incident/offense/case lifecycle correctness, client React contract/role-guard drift, cloud connector + EDR poller correctness). Three static-review-resistant defects fixed (2 HIGH data/scoring, 1 access-control UX), each with a revert-fails test.

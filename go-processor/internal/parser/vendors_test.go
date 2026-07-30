@@ -103,3 +103,38 @@ func TestUnknownStillPunts(t *testing.T) {
 		t.Fatalf("expected raw (punt), got %q", p.ParserUsed)
 	}
 }
+
+// The auth-log parser's process allowlist must match auth DAEMONS, not any
+// vendor whose syslog tag merely CONTAINS an auth word. OneLogin's SSO events
+// carry the tag "onelogin:", which contains the substring "login" — the old
+// strings.Contains allowlist mis-claimed the line as generic authlog, DROPPING
+// user=jdoe and ipaddr=203.0.113.40 (which the Node onelogin-syslog parser
+// keeps) and mis-leveling it. A claim suppresses the punt to the Node vendor
+// chain, so those identity fields were lost for good. The line must PUNT (raw)
+// so the Node chain claims it.
+func TestOneLoginNotMisclaimedAsAuthlog(t *testing.T) {
+	line := "Jul 21 12:10:33 sso01 onelogin: event_type=user_locked_out user_name=jdoe ipaddr=203.0.113.40 app_name=Workday notes=too_many_failed_attempts"
+	p := Parse(line)
+	if p.ParserUsed == "authlog" {
+		t.Fatalf("onelogin SSO line mis-claimed as authlog (should punt to Node vendor chain); got parserUsed=%q level=%q user=%q sourceIP=%q",
+			p.ParserUsed, p.Level, p.User, p.SourceIP)
+	}
+	if p.ParserUsed != "raw" {
+		t.Errorf("expected raw (punt), got parserUsed=%q", p.ParserUsed)
+	}
+}
+
+// Guard the token-boundary allowlist against the inverse regression: genuine
+// auth daemons whose tag is a compound token (systemd-logind, crond) must STILL
+// be claimed — token splitting on separators keeps them while rejecting glued
+// vendor names like "onelogin".
+func TestAuthDaemonCompoundTagsStillClaimed(t *testing.T) {
+	for _, line := range []string{
+		"Oct 15 14:22:31 web01 systemd-logind[1]: New session 42 of user root.",
+		"Oct 15 14:25:01 web01 crond[24600]: (root) CMD (/usr/local/bin/backup.sh)",
+	} {
+		if p := Parse(line); p.ParserUsed != "authlog" {
+			t.Errorf("auth daemon line not claimed as authlog: %q → parserUsed=%q", line, p.ParserUsed)
+		}
+	}
+}
