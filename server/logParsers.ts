@@ -51023,7 +51023,14 @@ function parseSophosXG(line: string): NormalizedLog | null {
     || line.match(/\bdestinationip=([0-9a-fA-F.:]+)/i)?.[1];
   const dstPort = line.match(/\bdst_port=(\d+)/)?.[1] || line.match(/\bdstport=(\d+)/)?.[1];
   const proto = line.match(/\bprotocol="?(\w+)"?/i)?.[1] || line.match(/\bproto="?(\w+)"?/i)?.[1];
-  const user = line.match(/\buser(?:name)?="?([^"\s]+)"?/i)?.[1];
+  // Sophos XG/SFOS emits the authenticated user as `user_name=` (with the
+  // underscore) across firewall, web-filter, and auth logs — e.g.
+  //   ... fw_rule_id=12 user_name="john.doe" user_gp="Sales" ...
+  // The prior `user(?:name)?=` alternation matched `user=`/`username=` but NOT
+  // the real `user_name=` field, so every authenticated Sophos XG event lost
+  // its user attribution. Accept the optional underscore; `user_gp=` etc. still
+  // don't match (they lack the `name`/`=` that follows).
+  const user = line.match(/\buser(?:_?name)?="?([^"\s]+)"?/i)?.[1];
   const sigMsg = line.match(/\bsignature_msg="([^"]+)"/)?.[1];
   const msg = line.match(/\bmessage="([^"]+)"/)?.[1]
     || (sigMsg ? `${logType || "event"} ${action || ""}: ${sigMsg}` : `${logType || "event"} ${action || ""}`);

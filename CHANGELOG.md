@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.692.0] - 2026-07-30
+
+Round 408 — three runtime-weighted lanes (correlation/Sigma engine matching, data-export/forensics/backup integrity, log-parser corpus round 2). Two more static-review-resistant HIGH detection blind spots fixed; the correlation/Sigma lane came back clean and was codified with a 38-assertion regression net. Each fix has a revert-fails test.
+
+### Fixed — export mislabel + silent downgrade: OCSF export leveled every warning as "Unknown" (`server/ocsf.ts`)
+
+`autoLogNormalizer.normalizeLevel` collapses every warning-class event (WARN/WARNING, HTTP 4xx, blocked firewall hits, medium/high syslog) to the canonical level string **`"warning"`** before storage. But the OCSF exporter's `LEVEL_SEVERITY` map only keyed `"warn"` — so `toOcsf()` looked up `LEVEL_SEVERITY["warning"]` → `undefined` → fell back to `{ id: 0, "Unknown" }`. Every warning-severity security log exported via `GET /api/logs/ocsf/export` (→ AWS Security Lake / Splunk / Panther / Snowflake) went out with `severity_id: 0` ("Unknown") instead of `3` ("Medium") — a systematic mislabel across an entire severity class — and on round-trip `fromOcsf()` mapped `severity_id 0 → "info"`, silently **downgrading** the warning to info, violating the module's documented loss-free round-trip. `error`/`info`/`debug` were unaffected. Fix (purely additive): added the canonical `warning: { id: 3, "Medium" }` key; `"warn"` stays mapped as an alias.
+
+**Test:** `tests/ocsf-warning-severity.test.ts` (no DB) — 8 assertions. Removing the `warning` key fails 4/8 (severity_id 3→0, name Medium→Unknown, round-trip downgraded to info). `ocsf` 52/0 unchanged.
+
+### Fixed — detection blind spot: Sophos XG/SFOS dropped authenticated-user attribution (`server/logParsers.ts`)
+
+`parseSophosXG`'s user regex was `/\buser(?:name)?="?…/i` — it matches `user=` and `username=` but NOT Sophos's actual field `user_name=` (with an underscore), which Sophos XG emits across firewall, web-filter, and auth logs. So every authenticated Sophos XG event parsed with `parserUsed=sophos-xg` but `user=undefined` — silently losing user attribution and breaking user-pivoted correlation/UEBA. Fix: `/\buser(?:_?name)?="?…/i` so it also matches `user_name=`; verified `user_gp=`/`user_group=` still don't falsely match.
+
+**Test:** `tests/sophos-xg-username-extraction.test.ts` (no DB) — 7 assertions (quoted + unquoted `user_name`, plus a no-user IPS line proving `user_gp` isn't mistaken for a user). Reverting the regex fails 2/7. `parser-corpus` 685/0 unchanged.
+
+### Verified clean — correlation / Sigma engine matching correctness
+
+Proved `compileRule` (hot path) and `evaluateCondition` (threshold recount) implement every operator identically (contains/starts/ends/equals/in/contains_any/numeric gt-lt/exists/referenceset/regex, unknown→fail-closed); the Sigma importer compiles `|contains`/keyword lists to real ORs, keeps `|all` as AND, turns globs into live regexes, and fails loud on unsupported value-transform modifiers; and the regex prefilter is sound (differential fuzz ~260k patterns / ~120k real matches, 0 vetoed real matches). No defect.
+
+**Test:** `tests/correlation-sigma-matching-correctness.test.ts` — 38 assertions locking the operator battery, Sigma import→match idioms, and prefilter soundness. No product change.
+
+Security-regression gate **1454/0**; `tsc --noEmit` clean. Rebased onto `origin/main` 2.691.0 (parallel session advanced 2.690→2.691; no source overlap).
+
 ## [2.691.0] - 2026-07-30
 
 ### Performance — dedicated interactive DB pool isolates session + health from analytics contention

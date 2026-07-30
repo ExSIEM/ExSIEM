@@ -25,10 +25,17 @@ export const OCSF_VERSION = "1.1.0";
 // severity_id per OCSF: 0 Unknown, 1 Informational, 2 Low, 3 Medium, 4 High,
 // 5 Critical, 6 Fatal. ExSIEM levels map onto the informational→high band.
 const LEVEL_SEVERITY: Record<string, { id: number; name: string }> = {
-  debug: { id: 1, name: "Informational" },
-  info:  { id: 1, name: "Informational" },
-  warn:  { id: 3, name: "Medium" },
-  error: { id: 4, name: "High" },
+  debug:   { id: 1, name: "Informational" },
+  info:    { id: 1, name: "Informational" },
+  warn:    { id: 3, name: "Medium" },
+  // "warning" is the CANONICAL level normalizeLevel() writes to security_logs for
+  // every warning-class event (WARN/WARNING inputs, HTTP 4xx, blocked firewall
+  // hits, medium/high-severity syslog, …). Only "warn" was keyed here, so every
+  // stored "warning" log missed this map and exported with severity_id 0
+  // ("Unknown") — a systematic severity mislabel on the OCSF feed (AWS Security
+  // Lake / Splunk / Panther), and on round-trip fromOcsf downgraded it to "info".
+  warning: { id: 3, name: "Medium" },
+  error:   { id: 4, name: "High" },
 };
 const SEVERITY_LEVEL: Record<number, "debug" | "info" | "warn" | "error"> = {
   0: "info", 1: "info", 2: "info", 3: "warn", 4: "error", 5: "error", 6: "error",
