@@ -9176,6 +9176,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "install.sh: no interactive prompt asks for a licence or activation key");
 }
 
+// ── 627. Installer must name the version it installs, and not downgrade silently (Round 361) ──
+{
+  const ish = read("install.sh");
+  // resolve_source_root() prefers a local tree, by design: it is what makes an
+  // air-gapped or private-repo install work with no network. But the installer
+  // printed only the PATH, so re-running it from an old download reinstalled
+  // that old code with nothing on screen saying so — how an install kept showing
+  // the licence-activation screen deleted in 2.639.0 across repeated
+  // uninstall/reinstall cycles. Rebuilding cannot fix a stale SOURCE.
+  ok(/^tree_version\(\) \{/m.test(ish) && /^version_cmp\(\) \{/m.test(ish),
+    "install.sh: the source tree's version is read and comparable");
+  ok(/print_status "Installing ExSIEM \$\{_src_ver\} from local source \(no network\): \$src_root"/.test(ish),
+    "install.sh: the install line names the VERSION being installed, not only the path");
+  ok(/if \[\[ "\$_cmp" == "older" \]\]/.test(ish) && /DOWNGRADE: this source is/.test(ish),
+    "install.sh: a source older than the installed version is reported as a downgrade");
+  ok(/read -rp "  Continue and DOWNGRADE to/.test(ish) && /\[\[ "\$ASSUME_YES" != "true" \]\]/.test(ish),
+    "install.sh: …and stops for confirmation, while --yes still runs unattended");
+  ok(/--pull\)\s+FORCE_PULL=true/.test(ish) &&
+     /if \[\[ "\$FORCE_PULL" == "true" && -n "\$src_root" \]\]; then[\s\S]{0,220}src_root=""/.test(ish),
+    "install.sh: --pull clears a local source tree so the latest code is fetched instead");
+  ok(ish.indexOf('if [[ "$FORCE_PULL" == "true" && -n "$src_root" ]]') <
+     ish.indexOf('print_status "Installing ExSIEM ${_src_ver} from local source'),
+    "install.sh: --pull is evaluated BEFORE the local-source branch it suppresses");
+  // The default must not change: a local tree still wins without --pull.
+  ok(/# Order matters: a local source the operator already has ALWAYS wins/.test(ish),
+    "install.sh: a local source still wins by default (air-gapped installs keep working)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

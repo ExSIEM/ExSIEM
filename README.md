@@ -5016,6 +5016,17 @@ Or update from the UI: **Settings → System → Check for Updates**.
 sudo bash install.sh
 ```
 
+> **A local source tree always wins.** That is deliberate — it is what lets an
+> air-gapped or private-repo install work with no network — but it means running
+> `install.sh` out of an **old download** reinstalls that old code, and GitHub is
+> never contacted. The installer now prints the version it is about to install
+> (`Installing ExSIEM 2.681.0 from …`) and stops for confirmation if that is a
+> downgrade. To ignore any local tree and take the latest instead:
+>
+> ```bash
+> sudo bash install.sh --pull
+> ```
+
 For a cluster, update the manager first, then each ingest node:
 
 ```bash

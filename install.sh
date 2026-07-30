@@ -78,6 +78,11 @@ NETWORK_OFFLINE=false   # true air-gapped mode: skip every outbound network oper
                         # (apt update/upgrade, Node download, PM2 global install). --offline
                         # sets BOTH; --no-phone-home sets only OFFLINE_MODE.
 ASSUME_YES=false        # --yes skips all interactive prompts (use with --mode)
+FORCE_PULL=false        # --pull ignores any local source tree and fetches from GitHub.
+                        # The default is the opposite (a local tree wins) so an
+                        # air-gapped or private-repo install never needs the network —
+                        # but that also means installing from a stale download silently
+                        # reinstalls stale code, which is what --pull exists to escape.
 TLS_CERT_PATH=""        # --tls-cert <path> enables HTTPS via nginx
 TLS_KEY_PATH=""         # --tls-key <path>  (paired with --tls-cert)
 TLS_SERVER_NAME=""      # --tls-server-name <hostname> (optional; defaults to "_")
@@ -106,6 +111,7 @@ parse_args() {
             --offline)       OFFLINE_MODE=true; NETWORK_OFFLINE=true; shift ;;  # true air-gapped: no phone-home AND no network ops
             --no-phone-home) OFFLINE_MODE=true; shift ;;  # suppress phone-home/registration only (network still used for install)
             --yes|-y)        ASSUME_YES=true;    shift ;;  # non-interactive mode
+            --pull)          FORCE_PULL=true;    shift ;;  # ignore local source; fetch latest from GitHub
             --manager-ip)    MANAGER_IP="$2";        shift 2 ;;
             --manager-port)  MANAGER_PORT="$2";      shift 2 ;;
             --node-name)     NODE_NAME="$2";         shift 2 ;;
@@ -133,6 +139,11 @@ parse_args() {
                 echo "                            (installer may still use the network for packages)"
                 echo "  --yes, -y                 Non-interactive: accept all defaults / use"
                 echo "                            supplied --mode without prompting (CI/IaC)"
+                echo "  --pull                    Ignore any local source tree and install the"
+                echo "                            latest code from GitHub. Use when re-running the"
+                echo "                            installer from an old download — by default a"
+                echo "                            local tree always wins, so a stale folder"
+                echo "                            reinstalls stale code."
                 echo ""
                 echo "Deployment mode options:"
                 echo "  --mode <mode>             standalone | manager | ingest | database"
@@ -1405,6 +1416,31 @@ build_source_stamp() {
     printf '%s %s' "$_v" "$_rev"
 }
 
+# Version string of an ExSIEM tree, or "unknown" when it carries no VERSION file.
+tree_version() {  # $1 = tree root
+    local v=""
+    [[ -r "$1/VERSION" ]] && v="$(tr -d '[:space:]' < "$1/VERSION" 2>/dev/null || true)"
+    printf '%s' "${v:-unknown}"
+}
+
+# Compare two dotted versions. Echoes: newer | older | same | unknown.
+# Pure string/number comparison — no sort -V dependency, and an unknown on either
+# side is reported as such rather than silently ordering.
+version_cmp() {  # $1, $2  → is $1 newer/older/same relative to $2
+    if [[ "$1" == "unknown" || "$2" == "unknown" ]]; then printf 'unknown'; return; fi
+    if [[ "$1" == "$2" ]]; then printf 'same'; return; fi
+    local IFS=. a b i
+    read -ra a <<< "$1"; read -ra b <<< "$2"
+    for i in 0 1 2; do
+        local x="${a[$i]:-0}" y="${b[$i]:-0}"
+        # Non-numeric component (a tag, a suffix) → refuse to guess.
+        [[ "$x" =~ ^[0-9]+$ && "$y" =~ ^[0-9]+$ ]] || { printf 'unknown'; return; }
+        if (( 10#$x > 10#$y )); then printf 'newer'; return; fi
+        if (( 10#$x < 10#$y )); then printf 'older'; return; fi
+    done
+    printf 'same'
+}
+
 sync_source_tree() {  # $1 = source dir, $2 = destination dir
     rsync -a --delete \
         --exclude='.git' --exclude='logs' --exclude='.env' --exclude='node_modules' \
@@ -1427,8 +1463,46 @@ setup_application() {
     # Order matters: a local source the operator already has ALWAYS wins, so a
     # private/unreachable GitHub repo is never contacted when installing from a
     # download. GitHub is only used as a fallback when there is no local source.
+    # --pull: ignore the local tree entirely and take the GitHub path below. The
+    # default (local wins) is what makes an air-gapped or private-repo install
+    # work without the network — but it also means re-running the installer from
+    # an old download silently reinstalls that old code, with nothing on screen
+    # saying so. That is not hypothetical: it is how an install keeps showing a
+    # licence-activation screen that was deleted in 2.639.0, through repeated
+    # uninstall/reinstall cycles, because every run resynced the same stale tree.
+    if [[ "$FORCE_PULL" == "true" && -n "$src_root" ]]; then
+        print_status "--pull: ignoring local source at $src_root; fetching from GitHub"
+        src_root=""
+    fi
+
     if [[ -n "$src_root" ]]; then
-        print_status "Installing from local source (no network): $src_root"
+        # ALWAYS say which version is about to be installed and where it came
+        # from. The installer used to print only the path, so a stale tree was
+        # indistinguishable from a current one.
+        local _src_ver _inst_ver _cmp
+        _src_ver="$(tree_version "$src_root")"
+        _inst_ver="$(tree_version "$INSTALL_DIR")"
+        print_status "Installing ExSIEM ${_src_ver} from local source (no network): $src_root"
+
+        _cmp="$(version_cmp "$_src_ver" "$_inst_ver")"
+        if [[ "$_cmp" == "older" ]]; then
+            echo ""
+            print_warning "DOWNGRADE: this source is ${_src_ver}, but ${INSTALL_DIR} already has ${_inst_ver}."
+            print_warning "You are probably running the installer from an old download."
+            print_warning "To install the latest instead:  sudo bash install.sh --pull"
+            echo ""
+            if [[ "$ASSUME_YES" != "true" ]]; then
+                local _dg
+                read -rp "  Continue and DOWNGRADE to ${_src_ver}? [y/N]: " _dg
+                [[ "${_dg,,}" == "y" || "${_dg,,}" == "yes" ]] || \
+                    { print_error "Aborted. Re-run with --pull, or install from a current source tree."; exit 1; }
+            else
+                print_warning "--yes supplied: proceeding with the downgrade."
+            fi
+        elif [[ "$_src_ver" == "unknown" ]]; then
+            print_warning "This source tree has no VERSION file — its age cannot be checked."
+        fi
+
         sync_source_tree "$src_root" "$INSTALL_DIR"
         cd "$INSTALL_DIR"
     elif [[ -d "$INSTALL_DIR/.git" ]]; then

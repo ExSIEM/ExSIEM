@@ -609,6 +609,8 @@ jobs:
         run: npx tsx tests/installer-csrf-guard.test.ts
       - name: Installer rebuilds on a version change (an mtime-only gate let rsync -a timestamps keep the PREVIOUS release's client bundle served after an upgrade)
         run: npx tsx tests/installer-build-stamp.test.ts
+      - name: Installer names the version it installs and refuses a silent downgrade (a local source tree always wins, so re-running from an old download reinstalled old code with nothing on screen saying so)
+        run: npx tsx tests/installer-source-version.test.ts
       - name: Recent-fixes regression guards (installer TLS, parser, IOC gate, groupBy, redaction)
         run: npx tsx tests/recent-fixes-regression.test.ts
       - name: Round-48 regression guards (rule-regex cap, non-cached negation, SOAR condition DSL)
