@@ -1947,7 +1947,33 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
   }
 }
 
+// Bound how many offense-creation transactions run at once (per worker). Each one
+// opens a transaction that takes a transaction-scoped advisory lock keyed on
+// (tenant, rule) and holds a pool connection for its whole duration. Under an
+// alert flood — many events matching ONE hot detection rule (e.g. a brute-force
+// burst) — every alert serializes on that per-rule lock, so without a cap they
+// pile up, each pinning a pool connection in a seconds-long lock-wait, until the
+// shared pool is saturated and every OTHER query (session lookups, /api/health,
+// dashboards, background refreshers) times out — the platform looks hung and a
+// health-checking supervisor may restart it. Capping concurrency keeps the
+// flood's pool footprint bounded: surplus alerts wait IN MEMORY, not on a DB
+// connection, so interactive/health queries stay responsive under sustained
+// ingest. Offense correctness is unchanged (all alerts still stitch/create).
+const OFFENSE_STITCH_MAX = Math.max(1, parseInt(process.env.OFFENSE_STITCH_MAX_CONCURRENCY ?? "4", 10) || 4);
+let _offenseActive = 0;
+const _offenseQueue: Array<() => void> = [];
+function _acquireOffenseSlot(): Promise<void> {
+  if (_offenseActive < OFFENSE_STITCH_MAX) { _offenseActive++; return Promise.resolve(); }
+  return new Promise<void>((resolve) => _offenseQueue.push(resolve));
+}
+function _releaseOffenseSlot(): void {
+  const next = _offenseQueue.shift();
+  if (next) next();
+  else _offenseActive = Math.max(0, _offenseActive - 1);
+}
+
 export async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLogEntry): Promise<void> {
+  await _acquireOffenseSlot();
   try {
     // The whole dedup-check-then-create must be one atomic, serialized unit.
     // The old code used `SELECT … FOR UPDATE` to guard the check, but FOR UPDATE
@@ -2126,6 +2152,8 @@ export async function createOffenseFromAlert(alert: any, tenantId: string, log: 
     }
   } catch (err: any) {
     plog.error(` createOffenseFromAlert error: ${err?.message ?? String(err)}${(err as any)?.cause?.message ? ` | cause: ${(err as any).cause.message}` : ''}`, { stack: err?.stack });
+  } finally {
+    _releaseOffenseSlot();
   }
 }
 

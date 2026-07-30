@@ -758,7 +758,15 @@ async function startServer(): Promise<void> {
           // also clears _staggerTimers), but guard at fire time too: never launch a
           // singleton engine unless this node is still the leader.
           if (!isClusterLeader()) return;
-          fn();
+          // A synchronous throw from a start* fn here escapes to uncaughtException
+          // and (if the message isn't recoverable) KILLS the leader worker — one
+          // bad engine start would take down the whole singleton set. Contain it:
+          // a failed engine start is logged and the others still boot.
+          try {
+            fn();
+          } catch (e: any) {
+            startLog.error(`[startup] a leader singleton engine failed to start: ${e?.message ?? String(e)}`, { stack: e?.stack });
+          }
         }, _delay);
         h.unref();
         _staggerTimers.push(h);
@@ -942,16 +950,24 @@ async function startServer(): Promise<void> {
     try { const { startOtlpExporter } = await import("./otlpExporter"); startOtlpExporter(); }
     catch (e: any) { startLog.warn(`OTLP exporter start failed: ${e?.message ?? String(e)}`); }
 
-    // Report this worker's batch-writer stats to the cluster primary every 5 seconds
+    // Report this worker's batch-writer stats to the cluster primary every 5 seconds.
+    // reportWorkerStats ends in process.send(); during an IPC-channel teardown
+    // (worker respawn/shutdown race) that throws ERR_IPC_CHANNEL_CLOSED
+    // SYNCHRONOUSLY — not a recoverable pattern, so it would reach
+    // uncaughtException and exit(1). Guard it: a dropped stats frame is harmless.
     setInterval(() => {
-      const s = batchLogWriter.getStats();
-      reportWorkerStats({
-        eps:           s.eventsPerSecond,
-        peakEps:       s.peakEps,
-        totalEnqueued: s.totalEnqueued,
-        totalWritten:  s.totalWritten,
-        totalDropped:  s.totalDropped,
-      });
+      try {
+        const s = batchLogWriter.getStats();
+        reportWorkerStats({
+          eps:           s.eventsPerSecond,
+          peakEps:       s.peakEps,
+          totalEnqueued: s.totalEnqueued,
+          totalWritten:  s.totalWritten,
+          totalDropped:  s.totalDropped,
+        });
+      } catch {
+        // IPC channel closed during teardown — drop this frame (never fatal).
+      }
     }, 5_000).unref();
 
     // Graceful shutdown — stop all engines and flush buffers before exit.

@@ -28278,7 +28278,20 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
     // meant the paired unlock landed on a different backend, returned false, and
     // the lock stayed held forever, hanging every later seed attempt.
     const _lockClient = await (await import("./db")).pool.connect();
-    const _got = await _lockClient.query("SELECT pg_try_advisory_lock($1) AS ok", [15204669]);
+    let _got: any;
+    try {
+      _got = await _lockClient.query("SELECT pg_try_advisory_lock($1) AS ok", [15204669]);
+    } catch (e) {
+      // The lock-acquisition query itself failed (statement_timeout, connection
+      // reset, "remaining connection slots reserved" during a load spike).
+      // Release the client BEFORE rethrowing — the outer catch only logs, so
+      // without this the connection leaks from the pool permanently. On the small
+      // per-worker main pool, a few such failures (this seeder runs fire-and-forget
+      // on every registration) exhaust it, and every later DB query on the worker
+      // then blocks for connectionTimeoutMillis and fails: the worker "hangs".
+      _lockClient.release();
+      throw e;
+    }
     if (!_got.rows[0]?.ok) {
       // Another worker/node is already seeding. Seeding is idempotent, so SKIP
       // rather than block — the blocking form could wait on a leaked lock forever.

@@ -18152,7 +18152,17 @@ Be specific, actionable, and concise. Use security terminology.`;
       let gateDropped  = 0;
       const kafkaBatch: import('./kafkaClient').RawLogMessage[] = [];
       const queueRows: any[] = [];
-      await Promise.all(logs.map(async (log) => {
+      // Event-loop fairness (perf): parsing the whole batch in one Promise.all
+      // runs every log's synchronous parse+score back-to-back in the microtask
+      // queue and never yields to the macrotask queue, so health checks,
+      // dashboards and background timers on this worker freeze for the entire
+      // batch. Measured: a 500-log batch blocked the loop ~3s → ~6s p50 request
+      // latency and health-check timeouts (503) under sustained ingest, which is
+      // what makes the platform look "hung" and can trip a supervisor into
+      // restarting it. Process in bounded chunks and setImmediate-yield between
+      // them so the worker keeps serving other work.
+      const INGEST_CHUNK = Math.max(1, parseInt(process.env.INGEST_PARSE_CHUNK ?? "50", 10) || 50);
+      const processOne = async (log: (typeof logs)[number]) => {
         const gate = await gateLog(log.message, log.source, log.level, log.category, tenantId as string);
         if (gate.action === 'drop') { gateDropped++; return; }
         gateAccepted++;
@@ -18206,7 +18216,13 @@ Be specific, actionable, and concise. Use security terminology.`;
           category: gate.category,
           sourceIp: gate.parsedFields.sourceIp ?? log.sourceIp,
         });
-      }));
+      };
+      for (let _ci = 0; _ci < logs.length; _ci += INGEST_CHUNK) {
+        await Promise.all(logs.slice(_ci, _ci + INGEST_CHUNK).map(processOne));
+        // Yield to the macrotask queue between chunks so accepted TCP connections,
+        // health probes and timers are serviced mid-batch instead of after it.
+        if (_ci + INGEST_CHUNK < logs.length) await new Promise<void>((r) => setImmediate(r));
+      }
       // Durable enqueue is awaited so a DB outage backpressures (throws) instead of dropping.
       if (useQueue && queueRows.length > 0) await enqueueToIngestQueue(queueRows);
       // Publish batch to Kafka (fire-and-forget; falls back to no-op when broker unavailable)

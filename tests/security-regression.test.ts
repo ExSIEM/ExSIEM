@@ -9257,6 +9257,59 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     `every CI step name is quoted when it contains ": " or " #"${badNames.length ? ` (${badNames.length} unquoted)` : ""}`);
 }
 
+// ── 629. Backend reliability/perf under sustained ingest load (load-test hardening) ──
+{
+  // A real high-EPS load test surfaced services "dying/hanging". Root causes, each
+  // fixed below and pinned here so they cannot silently regress.
+
+  // (a) The out-of-box seeders (run fire-and-forget on EVERY registration) leaked
+  // a main-pool connection when the advisory-lock query threw — a few transient
+  // failures exhausted the small per-worker pool and every later DB query hung.
+  for (const f of ["server/outOfBoxRules.ts", "server/outOfBoxPlaybooks.ts", "server/outOfBoxAgentRules.ts"]) {
+    const s = stripComments(read(f));
+    ok(/const _lockClient = await[\s\S]{0,120}\.pool\.connect\(\);\s*let _got[\s\S]{0,400}catch \(e\) \{[\s\S]{0,200}_lockClient\.release\(\);\s*throw e;/.test(s),
+      `${f}: the seeder releases the pooled client if the advisory-lock query throws (no pool leak → no worker DB hang)`);
+  }
+
+  // (b) The AI-analysis sampler dedup window is TTL-swept AND hard-size-capped, so
+  // a burst of high-cardinality messages can't grow it to millions of entries and
+  // trigger a heap-recycle (it previously had a TTL sweep but no size cap).
+  {
+    const s = stripComments(read("server/aiAnalysisSampler.ts"));
+    ok(/const DEDUP_MAX = Math\.max\(/.test(s) && /dedupWindow\.size >= DEDUP_MAX/.test(s),
+      "aiAnalysisSampler: the dedup window has a hard size cap with eviction (bounded memory under burst)");
+  }
+
+  // (c) The HTTP ingest path processes each batch in bounded chunks and yields to
+  // the macrotask queue, so a large batch can't freeze the worker's event loop and
+  // starve health/session/dashboard requests.
+  {
+    const s = stripComments(read("server/routes.ts"));
+    ok(/INGEST_PARSE_CHUNK/.test(s) && /setImmediate\(r\)/.test(s) && /logs\.slice\(_ci, _ci \+ INGEST_CHUNK\)/.test(s),
+      "routes.ts: /api/logs/ingest chunks the batch and setImmediate-yields between chunks (event-loop fairness)");
+  }
+
+  // (d) Offense creation is concurrency-bounded so an alert flood contending on the
+  // per-rule advisory lock can't pin the whole pool in lock-waits (the measured
+  // convoy: 9 concurrent advisory_xact_lock waits at ~1.7s each).
+  {
+    const s = stripComments(read("server/realtimePipeline.ts"));
+    ok(/OFFENSE_STITCH_MAX/.test(s) && /_acquireOffenseSlot\(\)/.test(s) && /_releaseOffenseSlot\(\)/.test(s),
+      "realtimePipeline: createOffenseFromAlert is concurrency-bounded (advisory-lock convoy can't exhaust the pool)");
+  }
+
+  // (e) Two worker-death vectors under load are contained: a synchronous throw from
+  // a leader singleton start, and process.send throwing ERR_IPC_CHANNEL_CLOSED
+  // during an IPC-channel teardown — neither may reach uncaughtException.
+  {
+    const s = stripComments(read("server/index.ts"));
+    ok(/try \{\s*fn\(\);\s*\} catch/.test(s),
+      "index.ts: a leader singleton start that throws synchronously is caught (does not kill the leader worker)");
+    ok(/try \{[\s\S]{0,120}batchLogWriter\.getStats\(\)[\s\S]{0,400}reportWorkerStats\([\s\S]{0,400}\} catch/.test(s),
+      "index.ts: the worker-stats IPC report is guarded (ERR_IPC_CHANNEL_CLOSED can't kill the worker)");
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

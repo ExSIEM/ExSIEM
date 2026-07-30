@@ -67,6 +67,13 @@ interface DedupEntry {
 
 const dedupWindow = new Map<string, DedupEntry>(); // key = tenantId + ':' + hash
 const DEDUP_TTL_MS = 5_000;
+// Hard size cap so a burst of high-cardinality (mostly-distinct) messages can't
+// grow this Map to millions of entries between the 10s TTL sweeps and push the
+// worker into a heap-recycle. Mirrors logGate.dedupLru (DEDUP_MAX=10_000). At the
+// cap the oldest keys are evicted first — Map preserves insertion order, so this
+// is an LRU-by-age eviction and a full window still holds ~DEDUP_MAX distinct
+// messages, plenty for a 5s dedup window.
+const DEDUP_MAX = Math.max(1_000, parseInt(process.env.AI_SAMPLER_DEDUP_MAX ?? "20000", 10) || 20000);
 
 function isDuplicate(tenantId: string, message: string): boolean {
   const hash = simpleHash(message);
@@ -78,6 +85,15 @@ function isDuplicate(tenantId: string, message: string): boolean {
     if (now - entry.firstSeen < DEDUP_TTL_MS) {
       entry.count++;
       return entry.count > 3; // allow first 3 occurrences of the same message
+    }
+  }
+  // Evict oldest before inserting when at the cap (bounded memory under burst).
+  if (dedupWindow.size >= DEDUP_MAX && !dedupWindow.has(key)) {
+    const evict = dedupWindow.size - DEDUP_MAX + 1;
+    let n = 0;
+    for (const oldKey of dedupWindow.keys()) {
+      dedupWindow.delete(oldKey);
+      if (++n >= evict) break;
     }
   }
   dedupWindow.set(key, { hash, count: 1, firstSeen: now });
@@ -99,6 +115,12 @@ export const _dedupCleanupTimer = setInterval(() => {
   const cutoff = Date.now() - DEDUP_TTL_MS;
   for (const [k, v] of dedupWindow) {
     if (v.firstSeen < cutoff) dedupWindow.delete(k);
+  }
+  // Also drop expired per-tenant rate buckets so a long-lived MSSP process that
+  // cycles many tenants doesn't accumulate a stale bucket per tenant forever.
+  const rnow = Date.now();
+  for (const [t, b] of tenantRateBuckets) {
+    if (rnow >= b.resetAt) tenantRateBuckets.delete(t);
   }
 }, 10_000).unref();
 
