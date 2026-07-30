@@ -308,6 +308,45 @@ export function isTyposquat(packageName: string): { isTyposquat: boolean; target
   return { isTyposquat: false };
 }
 
+// Prefix of an install command, up to (but not including) the argument list.
+const INSTALL_CMD_RE =
+  /(?:npm install|pip install|gem install|cargo install|install-package|nuget install)\s+(.+)/i;
+
+/**
+ * Extract the package-name candidate from an install-command log line, or null.
+ *
+ * The prior detector captured the FIRST `[\w@/.-]+` token after "install" and
+ * distance-checked it directly. That silently missed a real typosquat in the two
+ * most common real-world install shapes:
+ *
+ *   - leading option flags — `npm install -g <squat>`, `pip install --user <squat>`,
+ *     `npm install --save-dev <squat>`, `npm install -D <squat>`. The bare capture
+ *     returned the FLAG ("-g", "--save-dev", …), which is never within edit distance
+ *     of a popular package, so the squat was never even scored. `-g`/`--save`/`-D`
+ *     are on the majority of real npm install lines, so this defeated the detector
+ *     on ordinary usage.
+ *   - npm version specifier — `npm install <squat>@1.2.3`. The `@version` suffix stays
+ *     inside `[\w@/.-]+`, so the candidate became "<squat>@1.2.3", pushing every
+ *     popular name out of the ≤2 edit-distance window.
+ *
+ * Skips leading option flags to reach the first real argument, strips an npm scope
+ * (`@scope/`), then cuts at the first version-specifier delimiter (`@`, `==`, `>=`,
+ * `~=`, `!=`, `[extra]`). Returns the bare package name so isTyposquat scores the
+ * spelling alone — a genuine squat is caught regardless of flags/version.
+ */
+export function extractInstallCandidate(message: string): string | null {
+  const m = message.match(INSTALL_CMD_RE);
+  if (!m) return null;
+  for (const rawTok of m[1].split(/\s+/)) {
+    if (!rawTok) continue;
+    if (rawTok.startsWith("-")) continue; // option flag (e.g. -g, --save-dev), not the package
+    const noScope = rawTok.replace(/^@[\w-]+\//, "");          // strip npm scope
+    const name = noScope.split(/[@=<>~!\[]/, 1)[0];            // drop version specifier / extras
+    return name || null;
+  }
+  return null;
+}
+
 // ── Detection Engine ──────────────────────────────────────────────────────────
 
 interface DetectedRisk {
@@ -357,31 +396,31 @@ async function detectRisksInLogs(
   // ── Detection 1: Typosquat package names ────────────────────────────────────
   const typosquatLogs: typeof recentLogs = [];
   for (const logEntry of recentLogs) {
-    const text = logEntry.message.toLowerCase();
-    // Look for install commands
-    const installMatch = text.match(
-      /(?:npm install|pip install|gem install|cargo install|install-package|nuget install)\s+([\w@/.-]+)/i
-    );
-    if (!installMatch) continue;
-    const packageName = installMatch[1].replace(/^@[\w-]+\//, ""); // strip scope for check
+    // Extract the package NAME, skipping leading option flags (-g, --save-dev, …)
+    // and stripping any version specifier (pkg@1.2.3). The prior inline capture
+    // grabbed the first token after "install" verbatim, so a flagged or versioned
+    // install returned the flag / a versioned string and the squat was never scored
+    // (extractInstallCandidate documents the two missed real-world shapes).
+    const packageName = extractInstallCandidate(logEntry.message);
+    if (!packageName) continue;
     const squat = isTyposquat(packageName);
     if (squat.isTyposquat) {
       typosquatLogs.push(logEntry);
       detected.push({
         riskType: "typosquat",
         severity: "high",
-        title: `Potential typosquat package: "${installMatch[1]}"`,
-        description: `Package "${installMatch[1]}" is within edit distance ${squat.distance} of popular package "${squat.target}". This is a common supply chain attack vector.`,
-        affectedComponent: installMatch[1],
+        title: `Potential typosquat package: "${packageName}"`,
+        description: `Package "${packageName}" is within edit distance ${squat.distance} of popular package "${squat.target}". This is a common supply chain attack vector.`,
+        affectedComponent: packageName,
         evidence: {
           logIds: [logEntry.id],
-          matchedPackage: installMatch[1],
+          matchedPackage: packageName,
           targetPackage: squat.target,
           editDistance: squat.distance,
           logSource: logEntry.source,
           timestamp: logEntry.timestamp,
         },
-        iocMatches: [{ type: "package_name", value: installMatch[1] }],
+        iocMatches: [{ type: "package_name", value: packageName }],
         logIds: [logEntry.id],
       });
     }

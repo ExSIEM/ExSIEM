@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.687.0] - 2026-07-30
+
+Round 405 — three runtime-weighted lanes (vuln/asset/CVSS + netflow, deception/zero-trust/supply-chain, AI/ML pipeline budget/cache/output). One more static-review-resistant runtime defect fixed (HIGH); the vuln/netflow and AI/ML lanes came back clean and were codified as behavioral regressions. Each fix has a revert-fails test.
+
+### Fixed — detection blind spot: supply-chain typosquat detector captured the install flag, not the package (`server/supplyChainMonitor.ts`)
+
+`detectRisksInLogs` (Detection 1) extracted the package name with `text.match(/(?:npm install|pip install|…)\s+([\w@/.-]+)/i)` and edit-distance-checked the **first captured token**. On the two most common real install shapes that token is the wrong thing, so the typosquat was never scored and **no risk row / no alert** fired: `npm install -g lodahs` → captured `-g`; `npm install --save-dev expres` → captured `--save-dev`; `pip install --user djngo` → captured `--user`; `npm install lodahs@1.2.3` → the `@1.2.3` suffix pushed it past the ≤2 edit-distance window. Since `-g` / `--save-dev` / `-D` are on the majority of real npm install lines, an attacker installing a typosquat with any flag or a pinned version tripped nothing. Fix: added exported pure helper `extractInstallCandidate(message)` that skips leading option flags to the first real argument, strips the npm `@scope/`, and cuts the version specifier (`@`, `==`, `>=`, `~=`, `!=`, `[extra]`), returning the bare name so `isTyposquat` scores the spelling alone. Bare/legit installs behave as before; no new false positives (`-g typescript`, `--save-dev vite`, `react@18.2.0`, `cargo install bazel` all stay clean).
+
+**Test:** `tests/supply-chain-typosquat-install-flags.test.ts` (live PG) — 21 assertions. Reverting `extractInstallCandidate` to the first-token capture fails 11 (each flagged/versioned squat returns the flag / versioned string). Existing `supply-chain-typosquat-allowlist` (19/19) and `supply-chain-typosquat-ubiquitous` (15/15) unchanged.
+
+### Verified clean — vuln / asset / CVSS reconciliation + netflow
+
+Ran the real CVSS parser against reference vectors (9.8 / 10.0 scope-changed / 7.1, correct v3.0-vs-v3.1 impact split, correct severity bands); compared single-asset vs batch risk scoring on a log that is source, dest, and both-endpoints (identical, UNION de-dups the both row); drove real v5/v9/IPFIX (incl. enterprise-PEN + variable-length fields) UDP datagrams through the collector and asserted every persisted column; verified vuln reconcile is scoped by `tenant+hostname+source` with no cross-asset/tenant merge. No defect.
+
+**Test:** `tests/netflow-wire-parser.test.ts` (live PG) — 28 assertions over the previously-untested byte-parser→`persistFlow`→`network_flows` path (v5/v9/IPFIX field attribution). A v9 src/dst swap fails 18. No product change.
+
+### Verified clean — AI/ML pipeline (budget / cache / output / provider)
+
+Traced per-tenant token budget (atomic `ON CONFLICT` accumulation, `used >= limit` over-cap semantics, all 8 call sites gate-before/record-after with no bypass or double-charge), the AI response cache (key = `sha256(tenant|query|contextType|contextId|model)` **and** a tenant-filtered store — double isolation, no cross-tenant leak / cross-prompt collision), the output validator (boolean-gate type enforcement, no silent field drop), and the provider (per-key SDK client cache, `clampTemperature`, tenant-lock + per-user ACL). No defect.
+
+**Test:** `tests/ai-cache-budget-isolation.test.ts` (live PG) — 16 assertions (cache tenant-in-hash is the sole cross-tenant guard → B misses, A hits, distinct prompt/model/context miss; budget exact accumulation + over-at-limit + per-tenant isolation). Dropping tenant from the hash, or `>=`→`>` on the cap, each fails. No product change.
+
+Security-regression gate **1440/0**; `tsc --noEmit` clean.
+
 ## [2.686.0] - 2026-07-30
 
 ### Added (every page in the product is now walked in a real browser, as a logged-in admin)
