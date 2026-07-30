@@ -3,6 +3,25 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.684.0] - 2026-07-30
+
+### Fixed (the whole UI was a blank white page — two reload loops, and a cache header that made them unfixable)
+Reported as *"completely broken"*: a fresh install served a blank white page while the backend was perfectly healthy — `/api/health` 200, installer self-verification **75/75 checks passed**.
+
+Reproduced against the real production build in a real browser: the page was reloading about **1.4 times per second, unbounded**, with **zero JavaScript errors**. React mounted and rendered every single time; the reload discarded it before anything was visible — and discarded the console with it. That is why nothing in the console ever explained it, and why "it looks like the install worked" and "the UI is dead" were both true at once.
+
+**Two independent loops, both the same mistake: a guard that the reload it is meant to bound destroys.**
+
+**1. `register-sw.js` reloaded on every `controllerchange`**, guarded by a page-scoped `var reloaded = false`. The reload erases that variable, so it bounded nothing. Worse, `controllerchange` also fires the **first** time a worker claims an uncontrolled page (`sw.js` calls `clients.claim()` on activate) — not a version change at all. Every fresh document starts uncontrolled, gets claimed, reloads, and starts uncontrolled again.
+
+The auto-reload is now **removed** rather than guarded. It only ever saved one manual refresh after a deploy, and every guard for it is self-referential: a page variable is erased by the reload; a sessionStorage budget survives, but must then be cleared on a *timer*, because clearing it on load resets it on the very reload it is bounding. (I wrote that version first; the test caught it.) The failure it aimed at — a tab holding stale chunk hashes across a deploy — is already handled at the point of failure by `lazyWithReload`.
+
+**2. `lazyWithReload`'s guard was a boolean that any SUCCESSFUL import cleared.** With many lazy pages that is unbounded by construction: page A succeeds and clears the flag, page B fails and reloads, after the reload A clears it again, B fails again. The previous test asserted a single failure in isolation and concluded *"never loops"* — the loop needs an **alternating success/failure pattern across reloads**, which nothing exercised. It is now a count that only grows; past the budget the error reaches the ErrorBoundary, because **a visible error beats an invisible loop**.
+
+**3. And the reason this was unrecoverable:** `server/vite.ts` served **every** static file `max-age=31536000, immutable` — including `/register-sw.js` and `/sw.js`, which are **not content-hashed**. `immutable` means the browser never revalidates, so a browser that once loaded the broken bootstrap keeps it **for a year**, and no deploy can replace it. The file that would repair the loop is the one being pinned. An earlier fix exempted `index.html` and stopped there; the rule is now general — immutable only under `/assets/`, revalidate everything else.
+
+**Verified end to end** against the real build in Chromium: **25+ document loads and climbing before, 1 after**, with the login page rendered and stable. Both tests carry a regression witness that re-implements the old guard and *demonstrates* the loop rather than describing it — the discipline the previous test was missing. Gate **1440/0**, tsc clean.
+
 ## [2.683.0] - 2026-07-30
 
 ### Changed (a stale local source now fixes itself, instead of telling you to pass a flag)

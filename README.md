@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.683.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.684.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.684.0) — the whole UI was a blank white page: two reload loops, plus a cache header that made them unfixable.** A fresh install rendered nothing while the backend was healthy (`/api/health` 200, installer self-check 75/75). Reproduced in a real browser against the real build: the page reloaded **~1.4×/second, unbounded, with zero JavaScript errors** — React mounted and rendered every time, and the reload discarded it *and the console* before anything was visible. **Two loops, one mistake:** a guard that the reload it bounds destroys. `register-sw.js` reloaded on `controllerchange` behind a page-scoped `var` (erased by the reload; and `controllerchange` fires on the first `clients.claim()`, which is not a version change) — that auto-reload is now **removed**, not guarded, since every guard for it is self-referential and it only ever saved one manual refresh. `lazyWithReload`'s boolean guard was cleared by any **successful** import, so a success/failure pair looped forever; it is now a count that only grows, and past the budget the error reaches the ErrorBoundary. **And why it was unrecoverable:** `/register-sw.js` and `/sw.js` were served `immutable, max-age=1y` despite not being content-hashed, so a browser pinned the broken bootstrap for a year and no deploy could replace it. **25+ loads and climbing before, 1 after.** Gate 1440/0. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.683.0) — a stale local source now fixes itself.** 2.681.0 detected an installer re-run from an old download and told the operator to pass `--pull`; that is the wrong default, because the person most likely to hit it is the one who does not yet realise their download is stale. A detected downgrade now **fetches the latest release itself** and uses that, falling back to a prompt only when the network cannot help (private repo, no route, no `git`). `--offline` never touches the network — the whole point of that flag — and `--pull` still forces the fetch up front. Guarded so it cannot make things worse: it switches **only** if what it fetched is genuinely newer, a failed clone is reported rather than swallowed and still falls through to the abort-by-default prompt, and the temp clone is removed on every path. Gate 1438/0. See [CHANGELOG.md](CHANGELOG.md).
 
