@@ -122,16 +122,32 @@ export function serveStatic(app: Express) {
     maxAge: "1y",
     immutable: true,
     etag: true,
-    // F-004: content-hashed bundles are safe to cache immutably for a year, but the
-    // SPA entry document (index.html) must NOT be — its filename is stable while its
-    // contents change every deploy, so a 1-year immutable index.html pins browsers to
-    // stale HTML that references removed hashed bundles (blank page / stale UI until
-    // cache eviction). express.static applies maxAge to EVERY file including index.html,
-    // and it wins for GET / and GET /index.html before the no-cache SPA fallback below
-    // can run. Override just the entry document to always revalidate.
+    // Only CONTENT-HASHED files may be immutable. The bundler emits those under
+    // /assets/ (index-<hash>.js, …): the name changes whenever the bytes do, so a
+    // one-year immutable cache is correct and free.
+    //
+    // Every other file here has a STABLE filename with CHANGING contents, and
+    // `immutable` tells the browser never to revalidate — so one bad deploy is
+    // pinned in that browser for a year. F-004 fixed this for index.html and
+    // stopped there; the same reasoning applies to every non-hashed file, and
+    // missing them was worse than the original bug:
+    //
+    //   /register-sw.js — the service-worker BOOTSTRAP. Pinning it makes a bug in
+    //     it permanently unfixable by deploying a corrected copy, because the
+    //     browser never asks for the new one. That is exactly how a reload loop in
+    //     that file turned into a blank white page that survived reinstalling the
+    //     product: the file that would repair it could not be delivered.
+    //   /sw.js — the worker itself, same argument.
+    //   /manifest.json, /favicon.png, … — stale PWA metadata.
+    //
+    // So: immutable for the hashed asset directory, always-revalidate for
+    // everything else. Revalidation is a conditional GET — a 304 with no body when
+    // nothing changed — so the cost is one round trip, not a re-download.
     setHeaders: (res, filePath) => {
-      if (filePath.endsWith("index.html")) {
-        res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+      const rel = path.relative(distPath, filePath).split(path.sep).join("/");
+      const isHashedAsset = rel.startsWith("assets/");
+      if (!isHashedAsset) {
+        res.setHeader("Cache-Control", "no-cache, must-revalidate");
       }
     },
   }));

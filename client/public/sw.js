@@ -24,6 +24,27 @@ const SHELL_URLS = ["/"];
 // HTML) are deliberately handled network-first, never cache-first.
 const STATIC_EXTENSIONS = [".js", ".css", ".png", ".jpg", ".svg", ".ico", ".woff2", ".woff", ".ttf"];
 
+// …but ONLY when the filename really is content-hashed, which is exactly what
+// the bundler emits under /assets/. Root-level scripts like /register-sw.js and
+// /sw.js keep a CONSTANT url across every build, so cache-first pins the first
+// copy a browser ever saw and no later deploy can replace it.
+//
+// That is not a theoretical staleness problem, it is unrecoverable: the pinned
+// file is the SERVICE-WORKER BOOTSTRAP. A bug in register-sw.js — such as the
+// reload loop that made the whole UI a blank page — cannot be fixed by shipping
+// a corrected register-sw.js, because the old worker keeps serving the old copy
+// from cache to every future load, forever. The only escape was for the user to
+// manually clear site data.
+//
+// So cache-first is scoped to the hashed asset directory, and everything else
+// (including the bootstrap) is network-first: it can always be repaired by a
+// deploy, and still falls back to cache when genuinely offline.
+const HASHED_ASSET_PREFIX = "/assets/";
+function isImmutableAsset(url) {
+  return url.pathname.startsWith(HASHED_ASSET_PREFIX)
+    && STATIC_EXTENSIONS.some((ext) => url.pathname.endsWith(ext));
+}
+
 // ── Install: pre-cache shell pages ──────────────────────────────────────────
 
 self.addEventListener("install", (event) => {
@@ -65,10 +86,16 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Static assets → cache-first
-  const isStatic = STATIC_EXTENSIONS.some((ext) => url.pathname.endsWith(ext));
-  if (isStatic) {
+  // Content-hashed assets under /assets/ → cache-first (safe: the name changes
+  // whenever the bytes do). Everything else — including the non-hashed
+  // /register-sw.js bootstrap — must stay repairable by a deploy.
+  if (isImmutableAsset(url)) {
     event.respondWith(cacheFirst(request));
+    return;
+  }
+  const isOtherStatic = STATIC_EXTENSIONS.some((ext) => url.pathname.endsWith(ext));
+  if (isOtherStatic) {
+    event.respondWith(networkFirstWithShellFallback(request));
     return;
   }
 

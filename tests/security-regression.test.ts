@@ -5853,11 +5853,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "BLADE alert insert must capture the id and pass it into createBladeOffense — F-002");
 }
 
-// ── 442. v15 F-004: SPA index.html must not be cached immutably ─────────────────
+// ── 442. v15 F-004: only CONTENT-HASHED files may be cached immutably ───────────
 {
   const vite = stripComments(read("server/vite.ts"));
-  ok(/setHeaders:\s*\(res, filePath\) =>[\s\S]{0,200}index\.html[\s\S]{0,120}no-cache, no-store, must-revalidate/.test(vite),
-    "vite.ts express.static must override index.html to no-cache (hashed assets stay immutable) — F-004");
+  // Originally this pinned an index.html-only exemption. That was too narrow and
+  // the gap was worse than the original bug: `/register-sw.js` and `/sw.js` also
+  // have stable names with changing contents, and they were served
+  // `max-age=31536000, immutable` — so a browser that once loaded a broken
+  // service-worker BOOTSTRAP kept it for a year and no deploy could replace it.
+  // That is how a reload loop in register-sw.js became a blank page that
+  // survived reinstalling the product. The rule is now general: immutable only
+  // for the hashed asset directory, revalidate everything else.
+  ok(/const isHashedAsset = rel\.startsWith\("assets\/"\)/.test(vite),
+    "vite.ts must decide immutability by CONTENT-HASHED path, not by filename special-case — F-004");
+  ok(/if \(!isHashedAsset\) \{[\s\S]{0,120}no-cache, must-revalidate/.test(vite),
+    "vite.ts: every non-hashed static file (index.html, sw.js, register-sw.js, manifest) must revalidate — F-004");
+  ok(!/if \(filePath\.endsWith\("index\.html"\)\)/.test(vite),
+    "…and the old index.html-only exemption is gone (it missed the service-worker bootstrap)");
 }
 
 // ── 443. v15 F-006: detection-e2e seeds the system actor + asserts the offense ──

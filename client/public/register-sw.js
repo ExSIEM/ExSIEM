@@ -46,13 +46,34 @@
         console.warn('[ExSIEM] Service Worker registration failed:', err);
       });
 
-    // When a new worker takes control, reload once so the fresh, correctly-hashed
-    // assets are used immediately instead of the previous cached shell.
-    var reloaded = false;
-    navigator.serviceWorker.addEventListener('controllerchange', function () {
-      if (reloaded) return;
-      reloaded = true;
-      window.location.reload();
-    });
+    // NO AUTOMATIC RELOAD ON `controllerchange`. This deliberately does nothing.
+    //
+    // It used to reload so a new build's assets were picked up without a manual
+    // refresh. That optimisation is worth very little and its failure mode is
+    // catastrophic: `controllerchange` also fires the first time a worker claims
+    // an uncontrolled page (sw.js calls clients.claim() on activate), which is
+    // not a version change at all. Every fresh document starts uncontrolled, gets
+    // claimed, reloads, and starts uncontrolled again — measured at ~1.4 document
+    // loads per second, unbounded, against the real production build. React
+    // mounted and rendered every time and the page reloaded before anything was
+    // visible: a permanently blank white page on a completely healthy backend,
+    // with ZERO errors in the console to explain it.
+    //
+    // Guarding it is harder than it looks, which is the other reason it is gone.
+    // The original guard was a page-scoped `var reloaded` — erased by the very
+    // reload it was meant to bound. A sessionStorage budget survives that, but
+    // then has to be cleared on a timer rather than on load (clearing on load
+    // resets it on the reload it is bounding). Every version of this is a
+    // self-referential guard around an unimportant optimisation.
+    //
+    // What it was really protecting against — a tab holding stale chunk hashes
+    // across a deploy — is already handled properly, at the point of failure,
+    // by lazyWithReload(): a failed dynamic import reloads exactly once, guarded
+    // by a sessionStorage flag that a later successful import clears. That path
+    // is bounded by construction and only fires when something actually broke.
+    //
+    // Cost of removing this: after a deploy, an already-open tab may need one
+    // manual refresh. That is an acceptable trade for a UI that cannot brick
+    // itself.
   });
 })();

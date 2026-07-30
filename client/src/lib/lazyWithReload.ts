@@ -20,10 +20,32 @@ import { lazy, type ComponentType, type LazyExoticComponent } from "react";
  */
 export const CHUNK_RELOAD_FLAG = "exsiem-chunk-reload";
 
+/**
+ * How many self-heal reloads a single tab may perform, ever.
+ *
+ * This is a COUNT that only grows, never a boolean that a success can clear.
+ * The previous design cleared the guard on any successful import:
+ *
+ *     const mod = await factory();
+ *     io.clearFlag();            // ← ends the "streak"
+ *
+ * With many lazy pages that is unbounded by construction. Page A imports fine
+ * and clears the flag; page B fails, sees no flag, sets it and reloads; after the
+ * reload A succeeds and clears it again, B fails again, reload — forever. The
+ * page never stays up long enough to be usable and shows a blank/flashing UI
+ * with no error, because each reload discards the exception that explains it.
+ *
+ * A budget cannot be defeated that way: after this many reloads the import error
+ * is allowed to propagate to the ErrorBoundary, which is a far better outcome
+ * than an invisible loop.
+ */
+export const CHUNK_RELOAD_BUDGET = 2;
+
 export interface ReloadIO {
-  getFlag: () => boolean;
-  setFlag: () => void;
-  clearFlag: () => void;
+  /** How many self-heal reloads this tab has already spent. */
+  getCount: () => number;
+  /** Record one more. Must survive the reload it is about to trigger. */
+  increment: () => void;
   reload: () => void;
 }
 
@@ -33,25 +55,35 @@ export async function importWithReload<T>(
   io: ReloadIO,
 ): Promise<T> {
   try {
-    const mod = await factory();
-    io.clearFlag(); // a clean load ends any prior reload streak
-    return mod;
+    // NOTE: a success deliberately does NOT reset the budget. Resetting here is
+    // what made the old guard unbounded — see CHUNK_RELOAD_BUDGET.
+    return await factory();
   } catch (err) {
-    if (!io.getFlag()) {
-      io.setFlag();
+    if (io.getCount() < CHUNK_RELOAD_BUDGET) {
+      io.increment();
       io.reload();
       // Hang until the reload navigates away so nothing renders the error first.
       return await new Promise<T>(() => {});
     }
-    // Already reloaded once and still failing → a real, persistent error.
+    // Budget spent and still failing → a real, persistent error. Let it reach the
+    // ErrorBoundary: a visible error beats an invisible reload loop.
     throw err;
   }
 }
 
 const browserIO: ReloadIO = {
-  getFlag: () => { try { return !!sessionStorage.getItem(CHUNK_RELOAD_FLAG); } catch { return false; } },
-  setFlag: () => { try { sessionStorage.setItem(CHUNK_RELOAD_FLAG, String(Date.now())); } catch { /* private mode */ } },
-  clearFlag: () => { try { sessionStorage.removeItem(CHUNK_RELOAD_FLAG); } catch { /* ignore */ } },
+  // sessionStorage, not a module variable: the counter has to survive the reload
+  // it triggers, or it bounds nothing.
+  getCount: () => {
+    try { return parseInt(sessionStorage.getItem(CHUNK_RELOAD_FLAG) || "0", 10) || 0; }
+    catch { return CHUNK_RELOAD_BUDGET; } // unreadable → assume spent, never loop
+  },
+  increment: () => {
+    try {
+      const n = parseInt(sessionStorage.getItem(CHUNK_RELOAD_FLAG) || "0", 10) || 0;
+      sessionStorage.setItem(CHUNK_RELOAD_FLAG, String(n + 1));
+    } catch { /* private mode — getCount already fails closed */ }
+  },
   reload: () => { try { window.location.reload(); } catch { /* ignore */ } },
 };
 
