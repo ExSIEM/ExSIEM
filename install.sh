@@ -78,6 +78,7 @@ NETWORK_OFFLINE=false   # true air-gapped mode: skip every outbound network oper
                         # (apt update/upgrade, Node download, PM2 global install). --offline
                         # sets BOTH; --no-phone-home sets only OFFLINE_MODE.
 ASSUME_YES=false        # --yes skips all interactive prompts (use with --mode)
+PULLED_TMP=""           # temp clone dir when the installer self-corrects a stale local tree
 FORCE_PULL=false        # --pull ignores any local source tree and fetches from GitHub.
                         # The default is the opposite (a local tree wins) so an
                         # air-gapped or private-repo install never needs the network —
@@ -1487,23 +1488,56 @@ setup_application() {
         _cmp="$(version_cmp "$_src_ver" "$_inst_ver")"
         if [[ "$_cmp" == "older" ]]; then
             echo ""
-            print_warning "DOWNGRADE: this source is ${_src_ver}, but ${INSTALL_DIR} already has ${_inst_ver}."
-            print_warning "You are probably running the installer from an old download."
-            print_warning "To install the latest instead:  sudo bash install.sh --pull"
-            echo ""
-            if [[ "$ASSUME_YES" != "true" ]]; then
-                local _dg
-                read -rp "  Continue and DOWNGRADE to ${_src_ver}? [y/N]: " _dg
-                [[ "${_dg,,}" == "y" || "${_dg,,}" == "yes" ]] || \
-                    { print_error "Aborted. Re-run with --pull, or install from a current source tree."; exit 1; }
-            else
-                print_warning "--yes supplied: proceeding with the downgrade."
+            print_warning "This source is ${_src_ver}, but ${INSTALL_DIR} already has ${_inst_ver}."
+            print_warning "You are running the installer from an old download."
+
+            # SELF-CORRECT. Requiring the operator to know about --pull is a bad
+            # default: the person most likely to hit this is the one who does not
+            # yet realise their download is stale, and the symptom is the product
+            # quietly reverting to older behaviour. So try the network FIRST and
+            # only fall back to asking. --offline (air-gap) never reaches for the
+            # network, which is the entire point of that flag.
+            if [[ "$NETWORK_OFFLINE" != "true" ]] && command -v git &>/dev/null; then
+                print_status "Fetching the latest release instead (use --offline to keep the local tree)..."
+                local _tmp_pull
+                _tmp_pull="$(mktemp -d)"
+                if git clone --depth 1 "$GITHUB_REPO" "$_tmp_pull" 2>/dev/null; then
+                    local _new_ver; _new_ver="$(tree_version "$_tmp_pull")"
+                    if [[ "$(version_cmp "$_new_ver" "$_src_ver")" == "newer" ]]; then
+                        print_success "Using ${_new_ver} from GitHub instead of the local ${_src_ver}."
+                        src_root="$_tmp_pull"; _src_ver="$_new_ver"; _cmp="newer"
+                        PULLED_TMP="$_tmp_pull"   # cleaned up after the sync
+                    else
+                        rm -rf "$_tmp_pull"
+                        print_warning "GitHub has ${_new_ver}, which is no newer than the local tree."
+                    fi
+                else
+                    rm -rf "$_tmp_pull"
+                    print_warning "Could not reach ${GITHUB_REPO} (private or offline)."
+                fi
+            fi
+
+            # Still a downgrade? Then the network could not help — ask.
+            if [[ "$_cmp" == "older" ]]; then
+                echo ""
+                print_warning "DOWNGRADE: installing ${_src_ver} over ${_inst_ver}."
+                print_warning "Download a current release, or re-run with --pull once the repo is reachable."
+                echo ""
+                if [[ "$ASSUME_YES" != "true" ]]; then
+                    local _dg
+                    read -rp "  Continue and DOWNGRADE to ${_src_ver}? [y/N]: " _dg
+                    [[ "${_dg,,}" == "y" || "${_dg,,}" == "yes" ]] || \
+                        { print_error "Aborted. Install from a current source tree."; exit 1; }
+                else
+                    print_warning "--yes supplied: proceeding with the downgrade."
+                fi
             fi
         elif [[ "$_src_ver" == "unknown" ]]; then
             print_warning "This source tree has no VERSION file — its age cannot be checked."
         fi
 
         sync_source_tree "$src_root" "$INSTALL_DIR"
+        [[ -n "${PULLED_TMP:-}" ]] && { rm -rf "$PULLED_TMP"; PULLED_TMP=""; }
         cd "$INSTALL_DIR"
     elif [[ -d "$INSTALL_DIR/.git" ]]; then
         # An existing git checkout and no local source → try to update from

@@ -19,9 +19,15 @@
  * cycles, because every run resynced the same stale folder. No amount of
  * rebuilding fixes that — the build was correct, the SOURCE was old.
  *
- * Now the installer announces "Installing ExSIEM <version> from <path>", detects
- * that the source is older than what is already installed, and stops to ask.
- * `--pull` ignores any local tree and takes the GitHub path instead.
+ * Now the installer announces "Installing ExSIEM <version> from <path>" and, on
+ * detecting that the source is older than what is already installed, SELF-
+ * CORRECTS: it fetches the latest from GitHub and uses that instead. Requiring
+ * the operator to know about a flag is the wrong default here — the person most
+ * likely to hit this is the one who does not yet realise their download is
+ * stale. It only falls back to prompting when the network cannot help (private
+ * repo, no route), and `--offline` never reaches for the network at all, which
+ * is the entire point of that flag. `--pull` remains for forcing the fetch up
+ * front.
  *
  * The two shell helpers are re-implemented faithfully below and driven through
  * the ordering cases that matter, plus source invariants pinning the script.
@@ -98,8 +104,10 @@ console.log("\n=== install.sh implements it, and acts on it ===");
     "…and the old path-only message is gone");
 
   ok(/if \[\[ "\$_cmp" == "older" \]\]/.test(sh), "an older source is detected");
-  ok(/DOWNGRADE: this source is/.test(sh), "…and reported as a downgrade, in those words");
-  ok(/sudo bash install\.sh --pull/.test(sh), "…with the escape hatch named in the warning itself");
+  ok(/DOWNGRADE: installing \$\{_src_ver\} over \$\{_inst_ver\}/.test(sh),
+    "…and reported as a downgrade, naming both versions");
+  ok(/re-run with --pull once the repo is reachable/.test(sh),
+    "…with the escape hatch named in the warning itself");
   ok(/read -rp "  Continue and DOWNGRADE to/.test(sh) && /exit 1/.test(sh.slice(sh.indexOf("Continue and DOWNGRADE"))),
     "…and it stops for confirmation, defaulting to abort");
   ok(/\[\[ "\$ASSUME_YES" != "true" \]\]/.test(sh),
@@ -121,6 +129,33 @@ console.log("\n=== --pull escapes a stale local tree ===");
   ok(sh.indexOf('if [[ "$FORCE_PULL" == "true" && -n "$src_root" ]]') <
      sh.indexOf('print_status "Installing ExSIEM ${_src_ver} from local source'),
     "the --pull check runs before the local-source branch");
+}
+
+console.log("\n=== a stale local tree self-corrects, without needing --pull ===");
+{
+  // Requiring the operator to know about --pull is a bad default: the person
+  // most likely to hit this is the one who does not yet realise their download
+  // is stale. So a detected downgrade reaches for the network FIRST.
+  ok(/Fetching the latest release instead/.test(sh),
+    "a detected downgrade tries GitHub automatically before asking anything");
+  ok(/if \[\[ "\$NETWORK_OFFLINE" != "true" \]\] && command -v git/.test(sh),
+    "…except under --offline, where reaching the network would defeat the flag");
+  ok(/if \[\[ "\$\(version_cmp "\$_new_ver" "\$_src_ver"\)" == "newer" \]\]/.test(sh),
+    "…and it only switches if what it fetched is genuinely newer than the local tree");
+  ok(/src_root="\$_tmp_pull"; _src_ver="\$_new_ver"; _cmp="newer"/.test(sh),
+    "…rewriting the source to the fetched tree, so the rest of the install uses it");
+
+  // Fall back to asking only when the network could not help — and still abort
+  // by default. A failed clone must not silently install the stale tree.
+  ok(/Could not reach \$\{GITHUB_REPO\}/.test(sh), "an unreachable repo is reported, not swallowed");
+  ok(/if \[\[ "\$_cmp" == "older" \]\]; then\n\s*echo ""\n\s*print_warning "DOWNGRADE: installing/.test(sh),
+    "…and the downgrade prompt still runs when the fetch did not resolve it");
+
+  // The temp clone must not be left behind on disk.
+  ok(/PULLED_TMP="\$_tmp_pull"/.test(sh) && /\[\[ -n "\$\{PULLED_TMP:-\}" \]\] && \{ rm -rf "\$PULLED_TMP"/.test(sh),
+    "the temporary clone is removed after the sync");
+  ok(/rm -rf "\$_tmp_pull"/.test(sh),
+    "…and on every path where the fetch is not used");
 }
 
 console.log("\n=== the local-source-wins rule is intact ===");

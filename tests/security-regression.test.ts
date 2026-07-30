@@ -9189,8 +9189,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "install.sh: the source tree's version is read and comparable");
   ok(/print_status "Installing ExSIEM \$\{_src_ver\} from local source \(no network\): \$src_root"/.test(ish),
     "install.sh: the install line names the VERSION being installed, not only the path");
-  ok(/if \[\[ "\$_cmp" == "older" \]\]/.test(ish) && /DOWNGRADE: this source is/.test(ish),
+  ok(/if \[\[ "\$_cmp" == "older" \]\]/.test(ish) && /DOWNGRADE: installing \$\{_src_ver\} over \$\{_inst_ver\}/.test(ish),
     "install.sh: a source older than the installed version is reported as a downgrade");
+  // Better than reporting it: fix it. A stale local tree makes the installer
+  // fetch the latest release itself, so an operator who does not yet know their
+  // download is old is not required to discover a flag.
+  ok(/Fetching the latest release instead/.test(ish) &&
+     /if \[\[ "\$NETWORK_OFFLINE" != "true" \]\] && command -v git/.test(ish),
+    "install.sh: a detected downgrade self-corrects by fetching latest — except under --offline");
+  ok(/if \[\[ "\$\(version_cmp "\$_new_ver" "\$_src_ver"\)" == "newer" \]\]/.test(ish),
+    "install.sh: …and only switches to the fetched tree when it is genuinely newer");
   ok(/read -rp "  Continue and DOWNGRADE to/.test(ish) && /\[\[ "\$ASSUME_YES" != "true" \]\]/.test(ish),
     "install.sh: …and stops for confirmation, while --yes still runs unattended");
   ok(/--pull\)\s+FORCE_PULL=true/.test(ish) &&
