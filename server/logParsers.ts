@@ -750,14 +750,24 @@ function parseLEEF(line: string): NormalizedLog | null {
     message: extensions.msg
       ? `${eventId || "leef"}: ${extensions.msg}`
       : `${vendor} ${eventId}`,
-    sourceIp: extensions.src || extensions.srcip || extensions.sourceAddress,
+    // identSrc is the LEEF "identity source" address — per the IBM QRadar /
+    // Juniper JSA LEEF spec it is "an extra IPv4 or IPv6 address" that ties an
+    // event to a true user/host identity, NOT a user name. It belongs at the
+    // END of the IP chain (a last-resort source IP for identity-only events),
+    // never in the `user` chain — see the fix on that field below.
+    sourceIp: extensions.src || extensions.srcip || extensions.sourceAddress || extensions.identSrc,
     destinationIp: extensions.dst || extensions.dstip || extensions.destinationAddress,
     port: safePort(extensions.dstPort || extensions.dstport),
     protocol: extensions.proto,
     // LEEF EventID is often the canonical action descriptor; promote to
     // action when extensions don't carry a more specific one.
     action: extensions.action ?? (eventId && eventId.length <= 64 ? eventId : undefined),
-    user: extensions.usrName || extensions.identSrc || extensions.user,
+    // `usrName` is the LEEF-standard user-name attribute. `identSrc` used to sit
+    // in this chain, but it is an IPv4/IPv6 address (see sourceIp above): a LEEF
+    // identity event that carried identSrc without usrName wrote the IP into the
+    // username field, poisoning user-keyed UEBA / identity correlation / allowlist
+    // matching with an address. usrName (or a bare `user=`) is the only real name here.
+    user: extensions.usrName || extensions.user,
     // identHostName/hostname are the LEEF-standard endpoint identifiers;
     // Cortex XDR emits the agent host in resource=.
     hostname: extensions.devName || extensions.identHostName || extensions.hostname || extensions.resource,

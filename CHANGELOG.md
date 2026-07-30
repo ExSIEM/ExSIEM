@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.693.0] - 2026-07-30
+
+Round 409 — three runtime-weighted lanes (fault-injection round 5, log-parser corpus round 3, agent collectors). Three static-review-resistant HIGH defects fixed (silent partial import, detection-field poisoning, endpoint data-loss), each with a revert-fails test.
+
+### Fixed — silent partial import: scheduled detection-content pack imported incomplete with an "ok" status (`server/detectionContentHub.ts`)
+
+`fetchSourceBody` fetches a `sigma_github_dir` source (the shipped curated SigmaHQ packs — directories of hundreds of individual rule files) as one HTTP GET per file. When a subset of those GETs fail — a GitHub 403 rate-limit, a transient 5xx, or an SSRF-rejected redirect — it swallowed each failure with a `log.debug` and returned only the docs it did fetch; `pollSource` then imported those, recorded `last_status='ok'` and a `rules_imported` count that looked complete, and returned `errors: []`. So detection rules that should exist were **silently never imported**, with no error, no failed-file count, and a clean "ok" poll status — on the unattended hourly scheduler. Fix: `fetchSourceBody` now returns `{ body, filesFetched, filesFailed, fetchErrors }` for directory packs (still a plain string for single-file sources — back-compat); `pollSource` folds a `filesFailed > 0` message into `result.errors` so the poll is marked `last_status='partial'` with the reason in `last_error`. The successfully-fetched rules are still imported (one bad file must not lose the whole pack).
+
+**Test:** `tests/detection-content-hub-partial-fetch.test.ts` (live PG) — 8 assertions (a 1-ok/3-failed dir fetch still imports the good rule AND surfaces errors + `last_status='partial'` + `last_error`; a clean fetch still reports `ok`; the plain-string seam still works). Reverting the surfacing block silently reports `ok` and fails 3 core assertions. `detection-content-hub` 73/0 unchanged.
+
+### Fixed — detection-field poisoning: LEEF `identSrc` (an IP) written into the `user` field (`server/logParsers.ts`)
+
+Per the IBM QRadar / Juniper LEEF spec, the predefined attribute `identSrc` is "an extra IPv4 or IPv6 address" (a source-side identity **address**), and the user-name attribute is `usrName`. But `parseLEEF`'s user mapping was `usrName || identSrc || user`, so a LEEF identity event carrying `identSrc` without `usrName` wrote the **IP into `user`** — e.g. `LEEF:1.0|Microsoft|Active Directory|2016|4624|src=10.0.0.5\tidentSrc=192.168.50.77\t…` parsed to `user="192.168.50.77"`, an IP masquerading as a username that poisons user-keyed UEBA / identity correlation / allowlist matching. Fix: removed `identSrc` from the `user` chain and routed it to the end of the source-IP chain (`src || srcip || sourceAddress || identSrc`) — correct, since `identSrc` is a source-side identity IP, so identity-only events don't lose it. Sibling `identHostName → hostname` was already correct.
+
+**Test:** `tests/leef-identsrc-user.test.ts` (no DB) — 9 assertions (identSrc not in user; identSrc-only → sourceIp fallback; real `usrName` still populates `user`). Reverting the user-chain line fails 3. `parser-corpus` 685/0 unchanged.
+
+### Fixed — endpoint data-loss: whodata FIM collector lost who-records on auditd log rotation (`agent/exsiem-whodata.js`)
+
+The whodata FIM collector tails `/var/log/audit/audit.log` to answer "who changed this file?" but still used the pre-R333 rotation pattern (re-open by path each tick, reset `tailPos=0` on inode change), while its two sibling auditd tailers (`proctree`, `credguard`) were fixed in R363. So under auditd's default `ROTATE` action, SYSCALL/PATH who-records written to the old inode's tail in the ~2s before rotation — not yet read — were permanently dropped: FIM events for files an attacker touched right before a rotation boundary shipped with no `who` attribution. Fix: mirrored the sibling remedy exactly — hold a persistent `tailFd`, size the held inode via `fstat`, drain it (still capped per tick), and switch to a rotated inode only once the held inode is fully read; the fd is closed in `stop()` and on fstat failure.
+
+**Test:** `tests/agent-whodata.test.ts` — new rotation section with a virtual filesystem modeling held-fd-vs-path semantics across a rename-rotation; asserts the who-record on the rotated-away inode's tail is recovered. Reverting `pollTail` drops that assertion (148/1).
+
+Security-regression gate **1454/0**; `tsc --noEmit` clean.
+
 ## [2.692.0] - 2026-07-30
 
 Round 408 — three runtime-weighted lanes (correlation/Sigma engine matching, data-export/forensics/backup integrity, log-parser corpus round 2). Two more static-review-resistant HIGH detection blind spots fixed; the correlation/Sigma lane came back clean and was codified with a 38-assertion regression net. Each fix has a revert-fails test.

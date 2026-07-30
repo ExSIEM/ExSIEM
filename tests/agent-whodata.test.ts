@@ -632,6 +632,97 @@ function testRegistryGating() {
   assertEq(r.events.length, 0, "garbage output produces no events");
 }
 
+// ── Section: rotation-safe audit.log tail (R333/R363 class) ───────────────────
+// Models auditd's default rename-rotation (max_log_file_action=ROTATE:
+// audit.log → audit.log.1, a fresh new-inode audit.log is created). A held fd
+// keeps reading the OLD inode; a fresh open-by-path sees the NEW inode. The
+// pre-fix whodata tail re-opened by PATH each tick and reset tailPos=0 on inode
+// change, so the un-read tail of the rotated-away inode — the who-records for
+// files touched right before rotation — was silently dropped.
+
+class RotatingAuditFs {
+  private inodes = new Map<number, { ino: number; data: string }>();
+  private pathIno: number;
+  private fds = new Map<number, { ino: number }>();
+  private nextFd = 10;
+  constructor(initialIno: number) {
+    this.inodes.set(initialIno, { ino: initialIno, data: "" });
+    this.pathIno = initialIno;
+  }
+  append(text: string) { this.inodes.get(this.pathIno)!.data += text; }
+  rotate(newIno: number) {
+    // Old inode object is retained (any held fd still reads it); path repoints.
+    this.inodes.set(newIno, { ino: newIno, data: "" });
+    this.pathIno = newIno;
+  }
+  statSync = (_p: string) => {
+    const i = this.inodes.get(this.pathIno)!;
+    return { ino: i.ino, size: Buffer.byteLength(i.data, "utf8") } as any;
+  };
+  openSync = (_p: string, _f: string) => {
+    const fd = this.nextFd++;
+    this.fds.set(fd, { ino: this.pathIno });
+    return fd;
+  };
+  fstatSync = (fd: number) => {
+    const i = this.inodes.get(this.fds.get(fd)!.ino)!;
+    return { ino: i.ino, size: Buffer.byteLength(i.data, "utf8") } as any;
+  };
+  readSync = (fd: number, buf: Buffer, off: number, len: number, pos: number) => {
+    const i = this.inodes.get(this.fds.get(fd)!.ino)!;
+    const b = Buffer.from(i.data, "utf8");
+    return b.copy(buf, off, pos, Math.min(pos + len, b.length));
+  };
+  closeSync = (fd: number) => { this.fds.delete(fd); };
+}
+
+function testTailRotation() {
+  section("audit.log tail survives auditd rename-rotation (no lost who-records)");
+
+  const t = 1_800_000_000_000;
+  const fsv = new RotatingAuditFs(1);
+  const wd = createWhodata({
+    platform: "linux",
+    now: () => t,
+    log: () => {},
+    exec: (cmd: string) => (cmd.startsWith("auditctl -s") ? "enabled 1\n" : ""),
+    readFile: (p: string) => { if (p === "/etc/passwd") return PASSWD; throw new Error(`ENOENT: ${p}`); },
+    statSync: fsv.statSync,
+    openSync: fsv.openSync,
+    readSync: fsv.readSync,
+    closeSync: fsv.closeSync,
+    fstatSync: fsv.fstatSync,
+  });
+
+  const grp = (id: number, name: string) =>
+    auditGroup({ id, tsMs: t, pathLines: [`type=PATH msg=audit(${Math.floor(t / 1000)}.${String(t % 1000).padStart(3, "0")}:${id}): item=0 name="${name}" inode=${id} nametype=NORMAL`] }).join("\n") + "\n";
+
+  // Tick 1: a normal event on the current (soon-to-be-rotated) inode is read.
+  fsv.append(grp(1, "/etc/passwd"));
+  wd.pollTail();
+  assert(wd.attributionFor("/etc/passwd") !== null, "tick 1: event on the live inode is attributed");
+
+  // Between ticks: a second event lands on the SAME inode (its un-read tail),
+  // THEN auditd rotates (old inode → .1, new inode becomes the path), and a
+  // third event lands on the NEW inode. pollTail did NOT run in between.
+  fsv.append(grp(2, "/etc/hosts"));   // written to the OLD inode, not yet read
+  fsv.rotate(2);                       // rename-rotation: path now a new inode
+  fsv.append(grp(3, "/etc/shadow"));   // written to the NEW inode
+
+  // Tick 2: the held fd must first drain the OLD inode's tail (the /etc/hosts
+  // record) before switching to the rotated inode. The pre-fix path-reopen tail
+  // reset tailPos=0 straight to the new inode and lost /etc/hosts.
+  wd.pollTail();
+  assert(wd.attributionFor("/etc/hosts") !== null,
+    "tick 2: who-record written to the rotated-away inode's tail is recovered (not dropped)");
+
+  // Tick 3: after the held inode drained, the tail switches to the new inode and
+  // reads the post-rotation event — forward progress, no permanent stall.
+  wd.pollTail();
+  assert(wd.attributionFor("/etc/shadow") !== null,
+    "tick 3: post-rotation event on the new inode is read after the switch");
+}
+
 // ── Runner ────────────────────────────────────────────────────────────────────
 
 function main() {
@@ -642,6 +733,7 @@ function main() {
   try {
     testAuditParsers();
     testGroupCorrelation();
+    testTailRotation();
     testJoinSemantics();
     testRuleBookkeeping();
     testWhodataResilience();

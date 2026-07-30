@@ -277,7 +277,7 @@ async function fetchOne(url: string, apiKey?: string | null): Promise<string> {
  * every file URL the listing names is checked too, so a hostile listing cannot
  * redirect the fetch inward.
  */
-export async function fetchSourceBody(source: DetectionContentSource): Promise<string> {
+export async function fetchSourceBody(source: DetectionContentSource): Promise<SourceFetchResult | string> {
   if (source.format !== "sigma_github_dir") return fetchOne(source.url, source.apiKey);
 
   const listing = await fetchOne(source.url, source.apiKey);
@@ -286,17 +286,31 @@ export async function fetchSourceBody(source: DetectionContentSource): Promise<s
     throw new Error("Directory listing contained no .yml files (or was not the expected contents-API shape)");
   }
   const docs: string[] = [];
+  const fetchErrors: string[] = [];
   for (const fileUrl of fileUrls) {
     try {
       docs.push(await fetchOne(fileUrl, source.apiKey));
     } catch (e: any) {
-      // One unreachable file must not lose the rest of the pack.
-      log.debug(`Skipping ${fileUrl}: ${e?.message ?? String(e)}`);
+      // One unreachable file must not lose the REST of the pack — but the
+      // failure must not vanish either. A per-file fetch failure (GitHub 403
+      // rate-limit, a transient 5xx, an SSRF-rejected redirect) silently
+      // dropped from a directory pack means a detection rule that SHOULD exist
+      // simply never gets imported, while the poll still records last_status
+      // 'ok' and a rules_imported count that looks complete. Count and surface
+      // it so pollSource can mark the import PARTIAL.
+      const msg = `${fileUrl}: ${e?.message ?? String(e)}`;
+      log.debug(`Skipping ${msg}`);
+      fetchErrors.push(msg);
     }
   }
   if (docs.length === 0) throw new Error("No rule files could be fetched from the directory listing");
   // Multi-document YAML — parseMultipleSigmaYaml already handles the separator.
-  return docs.join("\n---\n");
+  return {
+    body: docs.join("\n---\n"),
+    filesFetched: docs.length,
+    filesFailed: fetchErrors.length,
+    fetchErrors,
+  };
 }
 
 // ── Curated catalogue ────────────────────────────────────────────────────────
@@ -409,7 +423,22 @@ export async function setCatalogEnabled(
 
 // ── Poll ─────────────────────────────────────────────────────────────────────
 
-export interface PollSourceDeps { fetchBody?: (s: DetectionContentSource) => Promise<string> }
+/**
+ * Result of fetching a source's body. For a `sigma_github_dir` source (a whole
+ * directory of rule files) the fetch is many independent HTTP GETs, some of
+ * which can fail while others succeed — so the return carries how many files
+ * were fetched vs. failed. A plain string is the back-compatible shape for a
+ * single-object source (and for injected test doubles): treated as a complete,
+ * zero-failure fetch.
+ */
+export interface SourceFetchResult {
+  body: string;
+  filesFetched: number;
+  filesFailed: number;
+  fetchErrors: string[];
+}
+
+export interface PollSourceDeps { fetchBody?: (s: DetectionContentSource) => Promise<SourceFetchResult | string> }
 
 /** True when this source is due, given its own interval. */
 export function sourceIsDue(source: DetectionContentSource, nowMs = Date.now()): boolean {
@@ -424,8 +453,17 @@ export async function pollSource(
 ): Promise<{ imported: number; skipped: number; errors: string[] }> {
   const fetchBody = deps.fetchBody ?? fetchSourceBody;
   let body: string;
+  let filesFailed = 0;
+  let fetchErrors: string[] = [];
   try {
-    body = await fetchBody(source);
+    const fetched = await fetchBody(source);
+    if (typeof fetched === "string") {
+      body = fetched;
+    } else {
+      body = fetched.body;
+      filesFailed = fetched.filesFailed ?? 0;
+      fetchErrors = fetched.fetchErrors ?? [];
+    }
   } catch (err: any) {
     const message = err?.message ?? String(err);
     await db.execute(sql`
@@ -450,6 +488,17 @@ export async function pollSource(
       importedAt: new Date().toISOString(),
     },
   });
+
+  // A directory pack whose fetch partially failed (some rule files unreachable)
+  // must not report a clean "ok": those rules were silently NOT imported. Fold
+  // the fetch failures into the poll result so last_status goes 'partial' and
+  // the reason is recorded — an operator can see the pack is incomplete.
+  if (filesFailed > 0) {
+    result.errors.push(
+      `${filesFailed} rule file(s) could not be fetched from the directory listing — import is PARTIAL` +
+      (fetchErrors.length > 0 ? ` (e.g. ${fetchErrors.slice(0, 2).join("; ")})` : ""),
+    );
+  }
 
   await db.execute(sql`
     UPDATE detection_content_sources
