@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.685.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.686.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.686.0) — every page in the product is now walked in a real browser, as a logged-in admin: 91 OK, 0 broken.** The companion to the first-run journey — that one proves a new user can get **in**, this proves that once in, the product is not a minefield of dead pages. Routes come straight from `App.tsx` (**92** of them) so coverage cannot silently drift, and each is checked for real content, no ErrorBoundary, no uncaught JS, no 5xx, and **no reload loop**. A 4xx is deliberately *not* a failure — pages legitimately 401/403/404 with no data or a missing permission; a 5xx always is. **Two defects in the checker itself, found and fixed first,** because a checker that cries wolf is worse than none: crash detection matched the prose *"application error"* and the ExQL page ships a saved query titled *"Application error rate by service"* (ErrorBoundary now carries a `data-testid`); and a flat 2.6s wait reported `/ueba` as EMPTY because it hydrates slower than the rest (now waits on real content). Gate 1440/0. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.685.0) — the first-time-user journey is now driven in a real browser, on a virgin install.** `first visit → INITIAL SETUP → create the first admin → dashboard`, end to end. It exists because a fresh install was **unusable while every unit test and the installer's own 75-check self-verification passed**: two reload loops threw the page away ~1.4×/second with **zero JavaScript errors**, and before that a stale bundle served a licence screen no key could satisfy. Both needed a **real browser across multiple document loads** to be visible at all, so the headline assertion is that the first visit produces **exactly one document load** — counted in `sessionStorage`, which survives a reload. That number is what separates "the app rendered" from "the app rendered and was discarded 25 times". 11 assertions covering the load count, visible content, no licence copy pre-auth, first-admin creation, reaching the dashboard, and zero JS errors / 5xx. It **refuses to pass on a non-virgin database** rather than report a green it did not earn. Gate 1440/0. See [CHANGELOG.md](CHANGELOG.md).
 

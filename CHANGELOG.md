@@ -3,6 +3,31 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.686.0] - 2026-07-30
+
+### Added (every page in the product is now walked in a real browser, as a logged-in admin)
+The companion to the first-run journey. That one proves a new user can get **in**; this proves that once in, the product is not a minefield of dead pages.
+
+It reads the route list straight from `client/src/App.tsx` — **92 routes** — so coverage cannot silently drift when someone adds a page. It logs in once, visits each route, and asserts:
+
+- the page renders real content, not an empty shell
+- it does not land on the ErrorBoundary
+- no uncaught JavaScript error fires while it is open
+- no 5xx comes back from the API calls it makes
+- it settles: **no reload loop on that route**
+
+A **4xx is deliberately not a failure.** Plenty of pages legitimately 401/403/404 on an install with no data, or for a role lacking a permission — that is the product working. A 5xx is a server fault and always fails.
+
+**Result against a fresh database and the real production build: 91 pages OK, 0 broken.** (`/mfa-setup` is skipped with a stated reason — it navigates away by design once MFA is configured; skips are printed, never silent.)
+
+### Fixed (two defects in the checker itself — a checker that cries wolf is worse than none)
+Running it turned up two harness bugs before it turned up any product bug, and both are the kind that erode trust in a test suite:
+
+- **Crash detection matched the prose "application error"** — and the ExQL page ships a saved query literally titled *"Application error rate by service"*. A perfectly healthy page was reported as crashed. `ErrorBoundary` now carries a `data-testid` and the walker keys on that: a marker says exactly one thing and cannot collide with content.
+- **A flat 2.6-second wait reported `/ueba` as EMPTY**, purely because that page hydrates more slowly than the others — indistinguishable, in the output, from a genuinely dead page. Replaced with `waitForFunction` on real content and a generous deadline, so only a page that never renders anything is reported.
+
+Both were fixed and the walk re-run clean. Registered in the `http-integration` job ahead of `integration-http`, which consumes first-user registration. Gate **1440/0**.
+
 ## [2.685.0] - 2026-07-30
 
 ### Added (the first-time-user journey is now driven in a real browser, on a virgin install)
