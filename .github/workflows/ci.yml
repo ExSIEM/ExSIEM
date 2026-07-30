@@ -559,6 +559,8 @@ jobs:
         run: npx tsx tests/a11y-icon-button-labels.test.ts
       - name: No license wall on authenticated root route
         run: npx tsx tests/no-license-wall.test.ts
+      - name: Fresh install requires no licence (whole first-run path — installer, login, first-admin setup, onboarding, server; no 402 anywhere)
+        run: npx tsx tests/fresh-install-no-license.test.ts
       - name: Support access is the only key, and it is optional (no commercial tiers, no static-key override, no legacy EXS1)
         run: npx tsx tests/license-support-only.test.ts
       - name: Backup files are owner-only on disk (0600 set at creation — a whole-tenant dump was 0644, and the secure path chmod'd only AFTER the write)
@@ -776,6 +778,10 @@ jobs:
         run: npx tsx tests/purple-team-coverage.test.ts
       - name: Build the production artifact (client + server)
         run: npm run build
+      - name: Fresh install requires no licence — SHIPPED BUNDLE scan (source can be clean while the built bytes still carry an activation wall)
+        run: npx tsx tests/fresh-install-no-license.test.ts
+        env:
+          FRESH_INSTALL_REQUIRE_BUILD: "1"
       - name: HTTP integration (boots dist/index.js, drives it over HTTP)
         run: npx tsx tests/integration-http.test.ts
       - name: API coverage (boots server, sweeps every GET endpoint + CRUD smoke)

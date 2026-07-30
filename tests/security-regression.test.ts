@@ -9204,6 +9204,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "install.sh: a local source still wins by default (air-gapped installs keep working)");
 }
 
+// ── 628. A fresh install must require no licence key, anywhere (Round 362) ──
+{
+  // ExSIEM is GPLv2 with no feature gating: the whole first-run path — installer,
+  // login, first-admin setup, onboarding, dashboard — is reachable with no key.
+  // The pre-existing no-license-wall guard reads App.tsx ALONE, so it could not
+  // catch a gate in login/onboarding, a server 402, or the case that actually
+  // happened: clean source, stale BUNDLE still rendering the activation screen.
+  const WALL = ["Activate ExSIEM", "unlock full UI access", "Air-gapped deployments", "Activate License"];
+  for (const f of ["client/src/pages/login.tsx", "client/src/pages/onboarding.tsx",
+                   "client/src/pages/license.tsx", "client/src/App.tsx"]) {
+    const body = read(f);
+    ok(!WALL.some((w) => body.includes(w)), `${f}: carries no licence-wall copy`);
+  }
+  ok(!/licen[cs]e/i.test(read("client/src/pages/login.tsx")) &&
+     !/licen[cs]e/i.test(read("client/src/pages/onboarding.tsx")),
+    "login and onboarding — the only screens before the app — never mention a licence");
+  const gateBody = (() => { const g = read("server/middleware/licenseGate.ts"); return g.slice(g.indexOf("export async function licenseGate")); })();
+  ok(/next\(\);/.test(gateBody) && !/res\.(status|json|send)/.test(gateBody),
+    "licenseGate stays a pass-through: it never answers a request");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
