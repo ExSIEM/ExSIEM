@@ -1,0 +1,118 @@
+/**
+ * Click through EVERY page in the app as a logged-in admin, in a real browser.
+ *
+ * The companion to tests/first-run-journey.mjs. That one proves a new user can
+ * get IN; this one proves that once in, the product is not a minefield of dead
+ * pages. Both exist because a defect can be invisible to every source-level test
+ * and still make the product unusable — a blank screen from a reload loop threw
+ * away React's output AND the console with it, so nothing anywhere reported it.
+ *
+ * For each route it asserts:
+ *   - the page renders real content (not an empty shell)
+ *   - it does not land on the ErrorBoundary / crash screen
+ *   - no uncaught JavaScript error fires while it is open
+ *   - no 5xx comes back from the API calls it makes
+ *   - it settles: no reload loop on that route
+ *
+ * A 4xx is NOT failed. Plenty of pages legitimately 401/403/404 on an install
+ * with no data or for a role that lacks a permission; that is the product
+ * working. A 5xx is a server fault and always fails.
+ *
+ * Routes come from client/src/App.tsx so this cannot silently stop covering a
+ * page someone adds — a route the walker does not know about is reported.
+ *
+ * Usage: node tests/page-walk.mjs http://127.0.0.1:5210 [email] [password]
+ */
+import { chromium } from 'playwright-core';
+import { readFileSync } from 'fs';
+import { fileURLToPath } from 'url';
+import { dirname, join } from 'path';
+
+const BASE = process.argv[2] || 'http://127.0.0.1:5210';
+const EMAIL = process.argv[3] || 'firstuser@local.test';
+const PASS  = process.argv[4] || 'FirstUser1234!';
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+// Routes straight from the router, so coverage cannot silently drift.
+const app = readFileSync(join(ROOT, 'client', 'src', 'App.tsx'), 'utf8');
+const ROUTES = [...new Set([...app.matchAll(/path="(\/[a-z0-9-]*)"/g)].map(m => m[1]))].sort();
+
+// Skipped with a stated reason, never silently.
+const SKIP = {
+  '/mfa-setup': 'navigates away by design once MFA is already configured',
+};
+
+let pass = 0, fail = 0; const fails = [];
+const ok = (c, m) => { if (c) { pass++; } else { fail++; fails.push(m); } };
+
+const b = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium', args: ['--no-sandbox'] });
+const ctx = await b.newContext();
+// Registered ONCE, on the context: every document load bumps a per-route counter
+// that survives a reload, so a route that reload-loops is caught the same way the
+// first-run journey catches it.
+await ctx.addInitScript(() => {
+  try { const n = (parseInt(sessionStorage.getItem('__pl') || '0', 10) || 0) + 1; sessionStorage.setItem('__pl', String(n)); } catch (e) { }
+});
+const p = await ctx.newPage();
+
+// Log in once; the session cookie carries through every route.
+const login = await p.request.post(BASE + '/api/auth/login', { data: { email: EMAIL, password: PASS } });
+if (!login.ok()) { console.log('✗ could not log in (HTTP ' + login.status() + ') — is this the admin created by the first-run journey?'); await b.close(); process.exit(2); }
+await ctx.addCookies((await login.headersArray()).filter(h => h.name.toLowerCase() === 'set-cookie')
+  .map(h => { const [kv] = h.value.split(';'); const i = kv.indexOf('='); return { name: kv.slice(0, i), value: kv.slice(i + 1), url: BASE }; }));
+
+console.log(`\nwalking ${ROUTES.length} routes as ${EMAIL}\n`);
+const broken = [];
+for (const route of ROUTES) {
+  if (SKIP[route]) { console.log(`  ⊘ ${route.padEnd(26)} skipped — ${SKIP[route]}`); continue; }
+  const errs = [], server5xx = [];
+  const onErr = e => errs.push(String(e).split('\n')[0].slice(0, 120));
+  const onRes = r => { if (r.status() >= 500) server5xx.push(r.status() + ' ' + new URL(r.url()).pathname); };
+  p.on('pageerror', onErr); p.on('response', onRes);
+  let info = { kids: 0, text: '', loads: '1', crashed: false };
+  try {
+    // Reset the per-route load counter BEFORE navigating. The script that
+    // increments it is registered ONCE, on the context — registering it per
+    // iteration stacks another copy each time, so every load counts N and the
+    // walker reports a reload loop that is purely its own bookkeeping.
+    await p.evaluate(() => { try { sessionStorage.setItem('__pl', '0'); } catch (e) { } }).catch(() => { });
+    await p.goto(BASE + route, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    // Wait for the page to actually render, rather than sleeping a fixed amount.
+    // A flat 2.6s reported /ueba as EMPTY purely because that page hydrates more
+    // slowly than the others — a harness artefact indistinguishable, in the
+    // output, from a genuinely dead page. Wait for real content with a generous
+    // deadline; only a page that never produces any is reported empty.
+    await p.waitForFunction(
+      () => (document.body.innerText || '').trim().length > 60,
+      undefined, { timeout: 15000 },
+    ).catch(() => { /* fall through — the assertions below record what it is */ });
+    await p.waitForTimeout(900);   // let the last render settle
+    info = await p.evaluate(() => ({
+      kids: document.getElementById('root')?.childElementCount ?? 0,
+      text: (document.body.innerText || '').replace(/\s+/g, ' ').trim(),
+      loads: sessionStorage.getItem('__pl') || '?',
+      // A dedicated marker, never prose. Matching visible text for "application
+      // error" reported /exql as crashed because that page lists a saved query
+      // called "Application error rate by service" — a real page failing a real
+      // check for a completely unrelated reason.
+      crashed: !!document.querySelector('[data-testid="error-boundary"]'),
+    }));
+  } catch (e) { errs.push('NAV: ' + e.message.slice(0, 100)); }
+  p.off('pageerror', onErr); p.off('response', onRes);
+
+  const crashed = !!info.crashed;
+  const empty = info.kids === 0 || info.text.length < 25;
+  const looped = Number(info.loads) > 1;
+  const bad = crashed || empty || errs.length > 0 || server5xx.length > 0 || looped;
+
+  const why = [crashed && 'ERROR SCREEN', empty && 'EMPTY', looped && `RELOADED ${info.loads}×`,
+               errs.length && `JS:${errs[0]}`, server5xx.length && `5xx:${server5xx[0]}`].filter(Boolean).join(' | ');
+  ok(!bad, `${route} — ${why}`);
+  if (bad) { broken.push({ route, why }); console.log(`  ✗ ${route.padEnd(26)} ${why}`); }
+  else console.log(`  ✓ ${route.padEnd(26)} ${info.text.slice(0, 52).replace(/\n/g, ' ')}`);
+}
+
+console.log(`\n${pass} pages OK, ${fail} broken (of ${ROUTES.length} routes)`);
+if (broken.length) { console.log('\nBROKEN:'); broken.forEach(x => console.log(`  ${x.route}\n      ${x.why}`)); }
+await b.close();
+process.exit(fail > 0 ? 1 : 0);

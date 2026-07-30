@@ -803,6 +803,19 @@ jobs:
           exit "$RC"
         env:
           PORT: "5210"
+      - name: 'Every page renders as a logged-in admin (92 routes walked in a real browser: no crash screen, no empty page, no uncaught JS, no 5xx, no reload loop)'
+        run: |
+          set -e
+          PORT=5210 node dist/index.js > pagewalk-server.log 2>&1 &
+          SRV=$!
+          for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:5210/api/health && break; sleep 2; done
+          set +e
+          node tests/page-walk.mjs http://127.0.0.1:5210
+          RC=$?
+          set -e
+          kill "$SRV" 2>/dev/null || true
+          if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -60 pagewalk-server.log; fi
+          exit "$RC"
       - name: HTTP integration (boots dist/index.js, drives it over HTTP)
         run: npx tsx tests/integration-http.test.ts
       - name: API coverage (boots server, sweeps every GET endpoint + CRUD smoke)

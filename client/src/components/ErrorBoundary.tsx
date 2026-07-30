@@ -45,7 +45,12 @@ export class ErrorBoundary extends Component<Props, State> {
         <div className="flex flex-col items-center justify-center min-h-[300px] p-8 text-center space-y-4">
           <AlertTriangle className="h-12 w-12 text-red-500" />
           <div>
-            <p className="text-lg font-semibold text-foreground">Something went wrong</p>
+            {/* Stable hook for automated checks. Matching the visible prose
+                instead produces false positives: the ExQL page ships a saved
+                query literally titled "Application error rate by service", and
+                a page-walker keying on that text reported a healthy page as
+                crashed. A testid says exactly one thing and cannot collide. */}
+            <p data-testid="error-boundary" className="text-lg font-semibold text-foreground">Something went wrong</p>
             <p className="text-sm text-muted-foreground mt-1">
               {this.state.error?.message || "An unexpected error occurred"}
             </p>
