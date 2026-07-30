@@ -9223,6 +9223,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const gateBody = (() => { const g = read("server/middleware/licenseGate.ts"); return g.slice(g.indexOf("export async function licenseGate")); })();
   ok(/next\(\);/.test(gateBody) && !/res\.(status|json|send)/.test(gateBody),
     "licenseGate stays a pass-through: it never answers a request");
+
+  // The CI workflow must remain parseable, and every step name must survive the
+  // parse intact. An unquoted "': '" ends the key early and an unquoted " #"
+  // starts a comment — the latter silently TRUNCATED a step name (the brand
+  // step, at "the #StumpIndustriesLLC;) tag…"), which reads as a rename in the
+  // Actions UI and hides what the step actually checks.
+  const ci = read(".github/workflows/ci.yml");
+  const badNames = ci.split("\n")
+    .map((l) => /^\s*- name:\s+(.*)$/.exec(l)?.[1])
+    .filter((v): v is string => !!v && !/^['"]/.test(v) && (v.includes(": ") || v.includes(" #")));
+  ok(badNames.length === 0,
+    `every CI step name is quoted when it contains ": " or " #"${badNames.length ? ` (${badNames.length} unquoted)` : ""}`);
 }
 
 console.log("\n═══════════════════════════════════════════════════");
