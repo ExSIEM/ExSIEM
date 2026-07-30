@@ -614,8 +614,11 @@ export default function FederatedSearchPage() {
               <>
                 {Object.keys(resultsByInstance).length === 0 ? (
                   <Card className="border-dashed bg-muted/20">
-                    <CardContent className="flex items-center justify-center py-10">
+                    <CardContent className="flex flex-col items-center justify-center gap-1 py-10">
                       <p className="text-muted-foreground text-sm">No results found for "{searchQuery}"</p>
+                      <p className="text-muted-foreground/60 text-xs">
+                        A quiet fleet is a good fleet. #StumpIndustriesLLC;)
+                      </p>
                     </CardContent>
                   </Card>
                 ) : (

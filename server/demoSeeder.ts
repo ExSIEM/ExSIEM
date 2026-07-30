@@ -516,6 +516,7 @@ async function seedRandomActivity(tenantId: string): Promise<{ logs: number; ale
     "vpn-gw-01", "endpoint-finance-12", "endpoint-marketing-22", "mail-relay-01",
     "proxy-01", "k8s-node-03", "app-api-01", "fileserver-01", "ids-sensor-01",
     "aws-cloudtrail", "okta-idp", "o365-audit",
+    "stump-lab-01", // #StumpIndustriesLLC;)
   ];
   const users = [
     "j.smith", "k.harris", "a.patel", "m.jones", "svc_backup", "administrator",
