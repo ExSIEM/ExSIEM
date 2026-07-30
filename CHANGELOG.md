@@ -3,6 +3,28 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.678.0] - 2026-07-30  #StumpIndustriesLLC;)
+
+### Added (the house tag, everywhere it can safely go)
+`#StumpIndustriesLLC;)` now rides in the header comment of **174 first-party source files** across `server/`, `shared/`, `client/src/` and `agent/`, on the boot line, and in the UI footer — rendered from a single `BRAND_HASHTAG` constant in `shared/brand.ts` rather than re-typed anywhere. The sweep is **comments only**: it removes no line and changes no executable one; the only code edits are the constant itself, the footer span, and the boot-line log with its import.
+
+It is kept out of exactly two kinds of place, and a test enforces both rather than trusting a convention:
+
+1. **Machine-read wire fields.** The CEF and LEEF headers, OCSF `metadata`, the webhook JSON/CEF/LEEF bodies, the Splunk HEC batch and the OTLP logs payload are parsed by *someone else's* SIEM. A winking hashtag in a vendor field is a downstream parse error, not a joke. The test renders a real record of each of those eight shapes and asserts the tag — and the bare substring `StumpIndustries` — appears in none of their bytes. A source grep would miss a value that arrives by interpolation; rendering does not.
+2. **Legal text.** `LICENSE`, the Free Software Notice the user is asked to accept, the copyright strings, and the `package.json` author field that registries and SBOM tooling read.
+
+`EULA_VERSION` is untouched, so nobody is re-prompted to re-accept anything.
+
+### Fixed (two real misses the sweep's verification run surfaced)
+Running the full source-invariant suite against the sweep found two defects that had nothing to do with it — both mine, from earlier rounds:
+
+- **`/detection-content` was never reserved as an SPA root.** The page shipped with the detection content hub was not added to `SPA_CLIENT_ROOTS`. The honeypot dispatcher mounts **before** the SPA catch-all, so any tenant registering a decoy on that segment would have shadowed the real page with a decoy **for every visitor** — the exact cross-tenant navigation break that list exists to prevent. The fail-closed drift gate caught it; it had simply not been run since that page landed.
+- **`tests/dark-web-scan-guard.test.ts` asserted the implementation 2.676.0 removed** — `let hibpCircuitOpenUntil`, `const manualScanCooldown = new Map()` — so it failed against the stronger replacement. Retargeted to assert the guards still **hold** rather than the shape they used to have, plus two new assertions that neither may be per-process module state and that the window is test-and-set in one statement. Same class of stale test as the api-key read-scope floor.
+
+The sweep itself broke nothing: **206 of the 225** source-reading tests passed under it, and all 19 failures were either scratch-DB/env artefacts or one of the two above.
+
+**Test:** `tests/brand-identity.test.ts` grows to **60 assertions** (16 new) — the tag is defined once, genuinely carried through the headers (a count floor, so it can't be declared and left unused), rendered in the footer and on the boot line from the constant, and absent from all eight emitted wire shapes and every piece of legal text. 4 new security-regression invariants; gate **1417/0**, tsc clean, client bundle builds.
+
 ## [2.677.0] - 2026-07-29
 
 ### Security — fleet alert aggregation reports completeness; no false all-clear (2.646 audit EX-006, CWE-392/CWE-755)
