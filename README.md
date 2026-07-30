@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.679.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.680.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.680.0) — an upgrade could keep serving the previous release's client bundle, licence screen and all.** Reported as *"there is still a license key at the beginning when installing, it won't accept anything."* No such prompt exists in the installer or the app — the screen came from a **stale compiled bundle**, and the installer is what let it survive. The rebuild gate compared **file mtimes**, and `sync_source_tree` uses `rsync -a`, which **preserves timestamps**: a source tree from an archive or a backup carries mtimes *older* than the dist already on the box, so the gate reported "current", skipped the build, and left `dist/public` serving the previous release while the schema moved forward. That is how a **pre-2.639 bundle survives an upgrade** — and those builds show an activation screen the current API can never satisfy (`POST /api/license/activate` takes only an Ed25519-signed support grant), so **every key typed is refused**, on a GPLv2 product that has never required one. The gate is now the source **VERSION** + commit, stamped into `dist/.build-stamp` **after** a successful build (an interrupted build must not suppress the next rebuild); mismatch, changed commit, absent stamp, missing dist and even a **rollback** all rebuild, with mtime kept as a second trigger for in-place edits. **On a box showing this now:** `cd /opt/exsiem && sudo -u exsiem npm run build && sudo systemctl restart exsiem`. Gate 1422/0. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.679.0) — two light brand touches, on surfaces with no external contract.** A `stump-lab-01` host in `demoSeeder`'s random-selection pool (fiction the demo purge cleans up, and plausible enough not to undercut the demo's realism), and a muted second line on the federated-search zero-result card. **Deliberately not touched**, for reasons that are not about taste: honeytoken and canary values — a decoy reading "StumpIndustries" is a fingerprint an attacker can use to identify the product and skip the trap, a real detection-efficacy cost — and our API error codes, which integrators may match on. The earlier fences hold: nothing reaches a CEF/LEEF/OCSF wire field or any legal text, proven against rendered output rather than source. Gate 1417/0. See [CHANGELOG.md](CHANGELOG.md).
 

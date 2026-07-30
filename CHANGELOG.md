@@ -3,6 +3,33 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.680.0] - 2026-07-30
+
+### Fixed (an upgrade could keep serving the previous release's client bundle — including a licence screen no key can satisfy)
+Reported as *"there is still a license key at the beginning when installing, it won't accept anything."* There is no such prompt in the installer or the app — `install.sh` never asks for a key, and `App.tsx` has no licence wall. The screen comes from a **stale compiled bundle**, and the installer is what let it survive.
+
+The rebuild decision compared file mtimes:
+
+```bash
+if [[ -f dist/index.js ]] && [[ -z "$(find server client shared … -newer dist/index.js)" ]]; then
+    _needs_build=false
+fi
+```
+
+`sync_source_tree` uses **`rsync -a`, which preserves timestamps**. A source tree unpacked from an archive, restored from a backup, or copied off another machine therefore carries mtimes that can be *older* than the dist already on the box. The test reports "current", the build is skipped, and `dist/public` keeps serving whatever release was installed before — while the schema moves forward underneath it.
+
+That is exactly how a **pre-2.639 bundle survives an upgrade**. Those builds render a licence-activation screen the current API can never satisfy: `POST /api/license/activate` accepts only an Ed25519-signed support grant, so **every key the operator types is refused**. A fresh install appears to demand a licence nobody can supply — for a GPLv2 product that has never required one.
+
+The gate is now the source **VERSION** plus the commit for a git checkout, recorded in `dist/.build-stamp` after a successful build. A version mismatch, a commit change, an absent stamp (a dist left by an older installer — unknown provenance, so rebuilt rather than trusted) and a missing `dist/index.js` all rebuild. Rolling **back** rebuilds too: the comparison is inequality, not "is the source newer". The mtime test survives as a **second** trigger, so an in-place edit at the same version still rebuilds — it is just no longer the only one.
+
+Two failure modes closed deliberately: the stamp is written **only after `npm run build` succeeds**, so an interrupted build cannot leave a stamp that suppresses the rebuild the next run needs; and a missing or unreadable `VERSION` yields `unknown`, which never matches a real stamp — so the failure mode is a needless rebuild, never a skipped one.
+
+**If you are looking at this screen right now**, the one-line remedy on the box is `cd /opt/exsiem && sudo -u exsiem npm run build && sudo systemctl restart exsiem` — or just re-run the installer once this release is in place.
+
+Also drops the vestigial `EXSIEM_LICENSE_KEY` line from the **database-node** `.env` template; that node runs no application, so nothing there ever read it.
+
+**Test:** `tests/installer-build-stamp.test.ts` — 21 assertions. The decision logic is driven through the upgrade-with-older-mtimes case that motivated this, and **asserts the old rule really did skip it**, so the test cannot pass vacuously; plus same-version/different-commit, unstamped dist, missing dist, in-place edit and rollback, and source invariants pinning the ordering (version before mtime; stamp after build). Reverting `install.sh` fails **8 of the 21**. A new invariant also pins that no installer prompt asks for a licence or activation key — with no feature gating there is no install-time key to ask for. 5 new security-regression invariants; gate **1422/0**, tsc clean, `bash -n` clean, and `build_source_stamp` exercised end-to-end against a real temp tree including empty and absent `VERSION`.
+
 ## [2.679.0] - 2026-07-30
 
 ### Added (two light brand touches, on surfaces with no external contract)
