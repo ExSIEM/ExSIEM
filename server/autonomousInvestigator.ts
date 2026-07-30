@@ -30,7 +30,7 @@ import {
   iocEntries,
   aiInsights,
 } from "@shared/schema";
-import { eq, and, desc, or, gte, sql, inArray } from "drizzle-orm";
+import { eq, and, desc, or, gte, sql } from "drizzle-orm";
 import { extractIOCs, matchMitrePatterns } from "./mitreAttackLibrary";
 import { aiModelProvider } from "./aiModelProvider";
 import { createChildLogger } from "./logger";
@@ -148,6 +148,45 @@ function extractDomainList(text: string): string[] {
 function extractHashList(text: string): string[] {
   const matches = text.match(/\b[0-9a-f]{32,64}\b/gi) ?? [];
   return [...new Set(matches)];
+}
+
+/**
+ * Match a batch of log/alert-extracted indicator values against the tenant's
+ * threat-intel IOCs. The comparison is CASE-INSENSITIVE.
+ *
+ * Indicators are pulled out of free-text log/alert content: extractHashList uses a
+ * /gi regex, so a file hash logged in UPPERCASE (Sysmon Event ID 1 emits its
+ * MD5/SHA1/SHA256 `Hashes` field uppercase; many EDRs do the same) is captured
+ * verbatim in that case. Feed/MISP-imported hash IOCs are commonly stored
+ * lowercase (abuse.ch MalwareBazaar serves lowercase sha256). A byte-exact
+ * `inArray(iocEntries.value, ...)` therefore silently MISSED a genuine known-bad
+ * hash appearing in a log — the investigation produced no IOC match, no confidence
+ * bump, and no analyst-visible enrichment for a real threat. The same gap hit any
+ * domain IOC stored with different casing than the log token (e.g. `EvilDomain.COM`
+ * vs `evildomain.com`). Lowercasing BOTH sides mirrors the live hot-path matcher
+ * (realtimePipeline lowercases every cache key and the log's addresses) and the
+ * ExQL ioclookup fix (exqlEngine.applyIOCLookup, audit F-007).
+ *
+ * Exported for tests/ioc-investigator-hash-case.test.ts.
+ */
+export async function lookupIocMatches(
+  tenantId: string,
+  values: string[],
+): Promise<InvestigationReport["iocMatches"]> {
+  const batch = [...new Set(values.map(v => (v || "").toLowerCase()).filter(Boolean))];
+  if (batch.length === 0) return [];
+  const rows = await db.select().from(iocEntries)
+    .where(and(
+      eq(iocEntries.tenantId, tenantId),
+      sql`lower(${iocEntries.value}) IN (${sql.join(batch.map(v => sql`${v}`), sql`, `)})`,
+    ))
+    .limit(150);
+  return rows.map((match: any) => ({
+    value: match.value,
+    type: match.type,
+    threatLevel: match.threatLevel,
+    source: match.source,
+  }));
 }
 
 function scoreConfidence(
@@ -511,22 +550,9 @@ async function runInvestigation(
       ...logHashes.map(v => ({ value: v, type: "hash" })),
     ];
 
-    const iocMatches: InvestigationReport["iocMatches"] = [];
-
     const indicatorBatch = allIndicators.slice(0, 30).map((i) => i.value);
-    const batchMatches = indicatorBatch.length > 0
-      ? await db.select().from(iocEntries)
-          .where(and(eq(iocEntries.tenantId, tenantId), inArray(iocEntries.value, indicatorBatch)))
-          .limit(150)
-      : [];
-    for (const match of batchMatches) {
-      iocMatches.push({
-        value: match.value,
-        type: match.type,
-        threatLevel: match.threatLevel,
-        source: match.source,
-      });
-    }
+    const iocMatches: InvestigationReport["iocMatches"] =
+      await lookupIocMatches(tenantId, indicatorBatch);
 
     // ── Step 4: Timeline & Attack Phases ──────────────────────────────────
 

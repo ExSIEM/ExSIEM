@@ -702,8 +702,19 @@ export class PerformanceMonitor {
   }
 
   private static getPercentile(sortedArray: number[], percentile: number): number {
-    const index = Math.floor(sortedArray.length * percentile);
-    return sortedArray[index] || 0;
+    if (sortedArray.length === 0) return 0;
+    // Nearest-rank (PERCENTILE_DISC) percentile: the smallest observed value at
+    // or above which `percentile` of the samples fall — 0-based index
+    // ceil(p*n) - 1, clamped to [0, n-1]. The old `Math.floor(n * p)` overshot
+    // by one rank: for p90 over 10 samples it returned index 9 (the MAXIMUM)
+    // instead of index 8 (the 90th-percentile value), and p50 returned the 6th
+    // of 10 rather than the 5th — systematically INFLATING every latency
+    // percentile (p50/p90/p95/p99) reported on the API performance dashboard.
+    const index = Math.min(
+      sortedArray.length - 1,
+      Math.max(0, Math.ceil(sortedArray.length * percentile) - 1),
+    );
+    return sortedArray[index] ?? 0;
   }
 
   private static getRecentAlerts(timeWindowMs: number): PerformanceAlert[] {

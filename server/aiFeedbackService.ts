@@ -128,38 +128,55 @@ async function upsertRecommendation(
   recommendedValue: string,
   evidenceCount: number
 ): Promise<void> {
-  // Only insert if no pending/approved recommendation already exists for this combo
-  const existing = await db
-    .select({ id: aiImprovementRecommendations.id })
-    .from(aiImprovementRecommendations)
-    .where(
-      and(
-        eq(aiImprovementRecommendations.tenantId, tenantId),
-        eq(aiImprovementRecommendations.recommendationType, recommendationType),
-        eq(aiImprovementRecommendations.taskType, taskType),
-        modelId
-          ? eq(aiImprovementRecommendations.modelId, modelId)
-          : sql`${aiImprovementRecommendations.modelId} IS NULL`,
-        sql`${aiImprovementRecommendations.status} IN ('pending', 'approved')`
+  // Find-or-create dedup: only insert if no pending/approved recommendation
+  // already exists for this (tenant, type, taskType, model) combo. submitFeedback
+  // fires generateRecommendations() UN-AWAITED, so two concurrent feedback POSTs
+  // for the same tenant run this concurrently: both SELECT no existing row and
+  // both INSERT, forking DUPLICATE pending recommendations (there is NO unique
+  // index on ai_improvement_recommendations — only a PK on id). Serialize per-combo
+  // with a transaction + pg_advisory_xact_lock and re-check existence INSIDE the
+  // lock so the SELECT and the INSERT are one serialized critical section. A
+  // concurrent caller either created the row before us (we reuse it, no-op) or is
+  // blocked here until we commit (it then sees ours). Mirrors createBladeOffense.
+  const lockKey = `${tenantId}:ai-rec:${recommendationType}:${taskType}:${modelId ?? "null"}`;
+  const created = await db.transaction(async (tx: typeof db) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`);
+
+    const existing = await tx
+      .select({ id: aiImprovementRecommendations.id })
+      .from(aiImprovementRecommendations)
+      .where(
+        and(
+          eq(aiImprovementRecommendations.tenantId, tenantId),
+          eq(aiImprovementRecommendations.recommendationType, recommendationType),
+          eq(aiImprovementRecommendations.taskType, taskType),
+          modelId
+            ? eq(aiImprovementRecommendations.modelId, modelId)
+            : sql`${aiImprovementRecommendations.modelId} IS NULL`,
+          sql`${aiImprovementRecommendations.status} IN ('pending', 'approved')`
+        )
       )
-    )
-    .limit(1);
+      .limit(1);
 
-  if (existing.length > 0) return;
+    if (existing.length > 0) return false;
 
-  await db.insert(aiImprovementRecommendations).values({
-    tenantId,
-    recommendationType,
-    taskType,
-    modelId: modelId ?? undefined,
-    reason,
-    currentValue,
-    recommendedValue,
-    evidenceCount,
-    status: "pending",
+    await tx.insert(aiImprovementRecommendations).values({
+      tenantId,
+      recommendationType,
+      taskType,
+      modelId: modelId ?? undefined,
+      reason,
+      currentValue,
+      recommendedValue,
+      evidenceCount,
+      status: "pending",
+    });
+    return true;
   });
 
-  log.info(`Created recommendation: ${recommendationType} for ${taskType}`, { tenantId });
+  if (created) {
+    log.info(`Created recommendation: ${recommendationType} for ${taskType}`, { tenantId });
+  }
 }
 
 // >30% incorrect for model+taskType (≥10 events)

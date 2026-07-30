@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.694.0] - 2026-07-30
+
+Round 410 — three runtime-weighted lanes (concurrency round 4, threat-intel/IOC enrichment round 2, metrics/dashboards/SLA aggregation). Three static-review-resistant HIGH defects fixed (a find-or-create race, a detection blind spot, a percentile math error), each with a revert-fails test.
+
+### Fixed — concurrency: duplicate AI improvement recommendations under concurrent feedback (`server/aiFeedbackService.ts`)
+
+`upsertRecommendation` (called by all six `check*` detectors in `generateRecommendations`) did an unguarded check-then-act — SELECT a pending/approved recommendation for the (tenant, type, taskType, model) combo, return if found, else INSERT — with no transaction, no lock, and **no unique index** on `ai_improvement_recommendations`. `generateRecommendations` is fired **un-awaited** from `submitFeedback` (`POST /api/ai/harness/feedback`), so two analysts submitting feedback for the same tenant concurrently (or a double-submit / retry) both SELECT nothing and both INSERT — **4–5 duplicate pending recommendations per signal** under 12 concurrent firings on live PG, each independently applicable via `applyRecommendation` to re-trigger the same model-routing change. Fix: wrapped the SELECT+INSERT in `db.transaction` + `pg_advisory_xact_lock(hashtext(tenant + ":ai-rec:" + type + ":" + taskType + ":" + modelId))` with the re-check inside the lock — the R400 `createBladeOffense` pattern; distinct combos still parallelize.
+
+**Test:** `tests/ai-recommendation-find-or-create-race.test.ts` (live PG) — 12 concurrent `generateRecommendations` × 5 iterations → exactly one recommendation per combo. Reverting to the plain `db` path yields 4–5 duplicates and fails.
+
+### Fixed — detection blind spot: hash IOC case-sensitivity mismatch in the autonomous investigator (`server/autonomousInvestigator.ts`)
+
+Step 3 IOC enrichment extracts indicators from free-text log/alert content with a **case-insensitive** hash regex, but matched them against `ioc_entries` with a **byte-exact** comparison (`inArray(iocEntries.value, batch)`). Sysmon/EDRs commonly emit hashes UPPERCASE (`SHA256=E3B0C44…`) while MalwareBazaar/MISP store sha256 lowercase — so an UPPERCASE log hash never matched a lowercase stored IOC: **no match, no confidence bump, no analyst enrichment for a real known-bad file** (same gap for a mixed-case domain token). Fix: extracted an exported `lookupIocMatches(tenantId, values)` that lowercases both sides (`lower(iocEntries.value) IN (<lowercased batch>)`), mirroring the live hot-path matcher and the ExQL `applyIOCLookup` fix. Tenant scope preserved.
+
+**Test:** `tests/ioc-investigator-hash-case.test.ts` (live PG) — 5 assertions (uppercase-log-hash → lowercase-IOC match, mixed-case domain, exact-case regression, tenant isolation, unknown-hash miss). Reverting to `inArray` fails 3.
+
+### Fixed — metrics: API-latency percentile off by one rank, inflating tail SLOs (`server/middleware/performance-monitoring.ts`)
+
+`PerformanceMonitor.getPercentile` (behind the ops dashboard's per-endpoint p50/p90/p95/p99) indexed the sorted samples with `Math.floor(n * percentile)`, overshooting the nearest-rank position by one: over 10 requests p90 returned the **single worst** request (the max), p50 returned the 6th of 10, and over 100 requests p95→96 / p99→100 — every tail-latency figure inflated by ~one rank, overstating the dashboard's latency SLOs. Fix: correct 0-based nearest-rank index `Math.ceil(n * percentile) - 1` clamped to `[0, n-1]`, plus an empty-array guard.
+
+**Test:** `tests/api-perf-percentile-rank.test.ts` — 10 assertions through the public `getAPIPerformanceAnalytics()` (n=10 → p50=50/p90=90; n=100 → p50/p90/p95/p99 exact; p90 ≠ max). Reverting to `Math.floor` fails 7/10.
+
+Security-regression gate **1454/0**; `tsc --noEmit` clean.
+
 ## [2.693.0] - 2026-07-30
 
 Round 409 — three runtime-weighted lanes (fault-injection round 5, log-parser corpus round 3, agent collectors). Three static-review-resistant HIGH defects fixed (silent partial import, detection-field poisoning, endpoint data-loss), each with a revert-fails test.
