@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.681.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.682.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.682.0) — a fresh install is now *proven* to need no licence key, bundle included.** ExSIEM is GPLv2 with no feature gating, but only one narrow guard enforced that: `no-license-wall` reads **`App.tsx` alone**, so it could not catch a gate in `login.tsx`/`onboarding.tsx`, a server 402, or the case that actually reached an operator — **source clean, shipped bundle stale**, still rendering *"Activate ExSIEM — Enter your license key to unlock full UI access"* and refusing every key. The new guard covers the whole first-run path: no wall copy in **any** client file (matched on the exact strings deleted in 2.639.0, plus the legacy `EXS1-` prefix), login and onboarding never mentioning a licence, no redirect to `/license`, `licenseGate` still a pass-through, **no 402 in any server file**, no installer prompt — and **the built bytes under `dist/public`**. That last one is the point, and it is proven non-vacuous: planting the string in a real asset fails the test and names the file, and `FRESH_INSTALL_REQUIRE_BUILD=1` makes a missing build a failure rather than a skip. CI runs it both ways. **Also fixed:** the workflow did not parse — ten step names carried an unquoted `": "` or `" #"`, and the `" #"` one was silently **truncating** the brand step's name at the house tag. Gate 1436/0. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.681.0) — re-running the installer from an old download reinstalled old code, silently.** The real cause of the licence screen that survived an uninstall/reinstall, and **not** what 2.680.0 fixed (that was a stale *build*; this is a stale **source tree**, which no rebuild can touch). `resolve_source_root()` prefers a local tree by design — it is what makes air-gapped and private-repo installs work with no network — but the installer printed only the **path**, never the **version**, so a stale folder looked identical to a current one. Re-running out of `~/Downloads/ExSIEM-fixed-main` resynced that tree over `/opt/exsiem` every time, GitHub never consulted, which is how an install kept showing the activation screen **deleted in 2.639.0** while refusing every key typed into it. Now the install line names the version, an older source is reported as a **DOWNGRADE** and stops for confirmation (with `--yes` still unattended), and **`--pull`** ignores any local tree and fetches the latest. Comparison is **numeric, not lexical** (`2.7.0` < `2.10.0`), and anything unorderable reports `unknown` rather than `older`, so a first install never prompts about a downgrade that is not happening. Default behaviour is unchanged. Gate 1429/0. See [CHANGELOG.md](CHANGELOG.md).
 

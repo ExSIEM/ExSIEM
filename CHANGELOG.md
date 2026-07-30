@@ -3,6 +3,32 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.682.0] - 2026-07-30
+
+### Added (a fresh install is now *proven* to require no licence key — including in the shipped bundle)
+ExSIEM is GPLv2 with no feature gating, so the whole first-run path — installer → login → first-admin setup → onboarding → dashboard — must be reachable with **no key at any point**. That was already true; only one narrow guard enforced it.
+
+`tests/no-license-wall.test.ts` reads **`App.tsx` and nothing else**. It would not have caught a gate added to `login.tsx` or `onboarding.tsx`, a server-side 402, or the case that actually reached an operator: **source clean, shipped bundle stale**, the deployment still rendering *"Activate ExSIEM — Enter your license key to unlock full UI access"* with an `EXSIEM-… or EXS1-…` placeholder and refusing every key, across repeated uninstall/reinstall cycles.
+
+The new guard covers the whole surface:
+
+- **No licence-wall copy in any client source file** — matched on the exact strings from the screen deleted in 2.639.0 (commit `e6f983b`) plus the legacy `EXS1-` prefix, so it recognises the real artefact rather than a paraphrase.
+- **`login.tsx` and `onboarding.tsx`** — the only screens before the app — never mention a licence at all.
+- **`App.tsx`** never early-returns or redirects to the licence page.
+- **`/license` still exists** (support access is a real, optional feature) but must carry no wall copy, and is reached deliberately from the nav as *Support Access*.
+- **`licenseGate` is a pass-through** that never answers a request, and **no server file returns 402** anywhere.
+- **No installer prompt** asks for a key.
+- **The built bundle** under `dist/public` carries none of that copy.
+
+That last one is the point: only scanning the **served bytes** catches a stale build. It is proven non-vacuous — planting the string into a real built asset makes the test fail *and name the file*. With `FRESH_INSTALL_REQUIRE_BUILD=1` a missing `dist/public` is a failure rather than a skip, so it cannot pass by accident; without the flag it skips with a notice. CI runs it **both ways**: in the unit job for the source guard, and again in `http-integration` after `npm run build` with the flag set.
+
+### Fixed (the CI workflow did not parse, and one step name was being truncated)
+Ten `- name:` values were unquoted while containing a sequence YAML treats as structure. Nine contain `": "` (e.g. *"Search bare-indicator routing (F-04: bare IP…)"*), which ends the key early — pre-existing. One contains `" #"` — the brand-identity step, at *"the #StumpIndustriesLLC;) tag…"* — which **starts a comment**, so everything after it was dropped and the step's name rendered cut off mid-clause, hiding what it checks. That one arrived with the house tag in 2.678.0.
+
+All ten are now single-quoted; the file parses (12 jobs) and every step name round-trips intact, verified by loading the workflow and comparing each parsed name against its source. An invariant now fails on any future unquoted `": "` or `" #"` in a step name. This matters beyond cosmetics: an unparseable workflow means nothing — no tooling, no test — can verify that a registered step actually exists.
+
+**Test:** `tests/fresh-install-no-license.test.ts` — 34 assertions. 4 new security-regression invariants; gate **1436/0**, tsc clean.
+
 ## [2.681.0] - 2026-07-30
 
 ### Fixed (re-running the installer from an old download reinstalled old code, silently)
