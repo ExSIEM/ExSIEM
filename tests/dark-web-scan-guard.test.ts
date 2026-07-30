@@ -10,6 +10,13 @@
  * MEDIUM — neither scan path checked domain-ownership verification (isVerified), so
  * a tenant could harvest breach intel for a domain they don't own.
  *
+ * The three guards below were originally satisfied by module-level process state
+ * (`let hibpCircuitOpenUntil`, `const manualScanCooldown = new Map()`), which
+ * 2.675.0 moved into Postgres because per-process state is not shared across the
+ * (default 8) workers an HTTP route is load-balanced over. The assertions here
+ * follow that: they check the guards still HOLD, in their now-stronger form,
+ * rather than pinning the implementation they used to have.
+ *
  * Source-invariant (DB/HTTP bound). Usage:
  *   npx tsx tests/dark-web-scan-guard.test.ts
  */
@@ -29,14 +36,21 @@ const routes = readFileSync(join(__dirname, "..", "server", "routes", "featureRo
 const fn = mon.slice(mon.indexOf("export async function scanDomainNow"), mon.indexOf("export async function scanDomainNow") + 2200);
 
 console.log("\n=== manual scan respects the shared circuit breaker + cooldown ===");
-ok(/if \(Date\.now\(\) < hibpCircuitOpenUntil\)[\s\S]{0,200}?DARKWEB_CIRCUIT_OPEN/.test(fn),
+ok(/if \(await hibpCircuitIsOpen\(\)\)[\s\S]{0,200}?DARKWEB_CIRCUIT_OPEN/.test(fn),
   "scanDomainNow refuses while the shared HIBP breaker is open (no cross-tenant suppression)");
-ok(/const manualScanCooldown = new Map/.test(mon) && /MANUAL_SCAN_COOLDOWN_MS/.test(mon),
+ok(/MANUAL_SCAN_COOLDOWN_MS/.test(mon) && /last_manual_scan_at/.test(mon),
   "a per-domain manual-scan cooldown exists");
-ok(/Date\.now\(\) - last < MANUAL_SCAN_COOLDOWN_MS[\s\S]{0,200}?DARKWEB_SCAN_COOLDOWN/.test(fn),
+ok(/if \(!await claimManualScanWindow\(domainId, callerTenantId\)\)[\s\S]{0,200}?DARKWEB_SCAN_COOLDOWN/.test(fn),
   "a manual scan within the cooldown window is refused");
-ok(fn.indexOf("hibpCircuitOpenUntil") < fn.indexOf("scanDomain(domain)"),
+ok(fn.indexOf("hibpCircuitIsOpen()") < fn.indexOf("scanDomain(domain)"),
   "the breaker check runs before the scan");
+// Both guards must be CLUSTER-wide. Module-level process state satisfied the
+// three assertions above while allowing N workers one scan each per window
+// against the shared HIBP key, and needing N times the failures to back off.
+ok(!/let hibpConsecutiveFailures/.test(mon) && !/const manualScanCooldown = new Map/.test(mon),
+  "…and neither guard is per-process module state (it would be ~1/Nth of a guard on an N-worker box)");
+ok(/UPDATE credential_monitoring_domains[\s\S]{0,400}RETURNING id/.test(mon),
+  "the cooldown window is test-and-set in one statement, so concurrent callers cannot both pass");
 
 console.log("\n=== domain-ownership verification is enforced ===");
 ok(/if \(!domain\.isVerified\)[\s\S]{0,220}?DARKWEB_DOMAIN_UNVERIFIED/.test(fn),
