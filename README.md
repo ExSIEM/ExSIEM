@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.678.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.679.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.679.0) — two light brand touches, on surfaces with no external contract.** A `stump-lab-01` host in `demoSeeder`'s random-selection pool (fiction the demo purge cleans up, and plausible enough not to undercut the demo's realism), and a muted second line on the federated-search zero-result card. **Deliberately not touched**, for reasons that are not about taste: honeytoken and canary values — a decoy reading "StumpIndustries" is a fingerprint an attacker can use to identify the product and skip the trap, a real detection-efficacy cost — and our API error codes, which integrators may match on. The earlier fences hold: nothing reaches a CEF/LEEF/OCSF wire field or any legal text, proven against rendered output rather than source. Gate 1417/0. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.678.0) — the house tag, fenced. `#StumpIndustriesLLC;)`** now rides in the header comment of **174 first-party source files**, on the boot line, and in the UI footer — from a single `BRAND_HASHTAG` constant, never re-typed, and **comments only** (no executable line changed). It is kept out of exactly two kinds of place, enforced by test rather than convention: **machine-read wire fields** (CEF/LEEF headers, OCSF `metadata`, webhook JSON/CEF/LEEF bodies, Splunk HEC, OTLP payloads — parsed by *someone else's* SIEM, where a winking hashtag is a parse error rather than a joke; the test renders a real record of each of those eight shapes and asserts the tag appears in none of their bytes, because a source grep would miss an interpolated value), and **legal text** (LICENSE, the Free Software Notice, the copyright strings, the `package.json` author registries and SBOM tooling read). **Also fixed, surfaced by the sweep's verification run:** `/detection-content` was never added to `SPA_CLIENT_ROOTS`, so a tenant decoy on that segment would have shadowed the real page for **every visitor** (the honeypot dispatcher mounts before the SPA catch-all); and `dark-web-scan-guard` was still pinned to the per-process breaker/cooldown 2.676.0 replaced — retargeted to assert the guards hold rather than the shape they had. Gate 1417/0. See [CHANGELOG.md](CHANGELOG.md).
 

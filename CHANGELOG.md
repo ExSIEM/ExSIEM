@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.679.0] - 2026-07-30
+
+### Added (two light brand touches, on surfaces with no external contract)
+Small on purpose, and confined to places where nothing downstream can be affected:
+
+- **`demoSeeder`'s host pool gains `stump-lab-01`.** The pool is random-selection fiction that the demo purge cleans up, and the name stays plausible enough not to undercut the demo environment's realism for someone evaluating the product.
+- **The federated-search zero-result card gains a muted second line.** It was one flat sentence; the addition is our own copy in our own component.
+
+**Deliberately not touched**, for reasons that are not about taste: **honeytoken and canary values**, because a decoy reading "StumpIndustries" is a fingerprint an attacker can use to identify the product and skip the trap — a real detection-efficacy cost; and **our API error codes** (`DARKWEB_SCAN_COOLDOWN` and friends), which integrators may match on. The earlier fences still hold — nothing reaches a CEF/LEEF/OCSF wire field or any legal text, and `tests/brand-identity.test.ts` proves it against rendered output rather than source.
+
+demo-purge **28/0**, ui-integration and a11y clean, gate **1417/0**, tsc clean, client bundle builds.
+
 ## [2.678.0] - 2026-07-30  #StumpIndustriesLLC;)
 
 ### Added (the house tag, everywhere it can safely go)
