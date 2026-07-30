@@ -3,6 +3,37 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.681.0] - 2026-07-30
+
+### Fixed (re-running the installer from an old download reinstalled old code, silently)
+The real cause of the licence screen that survived an uninstall/reinstall — and **not** what 2.680.0 fixed. That release addressed a stale *build*; this is a stale **source tree**, and no amount of rebuilding touches it.
+
+`resolve_source_root()` checks `$SCRIPT_DIR` first, and the rule is deliberate:
+
+```bash
+# Order matters: a local source the operator already has ALWAYS wins, so a
+# private/unreachable GitHub repo is never contacted when installing from a
+# download.
+```
+
+That rule is correct — it is what lets an air-gapped or private-repo install work with no network. The defect was that the installer printed only the **path** it was syncing from, never the **version**, so a stale tree looked exactly like a current one. An operator re-running `install.sh` out of `~/Downloads/ExSIEM-fixed-main` got that tree resynced over `/opt/exsiem` on every run — through uninstall and reinstall cycles — and GitHub was never consulted.
+
+The observed symptom: an install that kept presenting the licence-activation screen **deleted in 2.639.0** (commit `e6f983b`, where `unlock full UI access` and `Activate License` leave `client/`), refusing every key typed into it, because the current API accepts only an Ed25519-signed support grant.
+
+Three changes:
+
+- The install line now names the version — `Installing ExSIEM 2.681.0 from local source (no network): <path>`.
+- If that version is **older** than what `INSTALL_DIR` already has, it is reported as a **DOWNGRADE**, names `--pull` as the way out, and stops for confirmation defaulting to abort. `--yes` still proceeds, so CI/IaC runs do not hang.
+- **`--pull`** clears any resolved local tree so the latest code is fetched from GitHub instead.
+
+Version comparison is **numeric per component, not lexical**: `2.7.0` is older than `2.10.0`, which a string compare inverts — turning a real upgrade into a scary downgrade prompt. Anything it cannot order — a missing `VERSION`, a non-numeric component like an `-rc` suffix — reports `unknown` and never `older`, so a **first** install onto an empty directory cannot prompt about a downgrade that is not happening. An unversioned tree says so rather than passing quietly.
+
+**The default is unchanged.** Without `--pull` a local source still wins, so air-gapped and private-repo installs behave exactly as before.
+
+**If you are hitting this:** `sudo bash install.sh --pull`, or clone a current tree and `cat VERSION` before installing.
+
+**Test:** `tests/installer-source-version.test.ts` — 27 assertions covering the ordering cases (including the 2.638.0-over-2.680.0 case that caused this, and the lexical-vs-numeric trap), every "cannot order" case, and source invariants pinning the message, the prompt, the `--yes` bypass, the `--pull` ordering, and that local-source-wins survives. Reverting `install.sh` fails **15 of the 27**. 7 new security-regression invariants; gate **1429/0**, tsc clean, `bash -n` clean, and both shell helpers exercised end-to-end against real temp trees.
+
 ## [2.680.0] - 2026-07-30
 
 ### Fixed (an upgrade could keep serving the previous release's client bundle — including a licence screen no key can satisfy)
