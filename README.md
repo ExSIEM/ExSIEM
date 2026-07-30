@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.682.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.683.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.683.0) — a stale local source now fixes itself.** 2.681.0 detected an installer re-run from an old download and told the operator to pass `--pull`; that is the wrong default, because the person most likely to hit it is the one who does not yet realise their download is stale. A detected downgrade now **fetches the latest release itself** and uses that, falling back to a prompt only when the network cannot help (private repo, no route, no `git`). `--offline` never touches the network — the whole point of that flag — and `--pull` still forces the fetch up front. Guarded so it cannot make things worse: it switches **only** if what it fetched is genuinely newer, a failed clone is reported rather than swallowed and still falls through to the abort-by-default prompt, and the temp clone is removed on every path. Gate 1438/0. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.682.0) — a fresh install is now *proven* to need no licence key, bundle included.** ExSIEM is GPLv2 with no feature gating, but only one narrow guard enforced that: `no-license-wall` reads **`App.tsx` alone**, so it could not catch a gate in `login.tsx`/`onboarding.tsx`, a server 402, or the case that actually reached an operator — **source clean, shipped bundle stale**, still rendering *"Activate ExSIEM — Enter your license key to unlock full UI access"* and refusing every key. The new guard covers the whole first-run path: no wall copy in **any** client file (matched on the exact strings deleted in 2.639.0, plus the legacy `EXS1-` prefix), login and onboarding never mentioning a licence, no redirect to `/license`, `licenseGate` still a pass-through, **no 402 in any server file**, no installer prompt — and **the built bytes under `dist/public`**. That last one is the point, and it is proven non-vacuous: planting the string in a real asset fails the test and names the file, and `FRESH_INSTALL_REQUIRE_BUILD=1` makes a missing build a failure rather than a skip. CI runs it both ways. **Also fixed:** the workflow did not parse — ten step names carried an unquoted `": "` or `" #"`, and the `" #"` one was silently **truncating** the brand step's name at the house tag. Gate 1436/0. See [CHANGELOG.md](CHANGELOG.md).
 

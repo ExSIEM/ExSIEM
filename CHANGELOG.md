@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.683.0] - 2026-07-30
+
+### Changed (a stale local source now fixes itself, instead of telling you to pass a flag)
+2.681.0 detected the case — an installer re-run from an old download silently reinstalling old code — and told the operator to re-run with `--pull`. That is the wrong default. The person most likely to hit this is precisely the one who does **not** yet realise their download is stale, and the symptom is the product quietly reverting to older behaviour. Requiring them to discover a flag first is a poor trade.
+
+A detected downgrade now **reaches for the network first**: it clones the latest release to a temp directory and uses that instead of the local tree. It falls back to prompting only when the network cannot help — a private repo, no route, `git` absent. `--offline` never touches the network, which is the entire point of that flag, and `--pull` still forces the fetch up front.
+
+Guards on the self-correction, so it cannot make things worse:
+
+- It switches **only if the fetched tree is genuinely newer** than the local one — a fetch landing on the same or an older commit changes nothing.
+- A failed clone is **reported, never swallowed**, and still falls through to the downgrade prompt, which still defaults to abort.
+- The temp clone is removed after the sync **and on every path where it is not used**, so a self-correcting run leaves nothing behind on disk.
+
+**Test:** `tests/installer-source-version.test.ts` grows to **35 assertions** (from 27): the auto-fetch path, the `--offline` exemption, the newer-only condition, the fall-through to the prompt when the fetch does not resolve it, and temp-dir cleanup on each path. Reverting `install.sh` fails **17 of the 35**. Gate **1438/0**, tsc clean, `bash -n` clean.
+
 ## [2.682.0] - 2026-07-30
 
 ### Added (a fresh install is now *proven* to require no licence key — including in the shipped bundle)
