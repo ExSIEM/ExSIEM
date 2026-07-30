@@ -9148,6 +9148,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "fleet-dashboard: a partial-coverage banner surfaces the skipped/failed nodes to the operator");
 }
 
+// ── 626. Installer must rebuild when the source VERSION changes (Round 360) ──
+{
+  const ish = read("install.sh");
+  // The rebuild gate compared file mtimes, and sync_source_tree uses `rsync -a`,
+  // which preserves them. A source tree from an archive or a backup can carry
+  // mtimes OLDER than the dist already on the box, so the gate reported
+  // "current", skipped the build, and left dist/public serving the PREVIOUS
+  // release's client bundle — how a pre-2.639 bundle, whose removed activation
+  // screen no key can satisfy, survives an upgrade to code that has no screen.
+  ok(/build_source_stamp\(\)/.test(ish) && /_src_stamp="\$\(build_source_stamp\)"/.test(ish),
+    "install.sh: the rebuild decision is gated on a source version stamp, not only on mtimes");
+  ok(/\[\[ "\$_dist_stamp" != "\$_src_stamp" \]\]/.test(ish) && /elif \[\[ -z "\$_dist_stamp" \]\]/.test(ish),
+    "install.sh: both a stamp mismatch and an absent stamp force a rebuild");
+  ok(ish.indexOf('[[ "$_dist_stamp" != "$_src_stamp" ]]') < ish.indexOf('-newer "$INSTALL_DIR/dist/index.js"'),
+    "install.sh: the version comparison is evaluated BEFORE the mtime fallback");
+  {
+    const blk = ish.slice(ish.indexOf('if [[ "$_needs_build" == true ]]'),
+                          ish.indexOf('if [[ "$_needs_build" == true ]]') + 900);
+    ok(blk.indexOf("npm run build") < blk.indexOf('> "$_stamp_file"'),
+      "install.sh: the build stamp is written only AFTER a successful build (an interrupted build must not suppress the next rebuild)");
+  }
+  // ExSIEM is GPLv2 with no feature gating, so there is no install-time key to
+  // ask for — and an installer appearing to want one asks for the impossible.
+  const prompts = [...ish.matchAll(/read -rp\s+"([^"]*)"/g)].map((m) => m[1]);
+  ok(prompts.length > 0 && !prompts.some((p) => /licen[cs]e|activat|product key/i.test(p)),
+    "install.sh: no interactive prompt asks for a licence or activation key");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

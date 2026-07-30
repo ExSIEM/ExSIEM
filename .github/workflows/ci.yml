@@ -607,6 +607,8 @@ jobs:
         run: npx tsx tests/ws-revalidate-tenant-active.test.ts
       - name: Agent-installer GET is CSRF-guarded (state-changing key rotation refuses cross-site requests, mirrors /api/logout)
         run: npx tsx tests/installer-csrf-guard.test.ts
+      - name: Installer rebuilds on a version change (an mtime-only gate let rsync -a timestamps keep the PREVIOUS release's client bundle served after an upgrade)
+        run: npx tsx tests/installer-build-stamp.test.ts
       - name: Recent-fixes regression guards (installer TLS, parser, IOC gate, groupBy, redaction)
         run: npx tsx tests/recent-fixes-regression.test.ts
       - name: Round-48 regression guards (rule-regex cap, non-cached negation, SOAR condition DSL)

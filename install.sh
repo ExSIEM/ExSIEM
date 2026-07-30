@@ -1183,7 +1183,6 @@ DB_NODE_IP=${local_ip}
 EXSIEM_OFFLINE=${OFFLINE_MODE}
 EXSIEM_INSTALL_ID=${_db_install_id}
 EXSIEM_REGISTRATION_URL=
-EXSIEM_LICENSE_KEY=
 EOF
     chmod 600 "$INSTALL_DIR/.env" 2>/dev/null || true
 }
@@ -1392,6 +1391,20 @@ resolve_source_root() {
 # Copy an ExSIEM source tree into the install dir. --delete clears stale files
 # from a prior install; the excludes preserve the operator's config (.env),
 # logs, and already-installed deps (node_modules), and never copy the .git dir.
+# Identity of the source tree currently in INSTALL_DIR: the release version plus
+# the commit it came from, when the tree is a git checkout. Written into
+# dist/.build-stamp after a successful build and compared on the next run, so an
+# upgrade can never keep serving the previous release's compiled bundle.
+build_source_stamp() {
+    local _v="unknown" _rev="nogit"
+    [[ -r "$INSTALL_DIR/VERSION" ]] && _v="$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION" 2>/dev/null || echo unknown)"
+    [[ -n "$_v" ]] || _v="unknown"
+    if [[ -d "$INSTALL_DIR/.git" ]]; then
+        _rev="$(git -C "$INSTALL_DIR" rev-parse --short HEAD 2>/dev/null || echo nogit)"
+    fi
+    printf '%s %s' "$_v" "$_rev"
+}
+
 sync_source_tree() {  # $1 = source dir, $2 = destination dir
     rsync -a --delete \
         --exclude='.git' --exclude='logs' --exclude='.env' --exclude='node_modules' \
@@ -1547,28 +1560,55 @@ setup_application() {
         fi
     fi
 
-    # Rebuild whenever the source is newer than the built artifact. THIS is what
-    # makes a re-run of install.sh a real UPDATE: setup_application rsyncs new
-    # source over the existing tree, and the old `dist exists → skip build`
-    # shortcut would otherwise leave the service running the OLD compiled code
-    # (only the schema would change). We skip the build only when dist is already
-    # current — i.e. a fresh install whose source shipped a matching prebuilt
-    # dist, or a re-run with no source changes.
-    local _needs_build=true
-    if [[ -f "$INSTALL_DIR/dist/index.js" ]] \
-       && [[ -z "$(find "$INSTALL_DIR/server" "$INSTALL_DIR/client" "$INSTALL_DIR/shared" \
-                        "$INSTALL_DIR/package.json" "$INSTALL_DIR/vite.config.ts" \
-                        -newer "$INSTALL_DIR/dist/index.js" -print -quit 2>/dev/null)" ]]; then
+    # Rebuild whenever the built artifact does not match the source we just
+    # deployed. THIS is what makes a re-run of install.sh a real UPDATE:
+    # setup_application rsyncs new source over the existing tree, and a `dist
+    # exists → skip build` shortcut would otherwise leave the service running the
+    # OLD compiled code while only the schema moved forward.
+    #
+    # The gate is the SOURCE VERSION, not file mtimes. rsync -a preserves
+    # timestamps, so a source tree unpacked from an archive or restored from a
+    # backup can carry mtimes OLDER than the dist already on the box — and an
+    # mtime test then reports "current" and skips the build, silently serving the
+    # previous release's client bundle from `dist/public`. That is not
+    # hypothetical: it is how a pre-2.639 bundle, whose removed activation screen
+    # can never accept a key, survives an upgrade to code that has no such screen.
+    # A version stamp cannot be fooled that way.
+    local _src_stamp _dist_stamp="" _stamp_file="$INSTALL_DIR/dist/.build-stamp"
+    _src_stamp="$(build_source_stamp)"
+    [[ -f "$_stamp_file" ]] && _dist_stamp="$(cat "$_stamp_file" 2>/dev/null || true)"
+
+    local _needs_build=true _build_reason=""
+    if [[ ! -f "$INSTALL_DIR/dist/index.js" ]]; then
+        _build_reason="no dist/index.js"
+    elif [[ -z "$_dist_stamp" ]]; then
+        # An unstamped dist predates this check — its provenance is unknown, so
+        # rebuild rather than trust it.
+        _build_reason="dist has no build stamp (built by an older installer)"
+    elif [[ "$_dist_stamp" != "$_src_stamp" ]]; then
+        _build_reason="dist was built from ${_dist_stamp%% *}, source is ${_src_stamp%% *}"
+    elif [[ -n "$(find "$INSTALL_DIR/server" "$INSTALL_DIR/client" "$INSTALL_DIR/shared" \
+                       "$INSTALL_DIR/package.json" "$INSTALL_DIR/vite.config.ts" \
+                       -newer "$INSTALL_DIR/dist/index.js" -print -quit 2>/dev/null)" ]]; then
+        # Same version, but a working tree edited in place (a local patch, a dev
+        # box). Keep the mtime test as a second trigger — never as the only one.
+        _build_reason="source edited since the build"
+    else
         _needs_build=false
     fi
+
     if [[ "$_needs_build" == true ]]; then
-        print_status "Building (source is newer than dist)..."
+        print_status "Building ($_build_reason)..."
         if ! sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm run build 2>&1; then
             print_error "Build failed — see npm output above."
             exit 1
         fi
+        # Stamp only AFTER a successful build, so an interrupted build cannot
+        # leave a stamp that makes the next run skip the rebuild it needs.
+        printf '%s\n' "$_src_stamp" > "$_stamp_file" 2>/dev/null || true
+        chown "$SERVICE_USER":"$SERVICE_USER" "$_stamp_file" 2>/dev/null || true
     else
-        print_status "dist already current with source — skipping build"
+        print_status "dist already built from this source ($_src_stamp) — skipping build"
     fi
 
     # Verify all build artifacts the service needs at runtime. Previously we
