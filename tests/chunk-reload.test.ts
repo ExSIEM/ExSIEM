@@ -33,7 +33,10 @@
  *
  * Run: npx tsx tests/chunk-reload.test.ts
  */
-import { importWithReload, CHUNK_RELOAD_BUDGET, type ReloadIO } from "../client/src/lib/lazyWithReload";
+import {
+  importWithReload, CHUNK_RELOAD_BUDGET, RELOAD_WINDOW_MS,
+  activeReloadCount, nextReloadRaw, type ReloadIO,
+} from "../client/src/lib/lazyWithReload";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -167,6 +170,25 @@ async function main() {
     let threw = false;
     try { await importWithReload(async () => { throw new Error("ChunkLoadError"); }, io); } catch { threw = true; }
     ok(threw, "with no usable counter it surfaces the error rather than risking a loop");
+  }
+
+  console.log("\n=== the reload budget is a ROLLING WINDOW (self-heals across deploys, still caps a loop) ===");
+  {
+    const W = RELOAD_WINDOW_MS;
+    // Fresh tab: no budget spent.
+    ok(activeReloadCount(null, 0) === 0, "no stored state → 0 reloads counted");
+    // A tight loop within the window accumulates and then caps.
+    let raw = nextReloadRaw(null, 1000);                 // reload #1 at t=1s
+    ok(activeReloadCount(raw, 1000) === 1, "after 1 reload in-window the count is 1");
+    raw = nextReloadRaw(raw, 3000);                       // reload #2 at t=3s
+    ok(activeReloadCount(raw, 3000) === 2, "a 2nd reload within the window accumulates to 2");
+    ok(activeReloadCount(raw, 5000) >= CHUNK_RELOAD_BUDGET, "…so a 3rd attempt in-window sees the budget spent (loop is capped)");
+    // The SAME failure a full window later gets a fresh budget → self-heals instead
+    // of stranding the tab (the "refresh every time" bug).
+    ok(activeReloadCount(raw, 3000 + W + 1) === 0, "once the window lapses the budget resets (a later stale-chunk failure can auto-reload again)");
+    // Robust to legacy/corrupt values.
+    ok(activeReloadCount("2", 0) === 0, "a legacy plain-integer value resets cleanly (one-time)");
+    ok(activeReloadCount("not json", 0) === CHUNK_RELOAD_BUDGET, "an unparseable value fails closed (never loops)");
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

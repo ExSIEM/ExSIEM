@@ -9494,6 +9494,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const lz = stripComments(read("client/src/lib/lazyWithReload.ts"));
   ok(/CHUNK_IMPORT_TIMEOUT_MS/.test(lz) && /withImportTimeout\(factory\(\)/.test(lz),
     "lazyWithReload.ts: a hung dynamic import is bounded by a timeout (auto-recovers instead of spinning until refresh)");
+  // The stale-chunk auto-reload budget is a ROLLING WINDOW, not a tab-lifetime cap:
+  // a tab-lifetime cap disabled auto-reload forever after 2 failures, so every
+  // later stale-chunk ChunkLoadError hit the ErrorBoundary and the user had to
+  // manually refresh every time. The window still caps a tight loop but lets an
+  // occasional stale chunk (post-deploy) self-heal.
+  ok(/RELOAD_WINDOW_MS/.test(lz) && /export function activeReloadCount\(/.test(lz) && /now - t > windowMs/.test(lz),
+    "lazyWithReload.ts: the chunk-reload budget is a rolling time window (stale chunks self-heal, loop still capped)");
 }
 
 // ── 636. Transient query failures self-heal; no page bounces to login during auth-load ──

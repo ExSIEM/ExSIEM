@@ -103,17 +103,55 @@ export async function importWithReload<T>(
   }
 }
 
+/**
+ * The budget is a ROLLING TIME WINDOW, not a tab-lifetime cap.
+ *
+ * The tab-lifetime counter (only-grows, never reset by a success — the fix for
+ * the old alternating-success/failure reload LOOP) had a nasty tail: after ANY 2
+ * chunk failures in the whole session (e.g. a rebuild/deploy invalidating the
+ * open tab's index.html twice), auto-reload was disabled for that tab FOREVER, so
+ * every later stale-chunk failure fell straight through to the ErrorBoundary
+ * ("Something went wrong — error loading dynamically imported module …") and the
+ * user had to manually refresh EVERY TIME. A rolling window keeps the loop
+ * protection — a tight burst of reloads (a genuine alternating loop happens in
+ * seconds) still caps at CHUNK_RELOAD_BUDGET within RELOAD_WINDOW_MS and then
+ * surfaces the error — while letting an occasional stale-chunk failure (deploys
+ * are minutes/hours apart) self-heal with a fresh auto-reload instead of stranding
+ * the tab.
+ */
+export const RELOAD_WINDOW_MS = 60_000;
+
+/** Pure: how many reloads count against the budget right now (0 once the window lapses). */
+export function activeReloadCount(raw: string | null, now: number, windowMs = RELOAD_WINDOW_MS): number {
+  if (!raw) return 0;
+  try {
+    const parsed = JSON.parse(raw);
+    // Legacy plain-integer value (pre-window) → treat as expired: a one-time reset.
+    if (typeof parsed !== "object" || parsed === null) return 0;
+    const { n, t } = parsed as { n?: number; t?: number };
+    if (typeof t !== "number" || now - t > windowMs) return 0; // window lapsed → fresh budget
+    return typeof n === "number" ? n : CHUNK_RELOAD_BUDGET;      // corrupt count → assume spent
+  } catch {
+    return CHUNK_RELOAD_BUDGET; // unparseable → fail closed (never loop)
+  }
+}
+
+/** Pure: the next stored value after recording a reload at `now`. */
+export function nextReloadRaw(raw: string | null, now: number, windowMs = RELOAD_WINDOW_MS): string {
+  return JSON.stringify({ n: activeReloadCount(raw, now, windowMs) + 1, t: now });
+}
+
 const browserIO: ReloadIO = {
   // sessionStorage, not a module variable: the counter has to survive the reload
-  // it triggers, or it bounds nothing.
+  // it triggers, or it bounds nothing. Stored as {n,t} so the budget is scoped to
+  // a rolling RELOAD_WINDOW_MS window (see above).
   getCount: () => {
-    try { return parseInt(sessionStorage.getItem(CHUNK_RELOAD_FLAG) || "0", 10) || 0; }
+    try { return activeReloadCount(sessionStorage.getItem(CHUNK_RELOAD_FLAG), Date.now()); }
     catch { return CHUNK_RELOAD_BUDGET; } // unreadable → assume spent, never loop
   },
   increment: () => {
     try {
-      const n = parseInt(sessionStorage.getItem(CHUNK_RELOAD_FLAG) || "0", 10) || 0;
-      sessionStorage.setItem(CHUNK_RELOAD_FLAG, String(n + 1));
+      sessionStorage.setItem(CHUNK_RELOAD_FLAG, nextReloadRaw(sessionStorage.getItem(CHUNK_RELOAD_FLAG), Date.now()));
     } catch { /* private mode — getCount already fails closed */ }
   },
   reload: () => { try { window.location.reload(); } catch { /* ignore */ } },

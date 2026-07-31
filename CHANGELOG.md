@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.705.0] - 2026-07-31
+
+Follow-up for the reported "Something went wrong — error loading dynamically imported module: /assets/log-sources-<hash>.js" screen that required a manual refresh every time.
+
+### Fixed — reliability: the stale-chunk auto-reload was capped for the whole tab session, so ChunkLoadErrors stranded the page (`client/src/lib/lazyWithReload.ts`)
+
+The error is a **ChunkLoadError**: after the server is rebuilt/redeployed, an already-open tab still holds the previous `index.html` with the old content-hashed chunk names; the first navigation to a not-yet-cached page requests a chunk the server has since removed → 404. (Verified the server serves the *current* chunk with a 200 — the failing `BSGe4aZ6` hash was simply from an older build.) `lazyWithReload` auto-reloads once on such a failure to pick up the fresh `index.html`, which fixes it — but its reload budget was a **tab-lifetime counter that only grew** (the guard that fixed the old alternating-success/failure *reload loop*). The tail: after any 2 reloads across the whole session, auto-reload was disabled for that tab **permanently**, so every subsequent stale-chunk failure fell straight through to the ErrorBoundary and the user had to refresh by hand — "requiring a refresh every time".
+
+Fix: the budget is now a **rolling `RELOAD_WINDOW_MS` (60s) window** rather than a lifetime cap. A genuine tight loop (which happens in seconds) still hits `CHUNK_RELOAD_BUDGET` within the window and surfaces the error — but an occasional post-deploy stale chunk (deploys are minutes/hours apart) gets a fresh budget and self-heals with one auto-reload. The counter is stored as `{n,t}` in sessionStorage; the reload-counting logic is extracted into pure, tested helpers (`activeReloadCount` / `nextReloadRaw`), which also reset cleanly on a legacy plain-integer value and fail closed (assume spent) on an unparseable one.
+
+### Tests
+- `tests/chunk-reload.test.ts` — extended (+7) for the rolling window: a loop is capped within the window, the budget resets once the window lapses (self-heal across deploys), and legacy/corrupt values are handled.
+- Security-regression **#635** extended to pin the rolling-window budget.
+
+Security-regression gate **1488/0**; `tsc` clean; smoke **13,938/0**.
 ## [2.704.0] - 2026-07-31
 
 Reworks the Agents page around the two questions an operator actually asks before putting an endpoint agent on a production host: **which platform am I installing on**, and **what will this thing do and send back**. Neither was answerable from the UI.
