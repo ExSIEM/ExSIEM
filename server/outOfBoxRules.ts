@@ -3656,8 +3656,13 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects when Azure Blob Storage containers are set to public access, potentially exposing sensitive data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "Azure" },
-      { field: "message", operator: "regex", value: "(?i)(Set-AzStorageContainerAcl.*PublicAccess|blob.*public.*access.*container|storage.*container.*anonymous.*read)" },
+      // parseAzureLog sets source = obj.resourceId (e.g. /subscriptions/…/Microsoft.Storage/…)
+      // which does NOT contain the literal "Azure", so `source contains "Azure"` was DEAD for
+      // the canonical Azure Activity Log events this rule targets — the source gate and the
+      // message regex were only jointly satisfiable by different logs, making the rule inert.
+      // Gate on the real resourceId shape (or the "azure" fallback source) instead.
+      { field: "source", operator: "regex", value: "(?i)(azure|/subscriptions/)" },
+      { field: "message", operator: "regex", value: "(?i)(Set-AzStorageContainerAcl.*PublicAccess|blob.*public.*access.*container|storage.*container.*anonymous.*read|containers/write.*publicAccess=(Container|Blob))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -6019,8 +6024,11 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects attempts to transfer or modify ownership of Azure subscriptions which would give full control over all resources.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "Azure" },
-      { field: "message", operator: "regex", value: "(?i)(subscription.*transfer|subscription.*owner.*changed|billing.*account.*transfer|azure.*subscription.*hijack|change.*subscription.*directory)" },
+      // parseAzureLog sets source = obj.resourceId (/subscriptions/…), which does NOT contain
+      // the literal "Azure" — so `source contains "Azure"` was DEAD for real Azure Activity Log
+      // events. Gate on the real resourceId shape (or the "azure" fallback source) instead.
+      { field: "source", operator: "regex", value: "(?i)(azure|/subscriptions/)" },
+      { field: "message", operator: "regex", value: "(?i)(subscription.*transfer|subscription.*owner.*changed|billing.*account.*transfer|azure.*subscription.*hijack|change.*subscription.*directory|Microsoft\\.Subscription/changeDirectory|billingSubscriptions/transfer)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

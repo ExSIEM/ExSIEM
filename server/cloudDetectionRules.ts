@@ -847,7 +847,11 @@ const GCP_RULES: CloudRule[] = [
     outputCategory: "Privilege Escalation",
     outputSeverity: "medium",
     conditions: [
-      { field: "message", operator: "contains", value: "iam.roles.create" },
+      // GCP IAM custom-role creation is logged with the RPC-style methodName
+      // `google.iam.admin.v1.CreateRole` (surfaced into message). "iam.roles.create"
+      // is the IAM *permission* string (lives in authorizationInfo, never surfaced),
+      // so the old token could never match — match the RPC verb "CreateRole" instead.
+      { field: "message", operator: "contains", value: "CreateRole" },
       { field: "source", operator: "contains", value: "googleapis.com" },
     ],
     ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-006", threshold: 1 },
@@ -881,7 +885,11 @@ const GCP_RULES: CloudRule[] = [
     outputCategory: "Impact",
     outputSeverity: "critical",
     conditions: [
-      { field: "message", operator: "contains", value: "resourcemanager.projects.delete" },
+      // Cloud Resource Manager logs project deletion with the RPC methodName
+      // `…resourcemanager.v3.Projects.DeleteProject` (v1: `DeleteProject`) — surfaced
+      // into message. "resourcemanager.projects.delete" is the *permission* string,
+      // never present in methodName, so the old token was inert. Match "DeleteProject".
+      { field: "message", operator: "contains", value: "DeleteProject" },
       { field: "source", operator: "contains", value: "googleapis.com" },
     ],
     ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-008", threshold: 1 },
@@ -915,7 +923,13 @@ const GCP_RULES: CloudRule[] = [
     outputCategory: "Data Exposure",
     outputSeverity: "critical",
     conditions: [
-      { field: "message", operator: "contains", value: "bigquery.datasets.setIamPolicy" },
+      // BigQuery dataset IAM changes are logged with the RPC methodName
+      // `google.cloud.bigquery.v2.DatasetService.SetIamPolicy` — it never contains the
+      // permission string "bigquery.datasets.setIamPolicy", so that token was inert.
+      // Scope to BigQuery via source=serviceName (bigquery.googleapis.com) and keep the
+      // real discriminator: the "allUsers" grant marker parseGCPAuditLog surfaces from
+      // the request body. Together they fire only on a dataset opened to the public.
+      { field: "source", operator: "contains", value: "bigquery.googleapis.com" },
       { field: "message", operator: "contains", value: "allUsers" },
     ],
     ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-010", threshold: 1 },

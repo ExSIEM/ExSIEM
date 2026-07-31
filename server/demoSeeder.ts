@@ -942,11 +942,19 @@ async function seedSupportingTelemetry(tenantId: string): Promise<void> {
   catch (e: any) { log.warn(`cases seed skipped: ${e?.message ?? String(e)}`); }
 
   // ── saved hunts + saved searches (threat hunting) ──────────────────────────
+  // Queries key on REAL parsed-log tokens so they return hits on live ingested
+  // data (verified via the REAL ExQL parser + REAL parsers in
+  // tests/demo-seeder-rules-fire-on-real-logs.test.ts). Earlier versions led with
+  // a bare category word ("authentication" / "process_execution" / "file_system"):
+  // ExQL treats an unrecognized leading bareword as a MESSAGE keyword search, so
+  // those queries compiled to `message contains "process_execution"` etc. — a
+  // token no real log message ever carries → they could never fire on real data
+  // (only "network" routed anywhere, and it routed to the ASSETS source, not logs).
   const huntDefs = [
-    { name: "Failed logins then success from same IP", query: "authentication | stats count by sourceIp | where count > 10" },
-    { name: "Rare outbound ports", query: "network | where port not in (80,443,53) | stats count by destinationIp" },
-    { name: "Encoded PowerShell", query: "process_execution | search message=\"powershell* -enc*\"" },
-    { name: "Mass file rename (ransomware)", query: "file_system | search message=\"*.locked\" | stats count by source" },
+    { name: "Failed logins then success from same IP", query: "category:authentication message:\"Failed\" | stats count by sourceIp | where count > 10" },
+    { name: "Rare outbound ports", query: "category:firewall | where port not in (80,443,53) | stats count by destinationIp" },
+    { name: "Encoded PowerShell", query: "search message contains \"powershell\" | search message contains \"-enc\"" },
+    { name: "Mass file rename (ransomware)", query: "search message contains \".locked\" | stats count by source" },
   ];
   try {
     rec("saved_hunts", await db.insert(savedHunts).values(huntDefs.map((h) => ({

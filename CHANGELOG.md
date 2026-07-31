@@ -3,6 +3,26 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.700.0] - 2026-07-31
+
+Detection-rule realism audit (round 2). Continuing the correlation-rule realism work — a three-lane audit of the cloud, demo-seeder, and default-pack rule content for rules that can never fire on real ingested data. Each fix drives the real parsers + real rule/query engines and ships with a revert-fails test.
+
+### Fixed
+- **Two enabled out-of-box rules gated on a dead source condition** (`server/outOfBoxRules.ts`). "Azure Storage Blob Container Made Public" and "Azure Subscription Hijacking Attempt" AND-ed `source contains "Azure"` with a message regex, but `parseAzureLog` sets `source = obj.resourceId` (e.g. `/subscriptions/…/Microsoft.Storage/…`), which never contains the literal "Azure" — so the source gate and the message regex were only jointly satisfiable by *different* logs and the rules could never fire on the Azure Activity Log events they target. Re-gated `source` on the real resourceId shape (`(?i)(azure|/subscriptions/)`) and added the real Azure operation tokens (`containers/write…publicAccess=Container`, `Microsoft.Subscription/changeDirectory`, `billingSubscriptions/transfer`) to the message regex.
+- **Three inert GCP cloud rules** (`server/cloudDetectionRules.ts`). "GCP IAM Custom Role Created", "GCP Project Deletion Initiated", and "GCP BigQuery Dataset Made Public" matched IAM *permission* strings (`iam.roles.create`, `resourcemanager.projects.delete`, `bigquery.datasets.setIamPolicy`) that GCP never places in the logged `methodName` (`parseGCPAuditLog` surfaces the RPC-style methodName — `CreateRole`, `DeleteProject`, `SetIamPolicy`). Re-authored to the real RPC verbs (and, for BigQuery, scoped by `source` = `bigquery.googleapis.com` while keeping the live `allUsers` grant marker).
+- **Four inert seeded threat-hunt / saved-search queries** (`server/demoSeeder.ts`). Each ExQL query led with a bare category word (`authentication | …`, `process_execution | …`, `file_system | …`, `network | …`) that the ExQL parser treats as a `message contains` on that literal token — which no real parsed log carries — so every query returned zero hits. Re-authored to proper ExQL selectors (`category:authentication message:"Failed"`, `category:firewall | where port not in (…)`, `search message contains "powershell" | search message contains "-enc"`, `search message contains ".locked"`) that fire on the real parsed vendor events.
+
+### Audited — no change needed
+- The ~130-rule default pack (`outOfBoxRules.ts`) was reconciled condition-by-condition against parser output (1872 conditions): every non-message gate resolves to a real emitted token. The 50-rule cloud pack and the demo-seeder UEBA risk rules were likewise verified live.
+
+### Tests (revert-fails; drive real parsers + real rule/query engines)
+- `tests/outofbox-azure-rules-fire-on-real-logs.test.ts` (12 assertions)
+- `tests/cloud-detection-rules-fire-on-real-logs.test.ts` (22 assertions)
+- `tests/demo-seeder-rules-fire-on-real-logs.test.ts` (34 assertions)
+
+`tsc --noEmit` clean; security-regression gate 1469 passed / 0 failed.
+
+
 ## [2.699.0] - 2026-07-31
 
 Usability round: the rule builders now populate their Field/Value pickers and expose the full operator set each engine supports, across suppression rules, correlation rules, and the rule tester.
