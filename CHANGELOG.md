@@ -3,6 +3,32 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.710.0] - 2026-07-31
+
+### Fixed — `/metrics` reported one arbitrary worker's counters as the whole node (`server/routes/metrics.ts`, `server/cluster.ts`)
+
+Every worker runs the full Express server and the kernel load-balances new TCP connections across them, so a Prometheus scrape of `/metrics` lands on whichever worker it likes. The endpoint rendered `batchLogWriter.getStats()` — **instance state on that one worker** — under unqualified series names. Two silent failures followed.
+
+**The zero-drop SLO could report clean while logs were being lost.** The entire Phase-0 programme is measured by `exsiem_ingest_dropped_total == 0`. If worker 3 dropped 500 events and the scrape landed on worker 5, the endpoint answered **0**. Nothing was wrong with the scrape, the endpoint, or the alert rule — the number simply belonged to a different process.
+
+**Every counter was non-monotonic across scrapes.** Consecutive scrapes hit different workers holding different totals, so each series walked up and down. Prometheus defines a counter decrease as a process restart, and `rate()`/`increase()` then add the entire new value on top of what they already counted — so every rate derived from these series was inflated nonsense. Throughput was separately under-reported by the worker count, since `written_total` and `events_per_second` showed one worker's share.
+
+The endpoint was already inconsistent with itself: `getWorkerRecycles()` in the same file reads the primary's broadcast and **is** fleet-wide, and the older admin `/api/metrics` route has used `getClusterStats()` all along. The aggregation plumbing existed; `/metrics` just never used it.
+
+A new `aggregateFleetIngest()` in `cluster.ts` (pure, so the semantics are testable without forking a cluster) carries three load-bearing properties:
+
+- **Counters** sum over every known worker, **stale ones included**. Excluding a worker that merely missed a 5-second heartbeat makes the counter dip and recover — manufacturing exactly the phantom reset described above. Its drops really happened, whatever it is doing now.
+- **Gauges** sum over **fresh workers only**. A silent worker is not currently doing 12k EPS, and counting it would overstate live throughput and mask capacity that just disappeared.
+- **`queue_depth` is not summed.** `ingest_queue` is a single shared Postgres table every worker reads, so summing it would multiply the backlog by the worker count and fire capacity alerts with nothing behind them.
+
+Single-process mode is preserved explicitly: `reportWorkerStats()` returns early when there is no `cluster.worker`, so the fleet map stays empty forever on a non-clustered install and a naive switch to the aggregate would have published **all zeros** on the most common deployment there is. `available:false` forces the local fallback. A new `exsiem_cluster_workers` gauge publishes how many workers the totals cover.
+
+The IPC payload is coerced rather than spread, because a worker still running the previous build during a rolling restart sends no spool fields — and `undefined` in a sum yields `NaN`, which renders literally as `NaN` in the Prometheus text format and breaks the scrape for **every** series in the response, not just one. The readiness `503` body carries the same node-wide totals so an eviction is diagnosable; `/api/health`'s public body is deliberately minimal (F-013) and was left alone.
+
+### Testing
+
+`tests/metrics-fleet-aggregation.test.ts` (29 assertions) demonstrates the per-worker disagreement rather than asserting it, then pins the counter-vs-gauge staleness split, the single-process fallback, the shared-table queue depth, and the `NaN` wire case. **Verified against the real endpoint**: 39 series rendered, no `NaN`, single-process falling back with `exsiem_cluster_workers 0`. Reverting degrades rather than crashes. New invariant **#641**; gate **1515/0**; tsc clean.
+
 ## [2.709.0] - 2026-07-31
 
 ### Added — search offenses by ID (`server/routes.ts`, `client/src/pages/offenses.tsx`)

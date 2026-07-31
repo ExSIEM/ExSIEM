@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.709.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.710.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.710.0) — the zero-drop SLO metric could report 0 while logs were being dropped.** `/metrics` is served by every worker and the kernel load-balances the scrape across them, but the endpoint rendered `batchLogWriter.getStats()` — **instance state on one worker** — under unqualified series names. So if worker 3 dropped 500 events and the scrape landed on worker 5, `exsiem_ingest_dropped_total` answered **0**: nothing wrong with the scrape, the endpoint, or the alert rule, the number just belonged to another process. Worse, every counter walked **up and down** between scrapes as different workers answered — and Prometheus reads a counter decrease as a process restart, so `rate()`/`increase()` on any of these produced inflated nonsense. Throughput was separately under-reported by the worker count. The endpoint was already inconsistent with itself (`getWorkerRecycles()` in the same file **is** fleet-wide, and the admin `/api/metrics` route has used `getClusterStats()` all along) — the plumbing existed and `/metrics` just never used it. Now aggregated node-wide, with three deliberate rules: **counters** sum over stale workers too (excluding one that missed a heartbeat manufactures a phantom counter reset), **gauges** count only fresh workers (a silent worker isn't doing 12k EPS), and **queue depth is never summed** (`ingest_queue` is one shared table — summing multiplies the backlog by the worker count). Single-process installs explicitly fall back to local stats instead of publishing zeros. 29 new assertions; **verified against the real rendered endpoint**. New invariant **#641**; gate **1515/0**; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.709.0) — you can now search offenses by ID.** The offenses search matches the **offense ID** too — paste a full UUID, or type the short `#xxxxxxxx` prefix shown on each card (a leading `#` is stripped, so both `#5cc0d6bf` and `5cc0d6bf` work) — alongside the existing title/description/category match, all server-side so it finds the offense on any page. Live-verified full-UUID, prefix, and `#`-prefix searches each return the exact offense. Invariant **#640** extended; gate **1508/0**; tsc clean; smoke **13,938/0**. See [CHANGELOG.md](CHANGELOG.md).
 >
