@@ -9583,6 +9583,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "support.tsx: the statusError early-return follows all hooks (no Rules-of-Hooks crash)");
 }
 
+// ── 639. Offense/IOC counts come from a server aggregate, not the capped list ──
+{
+  // The sidebar critical badge (EVERY page), the home KPIs, the offenses stat
+  // cards and the SOC command center used to fetch the offense LIST (capped at
+  // 500) and reduce it client-side — wasteful app-wide and WRONG past the cap
+  // (the tally under-reported). They now read `/api/offenses/counts`, which
+  // aggregates in SQL. Same for the Threat-Intel IOC total (`/api/iocs/count`).
+  const routes = stripComments(read("server/routes.ts"));
+  ok(/app\.get\("\/api\/offenses\/counts"/.test(routes) && /GROUP BY 1, 2/.test(routes),
+    "routes.ts: /api/offenses/counts aggregates offenses in SQL (single grouped query)");
+  ok(/delete\('query', `offenses:counts:/.test(routes),
+    "routes.ts: the offense-counts cache is invalidated on offense create/update");
+  ok(/app\.get\("\/api\/iocs\/count"/.test(routes),
+    "routes.ts: /api/iocs/count returns the IOC total without loading the list");
+  // The always-mounted shell badge reads the count, not the full offense list.
+  const shell = stripComments(read("client/src/components/AppShell.tsx"));
+  ok(/queryKey: \["\/api\/offenses\/counts"\]/.test(shell) && /activeCritical/.test(shell) &&
+     !/queryKey: \["\/api\/offenses"\]/.test(shell),
+    "AppShell.tsx: the sidebar critical badge reads /api/offenses/counts, not the offense list");
+  // Home and the offenses page source their KPI/stat numbers from the counts.
+  ok(/\/api\/offenses\/counts/.test(read("client/src/pages/home.tsx")) &&
+     /\/api\/offenses\/counts/.test(read("client/src/pages/offenses.tsx")),
+    "home.tsx & offenses.tsx: KPI/stat cards read the counts aggregate");
+  ok(/\/api\/iocs\/count/.test(read("client/src/pages/threat-intel.tsx")),
+    "threat-intel.tsx: the IOC total reads /api/iocs/count, not the full IOC list");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

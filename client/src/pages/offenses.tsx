@@ -499,6 +499,17 @@ export default function OffensesPage() {
     refetchInterval: 30000,  // Auto-refresh every 30s
   });
 
+  // Stat cards read server-computed counts so they're correct across ALL offenses,
+  // not just the (capped) list page loaded for the table below.
+  const { data: offenseCounts } = useQuery<{
+    totalArtifacts?: number;
+    byStatus?: { open: number; investigating: number; resolved: number; closed: number };
+  }>({
+    queryKey: ["/api/offenses/counts"],
+    refetchInterval: 30000,
+    retry: false,
+  });
+
   const { data: offenseArtifacts = [], isError: artifactsError } = useQuery<OffenseArtifact[]>({
     queryKey: ["/api/offense-artifacts", selectedOffense?.id],
     queryFn: async () => {
@@ -1172,7 +1183,7 @@ export default function OffensesPage() {
                   </div>
                   <div className="ml-4">
                     <p className="text-2xl font-bold">
-                      {(Array.isArray(offenses) ? offenses : []).filter((o: Offense) => o.status === "open").length}
+                      {offenseCounts?.byStatus?.open ?? (Array.isArray(offenses) ? offenses : []).filter((o: Offense) => o.status === "open").length}
                     </p>
                     <p className="text-sm text-muted-foreground">Open Offenses</p>
                   </div>
@@ -1188,7 +1199,7 @@ export default function OffensesPage() {
                   </div>
                   <div className="ml-4">
                     <p className="text-2xl font-bold">
-                      {(Array.isArray(offenses) ? offenses : []).reduce((sum: number, o: Offense) => sum + (o.artifactCount || 0), 0)}
+                      {offenseCounts?.totalArtifacts ?? (Array.isArray(offenses) ? offenses : []).reduce((sum: number, o: Offense) => sum + (o.artifactCount || 0), 0)}
                     </p>
                     <p className="text-sm text-muted-foreground">Artifacts</p>
                   </div>
@@ -1204,7 +1215,7 @@ export default function OffensesPage() {
                   </div>
                   <div className="ml-4">
                     <p className="text-2xl font-bold">
-                      {(Array.isArray(offenses) ? offenses : []).filter((o: Offense) => o.status === "investigating").length}
+                      {offenseCounts?.byStatus?.investigating ?? (Array.isArray(offenses) ? offenses : []).filter((o: Offense) => o.status === "investigating").length}
                     </p>
                     <p className="text-sm text-muted-foreground">Investigating</p>
                   </div>
@@ -1220,7 +1231,7 @@ export default function OffensesPage() {
                   </div>
                   <div className="ml-4">
                     <p className="text-2xl font-bold">
-                      {(Array.isArray(offenses) ? offenses : []).filter((o: Offense) => o.status === "resolved" || o.status === "closed").length}
+                      {offenseCounts?.byStatus ? (offenseCounts.byStatus.resolved + offenseCounts.byStatus.closed) : (Array.isArray(offenses) ? offenses : []).filter((o: Offense) => o.status === "resolved" || o.status === "closed").length}
                     </p>
                     <p className="text-sm text-muted-foreground">Resolved</p>
                   </div>

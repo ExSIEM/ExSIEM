@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.707.0] - 2026-07-31
+
+The systemic performance + correctness follow-up flagged in the UI audit: offense and IOC counts now come from a server-side SQL aggregate instead of reducing the (capped) list in the browser.
+
+### Fixed — perf + correctness: counts were derived client-side from a capped offense/IOC list (`server/routes.ts`, `client/src/components/AppShell.tsx`, `client/src/pages/{home,offenses,soc-command-center,threat-intel}.tsx`)
+
+The sidebar critical badge (rendered on **every** page via `AppShell`), the home KPI tiles + severity breakdown, the offenses stat cards, the SOC command center KPIs, and the Threat-Intel "IOCs in database" tile each fetched the offense/IOC **list** — up to 500 offenses / 5,000 IOCs — and reduced it in the browser purely to produce counts. Two problems: a large payload pulled app-wide (the badge on every page), and — worse — the client tally ran over the **capped** page, so past the cap the numbers **silently under-reported** on busy tenants.
+
+- **`GET /api/offenses/counts`** — a single grouped `severity × status` SQL aggregate returning `{ total, open, resolved, activeCritical, totalArtifacts, bySeverity, activeBySeverity, byStatus }`. Tenant-scoped (superadmin aggregates across tenants), 15s-cached, and **invalidated on offense create/update** alongside the existing list-cache invalidation so the badge updates promptly. Registered before `/api/offenses/:id` so "counts" isn't captured as an id.
+- **`GET /api/iocs/count`** — returns `{ total }` without loading the IOC list.
+- Repointed all five consumers: the AppShell badge (`activeCritical`), home (`activeBySeverity`/`byStatus`/`bySeverity`, list bounded to `?limit=50` for the priority widget), the offenses stat cards (`byStatus`/`totalArtifacts`), the SOC command center KPI tiles, and Threat-Intel (`/api/iocs/count`). Each falls back gracefully to the bounded list if the counts request hasn't resolved.
+
+**Tests:** `tests/offense-counts.test.ts` (live PG) inserts a known 600-row distribution (past the 500 list cap) and asserts every derived number — reverting the SQL aggregate back to a capped client tally fails it. Security-regression **#639** pins the endpoints, the cache invalidation, and that AppShell/home/offenses/threat-intel read the aggregate rather than the list. Live-verified the aggregate matches the list's `X-Total-Count`.
+
+Security-regression gate **1504/0**; `tsc` clean; smoke **13,938/0**.
+
 ## [2.706.0] - 2026-07-31
 
 Full UI audit — every one of the 96 pages in `client/src/pages/` (plus the always-mounted shell) read in full for defects and performance. The highest-value, lowest-risk findings are fixed here; the complete list (fixed + recommended follow-ups) is in **docs/UI_AUDIT_2026-07-31.md**.

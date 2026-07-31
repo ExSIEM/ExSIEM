@@ -343,6 +343,17 @@ export default function SocCommandCenter() {
     retry: 1,
   });
 
+  // Server-computed counts for the KPI tiles (accurate across all offenses).
+  const { data: offenseCounts } = useQuery<{
+    byStatus?: { open: number };
+    activeBySeverity?: { critical: number };
+  }>({
+    queryKey: ["/api/offenses/counts"],
+    refetchInterval,
+    staleTime: 10_000,
+    retry: false,
+  });
+
   const {
     data: attackChainsRaw,
     isLoading: chainsLoading,
@@ -384,6 +395,11 @@ export default function SocCommandCenter() {
       o.severity?.toLowerCase() === "critical" &&
       ["open", "investigating"].includes(o.status?.toLowerCase()),
   );
+  // KPI tile NUMBERS come from the server aggregate so they're correct across ALL
+  // offenses (the list is capped, so counting it under-reports on busy tenants);
+  // the arrays above still drive the recent-activity charts + severity coloring.
+  const openCount = offenseCounts?.byStatus?.open ?? openOffenses.length;
+  const criticalCount = offenseCounts?.activeBySeverity?.critical ?? criticalActive.length;
   const priorityQueue = offenses
     .filter((o) => ["open", "investigating"].includes(o.status?.toLowerCase()))
     .sort((a, b) => (b.riskScore ?? 0) - (a.riskScore ?? 0))
@@ -458,7 +474,7 @@ export default function SocCommandCenter() {
           <MetricCard
             loading={isInitialLoad}
             title="Open Offenses"
-            value={openOffenses.length}
+            value={openCount}
             icon={<AlertTriangle className="h-5 w-5" />}
             colorClass={
               openOffenses.some((o) => o.severity?.toLowerCase() === "critical")
@@ -467,8 +483,8 @@ export default function SocCommandCenter() {
                 ? "text-orange-400"
                 : "text-blue-400"
             }
-            trend={openOffenses.length > 10 ? "up" : openOffenses.length < 5 ? "down" : "neutral"}
-            subtitle={`${criticalActive.length} critical`}
+            trend={openCount > 10 ? "up" : openCount < 5 ? "down" : "neutral"}
+            subtitle={`${criticalCount} critical`}
             error={offensesError}
           />
 
@@ -476,11 +492,11 @@ export default function SocCommandCenter() {
           <MetricCard
             loading={isInitialLoad}
             title="Critical Active"
-            value={criticalActive.length}
+            value={criticalCount}
             icon={<Zap className="h-5 w-5 text-red-400" />}
             colorClass="text-red-400"
-            cardClass={criticalActive.length > 0 ? "border-red-500/40 bg-red-500/5" : ""}
-            trend={criticalActive.length > 3 ? "up" : "neutral"}
+            cardClass={criticalCount > 0 ? "border-red-500/40 bg-red-500/5" : ""}
+            trend={criticalCount > 3 ? "up" : "neutral"}
             subtitle="needs immediate action"
             error={offensesError}
           />

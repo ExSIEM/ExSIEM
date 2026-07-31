@@ -39,15 +39,17 @@ export default function ThreatIntelHub() {
     queryKey: ["/api/threat-intel/feeds"],
   });
 
-  const { data: iocs = [] } = useQuery<any[]>({
-    queryKey: ["/api/iocs"],
+  // Only the total is shown here — fetch the count, not the whole IOC list.
+  const { data: iocCountData } = useQuery<{ total: number }>({
+    queryKey: ["/api/iocs/count"],
   });
+  const iocTotal = iocCountData?.total ?? 0;
 
   const pollMutation = useMutation({
     mutationFn: () => apiJson("/api/threat-intel/poll", "POST"),
     onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/threat-intel/feeds"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/iocs"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/iocs/count"] });
       toast({
         title: "Threat Intel Poll Complete",
         description: `${data.feeds || 0} feeds polled, ${data.totalIngested || 0} IOCs processed, ${data.totalMatched || 0} log matches`,
@@ -133,7 +135,7 @@ export default function ThreatIntelHub() {
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-sm text-muted-foreground">IOCs in Database</p>
-                  <p className="text-3xl font-bold text-purple-600">{Array.isArray(iocs) ? iocs.length : 0}</p>
+                  <p className="text-3xl font-bold text-purple-600">{iocTotal}</p>
                 </div>
                 <Shield className="h-8 w-8 text-purple-500" />
               </div>

@@ -9610,6 +9610,65 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Lightweight offense COUNTS — computed entirely in SQL so callers that only
+  // need aggregates (the sidebar critical badge on EVERY page, dashboard KPIs,
+  // the offenses stat cards) don't fetch up to 500 offense rows just to reduce
+  // them client-side. That pattern was both wasteful (a large payload app-wide)
+  // AND wrong: the client tally was over the capped 500-row page, so on a busy
+  // tenant the counts silently under-reported. Single grouped query, tenant
+  // scoped, short-cached with explicit invalidation on offense create/update.
+  // Registered BEFORE `/api/offenses/:id` so "counts" isn't captured as an id.
+  app.get("/api/offenses/counts", apiLimiter, isAuthenticated, requireScope("read:offenses"), enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const cache = CacheService.getInstance();
+      const cacheKey = `offenses:counts:${tenantId}`;
+      const cached = cache.get<any>('query', cacheKey);
+      if (cached) {
+        res.set("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
+        return res.json(cached);
+      }
+      // Superadmin (tenantId null) aggregates across all tenants — drop the
+      // predicate rather than `tenant_id = NULL` (which matches nothing).
+      const tFilter = tenantId ? sql`tenant_id = ${tenantId}` : sql`TRUE`;
+      const rows: any = await db.execute(sql`
+        SELECT COALESCE(severity,'low') AS severity, COALESCE(status,'open') AS status,
+               COUNT(*)::int AS n, SUM(COALESCE(artifact_count,0))::int AS artifacts
+        FROM offenses WHERE ${tFilter}
+        GROUP BY 1, 2
+      `);
+      const bySeverity = { critical: 0, high: 0, medium: 0, low: 0 };
+      // Active = still in the queue (open/investigating), split by severity so the
+      // dashboard's critical/high tiles are accurate without loading the list.
+      const activeBySeverity = { critical: 0, high: 0, medium: 0, low: 0 };
+      const byStatus = { open: 0, investigating: 0, resolved: 0, closed: 0, false_positive: 0 };
+      const DISPOSITIONED = new Set(["resolved", "closed", "false_positive"]);
+      let total = 0, open = 0, resolved = 0, activeCritical = 0, totalArtifacts = 0;
+      for (const r of ((rows as any).rows ?? [])) {
+        const n = Number(r.n) || 0;
+        const sev = String(r.severity);
+        const st = String(r.status);
+        total += n;
+        totalArtifacts += Number(r.artifacts) || 0;
+        if (sev in bySeverity) (bySeverity as any)[sev] += n;
+        if (st in byStatus) (byStatus as any)[st] += n;
+        if (st === "open" || st === "investigating") open += n;
+        else if (DISPOSITIONED.has(st)) resolved += n;
+        if (!DISPOSITIONED.has(st) && sev in activeBySeverity) (activeBySeverity as any)[sev] += n;
+        // Sidebar badge semantics: high-severity offenses still in the active
+        // queue (not dispositioned).
+        if ((sev === "critical" || sev === "high") && !DISPOSITIONED.has(st)) activeCritical += n;
+      }
+      const payload = { total, open, resolved, activeCritical, totalArtifacts, bySeverity, activeBySeverity, byStatus };
+      cache.set('query', cacheKey, payload, 15_000);
+      res.set("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
+      res.json(payload);
+    } catch (error: any) {
+      routeLog.error(`Error fetching offense counts: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch offense counts" });
+    }
+  });
+
   app.post("/api/offenses", apiLimiter, isAuthenticated, requireScope("write:offenses"), requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       // Pre-fill sensible defaults for fields the QA frequently sees missing
@@ -9677,6 +9736,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       auditLog(SecurityEvents.OFFENSE_CREATED, { offenseId: offense.id, title: offense.title }, req);
       CacheService.getInstance().delete('query', `offenses:${(req as any).tenantId}`);
+      CacheService.getInstance().delete('query', `offenses:counts:${(req as any).tenantId}`);
       res.status(201).json(offense);
     } catch (error: any) {
       routeLog.error(`Error creating offense: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -10928,6 +10988,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: id, changes: Object.keys(updateData) }, req);
       CacheService.getInstance().delete('query', `offenses:${(existingOffense as any).tenantId}`);
+      CacheService.getInstance().delete('query', `offenses:counts:${(existingOffense as any).tenantId}`);
       res.json(offense);
     } catch (error: any) {
       routeLog.error(`Error updating offense: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -11964,6 +12025,24 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.get("/api/iocs", apiLimiter, isAuthenticated, requireScope("read:ioc"), enforceTenantIsolation, handleGetIocs);
   // Alias for backwards-compat
   app.get("/api/ioc-entries", apiLimiter, isAuthenticated, enforceTenantIsolation, handleGetIocs);
+
+  // Lightweight IOC total — for callers that only need the count (e.g. the
+  // Threat-Intel "Total IOCs" tile), so they don't fetch the whole IOC list (up
+  // to 5,000 rows) just to read `.length`, which also under-reported past the cap.
+  // Registered BEFORE `/api/iocs/:id` so "count" isn't captured as an id.
+  app.get("/api/iocs/count", apiLimiter, isAuthenticated, requireScope("read:ioc"), enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const [row] = await db.select({ n: sql<number>`count(*)::int` })
+        .from(iocEntriesTable)
+        .where(tenantId ? eq(iocEntriesTable.tenantId, tenantId) : undefined);
+      res.set("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
+      res.json({ total: Number((row as any)?.n ?? 0) });
+    } catch (error: any) {
+      routeLog.error(`Error fetching IOC count: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch IOC count" });
+    }
+  });
 
   // GET /api/iocs/:id — fetch a single IOC for detail view. The detail page
   // previously fell back to filtering the full list, which doesn't scale
@@ -18863,6 +18942,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (offenseIds.length > BULK_ALERT_MAX) return res.status(400).json({ error: `Too many offenseIds (max ${BULK_ALERT_MAX})` });
       const updated = await bulkUpdateOffenses(offenseIds, "investigating", tenantId);
       CacheService.getInstance().delete('query', `offenses:${tenantId}`);
+      CacheService.getInstance().delete('query', `offenses:counts:${tenantId}`);
       res.json({ success: true, updated });
     } catch (error: any) {
       routeLog.error(`Bulk acknowledge offenses failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -18878,6 +18958,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (offenseIds.length > BULK_ALERT_MAX) return res.status(400).json({ error: `Too many offenseIds (max ${BULK_ALERT_MAX})` });
       const updated = await bulkUpdateOffenses(offenseIds, "closed", tenantId);
       CacheService.getInstance().delete('query', `offenses:${tenantId}`);
+      CacheService.getInstance().delete('query', `offenses:counts:${tenantId}`);
       res.json({ success: true, updated });
     } catch (error: any) {
       routeLog.error(`Bulk close offenses failed: ${error?.message ?? String(error)}`, { stack: error?.stack });

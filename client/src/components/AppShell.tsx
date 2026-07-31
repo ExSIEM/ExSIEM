@@ -619,15 +619,17 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     }
   }, [branding]);
 
-  const { data: offenses } = useQuery<Array<{ severity: string; status: string }>>({
-    queryKey: ["/api/offenses"],
+  // Sidebar critical badge — read the server-computed count, NOT the full offense
+  // list. Fetching up to 500 offenses on every page just to count criticals was
+  // wasteful app-wide AND wrong (the client tally over the capped page
+  // under-reported on busy tenants). `/api/offenses/counts` aggregates in SQL.
+  const { data: offenseCounts } = useQuery<{ activeCritical?: number }>({
+    queryKey: ["/api/offenses/counts"],
     staleTime: 60_000,
     retry: false,
   });
 
-  const criticalCount = (offenses ?? []).filter(
-    (o) => (o.severity === "critical" || o.severity === "high") && o.status !== "closed"
-  ).length;
+  const criticalCount = offenseCounts?.activeCritical ?? 0;
 
   const toggle = () => {
     setCollapsed((prev) => {

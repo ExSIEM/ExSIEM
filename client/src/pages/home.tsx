@@ -149,8 +149,22 @@ export default function Home() {
     retry: false,
   });
 
+  // KPI tiles read server-computed counts (correct at any scale — a client tally
+  // over the capped list under-reports). The list query is bounded to a small
+  // page for the "priority" widget instead of pulling up to 500 rows.
   const { data: offenses = [], isError: offensesError } = useQuery<Offense[]>({
-    queryKey: ["/api/offenses"],
+    queryKey: ["/api/offenses?limit=50"],
+    refetchInterval: 120_000,
+    staleTime: 120_000,
+    retry: false,
+  });
+  const { data: offenseCounts } = useQuery<{
+    total?: number;
+    activeBySeverity?: { critical: number; high: number; medium: number; low: number };
+    bySeverity?: { critical: number; high: number; medium: number; low: number };
+    byStatus?: { open: number };
+  }>({
+    queryKey: ["/api/offenses/counts"],
     refetchInterval: 120_000,
     staleTime: 120_000,
     retry: false,
@@ -180,13 +194,14 @@ export default function Home() {
     .sort((a, b) => severityOrder(a.severity) - severityOrder(b.severity))
     .slice(0, 10);
 
-  const criticalCount = offenses.filter(
-    (o) => o.severity === "critical" && isActive(o.status)
-  ).length;
-  const highCount = offenses.filter(
-    (o) => o.severity === "high" && isActive(o.status)
-  ).length;
-  const openCount = offenses.filter((o) => o.status === "open").length;
+  // Accurate at any scale (server aggregate), with a graceful fallback to the
+  // bounded list if the counts request hasn't resolved yet.
+  const criticalCount = offenseCounts?.activeBySeverity?.critical
+    ?? offenses.filter((o) => o.severity === "critical" && isActive(o.status)).length;
+  const highCount = offenseCounts?.activeBySeverity?.high
+    ?? offenses.filter((o) => o.severity === "high" && isActive(o.status)).length;
+  const openCount = offenseCounts?.byStatus?.open
+    ?? offenses.filter((o) => o.status === "open").length;
 
   const threatScore = systemStatus?.threatScore ?? 0;
   const scaledScore = threatScore * 10;
@@ -408,8 +423,12 @@ export default function Home() {
               <span className="text-sm font-semibold text-slate-200">Severity Breakdown</span>
             </div>
             {(["critical", "high", "medium", "low"] as const).map((sev) => {
-              const count = offenses.filter((o) => o.severity === sev).length;
-              const pct = offenses.length > 0 ? (count / offenses.length) * 100 : 0;
+              // Use the server-computed totals (the list is bounded to 50 rows, so
+              // counting it here would understate the breakdown on busy tenants).
+              const sevCounts = offenseCounts?.bySeverity;
+              const totalForPct = offenseCounts?.total ?? offenses.length;
+              const count = sevCounts ? (sevCounts[sev] ?? 0) : offenses.filter((o) => o.severity === sev).length;
+              const pct = totalForPct > 0 ? (count / totalForPct) * 100 : 0;
               const barColor = {
                 critical: "bg-red-500",
                 high:     "bg-orange-500",
