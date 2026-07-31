@@ -33,7 +33,7 @@ import { createHash } from "crypto";
 import { wsManager } from "./websocket";
 import { isOtlpExportActive, exportAlert } from "./otlpExporter";
 import { checkPlaybookTriggers } from "./soarEngine";
-import { db } from "./db";
+import { db, pool } from "./db";
 import { correlationRules, alerts, offenses, iocEntries, aiInsights as aiInsightsTable } from "@shared/schema";
 import { eq, and, desc, sql, inArray, or, isNotNull, ne } from "drizzle-orm";
 import { createChildLogger } from "./logger";
@@ -1171,6 +1171,74 @@ function hydrateThresholdRow(row: any): BatchLogEntry {
 // the hot path. If the window genuinely exceeds the cap AND the threshold isn't met
 // on the bounded set, the caller fails closed (never approximates the count).
 const THRESHOLD_CANDIDATE_CAP = 20000;
+
+// Best-effort creation of the index that serves the grouped threshold-candidate
+// fetch below. fireIfThresholdMet narrows the window by `lower(<col>) = groupVal`
+// (see SECURITY_LOG_COLUMN_MAP) — source_ip is by far the dominant group key
+// ("N failed logins from the same host", port scans, brute force). NONE of the
+// btree indexes on raw source_ip can serve `lower(source_ip) = $`, so without a
+// matching expression index the planner falls back to idx_security_logs_tenant_ts
+// and heap-filters `lower(source_ip)` across the ENTIRE tenant/time window. Under
+// sustained ingest that window is dense (hundreds of thousands of rows), so every
+// grouped threshold check — one per flushed batch per matching rule, run
+// concurrently — scans the whole window and times out on the shared pool, which
+// is what made auth/dashboard/health hang under load ("services dying/hanging").
+// An expression index turns it into a tight (tenant, lower(source_ip), time) range
+// scan (measured: 28.7 ms/6534 buffers → 0.09 ms/8 buffers on a 48k-row window).
+//
+// The schema (shared/schema.ts) also declares this index so `db:push` creates it
+// on fresh installs; this startup ensure covers EXISTING installs that predate it.
+//
+// CONCURRENTLY so the build never locks security_logs against ingest at boot. But
+// CONCURRENTLY is unsafe to fire from all N cluster workers at once: two
+// simultaneous builds of the same name collide and leave an INVALID index, which
+// `IF NOT EXISTS` then refuses to rebuild (observed: indisvalid=f, query silently
+// falls back to the full-window scan). So we serialize the build cluster-wide with
+// a session-level pg advisory lock on a DEDICATED pooled client (all statements
+// must share one connection for the lock + CONCURRENTLY to hold), and pg_try_*
+// means a worker that loses the race simply skips (another node owns the build).
+// We also drop any leftover INVALID index from a prior crashed build before
+// (re)creating. It's a pure optimisation — a failure never breaks detection (the
+// query still runs, just slowly) — so every error path is swallowed.
+const THRESHOLD_INDEX_LOCK_KEY = 0x53_4c_49_58; // "SLIX" — stable app-wide advisory-lock id
+let _thresholdIndexEnsured: Promise<void> | null = null;
+export function ensureThresholdIndexes(): Promise<void> {
+  if (_thresholdIndexEnsured) return _thresholdIndexEnsured;
+  const p: Promise<void> = (async () => {
+    let client: any;
+    let locked = false;
+    try {
+      client = await pool.connect();
+      const lk = await client.query("SELECT pg_try_advisory_lock($1) AS ok", [THRESHOLD_INDEX_LOCK_KEY]);
+      locked = lk?.rows?.[0]?.ok === true;
+      if (!locked) return; // another worker/node is (re)building it — nothing to do
+      // Clean up a leftover invalid index from a prior interrupted CONCURRENTLY build,
+      // otherwise IF NOT EXISTS would keep the broken index and never rebuild.
+      const inv = await client.query(
+        "SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = $1 AND i.indisvalid = false",
+        ["idx_security_logs_tenant_lower_src_ip_ts"],
+      );
+      if ((inv?.rowCount ?? 0) > 0) {
+        await client.query("DROP INDEX IF EXISTS idx_security_logs_tenant_lower_src_ip_ts");
+      }
+      await client.query(
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_tenant_lower_src_ip_ts " +
+        "ON security_logs (tenant_id, lower(source_ip), timestamp DESC)",
+      );
+      plog.info("threshold-candidate index ensured (idx_security_logs_tenant_lower_src_ip_ts)");
+    } catch (e: any) {
+      plog.warn(`threshold-candidate index ensure skipped: ${e?.message ?? String(e)}`);
+    } finally {
+      if (client) {
+        if (locked) await client.query("SELECT pg_advisory_unlock($1)", [THRESHOLD_INDEX_LOCK_KEY]).catch(() => {});
+        client.release();
+      }
+    }
+  })();
+  _thresholdIndexEnsured = p;
+  return p;
+}
+
 async function fetchThresholdCandidates(tenantId: string, start: Date, end: Date, groupByClause: any): Promise<any[]> {
   const r: any = await db.execute(sql`
     SELECT id, timestamp, tenant_id, source, level, category, message,
@@ -2406,6 +2474,10 @@ let _pipelineStarted = false;
 export function startRealtimePipeline(): void {
   if (_pipelineStarted) return;
   _pipelineStarted = true;
+  // Ensure the expression index that keeps grouped threshold checks off a
+  // full-window scan (see ensureThresholdIndexes). Fire-and-forget: CONCURRENTLY
+  // never blocks ingest, and detection works (just slower) until it lands.
+  ensureThresholdIndexes();
   // Load initial rules and IOC cache
   refreshCorrelationRules().catch(err => plog.warn(`Rule refresh failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
   refreshIocCache().catch(err => plog.warn(`IOC cache refresh failed on startup: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));

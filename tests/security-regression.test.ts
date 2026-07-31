@@ -9387,6 +9387,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "auth.ts: the transient-error 503 return precedes the session-clear, so a DB blip cannot end the session");
 }
 
+// ── 633. Grouped threshold checks have an expression index (no full-window scan under load) ──
+{
+  // fireIfThresholdMet narrows the candidate fetch with `lower(source_ip) = groupVal`.
+  // A btree on raw source_ip can't serve `lower(source_ip)`, so without a matching
+  // expression index the query heap-filters the whole tenant/time window; under
+  // sustained ingest that dense window is scanned per flush batch per rule,
+  // concurrently, and saturates the shared pool — making auth/dashboard/health hang.
+  // The index must exist BOTH in the schema (db:push, fresh installs) and via a
+  // startup ensure (existing installs), and the ensure must be CONCURRENTLY (never
+  // lock ingest at boot) + IF NOT EXISTS (idempotent across cluster workers).
+  const sch = stripComments(read("shared/schema.ts"));
+  ok(/idx_security_logs_tenant_lower_src_ip_ts["']\)\.on\([\s\S]{0,80}?sql`lower\(source_ip\)`/.test(sch),
+    "schema.ts: an expression index on (tenant_id, lower(source_ip), timestamp) is declared for db:push");
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  ok(/CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_tenant_lower_src_ip_ts/.test(rp),
+    "realtimePipeline.ts: a startup ensure creates the threshold index CONCURRENTLY + IF NOT EXISTS (covers existing installs)");
+  // The ensure is actually invoked from pipeline startup (not dead code).
+  ok(/export function ensureThresholdIndexes\(/.test(rp) && /_pipelineStarted[\s\S]*?ensureThresholdIndexes\(\)/.test(rp),
+    "realtimePipeline.ts: ensureThresholdIndexes is called from startRealtimePipeline");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

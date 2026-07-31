@@ -767,6 +767,11 @@ export const securityLogs = pgTable("security_logs", {
   index("idx_security_logs_action").on(table.action),
   index("idx_security_logs_user").on(table.user),
   index("idx_security_logs_tenant_src_ip_ts").on(table.tenantId, table.sourceIp, table.timestamp),
+  // Expression index for the realtime threshold-candidate fetch, which narrows by
+  // `lower(source_ip) = groupVal` (fireIfThresholdMet). A btree on raw source_ip
+  // can't serve `lower(source_ip)`, so without this the grouped count heap-filters
+  // the whole tenant/time window and saturates the pool under sustained ingest.
+  index("idx_security_logs_tenant_lower_src_ip_ts").on(table.tenantId, sql`lower(source_ip)`, table.timestamp),
   index("idx_security_logs_tenant_dst_ip_ts").on(table.tenantId, table.destinationIp, table.timestamp),
   index("idx_security_logs_tenant_user_ts").on(table.tenantId, table.user, table.timestamp),
   index("idx_security_logs_ingest_batch").on(table.ingestBatchId),

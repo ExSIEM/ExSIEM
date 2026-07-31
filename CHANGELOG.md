@@ -3,6 +3,26 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.696.0] - 2026-07-31
+
+Load-test round (continuing the 2.688.0 / 2.691.0 / 2.695.0 hardening). Reproduced the "services dying/hanging after install under load" report and fixed its primary cause: a realtime detection query that full-scanned a growing table under sustained ingest and saturated the shared DB pool.
+
+### Fixed — performance: grouped realtime threshold checks full-scanned `security_logs`, saturating the pool under ingest (`server/realtimePipeline.ts`, `shared/schema.ts`)
+
+`fireIfThresholdMet` (the DB-backed threshold-window counter, run per flushed batch per matching rule) narrows its candidate fetch with `lower(<col>) = groupVal`, and `source_ip` is the dominant group key (brute force, password spray, port scan — "N events from the same host"). None of the existing btree indexes on **raw** `source_ip` can serve a `lower(source_ip)` predicate, so the planner fell back to `idx_security_logs_tenant_ts` and **heap-filtered `lower(source_ip)` across the entire tenant/time window**. Under sustained ingest that window is dense (measured on a 48k-row/20-min window: **28.7 ms, 6,534 shared buffers, `Rows Removed by Filter: 47,999`** to return 2 rows), and dozens of these run concurrently per flush batch across 4 workers — exhausting the shared pool so auth/dashboard/health requests could not acquire a connection and stalled for seconds (500/503). This is the "all pages hang under load" report.
+
+Fix: an **expression index** on `(tenant_id, lower(source_ip), timestamp DESC)`. The same check becomes a tight range scan — **0.09 ms, 8 buffers** (~320× fewer buffers), and `Rows Removed by Filter` disappears. The index is:
+- **declared in the Drizzle schema** (`idx_security_logs_tenant_lower_src_ip_ts`) so `db:push` creates it on fresh installs; and
+- **ensured at startup** (`ensureThresholdIndexes`, called from `startRealtimePipeline`) for existing installs that predate it, using `CREATE INDEX CONCURRENTLY IF NOT EXISTS` so the build never locks `security_logs` against ingest at boot.
+
+The startup ensure is **serialized cluster-wide with a session-level `pg_try_advisory_lock`** on a dedicated pooled client: firing `CREATE INDEX CONCURRENTLY` from all N workers at once collides and leaves an **invalid** index that `IF NOT EXISTS` then refuses to rebuild (observed: `indisvalid = false`, query silently reverts to the full scan). The ensure now (a) skips if another worker/node holds the lock, and (b) drops any leftover invalid index before rebuilding. It is a pure optimisation — every failure path is swallowed, and detection still works (just slower) until the index lands.
+
+**Live-verified** at ~800 EPS sustained ingest (8 concurrent batch ingesters) on a 4-vCPU box: 200-rate held **30/32** with the only failures in the first ~10 s ramp, then `/api/auth/user`, `/api/offenses`, `/api/dashboard-stats` all ran at **4–40 ms**; ingest accept throughput rose **461 → 821 EPS**. The startup ensure was verified to heal a deliberately-invalidated index into a valid one on restart (advisory-lock path), with exactly one index and no worker crashes.
+
+**Invariant:** security-regression **#633** — the expression index is declared in the schema for `db:push`, the startup ensure creates it CONCURRENTLY + IF NOT EXISTS, and `ensureThresholdIndexes` is invoked from `startRealtimePipeline`.
+
+Security-regression gate **1463/0**; `tsc` clean; smoke **13,938/0**.
+
 ## [2.695.0] - 2026-07-31
 
 Load-test hardening (follow-up to 2.688.0 / 2.691.0). One robustness defect that surfaced under sustained load — a transient DB error during the per-request session re-check permanently logged users out — plus a caching optimization for that same re-check. Both gated so a revert fails.
