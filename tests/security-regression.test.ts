@@ -9468,6 +9468,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts: the OTLP batch is labelled with the detected distro, falling back to 'otlp' rather than guessing");
 }
 
+// ── 635. Every client request is bounded by a timeout (no infinite spinner) ──
+{
+  // The default query function + apiJson/apiRequest used a bare fetch() with no
+  // timeout and the query client sets retry:false, so a backend that accepted the
+  // connection but never responded (blocked event loop, request queued behind a
+  // saturated pool, hung worker) left a page's query stuck in isLoading FOREVER —
+  // the reported "pages spinning, nothing happening". Every request must now be
+  // bounded so a stuck backend surfaces a retryable error instead of an eternal
+  // spinner, and the page-data query function must pass through React Query's
+  // cancellation signal so an unmount/tenant-switch still cancels cleanly.
+  const qc = stripComments(read("client/src/lib/queryClient.ts"));
+  ok(/function fetchWithTimeout\(/.test(qc) && /new AbortController\(\)/.test(qc) && /setTimeout\(\(\) => controller\.abort\(\)/.test(qc),
+    "queryClient.ts: fetchWithTimeout aborts a request that exceeds the timeout");
+  ok(/fetchWithTimeout\([\s\S]{0,120}QUERY_TIMEOUT_MS,\s*signal\)/.test(qc),
+    "queryClient.ts: the default query function uses fetchWithTimeout and forwards React Query's cancellation signal");
+  ok(/const res = await fetchWithTimeout\([\s\S]{0,200}MUTATION_TIMEOUT_MS\)/.test(qc),
+    "queryClient.ts: apiJson/apiRequest are bounded by a mutation timeout");
+  // A caller-driven cancellation must not be reported as a timeout error.
+  ok(/err\?\.name === "AbortError" && !callerSignal\?\.aborted/.test(qc),
+    "queryClient.ts: only a timeout abort (not a caller cancel) becomes a user-visible timeout error");
+  // The lazy chunk import is ALSO bounded: a hung dynamic import (never settles)
+  // leaves React.lazy suspended forever until a manual refresh; a timeout converts
+  // it into the bounded self-heal reload instead.
+  const lz = stripComments(read("client/src/lib/lazyWithReload.ts"));
+  ok(/CHUNK_IMPORT_TIMEOUT_MS/.test(lz) && /withImportTimeout\(factory\(\)/.test(lz),
+    "lazyWithReload.ts: a hung dynamic import is bounded by a timeout (auto-recovers instead of spinning until refresh)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

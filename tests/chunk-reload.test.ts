@@ -115,6 +115,33 @@ async function main() {
     ok(tab.reloads === 1, "…having reloaded once to fetch the fresh index.html");
   }
 
+  console.log("\n=== a HUNG import (never settles) self-heals instead of spinning forever ===");
+  {
+    // The reported "pages spinning, nothing happening; a full refresh fixes it":
+    // a dynamic import that never resolves OR rejects leaves React.lazy suspended
+    // forever. A short timeout must convert that hang into the SAME bounded reload.
+    const tab = makeTab();
+    const p = importWithReload<{ default: number }>(
+      () => new Promise(() => {}),   // never settles — the hang
+      tab.io,
+      30,                            // 30ms timeout for the test
+    );
+    const race = await Promise.race([
+      p.then(() => "resolved", () => "rejected"),
+      new Promise((r) => setTimeout(() => r("pending"), 200)),
+    ]);
+    ok(race === "pending", "a hung import triggers the reload (then hangs pending until navigation)");
+    ok(tab.reloads === 1, "…having reloaded once, exactly like a stale-chunk rejection");
+  }
+  {
+    // Past the budget, a hung import must surface (ErrorBoundary), not reload again.
+    const tab = makeTab();
+    for (let i = 0; i < CHUNK_RELOAD_BUDGET; i++) tab.io.increment();
+    let threw = false;
+    try { await importWithReload(() => new Promise(() => {}), tab.io, 30); } catch { threw = true; }
+    ok(threw, "a persistently-hung import past the budget surfaces the error instead of looping");
+  }
+
   console.log("\n=== past the budget, the error becomes VISIBLE ===");
   {
     const tab = makeTab();

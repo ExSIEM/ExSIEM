@@ -3,6 +3,26 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.702.0] - 2026-07-31
+
+Reliability round: no page can spin forever. Reported as "pages are spinning and nothing is happening after clicking on a page; a full browser refresh fixes it." The full-refresh-fixes-it signature pointed to two unbounded client-side hangs, both now bounded so the app self-recovers.
+
+### Fixed — reliability: an unresponsive request left a page's query spinning forever (`client/src/lib/queryClient.ts`)
+
+The default React Query function and `apiJson`/`apiRequest` used a bare `fetch()` with **no timeout**, and the query client sets `retry:false`. So a backend that accepted the TCP connection but never sent a response — a blocked event loop, a request queued behind a saturated DB pool, a hung worker — left the query stuck in `isLoading` **forever**: the page spun with nothing happening and no error ever surfaced (the friendly `408/504` "request timed out" message existed but nothing client-side ever produced it). The server's own pool timeouts (5s connect / 30s statement) only fire once a query reaches the DB; they cannot rescue a response that never comes.
+
+Fix: a `fetchWithTimeout` helper bounds every request with an `AbortController` — **35s for page-data GETs** (just above the server's 30s statement cap, so a legitimately-slow query still returns its own more-informative error first) and **120s for writes/imports/report-gen** (generous, but no longer unbounded). React Query's per-query cancellation signal is composed in, so an unmount / tenant-switch still cancels cleanly, and a caller-initiated cancel is **not** rewritten into a timeout error. The result: a stuck backend now yields a retryable "The request timed out. Please try again." error instead of an eternal spinner.
+
+### Fixed — reliability: a hung page-chunk import suspended a route forever (`client/src/lib/lazyWithReload.ts`)
+
+`React.lazy` caches the promise its import factory returns. `lazyWithReload` already self-heals a chunk that **rejects** (a stale content-hashed chunk after a deploy → one bounded reload → else surface to the ErrorBoundary). But an import that never **settles** — the browser stalls the chunk request, a service worker holds it open, a flaky socket hangs — leaves that route suspended **forever**, showing an endless spinner that only a manual full refresh clears. Fix: the dynamic import is now raced against a **20s timeout** (`CHUNK_IMPORT_TIMEOUT_MS`); a hung import is converted into a rejection that flows into the **same** bounded one-shot reload — so the tab recovers on its own (fetching a fresh `index.html` + chunks) instead of waiting for the user to refresh. Still budget-bounded (max 2 reloads, then the error reaches the ErrorBoundary — a visible error beats an invisible loop).
+
+### Tests
+- `tests/query-timeout.test.ts` — 5 assertions: a never-responding request rejects with the friendly timeout message quickly, a fast response passes through, and a caller-driven cancel is not disguised as a timeout.
+- `tests/chunk-reload.test.ts` — extended (+4) to cover a hung import self-healing via the bounded reload and surfacing past the budget.
+- Security-regression **#635** pins that every request is timeout-bounded, the query function forwards the cancellation signal, and the lazy import is bounded.
+
+Security-regression gate **1474/0**; `tsc` clean; smoke **13,938/0**.
 ## [2.701.0] - 2026-07-30
 
 ### Fixed (every OpenTelemetry resource attribute was captured — and permanently unsearchable)

@@ -76,6 +76,55 @@ async function throwIfResNotOk(res: Response) {
   }
 }
 
+// ── Request timeouts (anti-infinite-spinner) ─────────────────────────────────
+// Every fetch below is bounded by an AbortController. Without this, a backend
+// that accepts the connection but never responds — a blocked event loop, a
+// request queued behind a saturated DB pool, a hung worker — leaves the query
+// stuck in `isLoading` FOREVER (the client sets retry:false), so the page spins
+// with nothing happening and no error ever surfaces. The server's own pool
+// timeouts (5s connect / 30s statement) only fire once a query reaches the DB;
+// they can't rescue a response that never comes. These client-side backstops sit
+// just ABOVE the server's 30s statement cap so a legitimately-slow query still
+// gets to return its own (more informative) error first — the abort only wins
+// when the backend truly never answers, turning an eternal spinner into a
+// retryable "request timed out" error.
+const QUERY_TIMEOUT_MS = 35_000;     // page-data GETs (useQuery); just above the server's 30s statement cap
+const MUTATION_TIMEOUT_MS = 120_000; // writes/imports/report-gen may legitimately run long — generous, but still bounded
+
+/**
+ * fetch() bounded by a timeout, and composed with an optional caller signal
+ * (React Query passes one for cancellation on unmount). A timeout abort is
+ * reported as a friendly, retryable error; a caller-initiated abort is re-thrown
+ * untouched so React Query can treat it as a normal cancellation, not a failure.
+ */
+export async function fetchWithTimeout(
+  input: string,
+  init: RequestInit,
+  timeoutMs: number,
+  callerSignal?: AbortSignal,
+): Promise<Response> {
+  const controller = new AbortController();
+  const onCallerAbort = () => controller.abort();
+  if (callerSignal) {
+    if (callerSignal.aborted) controller.abort();
+    else callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } catch (err: any) {
+    // Distinguish OUR timeout from a caller-driven cancellation (unmount /
+    // tenant switch): only the former should become a user-visible error.
+    if (err?.name === "AbortError" && !callerSignal?.aborted) {
+      throw new Error("The request timed out. Please try again.");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);
+  }
+}
+
 export async function apiRequest(
   url: string,
   method: string,
@@ -86,12 +135,12 @@ export async function apiRequest(
   // layered on top of SameSite=Lax cookies).
   const headers: Record<string, string> = withTenantHeader({ "X-Requested-With": "XMLHttpRequest" });
   if (data) headers["Content-Type"] = "application/json";
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(url, {
     method,
     headers,
     body: data ? JSON.stringify(data) : undefined,
     credentials: "include",
-  });
+  }, MUTATION_TIMEOUT_MS);
 
   await throwIfResNotOk(res);
   return res;
@@ -114,12 +163,12 @@ export async function apiJson<T = unknown>(
   // here, valuable defense-in-depth on the server side.
   const headers: Record<string, string> = withTenantHeader({ "X-Requested-With": "XMLHttpRequest" });
   if (data) headers["Content-Type"] = "application/json";
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(url, {
     method,
     headers,
     body: data ? JSON.stringify(data) : undefined,
     credentials: "include",
-  });
+  }, MUTATION_TIMEOUT_MS);
 
   // Handle non-OK responses with a curated/friendly message (never raw statusText).
   if (!res.ok) {
@@ -154,11 +203,11 @@ export const getQueryFn: <T>(options: {
   on401: UnauthorizedBehavior;
 }) => QueryFunction<T> =
   ({ on401: unauthorizedBehavior }) =>
-  async ({ queryKey }) => {
-    const res = await fetch(queryKey.join("/") as string, {
+  async ({ queryKey, signal }) => {
+    const res = await fetchWithTimeout(queryKey.join("/") as string, {
       headers: withTenantHeader({}),
       credentials: "include",
-    });
+    }, QUERY_TIMEOUT_MS, signal);
 
     // Treat 401 and 429 as "not authenticated" so the auth guard redirects to login
     // rather than leaving the browser on an infinite loading screen or error state.

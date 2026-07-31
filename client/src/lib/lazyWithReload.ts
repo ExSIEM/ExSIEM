@@ -49,15 +49,47 @@ export interface ReloadIO {
   reload: () => void;
 }
 
-// Testable core: retry-then-reload-once around a module factory.
+/**
+ * How long to wait for a dynamic import before treating it as failed.
+ *
+ * React.lazy caches the promise the factory returns. A chunk import that REJECTS
+ * is handled below (reload once, then surface to the ErrorBoundary). But an import
+ * that never SETTLES — the browser stalls the request, a service worker holds it
+ * open, a flaky connection hangs the socket — leaves React.lazy suspended
+ * FOREVER: the page shows an endless spinner and only a manual full refresh
+ * recovers it (reported as "pages spinning, nothing happening; a refresh fixes
+ * it"). Racing the import against this timeout converts that hang into a
+ * rejection, which flows into the SAME bounded self-heal reload — so the tab
+ * recovers on its own instead of waiting for the user to refresh.
+ */
+export const CHUNK_IMPORT_TIMEOUT_MS = 20_000;
+
+class ChunkImportTimeoutError extends Error {
+  constructor() { super("Dynamic import timed out"); this.name = "ChunkImportTimeoutError"; }
+}
+
+function withImportTimeout<T>(p: Promise<T>, timeoutMs: number): Promise<T> {
+  if (!(timeoutMs > 0)) return p;
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new ChunkImportTimeoutError()), timeoutMs);
+    p.then(
+      (v) => { clearTimeout(timer); resolve(v); },
+      (e) => { clearTimeout(timer); reject(e); },
+    );
+  });
+}
+
+// Testable core: retry-then-reload-once around a module factory. A hung import
+// (never settles) is bounded by `timeoutMs` and then treated like a failure.
 export async function importWithReload<T>(
   factory: () => Promise<T>,
   io: ReloadIO,
+  timeoutMs: number = CHUNK_IMPORT_TIMEOUT_MS,
 ): Promise<T> {
   try {
     // NOTE: a success deliberately does NOT reset the budget. Resetting here is
     // what made the old guard unbounded — see CHUNK_RELOAD_BUDGET.
-    return await factory();
+    return await withImportTimeout(factory(), timeoutMs);
   } catch (err) {
     if (io.getCount() < CHUNK_RELOAD_BUDGET) {
       io.increment();
