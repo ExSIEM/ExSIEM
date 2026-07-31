@@ -9439,6 +9439,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "RuleTesterDialog.tsx: the client tester evaluates the expanded operator set (matches the engine)");
 }
 
+// ── 629. OTel resource attributes must be searchable, not only stored (Round 363) ──
+{
+  const oi = read("server/otlpIngest.ts");
+  // Semconv attribute names ALWAYS contain dots (service.namespace,
+  // deployment.environment.name, k8s.namespace.name, …) and ExQL turns every dot
+  // in an rp./np. path into a JSONB path separator — so the flat, dotted keys in
+  // rawPayload.resource were unaddressable, and the path guard rejects a literal
+  // dot so they could not even be expressed. Captured, and permanently unqueryable.
+  ok(/export function otelProjection/.test(oi),
+    "otlpIngest.ts: a dot-free projection of the semconv resource attributes exists");
+  ok(/\["service_namespace", \["service.namespace"\]\]/.test(oi) &&
+     /\["deployment_environment", \["deployment.environment.name", "deployment.environment"\]\]/.test(oi),
+    "…covering service.namespace and BOTH spellings of the deployment environment");
+  ok((oi.match(/otel: otelProjection\(resourceAttrs\)/g) || []).length >= 3,
+    "…and it is emitted by all three flatteners (logs, metrics, traces)");
+  ok(/Object\.keys\(otelProjection\(resourceAttrs\)\)\.length \?/.test(oi),
+    "…only when something is present, so an absent attribute never becomes an empty value");
+  ok(/resource: resourceAttrs,/.test(oi),
+    "…while the verbatim dotted map is still stored unchanged (the mirror adds, it does not move)");
+
+  // security_logs has carried a `bindplane` source_agent_type all along with
+  // nothing setting it, so BindPlane telemetry was indistinguishable from any
+  // other OTLP producer.
+  ok(/export function detectCollectorDistro/.test(oi) && /telemetry\.distro\.name/.test(oi),
+    "otlpIngest.ts: the producing collector is identified from the semconv distro attribute");
+  ok(/processIngestedLogs\(withIp, tenantId, batchId, distro \?\? "otlp"\)/.test(read("server/routes.ts")),
+    "routes.ts: the OTLP batch is labelled with the detected distro, falling back to 'otlp' rather than guessing");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

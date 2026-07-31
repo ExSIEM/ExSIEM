@@ -559,6 +559,8 @@ jobs:
         run: npx tsx tests/a11y-icon-button-labels.test.ts
       - name: No license wall on authenticated root route
         run: npx tsx tests/no-license-wall.test.ts
+      - name: 'OTel resource attributes are searchable (every semconv key is dotted, and ExQL turns dots into JSONB path separators, so all of them were stored yet unqueryable)'
+        run: npx tsx tests/otlp-resource-attributes-searchable.test.ts
       - name: 'Service worker cannot reload-loop (a controllerchange auto-reload made the whole UI a blank page: ~1.4 loads/sec, zero JS errors)'
         run: npx tsx tests/sw-reload-loop.test.ts
       - name: Fresh install requires no licence (whole first-run path — installer, login, first-admin setup, onboarding, server; no 402 anywhere)

@@ -122,7 +122,7 @@ import { aiLoadBalancer, invalidateAiModelCache } from './aiLoadBalancer';
 import { shouldForwardLogs, forwardLogsToManager } from './ingestForwarder';
 import { ingestQueueEnabled, enqueueToIngestQueue } from './ingestQueue';
 import { toOcsf, fromOcsf, isOcsfEvent, OCSF_VERSION } from './ocsf';
-import { otlpLogsToEntries, countOtlpLogRecords, otlpMetricsToEntries, countOtlpMetricDataPoints, otlpTracesToEntries, countOtlpSpans } from './otlpIngest';
+import { otlpLogsToEntries, countOtlpLogRecords, otlpMetricsToEntries, countOtlpMetricDataPoints, otlpTracesToEntries, countOtlpSpans, detectCollectorDistro, attrsToObject } from './otlpIngest';
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from './otlpProtobuf';
 import { startOtlpGrpcServer } from './otlpGrpc';
 import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig } from './samlAuth';
@@ -18294,7 +18294,17 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
         const batchId = randomUUID();
         const withIp = entries.map((e) => ({ ...e, sourceIp: e.sourceIp ?? req.ip }));
-        const result = await processIngestedLogs(withIp, tenantId, batchId, "otlp");
+        // Label the producing collector when it names itself. security_logs has
+        // carried a `bindplane` source_agent_type all along and nothing ever set
+        // it — every OTLP producer landed as the literal string "otlp", so
+        // BindPlane-managed telemetry was indistinguishable from an SDK writing
+        // direct. Read from the semconv attribute the distro is supposed to set;
+        // when it says nothing, keep "otlp" rather than guess.
+        const firstResource = attrsToObject(
+          (body?.resourceLogs ?? body?.resource_logs ?? [])[0]?.resource?.attributes ?? [],
+        );
+        const distro = detectCollectorDistro(firstResource);
+        const result = await processIngestedLogs(withIp, tenantId, batchId, distro ?? "otlp");
         // ExportLogsServiceResponse: empty partialSuccess = full success; report
         // any records the noise filter dropped via rejectedLogRecords.
         const partialSuccess = result.dropped > 0

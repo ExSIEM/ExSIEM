@@ -54,6 +54,92 @@ export function attrsToObject(attrs: any[], depth = 0): Record<string, any> {
   return o;
 }
 
+/**
+ * A DOT-FREE, searchable projection of the OpenTelemetry semantic-convention
+ * resource attributes that matter operationally.
+ *
+ * Resource attributes are stored verbatim in `rawPayload.resource` as a FLAT map
+ * whose keys are the semconv names — and every semconv name contains dots
+ * (`service.namespace`, `deployment.environment.name`, `k8s.namespace.name`, …).
+ * ExQL addresses JSONB by turning each `.` in an `rp.`/`np.` path into a path
+ * separator:
+ *
+ *     rp.resource.service.namespace  →  raw_payload #>> '{resource,service,namespace}'
+ *
+ * which looks for a NESTED `service` object that does not exist — and the path
+ * guard (`/^[a-zA-Z0-9_,]+$/`) rejects a dot anyway, so the key cannot be
+ * expressed at all. Net effect: every OTel resource attribute was captured and
+ * permanently unsearchable. An analyst could not filter by environment, by
+ * Kubernetes namespace, by cloud account, or by the service namespace that
+ * identifies a team or customer.
+ *
+ * This mirrors the handful that are worth querying into `rawPayload.otel` under
+ * snake_case keys, which contain no dots and are therefore addressable today
+ * (`rp.otel.service_namespace`) with no change to the ExQL grammar. The verbatim
+ * map stays exactly as it was, so nothing is lost and nothing existing moves.
+ *
+ * Only attributes actually present are emitted — an absent key must not become a
+ * null that looks like a real, empty value.
+ */
+const OTEL_PROJECTION: Array<[string, string[]]> = [
+  // [searchable key, semconv source attributes in priority order]
+  ["service_name", ["service.name"]],
+  ["service_namespace", ["service.namespace"]],
+  ["service_version", ["service.version"]],
+  ["service_instance_id", ["service.instance.id"]],
+  // `deployment.environment` is the older name; both are seen in the wild.
+  ["deployment_environment", ["deployment.environment.name", "deployment.environment"]],
+  ["host_name", ["host.name", "host.hostname"]],
+  ["host_id", ["host.id"]],
+  ["os_type", ["os.type"]],
+  ["k8s_namespace", ["k8s.namespace.name"]],
+  ["k8s_pod", ["k8s.pod.name"]],
+  ["k8s_cluster", ["k8s.cluster.name"]],
+  ["k8s_node", ["k8s.node.name"]],
+  ["container_name", ["container.name"]],
+  ["cloud_provider", ["cloud.provider"]],
+  ["cloud_account_id", ["cloud.account.id"]],
+  ["cloud_region", ["cloud.region"]],
+  // How the telemetry was produced — the semconv home for a collector distro.
+  ["telemetry_distro", ["telemetry.distro.name"]],
+  ["telemetry_sdk", ["telemetry.sdk.name"]],
+];
+
+export function otelProjection(resourceAttrs: Record<string, any>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, sources] of OTEL_PROJECTION) {
+    for (const attr of sources) {
+      const v = resourceAttrs?.[attr];
+      if (v != null && v !== "") { out[key] = String(v).slice(0, 512); break; }
+    }
+  }
+  return out;
+}
+
+/**
+ * Best-effort collector-distro identification, for `sourceAgentType`.
+ *
+ * security_logs.source_agent_type has carried a `bindplane` enum value all
+ * along, and nothing ever set it: the OTLP route passes its ingestSource
+ * ("otlp") straight through, so BindPlane-managed telemetry was
+ * indistinguishable from every other OTLP producer.
+ *
+ * `telemetry.distro.name` is the semantic-convention home for a distribution to
+ * name itself, so that is what is read — no sniffing of unrelated fields, and no
+ * guess when the attribute is absent. Returns null when the distro is unknown so
+ * the caller keeps its existing value rather than inventing one.
+ */
+export function detectCollectorDistro(resourceAttrs: Record<string, any>): "bindplane" | "fluentbit" | null {
+  const distro = String(
+    resourceAttrs?.["telemetry.distro.name"] ?? resourceAttrs?.["telemetry.sdk.name"] ?? "",
+  ).toLowerCase();
+  if (!distro) return null;
+  // observIQ's distribution ships as the Bindplane Distro for OpenTelemetry.
+  if (distro.includes("bindplane") || distro.includes("bdot") || distro.includes("observiq")) return "bindplane";
+  if (distro.includes("fluent")) return "fluentbit";
+  return null;
+}
+
 // OTLP severityNumber (1-24) / severityText → ExSIEM level.
 export function severityToLevel(num?: number, text?: string): "error" | "warn" | "info" | "debug" {
   const n = typeof num === "number" ? num : (typeof num === "string" ? Number(num) : NaN);
@@ -123,6 +209,10 @@ export function otlpLogsToEntries(body: any): OtlpLogEntry[] {
           rawPayload: {
             otlp: true,
             resource: resourceAttrs,
+            // Dot-free mirror of the semconv attributes, so they are addressable
+            // as rp.otel.* — the verbatim map above cannot be queried because
+            // every semconv key contains dots. See otelProjection().
+            ...(Object.keys(otelProjection(resourceAttrs)).length ? { otel: otelProjection(resourceAttrs) } : {}),
             attributes: attrs,
             severityNumber: r?.severityNumber ?? r?.severity_number,
             severityText: r?.severityText ?? r?.severity_text,
@@ -255,6 +345,11 @@ export function otlpMetricsToEntries(body: any): OtlpLogEntry[] {
               ...(temporality != null ? { aggregationTemporality: temporality } : {}),
               ...(isMonotonic != null ? { isMonotonic } : {}),
               resource: resourceAttrs,
+              ...(Object.keys(otelProjection(resourceAttrs)).length ? { otel: otelProjection(resourceAttrs) } : {}),
+            // Dot-free mirror of the semconv attributes, so they are addressable
+            // as rp.otel.* — the verbatim map above cannot be queried because
+            // every semconv key contains dots. See otelProjection().
+            ...(Object.keys(otelProjection(resourceAttrs)).length ? { otel: otelProjection(resourceAttrs) } : {}),
               attributes: attrs,
               ...(scopeName ? { scope: scopeName } : {}),
             },
@@ -373,6 +468,10 @@ export function otlpTracesToEntries(body: any): OtlpLogEntry[] {
             ...(durationMs != null ? { durationMs } : {}),
             ...(status != null ? { status: { code: status?.code, ...(status?.message ? { message: status.message } : {}) } } : {}),
             resource: resourceAttrs,
+            // Dot-free mirror of the semconv attributes, so they are addressable
+            // as rp.otel.* — the verbatim map above cannot be queried because
+            // every semconv key contains dots. See otelProjection().
+            ...(Object.keys(otelProjection(resourceAttrs)).length ? { otel: otelProjection(resourceAttrs) } : {}),
             attributes: attrs,
             ...(scopeName ? { scope: scopeName } : {}),
           },
