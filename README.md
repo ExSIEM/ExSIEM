@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.700.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.701.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.701.0) — every OpenTelemetry resource attribute was captured, and permanently unsearchable.** Found while investigating OTel/BindPlane tenancy. The flatteners store `resource.attributes` as a **flat map keyed by the semconv names**, and every semconv name contains dots (`service.namespace`, `deployment.environment.name`, `k8s.namespace.name`). ExQL turns each `.` of an `rp.` path into a JSONB path separator, so `rp.resource.service.namespace` became `#>> '{resource,service,namespace}'` — looking for a nested `service` object that does not exist — and the path guard rejects a literal dot, so the key could not be expressed **at all**. An analyst could not filter by environment, Kubernetes namespace, cloud account, or the `service.namespace` semconv defines as *"a namespace for the service — e.g. team or product"*: precisely the attribute an MSSP uses to tell customers apart. Now mirrored into `rawPayload.otel` under dot-free keys, addressable today with no grammar change and no migration; the verbatim map is untouched. **Also:** `source_agent_type` has had a `bindplane` value all along that nothing ever set, so BindPlane telemetry was indistinguishable from any other OTLP producer — now read from `telemetry.distro.name`, with an unknown producer keeping `"otlp"` rather than being guessed at. Gate 1476/0. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.699.0) — the rule builders now populate Field/Value pickers and expose the full operator set (usability fix across suppression, correlation & the rule tester).** The New Suppression Rule dialog shipped a blank free-text "Field" box (nothing to choose from) and only 4 operators; the correlation builder offered 4 of the ~20 operators its engine actually implements. All rule builders now source their **Field**, operator and **Value** options from one shared module: Field/Value are "**pick-or-type**" comboboxes (a populated dropdown that still accepts custom entries), and the operator list matches each engine exactly — suppression gained **notEquals, notContains, endsWith, in/notIn, gt/lt/gte/lte, exists/notExists** (the engine was extended to implement them, with an empty-value "fail toward alerting" guard so a blank condition can never blanket-suppress), and correlation now surfaces its full set (**starts_with, ends_with, not_regex, contains_any, in_referenceset, exists, …**). The client rule tester was aligned so a tested rule behaves exactly as it will in production (unknown operator → fail closed, not aliased to `contains`). New invariant **#634**; new operator-contract test (31 assertions); gate **1469/0**; tsc clean; smoke **13,938/0**. See [CHANGELOG.md](CHANGELOG.md).
 >

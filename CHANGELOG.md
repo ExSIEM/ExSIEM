@@ -3,6 +3,34 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.701.0] - 2026-07-30
+
+### Fixed (every OpenTelemetry resource attribute was captured — and permanently unsearchable)
+Found while investigating how tenants could be improved for OTel and BindPlane ingest. It turned out to be a bigger gap than "a couple of fields aren't mapped".
+
+The OTLP flatteners store `resource.attributes` verbatim in `rawPayload.resource` as a **flat map keyed by the semantic-convention names** — and every semconv name contains dots:
+
+```json
+{"service.name":"api","service.namespace":"acme","deployment.environment.name":"prod"}
+```
+
+ExQL addresses JSONB by turning each `.` of an `rp.`/`np.` path into a path separator:
+
+```
+rp.resource.service.namespace  →  raw_payload #>> '{resource,service,namespace}'
+```
+
+…which looks for a **nested `service` object that does not exist**. And the path guard `/^[a-zA-Z0-9_,]+$/` rejects a literal dot, so the key could not be expressed at all — quoted or otherwise, there was no escape hatch.
+
+Net effect: an analyst could not filter by deployment environment, Kubernetes namespace, cloud account, or by `service.namespace` — which [OTel semconv](https://opentelemetry.io/docs/specs/semconv/resource/) defines as *"a namespace for the service — e.g. team or product"*, and which is exactly the attribute an MSSP would use to tell customers apart.
+
+`otelProjection()` mirrors the operationally useful attributes into `rawPayload.otel` under snake_case, dot-free keys, so they are addressable **today** (`rp.otel.service_namespace`) with no ExQL grammar change and no schema migration. Emitted by all three flatteners (logs, metrics, traces). The verbatim map is untouched — the mirror adds, it never moves. Absent attributes stay absent rather than becoming empty strings that look like real blank values, and a resource with no attributes adds no empty object. Both spellings of the deployment environment are accepted (`deployment.environment.name` and the older `deployment.environment`), because a collector fleet is rarely uniform.
+
+### Fixed (BindPlane telemetry was indistinguishable from any other OTLP producer)
+`security_logs.source_agent_type` has carried a `bindplane` enum value all along and **nothing ever set it** — the OTLP route passed its ingestSource through literally, so every producer landed as `"otlp"`. `detectCollectorDistro()` reads `telemetry.distro.name`, the semconv home for a distribution to name itself, and returns null when the producer is unknown so the caller keeps `"otlp"` rather than inventing a label. A plain upstream collector is explicitly **not** mislabelled as BindPlane.
+
+**Test:** `tests/otlp-resource-attributes-searchable.test.ts` — 28 assertions. It reimplements ExQL's path→JSONB transform and resolves it against the real stored object, so the defect is *demonstrated*: the natural query resolves to `undefined` before and to the real value after. Reverting fails 12 assertions (the test shims the removed exports with the old no-op behaviour, so a revert names which property broke). 7 new security-regression invariants; gate **1476/0**, tsc clean.
+
 ## [2.700.0] - 2026-07-31
 
 Detection-rule realism audit (round 2). Continuing the correlation-rule realism work — a three-lane audit of the cloud, demo-seeder, and default-pack rule content for rules that can never fire on real ingested data. Each fix drives the real parsers + real rule/query engines and ships with a revert-fails test.
