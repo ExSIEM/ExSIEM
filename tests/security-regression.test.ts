@@ -9343,6 +9343,50 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "health.ts: the health/readiness DB pings run on the interactive pool (probes don't flap under ingest)");
 }
 
+// ── 631. The per-request auth user re-check is cached (short TTL) + invalidated on user change ──
+{
+  // isAuthenticated re-fetched the user from the MAIN (analytics) pool on EVERY
+  // authenticated request; under sustained ingest that read queued behind
+  // correlation/dashboard queries and every authed request stalled 1-4s (load
+  // test). A short-TTL cache eliminates the per-request query. Security: the
+  // deactivation/role-change control stays correct — the user-PATCH handler
+  // revokes sessions AND invalidates this cache, so a change takes effect at once.
+  const a = stripComments(read("server/auth.ts"));
+  ok(/AUTH_USER_CACHE_TTL_MS/.test(a) && /async function getAuthUserCached\(/.test(a),
+    "auth.ts: a short-TTL cache wraps the per-request user re-check (getAuthUserCached)");
+  // The hot per-request paths use the cache, not a raw storage.getUser.
+  ok(/getAuthUserCached\(nativeUserId\)/.test(a) && /getAuthUserCached\(claims\.sub\)/.test(a) && /getAuthUserCached\(apiKey\.userId\)/.test(a),
+    "auth.ts: the native / OIDC / API-key per-request re-checks all go through the cache");
+  // A bounded cache with an explicit invalidation hook.
+  ok(/AUTH_USER_CACHE_MAX/.test(a) && /export function invalidateAuthUserCache\(/.test(a),
+    "auth.ts: the auth-user cache is size-bounded and exposes invalidateAuthUserCache");
+  // Role/deactivation changes invalidate the cache so they can't be masked by TTL.
+  const r = stripComments(read("server/routes.ts"));
+  ok(/invalidateAuthUserCache\(id\)/.test(r) && /storage\.updateUser\(id, updateData\)/.test(r),
+    "routes.ts: the user-PATCH handler invalidates the auth-user cache on update (role/deactivation propagate immediately)");
+}
+
+// ── 632. A transient DB error during the native session re-check must NOT log the user out ──
+{
+  // isAuthenticated's native path re-fetches the user on every request. The old
+  // code let a THROWN transient error (pool-acquire timeout under load, a brief
+  // DB blip) fall through to `nativeUserId = undefined`, which SAVES the session
+  // without it — permanently logging out every active user after a momentary
+  // spike (observed under load: users 401'd for good). The catch must fail
+  // CLOSED-to-retry: return a retryable 503 and leave the session intact; the
+  // session is cleared ONLY on a genuine falsy dbUser (user truly gone).
+  const a = stripComments(read("server/auth.ts"));
+  // The native-path catch returns a 503 (retryable) rather than falling through.
+  ok(/Native session user lookup failed[\s\S]{0,200}?return res\.status\(503\)/.test(a),
+    "auth.ts: a transient error in the native session re-check returns a retryable 503 (does not clear the session)");
+  // The 503 return sits BEFORE the nativeUserId-clearing line, so a thrown error
+  // can never reach the clear (which only runs on the fall-through user-not-found path).
+  const clearIdx = a.lastIndexOf("nativeUserId = undefined");
+  const nativeCatchIdx = a.indexOf("Native session user lookup failed");
+  ok(nativeCatchIdx > 0 && clearIdx > nativeCatchIdx,
+    "auth.ts: the transient-error 503 return precedes the session-clear, so a DB blip cannot end the session");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -10,7 +10,7 @@ import { safeDate } from "./lib/dates";
 import { createChildLogger } from "./logger";
 import { promoteAgentDetectionsToAlerts, AGENT_DETECTION_CATEGORIES } from "./agentDetectionAlerts";
 import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast } from "./rbac";
-import { setupAuth, isAuthenticated, recordLoginEvent } from "./auth";
+import { setupAuth, isAuthenticated, recordLoginEvent, invalidateAuthUserCache } from "./auth";
 
 const routeLog = createChildLogger("routes");
 
@@ -3185,6 +3185,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const user = await storage.updateUser(id, updateData);
+      // Drop the per-request auth re-check cache for this user so a role change or
+      // deactivation takes effect on the very next request even before the short
+      // TTL elapses (the session revocation below is the primary control; this
+      // covers the window between them and any path that didn't revoke).
+      invalidateAuthUserCache(id);
       auditLog(SecurityEvents.USER_UPDATED, { userId: id, changes: Object.keys(updateData) }, req);
       // Invalidate ALL users-list cache buckets. The list is cached under
       // `users:${tenant}:${limit}:${offset}` (paged), but the old exact-key

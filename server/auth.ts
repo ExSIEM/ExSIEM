@@ -373,7 +373,7 @@ export async function setupAuth(app: Express) {
       // tenant's id. The rest of the codebase already treats claims.role as
       // untrusted (rbac.ts reads only user.role); this keeps that invariant.
       try {
-        const dbUser = await storage.getUser(claims.sub);
+        const dbUser = await getAuthUserCached(claims.sub);
         if (dbUser) {
           // A deactivated account must not complete OIDC login. Fail closed on an
           // explicit false only (a pre-migration null stays enabled).
@@ -634,6 +634,41 @@ export async function setupAuth(app: Express) {
   });
 }
 
+// Short-TTL cache for the per-request auth user re-check. isAuthenticated
+// re-fetches the user on EVERY authenticated request to enforce is_active/role —
+// a users-table read on the main (analytics) pool. Under sustained ingest that
+// pool's query queue backs up, so this per-request read queues behind
+// correlation/dashboard queries and every authed request stalls for seconds
+// (load test measured /api/auth/user at 1-4s). A few-second cache eliminates the
+// per-request query, keeping auth fast and cutting main-pool pressure — the same
+// pattern sessionPolicy already uses ("60s cache so isAuthenticated doesn't read
+// the DB on every request"). Deactivation/role changes still take effect within
+// AUTH_USER_CACHE_TTL_MS; the PRIMARY deactivation control (the user-PATCH
+// handler destroys the user's sessions) is unaffected and remains immediate.
+// Set AUTH_USER_CACHE_TTL_MS=0 to disable.
+const AUTH_USER_CACHE_TTL_MS = Math.max(0, parseInt(process.env.AUTH_USER_CACHE_TTL_MS ?? "5000", 10) || 0);
+const AUTH_USER_CACHE_MAX = 20_000;
+const _authUserCache = new Map<string, { user: any; at: number }>();
+export function invalidateAuthUserCache(id?: string): void {
+  if (id) _authUserCache.delete(id);
+  else _authUserCache.clear();
+}
+async function getAuthUserCached(id: string): Promise<any> {
+  if (AUTH_USER_CACHE_TTL_MS > 0) {
+    const hit = _authUserCache.get(id);
+    if (hit && Date.now() - hit.at < AUTH_USER_CACHE_TTL_MS) return hit.user;
+  }
+  const user = await storage.getUser(id);
+  if (AUTH_USER_CACHE_TTL_MS > 0 && user) {
+    if (_authUserCache.size >= AUTH_USER_CACHE_MAX) {
+      const k = _authUserCache.keys().next().value; // evict oldest (insertion order)
+      if (k !== undefined) _authUserCache.delete(k);
+    }
+    _authUserCache.set(id, { user, at: Date.now() });
+  }
+  return user;
+}
+
 export const isAuthenticated: RequestHandler = async (req, res, next) => {
   const startTime = process.hrtime();
 
@@ -652,7 +687,7 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
       return res.status(401).json({ message: "Session expired, please log in again" });
     }
     try {
-      const dbUser = await storage.getUser(nativeUserId);
+      const dbUser = await getAuthUserCached(nativeUserId);
       if (dbUser) {
         // A deactivated user's live native session must stop working (the PATCH
         // handler also revokes sessions, but this re-check closes the gap if a
@@ -747,10 +782,19 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
 
         return next();
       }
+      // dbUser is falsy → the user genuinely no longer exists → fall through and
+      // clear the now-invalid session below.
     } catch (err) {
+      // A TRANSIENT error here (DB pool-acquire timeout under load, a brief DB
+      // blip) must NOT log the user out. The old code fell through to clearing
+      // nativeUserId, which SAVES the session without it — so a momentary hiccup
+      // during this per-request re-check permanently ended every active session
+      // (observed under load: users 401'd for good after a spike). Leave the
+      // session intact and return a retryable 503 instead.
       authLog.error(`Native session user lookup failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
+      return res.status(503).json({ message: "Temporary error verifying your session, please retry." });
     }
-    // Invalid native session - clear it
+    // Invalid native session (user genuinely not found) - clear it
     (req.session as any).nativeUserId = undefined;
   }
 
@@ -777,7 +821,7 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
           }, req);
           return res.status(403).json({ message: 'API key not permitted from this IP address' });
         }
-        const dbUser = await storage.getUser(apiKey.userId);
+        const dbUser = await getAuthUserCached(apiKey.userId);
         if (dbUser) {
           // An API key owned by a deactivated user must stop authenticating —
           // otherwise "deactivate user" leaves a live, directly-usable credential.

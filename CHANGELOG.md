@@ -3,6 +3,24 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.695.0] - 2026-07-31
+
+Load-test hardening (follow-up to 2.688.0 / 2.691.0). One robustness defect that surfaced under sustained load — a transient DB error during the per-request session re-check permanently logged users out — plus a caching optimization for that same re-check. Both gated so a revert fails.
+
+### Fixed — robustness: a transient DB error during the native session re-check permanently logged the user out (`server/auth.ts`)
+
+`isAuthenticated`'s native path re-fetches the user on **every** authenticated request (deactivation/role re-check). A *thrown* transient error there — a pool-acquire timeout when the pool is saturated under load, or a brief DB blip — fell through the `try` to `(req.session as any).nativeUserId = undefined;`, which **persists the session without `nativeUserId`**. So a single momentary spike didn't just fail the in-flight request: it **permanently** invalidated every active native session, and users stayed 401'd for good after load subsided (observed directly under the torture-load test). Fix: the catch now fails **closed-to-retry** — it logs and returns a retryable **503** (`"Temporary error verifying your session, please retry."`) with the session left intact. The session is cleared **only** on the fall-through path where the lookup succeeds but returns no user (the account genuinely no longer exists). The deactivation/role controls are unchanged: a live falsy/`isActive === false` user still fails closed, and the user-PATCH handler still revokes sessions.
+
+**Invariant:** security-regression **#632** — the native-path catch returns a 503, and that return textually precedes the `nativeUserId`-clearing line, so a thrown error can never reach the clear. Reverting to the fall-through-clears behavior fails the gate.
+
+### Changed — performance: the per-request auth user re-check is cached (short TTL) and invalidated on user change (`server/auth.ts`, `server/routes.ts`)
+
+The native / OIDC / API-key branches of `isAuthenticated` each re-fetched the user from storage on **every** authenticated request. Under a burst of authed traffic (dashboards polling, many operators) that fanned out one DB read per request on top of the session read. Added a short-TTL (`AUTH_USER_CACHE_TTL_MS`, default 5s), size-bounded (`AUTH_USER_CACHE_MAX`) `getAuthUserCached` wrapper used by all three per-request re-checks, so within the TTL window a repeat request serves from memory. Security is preserved: the user-PATCH handler calls the exported `invalidateAuthUserCache(id)` (alongside its existing session revoke) so a role change or deactivation propagates immediately rather than lingering for the TTL, and the cache is a plain in-worker LRU-ish bound (oldest-evicted) so it can't grow without limit.
+
+**Invariant:** security-regression **#631** — `getAuthUserCached` wraps the re-check, all three paths use it, the cache is size-bounded and exposes `invalidateAuthUserCache`, and `routes.ts` invalidates on the user PATCH.
+
+Security-regression gate **1460/0**; `tsc` clean; smoke **13,938/0**.
+
 ## [2.694.0] - 2026-07-30
 
 Round 410 — three runtime-weighted lanes (concurrency round 4, threat-intel/IOC enrichment round 2, metrics/dashboards/SLA aggregation). Three static-review-resistant HIGH defects fixed (a find-or-create race, a detection blind spot, a percentile math error), each with a revert-fails test.
