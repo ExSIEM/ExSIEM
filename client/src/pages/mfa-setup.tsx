@@ -59,10 +59,10 @@ export default function MFASetup() {
     }
   }, [authLoading, user]);
 
-  const { data: mfaStatus, isLoading } = useQuery({
+  const { data: mfaStatus, isLoading, isError: mfaStatusError } = useQuery({
     queryKey: ["/api/auth/mfa-status"],
     retry: false,
-  }) as { data?: { enabled?: boolean; hasSecret?: boolean; qrCodeUrl?: string; backupCodesCount?: number; providers?: any } | null; isLoading: boolean };
+  }) as { data?: { enabled?: boolean; hasSecret?: boolean; qrCodeUrl?: string; backupCodesCount?: number; providers?: any } | null; isLoading: boolean; isError: boolean };
 
   const generateSecretMutation = useMutation({
     mutationFn: async () => {
@@ -283,6 +283,20 @@ export default function MFASetup() {
         <div className="text-center">
           <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
           <p className="mt-4 text-gray-600 dark:text-gray-400">Loading MFA settings...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Fail closed on a load ERROR: do NOT fall through to the "MFA is Disabled /
+  // Vulnerable" UI, which would misreport a security state that merely failed to
+  // load and could prompt an unnecessary re-enrollment.
+  if (mfaStatusError) {
+    return (
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+        <div className="text-center max-w-md px-6">
+          <p className="text-red-600 dark:text-red-400 font-medium">Couldn't load your two-factor status.</p>
+          <p className="mt-2 text-gray-600 dark:text-gray-400">This is a temporary error — your MFA settings are unchanged. Please refresh to try again.</p>
         </div>
       </div>
     );

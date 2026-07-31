@@ -145,7 +145,7 @@ function PurpleTeamInner() {
     // the list would never auto-transition off "running".
     refetchInterval: (query) => {
       const latest = (query.state.data as { runs?: SimulationRun[] } | undefined)?.runs?.[0];
-      return latest?.status === "running" || activeRun?.status === "running" ? 2000 : false;
+      return latest?.status === "running" || activeRun?.status === "running" ? 5000 : false;
     },
   });
 
@@ -194,7 +194,7 @@ function PurpleTeamInner() {
     queryKey: ["/api/purple-team/runs", latestRun?.id],
     queryFn: () => apiJson(`/api/purple-team/runs/${latestRun!.id}`) as Promise<{ run: SimulationRun }>,
     enabled: !!latestRun?.id,
-    refetchInterval: latestRun?.status === "running" ? 2000 : false,
+    refetchInterval: latestRun?.status === "running" ? 5000 : false,
   });
   const runDetail = runDetailData?.run ?? null;
 

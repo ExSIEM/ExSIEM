@@ -691,7 +691,7 @@ export default function NetworkFlowPage() {
                     <ResponsiveContainer width="100%" height={280}>
                       <BarChart
                         data={(stats?.topSources ?? []).map(s => ({
-                          name: s.ip.length > 15 ? s.ip : s.ip,
+                          name: s.ip && s.ip.length > 15 ? s.ip.slice(0, 15) + "…" : s.ip,
                           bytes: s.bytes,
                           flows: s.flows,
                         }))}

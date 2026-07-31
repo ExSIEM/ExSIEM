@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo } from "react";
+import { useState, useCallback, useMemo, useEffect } from "react";
 import { ThreatWorldMap } from "@/components/ThreatWorldMap";
 import { RoleGuard } from "@/components/RoleGuard";
 import { ExecutiveReportButton } from "@/components/ExecutiveReportButton";
@@ -365,8 +365,10 @@ export default function SocCommandCenter() {
     retry: 1,
   });
 
-  // Update last-refresh timestamp when data arrives
-  useMemo(() => {
+  // Update last-refresh timestamp when data arrives. This was a useMemo (a state
+  // update as a render side-effect, which React warns on); an effect is the
+  // correct place to sync state to changing data.
+  useEffect(() => {
     if (offensesUpdatedAt) setLastRefresh(new Date(offensesUpdatedAt));
   }, [offensesUpdatedAt]);
 

@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, Fragment } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -1054,7 +1054,7 @@ export default function DeceptionPage() {
                           </thead>
                           <tbody>
                             {events.map((evt) => (
-                              <>
+                              <Fragment key={evt.id}>
                                 <tr
                                   key={evt.id}
                                   className="border-b border-gray-50 dark:border-gray-800/50 hover:bg-gray-50 dark:hover:bg-gray-800/30 cursor-pointer"
@@ -1124,7 +1124,7 @@ export default function DeceptionPage() {
                                     </td>
                                   </tr>
                                 )}
-                              </>
+                              </Fragment>
                             ))}
                           </tbody>
                         </table>

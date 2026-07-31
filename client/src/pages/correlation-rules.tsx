@@ -576,7 +576,7 @@ export default function CorrelationRules() {
                         <div className="flex-1">
                           <div className="flex items-center gap-2 mb-1">
                             <span className="font-medium text-gray-900 dark:text-white">{rule.name}</span>
-                            <Badge className={severityColors[rule.severity]}>{rule.severity}</Badge>
+                            <Badge className={severityColors[rule.severity] || 'bg-gray-500'}>{rule.severity}</Badge>
                             <Badge variant="outline">{rule.category.replace('_', ' ')}</Badge>
                             {!rule.isEnabled && (
                               <Badge variant="secondary">Disabled</Badge>

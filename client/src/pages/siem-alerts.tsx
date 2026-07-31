@@ -584,7 +584,7 @@ export default function SIEMAlerts() {
                               <div className="flex items-center gap-2 mb-1">
                                 <span className="font-medium text-gray-900 dark:text-white">{alert.title}</span>
                                 <Badge className={severityColors[alert.severity]}>{alert.severity}</Badge>
-                                <Badge className={statusColors[alert.status]}>{alert.status.replace('_', ' ')}</Badge>
+                                <Badge className={statusColors[alert.status]}>{(alert.status || '').replace('_', ' ')}</Badge>
                                 {alert.duplicateCount > 1 && (
                                   <Badge variant="outline">x{alert.duplicateCount}</Badge>
                                 )}
@@ -734,7 +734,7 @@ export default function SIEMAlerts() {
               <div className="space-y-4">
                 <div className="flex items-center gap-2">
                   <Badge className={severityColors[selectedAlert.severity]}>{selectedAlert.severity}</Badge>
-                  <Badge className={statusColors[selectedAlert.status]}>{selectedAlert.status.replace('_', ' ')}</Badge>
+                  <Badge className={statusColors[selectedAlert.status]}>{(selectedAlert.status || '').replace('_', ' ')}</Badge>
                 </div>
                 <h3 className="text-lg font-semibold">{selectedAlert.title}</h3>
                 <p className="text-gray-600 dark:text-gray-400">{selectedAlert.description}</p>

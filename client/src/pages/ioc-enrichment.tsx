@@ -235,7 +235,7 @@ export default function IocEnrichmentPage() {
                         <span>{stats.cacheMaxSize.toLocaleString()} max</span>
                       </div>
                       <Progress
-                        value={Math.round((stats.cacheSize / stats.cacheMaxSize) * 100)}
+                        value={stats.cacheMaxSize > 0 ? Math.round((stats.cacheSize / stats.cacheMaxSize) * 100) : 0}
                         className="h-2"
                       />
                       <div className="grid grid-cols-2 gap-2 pt-2">

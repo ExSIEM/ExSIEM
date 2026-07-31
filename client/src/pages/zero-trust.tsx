@@ -282,9 +282,9 @@ export default function ZeroTrustPage() {
     .map((a) => ({
       date: a.assessedAt && !isNaN(new Date(a.assessedAt).getTime()) ? new Date(a.assessedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "—",
       score: Math.round(a.overallScore),
-      identity: Math.round((a.pillarScores.identity / 25) * 100),
-      device: Math.round((a.pillarScores.device / 20) * 100),
-      network: Math.round((a.pillarScores.network / 20) * 100),
+      identity: Math.round(((a.pillarScores?.identity ?? 0) / 25) * 100),
+      device: Math.round(((a.pillarScores?.device ?? 0) / 20) * 100),
+      network: Math.round(((a.pillarScores?.network ?? 0) / 20) * 100),
     }));
 
   const pillars = Object.keys(PILLAR_MAX) as Array<keyof PillarScores>;
@@ -678,7 +678,7 @@ export default function ZeroTrustPage() {
                           </TableHeader>
                           <TableBody>
                             {history.map((a) => {
-                              const m = MATURITY_CONFIG[a.maturityLevel];
+                              const m = MATURITY_CONFIG[a.maturityLevel] ?? Object.values(MATURITY_CONFIG)[0];
                               return (
                                 <TableRow key={a.id}>
                                   <TableCell className="text-xs">

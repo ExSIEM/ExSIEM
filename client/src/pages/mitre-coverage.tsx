@@ -220,7 +220,9 @@ function ColorLegend() {
 // ─── Heatmap ──────────────────────────────────────────────────────────────────
 
 function MitreHeatmap({ tactics }: { tactics: TacticData[] }) {
-  const maxTechCount = Math.max(...tactics.map((t) => t.techniques.length));
+  // Guard the empty case: Math.max() of an empty spread is -Infinity, and
+  // Array.from({length: -Infinity}) throws RangeError → the heatmap crashes.
+  const maxTechCount = tactics.length ? Math.max(...tactics.map((t) => t.techniques.length)) : 0;
 
   return (
     <div className="overflow-x-auto">
@@ -558,7 +560,9 @@ function AgentTechniqueCell({ tech }: { tech: AgentTechnique }) {
 }
 
 function AgentHeatmap({ tactics }: { tactics: AgentTacticCol[] }) {
-  const maxTechCount = Math.max(...tactics.map((t) => t.techniques.length));
+  // Guard the empty case: Math.max() of an empty spread is -Infinity, and
+  // Array.from({length: -Infinity}) throws RangeError → the heatmap crashes.
+  const maxTechCount = tactics.length ? Math.max(...tactics.map((t) => t.techniques.length)) : 0;
   return (
     <div className="overflow-x-auto">
       <div className="grid gap-1.5 min-w-max" style={{ gridTemplateColumns: `repeat(${tactics.length}, 90px)` }}>

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiJson, queryClient } from "@/lib/queryClient";
@@ -445,17 +445,18 @@ function HecTab() {
   const [lastTest, setLastTest]     = useState<TestResult | null>(null);
   const [testing, setTesting]       = useState(false);
 
-  // Pre-fill fields once config loads
-  const configLoaded =
-    existingConfig !== null &&
-    splunkUrl === "" &&
-    hecToken === "";
-
-  if (configLoaded && existingConfig) {
-    setSplunkUrl(existingConfig.splunk_url);
-    setIndexName(existingConfig.index_name);
-    setSourceType(existingConfig.source_type);
-  }
+  // Pre-fill fields once, when the config first loads. This was a setState during
+  // render guarded by `splunkUrl === ""`, so clearing the Splunk URL field re-fired
+  // it and snapped the user's edit back to the stored value. Keyed on the loaded
+  // config id/url so it runs once per loaded config, not on every keystroke.
+  useEffect(() => {
+    if (existingConfig) {
+      setSplunkUrl(existingConfig.splunk_url ?? "");
+      setIndexName(existingConfig.index_name ?? "main");
+      setSourceType(existingConfig.source_type ?? "exsiem");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [existingConfig?.splunk_url, existingConfig?.index_name, existingConfig?.source_type]);
 
   const saveMutation = useMutation({
     mutationFn: (payload: {

@@ -9561,6 +9561,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the matrix shows per-OS gaps as explicitly unavailable rather than hiding them");
 }
 
+// ── 638. Security pages fail CLOSED on a load error (no false all-clear) ──
+{
+  // A security tool must not render an "all clear" / "disabled" state when the
+  // status merely FAILED TO LOAD. The MFA-setup page must not show "MFA is
+  // Disabled / Vulnerable" on a status-load error, and the UEBA page must not
+  // show "No Anomalies Detected" on an anomalies-load error — both now branch on
+  // an explicit error state before the reassuring empty state.
+  const mfa = stripComments(read("client/src/pages/mfa-setup.tsx"));
+  ok(/mfaStatusError/.test(mfa) && /if \(mfaStatusError\)/.test(mfa),
+    "mfa-setup.tsx: a status-load error renders an error state, not the 'MFA disabled/vulnerable' UI");
+  const ueba = stripComments(read("client/src/pages/ueba.tsx"));
+  ok(/anomaliesError/.test(ueba) && /anomaliesError \?/.test(ueba),
+    "ueba.tsx: an anomalies-load error renders an error state, not 'No Anomalies Detected'");
+  // Rules-of-Hooks: support.tsx's error early-return must sit AFTER the mutation
+  // hook (a return before it changed the hook count → crash on status error).
+  const sup = stripComments(read("client/src/pages/support.tsx"));
+  const mutIdx = sup.indexOf("registerMutation");
+  const retIdx = sup.indexOf("if (statusError) return");
+  ok(mutIdx > 0 && retIdx > mutIdx,
+    "support.tsx: the statusError early-return follows all hooks (no Rules-of-Hooks crash)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -1,7 +1,7 @@
 // INTEGRATION: import SupplyChain from "@/pages/supply-chain"; <Route path="/supply-chain" component={SupplyChain} />
 import { RoleGuard } from "@/components/RoleGuard";
 
-import { useState } from "react";
+import { useState, Fragment } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -658,8 +658,8 @@ export default function SupplyChainPage() {
                           </TableHeader>
                           <TableBody>
                             {risks.map((risk) => (
-                              <>
-                                <TableRow key={risk.id} className="hover:bg-gray-50/50 dark:hover:bg-gray-800/50">
+                              <Fragment key={risk.id}>
+                                <TableRow className="hover:bg-gray-50/50 dark:hover:bg-gray-800/50">
                                   <TableCell>
                                     <SeverityBadge severity={risk.severity} />
                                   </TableCell>
@@ -704,7 +704,7 @@ export default function SupplyChainPage() {
                                     </Select>
                                   </TableCell>
                                 </TableRow>
-                              </>
+                              </Fragment>
                             ))}
                           </TableBody>
                         </Table>

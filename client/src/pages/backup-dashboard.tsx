@@ -128,11 +128,8 @@ export default function BackupDashboard() {
   const { toast } = useToast();
   const [, navigate] = useLocation();
 
-  useEffect(() => {
-    if (!user) {
-      window.location.href = "/";
-    }
-  }, [user]);
+  // Auth is enforced globally in App.tsx; the old `if (!user) → "/"` effect fired
+  // during the auth-loading window (user briefly undefined) and bounced the page.
 
   const {
     data: storageInfo,

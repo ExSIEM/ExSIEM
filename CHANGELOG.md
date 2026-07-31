@@ -3,6 +3,38 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.706.0] - 2026-07-31
+
+Full UI audit — every one of the 96 pages in `client/src/pages/` (plus the always-mounted shell) read in full for defects and performance. The highest-value, lowest-risk findings are fixed here; the complete list (fixed + recommended follow-ups) is in **docs/UI_AUDIT_2026-07-31.md**.
+
+### Fixed — page crashes
+- **Rules-of-Hooks (`breach-calculator.tsx`, `support.tsx`)** — hooks declared after a conditional early return changed the hook count between renders, crashing the Breach-Calculator report tab and the Support page (on a status-load error). Hooks moved before the returns.
+- **`Math.max(...[])` → `RangeError` (`mitre-coverage.tsx`)** — an empty `tactics` array made both heatmaps throw via `Array.from({length: -Infinity})`. Guarded.
+- **Unguarded API payloads** — `log-search.tsx` (`searchResults.logs`), `network-baseline.tsx` (activeHours/topCategories/anomalies/severity), `zero-trust.tsx` (pillarScores/maturity), `siem-alerts.tsx` (status), `scheduled-reports.tsx` (recipients), `community-intel.tsx` (tags), `breach-calculator.tsx` (dataTypes), `federated-search.tsx`/`offenses.tsx` (NaN%), `ioc-enrichment.tsx` (÷0), `correlation-rules.tsx` (severity color) — all now default/guard so a partial response can't crash the render.
+
+### Fixed — security "false all-clear" on a load error
+- **`mfa-setup.tsx`** no longer renders "MFA is Disabled / Vulnerable" when `/api/auth/mfa-status` fails to load — it fails **closed** to an explicit error state (a failed load is not proof MFA is off).
+- **`ueba.tsx`** no longer renders "No Anomalies Detected — all behavior normal" when the anomalies query fails — it shows an explicit "status unknown" error (a load failure is not an all-clear).
+
+### Fixed — correctness / rendering
+- `offense-detail.tsx` — the Attack Path graph seeded `useNodesState`/`useEdgesState` once and stayed blank after artifacts loaded async; now syncs via effect.
+- `data-export.tsx` — setState-during-render pre-fill snapped the Splunk URL field back while typing; moved to an effect.
+- `soc-command-center.tsx` — `setLastRefresh` called inside a `useMemo` (render side-effect); moved to an effect.
+- `observability.tsx` — active-tier colors used interpolated Tailwind classes purged by the JIT; replaced with a static class map.
+- `deception.tsx` / `supply-chain.tsx` — mapped rows wrapped in keyless `<>` fragments; now keyed `<Fragment>`.
+- `network-flow.tsx` — no-op IP-truncation ternary now actually truncates.
+- `backup-dashboard.tsx` — removed a premature `if(!user) → "/"` redirect that fired during the auth-loading window (the global gate handles auth).
+
+### Fixed — performance
+- Relaxed sub-5s polls: `agents.tsx` (3s→5s), `fleet-query.tsx` (4s→10s, 3s→5s), `purple-team.tsx` (2s→5s).
+
+### Recommended (documented in docs/UI_AUDIT_2026-07-31.md, not changed here)
+- Systemic: `/api/offenses` is fetched unbounded for counts/derivations (AppShell badge on every page, home, soc-command-center, offenses) — add a counts/aggregate endpoint + bounded fetches; same for `threat-intel` loading all IOCs for a count.
+- Load-everything-then-filter pages (cases, security-audit-logs, entity-profiling, vulnerabilities) → server-side filter/pagination.
+- Remaining `isError` gaps, un-memoized derivations, a serial bulk-import loop, a blob-URL leak, and assorted date guards — all enumerated in the audit doc.
+
+Security-regression **#638** (security pages fail closed on load error; Rules-of-Hooks ordering). Gate **1498/0**; `tsc` clean; smoke **13,938/0**.
+
 ## [2.705.0] - 2026-07-31
 
 Follow-up for the reported "Something went wrong — error loading dynamically imported module: /assets/log-sources-<hash>.js" screen that required a manual refresh every time.

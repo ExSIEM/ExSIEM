@@ -52,7 +52,7 @@ function FleetQueryInner() {
   const { data: groups = [] as AgentGroup[] } = useQuery<AgentGroup[]>({ queryKey: ["/api/agent-groups"] });
   const { data: batches = [] as any[] } = useQuery<any[]>({
     queryKey: ["/api/agents/queries/batches"],
-    refetchInterval: 4000,
+    refetchInterval: 10000,
   });
 
   // The aggregated fleet answer — polled while a batch is selected so per-agent
@@ -65,7 +65,7 @@ function FleetQueryInner() {
     // endpoint (per-batch reads of up to 2000 child rows + all tenant agents) forever.
     refetchInterval: (q) => {
       const s = (q.state.data as any)?.batch?.status;
-      return s && ["completed", "failed", "expired", "partial"].includes(s) ? false : 3000;
+      return s && ["completed", "failed", "expired", "partial"].includes(s) ? false : 5000;
     },
   });
 

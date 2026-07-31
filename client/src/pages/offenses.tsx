@@ -1964,7 +1964,7 @@ export default function OffensesPage() {
                           <div className="grid grid-cols-3 gap-4 text-sm text-muted-foreground">
                             <div className="flex items-center gap-2">
                               <Brain className="h-4 w-4" />
-                              Confidence: {(aiSummary.confidence * 100).toFixed(1)}%
+                              Confidence: {((aiSummary.confidence ?? 0) * 100).toFixed(1)}%
                             </div>
                             <div className="flex items-center gap-2">
                               <FileText className="h-4 w-4" />

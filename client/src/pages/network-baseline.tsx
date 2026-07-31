@@ -131,7 +131,12 @@ function BaselinePanel({ ip }: { ip: string }) {
     );
   }
 
-  const { baseline, anomalies } = data;
+  // Normalize possibly-partial payloads: a server response missing the arrays
+  // would crash the panel (`.length`/`.map` on undefined).
+  const baseline = { ...(data.baseline ?? {}) } as BaselineData["baseline"];
+  baseline.typicalActiveHours = Array.isArray(baseline.typicalActiveHours) ? baseline.typicalActiveHours : [];
+  baseline.topCategories = Array.isArray(baseline.topCategories) ? baseline.topCategories : [];
+  const anomalies = Array.isArray(data.anomalies) ? data.anomalies : [];
 
   return (
     <div className="space-y-4 p-4">
@@ -201,9 +206,9 @@ function BaselinePanel({ ip }: { ip: string }) {
               >
                 <Badge
                   variant="outline"
-                  className={`text-xs shrink-0 ${severityColors[anomaly.severity]}`}
+                  className={`text-xs shrink-0 ${severityColors[anomaly.severity] ?? "text-slate-300 border-slate-600"}`}
                 >
-                  {anomaly.severity.toUpperCase()}
+                  {(anomaly.severity ?? "unknown").toUpperCase()}
                 </Badge>
                 <div className="min-w-0">
                   <div className="text-xs font-medium text-slate-300">

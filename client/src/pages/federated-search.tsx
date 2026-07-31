@@ -676,7 +676,7 @@ export default function FederatedSearchPage() {
                                           {instanceName}
                                         </Badge>
                                         <span className="text-xs text-muted-foreground ml-auto">
-                                          score: {(result.relevanceScore * 100).toFixed(0)}%
+                                          score: {((result.relevanceScore ?? 0) * 100).toFixed(0)}%
                                         </span>
                                       </div>
                                     </div>

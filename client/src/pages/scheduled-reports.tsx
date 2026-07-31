@@ -404,12 +404,12 @@ export default function ScheduledReportsPage() {
 
                       {/* Recipients */}
                       <td className="px-4 py-3">
-                        {sched.recipients.length > 0 ? (
+                        {(sched.recipients?.length ?? 0) > 0 ? (
                           <span className="flex items-center gap-1 text-slate-300 text-xs">
                             <Mail className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
-                            {sched.recipients.length === 1
-                              ? sched.recipients[0]
-                              : `${sched.recipients[0]} +${sched.recipients.length - 1}`}
+                            {sched.recipients!.length === 1
+                              ? sched.recipients![0]
+                              : `${sched.recipients![0]} +${sched.recipients!.length - 1}`}
                           </span>
                         ) : (
                           <span className="text-slate-600 text-xs">—</span>

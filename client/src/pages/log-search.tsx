@@ -848,7 +848,7 @@ export default function LogSearchPage() {
                     <div className="flex items-center gap-2">
                       <Database className="h-4 w-4 text-blue-600" />
                       <div>
-                        <p className="text-2xl font-bold">{searchResults.totalCount}</p>
+                        <p className="text-2xl font-bold">{searchResults.totalCount ?? 0}</p>
                         <p className="text-sm text-muted-foreground">Total Logs</p>
                       </div>
                     </div>
@@ -873,7 +873,7 @@ export default function LogSearchPage() {
                       <AlertTriangle className="h-4 w-4 text-orange-600" />
                       <div>
                         <p className="text-2xl font-bold">
-                          {searchResults.logs.filter(log => log.threatScore && log.threatScore > 70).length}
+                          {(searchResults.logs ?? []).filter(log => log.threatScore && log.threatScore > 70).length}
                         </p>
                         <p className="text-sm text-muted-foreground">High Risk</p>
                       </div>
@@ -887,7 +887,7 @@ export default function LogSearchPage() {
                       <Filter className="h-4 w-4 text-purple-600" />
                       <div>
                         <p className="text-2xl font-bold">
-                          {new Set(searchResults.logs.map(log => log.source)).size}
+                          {new Set((searchResults.logs ?? []).map(log => log.source)).size}
                         </p>
                         <p className="text-sm text-muted-foreground">Sources</p>
                       </div>
@@ -900,7 +900,7 @@ export default function LogSearchPage() {
               <Card>
                 <CardHeader>
                   <div className="flex items-center justify-between">
-                    <CardTitle>Log Entries ({searchResults.logs.length})</CardTitle>
+                    <CardTitle>Log Entries ({(searchResults.logs ?? []).length})</CardTitle>
                     <Button variant="outline" size="sm" onClick={() => {
                       const rows = searchResults!.logs.map(log =>
                         [log.timestamp, log.source, log.level, log.category, log.sourceIp ?? "", log.user ?? "", JSON.stringify(log.message)].join("\t")
@@ -919,7 +919,7 @@ export default function LogSearchPage() {
                   </div>
                 </CardHeader>
                 <CardContent>
-                  {searchResults.logs.length === 0 ? (
+                  {(searchResults.logs ?? []).length === 0 ? (
                     <div className="text-center py-12 text-muted-foreground">
                       <Search className="h-10 w-10 mx-auto mb-3 opacity-40" />
                       <p className="font-medium">No log entries matched this search</p>
@@ -927,7 +927,7 @@ export default function LogSearchPage() {
                     </div>
                   ) : (
                   <div className="space-y-4">
-                    {searchResults.logs.map((log) => (
+                    {(searchResults.logs ?? []).map((log) => (
                       <div 
                         key={log.id} 
                         className="border rounded-lg p-4 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors cursor-pointer group"

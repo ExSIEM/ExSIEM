@@ -565,8 +565,13 @@ function buildFlowGraph(artifacts: OffenseArtifact[]): { nodes: Node[]; edges: E
 
 function OffenseFlowGraph({ artifacts }: { artifacts: OffenseArtifact[] }) {
   const { nodes: initNodes, edges: initEdges } = useMemo(() => buildFlowGraph(artifacts), [artifacts]);
-  const [nodes, , onNodesChange] = useNodesState(initNodes);
-  const [edges, , onEdgesChange] = useEdgesState(initEdges);
+  const [nodes, setNodes, onNodesChange] = useNodesState(initNodes);
+  const [edges, setEdges, onEdgesChange] = useEdgesState(initEdges);
+
+  // useNodesState/useEdgesState only read their initial value once. Artifacts load
+  // async (start []), so without this the graph kept the stale empty nodes/edges
+  // and the Attack Path Graph stayed blank even after artifacts arrived.
+  useEffect(() => { setNodes(initNodes); setEdges(initEdges); }, [initNodes, initEdges, setNodes, setEdges]);
 
   if (artifacts.length === 0) {
     return (

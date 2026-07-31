@@ -145,6 +145,17 @@ function formatNumber(n: number): string {
   return n.toString();
 }
 
+// Static color→class map for the AI-resource tier cards. Interpolated Tailwind
+// classes (`border-${color}-500`) are PURGED by the JIT (it only keeps classes it
+// sees literally), so the active tier rendered with no color. Full literal strings
+// survive purging.
+const TIER_COLOR_CLASSES: Record<string, { box: string; dot: string; text: string }> = {
+  gray:   { box: "border-gray-500 bg-gray-50 dark:bg-gray-950/40",     dot: "bg-gray-500",   text: "text-gray-700 dark:text-gray-300" },
+  blue:   { box: "border-blue-500 bg-blue-50 dark:bg-blue-950/40",     dot: "bg-blue-500",   text: "text-blue-700 dark:text-blue-300" },
+  purple: { box: "border-purple-500 bg-purple-50 dark:bg-purple-950/40", dot: "bg-purple-500", text: "text-purple-700 dark:text-purple-300" },
+  orange: { box: "border-orange-500 bg-orange-50 dark:bg-orange-950/40", dot: "bg-orange-500", text: "text-orange-700 dark:text-orange-300" },
+};
+
 export default function ObservabilityPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -685,16 +696,17 @@ export default function ObservabilityPage() {
                     const active = aiResource?.state?.activeTier === tier;
                     const auto_tier = aiResource?.state?.tier;
                     const is_auto_tier = auto_tier === tier;
+                    const tc = TIER_COLOR_CLASSES[color] ?? TIER_COLOR_CLASSES.gray;
                     return (
                       <div key={tier} className={`relative p-2 rounded-lg border-2 text-center transition-all ${
                         active
-                          ? `border-${color}-500 bg-${color}-50 dark:bg-${color}-950/40`
+                          ? tc.box
                           : 'border-gray-200 dark:border-gray-700 opacity-50'
                       }`}>
                         {active && (
-                          <div className={`absolute -top-1.5 left-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-${color}-500 animate-pulse`} />
+                          <div className={`absolute -top-1.5 left-1/2 -translate-x-1/2 w-3 h-3 rounded-full ${tc.dot} animate-pulse`} />
                         )}
-                        <div className={`text-xs font-bold ${active ? `text-${color}-700 dark:text-${color}-300` : 'text-muted-foreground'}`}>
+                        <div className={`text-xs font-bold ${active ? tc.text : 'text-muted-foreground'}`}>
                           {label}
                         </div>
                         <div className="text-xs text-muted-foreground mt-0.5">{desc}</div>

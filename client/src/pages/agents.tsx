@@ -427,7 +427,7 @@ export default function AgentsPage() {
   const { data: queryHistory = [] as any[] } = useQuery<any[]>({
     queryKey: [`/api/agents/${liveQueryAgent?.id}/queries`],
     enabled: !!liveQueryAgent,
-    refetchInterval: liveQueryAgent ? 3000 : false,
+    refetchInterval: liveQueryAgent ? 5000 : false,
   });
 
   const openLiveQueryDialog = (agent: Agent) => {

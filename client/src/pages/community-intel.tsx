@@ -722,7 +722,7 @@ export default function CommunityIntel() {
                               </p>
                             )}
                             <div className="flex flex-wrap gap-1">
-                              {trendingData.threatOfTheDay.tags.slice(0, 4).map((t) => (
+                              {(trendingData.threatOfTheDay.tags ?? []).slice(0, 4).map((t) => (
                                 <span key={t} className="px-1.5 py-0.5 text-xs rounded bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300">
                                   {t}
                                 </span>

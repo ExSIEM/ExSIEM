@@ -36,14 +36,6 @@ export default function SupportPage() {
     queryKey: ["/api/support/status"],
   });
 
-  if (statusError) return (
-    <div className="p-6">
-      <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
-        Failed to load support status. Please refresh the page.
-      </div>
-    </div>
-  );
-
   const registerMutation = useMutation({
     mutationFn: () =>
       apiRequest("/api/support/register", "POST", { companyName }).then((r) => r.json()),
@@ -59,6 +51,16 @@ export default function SupportPage() {
       toast({ title: "Error", description: e?.message || "Registration failed. Please try again.", variant: "destructive" });
     },
   });
+
+  // Early return AFTER all hooks (Rules of Hooks): a return before useMutation
+  // above changed the hook count once the status query errored → crash.
+  if (statusError) return (
+    <div className="p-6">
+      <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+        Failed to load support status. Please refresh the page.
+      </div>
+    </div>
+  );
 
   const shortId = status?.installId
     ? `EXSIEM-${status.installId.replace(/-/g, "").slice(0, 8).toUpperCase()}`

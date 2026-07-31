@@ -484,6 +484,11 @@ function StepOrgProfile({ form, onChange }: StepProps) {
 }
 
 function StepExposureReport({ assessment }: { assessment: BreachAssessment & { exposure?: CalculatedExposure } }) {
+  // Hooks must run before any conditional return, or the hook count changes
+  // between the "no exposure yet" and "exposure loaded" renders → React throws
+  // "rendered more hooks than during the previous render" and the report crashes.
+  const { toast } = useToast();
+  const [, setLocation] = useLocation();
   const exposure = assessment.exposure;
   if (!exposure) {
     return (
@@ -495,8 +500,6 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
   }
 
   const appliedRegs = Object.values(exposure.regulations).filter(r => r.applies);
-  const { toast } = useToast();
-  const [, setLocation] = useLocation();
 
   const handleExportPdf = () => {
     try {
