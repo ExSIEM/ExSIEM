@@ -4618,9 +4618,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const se = read("server/suppressionEngine.ts");
   // contains/startsWith "" match every alert; empty regex compiles to /(?:)/ (matches all).
   // A rule of only such conditions would silence the tenant's alerting — fail closed.
-  ok(/case "contains": \{[\s\S]{0,500}if \(needle === ""\) return false;/.test(se),
+  ok(/case "contains":[\s\S]{0,200}n === "" \? false/.test(se),
     "suppressionEngine: `contains` with an empty needle must never match (over-suppression guard)");
-  ok(/case "startsWith": \{[\s\S]{0,200}if \(needle === ""\) return false;/.test(se),
+  ok(/case "startsWith":[\s\S]{0,200}n === "" \? false/.test(se),
     "suppressionEngine: `startsWith` with an empty needle must never match");
   ok(/if \(!cond\.value \|\| String\(cond\.value\)\.trim\(\) === ""\) \{[\s\S]{0,400}cond\._regex = null;/.test(se),
     "suppressionEngine: an empty/whitespace regex must compile to null (never matches), not /(?:)/ that matches all");
@@ -9406,6 +9406,37 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // The ensure is actually invoked from pipeline startup (not dead code).
   ok(/export function ensureThresholdIndexes\(/.test(rp) && /_pipelineStarted[\s\S]*?ensureThresholdIndexes\(\)/.test(rp),
     "realtimePipeline.ts: ensureThresholdIndexes is called from startRealtimePipeline");
+}
+
+// ── 634. Rule builders offer populated fields + the full operator set the engines implement ──
+{
+  // The suppression rule builder shipped a blank free-text Field box and only 4
+  // operators; the correlation builder offered 4 of the ~20 operators its engine
+  // implements. Fields/operators/value-suggestions now come from one shared module
+  // so the UI stays in lock-step with the engines. This pins: (a) the suppression
+  // ENGINE understands the expanded operator set, (b) it fails toward alerting on a
+  // degenerate empty value, (c) both builders source options from the shared module,
+  // and (d) the client-side rule tester mirrors the engine (unknown op → fail closed).
+  const se = stripComments(read("server/suppressionEngine.ts"));
+  ok(/case "notContains"/.test(se) && /case "endsWith"/.test(se) && /case "in"/.test(se) &&
+     /operator === "notExists"/.test(se) && /case "gte"/.test(se),
+    "suppressionEngine.ts: matchCondition implements the expanded operator set (notContains/endsWith/in/notExists/gte)");
+  // Fail toward alerting: an empty string-op value must never match (blanket-suppress).
+  ok(/n === ""\s*\?\s*false/.test(se),
+    "suppressionEngine.ts: an empty string-op value fails toward alerting (never blanket-suppresses)");
+  const rbo = stripComments(read("client/src/lib/ruleBuilderOptions.ts"));
+  ok(/SUPPRESSION_OPERATORS/.test(rbo) && /CORRELATION_OPERATORS/.test(rbo) &&
+     /SUPPRESSION_FIELDS/.test(rbo) && /CORRELATION_FIELDS/.test(rbo) && /FIELD_VALUE_SUGGESTIONS/.test(rbo),
+    "ruleBuilderOptions.ts: shared field/operator/value-suggestion lists exist for all rule builders");
+  const sup = stripComments(read("client/src/pages/suppression-rules.tsx"));
+  ok(/from "@\/lib\/ruleBuilderOptions"/.test(sup) && /ComboboxInput/.test(sup) && /SUPPRESSION_FIELDS/.test(sup),
+    "suppression-rules.tsx: the Field/Value inputs use the populated ComboboxInput sourced from the shared options");
+  const cor = stripComments(read("client/src/pages/correlation-rules.tsx"));
+  ok(/CORRELATION_OPERATORS\.map/.test(cor) && /CORRELATION_FIELDS/.test(cor),
+    "correlation-rules.tsx: the operator/field pickers render the full shared option lists");
+  const rtd = stripComments(read("client/src/components/RuleTesterDialog.tsx"));
+  ok(/case "starts_with"/.test(rtd) && /case "ends_with"/.test(rtd) && /case "not_equals"/.test(rtd),
+    "RuleTesterDialog.tsx: the client tester evaluates the expanded operator set (matches the engine)");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

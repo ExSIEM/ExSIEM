@@ -20,14 +20,39 @@ function safeRegex(pattern: string): RegExp | null {
 }
 
 function evalCondition(log: Record<string, string>, cond: any): boolean {
-  const val = String(log[cond.field ?? "message"] ?? log.message ?? "");
+  const raw = log[cond.field ?? "message"] ?? log.message;
+  const val = String(raw ?? "");
+  const lower = val.toLowerCase();
+  const condLower = String(cond.value ?? "").toLowerCase();
+  const asList = () => condLower.split(",").map((v) => v.trim()).filter(Boolean);
+  // Mirror the server correlation matcher (server/realtimePipeline.ts
+  // evaluateCondition) so a tested rule behaves exactly as it will in production.
+  // An unknown operator FAILS CLOSED (never matches) — matching the engine — rather
+  // than silently aliasing to `contains`, which would report misleading results.
   switch (cond.operator ?? "contains") {
-    case "contains":     return val.toLowerCase().includes((cond.value ?? "").toLowerCase());
+    case "contains":          return lower.includes(condLower);
+    case "not_contains":      return !lower.includes(condLower);
     case "equals":
-    case "eq":           return val === (cond.value ?? "");
-    case "not_contains": return !val.toLowerCase().includes((cond.value ?? "").toLowerCase());
-    case "regex":        return safeRegex(cond.value)?.test(val) ?? false;
-    default:             return val.toLowerCase().includes((cond.value ?? "").toLowerCase());
+    case "eq":                return val === (cond.value ?? "");
+    case "not_equals":        return val !== (cond.value ?? "");
+    case "starts_with":       return lower.startsWith(condLower);
+    case "ends_with":         return lower.endsWith(condLower);
+    case "regex":             return safeRegex(cond.value)?.test(val) ?? false;
+    case "not_regex":         return !(safeRegex(cond.value)?.test(val) ?? false);
+    case "gt":  { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a > b; }
+    case "lt":  { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a < b; }
+    case "gte": { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a >= b; }
+    case "lte": { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a <= b; }
+    case "in":                return asList().includes(lower);
+    case "not_in":            return !asList().includes(lower);
+    case "contains_any":      return asList().some((n) => lower.includes(n));
+    case "not_contains_any":  return !asList().some((n) => lower.includes(n));
+    case "exists":            return raw !== undefined && raw !== null && val !== "";
+    case "not_exists":        return raw === undefined || raw === null || val === "";
+    // in_referenceset / not_in_referenceset depend on server-side reference sets
+    // that aren't available in this client-side tester — report no-match rather
+    // than a wrong guess.
+    default:                  return false;
   }
 }
 

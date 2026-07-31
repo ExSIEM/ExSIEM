@@ -3,6 +3,26 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.699.0] - 2026-07-31
+
+Usability round: the rule builders now populate their Field/Value pickers and expose the full operator set each engine supports, across suppression rules, correlation rules, and the rule tester.
+
+### Fixed — usability: rule builders had blank Field inputs and a truncated operator list (`client/src/pages/suppression-rules.tsx`, `client/src/pages/correlation-rules.tsx`, `client/src/components/RuleTesterDialog.tsx`, `server/suppressionEngine.ts`, `server/realtimePipeline.ts`)
+
+The New Suppression Rule dialog rendered a blank free-text **Field** box (nothing to choose from — the reported issue), only 4 operators, and a plain **Value** box with no hints. The correlation builder used a Select limited to 10 fields and offered only 4 of the ~20 operators its engine (`evaluateCondition`) actually implements.
+
+- **Shared options module** (`client/src/lib/ruleBuilderOptions.ts`): one source of truth for field lists, operator lists (per engine, since suppression uses camelCase and correlation snake_case), and per-field value suggestions — so the UI stays in lock-step with the engines.
+- **Pick-or-type comboboxes** (`client/src/components/ui/combobox-input.tsx`): the Field and Value inputs are now `Input`+`<datalist>` controls — a populated dropdown that still accepts a custom entry (e.g. a payload path or a novel value). Native datalist was chosen deliberately: no per-row popover state, keyboard/screen-reader support out of the box, and no focus trapping inside the scrolling condition list.
+- **Value suggestions**: enum-like fields (`level`, `severity`, `action`, `protocol`, `category`, `event_type`, `port`, `threatScore`) offer common values as hints while staying free-text.
+- **Operators that no-op the value** (`exists`/`not exists`) hide the value input; **list operators** (`in`, `not in`, `contains any`) show a `value1, value2, …` hint.
+
+**Suppression engine extended** (`server/suppressionEngine.ts`): `matchCondition` implements the operators the UI now offers — `notEquals, notContains, endsWith, in, notIn, gt, lt, gte, lte, exists, notExists` (was `equals/contains/regex/startsWith`). Each string op keeps the **"fail toward alerting"** guard — a degenerate empty value never matches, so a blank condition can't blanket-suppress a tenant's alert stream — and numeric/list/presence ops fail closed on uncomparable input. `alertData` (the object suppression matches against, built in `realtimePipeline.ts`) was widened from 5 fields to also expose `destinationIp, user, port, protocol, threatScore`, so every field the builder offers actually resolves at match time.
+
+**Rule tester aligned** (`RuleTesterDialog.tsx`): its client-side evaluator now mirrors the correlation engine for the full operator set and **fails closed on an unknown operator** instead of silently aliasing it to `contains` — so a tested rule behaves exactly as it will in production.
+
+**Tests:** `tests/suppression-operators.test.ts` — 31 assertions pinning every operator's behaviour and the empty-value over-suppression guard. Security-regression **#634** pins that the engine implements the expanded set, the empty-value guard holds, both builders source options from the shared module, and the tester matches the engine.
+
+Security-regression gate **1469/0**; `tsc` clean; smoke **13,938/0**.
 ## [2.698.0] - 2026-07-31
 
 Round 411 lane closeout — two silent-data/correctness defects in the SOAR engine and the cold-tier reader.

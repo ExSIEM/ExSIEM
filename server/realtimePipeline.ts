@@ -1880,12 +1880,21 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
     try {
       const suppressionRules = await getSuppressionRules(tenantId);
       if (suppressionRules.length > 0) {
+        // Expose the trigger log's common fields so a suppression rule can match
+        // on any of them (the rule-builder UI offers exactly this set). Keep the
+        // camelCase names the builder emits (sourceIp/destinationIp/threatScore).
         const alertData = {
           message: triggerLog.message,
           sourceIp: triggerLog.sourceIp ?? undefined,
+          destinationIp: (triggerLog as any).destinationIp ?? undefined,
           category: triggerLog.category,
           source: triggerLog.source,
           level: triggerLog.level,
+          user: (triggerLog as any).user ?? undefined,
+          port: (triggerLog as any).port ?? undefined,
+          protocol: (triggerLog as any).protocol ?? undefined,
+          action: (triggerLog as any).action ?? undefined,
+          threatScore: (triggerLog as any).threatScore ?? undefined,
         };
         const { suppressed, rule: matchedRule } = shouldSuppress(alertData, suppressionRules);
         if (suppressed && matchedRule) {

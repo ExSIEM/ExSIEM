@@ -1,0 +1,131 @@
+// Shared field / operator / value metadata for every rule builder in the app
+// (suppression rules, correlation rules, and any future condition builder).
+//
+// Keeping this in one place means the "Field", operator and "Value" pickers are
+// populated and consistent everywhere, and the operator lists stay in lock-step
+// with what each backend engine actually implements:
+//   - suppression → server/suppressionEngine.ts  (camelCase operators)
+//   - correlation → server/realtimePipeline.ts    (snake_case operators)
+// The two engines use different operator spellings, so they get separate lists;
+// the field lists and value suggestions are shared.
+
+export interface FieldOption {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+export interface OperatorOption {
+  value: string;
+  label: string;
+  /** true when the value is a comma-separated list (in / not in / contains any). */
+  list?: boolean;
+  /** true when the operator needs no value at all (exists / not exists). */
+  noValue?: boolean;
+}
+
+// ── Fields ────────────────────────────────────────────────────────────────────
+
+// Fields a SUPPRESSION rule can match on. These mirror the alertData object the
+// suppression engine builds from the trigger log (server/realtimePipeline.ts), so
+// every field offered here actually resolves at match time.
+export const SUPPRESSION_FIELDS: FieldOption[] = [
+  { value: "message",       label: "message",       description: "Full log / alert message text" },
+  { value: "sourceIp",      label: "sourceIp",      description: "Source IP address" },
+  { value: "destinationIp", label: "destinationIp", description: "Destination IP address" },
+  { value: "category",      label: "category",      description: "Event category" },
+  { value: "source",        label: "source",        description: "Log source / device" },
+  { value: "level",         label: "level",         description: "Severity level (error/warn/info)" },
+  { value: "user",          label: "user",          description: "Username associated with the event" },
+  { value: "port",          label: "port",          description: "Network port" },
+  { value: "protocol",      label: "protocol",      description: "Network protocol (tcp/udp/icmp)" },
+  { value: "action",        label: "action",        description: "Action taken (allow/deny/block)" },
+  { value: "threatScore",   label: "threatScore",   description: "Numeric threat score (0-100)" },
+];
+
+// Fields a CORRELATION rule condition can match on. The engine reads
+// log[field] directly, so these are the common top-level log columns; power users
+// can still type a custom payload path (the field control accepts free text).
+export const CORRELATION_FIELDS: FieldOption[] = [
+  { value: "message",        label: "message",        description: "Full log message text" },
+  { value: "source",         label: "source",         description: "Log source / device" },
+  { value: "level",          label: "level",          description: "Severity level (error/warn/info)" },
+  { value: "category",       label: "category",       description: "Event category" },
+  { value: "sourceIp",       label: "sourceIp",       description: "Source IP address" },
+  { value: "destinationIp",  label: "destinationIp",  description: "Destination IP address" },
+  { value: "port",           label: "port",           description: "Network port" },
+  { value: "protocol",       label: "protocol",       description: "Network protocol" },
+  { value: "action",         label: "action",         description: "Action taken (allow/deny/block)" },
+  { value: "user",           label: "user",           description: "Username associated with the event" },
+  { value: "hostname",       label: "hostname",       description: "Host where the event occurred" },
+  { value: "threatScore",    label: "threatScore",    description: "Numeric threat score (0-100)" },
+  { value: "event_type",     label: "event_type",     description: "Event type (login, connection, ...)" },
+  { value: "process_name",   label: "process_name",   description: "Process name" },
+  { value: "parent_process", label: "parent_process", description: "Parent process name" },
+];
+
+// ── Operators ──────────────────────────────────────────────────────────────────
+
+// Matches the camelCase switch in server/suppressionEngine.ts matchCondition.
+export const SUPPRESSION_OPERATORS: OperatorOption[] = [
+  { value: "equals",      label: "Equals" },
+  { value: "notEquals",   label: "Not Equals" },
+  { value: "contains",    label: "Contains" },
+  { value: "notContains", label: "Not Contains" },
+  { value: "startsWith",  label: "Starts With" },
+  { value: "endsWith",    label: "Ends With" },
+  { value: "regex",       label: "Regex" },
+  { value: "in",          label: "In List", list: true },
+  { value: "notIn",       label: "Not In List", list: true },
+  { value: "gt",          label: "Greater Than (>)" },
+  { value: "lt",          label: "Less Than (<)" },
+  { value: "gte",         label: "Greater or Equal (≥)" },
+  { value: "lte",         label: "Less or Equal (≤)" },
+  { value: "exists",      label: "Exists", noValue: true },
+  { value: "notExists",   label: "Not Exists", noValue: true },
+];
+
+// Matches the snake_case switch in server/realtimePipeline.ts evaluateCondition.
+export const CORRELATION_OPERATORS: OperatorOption[] = [
+  { value: "contains",           label: "Contains" },
+  { value: "not_contains",       label: "Not Contains" },
+  { value: "equals",             label: "Equals" },
+  { value: "not_equals",         label: "Not Equals" },
+  { value: "starts_with",        label: "Starts With" },
+  { value: "ends_with",          label: "Ends With" },
+  { value: "regex",              label: "Regex" },
+  { value: "not_regex",          label: "Not Regex" },
+  { value: "in",                 label: "In List", list: true },
+  { value: "not_in",             label: "Not In List", list: true },
+  { value: "contains_any",       label: "Contains Any", list: true },
+  { value: "not_contains_any",   label: "Not Contains Any", list: true },
+  { value: "gt",                 label: "Greater Than (>)" },
+  { value: "lt",                 label: "Less Than (<)" },
+  { value: "gte",                label: "Greater or Equal (≥)" },
+  { value: "lte",                label: "Less or Equal (≤)" },
+  { value: "in_referenceset",    label: "In Reference Set" },
+  { value: "not_in_referenceset", label: "Not In Reference Set" },
+  { value: "exists",             label: "Exists", noValue: true },
+  { value: "not_exists",         label: "Not Exists", noValue: true },
+];
+
+// ── Value suggestions ───────────────────────────────────────────────────────────
+
+// Common values offered for enum-like fields. The value control stays free-text
+// (a datalist), so these are hints — a user can always type something else.
+export const FIELD_VALUE_SUGGESTIONS: Record<string, string[]> = {
+  level:       ["critical", "error", "warning", "warn", "info", "debug", "notice"],
+  severity:    ["critical", "high", "medium", "low", "info"],
+  action:      ["allow", "deny", "block", "drop", "accept", "reject", "alert"],
+  protocol:    ["tcp", "udp", "icmp", "http", "https", "dns", "ssh", "smtp"],
+  category:    ["authentication", "network", "endpoint", "malware", "firewall", "ids", "dns", "web", "email", "cloud"],
+  event_type:  ["login", "logout", "connection", "transfer", "process", "file", "dns_query", "alert"],
+  threatScore: ["50", "70", "80", "90", "100"],
+  port:        ["22", "80", "443", "3389", "445", "53", "25", "8080"],
+};
+
+/** Suggestions for a field's value input, or [] if we have none. */
+export function valueSuggestionsFor(field: string): string[] {
+  if (!field) return [];
+  return FIELD_VALUE_SUGGESTIONS[field] ?? [];
+}

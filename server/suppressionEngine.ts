@@ -19,9 +19,22 @@ const log = createChildLogger("suppression-engine");
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
+// Operators the suppression matcher understands. The string ops are case-
+// insensitive (values are pre-lowercased at load). Kept in camelCase to stay
+// backward-compatible with already-stored rules ("startsWith"). Any operator not
+// in this set fails closed (never matches → never suppresses) in matchCondition.
+export type SuppressionOperator =
+  | "equals" | "notEquals"
+  | "contains" | "notContains"
+  | "startsWith" | "endsWith"
+  | "regex"
+  | "in" | "notIn"
+  | "exists" | "notExists"
+  | "gt" | "lt" | "gte" | "lte";
+
 export interface SuppressionCondition {
   field: string;    // e.g. "sourceIp", "message", "category"
-  operator: "equals" | "contains" | "regex" | "startsWith";
+  operator: SuppressionOperator;
   value: string;
   // Pre-compiled at rule load. `_lowerValue` skips a redundant per-alert
   // toLowerCase() inside the contains/startsWith hot path (the rule value
@@ -98,7 +111,10 @@ async function ensureTable(): Promise<void> {
 // _regex to null so the matcher knows to skip rather than re-throwing
 // every alert).
 function compileCondition(cond: SuppressionCondition): SuppressionCondition {
-  if (cond.operator === "contains" || cond.operator === "startsWith") {
+  if (
+    cond.operator === "contains" || cond.operator === "notContains" ||
+    cond.operator === "startsWith" || cond.operator === "endsWith"
+  ) {
     cond._lowerValue = cond.value.toLowerCase();
   } else if (cond.operator === "regex") {
     // Reject ReDoS-prone patterns before compiling — this regex runs against
@@ -128,31 +144,42 @@ function matchCondition(
   cond: SuppressionCondition
 ): boolean {
   const raw = alert[cond.field];
+  // Presence ops are evaluated BEFORE the null-guard: "notExists" must be able to
+  // return true when the field is absent. "" counts as absent (a blank field is
+  // effectively unset for alert-shaping purposes).
+  if (cond.operator === "exists")    return raw !== undefined && raw !== null && raw !== "";
+  if (cond.operator === "notExists") return raw === undefined || raw === null || raw === "";
   if (raw === undefined || raw === null) return false;
   const val = String(raw);
+  // Lazily compute + cache the lowercased needle if a caller bypassed
+  // compileCondition, so the ingest hot path never re-lowercases per alert.
+  const needle = () => cond._lowerValue ?? (cond._lowerValue = String(cond.value ?? "").toLowerCase());
+  // Split a comma list once for in/notIn (whitespace-trimmed, lowercased, empties dropped).
+  const list = () => String(cond.value ?? "").split(",").map(v => v.trim().toLowerCase()).filter(Boolean);
   switch (cond.operator) {
     case "equals":     return val === cond.value;
-    // Use the values compileCondition pre-computed at rule load; lazily compute
-    // + cache on the condition object if a caller bypassed compileCondition, so
-    // the ingest hot path never re-lowercases / re-builds a RegExp / re-runs the
-    // ReDoS check per alert (which the previous matcher did, ignoring _regex).
-    case "contains": {
-      const needle = cond._lowerValue ?? (cond._lowerValue = String(cond.value ?? "").toLowerCase());
-      // An empty needle makes includes("") true for EVERY alert — a blind-all
-      // over-suppression footgun that silences the tenant's alerting. Treat a
-      // degenerate empty match as "never match" (fail toward alerting).
-      if (needle === "") return false;
-      return val.toLowerCase().includes(needle);
-    }
-    case "startsWith": {
-      const needle = cond._lowerValue ?? (cond._lowerValue = String(cond.value ?? "").toLowerCase());
-      if (needle === "") return false; // empty prefix matches all → never match (see contains)
-      return val.toLowerCase().startsWith(needle);
-    }
+    case "notEquals":  return val !== cond.value;
+    // Every string op treats a degenerate EMPTY value as "never match": an empty
+    // needle makes includes("")/startsWith("")/endsWith("") true for EVERY alert
+    // — a blind-all over-suppression footgun that would silence the tenant's
+    // alerting. The negated ops fail the same way (empty → never match, so they
+    // can't blanket-suppress either). This is the "fail toward alerting" rule.
+    case "contains":    { const n = needle(); return n === "" ? false : val.toLowerCase().includes(n); }
+    case "notContains": { const n = needle(); return n === "" ? false : !val.toLowerCase().includes(n); }
+    case "startsWith":  { const n = needle(); return n === "" ? false : val.toLowerCase().startsWith(n); }
+    case "endsWith":    { const n = needle(); return n === "" ? false : val.toLowerCase().endsWith(n); }
     case "regex": {
       if (cond._regex === undefined) compileCondition(cond); // compile + cache once
       return cond._regex ? cond._regex.test(val) : false;    // null = unsafe/malformed → never matches
     }
+    case "in":    { const l = list(); return l.length ? l.includes(val.toLowerCase()) : false; }
+    case "notIn": { const l = list(); return l.length ? !l.includes(val.toLowerCase()) : false; } // empty list → never match
+    // Numeric comparisons: an absent/non-numeric side is NaN → no match (never
+    // suppress on an uncomparable value), matching the correlation engine.
+    case "gt":  { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a > b; }
+    case "lt":  { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a < b; }
+    case "gte": { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a >= b; }
+    case "lte": { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a <= b; }
     default: return false;
   }
 }

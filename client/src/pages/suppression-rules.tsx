@@ -6,6 +6,10 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { ComboboxInput } from "@/components/ui/combobox-input";
+import {
+  SUPPRESSION_FIELDS, SUPPRESSION_OPERATORS, valueSuggestionsFor,
+} from "@/lib/ruleBuilderOptions";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
@@ -20,7 +24,7 @@ import { RoleGuard, ContentDevOnly } from "@/components/RoleGuard";
 
 interface SuppressionCondition {
   field: string;
-  operator: "equals" | "contains" | "regex" | "startsWith";
+  operator: string;
   value: string;
 }
 
@@ -38,12 +42,7 @@ interface SuppressionRule {
   createdAt: string;
 }
 
-const OPERATORS: { value: SuppressionCondition["operator"]; label: string }[] = [
-  { value: "equals",     label: "Equals" },
-  { value: "contains",   label: "Contains" },
-  { value: "regex",      label: "Regex" },
-  { value: "startsWith", label: "Starts With" },
-];
+const OPERATORS = SUPPRESSION_OPERATORS;
 
 const defaultCondition = (): SuppressionCondition => ({
   field: "",
@@ -379,19 +378,22 @@ export default function SuppressionRules() {
                     Add Condition
                   </Button>
                 </div>
-                {formData.conditions.map((cond, idx) => (
+                {formData.conditions.map((cond, idx) => {
+                  const opMeta = OPERATORS.find((o) => o.value === cond.operator);
+                  return (
                   <div key={idx} className="flex items-center gap-2">
-                    <Input
-                      placeholder="Field (e.g. src_ip)"
+                    <ComboboxInput
+                      placeholder="Field (e.g. sourceIp)"
                       value={cond.field}
-                      onChange={(e) => updateCondition(idx, "field", e.target.value)}
+                      onValueChange={(v) => updateCondition(idx, "field", v)}
+                      options={SUPPRESSION_FIELDS}
                       className="flex-1"
                     />
                     <Select
                       value={cond.operator}
                       onValueChange={(v) => updateCondition(idx, "operator", v)}
                     >
-                      <SelectTrigger className="w-36">
+                      <SelectTrigger className="w-40">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -400,12 +402,17 @@ export default function SuppressionRules() {
                         ))}
                       </SelectContent>
                     </Select>
-                    <Input
-                      placeholder="Value"
-                      value={cond.value}
-                      onChange={(e) => updateCondition(idx, "value", e.target.value)}
-                      className="flex-1"
-                    />
+                    {opMeta?.noValue ? (
+                      <div className="flex-1 text-xs text-muted-foreground italic px-2">no value needed</div>
+                    ) : (
+                      <ComboboxInput
+                        placeholder={opMeta?.list ? "value1, value2, …" : "Value"}
+                        value={cond.value}
+                        onValueChange={(v) => updateCondition(idx, "value", v)}
+                        options={valueSuggestionsFor(cond.field).map((v) => ({ value: v }))}
+                        className="flex-1"
+                      />
+                    )}
                     {formData.conditions.length > 1 && (
                       <Button
                         type="button"
@@ -419,7 +426,8 @@ export default function SuppressionRules() {
                       </Button>
                     )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
 
               <DialogFooter>

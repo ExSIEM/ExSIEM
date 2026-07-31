@@ -9,6 +9,10 @@ import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { ComboboxInput } from "@/components/ui/combobox-input";
+import {
+  CORRELATION_FIELDS, CORRELATION_OPERATORS, valueSuggestionsFor,
+} from "@/lib/ruleBuilderOptions";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
@@ -832,9 +836,13 @@ export default function CorrelationRules() {
                         Add Condition
                       </Button>
                     </div>
-                    {(formData.ruleLogic?.conditions ?? []).map((cond: any, idx: number) => (
+                    {(formData.ruleLogic?.conditions ?? []).map((cond: any, idx: number) => {
+                      const opMeta = CORRELATION_OPERATORS.find((o) => o.value === (cond.operator ?? "contains"));
+                      return (
                       <div key={idx} className="flex items-center gap-2" data-testid={`condition-row-${idx}`}>
-                        <Select
+                        <ComboboxInput
+                          className="w-40 text-xs"
+                          placeholder="field (or payload path)"
                           value={cond.field ?? "message"}
                           onValueChange={(v) => {
                             const updated = (formData.ruleLogic?.conditions ?? []).map((c: any, i: number) =>
@@ -842,23 +850,9 @@ export default function CorrelationRules() {
                             );
                             setFormData({ ...formData, ruleLogic: { ...formData.ruleLogic, conditions: updated } });
                           }}
-                        >
-                          <SelectTrigger className="w-36 text-xs" data-testid={`select-field-${idx}`}>
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="message">message</SelectItem>
-                            <SelectItem value="source">source</SelectItem>
-                            <SelectItem value="level">level</SelectItem>
-                            <SelectItem value="category">category</SelectItem>
-                            <SelectItem value="sourceIp">sourceIp</SelectItem>
-                            <SelectItem value="user">user</SelectItem>
-                            <SelectItem value="hostname">hostname</SelectItem>
-                            <SelectItem value="event_type">event_type</SelectItem>
-                            <SelectItem value="process_name">process_name</SelectItem>
-                            <SelectItem value="parent_process">parent_process</SelectItem>
-                          </SelectContent>
-                        </Select>
+                          options={CORRELATION_FIELDS}
+                          data-testid={`select-field-${idx}`}
+                        />
                         <Select
                           value={cond.operator ?? "contains"}
                           onValueChange={(v) => {
@@ -868,28 +862,36 @@ export default function CorrelationRules() {
                             setFormData({ ...formData, ruleLogic: { ...formData.ruleLogic, conditions: updated } });
                           }}
                         >
-                          <SelectTrigger className="w-36 text-xs" data-testid={`select-operator-${idx}`}>
+                          <SelectTrigger className="w-44 text-xs" data-testid={`select-operator-${idx}`}>
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="contains">contains</SelectItem>
-                            <SelectItem value="not_contains">not contains</SelectItem>
-                            <SelectItem value="equals">equals</SelectItem>
-                            <SelectItem value="regex">regex</SelectItem>
+                            {CORRELATION_OPERATORS.map((op) => (
+                              <SelectItem key={op.value} value={op.value}>{op.label}</SelectItem>
+                            ))}
                           </SelectContent>
                         </Select>
-                        <Input
-                          className="flex-1 text-xs font-mono"
-                          placeholder={cond.operator === "regex" ? "(?i)failed\\s+login" : "value to match"}
-                          value={cond.value ?? ""}
-                          onChange={(e) => {
-                            const updated = (formData.ruleLogic?.conditions ?? []).map((c: any, i: number) =>
-                              i === idx ? { ...c, value: e.target.value } : c
-                            );
-                            setFormData({ ...formData, ruleLogic: { ...formData.ruleLogic, conditions: updated } });
-                          }}
-                          data-testid={`input-condition-value-${idx}`}
-                        />
+                        {opMeta?.noValue ? (
+                          <div className="flex-1 text-xs text-muted-foreground italic px-2" data-testid={`input-condition-value-${idx}`}>no value needed</div>
+                        ) : (
+                          <ComboboxInput
+                            className="flex-1 text-xs font-mono"
+                            placeholder={
+                              cond.operator === "regex" || cond.operator === "not_regex"
+                                ? "(?i)failed\\s+login"
+                                : opMeta?.list ? "value1, value2, …" : "value to match"
+                            }
+                            value={cond.value ?? ""}
+                            onValueChange={(v) => {
+                              const updated = (formData.ruleLogic?.conditions ?? []).map((c: any, i: number) =>
+                                i === idx ? { ...c, value: v } : c
+                              );
+                              setFormData({ ...formData, ruleLogic: { ...formData.ruleLogic, conditions: updated } });
+                            }}
+                            options={valueSuggestionsFor(cond.field ?? "").map((v) => ({ value: v }))}
+                            data-testid={`input-condition-value-${idx}`}
+                          />
+                        )}
                         <Button
                           type="button"
                           size="sm"
@@ -907,7 +909,8 @@ export default function CorrelationRules() {
                           <XCircle className="h-4 w-4" />
                         </Button>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
                   {/* Threshold / time window */}
