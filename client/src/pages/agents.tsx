@@ -17,10 +17,24 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { insertAgentSchema, type InsertAgent, type Agent } from "@shared/schema";
 import { agentConnectionState, isAgentConnUp, type AgentConnLevel } from "@shared/agentConnection";
-import { AGENT_INSTALLER_OPTIONS, defaultEndpointAgentName } from "@shared/agentInstallers";
+import { AGENT_INSTALLER_OPTIONS, defaultEndpointAgentName, detectAgentOs, type AgentInstallerOs } from "@shared/agentInstallers";
 import { isAgentOutdated } from "@shared/agentVersion";
-import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity, Download, Loader2, Zap, ShieldAlert, Search, Cloud } from "lucide-react";
+import { defaultOnCountForOs } from "@shared/agentCapabilities";
+import { AgentCapabilityMatrix } from "@/components/AgentCapabilityMatrix";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity, Download, Loader2, Zap, ShieldAlert, Search, Cloud, Monitor, Apple, Container, Terminal, Package, ListChecks, type LucideIcon } from "lucide-react";
 import { apiRequest, apiJson } from "@/lib/queryClient";
+
+// A face for each OS in the picker. Purely presentational — the list itself
+// still comes from AGENT_INSTALLER_OPTIONS, so adding an OS there shows up here
+// (with a generic icon) rather than being silently omitted.
+const OS_ICON: Record<string, LucideIcon> = {
+  windows: Monitor,
+  linux: Terminal,
+  debian: Package,
+  macos: Apple,
+  docker: Container,
+};
 
 // Per-OS installer metadata for the Install dialog. `os` maps to the
 // ?os= query param accepted by GET /api/agents/:id/installer. The per-OS
@@ -101,7 +115,13 @@ export default function AgentsPage() {
   const [showApiKey, setShowApiKey] = useState<string | null>(null);
   const [configAgent, setConfigAgent] = useState<Agent | null>(null);
   const [installAgent, setInstallAgent] = useState<Agent | null>(null);
-  const [installOs, setInstallOs] = useState<string>("windows");
+  // The OS was hard-coded to "windows" on every path into the install dialog —
+  // a coin-flip dressed up as a default. Guess from the browser instead, and
+  // leave it EMPTY when the guess is unsafe so the operator is asked rather
+  // than handed a PowerShell script for their Mac.
+  const detectedOs = detectAgentOs(typeof navigator !== "undefined" ? navigator.userAgent : "");
+  const [installOs, setInstallOs] = useState<AgentInstallerOs | "">(detectedOs ?? "");
+  const [showCapabilities, setShowCapabilities] = useState(false);
   const [agentSearch, setAgentSearch] = useState("");
   const [connFilter, setConnFilter] = useState<"all" | "online" | "offline">("all");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -280,11 +300,13 @@ export default function AgentsPage() {
     },
     onSuccess: (agent: Agent) => {
       queryClient.invalidateQueries({ queryKey: ['/api/agents'] });
-      setInstallOs("windows");
+      // Keep whatever OS the operator already chose in the header picker; only
+      // fall back to the browser guess. Resetting to "windows" here is what
+      // made the dropdown feel like it never took effect.
       setInstallAgent(agent);
       toast({
         title: "Agent ready",
-        description: `Created "${agent.name}". Pick your OS and download the installer.`,
+        description: `Created "${agent.name}". Download the installer and run it on the endpoint.`,
       });
     },
     onError: (error: any) => {
@@ -643,16 +665,48 @@ export default function AgentsPage() {
             </p>
           </div>
         
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+          {/* OS first, THEN download. The OS choice used to live inside a dialog
+              you could only reach after an agent already existed, so the most
+              consequential decision in the flow was invisible until after it
+              had been made for you. */}
+          <Select value={installOs} onValueChange={(v) => setInstallOs(v as AgentInstallerOs)}>
+            <SelectTrigger className="w-[190px]" data-testid="select-deploy-os">
+              <SelectValue placeholder="Select OS…" />
+            </SelectTrigger>
+            <SelectContent>
+              {INSTALLER_OPTIONS.map((o) => {
+                const Icon = OS_ICON[o.os] ?? Terminal;
+                return (
+                  <SelectItem key={o.os} value={o.os}>
+                    <span className="flex items-center gap-2">
+                      <Icon className="w-4 h-4" />
+                      {o.label}
+                      {detectedOs === o.os && <span className="text-xs text-muted-foreground">(detected)</span>}
+                    </span>
+                  </SelectItem>
+                );
+              })}
+            </SelectContent>
+          </Select>
           <Button
             variant="secondary"
             onClick={() => quickDeployMutation.mutate()}
-            disabled={quickDeployMutation.isPending}
+            disabled={quickDeployMutation.isPending || !installOs}
+            title={installOs ? undefined : "Select an operating system first"}
             data-testid="button-quick-deploy"
           >
             {quickDeployMutation.isPending
               ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Preparing…</>
               : <><Download className="w-4 h-4 mr-2" />Download Agent</>}
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => setShowCapabilities(true)}
+            data-testid="button-view-capabilities"
+          >
+            <ListChecks className="w-4 h-4 mr-2" />
+            What it does
           </Button>
           <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
             <DialogTrigger asChild>
@@ -1121,24 +1175,50 @@ export default function AgentsPage() {
         </Dialog>
 
         {/* Install dialog — per-OS downloadable installers with the key baked in */}
-        <Dialog open={!!installAgent} onOpenChange={(open) => { if (!open) { setInstallAgent(null); setInstallOs("windows"); } }}>
-          <DialogContent className="max-w-2xl">
+        <Dialog open={!!installAgent} onOpenChange={(open) => { if (!open) setInstallAgent(null); }}>
+          <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>Install agent: {installAgent?.name}</DialogTitle>
+              <DialogTitle>Deploy agent: {installAgent?.name}</DialogTitle>
               <DialogDescription>
-                Download a ready-to-run installer with this agent's server URL and API key already baked in.
+                A ready-to-run installer with this agent's server URL and API key already baked in.
                 Run it on the endpoint and the agent registers, applies its config, and starts reporting.
               </DialogDescription>
             </DialogHeader>
 
             {installAgent && (() => {
-              const opt = INSTALLER_OPTIONS.find((o) => o.os === installOs) ?? INSTALLER_OPTIONS[0];
+              // No silent fallback to INSTALLER_OPTIONS[0]. If nothing is
+              // selected the dialog ASKS, because picking for the operator is
+              // how a Mac admin ends up with a PowerShell script.
+              const opt = INSTALLER_OPTIONS.find((o) => o.os === installOs);
               return (
                 <div className="space-y-5">
-                  {/* Step 1 — pick the OS from a dropdown */}
+                  {/* Step 1 — pick the OS. Big, first, and impossible to miss. */}
                   <div className="space-y-2">
-                    <Label className="text-sm font-medium">1. Select your operating system</Label>
-                    <Select value={installOs} onValueChange={setInstallOs}>
+                    <Label className="block text-sm font-medium">1. Operating system</Label>
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                      {INSTALLER_OPTIONS.map((o) => {
+                        const Icon = OS_ICON[o.os] ?? Terminal;
+                        const active = installOs === o.os;
+                        return (
+                          <button
+                            key={o.os}
+                            type="button"
+                            onClick={() => setInstallOs(o.os)}
+                            aria-pressed={active}
+                            className={`flex flex-col items-center gap-1.5 rounded-lg border p-3 text-xs transition-colors ${
+                              active
+                                ? "border-primary bg-primary/10 text-foreground"
+                                : "hover:border-primary/40 hover:bg-muted/50 text-muted-foreground"
+                            }`}
+                            data-testid={`button-install-os-${o.os}`}
+                          >
+                            <Icon className="w-5 h-5" />
+                            <span className="text-center leading-tight">{o.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <Select value={installOs} onValueChange={(v) => setInstallOs(v as AgentInstallerOs)}>
                       <SelectTrigger className="w-full" data-testid="select-install-os">
                         <SelectValue placeholder="Choose an OS…" />
                       </SelectTrigger>
@@ -1148,53 +1228,106 @@ export default function AgentsPage() {
                         ))}
                       </SelectContent>
                     </Select>
-                    <p className="text-sm text-muted-foreground">{opt.blurb}</p>
+                    <p className="text-sm text-muted-foreground" data-testid="text-os-blurb">
+                      {opt ? opt.blurb : "Pick the platform this endpoint runs so you get the right installer."}
+                    </p>
                   </div>
 
-                  {/* Step 2 — download the installer (key baked in) */}
-                  <div className="space-y-2">
-                    <Label className="text-sm font-medium">2. Download the installer</Label>
-                    <Button
-                      onClick={() => downloadInstaller(installAgent, opt.os, opt.filename)}
-                      disabled={downloadingOs === opt.os}
-                    >
-                      {downloadingOs === opt.os
-                        ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Generating…</>
-                        : <><Download className="w-4 h-4 mr-2" />Download {opt.label} installer</>}
-                    </Button>
-                    <div className="rounded-lg border p-3 bg-muted/50">
-                      <code className="text-xs break-all">{opt.filename}</code>
-                    </div>
-                  </div>
+                  {opt && (
+                    <Tabs defaultValue="install">
+                      <TabsList>
+                        <TabsTrigger value="install" data-testid="tab-install">Install</TabsTrigger>
+                        <TabsTrigger value="capabilities" data-testid="tab-capabilities">
+                          What it does ({defaultOnCountForOs(opt.os)} on by default)
+                        </TabsTrigger>
+                      </TabsList>
 
-                  {/* Step 3 — run this on the endpoint to install */}
-                  <div className="space-y-2">
-                    <Label className="text-sm font-medium">3. Run this on the endpoint to install</Label>
-                    <div className="flex items-center gap-2 rounded-lg border p-3 bg-muted/50">
-                      <code className="text-xs break-all flex-1">{opt.installCmd}</code>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => copyToClipboard(opt.installCmd, "Install command")}
-                        aria-label="Copy install command"
-                        data-testid="button-copy-install-cmd"
-                      >
-                        <Copy className="w-4 h-4" />
-                      </Button>
-                    </div>
-                  </div>
+                      <TabsContent value="install" className="space-y-5 pt-4">
+                        {/* Step 2 — download the installer (key baked in) */}
+                        <div className="space-y-2">
+                          <Label className="block text-sm font-medium">2. Download the installer</Label>
+                          <Button
+                            onClick={() => downloadInstaller(installAgent, opt.os, opt.filename)}
+                            disabled={downloadingOs === opt.os}
+                          >
+                            {downloadingOs === opt.os
+                              ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Generating…</>
+                              : <><Download className="w-4 h-4 mr-2" />Download {opt.label} installer</>}
+                          </Button>
+                          <div className="rounded-lg border p-3 bg-muted/50">
+                            <code className="text-xs break-all">{opt.filename}</code>
+                          </div>
+                        </div>
 
-                  <p className="text-xs text-muted-foreground">
-                    The installer contains this agent's API key — treat it as a secret. No prerequisites:
-                    the Windows/Linux/macOS installers auto-download a private Node.js runtime if the host
-                    doesn't already have Node 18+ (the Debian package pulls it via apt; Docker bundles it).
-                  </p>
+                        {/* Step 3 — run this on the endpoint to install */}
+                        <div className="space-y-2">
+                          <Label className="block text-sm font-medium">3. Run this on the endpoint to install</Label>
+                          <div className="flex items-center gap-2 rounded-lg border p-3 bg-muted/50">
+                            <code className="text-xs break-all flex-1">{opt.installCmd}</code>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => copyToClipboard(opt.installCmd, "Install command")}
+                              aria-label="Copy install command"
+                              data-testid="button-copy-install-cmd"
+                            >
+                              <Copy className="w-4 h-4" />
+                            </Button>
+                          </div>
+                        </div>
+
+                        <p className="text-xs text-muted-foreground">
+                          The installer contains this agent's API key — treat it as a secret. No prerequisites:
+                          the Windows/Linux/macOS installers auto-download a private Node.js runtime if the host
+                          doesn't already have Node 18+ (the Debian package pulls it via apt; Docker bundles it).
+                        </p>
+                      </TabsContent>
+
+                      <TabsContent value="capabilities" className="pt-4">
+                        <AgentCapabilityMatrix os={opt.os} />
+                      </TabsContent>
+                    </Tabs>
+                  )}
                 </div>
               );
             })()}
 
             <DialogFooter>
               <Button variant="outline" onClick={() => setInstallAgent(null)}>Close</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Standalone capability matrix — answers "what does this agent do and
+            what does it send you" WITHOUT first having to create an agent. */}
+        <Dialog open={showCapabilities} onOpenChange={setShowCapabilities}>
+          <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>What the ExSIEM agent does</DialogTitle>
+              <DialogDescription>
+                Every capability the endpoint agent ships with, what it watches, and exactly what it sends
+                back. Capabilities vary by platform — switch the OS to see that platform's matrix.
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="space-y-4">
+              <Select value={installOs} onValueChange={(v) => setInstallOs(v as AgentInstallerOs)}>
+                <SelectTrigger className="w-[220px]" data-testid="select-capability-os">
+                  <SelectValue placeholder="Choose an OS…" />
+                </SelectTrigger>
+                <SelectContent>
+                  {INSTALLER_OPTIONS.map((o) => (
+                    <SelectItem key={o.os} value={o.os}>{o.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {installOs
+                ? <AgentCapabilityMatrix os={installOs} />
+                : <p className="text-sm text-muted-foreground">Select an operating system to see its capabilities.</p>}
+            </div>
+
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setShowCapabilities(false)}>Close</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>

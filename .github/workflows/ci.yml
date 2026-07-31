@@ -293,6 +293,8 @@ jobs:
         run: npx tsx tests/agent-connection.test.ts
       - name: Agent version compare (lenient semver, v-prefix/prerelease, numeric-not-lexical, outdated flag)
         run: npx tsx tests/agent-version.test.ts
+      - name: 'Agent capability matrix (every advertised capability has a shipped module, every Configure toggle is explained, per-OS claims match the installers, detectAgentOs refuses to guess)'
+        run: npx tsx tests/agent-capabilities.test.ts
       - name: v7 audit regression (v7 tables in schema, agent security categories handled, alert enrich/investigate reachable, client↔server API paths agree)
         run: npx tsx tests/v7-audit-regression.test.ts
       - name: Cloud-poller cursor gate (zero-loss — cursor never advances past a backpressure-shed event)

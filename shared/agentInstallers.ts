@@ -63,6 +63,37 @@ export const AGENT_INSTALLER_OPTIONS: AgentInstallerOption[] = [
 ];
 
 /**
+ * Best guess at which installer the operator wants, from the browser's
+ * user-agent string.
+ *
+ * The Agents page used to hard-code `"windows"` on every path into the install
+ * dialog. That is not a default so much as a coin-flip presented as an answer:
+ * a Mac or Linux admin who did not notice the dropdown downloaded a PowerShell
+ * script. Guessing from the UA is right most of the time and the dropdown is
+ * still there — and prominent — when it is wrong.
+ *
+ * Deliberately conservative: an unrecognised UA returns `null` so the caller
+ * makes the operator choose rather than inventing a platform. Debian cannot be
+ * told from generic Linux by user-agent, so a Linux host resolves to `"linux"`
+ * (the shell installer, which works on Debian too); the .deb is one dropdown
+ * click away.
+ *
+ * Pure — takes the UA rather than reading `navigator`, so it is unit-testable.
+ */
+export function detectAgentOs(userAgent: string | null | undefined): AgentInstallerOs | null {
+  const ua = String(userAgent ?? "");
+  if (!ua) return null;
+  // Order matters. "Macintosh" and "Windows" are unambiguous; Android and
+  // CrOS both carry "Linux" in the UA and neither has an installer, so they
+  // must be rejected BEFORE the Linux check rather than mapped onto it.
+  if (/Windows NT|Win64|WOW64/i.test(ua)) return "windows";
+  if (/Macintosh|Mac OS X/i.test(ua) && !/iPhone|iPad|iPod/i.test(ua)) return "macos";
+  if (/Android|CrOS|iPhone|iPad|iPod/i.test(ua)) return null;
+  if (/Linux|X11/i.test(ua)) return "linux";
+  return null;
+}
+
+/**
  * Default name for an agent created by the one-click "Download Agent" flow.
  * Time-injected so it's deterministic and unit-testable; base36 of the epoch
  * ms keeps it short and collision-resistant for interactive use.

@@ -9517,6 +9517,43 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
 }
 
+// ── 636. Agent deploy: the OS is chosen, never assumed; capabilities are declared ──
+{
+  console.log("\n[636] Agent deploy — OS picked up front, capabilities backed by shipped modules");
+  const page = read("client/src/pages/agents.tsx");
+  // Strip comments: the page documents the removed default at length, and
+  // matching that prose would pass this invariant while the bug was back.
+  const pageCode = page.replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+
+  // The install dialog hard-coded "windows" on entry AND reset to "windows" on
+  // close, so the dropdown looked like it never took. A Mac admin who missed
+  // the buried select downloaded a PowerShell script.
+  ok(!/setInstallOs\(\s*["']windows["']\s*\)/.test(pageCode),
+    "agents: no code path forces the installer OS back to a hard-coded 'windows'");
+  ok(/detectAgentOs\(/.test(pageCode),
+    "…the initial OS is detected from the browser instead");
+  ok(/disabled=\{quickDeployMutation\.isPending \|\| !installOs\}/.test(pageCode),
+    "…and Download is disabled until an OS is actually chosen, rather than downloading the wrong one");
+
+  // detectAgentOs must refuse to guess rather than map a mobile UA onto a
+  // desktop installer — Android and CrOS both say "Linux", iOS says "Mac OS X".
+  const inst = read("shared/agentInstallers.ts");
+  ok(/export function detectAgentOs/.test(inst) && /Android\|CrOS/.test(inst),
+    "agentInstallers: detectAgentOs rejects platforms with no installer instead of guessing one");
+
+  // The capability table is what lets the UI answer "what does it send back".
+  // A capability with no module behind it is a promise the agent cannot keep.
+  const caps = read("shared/agentCapabilities.ts");
+  ok(/export const AGENT_CAPABILITIES/.test(caps) && /sends:/.test(caps),
+    "agentCapabilities: every capability declares what it watches AND what it sends back");
+  const modules = Array.from(caps.matchAll(/module: "([^"]+)"/g)).map((m) => m[1]);
+  const missingModules = Array.from(new Set(modules)).filter((m) => !existsSync(join(ROOT, "agent", m)));
+  ok(modules.length >= 25 && missingModules.length === 0,
+    `…and each one names a module that exists in agent/ (${modules.length} declared${missingModules.length ? `, MISSING: ${missingModules.join(", ")}` : ""})`);
+  ok(/capabilitiesUnavailableOn/.test(read("client/src/components/AgentCapabilityMatrix.tsx")),
+    "…and the matrix shows per-OS gaps as explicitly unavailable rather than hiding them");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
