@@ -40,7 +40,7 @@ import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, uploadLimiter,
 import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs } from "@shared/schema";
 import { z } from "zod";
 import { db, readQuery } from "./db";
-import { sql, and, eq, inArray, desc } from "drizzle-orm";
+import { sql, and, eq, inArray, desc, ilike, or } from "drizzle-orm";
 import { sendThreatAlertEmail } from "./emailService";
 import { broadcastToTenant } from "./webPushService";
 import multer from "multer";
@@ -9576,6 +9576,44 @@ Be specific, actionable, and concise. Use security terminology.`;
       // even though X-Total-Count advertised more rows.
       const limit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 500, 1), 500);
       const offset = Math.max(parseInt(req.query.offset as string, 10) || 0, 0);
+
+      // Optional SERVER-SIDE filters so the offenses page can paginate through
+      // thousands of rows without loading them all: status (a single value, or
+      // "active" = open+investigating), severity, and a text search over
+      // title/description/category. When any filter is present the query is
+      // computed live (cache bypassed) and X-Total-Count reflects the FILTERED
+      // total, so the client's page controls are correct.
+      const statusParam = typeof req.query.status === "string" ? req.query.status.trim() : "";
+      const severityParam = typeof req.query.severity === "string" ? req.query.severity.trim() : "";
+      const searchParam = typeof req.query.search === "string" ? req.query.search.trim() : "";
+      const hasFilters = (!!statusParam && statusParam !== "all") || (!!severityParam && severityParam !== "all") || !!searchParam;
+
+      if (hasFilters) {
+        const conds: any[] = [];
+        if (tenantId) conds.push(eq(offensesTable.tenantId, tenantId));
+        if (statusParam === "active") conds.push(inArray(offensesTable.status, ["open", "investigating"]));
+        else if (statusParam && statusParam !== "all") conds.push(eq(offensesTable.status, statusParam));
+        if (severityParam && severityParam !== "all") conds.push(eq(offensesTable.severity, severityParam));
+        if (searchParam) {
+          const like = `%${searchParam.replace(/[%_]/g, (m: string) => "\\" + m)}%`;
+          conds.push(or(
+            ilike(offensesTable.title, like),
+            ilike(offensesTable.description, like),
+            ilike(offensesTable.category, like),
+          ));
+        }
+        const whereExpr = conds.length ? and(...conds) : undefined;
+        const [items, totalRows] = await Promise.all([
+          db.select().from(offensesTable).where(whereExpr)
+            .orderBy(desc(offensesTable.lastUpdated), desc(offensesTable.id)).limit(limit).offset(offset),
+          db.select({ n: sql<number>`count(*)::int` }).from(offensesTable).where(whereExpr),
+        ]);
+        const total = Number((totalRows as any)[0]?.n ?? items.length);
+        res.set("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
+        res.setHeader("X-Total-Count", String(total));
+        return res.json(items);
+      }
+
       // Only the default full page is cached (its invalidation key is
       // `offenses:${tenantId}`, deleted on create/update). Explicit paginated
       // requests bypass the cache so they never serve a stale or wrong slice.

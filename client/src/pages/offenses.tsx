@@ -12,7 +12,7 @@ import { Slider } from "@/components/ui/slider";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { useWebSocket } from "@/hooks/use-websocket";
-import { apiJson } from "@/lib/queryClient";
+import { apiJson, apiRequest } from "@/lib/queryClient";
 import { 
   AlertTriangle, 
   ArrowLeft, 
@@ -475,6 +475,7 @@ export default function OffensesPage() {
   useEffect(() => {
     const unsubOffense = subscribe("offense_created", (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/offenses"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/offenses/counts"] });
       toast({ title: `New Offense: ${data.title || "Offense"}`, description: `Severity: ${data.severity || "unknown"}` });
     });
     const unsubChain = subscribe("attack_chain_discovered", (data: any) => {
@@ -494,10 +495,45 @@ export default function OffensesPage() {
     impactAssessment: "",
   });
 
-  const { data: offenses = [], isLoading, isError: offensesError } = useQuery({
-    queryKey: ["/api/offenses"],
+  // Server-side paginated + filtered offenses so a tenant with thousands of
+  // active offenses pages through them instead of loading (and truncating at) a
+  // single 500-row slice. Search/status/severity are applied server-side, so the
+  // page controls and totals stay correct across the whole filtered set.
+  const OFFENSES_PAGE_SIZE = 25;
+  const [offensePage, setOffensePage] = useState(0);
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(searchQuery), 350);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
+  // Any filter change returns to the first page (otherwise you can land on an
+  // out-of-range page with no rows).
+  useEffect(() => { setOffensePage(0); }, [debouncedSearch, statusFilter, severityFilter]);
+
+  const { data: offensesPage, isLoading, isError: offensesError } = useQuery<{ items: Offense[]; total: number }>({
+    queryKey: ["/api/offenses", "page", statusFilter, severityFilter, debouncedSearch, offensePage],
+    queryFn: async () => {
+      const params = new URLSearchParams();
+      // The offenses page is active-only; "all" means "all active statuses".
+      params.set("status", statusFilter === "all" ? "active" : statusFilter);
+      if (severityFilter !== "all") params.set("severity", severityFilter);
+      if (debouncedSearch) params.set("search", debouncedSearch);
+      params.set("limit", String(OFFENSES_PAGE_SIZE));
+      params.set("offset", String(offensePage * OFFENSES_PAGE_SIZE));
+      const res = await apiRequest(`/api/offenses?${params.toString()}`, "GET");
+      const items = await res.json();
+      const total = parseInt(res.headers.get("X-Total-Count") || "0", 10);
+      return {
+        items: Array.isArray(items) ? items : [],
+        total: Number.isFinite(total) ? total : (Array.isArray(items) ? items.length : 0),
+      };
+    },
     refetchInterval: 30000,  // Auto-refresh every 30s
+    placeholderData: (prev) => prev, // keep the current page visible while the next loads
   });
+  const offenses = offensesPage?.items ?? [];
+  const totalOffenses = offensesPage?.total ?? 0;
+  const totalOffensePages = Math.max(1, Math.ceil(totalOffenses / OFFENSES_PAGE_SIZE));
 
   // Stat cards read server-computed counts so they're correct across ALL offenses,
   // not just the (capped) list page loaded for the table below.
@@ -575,6 +611,7 @@ export default function OffensesPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/offenses"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/offenses/counts"] });
       queryClient.invalidateQueries({ queryKey: ["/api/system-status"] });
       queryClient.invalidateQueries({ queryKey: ["/api/dashboard-stats"] });
       setIsCreateModalOpen(false);
@@ -606,6 +643,7 @@ export default function OffensesPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/offenses"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/offenses/counts"] });
       queryClient.invalidateQueries({ queryKey: ["/api/system-status"] });
       queryClient.invalidateQueries({ queryKey: ["/api/dashboard-stats"] });
       toast({
@@ -862,6 +900,7 @@ export default function OffensesPage() {
       setAiSummary(data);
       setIsGeneratingAi(false);
       queryClient.invalidateQueries({ queryKey: ["/api/offenses"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/offenses/counts"] });
       toast({
         title: data.cached ? "AI Summary Retrieved" : "AI Summary Generated",
         description: data.cached 
@@ -978,23 +1017,9 @@ export default function OffensesPage() {
     }
   };
 
-  // Active offenses only - closed/resolved/false_positive go to Artifacts page
-  const activeStatuses = ["open", "investigating"];
-
-  const filteredOffenses = useMemo(() => {
-    if (!Array.isArray(offenses)) return [];
-    const q = searchQuery.toLowerCase();
-    return offenses.filter((offense: Offense) => {
-      if (!activeStatuses.includes(offense.status)) return false;
-      const matchesSearch = !q ||
-        (offense.title || '').toLowerCase().includes(q) ||
-        (offense.description || '').toLowerCase().includes(q) ||
-        (offense.category || '').toLowerCase().includes(q);
-      const matchesStatus = statusFilter === "all" || offense.status === statusFilter;
-      const matchesSeverity = severityFilter === "all" || offense.severity === severityFilter;
-      return matchesSearch && matchesStatus && matchesSeverity;
-    });
-  }, [offenses, searchQuery, statusFilter, severityFilter]);
+  // Filtering + the active-only scope now happen server-side (see the query
+  // above), so this is just the current page of rows.
+  const filteredOffenses = offenses;
 
   const getSeverityColor = (severity: string) => {
     switch ((severity || 'unknown').toLowerCase()) {
@@ -1243,7 +1268,7 @@ export default function OffensesPage() {
           {/* Offenses Table */}
           <Card>
             <CardHeader>
-              <CardTitle>Active Offenses ({filteredOffenses.length})</CardTitle>
+              <CardTitle>Active Offenses ({totalOffenses.toLocaleString()})</CardTitle>
               <CardDescription>
                 Security incidents and threat detections requiring analyst attention
               </CardDescription>
@@ -1368,6 +1393,37 @@ export default function OffensesPage() {
                   </div>
                 )}
               </div>
+
+              {/* Pagination — page through the full filtered set instead of
+                  loading it all (thousands of offenses stay responsive). */}
+              {totalOffenses > 0 && (
+                <div className="flex items-center justify-between border-t border-gray-200 dark:border-gray-700 pt-4 mt-4">
+                  <p className="text-sm text-muted-foreground">
+                    Showing {offensePage * OFFENSES_PAGE_SIZE + 1}–{Math.min((offensePage + 1) * OFFENSES_PAGE_SIZE, totalOffenses)} of {totalOffenses.toLocaleString()}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={offensePage === 0 || isLoading}
+                      onClick={() => setOffensePage((p) => Math.max(0, p - 1))}
+                    >
+                      Previous
+                    </Button>
+                    <span className="text-sm text-muted-foreground">
+                      Page {offensePage + 1} of {totalOffensePages.toLocaleString()}
+                    </span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={offensePage + 1 >= totalOffensePages || isLoading}
+                      onClick={() => setOffensePage((p) => p + 1)}
+                    >
+                      Next
+                    </Button>
+                  </div>
+                </div>
+              )}
             </CardContent>
           </Card>
 

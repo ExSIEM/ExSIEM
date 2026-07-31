@@ -9610,6 +9610,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "threat-intel.tsx: the IOC total reads /api/iocs/count, not the full IOC list");
 }
 
+// ── 640. Offenses page paginates server-side (thousands don't crash the page) ──
+{
+  // The offenses table loaded one 500-row slice and filtered client-side, so a
+  // tenant with thousands of active offenses both truncated at 500 AND couldn't
+  // page past it. /api/offenses now accepts status/severity/search filters +
+  // limit/offset with a FILTERED X-Total-Count, and the page renders one page at
+  // a time with Prev/Next driven by that total.
+  const routes = stripComments(read("server/routes.ts"));
+  ok(/const hasFilters =/.test(routes) && /ilike\(offensesTable\.title/.test(routes) && /inArray\(offensesTable\.status, \["open", "investigating"\]\)/.test(routes),
+    "routes.ts: /api/offenses supports server-side status/severity/search filtering with a filtered total count");
+  const off = stripComments(read("client/src/pages/offenses.tsx"));
+  ok(/OFFENSES_PAGE_SIZE/.test(off) && /offset=\$\{|offset", String\(offensePage/.test(off) && /X-Total-Count/.test(off),
+    "offenses.tsx: the table fetches one page at a time (limit/offset) and reads the total from X-Total-Count");
+  ok(/setOffensePage/.test(off) && /Page \{offensePage \+ 1\} of/.test(off),
+    "offenses.tsx: Prev/Next pagination controls page through the full filtered set");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.708.0] - 2026-07-31
+
+Server-side pagination + filtering for the Offenses page so a tenant with thousands of active offenses stays responsive instead of loading (and truncating at) a single 500-row page.
+
+### Fixed — scale: the Offenses table loaded one capped page and filtered client-side (`server/routes.ts`, `client/src/pages/offenses.tsx`)
+
+The Offenses page fetched `/api/offenses` (capped at 500 rows) and applied the active-only scope + search/status/severity filters in the browser. Two consequences on a busy tenant: rows past 500 were **unreachable** (no way to page to them), and the payload grew with the offense count.
+
+- **`GET /api/offenses`** now accepts optional server-side filters — `status` (a single value, or `active` = `open`+`investigating`), `severity`, and `search` (case-insensitive `ILIKE` over title/description/category, with `%`/`_` escaped) — alongside the existing `limit`/`offset`. When any filter is present the query runs live (cache bypassed) and **`X-Total-Count` reflects the filtered total**, so client page controls are correct. Filters are opt-in, so other `/api/offenses` consumers are unchanged. Ordering is the stable `lastUpdated DESC, id DESC` (no page overlap/skip).
+- **The Offenses page** renders **25 rows per page** with Previous/Next controls and a "Showing X–Y of N" indicator; search is debounced (350 ms), and any filter change resets to page 1. All filtering/scoping is now server-side (the client-side `filteredOffenses` pass was removed), and offense create/status-change mutations invalidate both the paged list and the counts aggregate so the table and stat cards update immediately.
+
+**Live-verified** against the running server: paging (`limit`/`offset` with a consistent `X-Total-Count`), the `severity` filter (matched the counts aggregate), and server-side `search`. Security-regression **#640** pins the server-side filter branch and the client pagination controls.
+
+Security-regression gate **1507/0**; `tsc` clean; smoke **13,938/0**.
+
 ## [2.707.0] - 2026-07-31
 
 The systemic performance + correctness follow-up flagged in the UI audit: offense and IOC counts now come from a server-side SQL aggregate instead of reducing the (capped) list in the browser.
