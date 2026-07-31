@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.697.0] - 2026-07-31
+
+Correlation-rule readability + realism. Addresses a report that "the rule logic is hard to read on rules that are already created, and the logic seems basic and would never fire for real."
+
+### Added
+- **Readable match-logic summary on every correlation rule card** (`client/src/pages/correlation-rules.tsx`). Each rule now renders a one-line, human-readable summary of what it actually evaluates — the fields, operators, values, threshold, time window, and group-by — instead of leaving the logic buried in a nested JSON object. A `customExpression` rule shows its expression verbatim; a conditions rule shows e.g. `message regex "…"  ·  ≥ 5 events in 5m, per sourceIp`.
+
+### Fixed
+- **Five demo/full-integration correlation rules were INERT** (`server/fullIntegrationSeeder.ts`). "Credential Dumping - LSASS Access", "Security Tool Disabled", "Persistence - Scheduled Task Created", and "Audit Log Cleared" keyed on synthetic `action` values (`credential_dump` / `security_disabled` / `persistence` / `log_clear`) that **no parser in the product ever emits**, so they could never fire on real ingested data. Re-authored each to a `message` regex matching the real Windows tokens the events actually carry (EventID 4656/5001/4698/1102, lsass access masks, Set-MpPreference, schtasks, wevtutil) so they fire on both the demo attack and genuine endpoint logs — name/severity/MITRE unchanged. Every rewritten regex is verified to pass the production ReDoS shape/execution-budget gate (a rejected regex compiles to `undefined` and silently never fires).
+- **"Large Data Exfiltration" over-fired** (`server/fullIntegrationSeeder.ts`). It matched `category=network AND action=allow` at threshold 1 — i.e. **every permitted connection** — a false-positive storm. Re-authored to a `message` regex on real exfil tokens (`NNN MB/GB outbound`, `large data transfer`, `unusual_outbound_volume`) so it fires on genuine large-transfer events, not on ordinary allowed traffic.
+- **One inert out-of-box default rule** (`server/outOfBoxRules.ts`). "Badge Access After Logical Security Alert" gated on `category equals "intrusion"` (case-sensitive, a token no parser emits) plus seeder-only synthetic message text, so it was dead. Re-authored to fire on what the real physical-access-control parsers (Lenel / Genetec / Software House / Milestone / Bosch) emit — vendor `source` + real badge/door access-control message tokens. Audited the remaining ~130 default rules: all other non-message gates (`source contains amazonaws.com`, `category contains AuditLogs`, vendor `source regex`, etc.) resolve to real parser output and are live.
+
 ## [2.696.0] - 2026-07-31
 
 Load-test round (continuing the 2.688.0 / 2.691.0 / 2.695.0 hardening). Reproduced the "services dying/hanging after install under load" report and fixed its primary cause: a realtime detection query that full-scanned a growing table under sustained ingest and saturated the shared DB pool.

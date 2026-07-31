@@ -70,6 +70,52 @@ const severityColors: Record<string, string> = {
   informational: "bg-gray-500 text-white"
 };
 
+// Human-readable operator labels for the at-a-glance logic summary on each rule
+// card. Covers every operator the engine compiles (server/realtimePipeline.ts).
+const OPERATOR_LABEL: Record<string, string> = {
+  contains: "contains", not_contains: "does not contain",
+  contains_any: "contains any of", not_contains_any: "contains none of",
+  "=": "=", equals: "=", "!=": "≠", not_equals: "≠",
+  regex: "matches", not_regex: "does not match",
+  starts_with: "starts with", ends_with: "ends with",
+  gt: ">", ">": ">", lt: "<", "<": "<", gte: "≥", ">=": "≥", lte: "≤", "<=": "≤",
+  in: "in", not_in: "not in",
+  in_referenceset: "in reference set", not_in_referenceset: "not in reference set",
+  exists: "is present", not_exists: "is absent",
+};
+
+// Render a created rule's actual match logic as one compact line so it's readable
+// without opening the editor. Mirrors how the edit path reads the rule
+// (rule.conditions ?? ruleLogic.conditions; ruleLogic.timeWindow is minutes).
+function summarizeRuleLogic(rule: CorrelationRule): string {
+  const rl = rule.ruleLogic || {};
+  if (rl.customExpression && String(rl.customExpression).trim()) {
+    return String(rl.customExpression).trim();
+  }
+  const conditions: any[] = (rule.conditions?.length ? rule.conditions : rl.conditions) || [];
+  const parts = conditions
+    .filter((c: any) => c && c.field)
+    .map((c: any) => {
+      const op = OPERATOR_LABEL[c.operator] ?? c.operator ?? "=";
+      if (c.operator === "exists" || c.operator === "not_exists") return `${c.field} ${op}`;
+      const val = c.value === undefined || c.value === null || c.value === "" ? "…" : `"${c.value}"`;
+      return `${c.field} ${op} ${val}`;
+    });
+  const logic = parts.length ? parts.join(" AND ") : "no conditions set";
+  const meta: string[] = [];
+  const threshold = Number(rl.threshold);
+  const win = Number(rl.timeWindow);
+  if (Number.isFinite(threshold) && threshold > 1) {
+    meta.push(`≥ ${threshold} events`);
+    if (Number.isFinite(win) && win > 0) meta.push(`in ${win}m`);
+  } else if (Number.isFinite(win) && win > 0) {
+    meta.push(`within ${win}m`);
+  }
+  if (rl.groupBy) meta.push(`per ${rl.groupBy}`);
+  if (rl.uniqueField) meta.push(`across distinct ${rl.uniqueField}`);
+  return meta.length ? `${logic}  ·  ${meta.join(", ")}` : logic;
+}
+
 // Sample logic expressions for users to learn from
 const LOGIC_EXAMPLES = [
   {
@@ -533,6 +579,16 @@ export default function CorrelationRules() {
                             )}
                           </div>
                           <p className="text-sm text-gray-600 dark:text-gray-400 mb-2">{rule.description}</p>
+                          <div
+                            className="mb-2 flex items-start gap-1.5 rounded bg-gray-50 dark:bg-gray-900/40 px-2 py-1"
+                            data-testid={`rule-logic-${rule.id}`}
+                            title="Match logic — the fields, operators, threshold and window this rule evaluates"
+                          >
+                            <Code className="mt-0.5 h-3 w-3 shrink-0 text-gray-400" />
+                            <code className="font-mono text-[11px] leading-relaxed text-gray-700 dark:text-gray-300 break-words">
+                              {summarizeRuleLogic(rule)}
+                            </code>
+                          </div>
                           <div className="flex items-center gap-4 text-xs text-gray-500 dark:text-gray-400">
                             {rule.mitreAttackIds && rule.mitreAttackIds.length > 0 && (
                               <span className="flex items-center gap-1">

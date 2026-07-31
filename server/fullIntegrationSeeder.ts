@@ -529,7 +529,7 @@ function buildIocEntries(tenantId: string, userId: string) {
 
 // ─── Correlation Rules ────────────────────────────────────────────────────────
 
-function buildCorrelationRules(tenantId: string, userId: string) {
+export function buildCorrelationRules(tenantId: string, userId: string) {
   const now = new Date();
   const rawRules = [
     {
@@ -576,7 +576,7 @@ function buildCorrelationRules(tenantId: string, userId: string) {
       id: uuid(), tenantId, name: "Credential Dumping - LSASS Access",
       description: "Process accessing LSASS memory (mimikatz / credential dump indicator)",
       ruleType: "pattern_match" as const, isEnabled: true, severity: "critical" as const,
-      conditions: [{ field: "message", operator: "contains", value: "lsass" }, { field: "action", operator: "=", value: "credential_dump" }],
+      conditions: [{ field: "message", operator: "contains", value: "lsass" }, { field: "message", operator: "regex", value: "(?i)(4656|4663|granted\\s*access|0x1010|0x1410|0x143a|mimikatz|credential\\s*dump|sekurlsa|object\\s*access)" }],
       timeWindow: 60, threshold: 1,
       mitreTechniqueIds: ["T1003"], mitreAttackIds: ["T1003.001"],
       triggerCount: 4, lastTriggeredAt: minsAgo(13),
@@ -586,7 +586,7 @@ function buildCorrelationRules(tenantId: string, userId: string) {
       id: uuid(), tenantId, name: "Security Tool Disabled",
       description: "AV/EDR protection disabled on endpoint",
       ruleType: "pattern_match" as const, isEnabled: true, severity: "critical" as const,
-      conditions: [{ field: "action", operator: "=", value: "security_disabled" }],
+      conditions: [{ field: "message", operator: "regex", value: "(?i)(set-mppreference|real-?time\\s*protection\\s*disabl|tamper\\s*protection|\\b5001\\b|defender.{0,40}disabl|antivirus.{0,20}disabl|security\\s+(tool|service).{0,40}(disabl|stopp))" }],
       timeWindow: 60, threshold: 1,
       mitreTechniqueIds: ["T1562"], mitreAttackIds: ["T1562.001"],
       triggerCount: 6, lastTriggeredAt: minsAgo(10),
@@ -596,7 +596,7 @@ function buildCorrelationRules(tenantId: string, userId: string) {
       id: uuid(), tenantId, name: "Persistence - Scheduled Task Created",
       description: "New scheduled task created pointing to non-standard path",
       ruleType: "pattern_match" as const, isEnabled: true, severity: "high" as const,
-      conditions: [{ field: "action", operator: "=", value: "persistence" }],
+      conditions: [{ field: "message", operator: "regex", value: "(?i)(scheduled\\s*task\\s*created|\\b4698\\b|schtasks|register-scheduledtask|new-scheduledtask)" }],
       timeWindow: 120, threshold: 1,
       mitreTechniqueIds: ["T1053"], mitreAttackIds: ["T1053.005"],
       triggerCount: 3, lastTriggeredAt: minsAgo(9),
@@ -616,7 +616,7 @@ function buildCorrelationRules(tenantId: string, userId: string) {
       id: uuid(), tenantId, name: "Audit Log Cleared",
       description: "Windows Security event log cleared (EventID 1102)",
       ruleType: "pattern_match" as const, isEnabled: true, severity: "critical" as const,
-      conditions: [{ field: "action", operator: "=", value: "log_clear" }],
+      conditions: [{ field: "message", operator: "regex", value: "(?i)(\\b110[24]\\b|(security|audit|event)\\s*log\\s*(was\\s)?clear|wevtutil\\s+cl|clear-eventlog)" }],
       timeWindow: 60, threshold: 1,
       mitreTechniqueIds: ["T1070"], mitreAttackIds: ["T1070.001"],
       triggerCount: 1, lastTriggeredAt: minsAgo(4),
@@ -626,7 +626,7 @@ function buildCorrelationRules(tenantId: string, userId: string) {
       id: uuid(), tenantId, name: "Large Data Exfiltration",
       description: "Outbound transfer >100MB to external IP in single session",
       ruleType: "threshold" as const, isEnabled: true, severity: "critical" as const,
-      conditions: [{ field: "category", operator: "=", value: "network" }, { field: "action", operator: "=", value: "allow" }],
+      conditions: [{ field: "message", operator: "regex", value: "(?i)(\\b\\d{3,}\\s*(mb|gb)\\b|large\\s*data\\s*transfer|unusual_outbound_volume|data\\s*exfil)" }],
       timeWindow: 300, threshold: 1,
       mitreTechniqueIds: ["T1041"], mitreAttackIds: ["T1041"],
       triggerCount: 2, lastTriggeredAt: minsAgo(5),

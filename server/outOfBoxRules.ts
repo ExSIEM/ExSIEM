@@ -4363,8 +4363,20 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects physical badge access by the same user who triggered a concurrent logical security alert, correlating physical and cyber indicators.",
     ruleType: "sequence",
     conditions: [
-      { field: "category", operator: "equals", value: "intrusion" },
-      { field: "message", operator: "regex", value: "(?i)(badge.*access.*same.*user|physical.*access.*concurrent.*cyber|PACS.*correlat.*SIEM)" },
+      // The `category equals "intrusion"` gate was INERT: no log parser emits the
+      // category token "intrusion" (the physical-access-control parsers —
+      // parseLenelSyslog / parseGenetecSyslog / parseSoftwareHouseSyslog /
+      // parseMilestoneXprotectSyslog — all emit category "security" and source
+      // = the PACS vendor name), and conditions are AND-ed with no message
+      // fallback, so this rule could never fire on a real ingested PACS event.
+      // The old message regex ("badge.*access.*same.*user" / "PACS.*correlat.*SIEM")
+      // was likewise seeder-only synthetic text no PACS product emits. Gate on the
+      // real PACS `source` (verified: Lenel/Genetec/Software House/Milestone) and
+      // match the real badge/door access-control event tokens those parsers surface
+      // into `message` — this fires on the physical-access leg of the correlation
+      // while keeping the same threat intent, severity, and MITRE mapping.
+      { field: "source", operator: "regex", value: "(?i)(Lenel|Genetec|Software House|CCURE|Milestone|Bosch)" },
+      { field: "message", operator: "regex", value: "(?i)(access\\s+(granted|denied)|badge\\s+(denied|not\\s+authorized|read)|door\\s+(forced|held\\s+open)|anti-?passback|cardholder|invalid\\s+badge)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 30,
