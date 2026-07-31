@@ -233,8 +233,18 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
   // tiers cold data to object storage got ZERO rows from those files on every
   // investigation read: a silent, complete data loss on the cold tier that
   // looked like "no results" rather than an error.
-  const parquetFiles: string[] = [];
-  const ndjsonRefs: typeof refs = [];
+  // Resolved objects in a SINGLE list, in the partition order step 1's ORDER BY
+  // established, each tagged with its decoder. Keeping ONE ordered list (rather
+  // than a parquet[] read fully BEFORE an ndjson[]) is what preserves the
+  // newest/oldest ordering across a MIXED-format cold tier: a bucket migrated
+  // ndjson→parquet has legacy ndjson in the OLDEST partitions and parquet in the
+  // newest, so reading all parquet first made an `order:"oldest"` read (an ExQL
+  // `tail N`) fill its row limit from the NEWEST parquet rows and never reach the
+  // genuinely-oldest ndjson rows — `tail` silently returning `head`. Step 3 walks
+  // this list in order, batching each contiguous same-format run so parquet keeps
+  // its concurrent multi-file read.
+  const readUnits: Array<{ format: "parquet" | "ndjson"; readPath: string; ref: any }> = [];
+  let parquetCount = 0, ndjsonCount = 0;
   // Track per-query tmp dirs so we can clean them up at the end. Plaintext
   // decrypted files (and downloaded remote objects) live on disk for the
   // duration of the search only.
@@ -391,8 +401,8 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
       }
     }
 
-    if (ref.fileFormat === "parquet") parquetFiles.push(readPath);
-    else ndjsonRefs.push({ ...ref, _localPath: readPath } as any);
+    if (ref.fileFormat === "parquet") { readUnits.push({ format: "parquet", readPath, ref }); parquetCount++; }
+    else { readUnits.push({ format: "ndjson", readPath, ref }); ndjsonCount++; }
   }
   if (remoteFetched > 0) {
     clog.info(`cold tier: fetched ${remoteFetched} remote object(s), ${remoteBytesFetched} bytes (${remoteFailed} failed)`);
@@ -409,63 +419,77 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
   let rows: ColdRow[] = [];
 
   try {
-  // ── 3a. Parquet reader — column-projected, bounded by limit ──────────
-  if (parquetFiles.length > 0 && rows.length < limit) {
-    // A local parquet body that is present but unreadable (corrupt footer,
-    // truncated row group) used to be swallowed inside the reader (open failure
-    // returned []), so a corrupt cold parquet silently dropped its rows. Collect
-    // per-file failures and fold them into `filesFailed`.
-    const pqFail = { count: 0 };
-    const pq = await searchParquetFiles(parquetFiles, {
-      tenantId: input.tenantId,
-      startTime: input.startTime ?? null,
-      endTime: input.endTime ?? null,
-      textContains: input.textContains,
-      filters: input.filters,
-      columns: input.columns,
-      limit: limit - rows.length,
-    }, { concurrency: 4, failures: pqFail });
-    localFailed += pqFail.count;
-    rows.push(...pq);
-    for (const f of parquetFiles) {
-      try { bytesRead += (await fs.stat(f)).size; } catch {}
-    }
-  }
+  // ── 3. Read the resolved objects in partition order, one contiguous
+  //       same-format run at a time, bounded by `limit`. Reading in this single
+  //       order (not ALL parquet then ALL ndjson) is what keeps a limit-truncated
+  //       read anchored to the correct end of a mixed-format cold tier — see the
+  //       `readUnits` note above.
+  let u = 0;
+  while (u < readUnits.length && rows.length < limit) {
+    const fmt = readUnits[u].format;
+    let v = u;
+    while (v < readUnits.length && readUnits[v].format === fmt) v++;
+    const run = readUnits.slice(u, v);
+    u = v;
 
-  // ── 3b. Legacy gzip-NDJSON reader (back-compat) ──────────────────────
-  if (rows.length < limit) {
-    for (const ref of ndjsonRefs as any[]) {
-      if (rows.length >= limit) break;
-      const refIsRemote = ((ref as any).storageBackend ?? "local") !== "local";
-      try {
-        const raw = await fs.readFile(ref._localPath);
-        bytesRead += raw.length;
-        let txt: string;
-        // Distinguish a genuinely-plain NDJSON object from a CORRUPT/truncated gzip:
-        // the old blanket catch fell back to raw.toString() on any gunzip failure,
-        // so a bit-rotted .ndjson.gz became binary garbage → every JSON.parse failed
-        // → 0 rows returned with NO error (silent partial data loss on an investigation
-        // read). Gate on the gzip magic bytes: magic present but decompress fails =
-        // corrupt → surface loudly and skip, not silently empty.
-        const isGz = raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x8b;
-        if (isGz) {
-          try { txt = gunzipSync(raw).toString("utf-8"); }
-          catch (gzErr: any) {
-            clog.error(`cold object ${ref.objectKey ?? ref._localPath} has gzip magic but failed to decompress (corrupt/truncated) — SKIPPING, results may be incomplete: ${gzErr?.message ?? String(gzErr)}`);
-            // Count the corrupt object as a failed read so the caller marks the
-            // answer partial — not a silent short read.
-            if (refIsRemote) remoteFailed++; else localFailed++;
-            continue;
+    if (fmt === "parquet") {
+      // Parquet reader — column-projected, bounded by the REMAINING limit.
+      // A local parquet body that is present but unreadable (corrupt footer,
+      // truncated row group) used to be swallowed inside the reader (open failure
+      // returned []), so a corrupt cold parquet silently dropped its rows. Collect
+      // per-file failures and fold them into `filesFailed`.
+      const paths = run.map((x) => x.readPath);
+      const pqFail = { count: 0 };
+      const pq = await searchParquetFiles(paths, {
+        tenantId: input.tenantId,
+        startTime: input.startTime ?? null,
+        endTime: input.endTime ?? null,
+        textContains: input.textContains,
+        filters: input.filters,
+        columns: input.columns,
+        limit: limit - rows.length,
+      }, { concurrency: 4, failures: pqFail });
+      localFailed += pqFail.count;
+      rows.push(...pq);
+      for (const p of paths) {
+        try { bytesRead += (await fs.stat(p)).size; } catch {}
+      }
+    } else {
+      // Legacy gzip-NDJSON reader (back-compat).
+      for (const unit of run) {
+        if (rows.length >= limit) break;
+        const ref = unit.ref as any;
+        const refIsRemote = (ref.storageBackend ?? "local") !== "local";
+        try {
+          const raw = await fs.readFile(unit.readPath);
+          bytesRead += raw.length;
+          let txt: string;
+          // Distinguish a genuinely-plain NDJSON object from a CORRUPT/truncated gzip:
+          // the old blanket catch fell back to raw.toString() on any gunzip failure,
+          // so a bit-rotted .ndjson.gz became binary garbage → every JSON.parse failed
+          // → 0 rows returned with NO error (silent partial data loss on an investigation
+          // read). Gate on the gzip magic bytes: magic present but decompress fails =
+          // corrupt → surface loudly and skip, not silently empty.
+          const isGz = raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x8b;
+          if (isGz) {
+            try { txt = gunzipSync(raw).toString("utf-8"); }
+            catch (gzErr: any) {
+              clog.error(`cold object ${ref.objectKey ?? unit.readPath} has gzip magic but failed to decompress (corrupt/truncated) — SKIPPING, results may be incomplete: ${gzErr?.message ?? String(gzErr)}`);
+              // Count the corrupt object as a failed read so the caller marks the
+              // answer partial — not a silent short read.
+              if (refIsRemote) remoteFailed++; else localFailed++;
+              continue;
+            }
+          } else {
+            txt = raw.toString("utf-8"); // legitimately plain (un-gzipped) NDJSON
           }
-        } else {
-          txt = raw.toString("utf-8"); // legitimately plain (un-gzipped) NDJSON
+          const linesToTake = limit - rows.length;
+          const matched = scanNdjson(txt, input, linesToTake);
+          rows.push(...matched);
+        } catch (err: any) {
+          clog.warn(`ndjson read failed for ${unit.readPath}: ${err?.message ?? String(err)} — results may be incomplete`);
+          if (refIsRemote) remoteFailed++; else localFailed++;
         }
-        const linesToTake = limit - rows.length;
-        const matched = scanNdjson(txt, input, linesToTake);
-        rows.push(...matched);
-      } catch (err: any) {
-        clog.warn(`ndjson read failed for ${ref._localPath}: ${err?.message ?? String(err)} — results may be incomplete`);
-        if (refIsRemote) remoteFailed++; else localFailed++;
       }
     }
   }
@@ -484,10 +508,10 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
 
   return {
     rows,
-    filesScanned: parquetFiles.length + ndjsonRefs.length,
+    filesScanned: parquetCount + ndjsonCount,
     filesEligible: refs.length,
-    parquetFiles: parquetFiles.length,
-    ndjsonFiles: ndjsonRefs.length,
+    parquetFiles: parquetCount,
+    ndjsonFiles: ndjsonCount,
     bytesRead,
     truncated: rows.length >= limit,
     ms: Date.now() - startedAt,

@@ -179,7 +179,7 @@ function resolvedTarget(v: any): string | undefined {
 // that would write into the shared context object (set_variable name, storeAs alias) is
 // checked against this set so a name like __proto__/constructor/prototype can never touch
 // the context object's prototype, and engine-managed keys can't be clobbered.
-const PROTECTED_CONTEXT_KEYS = new Set(["tenantId", "playbookName", "executionId", "triggerData", "__proto__", "constructor", "prototype"]);
+const PROTECTED_CONTEXT_KEYS = new Set(["tenantId", "playbookName", "executionId", "triggerData", "triggerEntityId", "triggerEntityType", "__proto__", "constructor", "prototype"]);
 
 // A `wait` step is an INTENTIONAL pause (e.g. "hold 15 min for the IR team to
 // take over"), not a hung action. It is capped so it can't hold an execution
@@ -870,7 +870,14 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
       }
 
       case "tag_entity": {
-        const entityType = config.entityType || "alert";
+        // Default the table from the entity the run was triggered on
+        // (context.triggerEntityType), not a blanket "alert". An
+        // OFFENSE-triggered playbook whose tag_entity step omits entityType would
+        // otherwise match the offense id against the ALERTS table (0 rows → the
+        // R389 no-op guard now fails the step), so a compliance/legal-hold tag on
+        // the triggering offense could never be applied. An explicit config value
+        // still wins.
+        const entityType = config.entityType || context.triggerEntityType || "alert";
         const entityId = resolvedTarget(config.entityId) || context.triggerData?.id || context.triggerEntityId;
         const tag = config.tag || "soar-tagged";
         if (!entityId) throw new Error("No entityId specified for tag_entity");
@@ -1090,6 +1097,19 @@ export async function executePlaybook(
     tenantId: playbook.tenantId,
     triggerData: inputData || {},
     executionId: execution.id,
+    // The entity this run was triggered on. Callers pass it SEPARATELY from
+    // inputData (the manual /execute route reads {triggerEntityId, inputData}
+    // as distinct req.body fields; the AI/mobile paths do the same), so an
+    // executor CANNOT recover it from triggerData when inputData is contextual
+    // data that doesn't duplicate the entity's id/type. tag_entity already reads
+    // context.triggerEntityId as its last-resort target fallback (and needs the
+    // type to pick the alerts-vs-offenses table) — but the context object never
+    // carried either, so that fallback was dead: a manual/API run that named the
+    // entity via triggerEntityId but sent inputData without an `id` could not
+    // resolve a target and the audit/legal-hold tag was never applied. Wire both
+    // through so the trigger entity is addressable.
+    triggerEntityId,
+    triggerEntityType,
   };
 
   let stepsCompleted = 0;

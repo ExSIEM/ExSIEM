@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.698.0] - 2026-07-31
+
+Round 411 lane closeout — two silent-data/correctness defects in the SOAR engine and the cold-tier reader.
+
+### Fixed
+- **SOAR `tag_entity` could not tag the entity a playbook was triggered on** (`server/soarEngine.ts`). `executePlaybook` wrote the caller's `triggerEntityId` / `triggerEntityType` into the DB execution row but NOT into the `context` object executors read, so `tag_entity`'s documented `context.triggerEntityId` target fallback was dead. Callers pass the entity SEPARATELY from `inputData` (the manual `/api/soar/playbooks/:id/execute` route reads `{triggerEntityId, triggerEntityType, inputData}` as distinct fields; the AI/mobile paths mirror it), so when `inputData` carried contextual data that did not duplicate the entity's `id`, the step threw "No entityId specified" — a compliance/legal-hold tag on the triggering entity could never be applied. For an OFFENSE trigger the table also defaulted to `alert` (0-row no-op). Fix: populate `context.triggerEntityId` + `context.triggerEntityType` in `executePlaybook`, default `tag_entity`'s table from `triggerEntityType`, and add both to `PROTECTED_CONTEXT_KEYS` so a playbook-authored `set_variable`/`storeAs` cannot redirect the engine-supplied trigger entity.
+- **Cold-tier reader returned `head` when the caller asked for `tail` on a mixed-format bucket** (`server/coldTierQuery.ts`). The reader collected all parquet files into one list and all legacy gzip-NDJSON objects into another, then read ALL parquet before ANY ndjson. A bucket migrated ndjson→parquet has legacy ndjson in its OLDEST partitions and parquet in its NEWEST, so an `order:"oldest"` read (an ExQL `tail N`) filled its row limit entirely from the newest parquet rows and never reached the genuinely-oldest ndjson rows — `tail` silently returning `head`. Fix: resolve objects into a SINGLE list in the partition order step 1's `ORDER BY` established, each tagged with its decoder, and read that list in order — batching each contiguous same-format run so parquet keeps its concurrent multi-file read.
+
+### Tests (revert-fails; drive real DB / real execution + cold-read paths)
+- `tests/soar-tag-trigger-entity.test.ts` (6 assertions; reverting the fix fails 4).
+- `tests/cold-mixed-format-ordering.test.ts` (5 assertions; reverting the fix fails 2).
+
+`tsc --noEmit` clean; security-regression gate 1463 passed / 0 failed.
+
 ## [2.697.0] - 2026-07-31
 
 Correlation-rule readability + realism. Addresses a report that "the rule logic is hard to read on rules that are already created, and the logic seems basic and would never fire for real."
