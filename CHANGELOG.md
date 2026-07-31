@@ -3,6 +3,26 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.703.0] - 2026-07-31
+
+Follow-up to 2.702.0 for the report that "the IOC and intelligence pages are very problematic, requiring a refresh every time." Two distinct causes, both fixed app-wide.
+
+### Fixed — reliability: a transient query failure stranded a page until a manual refresh (`client/src/lib/queryClient.ts`)
+
+The query client set **`retry: false`**, so *any* transient failure left the page in an error/empty state until the user manually refreshed the browser — no automatic recovery. The IOC and Threat-Intel pages are the most exposed because they load `/api/iocs` (up to 5,000 rows, so the most likely request to occasionally hit the 35s timeout added in 2.702.0, or a momentary 5xx / pool blip). Queries now use a bounded **retry policy** (`queryRetry`): timeouts, 5xx, and network errors are retried up to twice with exponential backoff (so they self-heal), while **client errors fail fast** — a status-prefixed 4xx or a friendly permission/not-found/expired-session message is never retried, and a 401 is never retried into a redirect loop. Mutations remain `retry:false` (a write must not auto-repeat).
+
+### Fixed — reliability: pages bounced to `/api/login` during the auth-loading window (`client/src/pages/ioc-management.tsx`, `ip-access-rules.tsx`, `network-hierarchy.tsx`, `notifications.tsx`)
+
+Each of these pages ran a per-page effect — `if (!user) { window.location.href = "/api/login" }` (some after a 500 ms timer, one immediately). `user` comes from `useAuth()` and is **undefined while `/api/auth/user` is still loading**, so on a slower auth resolve the effect fired and navigated the browser to the OIDC login initiator before auth even finished — a bounce that a subsequent refresh (which mounts the page only after auth resolves, thanks to the global gate) appeared to "fix". The redirects are **redundant**: `App.tsx` already gates every route — it shows a loading spinner while auth resolves and renders the login page when unauthenticated — so these routes only mount once `user` is known. All four per-page redirects were removed.
+
+**Verified** in a real browser (Puppeteer): logged in, then repeated SPA navigation IOC Management → Threat Intel → IOC Management — never bounces to `/api/login`, never shows a stuck spinner, no console/page errors.
+
+### Tests
+- `tests/query-timeout.test.ts` — extended (+7) to pin the retry policy: timeouts/5xx/network retry (bounded to 2), and 4xx/permission/expired-session fail fast.
+- Security-regression **#636** — queries use the bounded retry policy, and none of the four pages carry the premature `if (!user) → /api/login` redirect.
+
+Security-regression gate **1487/0**; `tsc` clean; smoke **13,938/0**.
+
 ## [2.702.0] - 2026-07-31
 
 Reliability round: no page can spin forever. Reported as "pages are spinning and nothing is happening after clicking on a page; a full browser refresh fixes it." The full-refresh-fixes-it signature pointed to two unbounded client-side hangs, both now bounded so the app self-recovers.

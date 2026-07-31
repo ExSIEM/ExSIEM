@@ -100,15 +100,12 @@ export default function IOCManagement() {
   const [viewingRefSet, setViewingRefSet] = useState<RefSet | null>(null);
   const [showViewRefSet, setShowViewRefSet] = useState(false);
 
-  // Redirect if not authenticated
-  useEffect(() => {
-    if (!user) {
-      const t = setTimeout(() => {
-        window.location.href = "/api/login";
-      }, 500);
-      return () => clearTimeout(t);
-    }
-  }, [user]);
+  // NOTE: no per-page auth redirect here. App.tsx already gates every route on
+  // authentication (shows a loading spinner while `/api/auth/user` resolves, then
+  // the login page if unauthenticated), so this page only ever mounts once `user`
+  // is known. The old `if (!user) → /api/login` effect fired during that
+  // auth-loading window (user is briefly undefined) and bounced the page to the
+  // OIDC endpoint — the reported "IOC page needs a refresh every time".
 
   // Debounce search query to avoid firing API calls on every keystroke
   useEffect(() => {

@@ -95,15 +95,9 @@ export default function NetworkHierarchy() {
   const [showAssetList, setShowAssetList] = useState(false);
   const [assetListFilter, setAssetListFilter] = useState<"all" | "online" | "high-risk" | "segments">("all");
 
-  // Redirect if not authenticated
-  useEffect(() => {
-    if (!user) {
-      const t = setTimeout(() => {
-        window.location.href = "/api/login";
-      }, 500);
-      return () => clearTimeout(t);
-    }
-  }, [user]);
+  // Auth is enforced globally in App.tsx (this route only mounts when
+  // authenticated). The old `if (!user) → /api/login` effect fired during the
+  // auth-loading window and bounced the page — removed.
 
   const { data: segments = [], isLoading: segmentsLoading, isError: segmentsError } = useQuery<NetworkSegment[]>({
     queryKey: ["/api/network-segments"],

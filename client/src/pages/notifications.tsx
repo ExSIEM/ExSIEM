@@ -62,15 +62,9 @@ export default function Notifications() {
   const [showForm, setShowForm] = useState(false);
   const [editingChannel, setEditingChannel] = useState<NotificationChannel | null>(null);
 
-  // Redirect if not authenticated
-  useEffect(() => {
-    if (!user) {
-      const t = setTimeout(() => {
-        window.location.href = "/api/login";
-      }, 500);
-      return () => clearTimeout(t);
-    }
-  }, [user]);
+  // Auth is enforced globally in App.tsx (this route only mounts when
+  // authenticated). The old `if (!user) → /api/login` effect fired during the
+  // auth-loading window and bounced the page — removed.
 
   const { data: channels = [] as NotificationChannel[], isLoading, isError: channelsError } = useQuery<NotificationChannel[]>({
     queryKey: ["/api/notification-channels"],

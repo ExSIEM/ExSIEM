@@ -283,6 +283,25 @@ export function syncAuthIdentity(user: any): void {
 /** Test hook — forget the observed identity so the next call re-seeds. */
 export function _resetObservedIdentity(): void { observedIdentity = undefined; }
 
+// Whether a FAILED query is worth retrying. `retry:false` (the old setting) meant
+// ANY transient failure — a request that timed out, a momentary 500, a brief
+// network/pool blip — left the page stuck in an error/empty state until the user
+// manually refreshed the browser (reported as "the IOC/intelligence pages need a
+// refresh every time"). We now retry the failures that a retry can actually fix
+// (timeouts, 5xx, network errors) a couple of times with backoff, so they
+// self-heal — but fail FAST on client errors (4xx / auth / permission / not
+// found), which a retry would never change, and never auto-retry a 401 into a
+// redirect loop. Mutations are NOT retried (a write could double-apply).
+export function queryRetry(failureCount: number, error: unknown): boolean {
+  const m = String((error as any)?.message ?? "");
+  // Status-prefixed 4xx (default query fn / apiRequest).
+  if (/^4\d\d(:|\b)/.test(m)) return false;
+  // apiJson surfaces friendly text without a status prefix — match the 4xx ones so
+  // a permission/not-found/expired-session error isn't pointlessly retried.
+  if (/session has expired|don't have permission|could not be found|was too large|Too many requests|couldn't be completed/i.test(m)) return false;
+  return failureCount < 2; // timeouts, 5xx, network blips → up to 2 retries
+}
+
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -291,7 +310,8 @@ export const queryClient = new QueryClient({
       refetchOnWindowFocus: false,
       staleTime: 5 * 60 * 1000,
       gcTime: 10 * 60 * 1000,
-      retry: false,
+      retry: queryRetry,
+      retryDelay: (attempt) => Math.min(600 * 2 ** attempt, 4000),
     },
     mutations: {
       retry: false,

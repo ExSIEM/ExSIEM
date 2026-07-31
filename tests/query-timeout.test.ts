@@ -11,7 +11,7 @@
  * Runs in Node (fetch/AbortController are global); it never touches the network —
  * global.fetch is stubbed.
  */
-import { fetchWithTimeout } from "../client/src/lib/queryClient";
+import { fetchWithTimeout, queryRetry } from "../client/src/lib/queryClient";
 
 let pass = 0, fail = 0;
 function ok(name: string, cond: boolean) {
@@ -63,6 +63,17 @@ async function run() {
   ok("a caller abort is not disguised as a timeout error", !/timed out/i.test(callerAbortMsg));
 
   globalThis.fetch = realFetch;
+
+  // 4. Retry policy: transient failures self-heal (so a page no longer needs a
+  //    manual refresh), but client errors fail fast and retries are bounded.
+  ok("a timed-out request is retried", queryRetry(0, new Error("The request timed out. Please try again.")) === true);
+  ok("a 500 is retried", queryRetry(0, new Error("500: The server ran into a problem.")) === true);
+  ok("a network error is retried", queryRetry(1, new Error("Failed to fetch")) === true);
+  ok("retries are bounded (stops after 2)", queryRetry(2, new Error("500: boom")) === false);
+  ok("a 404 is NOT retried (status prefix)", queryRetry(0, new Error("404: not found")) === false);
+  ok("a 403 friendly message is NOT retried", queryRetry(0, new Error("You don't have permission to perform this action.")) === false);
+  ok("an expired session is NOT retried", queryRetry(0, new Error("Your session has expired. Please sign in again.")) === false);
+
   console.log(`\nclient request-timeout contract: ${pass} passed, ${fail} failed`);
   if (fail > 0) process.exit(1);
   console.log("✅ request timeout invariants hold");

@@ -9496,6 +9496,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "lazyWithReload.ts: a hung dynamic import is bounded by a timeout (auto-recovers instead of spinning until refresh)");
 }
 
+// ── 636. Transient query failures self-heal; no page bounces to login during auth-load ──
+{
+  // Two causes of "the IOC / intelligence pages need a refresh every time":
+  // (a) the query client set retry:false, so ANY transient failure (timeout, 5xx,
+  //     network blip) left the page stuck until a manual refresh; and
+  // (b) several pages ran a per-page `if (!user) → /api/login` effect that fired
+  //     during the auth-loading window (user briefly undefined) and bounced the
+  //     page — redundant, because App.tsx already gates every route on auth.
+  const qc = stripComments(read("client/src/lib/queryClient.ts"));
+  ok(/retry: queryRetry/.test(qc) && /function queryRetry\(/.test(qc),
+    "queryClient.ts: queries use a retry policy (transient failures self-heal instead of needing a manual refresh)");
+  ok(/failureCount < 2/.test(qc) && /return false;[\s\S]{0,400}failureCount < 2/.test(qc),
+    "queryClient.ts: the retry policy is bounded and fails fast on client (4xx) errors");
+  // The premature per-page auth redirect is gone from the affected pages.
+  for (const f of ["ioc-management", "ip-access-rules", "network-hierarchy", "notifications"]) {
+    const src = read(`client/src/pages/${f}.tsx`);
+    ok(!/if \(!user\)\s*\{[\s\S]{0,120}\/api\/login/.test(src),
+      `${f}.tsx: no premature 'if (!user) → /api/login' redirect (App.tsx's global gate handles auth)`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -39,11 +39,9 @@ export default function IpAccessRules() {
   const [description, setDescription] = useState("");
   const [expiresAt, setExpiresAt] = useState("");
 
-  useEffect(() => {
-    if (!user) {
-      window.location.href = "/api/login";
-    }
-  }, [user]);
+  // Auth is enforced globally in App.tsx (this route only mounts when
+  // authenticated). The old `if (!user) → /api/login` effect fired during the
+  // auth-loading window and bounced the page — removed.
 
   const { data: rules, isLoading, isError: rulesError } = useQuery<IpAccessRule[]>({
     queryKey: ["/api/ip-access-rules"],
