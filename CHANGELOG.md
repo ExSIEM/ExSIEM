@@ -3,6 +3,34 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.704.0] - 2026-07-31
+
+Reworks the Agents page around the two questions an operator actually asks before putting an endpoint agent on a production host: **which platform am I installing on**, and **what will this thing do and send back**. Neither was answerable from the UI.
+
+### Fixed — the installer OS was hard-coded, not defaulted (`client/src/pages/agents.tsx`)
+
+The only OS dropdown lived inside a **per-agent Install dialog you could not reach until an agent already existed**. Worse, it was pinned to Windows on three independent paths: the one-click "Download Agent" flow ran `setInstallOs("windows")` after creating the agent, closing the dialog reset it to `"windows"` again, and an unset value fell through `INSTALLER_OPTIONS.find(...) ?? INSTALLER_OPTIONS[0]` — which is also Windows. A Mac or Linux admin who did not spot the buried select downloaded a **PowerShell script**. That is not a default; it is a coin-flip presented as an answer.
+
+The OS picker is now on the page itself, **before** you click Download, pre-set from the browser's user-agent and marked `(detected)`. Download is **disabled until an OS is chosen** rather than downloading the wrong one. The deploy dialog offers a five-tile picker *and* the dropdown, and nothing anywhere resets the choice to a constant.
+
+`detectAgentOs()` (`shared/agentInstallers.ts`) is deliberately conservative: it returns **`null` rather than guessing** when it cannot tell. Android and ChromeOS both carry `"Linux"` in the user-agent and iOS carries `"Mac OS X"`; none of the three has an installer, so all three are refused instead of being mapped onto a desktop platform.
+
+### Added — a capability matrix: what the agent does, and exactly what leaves the host (`shared/agentCapabilities.ts`, `client/src/components/AgentCapabilityMatrix.tsx`)
+
+The page could offer an installer and a config dialog full of `enableWhodata` checkboxes, and that was the entire answer to "what will this put on my production host, and what does it send you" — despite **31 real capabilities across 32 shipped modules** in `agent/`.
+
+`shared/agentCapabilities.ts` is now the single source of truth: 31 capabilities in five groups (Detection, Visibility, Integrity, Response, Operations), each declaring what it watches, **what it sends back**, which operating systems it runs on, the `agent/` module implementing it, and the `AgentConfig` key that toggles it. The matrix renders that per OS — 27 available + 4 unavailable on Windows, 30 + 1 on Linux, 26 + 5 on macOS — reachable both from the deploy dialog and from a standalone **"What it does"** button that needs no agent to exist first.
+
+Capabilities the selected OS cannot run are shown as **explicitly unavailable, never hidden**. Hiding them would make the matrix look complete on every platform and quietly mislead anyone comparing two: an operator needs to *see* that who-data FIM attribution is Linux-only and registry integrity is Windows-only.
+
+### Testing
+
+`tests/agent-capabilities.test.ts` (50 assertions) ties the advertised list to shipped reality in three directions — **forward** (every capability names a module that exists in `agent/`), **backward** (every `enable*` toggle in `AgentConfig` is explained by some capability, and no `configKey` is stale), and **sideways** (every claimed OS has an installer; per-OS claims are asserted where getting them wrong would mislead). Plus available + unavailable partitioning the table exactly on every OS, and `detectAgentOs()` against real user-agent strings including the three it must refuse.
+
+**Verified in a real browser** against the production build: the matrix renders and switches with the OS, the header choice carries through quick-deploy into the dialog, the OS tiles change the installer and command, and no JavaScript error or 5xx fires.
+
+Reverting the fix degrades rather than crashes — the test shims the missing exports with the old behaviour (no capability data, the blind `"windows"` default) and reports *which* guarantee broke. New invariant **#637**; gate **1494/0**; tsc clean.
+
 ## [2.703.0] - 2026-07-31
 
 Follow-up to 2.702.0 for the report that "the IOC and intelligence pages are very problematic, requiring a refresh every time." Two distinct causes, both fixed app-wide.

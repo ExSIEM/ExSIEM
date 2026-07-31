@@ -9517,9 +9517,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
 }
 
-// ── 636. Agent deploy: the OS is chosen, never assumed; capabilities are declared ──
+// ── 637. Agent deploy: the OS is chosen, never assumed; capabilities are declared ──
 {
-  console.log("\n[636] Agent deploy — OS picked up front, capabilities backed by shipped modules");
+  console.log("\n[637] Agent deploy — OS picked up front, capabilities backed by shipped modules");
   const page = read("client/src/pages/agents.tsx");
   // Strip comments: the page documents the removed default at length, and
   // matching that prose would pass this invariant while the bug was back.
