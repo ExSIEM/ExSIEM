@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.709.0] - 2026-07-31
+
+### Added — search offenses by ID (`server/routes.ts`, `client/src/pages/offenses.tsx`)
+
+The offenses search now matches the **offense ID** in addition to title/description/category. Each offense card shows a short `#xxxxxxxx` prefix of its UUID, so the server-side search casts `offenses.id` to text and `ILIKE`s the term — accepting a pasted full UUID, a bare prefix, or one with a leading `#` (which is stripped before matching). Because it runs server-side (part of the paginated `/api/offenses` filter added in 2.708.0), it finds the offense regardless of which page it's on. The search box placeholder now reads "Search by ID, title, description, or category…".
+
+**Live-verified**: full-UUID, 8-char-prefix, and `#`-prefix searches each return exactly the target offense; a non-matching id returns none. Security-regression **#640** extended to pin the ID match.
+
+Security-regression gate **1508/0**; `tsc` clean; smoke **13,938/0**.
+
 ## [2.708.0] - 2026-07-31
 
 Server-side pagination + filtering for the Offenses page so a tenant with thousands of active offenses stays responsive instead of loading (and truncating at) a single 500-row page.

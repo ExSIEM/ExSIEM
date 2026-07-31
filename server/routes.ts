@@ -9595,11 +9595,16 @@ Be specific, actionable, and concise. Use security terminology.`;
         else if (statusParam && statusParam !== "all") conds.push(eq(offensesTable.status, statusParam));
         if (severityParam && severityParam !== "all") conds.push(eq(offensesTable.severity, severityParam));
         if (searchParam) {
-          const like = `%${searchParam.replace(/[%_]/g, (m: string) => "\\" + m)}%`;
+          const esc = (v: string) => v.replace(/[%_]/g, (m: string) => "\\" + m);
+          const like = `%${esc(searchParam)}%`;
+          // Also match the offense ID. The UI shows a short `#xxxxxxxx` prefix, so
+          // accept a pasted full UUID, a bare prefix, or one with a leading `#`.
+          const idLike = `%${esc(searchParam.replace(/^#/, ""))}%`;
           conds.push(or(
             ilike(offensesTable.title, like),
             ilike(offensesTable.description, like),
             ilike(offensesTable.category, like),
+            sql`${offensesTable.id}::text ILIKE ${idLike}`,
           ));
         }
         const whereExpr = conds.length ? and(...conds) : undefined;

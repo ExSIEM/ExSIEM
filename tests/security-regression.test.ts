@@ -9620,6 +9620,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const routes = stripComments(read("server/routes.ts"));
   ok(/const hasFilters =/.test(routes) && /ilike\(offensesTable\.title/.test(routes) && /inArray\(offensesTable\.status, \["open", "investigating"\]\)/.test(routes),
     "routes.ts: /api/offenses supports server-side status/severity/search filtering with a filtered total count");
+  ok(/\$\{offensesTable\.id\}::text ILIKE/.test(routes),
+    "routes.ts: offense search also matches the offense ID (full UUID or short prefix)");
   const off = stripComments(read("client/src/pages/offenses.tsx"));
   ok(/OFFENSES_PAGE_SIZE/.test(off) && /offset=\$\{|offset", String\(offensePage/.test(off) && /X-Total-Count/.test(off),
     "offenses.tsx: the table fetches one page at a time (limit/offset) and reads the total from X-Total-Count");
