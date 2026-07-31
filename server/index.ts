@@ -964,6 +964,11 @@ async function startServer(): Promise<void> {
           totalEnqueued: s.totalEnqueued,
           totalWritten:  s.totalWritten,
           totalDropped:  s.totalDropped,
+          // Each worker spools to its own directory, so the node-wide spool
+          // picture only exists once the primary sums these.
+          totalSpooled:         s.totalSpooled,
+          spoolDroppedDiskFull: s.spoolDroppedDiskFull,
+          spoolBytes:           s.spoolBytes,
         });
       } catch {
         // IPC channel closed during teardown — drop this frame (never fatal).

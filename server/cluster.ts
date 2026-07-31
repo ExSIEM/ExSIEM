@@ -360,6 +360,12 @@ interface WorkerStats {
   memoryMB: number;
   uptime: number;
   lastSeen: number;
+  // Zero-drop spool, per worker. Each worker owns its OWN spool directory
+  // (keyed by workerId to avoid SO_REUSEPORT races), so these are only
+  // node-wide once summed across the fleet.
+  totalSpooled: number;
+  spoolDroppedDiskFull: number;
+  spoolBytes: number;
   // Gate stats per worker
   gateTotal: number;
   gateStored: number;
@@ -373,6 +379,89 @@ interface WorkerStats {
 }
 
 const workerStats = new Map<number, WorkerStats>();
+
+/** Fleet-wide ingest totals, as a Prometheus scraper must see them. */
+export interface FleetIngestTotals {
+  /** False when no worker has reported — single-process mode. Caller must fall back to local stats. */
+  available: boolean;
+  workers: number;
+  /** Counters — summed over EVERY known worker, stale ones included (see below). */
+  totalEnqueued: number;
+  totalWritten: number;
+  totalDropped: number;
+  totalSpooled: number;
+  spoolDroppedDiskFull: number;
+  /** Gauges — summed over FRESH workers only; a silent worker's throughput is not current. */
+  eventsPerSecond: number;
+  peakEps: number;
+  spoolBytes: number;
+}
+
+/**
+ * Aggregate per-worker samples into the node-wide view. Pure, so the counter
+ * semantics below can be tested without forking a cluster.
+ *
+ * The split between counters and gauges is load-bearing, not tidiness:
+ *
+ *   - COUNTERS sum over every worker we have ever heard from, INCLUDING stale
+ *     ones. Prometheus requires counters to be monotonic; a decrease is read as
+ *     a process restart, and `rate()`/`increase()` then add the entire new value
+ *     on top of what it already counted. So dropping a worker that merely missed
+ *     a 5s heartbeat would make `exsiem_ingest_dropped_total` dip and recover —
+ *     manufacturing a phantom reset and a huge bogus drop-rate spike on the one
+ *     series the zero-drop SLO is measured on. Retaining its last known total is
+ *     correct: those events really were dropped, whatever the worker is doing now.
+ *
+ *   - GAUGES use fresh workers only. "Events per second" and "bytes currently in
+ *     the spool" are statements about NOW; a worker that has gone quiet is not
+ *     currently doing 12k EPS, and counting it would overstate live throughput
+ *     and mask the fact that capacity just fell.
+ */
+export function aggregateFleetIngest(
+  samples: WorkerStats[],
+  nowMs: number,
+  freshMs = 15_000,
+): FleetIngestTotals {
+  if (samples.length === 0) {
+    return {
+      available: false, workers: 0,
+      totalEnqueued: 0, totalWritten: 0, totalDropped: 0,
+      totalSpooled: 0, spoolDroppedDiskFull: 0,
+      eventsPerSecond: 0, peakEps: 0, spoolBytes: 0,
+    };
+  }
+  const fresh = samples.filter((w) => nowMs - w.lastSeen < freshMs);
+  const sumAll = (f: keyof WorkerStats) => samples.reduce((s, w) => s + (Number(w[f]) || 0), 0);
+  const sumFresh = (f: keyof WorkerStats) => fresh.reduce((s, w) => s + (Number(w[f]) || 0), 0);
+  return {
+    available: true,
+    workers: fresh.length,
+    totalEnqueued:        sumAll("totalEnqueued"),
+    totalWritten:         sumAll("totalWritten"),
+    totalDropped:         sumAll("totalDropped"),
+    totalSpooled:         sumAll("totalSpooled"),
+    spoolDroppedDiskFull: sumAll("spoolDroppedDiskFull"),
+    eventsPerSecond:      sumFresh("eps"),
+    peakEps:              sumFresh("peakEps"),
+    spoolBytes:           sumFresh("spoolBytes"),
+  };
+}
+
+/**
+ * Node-wide ingest totals for the Prometheus endpoint and /api/health.
+ *
+ * `/metrics` is served by EVERY worker — the kernel load-balances the scrape to
+ * whichever one it likes — so rendering `batchLogWriter.getStats()` directly
+ * published one arbitrary worker's counters as if they were the node's. On the
+ * zero-drop SLO series that is not merely imprecise: if worker 3 dropped events
+ * and the scrape lands on worker 5, `exsiem_ingest_dropped_total` reports 0 and
+ * the SLO looks met. Returns `available:false` in single-process mode, where
+ * there is no IPC and the local stats already ARE the whole node.
+ */
+export function getFleetIngestTotals(): FleetIngestTotals {
+  const source = cluster.worker ? workerCachedSnapshot : Array.from(workerStats.values());
+  return aggregateFleetIngest(source, Date.now());
+}
 
 /**
  * Liveness decision for the hung-worker watchdog (pure, unit-testable).
@@ -477,6 +566,13 @@ function setupPrimaryMetrics(): void {
         totalEnqueued: msg.totalEnqueued,
         totalWritten: msg.totalWritten,
         totalDropped: msg.totalDropped,
+        // Coerced, not spread: a worker running older code during a rolling
+        // restart sends no spool fields, and `undefined` in a counter sum would
+        // turn the node-wide total into NaN — which renders as "NaN" in the
+        // Prometheus text format and breaks the scrape for every series.
+        totalSpooled: Number(msg.totalSpooled) || 0,
+        spoolDroppedDiskFull: Number(msg.spoolDroppedDiskFull) || 0,
+        spoolBytes: Number(msg.spoolBytes) || 0,
         memoryMB: msg.memoryMB,
         uptime: msg.uptime,
         lastSeen: Date.now(),
@@ -570,6 +666,10 @@ function setupPrimaryMetrics(): void {
 export function reportWorkerStats(stats: {
   eps: number; peakEps: number; totalEnqueued: number;
   totalWritten: number; totalDropped: number;
+  // Spool counters travel with the rest so the node-wide zero-drop picture can
+  // be assembled from one message. Optional: an older worker in a rolling
+  // restart simply contributes 0 rather than making the aggregate undefined.
+  totalSpooled?: number; spoolDroppedDiskFull?: number; spoolBytes?: number;
 }): void {
   if (!cluster.worker) return; // single-process mode: no IPC needed
   ensureWorkerStatsReceiver(); // start caching the primary's broadcast snapshot

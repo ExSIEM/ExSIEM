@@ -21,7 +21,7 @@ import { getIngestQueueStats } from "../ingestQueue";
 import { getIngestQueueDrainStats } from "../ingestQueueDrain";
 import { isReplicaConfigured, isReplicaHealthy } from "../db";
 import { getDurableAuditWriteFailures } from "../security";
-import { getWorkerRecycles } from "../cluster";
+import { getWorkerRecycles, getFleetIngestTotals } from "../cluster";
 import { trippedBreakerCount } from "../lib/circuitBreaker";
 import { getOtlpExportStats } from "../otlpExporter";
 
@@ -40,27 +40,50 @@ export function renderPrometheus(): string {
   const bw = batchLogWriter.getStats();
   const q = getIngestQueueStats();
   const d = getIngestQueueDrainStats();
+
+  // NODE-WIDE, not this-worker. `/metrics` is served by every worker and the
+  // kernel load-balances the scrape across all of them (SO_REUSEPORT), so
+  // publishing `batchLogWriter.getStats()` raw meant each scrape reported an
+  // arbitrary worker's counters as if they were the node's. Two consequences,
+  // both silent: the SLO series `exsiem_ingest_dropped_total` could report 0
+  // while another worker was dropping events, and every counter jittered up and
+  // down between scrapes — which Prometheus reads as a counter RESET, so
+  // rate()/increase() on any of these produced nonsense.
+  //
+  // In single-process mode there is no IPC and no fleet, so `available` is false
+  // and the local stats already are the whole node.
+  const fleet = getFleetIngestTotals();
+  const nodeDropped   = fleet.available ? fleet.totalDropped        : m.droppedTotal;
+  const nodeEvicted   = fleet.available ? fleet.spoolDroppedDiskFull : m.spoolEvictedTotal;
+  const nodeSpoolBytes= fleet.available ? fleet.spoolBytes          : m.spoolBytes;
+  const nodeEps       = fleet.available ? fleet.eventsPerSecond     : m.eventsPerSecond;
+  const nodeEnqueued  = fleet.available ? fleet.totalEnqueued       : bw.totalEnqueued;
+  const nodeWritten   = fleet.available ? fleet.totalWritten        : bw.totalWritten;
+  const nodeSpooled   = fleet.available ? fleet.totalSpooled        : bw.totalSpooled;
   let out = "";
 
   // ── The SLO ────────────────────────────────────────────────────────────────
   out += line("exsiem_ingest_dropped_total",
-    "Valid security logs dropped for performance. SLO target: 0 (zero-drop).",
-    "counter", m.droppedTotal);
+    "Valid security logs dropped for performance, node-wide across all workers. SLO target: 0 (zero-drop).",
+    "counter", nodeDropped);
   out += line("exsiem_ingest_spool_evicted_total",
     "Logs evicted by a physically-full disk spool — the only sanctioned loss.",
-    "counter", m.spoolEvictedTotal);
+    "counter", nodeEvicted);
 
   // ── Backlog depth ────────────────────────────────────────────────────────
+  // NOT summed across workers: ingest_queue is a single shared Postgres table,
+  // so every worker reads the same depth. Summing it would multiply the backlog
+  // by the worker count and fire capacity alerts that nothing is behind.
   out += line("exsiem_ingest_queue_depth",
-    "Rows in the durable ingest_queue awaiting cross-node drain.",
+    "Rows in the durable ingest_queue awaiting cross-node drain (shared table — not per-worker).",
     "gauge", m.queueDepth);
   out += line("exsiem_ingest_spool_bytes",
-    "Bytes currently held in the durable on-disk ingest spool.",
-    "gauge", m.spoolBytes);
+    "Bytes currently held in the durable on-disk ingest spool, summed over live workers.",
+    "gauge", nodeSpoolBytes);
 
   // ── Rates ────────────────────────────────────────────────────────────────
   out += line("exsiem_ingest_events_per_second",
-    "Events per second through the batch writer (sliding 60s).", "gauge", m.eventsPerSecond);
+    "Events per second through the batch writer, node-wide (sliding 60s).", "gauge", nodeEps);
   out += line("exsiem_ingest_enqueue_rate",
     "Events per second entering the pipeline (last sample).", "gauge", m.enqueueRate);
   out += line("exsiem_ingest_drain_rate",
@@ -68,10 +91,16 @@ export function renderPrometheus(): string {
   out += line("exsiem_ingest_drain_lanes",
     "Active drain lanes (elastic: rises under backlog).", "gauge", m.drainLanes);
 
+  // How many workers the totals above are assembled from. 0 = single-process
+  // (the numbers are local and complete). A drop here explains a counter reset.
+  out += line("exsiem_cluster_workers",
+    "Workers currently reporting into the node-wide totals (0 = single-process).",
+    "gauge", fleet.workers);
+
   // ── Lifetime counters ────────────────────────────────────────────────────
-  out += line("exsiem_ingest_enqueued_total", "Total events enqueued.", "counter", bw.totalEnqueued);
-  out += line("exsiem_ingest_written_total", "Total events written to storage.", "counter", bw.totalWritten);
-  out += line("exsiem_ingest_spooled_total", "Total events durably spilled to disk (not dropped).", "counter", bw.totalSpooled);
+  out += line("exsiem_ingest_enqueued_total", "Total events enqueued, node-wide.", "counter", nodeEnqueued);
+  out += line("exsiem_ingest_written_total", "Total events written to storage, node-wide.", "counter", nodeWritten);
+  out += line("exsiem_ingest_spooled_total", "Total events durably spilled to disk (not dropped), node-wide.", "counter", nodeSpooled);
   out += line("exsiem_ingest_queue_enqueued_total", "Total rows enqueued to the durable queue.", "counter", q.enqueuedTotal);
   out += line("exsiem_ingest_queue_drained_total", "Total rows drained from the queue into storage.", "counter", d.drainedTotal);
 

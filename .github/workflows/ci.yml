@@ -141,6 +141,8 @@ jobs:
         run: npx tsx tests/ai-task-assignment-disabled.test.ts
       - name: Metrics token constant-time (Prometheus /metrics bearer gate uses timingSafeEqual)
         run: npx tsx tests/metrics-token-constant-time.test.ts
+      - name: 'Prometheus /metrics fleet aggregation (node-wide totals, not one worker: SLO cannot report 0 while a sibling drops; counters monotonic across a missed heartbeat; queue depth not summed)'
+        run: npx tsx tests/metrics-fleet-aggregation.test.ts
       - name: Regex prefilter ReDoS (required-literal prefilter is sound + defuses O(n^3) rule-engine backtracking)
         run: npx tsx tests/regex-prefilter-redos.test.ts
       - name: Numeric limit NaN/negative guard (backtest days + list limits clamp before the DB)

@@ -9629,6 +9629,38 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "offenses.tsx: Prev/Next pagination controls page through the full filtered set");
 }
 
+// ── 641. /metrics reports the NODE, not whichever worker answered the scrape ──
+{
+  console.log("\n[641] Prometheus /metrics — node-wide totals, not one arbitrary worker's");
+  const m = read("server/routes/metrics.ts");
+  const cl = read("server/cluster.ts");
+
+  // Every worker serves /metrics and the kernel load-balances the scrape, so
+  // rendering batchLogWriter.getStats() raw published one worker's counters as
+  // the node's. The zero-drop SLO could report 0 while a sibling worker shed.
+  ok(/getFleetIngestTotals/.test(m) && /"counter", nodeDropped\)/.test(m),
+    "metrics.ts: exsiem_ingest_dropped_total renders the fleet-wide total, not this worker's");
+  ok(/fleet\.available \?/.test(m),
+    "…falling back to local stats in single-process mode rather than publishing zeros");
+  ok(/exsiem_cluster_workers/.test(m),
+    "…and publishes how many workers the totals are assembled from");
+
+  // Counters must sum over stale workers too: excluding one that missed a
+  // heartbeat makes the series dip and recover, which Prometheus reads as a
+  // counter reset and turns into a bogus rate spike.
+  ok(/export function aggregateFleetIngest/.test(cl) && /sumAll\("totalDropped"\)/.test(cl),
+    "cluster.ts: counters aggregate over every known worker (stale included — no phantom resets)");
+  ok(/sumFresh\("eps"\)/.test(cl),
+    "…while gauges count only fresh workers, so a dead worker's throughput isn't claimed as live");
+  ok(/Number\(msg\.totalSpooled\) \|\| 0/.test(cl),
+    "…and the IPC payload is coerced, so an older worker mid-rolling-restart can't make a total NaN");
+
+  // ingest_queue is ONE shared Postgres table; summing each worker's read of it
+  // multiplies the backlog by the worker count.
+  ok(/"gauge", m\.queueDepth\)/.test(m) && /shared table — not per-worker/.test(m),
+    "metrics.ts: queue depth is NOT summed across workers (shared table), and says why");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

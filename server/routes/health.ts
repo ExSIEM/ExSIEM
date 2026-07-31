@@ -4,6 +4,7 @@ const healthLog = createChildLogger("health");
 import { db, interactiveDb, isReplicaConfigured, isReplicaHealthy } from '../db';
 import { sql } from 'drizzle-orm';
 import { getIngestMetrics, isIngestReady, getCapacityState } from '../capacityMonitor';
+import { getFleetIngestTotals } from '../cluster';
 import { areRulesReady } from '../realtimePipeline';
 import { readFileSync } from 'fs';
 import { join } from 'path';
@@ -156,10 +157,18 @@ export async function readinessCheck(req: Request, res: Response) {
     // and evicting it would strand its backlog and shift load onto its peers.
     const state = getCapacityState();
     if (!isIngestReady(state)) {
+      // `getIngestMetrics()` is THIS WORKER's view and the probe lands on
+      // whichever worker the kernel picks, so a lone worker's `droppedTotal: 0`
+      // reads as "nothing was lost" while a sibling sheds. Attach the node-wide
+      // totals so the reason a node left rotation is diagnosable from the
+      // response. Omitted in single-process mode, where the local view already
+      // IS the node.
+      const fleet = getFleetIngestTotals();
       res.status(503).json({
         status: 'not_ready',
         reason: `ingest_${state}`,
         ingest: getIngestMetrics(),
+        ...(fleet.available ? { fleet } : {}),
         timestamp: new Date().toISOString(),
       });
       return;
