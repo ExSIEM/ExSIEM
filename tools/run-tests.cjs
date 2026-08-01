@@ -71,26 +71,44 @@ function runOne(file) {
   return new Promise((resolve) => {
     const full = path.join(TESTS_DIR, file);
     const t0 = Date.now();
-    const child = spawn("npx", ["tsx", full], {
+    // Spawn tsx directly (not via npx) and in its OWN PROCESS GROUP. `npx`
+    // interposes a shell, so the old `child.kill()` on timeout killed only npx:
+    // the real node process survived as a 100%-CPU orphan, and because it
+    // inherited our stdio pipes, `close` never fired — the runner hung forever
+    // on the very test the timeout existed to skip (observed: 71 minutes on a
+    // wedged prefilter test). detached + kill(-pid) takes down the whole tree.
+    const tsxBin = path.join(__dirname, "..", "node_modules", ".bin", "tsx");
+    const child = spawn(tsxBin, [full], {
       env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
     });
     let out = "";
+    let timedOut = false;
     child.stdout.on("data", (d) => { out += d; });
     child.stderr.on("data", (d) => { out += d; });
 
-    const killer = setTimeout(() => {
-      child.kill("SIGKILL");
-    }, timeoutMs);
+    const killGroup = () => {
+      try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ }
+      try { child.kill("SIGKILL"); } catch { /* already gone */ }
+    };
+    const killer = setTimeout(() => { timedOut = true; killGroup(); }, timeoutMs);
 
-    child.on("close", (code) => {
+    let settled = false;
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(killer);
       const ms = Date.now() - t0;
-      const okRun = code === 0;
+      const okRun = code === 0 && !timedOut;
       results.push({ file, code, ms, out });
-      console.log(`${okRun ? "PASS" : "FAIL"}  ${file}  (${(ms / 1000).toFixed(1)}s)${okRun ? "" : `  exit=${code}`}`);
+      console.log(`${okRun ? "PASS" : "FAIL"}  ${file}  (${(ms / 1000).toFixed(1)}s)${okRun ? "" : timedOut ? "  TIMEOUT" : `  exit=${code}`}`);
       resolve(okRun);
-    });
+    };
+    child.on("close", (code) => finish(code));
+    // Belt and braces: `exit` fires even if a leaked grandchild holds the pipes
+    // open; give stragglers 2s to flush output, then settle.
+    child.on("exit", (code) => setTimeout(() => finish(code ?? 1), 2000));
   });
 }
 

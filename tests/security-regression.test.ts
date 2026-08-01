@@ -10396,6 +10396,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block proving each vendor keeps its own records and loses none");
 }
 
+// ── 669. The test runner's timeout kills the whole process TREE ──────────────
+{
+  console.log("\n[669] run-tests timeout takes down the spawned tree, not just the wrapper");
+  const rt = stripComments(read("tools/run-tests.cjs"));
+  // spawn("npx", …) interposed a shell: the 300s killer SIGKILLed npx, the real
+  // node grandchild survived at 100% CPU holding the inherited stdio pipes, so
+  // `close` never fired and the runner hung on the very test the timeout was
+  // meant to skip (observed: 72 minutes on a wedged prefilter test).
+  ok(!/spawn\("npx"/.test(rt), "runner no longer spawns through npx's shell chain");
+  ok(/detached: true/.test(rt) && /process\.kill\(-child\.pid, "SIGKILL"\)/.test(rt),
+    "…the child runs in its own process group and timeout kills the GROUP");
+  ok(/child\.on\("exit"/.test(rt) && /TIMEOUT/.test(rt),
+    "…and a leaked-pipe straggler can no longer block the runner (exit fallback + TIMEOUT label)");
+
+  // Leaked test tenants are not inert: seedOutOfBoxRules tops EVERY tenant up
+  // to the full pack on boot, so leaks compound into ~100k correlation_rules.
+  ok(/looksLikeTestTenant/.test(stripComments(read("tools/cleanup-test-tenants.cjs"))),
+    "cleanup-test-tenants tool exists for the tenant-leak failure mode");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

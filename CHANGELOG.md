@@ -3,6 +3,25 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.749.0] - 2026-08-01
+
+### Fixed — the serial suite's 72-minute wedge, and the two systemic causes behind it
+
+A full serial pass (484 files) surfaced four failures. Pulling the thread found two systemic defects that would have kept recurring:
+
+- **`tools/run-tests.cjs` couldn't actually enforce its timeout.** It spawned tests via `npx`, which interposes a shell — so the 300s killer SIGKILLed *npx* while the real node grandchild survived at 100% CPU, and because the orphan held the inherited stdio pipes, `close` never fired: the runner hung forever on exactly the test the timeout existed to skip (observed: **72 minutes** on `prefilter-equivalence`). Tests now spawn `tsx` directly, **detached in their own process group**; the timeout kills the group, an `exit`-fallback settles even if a straggler leaks the pipes, and the verdict line is labeled `TIMEOUT`.
+- **Leaked test tenants are not inert.** Dozens of tests create a tenant and never delete it — and `seedOutOfBoxRules()` tops **every** tenant up to the full ~1,800-rule pack on boot. 60 leaked tenants ⇒ **104,663 correlation_rules**, which slowed the engine's full-scan path ~30× (the wedge above) and pushed `detection-efficacy` to 51/60: the leaked copies were also *stale* — rule-logic fixes shipped in the pack never reach rows seeded earlier, so 9 real attacks (4625 brute force, DCSync, LSASS access, WMI persistence…) went undetected against the DB rules while the pack itself compiled fine. New **`tools/cleanup-test-tenants.cjs`** (dry-run by default, allowlist + test-shape heuristic, walks every FK to tenants discovered live): deleted 61 tenants and 107,337 dependent rows. After cleanup + a seed refresh: **detection-efficacy 60/60**, and `prefilter-equivalence` covers 13,690 logs with **0 mismatches** in minutes instead of wedging.
+
+Two test fixtures had drifted behind deliberate product changes and were repointed:
+- `outofbox-azure-rules-fire-on-real-logs`: its "revert-proof" asserted the parsed source could never contain "azure" — obsolete since the source-cardinality normalization emits literally `source: "azure"`. It now asserts the invariant that matters: the rules' source gate matches **both** source generations (bounded `"azure"` and the legacy resourceId shape). 20/20.
+- `round48-regression`: hand-built a case-sensitive `/MARKER/` regex — a fixture no production rule can be, since `safeRegex()` compiles everything with the `i` flag and the compiled path matches against the lowercased message+raw surface. Fixture now models production. 21/21.
+
+### Gate
+
+Invariant **#669** pins the runner's group-kill (no npx chain, detached + `kill(-pid)`, exit fallback, TIMEOUT label) and the existence of the tenant-leak cleanup tool.
+
+**Verified:** `tsc` clean · gate **1652/1652** · smoke **13,938/13,938** · detection-efficacy **60/60** · prefilter-equivalence **13,690 logs, 0 mismatches** · azure rules **20/20** · round48 **21/21**.
+
 ## [2.748.0] - 2026-08-01
 
 EDR round, plus a funnel gap found by raising coverage rather than by reading code.

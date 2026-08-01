@@ -35,7 +35,12 @@ async function main() {
     const { compileRule, buildLowerCache } = await import("../server/realtimePipeline");
     const rule: any = {
       id: "r1", name: "redos", tenantId: "t1", severity: "high",
-      conditions: [{ field: "message", operator: "regex", value: "MARKER", regex: /MARKER/ }],
+      // Production compiles every rule regex through safeRegex() with the `i`
+      // flag, and the compiled path matches message regexes against a LOWERCASED
+      // message+raw search surface. A hand-built case-sensitive /MARKER/ is a
+      // fixture no production rule can be — it stopped matching when the
+      // lowercased surface landed. Model the real thing.
+      conditions: [{ field: "message", operator: "regex", value: "MARKER", regex: /MARKER/i }],
       timeWindowMs: 60000, threshold: 1, groupByField: null, enabled: true,
     };
     const match = compileRule(rule);

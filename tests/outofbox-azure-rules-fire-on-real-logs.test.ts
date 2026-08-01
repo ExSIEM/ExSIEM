@@ -22,8 +22,13 @@
  *
  * Drives the REAL pack (OUT_OF_BOX_RULES), REAL parseLogLine, and the REAL
  * correlation compiler (compileRule + the loader's safeRegex/ReDoS gate).
- * Proves fails-on-revert: the PRE-FIX `source contains "Azure"` does NOT match
- * the real parsed source.
+ *
+ * History: the original revert-proof asserted the parsed source could never
+ * contain "azure". The parser source-cardinality normalization (2.73x) made the
+ * azure parser emit literally `source: "azure"`, so that premise is gone. What
+ * must hold across BOTH parser generations: the rules' source gate matches the
+ * bounded "azure" AND the legacy resourceId shape, so the rules keep firing on
+ * rows written by either parser build.
  *
  * Run:
  *   DATABASE_URL="postgresql://exsiem:exsiem@localhost:5432/exsiem" \
@@ -103,15 +108,22 @@ for (const [name, ev] of [
   const parsed = parseLogLine(ev);
   ok(parsed && parsed.parserUsed === "azure", `${name}: fixture did not parse as azure (got ${parsed?.parserUsed})`);
 
-  // (revert guard) no source condition may be the dead `contains "Azure"` form.
-  for (const c of conds) {
-    if (c.field === "source" && c.operator === "contains") {
-      ok(false, `${name}: source still uses dead \`contains "${c.value}"\` gate`);
+  // The source gate must match BOTH source generations: the bounded "azure"
+  // emitted since the parser source-cardinality normalization, and the legacy
+  // resourceId shape ("/subscriptions/…") still present on rows ingested by
+  // older builds. A gate that matches only one silently drops the other's rows.
+  const srcCond = conds.find((c: any) => c.field === "source");
+  ok(!!srcCond, `${name}: rule has no source condition`);
+  if (srcCond) {
+    ok(srcCond.operator === "regex", `${name}: source gate is not a regex (got ${srcCond.operator})`);
+    const rx = loaderSafeRegex(srcCond.value);
+    ok(!!rx, `${name}: source gate regex rejected by the ReDoS shape gate`);
+    if (rx) {
+      ok(rx.test("azure"), `${name}: source gate misses the current bounded source "azure"`);
+      ok(rx.test("/subscriptions/aaaa-bbbb/resourceGroups/rg1/providers/Microsoft.Storage/storageAccounts/x"),
+         `${name}: source gate misses the legacy resourceId-shaped source`);
     }
   }
-  // fails-on-revert PROOF: the old `source contains "Azure"` does NOT match the real parsed source.
-  ok(!(parsed!.source || "").toLowerCase().includes("azure"),
-     `${name}: real parsed source unexpectedly contains "azure" — revert-proof invalid`);
 
   // every regex condition must be accepted by the production ReDoS gate.
   for (const c of conds) {
