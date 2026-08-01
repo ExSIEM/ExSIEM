@@ -2498,7 +2498,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.use("/api/sso-configs", apiLimiter, createSsoConfigRouter({
     isAuthenticated, enforceTenantIsolation, requireAdmin, apiLimiter,
   }));
-  app.use("/api/detection-coverage", apiLimiter, detectionCoverageRouter);
+  // Mounted at /api, NOT /api/detection-coverage: this router's own paths already
+  // begin with /detection-coverage/... (telemetry, data-source, rules/:id/test).
+  // Mounting it under the same prefix produced /api/detection-coverage/detection-
+  // coverage/telemetry and left every documented path 404ing.
+  app.use("/api", apiLimiter, detectionCoverageRouter);
   registerAiHarnessRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter, requireAdmin);
   registerAttackChainRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerDataExportRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);

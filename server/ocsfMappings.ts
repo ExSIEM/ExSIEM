@@ -456,7 +456,14 @@ interface CloudAuditView {
   actorName?: string;
   actorUid?: string;
   actorType?: string;
-  actorSessionUid?: string;
+  /**
+   * The role/identity a temporary credential was issued FOR (CloudTrail's
+   * sessionContext.sessionIssuer). OCSF's Session object has a first-class
+   * `issuer` attribute for exactly this; calling it a session uid — which is
+   * what a naive mapping does — would make every assumed-role event look like it
+   * had a session id it does not have.
+   */
+  actorSessionIssuer?: string;
   srcIp?: string;
   userAgent?: string;
   errorCode?: string;
@@ -615,7 +622,7 @@ function probeCloudAudit(raw: Json, np: NormalizedPayload): CloudAuditView | und
       actorName: s(identity.userName) ?? s(sessionIssuer.userName) ?? s(identity.arn) ?? s(identity.principalId),
       actorUid: s(identity.principalId) ?? s(identity.arn),
       actorType: s(identity.type),
-      actorSessionUid: s(at(identity, "sessionContext.sessionIssuer.principalId")),
+      actorSessionIssuer: s(at(identity, "sessionContext.sessionIssuer.arn")) ?? s(at(identity, "sessionContext.sessionIssuer.userName")),
       srcIp: s(raw.sourceIPAddress),
       userAgent: s(raw.userAgent),
       errorCode: s(raw.errorCode),
@@ -813,7 +820,7 @@ function pickClass(v: RowView): ClassPick {
   }
 
   // P1 — a CVE is unambiguous, regardless of what else the row carries.
-  if (s(v.np.vulnerability?.id) || s(v.np.vulnerability?.score?.base) !== undefined && v.np.vulnerability?.score?.base !== undefined) {
+  if (s(v.np.vulnerability?.id) || num(v.np.vulnerability?.score?.base) !== undefined) {
     return { classUid: CLASS_VULNERABILITY_FINDING, rule: "P1.vulnerability-evidence", precedence: 1, confident: true };
   }
   if (/^cve-\d{4}-\d{4,}$/i.test(s(v.row.cve) ?? "")) {
@@ -1283,8 +1290,7 @@ function buildActor(v: RowView, opts?: { includeProcess?: boolean }): Json | und
   const actor = prune({
     user,
     process: proc,
-    session: v.cloud?.actorSessionUid ? { uid: v.cloud.actorSessionUid } : undefined,
-    invoked_by: v.cloud?.actorType,
+    session: v.cloud?.actorSessionIssuer ? { issuer: v.cloud.actorSessionIssuer } : undefined,
   });
   return Object.keys(actor).length ? actor : undefined;
 }
@@ -1922,8 +1928,8 @@ const mapAuthentication: Mapper = (ev, v, obs, _profiles) => {
 
   const svc = s(v.np.winlog?.event_data?.ServiceName) ?? s(v.np.winlog?.event_data?.TargetServerName);
   if (svc) ev.service = { name: svc };
-  const session = s(v.np.winlog?.event_data?.LogonGuid) ?? s(v.np.winlog?.event_data?.LogonId) ?? v.cloud?.actorSessionUid;
-  if (session) ev.session = prune({ uid: session });
+  const session = s(v.np.winlog?.event_data?.LogonGuid) ?? s(v.np.winlog?.event_data?.LogonId);
+  if (session || v.cloud?.actorSessionIssuer) ev.session = prune({ uid: session, issuer: v.cloud?.actorSessionIssuer });
   const auth = s(v.np.winlog?.event_data?.LogonProcessName);
   if (auth) ev.logon_process = { name: auth };
 };
@@ -2071,8 +2077,7 @@ const mapApiActivity: Mapper = (ev, v, obs, _profiles) => {
 
   ev.actor = prune({
     user: buildUser(c?.actorName ?? v.userName, v.userDomain, c?.actorUid, c?.actorType ? { type: c.actorType } : undefined),
-    session: c?.actorSessionUid ? { uid: c.actorSessionUid } : undefined,
-    invoked_by: c?.actorType,
+    session: c?.actorSessionIssuer ? { issuer: c.actorSessionIssuer } : undefined,
   });
   if (!Object.keys(ev.actor).length) delete ev.actor;
 

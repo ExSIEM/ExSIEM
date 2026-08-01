@@ -45,6 +45,7 @@
  */
 
 import crypto from "crypto";
+import { isIP } from "net";
 import { gunzipSync } from "zlib";
 import { Router, type Request, type Response, type Express } from "express";
 import { z } from "zod";
@@ -458,14 +459,30 @@ function signAwsV4(input: SignInput): Record<string, string> {
  *  the authoritative one; this avoids a DNS lookup per S3 object). */
 const _hostCheckCache = new Map<string, { ok: boolean; at: number }>();
 const HOST_CHECK_TTL_MS = 5 * 60_000;
+/**
+ * Negative results get a MUCH shorter life than positive ones. isPublicFetchUrlSafe
+ * fails closed on an unresolvable host, so a 2-second DNS blip would otherwise
+ * park a perfectly healthy collector in "SSRF guard rejected" for five minutes
+ * with no way to clear it short of a process restart.
+ */
+const HOST_CHECK_FAIL_TTL_MS = 30_000;
+/** Bound the cache: bucket names are tenant-supplied, and every distinct
+ *  bucket/region pair mints a new host key (a tenant admin looping POST
+ *  /api/cloudtrail-collectors/test would otherwise grow this map forever). */
+const MAX_HOST_CHECK_ENTRIES = 512;
 
 async function assertHostAllowed(host: string): Promise<void> {
   const cached = _hostCheckCache.get(host);
-  if (cached && Date.now() - cached.at < HOST_CHECK_TTL_MS) {
+  if (cached && Date.now() - cached.at < (cached.ok ? HOST_CHECK_TTL_MS : HOST_CHECK_FAIL_TTL_MS)) {
     if (!cached.ok) throw new Error(`SSRF guard rejected AWS endpoint ${host}`);
     return;
   }
   const ok = await isPublicFetchUrlSafe(`https://${host}/`);
+  if (_hostCheckCache.size >= MAX_HOST_CHECK_ENTRIES) {
+    // Cheap FIFO eviction — Map preserves insertion order.
+    const oldest = _hostCheckCache.keys().next();
+    if (!oldest.done) _hostCheckCache.delete(oldest.value);
+  }
   _hostCheckCache.set(host, { ok, at: Date.now() });
   if (!ok) throw new Error(`SSRF guard rejected AWS endpoint ${host} (resolves to a private/reserved address, or does not resolve)`);
 }
@@ -995,22 +1012,24 @@ function principalOf(ui: any): string {
   return "unknown";
 }
 
-const IP_RE = /^(?:\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]{2,45}$/;
-
 /**
  * CloudTrail puts a SERVICE PRINCIPAL in sourceIPAddress for service-initiated
  * calls ("cloudtrail.amazonaws.com", "AWS Internal", "ec2.amazonaws.com"), not an
  * address. Writing those into the sourceIp column poisons every IP-keyed
  * enrichment, geo lookup, watchlist and UEBA baseline downstream, so only
  * IP-shaped values are promoted; the rest are preserved in rawPayload.
+ *
+ * node:net's isIP() is the authoritative parser and is used instead of a
+ * hand-rolled shape regex: the first cut here used
+ * `/^(?:\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]{2,45}$/`, which happily accepted
+ * `999.999.999.999` AND any short hex-only token (`abcdef`, `ace`, `dead`) —
+ * exactly the garbage this function exists to keep out of the IP columns.
  */
 function sourceIpOf(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
   const v = raw.trim();
   if (!v || v.length > 45) return undefined;
-  if (!IP_RE.test(v)) return undefined;
-  if (v.includes(":") && !v.includes(".") && !/[0-9a-fA-F]/.test(v)) return undefined;
-  return v;
+  return isIP(v) === 0 ? undefined : v;
 }
 
 const MAX_RAW_FIELD_CHARS = 32_768;
@@ -1159,6 +1178,17 @@ interface CwCursor {
   startTime: number;
   /** Set only when a poll stopped mid-token-chain, so the next poll resumes it. */
   nextToken?: string | null;
+  /**
+   * The window UPPER bound the stored nextToken was minted against.
+   *
+   * A FilterLogEvents nextToken is bound to the exact query that produced it. The
+   * first cut stored only the token and then recomputed endTime as `now - lag` on
+   * the resuming poll, so the continuation was replayed against a window that had
+   * moved — AWS rejects that (InvalidParameterException) or, worse, honours the
+   * token against a different range. Persisting the bound is what makes resuming a
+   * chain across polls actually correct.
+   */
+  tokenEndTime?: number | null;
 }
 
 function parseCursor(raw: string | null, mode: CloudTrailMode): S3Cursor | CwCursor | null {
@@ -1220,8 +1250,25 @@ function makeSink(c: CloudTrailCollector, batchId: string): Sink {
 
 // ── Mode A: S3 ────────────────────────────────────────────────────────────────
 
-interface DiscoveredPrefixes { bases: string[]; dateLayout: boolean; at: number; }
+interface DiscoveredPrefixes {
+  bases: string[];
+  dateLayout: boolean;
+  /** True when MAX_PREFIX_BASES clipped the enumeration — some account×region
+   *  prefixes exist in the bucket and are NOT being polled. Surfaced to the
+   *  operator; an org trail silently truncated to its first 64 prefixes is
+   *  missing accounts nobody would ever notice were missing. */
+  truncated: boolean;
+  /** Non-null when discovery FAILED (as opposed to legitimately finding nothing)
+   *  and the lossy flat-scan fallback is in force. */
+  degradedReason: string | null;
+  at: number;
+  ttlMs: number;
+}
 const _prefixCache = new Map<string, DiscoveredPrefixes>();
+/** A failed discovery is retried far sooner than a good one is refreshed: the
+ *  flat fallback it degrades to is documented as lossy for org trails, so
+ *  parking on it for a full hour after one bad LIST is not acceptable. */
+const FAILED_DISCOVERY_TTL_MS = 5 * 60_000;
 
 async function listCommonPrefixes(c: CloudTrailCollector, creds: AwsCreds, prefix: string, cap: number): Promise<string[]> {
   const out: string[] = [];
@@ -1258,10 +1305,12 @@ async function listCommonPrefixes(c: CloudTrailCollector, creds: AwsCreds, prefi
  */
 async function discoverPrefixBases(c: CloudTrailCollector, creds: AwsCreds): Promise<DiscoveredPrefixes> {
   const cached = _prefixCache.get(c.id);
-  if (cached && Date.now() - cached.at < PREFIX_DISCOVERY_TTL_MS) return cached;
+  if (cached && Date.now() - cached.at < cached.ttlMs) return cached;
 
   const root = normalizePrefix(c.prefix);
   const bases: string[] = [];
+  let truncated = false;
+  let degradedReason: string | null = null;
   try {
     const level1 = await listCommonPrefixes(c, creds, `${root}AWSLogs/`, MAX_PREFIX_BASES);
     const accountPrefixes: string[] = [];
@@ -1274,11 +1323,11 @@ async function discoverPrefixBases(c: CloudTrailCollector, creds: AwsCreds): Pro
       } else if (/^\d{12}$/.test(seg)) {
         accountPrefixes.push(p);
       }
-      if (accountPrefixes.length >= MAX_PREFIX_BASES) break;
+      if (accountPrefixes.length >= MAX_PREFIX_BASES) { truncated = true; break; }
     }
 
     for (const acct of accountPrefixes) {
-      if (bases.length >= MAX_PREFIX_BASES) break;
+      if (bases.length >= MAX_PREFIX_BASES) { truncated = true; break; }
       // Listing `<acct>/CloudTrail/` naturally excludes the sibling
       // `CloudTrail-Digest/` and `CloudTrail-Insight/` trees, which are not
       // event objects and would only waste GETs.
@@ -1288,20 +1337,45 @@ async function discoverPrefixBases(c: CloudTrailCollector, creds: AwsCreds): Pro
         if (isValidAwsRegion(seg)) bases.push(r);
       }
     }
+    if (bases.length >= MAX_PREFIX_BASES) truncated = true;
   } catch (err: any) {
-    // Discovery failing (a prefix-scoped IAM policy that permits GET but not the
-    // delimiter LIST, say) must not kill the poll — fall through to the flat scan.
-    log.warn(`[CloudTrail] Prefix discovery failed for collector ${c.id}: ${err?.message ?? String(err)}`, { tenantId: c.tenantId });
+    // A THROTTLE is not a layout problem. The first cut caught everything here and
+    // fell through to the flat lexicographic scan — which this function's own
+    // header documents as silently lossy for an org trail — and then cached that
+    // degraded mode for a full hour. So one 503 from S3 could quietly convert a
+    // correct per-account walk into a lossy one for the next sixty minutes.
+    // Retryable conditions now propagate: the scheduler backs off and the NEXT
+    // poll re-discovers properly.
+    if (err instanceof RetryableAwsError) throw err;
+    // A durable failure (a prefix-scoped IAM policy that permits GET but not the
+    // delimiter LIST, say) must not kill the poll — fall through to the flat scan,
+    // but record WHY so the caller can put it in front of the operator.
+    degradedReason = err?.message ?? String(err);
+    log.warn(`[CloudTrail] Prefix discovery failed for collector ${c.id}: ${degradedReason}`, { tenantId: c.tenantId });
   }
 
-  const result: DiscoveredPrefixes = bases.length > 0
-    ? { bases, dateLayout: true, at: Date.now() }
-    : { bases: [root], dateLayout: false, at: Date.now() };
+  const dateLayout = bases.length > 0;
+  const result: DiscoveredPrefixes = {
+    bases: dateLayout ? bases : [root],
+    dateLayout,
+    truncated: dateLayout && truncated,
+    degradedReason,
+    at: Date.now(),
+    // Only a clean, complete discovery earns the full TTL.
+    ttlMs: (dateLayout && !degradedReason) ? PREFIX_DISCOVERY_TTL_MS : FAILED_DISCOVERY_TTL_MS,
+  };
   _prefixCache.set(c.id, result);
   if (!result.dateLayout) {
     log.warn(
       `[CloudTrail] No AWSLogs/<account>/CloudTrail/<region>/ layout found under s3://${c.bucket}/${root} — ` +
-      `falling back to a flat lexicographic scan of that prefix (slower, and correct only for a single-writer prefix).`,
+      `falling back to a flat lexicographic scan of that prefix (slower, and correct only for a single-writer prefix).` +
+      (degradedReason ? ` Discovery error: ${degradedReason}` : ""),
+      { tenantId: c.tenantId },
+    );
+  } else if (result.truncated) {
+    log.warn(
+      `[CloudTrail] Prefix discovery for collector ${c.id} hit the ${MAX_PREFIX_BASES}-prefix cap — ` +
+      `only the first ${bases.length} account×region prefixes will be polled; the rest are NOT ingested.`,
       { tenantId: c.tenantId },
     );
   }
@@ -1309,7 +1383,10 @@ async function discoverPrefixBases(c: CloudTrailCollector, creds: AwsCreds): Pro
 }
 
 /** Parse one CloudTrail S3 object into logs. Throws only on transport errors. */
-function objectToLogs(buf: Buffer, prov: CloudTrailProvenance): { logs: IngestableLog[]; skippedRecords: number } {
+function objectToLogs(
+  buf: Buffer,
+  prov: CloudTrailProvenance,
+): { logs: IngestableLog[]; skippedRecords: number; truncatedRecords: number } {
   let jsonText: string;
   // CloudTrail always gzips, but a re-exported/copied object may not. Sniff the
   // gzip magic instead of assuming, so a plain-JSON object still ingests.
@@ -1335,8 +1412,13 @@ function objectToLogs(buf: Buffer, prov: CloudTrailProvenance): { logs: Ingestab
     const mapped = cloudTrailRecordToLog(records[i], prov);
     if (mapped) logs.push(mapped); else skippedRecords++;
   }
-  if (records.length > limit) skippedRecords += records.length - limit;
-  return { logs, skippedRecords };
+  // Records past MAX_RECORDS_PER_OBJECT are DROPPED and unrecoverable (the
+  // watermark is per-object, so there is no way to resume inside one). Report
+  // that as its own count: the first cut folded it into `skippedRecords` and
+  // told the operator those records "were not recognizable CloudTrail events",
+  // which is a false explanation for a cap we imposed ourselves.
+  const truncatedRecords = records.length > limit ? records.length - limit : 0;
+  return { logs, skippedRecords, truncatedRecords };
 }
 
 async function pollS3Mode(
@@ -1358,6 +1440,22 @@ async function pollS3Mode(
   if (days.length === 0) days.push(today);
 
   const discovered = await discoverPrefixBases(c, creds);
+  // Both of these degrade coverage in ways an operator cannot see from the
+  // outside — a flat scan silently drops interleaved org-trail accounts, and a
+  // clipped enumeration silently omits whole accounts. They belong in
+  // `failures` (which lands in last_error), not only in a log line nobody reads.
+  if (!discovered.dateLayout) {
+    result.failures.push(
+      `no AWSLogs/<account>/CloudTrail/<region>/ layout under the configured prefix — using a flat lexicographic scan, ` +
+      `which is only correct for a single-writer prefix` +
+      (discovered.degradedReason ? ` (discovery error: ${discovered.degradedReason})` : ""),
+    );
+  } else if (discovered.truncated) {
+    result.failures.push(
+      `prefix discovery hit the ${MAX_PREFIX_BASES}-prefix cap — only ${discovered.bases.length} account×region prefixes ` +
+      `are being polled and any beyond that are NOT being ingested`,
+    );
+  }
   const marks: Record<string, string> = { ...(prior?.marks ?? {}) };
 
   let objects = 0;
@@ -1365,6 +1463,11 @@ async function pollS3Mode(
   /** Prefixes whose listing failed outright, and the first such error. */
   let unitFailures = 0;
   let firstUnitError: Error | null = null;
+  /** Prefixes abandoned because an object could not be READ (403/KMS denial).
+   *  Counted separately from a list failure so "listing works, reading doesn't" —
+   *  the classic half-granted IAM policy — is still detected as total failure. */
+  let blockedUnits = 0;
+  let firstBlockedError: string | null = null;
   /** Set when a TRANSIENT failure interrupted a prefix — never advance the day
    *  past a prefix we could not finish, or its remaining objects are lost. */
   let interrupted = false;
@@ -1425,28 +1528,69 @@ async function pollS3Mode(
           buf = await s3GetObject(c, creds, obj.key);
         } catch (err: any) {
           if (err instanceof RetryableAwsError) throw err;
-          // A GET that failed for a NON-transient reason (403 on one object, a
-          // key deleted between LIST and GET) is skipped WITH the watermark
-          // advanced: leaving it behind would re-attempt the same dead key on
-          // every poll forever and the prefix would never progress.
+          const msg = err?.message ?? String(err);
+          // "Gone" and "not allowed" are NOT the same failure and must not share
+          // a watermark policy.
+          //
+          // Gone (404 / NoSuchKey — lifecycle expiry, or the key was deleted
+          // between LIST and GET) is terminal for that key: there is nothing left
+          // to read, so advance or the prefix re-attempts a dead key forever.
+          //
+          // Not allowed (403 / AccessDenied / a KMS key policy that omits the SIEM
+          // role) is the single most common half-configured CloudTrail IAM setup:
+          // s3:ListBucket granted, s3:GetObject forgotten. The first cut advanced
+          // the watermark on those too, so a poll would walk the whole day,
+          // "skip" every object, and leave the mark past all of them — fixing the
+          // IAM policy afterwards then recovered NOTHING, because the objects had
+          // already been marked consumed. Hold the mark, abandon this prefix for
+          // the cycle, and let last_error say exactly why.
+          const denied = /\b(?:HTTP 40[13])\b|AccessDenied|AllAccessDisabled|InvalidAccessKeyId|SignatureDoesNotMatch|KMS\.?(?:AccessDenied|Disabled|NotFound)|InvalidObjectState/i.test(msg);
           result.objectsSkipped++;
-          result.failures.push(`skipped ${obj.key}: ${err?.message ?? String(err)}`);
-          log.warn(`[CloudTrail] Skipping unreadable object ${obj.key}: ${err?.message ?? String(err)}`, { tenantId: c.tenantId });
+          if (denied) {
+            result.failures.push(`blocked reading ${obj.key}: ${msg} (watermark held — nothing after this key is skipped)`);
+            log.error(
+              `[CloudTrail] Cannot read ${obj.key} (${msg}) — holding the watermark so the backlog is still there ` +
+              `once s3:GetObject / the KMS key policy is fixed`,
+              { tenantId: c.tenantId },
+            );
+            interrupted = true;
+            blockedUnits++;
+            if (!firstBlockedError) firstBlockedError = msg;
+            continue outer;
+          }
+          result.failures.push(`skipped ${obj.key}: ${msg}`);
+          log.warn(`[CloudTrail] Skipping unreadable object ${obj.key}: ${msg}`, { tenantId: c.tenantId });
           marks[unit.markKey] = obj.key;
+          objects++;
           continue;
         }
 
+        // PARSE and INGEST are deliberately separate try blocks. They fail for
+        // completely different reasons and only one of them may advance a
+        // watermark: a parse failure means the OBJECT is bad (skip it), while an
+        // ingest failure means the PIPELINE is bad (skipping would delete audit
+        // events that still exist in S3).
+        let logs: IngestableLog[];
         try {
-          const { logs, skippedRecords } = objectToLogs(buf, {
+          const parsedObject = objectToLogs(buf, {
             origin: `s3://${c.bucket}/${obj.key}`,
             collectorId: c.id,
             collectorName: c.name,
           });
-          if (skippedRecords > 0) {
-            result.failures.push(`${obj.key}: ${skippedRecords} record(s) were not recognizable CloudTrail events`);
+          logs = parsedObject.logs;
+          if (parsedObject.skippedRecords > 0) {
+            result.failures.push(`${obj.key}: ${parsedObject.skippedRecords} record(s) were not recognizable CloudTrail events`);
           }
-          if (logs.length > 0) await sink.push(logs);
-          result.objectsProcessed++;
+          if (parsedObject.truncatedRecords > 0) {
+            result.failures.push(
+              `${obj.key}: ${parsedObject.truncatedRecords} record(s) beyond the ${MAX_RECORDS_PER_OBJECT}-record per-object cap were DROPPED and cannot be recovered`,
+            );
+            log.error(
+              `[CloudTrail] Object ${obj.key} carried more than ${MAX_RECORDS_PER_OBJECT} records; ` +
+              `${parsedObject.truncatedRecords} were dropped`,
+              { tenantId: c.tenantId },
+            );
+          }
         } catch (err: any) {
           // Gunzip failure / JSON parse failure / not-a-CloudTrail-object: the
           // object is unprocessable, not the poll. Log it loudly (an operator
@@ -1454,8 +1598,34 @@ async function pollS3Mode(
           result.objectsSkipped++;
           result.failures.push(`skipped ${obj.key}: ${err?.message ?? String(err)}`);
           log.warn(`[CloudTrail] Skipping malformed object ${obj.key}: ${err?.message ?? String(err)}`, { tenantId: c.tenantId });
+          marks[unit.markKey] = obj.key;
+          objects++;
+          continue;
         }
 
+        if (logs.length > 0) {
+          try {
+            await sink.push(logs);
+          } catch (err: any) {
+            // processIngestedLogs threw — the durable queue, the batch writer or
+            // the gate is down. These events were NOT stored. The first cut caught
+            // this in the same block as a gunzip failure and advanced the mark,
+            // which turned a transient Postgres blip into permanent, silent loss
+            // of every CloudTrail event in the object. Stop here with the mark
+            // still pointing BEFORE this object: everything already pushed keeps
+            // its progress, and this object plus the rest of the prefix is re-read
+            // next cycle.
+            const msg = err?.message ?? String(err);
+            result.failures.push(`ingest pipeline rejected ${obj.key}: ${msg} — watermark held, the object will be re-read`);
+            log.error(
+              `[CloudTrail] Ingest failed for ${obj.key}: ${msg} — holding the watermark (events NOT stored)`,
+              { tenantId: c.tenantId, stack: err?.stack },
+            );
+            interrupted = true;
+            break outer;
+          }
+        }
+        result.objectsProcessed++;
         marks[unit.markKey] = obj.key;
         objects++;
       }
@@ -1472,14 +1642,18 @@ async function pollS3Mode(
     }
   }
 
-  // Every prefix failed to list: credentials revoked, bucket deleted, an SSRF
-  // rejection, an IAM change. Reporting a clean "0 events" poll here would leave
-  // the operator believing AWS coverage is live while it silently ingests
-  // nothing — so fail, which persists last_error and triggers the scheduler's
-  // exponential backoff.
-  if (unitFailures > 0 && unitFailures === units.length && firstUnitError) {
+  // Every prefix died: credentials revoked, bucket deleted, an SSRF rejection, an
+  // IAM change, or s3:GetObject denied everywhere. Reporting a clean "0 events"
+  // poll here would leave the operator believing AWS coverage is live while it
+  // silently ingests nothing — so fail, which persists last_error and triggers the
+  // scheduler's exponential backoff. Requiring objectsProcessed === 0 keeps a
+  // partially-successful poll (some prefixes read, one denied) reporting its real
+  // partial result instead of throwing away the progress it did make.
+  const deadUnits = unitFailures + blockedUnits;
+  if (deadUnits > 0 && deadUnits >= units.length && result.objectsProcessed === 0) {
     throw new Error(
-      `every CloudTrail prefix failed to list (${unitFailures}/${units.length}); first error: ${firstUnitError.message}`,
+      `every CloudTrail prefix failed (${deadUnits}/${units.length}); first error: ` +
+      `${firstUnitError?.message ?? firstBlockedError ?? "unknown"}`,
     );
   }
 
