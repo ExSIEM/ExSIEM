@@ -3,6 +3,34 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.746.0] - 2026-08-01
+
+Vendor-attribution round, plus a structural finding deliberately left unacted-on because the evidence does not support acting.
+
+### Fixed
+
+- **One Identity claimed CyberArk's records** (`server/logParsers.ts`). `parseOneIdentityJson` accepted `obj.Type` as its event marker and `obj.HostName` as its asset. Both are universal field names, so the gate reduced to "any JSON carrying `Type` and `User`". A real CyberArk PAS record — `{"Type":"CyberArk","ActionType":"Retrieve password","Safe":"UnixRoot","TargetUser":"root","User":"jdoe","SourceHost":"203.0.113.9"}` — was claimed as One Identity Safeguard, with CyberArk's own fields (`Safe`, `TargetUser`, `ActionType`) dropped.
+
+  Mis-attributed telemetry is worse than unparsed telemetry: an unparsed line is visibly incomplete, whereas this one looks like real, trustworthy data about a product the customer may not even run, while a privileged password retrieval for `root` goes unrecorded as such. The gate now takes `EventType`/`event_type` only, `Asset`/`AssetName` only, and additionally requires one field genuinely distinctive of Safeguard (`Asset`, `AssetName`, `TicketNumber`, `Ticket`, `RequestingUser`, `Request`, `AccessRequestType`). Verified both directions.
+
+### Method, and its limits
+
+A reachability sweep synthesised a candidate line for each of the 1,560 never-exercised parser identities from that parser's own entry guard, ran them through real dispatch, and looked for candidates claimed by a *different* parser.
+
+The raw count — 980 "shadowing suspects" — is **not** a defect count and is not reported as one. Most are weak synthetic candidates legitimately claimed by generic parsers (`kv-generic` alone took 113, because the generator emits `k=x k=x` text, which is precisely kv-generic's format). Filtering to candidates carrying a literal that occurs exactly once in the entire file reduced it to 63, and hand-checking those produced the one defect above — confirmed with a realistic hand-written record rather than the synthetic candidate that surfaced it.
+
+### Recorded, not acted on
+
+`parseJSON` is tried first for any `{`-leading line and ends in an **unconditional** generic fallback, returning `parserUsed: "json"` for any valid JSON and null only when `JSON.parse` throws. The ~1,050 parsers that take a string, `JSON.parse` it internally, and sit *later* in the text chain can therefore only run when parseJSON declines. Given JSON candidates, 793 of 861 of them were claimed by the generic fallback instead of reaching themselves.
+
+That is not being fixed this round, because the evidence does not justify it. Zero corpus lines reach the generic fallback — and the corpus cannot settle the question either way, because it was constructed by keeping lines that already routed to a specific parser, making it survivorship-biased on exactly this point. One realistic hand-written record (Digital Shadows) did land on the fallback; that is a single data point, and rerouting a thousand parsers on it would be reckless. Written down so the next round starts from the measurement instead of repeating it.
+
+### Testing
+
+- New parser-universe block asserts CyberArk and One Identity each claim their own records and not each other's — both directions, so the tightening cannot silently cost Safeguard its own traffic.
+- New invariant **#665**.
+- Gate 1,633 passed / 0 failed; ratchet 2,283; `tsc --noEmit` clean.
+
 ## [2.745.0] - 2026-08-01
 
 Market-gap round: the product could see and detect, but much of what it claimed to *do* was not wired to anything. This closes that, and adds the ingest surfaces and enterprise controls whose absence loses evaluations outright.
