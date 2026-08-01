@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.734.0] - 2026-08-01
+
+### Fixed — systemic NaN / out-of-range port across 13 parsers, funnelled through one guard (`server/logParsers.ts`)
+
+Turning the port-shape fuzz added after the netflow-json fix loose on all 2,671 covered corpus lines — mutating every port field to the values that broke netflow (`""`, `"https"`, `"N/A"`, `4294967296`, `3.14`) — found the same defect in **12 more parsers**: sophos-xg, barracuda-ngfw, huawei-usg, hillstone, stormshield, zyxel, sangfor, a10-networks, forcepoint, azure-firewall, vmware-nsx, suricata. Each emitted a `NaN` or an out-of-range integer into a field typed `number`, which poisons range queries and overflows the ClickHouse `UInt16` column downstream.
+
+The root pattern was `port: dstPort ? parseInt(dstPort) : undefined` — truthy-guards *empty* but not `NaN` or `>65535` — plus raw passthroughs like `port: obj.dest_port`. Rather than patch 13 call sites, **every port assignment now funnels through the file's existing `safePort()`**, which already returns `undefined` for null/empty/NaN/out-of-range and truncates floats. **88 sites wrapped (46 → 134 total)**, so the guarantee holds for the untested long-tail parsers too — not just the 13 the fuzz happened to reach. `safePort` is idempotent-safe (already-guarded sites untouched); pure literals and the field-name mapping table are correctly skipped.
+
+The fuzz is now a **permanent block** in the parser-universe harness (848 port mutations per run, asserting every result is a legal `UInt16` or dropped), so the class cannot regress. Verified: **0 shape defects post-fix (was 12)**; all corpus lines shape-valid; parser-corpus, parser-completeness, microsoft-parsers green; Go↔Node parity **980 claims / 0 mis-claims**; tsc clean. New invariant **#656**.
+
 ## [2.733.0] - 2026-08-01
 
 UI round: the SOAR page and the dashboards. One page was hiding every playbook the engine could run; the rest were reporting numbers the product had never measured.

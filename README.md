@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.733.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.734.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.734.0) — one fuzz, 13 parsers with the same NaN-port bug, one systemic fix.** Turning the port-shape fuzz (added after netflow-json) loose on all 2,671 covered corpus lines — mutating every port to `\"\"`, `\"https\"`, `4294967296`, `3.14` — found 12 MORE parsers emitting a `NaN` or out-of-range integer into a number-typed field, which poisons range queries and overflows the ClickHouse `UInt16` column: sophos-xg, barracuda-ngfw, huawei-usg, hillstone, stormshield, zyxel, sangfor, a10-networks, forcepoint, azure-firewall, vmware-nsx, suricata. The root pattern (`dstPort ? parseInt(dstPort) : undefined` — guards empty but not NaN/range) is now funnelled through the file's own `safePort()` at **every** port site (88 wrapped, 46 → 134), so the untested long-tail is covered too, not just the 13 the fuzz reached. The fuzz is a permanent harness block (848 mutations/run) so it can't regress. 0 defects post-fix (was 12); parity **980/0**; all suites green; tsc clean. New invariant **#656**. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.732.0) — 59% of the parser universe under verified test, and the sweep caught its first parser bug.** Tranche 4's catch-all generator harvests every literal from each gate — `.includes()` strings, equality pairs, regex first-alternatives, required fields — and assembles text and JSON candidates, keeping only what the **real dispatch chain** routes to a still-uncovered parser: 3,756 candidates, **965 wins** (1,301 → 2,266 covered). And the expanded shape sweep immediately earned its keep: `parseNetflowJson` computed `parseInt(obj.dst_port || 0)`, and an empty or service-name port — values flow collectors emit routinely — becomes **NaN**, poisoning range queries and the ClickHouse UInt16 column downstream. Fixed with `safePort()`, with the synthesized line kept as the regression witness. 2,655 corpus lines all shape-valid; 7,996 adversarial inputs, 0 throws; floor **raised to 2,266**; parity **974/0**; 1,572 identities remain. Gate green; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
