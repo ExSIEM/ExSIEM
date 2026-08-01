@@ -10023,6 +10023,31 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "api-coverage self-provisions its admin when the DB already has users");
 }
 
+// ── 655. Every parser's output is a legal event, and coverage only grows ──
+{
+  console.log("\n[655] Parser universe — dispatch-level shape guarantees + coverage ratchet");
+  const lp = read("server/logParsers.ts");
+
+  // Dozens of parsers returned the vendor's raw ISO STRING as `timestamp` —
+  // NormalizedLog.timestamp was a type lie at runtime, and the first consumer
+  // to call .getTime()/.toISOString() owned the crash instead of the parser
+  // that caused it. The clamp in parseLogLine now coerces every in-range
+  // timestamp to the Date it already computed, fixing all ~3,838 parsers
+  // (tested and untested alike) at the one place they all pass through.
+  ok(/Coerce the TYPE, not just the range/.test(lp) && /result\.timestamp = ts;/.test(lp),
+    "logParsers: the dispatch clamp coerces string/number timestamps to a real Date");
+
+  // The universe harness is the only thing executing all ~3,838 gates under
+  // adversarial input and validating the shape of everything claimed.
+  ok(existsSync(join(ROOT, "tests/parser-universe.test.ts")),
+    "tests/parser-universe.test.ts exists (crash battery + shape sweep + ratchet)");
+  const pu = read("tests/parser-universe.test.ts");
+  ok(/const FLOOR = \d+;/.test(pu) && /exercised\.length >= FLOOR/.test(pu),
+    "…and pins claim-coverage with a ratchet floor that can only be raised");
+  ok(existsSync(join(ROOT, "tests/fixtures/parser-coverage-gaps.txt")),
+    "…with the uncovered-parser backlog checked in as a trackable artifact");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

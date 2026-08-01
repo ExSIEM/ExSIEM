@@ -159,6 +159,8 @@ jobs:
         run: npx tsx tests/syslog-auth-normalization.test.ts
       - name: Parser real-data corpus
         run: npx tsx tests/parser-corpus.test.ts
+      - name: 'Parser universe (all ~3,838 parsers: crash-free + bounded on adversarial input, shape-valid output for everything claimed, claim-coverage ratchet + gap list)'
+        run: npx tsx tests/parser-universe.test.ts
       - name: Parser affinity (per-source sticky parser cache — hit/miss/verify contract)
         run: npx tsx tests/parser-affinity.test.ts
       - name: Universal normalization (ECS tree on every ingest path + OCSF bridge)

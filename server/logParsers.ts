@@ -99083,6 +99083,17 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
       const fiftyY   = 50 * oneYear;
       if (ts.getTime() > now + oneYear || ts.getTime() < now - fiftyY) {
         result.timestamp = new Date();
+      } else {
+        // Coerce the TYPE, not just the range. Dozens of parsers return the
+        // vendor's raw ISO string (`timestamp: obj.timestamp`) — this block
+        // validated it and then left the STRING in the result, so
+        // NormalizedLog.timestamp was a type lie at runtime: anything calling
+        // .getTime()/.toISOString() on it throws, and the failure is owned by
+        // whichever downstream consumer trips first rather than by the parser
+        // that caused it. Found by the parser-universe shape sweep (50 corpus
+        // lines across ~20 parsers). Assigning the already-computed Date fixes
+        // every current and FUTURE parser at the one place they all pass through.
+        result.timestamp = ts;
       }
     }
   } catch { result.timestamp = new Date(); }
