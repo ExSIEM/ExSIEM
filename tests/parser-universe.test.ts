@@ -539,6 +539,76 @@ const covered = new Set<string>();
   if (bad.length === 0) console.log("  ✓ delinea / venafi / jumpcloud each claim their own records");
 }
 
+// ── 2k. A BLOCK must never be recorded as a success ─────────────────────────
+{
+  console.log("\n=== blocked vs allowed: the verdict must survive ===");
+  // The most dangerous thing a SIEM parser can do is record a security control's
+  // BLOCK as a success. Six sources did:
+  //   - Squid stored the HTTP METHOD as the action, so a TCP_DENIED CONNECT to a
+  //     malicious host read action="CONNECT" and an allowed GET read action="GET".
+  //   - Salesforce's SUCCESS sentinel is the string "LOGIN_NO_ERROR", which
+  //     contains "ERROR", so a substring test classified every SUCCESSFUL login as
+  //     a failure — and success and failure both came out warn/deny.
+  //   - GCP Cloud Armor (enforcedSecurityPolicy.outcome) and Firewall Rules
+  //     Logging (jsonPayload.disposition) state the verdict outside protoPayload;
+  //     neither was read, so a WAF block was byte-identical to the request beside it.
+  //   - auditd SYSCALL success=no was identical to success=yes.
+  const P = (x: any) => { try { return parseLogLine(typeof x === "string" ? x : JSON.stringify(x)) as any; } catch { return null; } };
+  const bad: string[] = [];
+  const pair = (name: string, denied: any, allowed: any) => {
+    const d = P(denied), a = P(allowed);
+    if (!d || !a) { bad.push(`${name}: not claimed`); return; }
+    if (d.action === a.action && d.level === a.level) {
+      bad.push(`${name}: block and allow identical (action=${d.action} level=${d.level})`);
+      return;
+    }
+    if (!/block|deny|denied|fail/i.test(String(d.action)) && d.level === "info") {
+      bad.push(`${name}: the BLOCK reads as action=${d.action} level=${d.level}`);
+    }
+  };
+
+  pair("squid",
+    '1753869600.123 123 203.0.113.44 TCP_DENIED/403 3897 CONNECT evil.example.com:443 jdoe HIER_NONE/- text/html',
+    '1753869600.123 123 203.0.113.44 TCP_MISS/200 3897 GET http://good.example.com/a jdoe DIRECT/93.184.216.34 text/html');
+
+  pair("gcp cloud armor",
+    { logName: "projects/p/logs/requests", httpRequest: { requestMethod: "GET", requestUrl: "https://x/", status: 403, remoteIp: "203.0.113.9" },
+      jsonPayload: { enforcedSecurityPolicy: { name: "waf-policy", outcome: "DENY" } } },
+    { logName: "projects/p/logs/requests", httpRequest: { requestMethod: "GET", requestUrl: "https://x/", status: 200, remoteIp: "203.0.113.9" },
+      jsonPayload: { enforcedSecurityPolicy: { name: "waf-policy", outcome: "ACCEPT" } } });
+
+  pair("gcp firewall rules",
+    { logName: "projects/p/logs/compute.googleapis.com%2Ffirewall",
+      jsonPayload: { disposition: "DENIED", connection: { src_ip: "203.0.113.9", dest_ip: "10.0.0.5", dest_port: 22, protocol: 6 } } },
+    { logName: "projects/p/logs/compute.googleapis.com%2Ffirewall",
+      jsonPayload: { disposition: "ALLOWED", connection: { src_ip: "203.0.113.9", dest_ip: "10.0.0.5", dest_port: 22, protocol: 6 } } });
+
+  pair("auditd syscall",
+    'type=SYSCALL msg=audit(1753869600.123:456): arch=c000003e syscall=59 success=no exit=-13 auid=1000 uid=1000 comm="bash" exe="/bin/bash" key="exec-watch"',
+    'type=SYSCALL msg=audit(1753869600.123:457): arch=c000003e syscall=59 success=yes exit=0 auid=1000 uid=1000 comm="bash" exe="/bin/bash" key="exec-watch"');
+
+  // Salesforce is the inverse case: the SUCCESS must not be reported as a block.
+  const sfOk = P({ EVENT_TYPE: "Login", USER_ID: "005xx", LOGIN_STATUS: "LOGIN_NO_ERROR",
+    CLIENT_IP: "203.0.113.9", USER_NAME: "jdoe@corp.com" });
+  const sfBad = P({ EVENT_TYPE: "Login", USER_ID: "005xx", LOGIN_STATUS: "LOGIN_ERROR_INVALID_PASSWORD",
+    CLIENT_IP: "203.0.113.9", USER_NAME: "jdoe@corp.com" });
+  if (!sfOk || !sfBad) bad.push("salesforce: not claimed");
+  else {
+    if (sfOk.action !== "allow" || sfOk.level !== "info") bad.push(`salesforce: a SUCCESSFUL login reads action=${sfOk.action} level=${sfOk.level}`);
+    if (sfBad.action !== "deny" && sfBad.action !== "block") bad.push(`salesforce: a FAILED login reads action=${sfBad.action}`);
+  }
+
+  // The GCP verdict is worthless without the client to pivot to.
+  const armor = P({ logName: "projects/p/logs/requests",
+    httpRequest: { requestMethod: "GET", requestUrl: "https://x/", status: 403, remoteIp: "203.0.113.9" },
+    jsonPayload: { enforcedSecurityPolicy: { name: "waf-policy", outcome: "DENY" } } });
+  if (armor && armor.sourceIp !== "203.0.113.9") bad.push(`gcp cloud armor: client IP dropped (${armor.sourceIp})`);
+
+  ok(bad.length === 0,
+    `a blocked request is never recorded as a success${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ squid / gcp-armor / gcp-firewall / auditd / salesforce: verdict preserved");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");

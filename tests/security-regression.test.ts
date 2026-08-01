@@ -10416,6 +10416,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "cleanup-test-tenants tool exists for the tenant-leak failure mode");
 }
 
+// ── 670. A security control's BLOCK must never be stored as a success ───────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // The worst thing a parser can do is record a block as a success: the alert
+  // never fires, and the event that IS recorded says the traffic was allowed.
+  ok(/\/DENIED\|DENY\/i\.test\(m\[3\]\)/.test(lp),
+    "logParsers squid: the verdict comes from the result code, not from the HTTP method");
+  // Salesforce's success sentinel LITERALLY CONTAINS the word ERROR, so a
+  // substring test marks every successful login as a failure.
+  ok(/LOGIN_NO_ERROR\|SUCCESS\|OK/.test(lp) && /const isSuccess =/.test(lp),
+    "logParsers salesforce: LOGIN_NO_ERROR is matched as SUCCESS before any /error/ test");
+  // Cloud Armor and Firewall Rules Logging state the verdict outside protoPayload.
+  ok(/function _gcpVerdict\(obj: any\)/.test(lp)
+     && /jsonPayload\?\.enforcedSecurityPolicy\?\.outcome/.test(lp)
+     && /obj\?\.jsonPayload\?\.disposition/.test(lp),
+    "logParsers gcp: Cloud Armor outcome and firewall disposition both reach action/level");
+  ok(/obj\.httpRequest\?\.remoteIp/.test(lp),
+    "…and the load-balancer client IP is read, so a WAF block can be pivoted to its host");
+  // auditd SYSCALL success=no is the whole point of the audit rule.
+  ok(/const auditFailed = typeof auditSuccess === "string"/.test(lp),
+    "logParsers auditd: SYSCALL success=no raises level and is marked in the message");
+  ok(/const UNSET = "4294967295";/.test(lp),
+    "…and the uid=4294967295 UNSET sentinel is never emitted as a username");
+  ok(/squid \/ gcp-armor \/ gcp-firewall \/ auditd \/ salesforce: verdict preserved/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block pairing each BLOCK against its ALLOW and requiring them to differ");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

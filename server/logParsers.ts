@@ -1172,6 +1172,8 @@ function parseAuditd(line: string): NormalizedLog | null {
   const action = op
     ? (res ? `${op}:${res}` : op)
     : isExec && fields.exe ? `exec:${fields.exe}` : undefined;
+  // NOTE: auditSuccess is computed below and folded into level/message; the action
+  // string keeps the op:res shape callers already match on.
 
   // auditd emits addr=? and hostname=? for every LOCAL (non-network) event — nearly all
   // sudo/cron/local-login/PAM records. The generic KV pass captures the literal "?" (truthy),
@@ -1179,13 +1181,36 @@ function parseAuditd(line: string): NormalizedLog | null {
   // lookups with a bogus "?" address. Treat "?" (and empty) as absent.
   const auditAddr = fields.addr && fields.addr !== "?" ? fields.addr : undefined;
   const auditHost = fields.hostname && fields.hostname !== "?" ? fields.hostname : undefined;
+
+  // SYSCALL records state their outcome in success=yes|no, and it was never read:
+  // a DENIED syscall was byte-identical to a permitted one, so an EPERM on a
+  // sensitive path — the reason the audit rule exists — was indistinguishable from
+  // routine activity. res=failed/success carries the same verdict on PAM records.
+  const auditSuccess = fields.success ?? (typeof res === "string" && /^(?:success|failed)$/i.test(res) ? res : undefined);
+  const auditFailed = typeof auditSuccess === "string"
+    && /^(?:no|failed)$/i.test(auditSuccess.trim());
+  // The audit RULE key (`key="exec-watch"`) names which rule fired. Dropping it
+  // means an operator cannot tell which of their audit rules produced the record.
+  const auditKey = fields.key && fields.key !== "(null)" ? fields.key.replace(/^"|"$/g, "") : undefined;
+  // auditd writes uid=4294967295 (0xFFFFFFFF) for UNSET — a sentinel, not a user —
+  // and a bare numeric uid is not an identity either. Prefer the account name;
+  // fall back to a numeric uid only in the uid=NNN form so it is never mistaken
+  // for a username, and never emit the sentinel.
+  const UNSET = "4294967295";
+  const auditUser = fields.acct && fields.acct !== "?" ? fields.acct
+    : [fields.auid, fields.uid].find((v) => v && v !== UNSET && v !== "?")
+      ? `uid=${[fields.auid, fields.uid].find((v) => v && v !== UNSET && v !== "?")}`
+      : undefined;
   return {
     timestamp: auditMatch ? new Date(parseFloat(auditMatch[1]) * 1000) : new Date(),
     source: "auditd",
-    level: /USER_ERR|ANOM|AVC|SELINUX_ERR/.test(auditType) ? "warn" : "info",
+    level: /USER_ERR|ANOM|AVC|SELINUX_ERR/.test(auditType) ? "warn"
+      : auditFailed ? "warn" : "info",
     category: isAuth ? "authentication" : isExec ? "process" : "audit",
-    message: line,
-    user: safeUser(fields.acct || fields.uid || fields.auid),
+    message: [line,
+              auditFailed ? "[DENIED]" : "",
+              auditKey ? `key=${auditKey}` : ""].filter(Boolean).join(" "),
+    user: safeUser(auditUser),
     sourceIp: safeIp(auditAddr || auditHost),
     hostname: auditHost,
     action,
@@ -2578,6 +2603,23 @@ function parseAzureLog(obj: any): NormalizedLog | null {
 // 23. GCP Cloud Audit Logs
 // ══════════════════════════════════════════════════════════════════════════════
 
+// Cloud Armor and Firewall Rules Logging state their verdict outside protoPayload.
+// Without reading it, a WAF block and a firewall DENY are indistinguishable from
+// the allowed traffic beside them — the single thing those logs exist to record.
+function _gcpVerdict(obj: any): string | undefined {
+  const disp = obj?.jsonPayload?.disposition;                       // firewall rules logging
+  if (typeof disp === "string") {
+    if (/^denied$/i.test(disp)) return "block";
+    if (/^allowed$/i.test(disp)) return "allow";
+  }
+  const armor = obj?.jsonPayload?.enforcedSecurityPolicy?.outcome;  // cloud armor
+  if (typeof armor === "string") {
+    if (/^(?:deny|denied)$/i.test(armor)) return "block";
+    if (/^(?:accept|allow|allowed)$/i.test(armor)) return "allow";
+  }
+  return undefined;
+}
+
 function parseGCPAuditLog(obj: any): NormalizedLog | null {
   if (!obj.protoPayload?.methodName && !obj.logName) return null;
 
@@ -2594,8 +2636,10 @@ function parseGCPAuditLog(obj: any): NormalizedLog | null {
       sev === "error" || sev === "critical" || sev === "alert" || sev === "emergency" ? "error"
     : sev === "warning" ? "warn"
     : "info";
+  const gcpDenied = _gcpVerdict(obj) === "block";
   const level: "error" | "warn" | "info" =
-      levelFromSev === "error" ? "error"
+      gcpDenied ? "warn"
+    : levelFromSev === "error" ? "error"
     : isError ? "warn"
     : levelFromSev;
 
@@ -2638,23 +2682,51 @@ function parseGCPAuditLog(obj: any): NormalizedLog | null {
     // A VPC FLOW log has no protoPayload at all, so the audit template above
     // rendered an empty string — an event with no message is unsearchable and
     // unreadable in the UI. Fall back to the flow tuple, then to the log name.
-    message: (`${payload.methodName || ""} ${isError ? `FAILED: ${payload.status?.message || ""}` : ""}${reqMarkers.length ? " " + reqMarkers.join(" ") : ""}`.trim())
+    message: ((): string => {
+      // A Cloud Armor / LB request log has no methodName, so the message collapsed
+      // to the bare log id ("requests") — no verdict, no policy, no URL, nothing to
+      // read or match on.
+      const v = _gcpVerdict(obj);
+      const pol = obj?.jsonPayload?.enforcedSecurityPolicy?.name
+               || obj?.jsonPayload?.rule_details?.reference;
+      if (v && (obj?.httpRequest || obj?.jsonPayload?.enforcedSecurityPolicy || obj?.jsonPayload?.disposition)) {
+        return [v.toUpperCase(),
+                obj?.httpRequest?.requestMethod || "",
+                obj?.httpRequest?.requestUrl || "",
+                obj?.httpRequest?.status ? `status=${obj.httpRequest.status}` : "",
+                pol ? `policy=${pol}` : "",
+               ].filter(Boolean).join(" ").trim();
+      }
+      return (`${payload.methodName || ""} ${isError ? `FAILED: ${payload.status?.message || ""}` : ""}${reqMarkers.length ? " " + reqMarkers.join(" ") : ""}`.trim())
       || (obj.jsonPayload?.connection
             ? `vpc-flow ${obj.jsonPayload.connection.src_ip ?? "?"}:${obj.jsonPayload.connection.src_port ?? "?"}`
               + ` -> ${obj.jsonPayload.connection.dest_ip ?? "?"}:${obj.jsonPayload.connection.dest_port ?? "?"}`
               + `${obj.jsonPayload.connection.protocol != null ? ` proto=${obj.jsonPayload.connection.protocol}` : ""}`
             : "")
-      || (String(obj.logName ?? "gcp event").split("/").pop() ?? "gcp event"),
+      || (String(obj.logName ?? "gcp event").split("/").pop() ?? "gcp event");
+    })(),
     // VPC Flow Logs (compute.googleapis.com/vpc_flows) carry the tuple in
     // jsonPayload.connection instead of protoPayload.
-    sourceIp: safeIp(payload.requestMetadata?.callerIp || obj.jsonPayload?.connection?.src_ip),
+    // Load-balancer / Cloud Armor request logs put the client on httpRequest.remoteIp,
+    // not requestMetadata.callerIp — so a WAF block arrived with no source IP at all
+    // and could not be pivoted to the attacking host.
+    sourceIp: safeIp(payload.requestMetadata?.callerIp
+      || obj.jsonPayload?.connection?.src_ip
+      || obj.httpRequest?.remoteIp),
     destinationIp: safeIp(obj.jsonPayload?.connection?.dest_ip),
     port: safePort(obj.jsonPayload?.connection?.dest_port),
     user: safeUser(payload.authenticationInfo?.principalEmail),
     // Surface methodName so detection rules can pivot on the canonical
     // GCP operation (SetIamPolicy / DeleteKey / TestIamPermissions /
     // etc.) instead of grepping the message column.
-    action: payload.methodName,
+    // Two GCP log types state a DENY/ALLOW verdict outside protoPayload, and both
+    // were ignored — so a Cloud Armor WAF block and a firewall DENY came out
+    // byte-identical to the allowed request beside them, with nothing on `action`
+    // or `level` to tell them apart. Firewall Rules Logging puts it in
+    // jsonPayload.disposition (ALLOWED/DENIED); Cloud Armor puts it in
+    // jsonPayload.enforcedSecurityPolicy.outcome (ACCEPT/DENY) on the load-balancer
+    // request log.
+    action: _gcpVerdict(obj) ?? payload.methodName,
     rawLine: JSON.stringify(obj),
     parserUsed: "gcp",
   };
@@ -3662,7 +3734,16 @@ function parseSquidLog(line: string): NormalizedLog | null {
     message: `${m[6]} ${m[7]} ${m[3]}/${m[4]}`, sourceIp: safeIp(m[2]),
     destinationIp: safeIp(hierIp),
     port: safePort(urlPort),
-    protocol: "http", action: m[6], rawLine: line, parserUsed: "squid",
+    // `action` was the HTTP METHOD (GET/CONNECT). The method is not a verdict —
+    // it made an allowed request read as action="GET" and, worse, left a BLOCKED
+    // one indistinguishable from an allowed one on the field a rule keys on.
+    // Squid states the verdict in the result code: TCP_DENIED, *_DENIED_*,
+    // TCP_MISS_ABORTED and the 4xx/5xx status carry it.
+    protocol: "http",
+    action: /DENIED|DENY/i.test(m[3]) || parseInt(m[4], 10) === 403 || parseInt(m[4], 10) === 407
+      ? "block"
+      : parseInt(m[4], 10) >= 400 ? "failed" : "allow",
+    rawLine: line, parserUsed: "squid",
   };
 }
 
@@ -52793,7 +52874,14 @@ function parseOPAGatekeeper(obj: any): NormalizedLog | null {
 function parseSalesforce(obj: any): NormalizedLog | null {
   if (!obj?.EVENT_TYPE || !obj?.USER_ID) return null;
   if (!obj?.CLIENT_IP && !obj?.SESSION_KEY) return null;
-  const isFailure = /fail|error|denied/i.test(obj.LOGIN_STATUS || obj.STATUS || "");
+  // Salesforce's SUCCESS value is the string "LOGIN_NO_ERROR" — which contains
+  // "ERROR". A substring test therefore classified every SUCCESSFUL login as a
+  // failure, so success and failure were both warn/deny and neither a successful
+  // login nor a failed one could be told from the other. Match the explicit
+  // success sentinels first.
+  const sfStatus = String(obj.LOGIN_STATUS || obj.STATUS || "");
+  const isSuccess = /^(?:LOGIN_NO_ERROR|SUCCESS|OK)$/i.test(sfStatus.trim());
+  const isFailure = !isSuccess && /fail|error|denied|invalid|lock/i.test(sfStatus);
   return {
     timestamp: obj.TIMESTAMP_DERIVED ? new Date(obj.TIMESTAMP_DERIVED) : new Date(),
     source: "salesforce",
