@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.747.0] - 2026-08-01
+
+Intel/admin-page round plus interactive mutation flows. Threat-intel, vulnerabilities, MITRE coverage, compliance, log-sources, scheduled-reports and security-audit-logs all reviewed clean against the production build — the compliance report cites real per-control evidence and reads "partial" where it cannot verify, and case create/close, playbook dry-run and bulk alert acknowledge all work end-to-end with chain-of-custody activities. One security defect found and fixed.
+
+### Security
+
+- **Enterprise observability leaked every tenant's AI model registry** (`server/enterpriseRoutes.ts`). `GET /api/enterprise/observability` and `GET /api/enterprise/ai/health` were gated only by `isAuthenticated` — while the neighbouring `/queue/dead-letter` correctly required admin and the consuming page already declares `RoleGuard minimum="admin"` — and both served `aiLoadBalancer.getModelHealth()` raw. That registry is global, keyed only by model id, so any analyst of any tenant could read every tenant's model ids, latency, error rates, requests/minute and circuit state, and the aggregate health counts described the global fleet. Observed live: tenant `default`, which owns no AI models, reported "4/4 models healthy" — all four belonging to other tenants. In an MSSP deployment that is one client reading another client's AI fleet telemetry. The routes now require admin, and model data is tenant-scoped: superadmins keep the global operator view; everyone else sees only models whose `ai_models.tenant_id` matches their tenant, with counts recomputed from the filtered set. Verified live: analyst → 403; non-superadmin tenant admin of `default` → `activeModels: 0, models: []`; superadmin unchanged.
+
+### Added
+
+- `tests/enterprise-observability-tenant-scope.test.ts` — 20 assertions; 14 fail on revert.
+
 ## [2.746.0] - 2026-08-01
 
 Vendor-attribution round, plus a structural finding deliberately left unacted-on because the evidence does not support acting.

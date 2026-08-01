@@ -18,6 +18,9 @@ import { cache, invalidateTenantCache } from './cacheService';
 import { batchLogWriter } from './batchLogWriter';
 import { aiResourceManager } from './aiResourceManager';
 import { storage } from './storage';
+import { db } from './db';
+import { aiModels } from '@shared/schema';
+import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { roleAtLeast } from "./rbac";
 
@@ -122,7 +125,26 @@ router.post('/queue/dead-letter/retry', requireAdmin, async (req, res) => {
 /**
  * AI Load Balancer Stats
  */
-router.get('/ai/stats', isAuthenticated, async (req, res) => {
+
+/**
+ * Model-level data is tenant-owned. aiLoadBalancer.getModelHealth() is a
+ * GLOBAL registry keyed only by model id — served raw, it listed every
+ * tenant's model ids, latency, error rates and circuit state to any
+ * authenticated user of any tenant (observed: tenant "default" reported
+ * "4/4 models healthy", all four belonging to other tenants). Non-superadmin
+ * callers now only see models their own tenant owns.
+ */
+async function tenantModelHealth(req: any): Promise<ReturnType<typeof aiLoadBalancer.getModelHealth>> {
+  const all = aiLoadBalancer.getModelHealth();
+  if ((req as any).isSuperAdmin) return all;
+  const tenantId = (req as any).tenantId;
+  if (!tenantId) return [];
+  const rows = await db.select({ id: aiModels.id }).from(aiModels).where(eq(aiModels.tenantId, tenantId));
+  const own = new Set(rows.map((r: { id: string }) => r.id));
+  return all.filter((m) => own.has(m.modelId));
+}
+
+router.get('/ai/stats', isAuthenticated, requireAdmin, async (req, res) => {
   try {
     const stats = aiLoadBalancer.getStats();
     return res.json(stats);
@@ -135,9 +157,9 @@ router.get('/ai/stats', isAuthenticated, async (req, res) => {
 /**
  * AI Model Health
  */
-router.get('/ai/health', isAuthenticated, async (req, res) => {
+router.get('/ai/health', isAuthenticated, requireAdmin, async (req, res) => {
   try {
-    const health = aiLoadBalancer.getModelHealth();
+    const health = await tenantModelHealth(req);
     return res.json({ models: health });
   } catch (error: any) {
     entLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -213,7 +235,7 @@ router.get('/ai/budgets', requireAdmin, async (req, res) => {
 /**
  * System observability dashboard data
  */
-router.get('/observability', isAuthenticated, async (req, res) => {
+router.get('/observability', isAuthenticated, requireAdmin, async (req, res) => {
   try {
     const tenantId = (req as any).tenantId;
     
@@ -221,7 +243,17 @@ router.get('/observability', isAuthenticated, async (req, res) => {
     const queueStats = eventQueue.getStats();
     const batchStats = batchLogWriter.getStats();
     const aiStats = aiLoadBalancer.getStats();
-    const modelHealth = aiLoadBalancer.getModelHealth();
+    const modelHealth = await tenantModelHealth(req);
+    // Non-superadmins get counts derived from THEIR models, not the global
+    // registry — otherwise the header claims "4/4 models healthy" for models
+    // the caller's tenant does not own.
+    const scopedActive = (req as any).isSuperAdmin ? aiStats.activeModels : modelHealth.length;
+    const scopedHealthy = (req as any).isSuperAdmin
+      ? aiStats.healthyModels
+      : modelHealth.filter((m) => m.isHealthy).length;
+    const scopedBreakers = (req as any).isSuperAdmin
+      ? aiStats.circuitBreakersOpen
+      : modelHealth.filter((m) => m.circuitOpen).length;
     const budget = await getBudgetStatus(tenantId);
 
     // System metrics
@@ -263,9 +295,9 @@ router.get('/observability', isAuthenticated, async (req, res) => {
         avgLatency: Math.round(aiStats.avgLatency),
         queueDepth: aiStats.queueDepth,
         totalTokens: aiStats.totalTokens,
-        activeModels: aiStats.activeModels,
-        healthyModels: aiStats.healthyModels,
-        circuitBreakersOpen: aiStats.circuitBreakersOpen,
+        activeModels: scopedActive,
+        healthyModels: scopedHealthy,
+        circuitBreakersOpen: scopedBreakers,
         models: modelHealth.map(m => ({
           id: m.modelId,
           healthy: m.isHealthy,
