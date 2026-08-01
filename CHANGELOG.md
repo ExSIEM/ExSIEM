@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.729.0] - 2026-08-01
+
+### Testing — parser coverage 303 → 921 (7.9% → 24.0%) in one pass, by synthesizing lines from the parsers' own gates (`tests/fixtures/parser-corpus/coverage_synth_gates.json` NEW)
+
+The coverage ratchet built in 2.728.0 exists to turn corpus growth into permanent progress; this release grows it by **618 parsers** mechanically. Every uncovered parser's acceptance gate — the one-or-two `if (!/.../.test(line)) return null` regexes at the top of its function — is machine-readable. A generator extracts the first literal alternative of each gate, completes trailing `marker=` tokens with plausible values, appends a generic identity tail, and then — the load-bearing step — **verifies each synthesized line through the real `parseLogLine` chain**, keeping only lines actually claimed by a previously-uncovered parser through the full dispatch order.
+
+**Honesty of the artifact:** these are gate-derived synthetic lines, not authentic vendor captures — they live in their own corpus file with a `gen-` label prefix so they are never mistaken for the hand-curated vendor lines. What they prove: the parser claims its intended traffic shape through the whole chain, emits a shape-legal event, and never contradicts the Go lane. What they don't prove: fidelity against real vendor output — that remains the purpose of the curated corpus, and the gap list (now **2,917** entries, was 3,535) is the visible remaining backlog.
+
+Verified across every suite: parser-corpus (**all 1,310 lines** route to real vendor parsers), parser-universe (all shape-valid; **3,961 adversarial inputs, 0 throws, worst 43 ms**; ratchet floor **raised 303 → 921**), parser-corpus-redos, parser-count-consistency, parser-affinity, and Go↔Node parity — **378 claims / 0 mis-claims**, the Go lane correctly punting the synthetic long-tail to the Node chain. Gate green; tsc clean.
+
 ## [2.728.0] - 2026-08-01
 
 ### Testing — the entire 3,838-parser universe is now under test, and the sweep found a type lie (`tests/parser-universe.test.ts` NEW, `server/logParsers.ts`)

@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.728.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.729.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.729.0) — parser test coverage tripled in one pass: 303 → 921 of 3,838 (24.0%).** The ratchet from 2.728.0 turns every covered parser into permanent progress, and this release feeds it mechanically: each uncovered parser's own acceptance gate is machine-readable, so a generator synthesizes a candidate line from the gate's literal alternatives and — the load-bearing step — **verifies it through the real `parseLogLine` chain**, keeping only lines actually claimed by their target through the full dispatch order. 618 parsers gained a verified line; all 1,310 corpus lines are shape-valid; 3,961 adversarial inputs produce 0 throws (worst 43 ms); the floor is **raised to 921**; and the synthetic lines live in their own `gen-`-labelled file so they are never mistaken for authentic vendor captures — the 2,917-entry gap list remains the honest backlog for curated fidelity work. Go↔Node parity **378/0** with the synthetic long-tail correctly punted. Gate green; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.728.0) — all 3,838 parsers are now under test, and the first sweep caught a runtime type lie.** \"Test every parser\" can't mean one bespoke line each at this scale — it means universal guarantees executed against every gate: an adversarial battery of **2,107 inputs** (malformed JSON, truncated multibyte, homoglyph digits, 1 MB lines, plus mutations of every corpus line) through the whole chain with **0 throws and a 41 ms worst case**; shape validation on everything claimed (known level, a real `Date`, port in range); and a **coverage ratchet** — the honest number is **303 of 3,838 identities (7.9%) exercised**, pinned with a floor that can only rise, with the 3,540-entry gap list checked in as a trackable backlog. The shape sweep immediately found **50 corpus lines across ~20 parsers returning the vendor's raw ISO *string* as `timestamp`** — the dispatch clamp validated the range (computing a `Date` to do it!) then left the string in place, so the first downstream `.toISOString()` owned the crash instead of the parser that caused it. Fixed at the clamp for every parser at once, tested and untested alike. All seven existing parser suites re-run green; parity **377/0**. Invariant **#655**; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
