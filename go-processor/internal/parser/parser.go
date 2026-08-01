@@ -922,6 +922,48 @@ var zeekLogTypes = map[string]bool{
 
 var reHTTPMethod = regexp.MustCompile(`(?i)^(?:GET|POST|PUT|DELETE|HEAD|OPTIONS|PATCH|CONNECT|TRACE)$`)
 
+// The set of transport tokens Zeek actually emits in the proto column. Anything
+// else in that slot belongs to a different log type's layout and must not be
+// stored as a protocol. Mirrors Node parseZeek's protoToken allowlist.
+var reZeekTransport = regexp.MustCompile(`(?i)^(?:tcp|udp|icmp|icmp6|ipv6-icmp|gre|esp|ah|sctp|unknown_transport)$`)
+
+// isDottedQuadV4 accepts only a literal a.b.c.d with every octet ≤ 255 — the
+// same shape test Node's parseZeek uses, so both lanes agree on whether a
+// record is conn-shaped.
+func isDottedQuadV4(s string) bool {
+	n := 0
+	for len(s) > 0 {
+		i := strings.IndexByte(s, '.')
+		var oct string
+		if i < 0 {
+			oct, s = s, ""
+		} else {
+			oct, s = s[:i], s[i+1:]
+			if s == "" {
+				return false // trailing dot
+			}
+		}
+		if len(oct) < 1 || len(oct) > 3 || !isAllDigits(oct) {
+			return false
+		}
+		v, _ := strconv.Atoi(oct)
+		if v > 255 {
+			return false
+		}
+		n++
+		if n > 4 {
+			return false
+		}
+	}
+	return n == 4
+}
+
+// isPortNumeric mirrors Node's /^\d{1,5}$/ column test — shape only, so the
+// conn-shape decision does not depend on port-range validation.
+func isPortNumeric(s string) bool {
+	return len(s) >= 1 && len(s) <= 5 && isAllDigits(s)
+}
+
 func isAllDigits(s string) bool {
 	if s == "" {
 		return false
@@ -956,9 +998,44 @@ func parseZeek(line string) *ParsedLog {
 		ns := int64((t - float64(sec)) * 1e9)
 		ts = time.Unix(sec, ns).UTC()
 	}
-	srcIP, dstIP := parts[off+2], parts[off+4]
-	dstPort := atoiPort(parts[off+5])
-	proto := parts[off+6]
+	// Zeek's TSV logs do NOT share one column layout. conn/dns/ssl/http put
+	// (orig_h, orig_p, resp_h, resp_p) at off+2..off+5, but dhcp.log is
+	// (client_addr, server_addr, mac, host_name) and files.log is
+	// (fuid, tx_hosts, rx_hosts, conn_uids) — so a positional read of an
+	// UNMARKED record wrote a MAC ("00:0c:29:aa:bb:cc") and a Zeek UID
+	// ("Cxyz789") into DestIP, and a hostname into Protocol. Verify the record
+	// actually has conn shape (IP, numeric port, IP, numeric port) before
+	// trusting those positions; otherwise recover the addresses by scanning and
+	// emit no port/protocol rather than inventing them from the wrong columns.
+	// Mirrors Node parseZeek — without it the two lanes disagree on DestIP for
+	// the same raw dhcp/files line (the same-line-different-fidelity class).
+	at := func(i int) string {
+		if i >= 0 && i < len(parts) {
+			return parts[i]
+		}
+		return ""
+	}
+	connShaped := isDottedQuadV4(at(off+2)) && isPortNumeric(at(off+3)) &&
+		isDottedQuadV4(at(off+4)) && isPortNumeric(at(off+5))
+	var srcIP, dstIP, proto string
+	dstPort := 0
+	if connShaped {
+		srcIP, dstIP = at(off+2), at(off+4)
+		dstPort = atoiPort(at(off + 5))
+		proto = at(off + 6)
+	} else {
+		for _, f := range parts {
+			if !isDottedQuadV4(f) {
+				continue
+			}
+			if srcIP == "" {
+				srcIP = f
+			} else {
+				dstIP = f
+				break
+			}
+		}
+	}
 	// Unmarked http.log is column-compatible with conn.log until the proto slot,
 	// which holds trans_depth (a small integer) followed by the HTTP method —
 	// mirror Node's disambiguation so http.log is not read as a connection.
@@ -973,6 +1050,15 @@ func parseZeek(line string) *ParsedLog {
 		proto = "http"
 	case "ssl":
 		proto = "tcp"
+	default:
+		// off+6 is a transport only in conn/dns/ssl-shaped records. weird.log is
+		// conn-shaped through off+5 but puts the WEIRD NAME there
+		// ("unknown_HTTP_method"), and unmarked http.log puts trans_depth ("1").
+		// The RAW value was needed just above to tell http.log from conn.log, so
+		// the transport allowlist is applied here, at emission, not earlier.
+		if !reZeekTransport.MatchString(proto) {
+			proto = ""
+		}
 	}
 	category := "network"
 	switch logType {

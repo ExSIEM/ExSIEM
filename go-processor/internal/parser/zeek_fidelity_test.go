@@ -76,3 +76,55 @@ func TestZeekShortTsvNotClaimed(t *testing.T) {
 		t.Fatalf("5-field TSV must not be claimed as zeek")
 	}
 }
+
+// Zeek's TSV logs do not share ONE column layout. dhcp.log and files.log put
+// entirely different things where conn.log has (orig_p, resp_h, resp_p), so the
+// positional read wrote a MAC address and a Zeek connection UID into DestIP —
+// an identity field, mis-claimed. Node gained a conn-shape guard; until the Go
+// lane matched it the two lanes disagreed on DestIP for the same raw line.
+
+func TestZeekDhcpDoesNotWriteMacIntoDestIP(t *testing.T) {
+	// dhcp.log: ts uids client_addr server_addr mac host_name … — off+4 is the
+	// MAC, not resp_h, and off+6 is the client hostname, not a transport.
+	line := "1700000000.5\tCxyz789\t192.168.1.100\t192.168.1.1\t00:0c:29:aa:bb:cc\tlaptop-01\tlaptop-01.corp.local\tcorp.local\t192.168.1.100\t192.168.1.100\t3600.0"
+	p := Parse(line)
+	if p.DestIP == "00:0c:29:aa:bb:cc" {
+		t.Fatalf("MAC address stored as DestIP")
+	}
+	if p.SourceIP != "192.168.1.100" || p.DestIP != "192.168.1.1" {
+		t.Fatalf("addresses not recovered by scan: %s -> %s", p.SourceIP, p.DestIP)
+	}
+	if p.Port != 0 {
+		t.Fatalf("port %d invented from a non-conn-shaped record", p.Port)
+	}
+	if p.Protocol == "laptop-01" {
+		t.Fatalf("client hostname stored as protocol")
+	}
+}
+
+func TestZeekFilesDoesNotWriteUidIntoDestIP(t *testing.T) {
+	// files.log: ts fuid tx_hosts rx_hosts conn_uids source depth analyzers … —
+	// off+3 is an IP (not a port) and off+4 is the connection UID.
+	line := "1700000000.5\tFabc123\t10.0.0.10\t10.0.0.20\tCxyz789\tHTTP\t0\tSHA256\ttext/plain\treport.txt\t1024"
+	p := Parse(line)
+	if p.DestIP == "Cxyz789" {
+		t.Fatalf("Zeek UID stored as DestIP")
+	}
+	if p.SourceIP != "10.0.0.10" || p.DestIP != "10.0.0.20" {
+		t.Fatalf("tx/rx hosts not recovered: %s -> %s", p.SourceIP, p.DestIP)
+	}
+}
+
+func TestZeekWeirdNameIsNotAProtocol(t *testing.T) {
+	// weird.log IS conn-shaped through off+5, but off+6 holds the weird NAME.
+	// Only the transport allowlist keeps that out of the protocol field.
+	line := "weird\t1700000000.5\tCxT9\t10.0.0.5\t51515\t203.0.113.9\t80\tunknown_HTTP_method\t-\tF\tbro"
+	p := Parse(line)
+	if p.Protocol != "" {
+		t.Fatalf("protocol %q — a weird name is not a transport", p.Protocol)
+	}
+	// The conn-shaped tuple is still trusted: those columns really are addresses.
+	if p.SourceIP != "10.0.0.5" || p.DestIP != "203.0.113.9" || p.Port != 80 {
+		t.Fatalf("conn-shaped columns lost: %s -> %s:%d", p.SourceIP, p.DestIP, p.Port)
+	}
+}

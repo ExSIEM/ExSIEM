@@ -3526,8 +3526,11 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // sourceIp is IP-typed; the `|| obj.actor_primary_username` fallback stuffed a
   // USERNAME into it on the alert-export shape (no action_remote_ip), corrupting
   // IP-based correlation/GeoIP/threat-intel. The identity is captured on `user`.
-  ok(/sourceIp: obj\.action_remote_ip,\s*\n\s*hostname: obj\.endpoint_name/.test(lp) &&
-     !/sourceIp: obj\.action_remote_ip \|\| obj\.actor_primary_username/.test(lp),
+  // The expression is now funnelled through safeIp(), which additionally rejects any
+  // non-IP-shaped value — the no-fallback guarantee below is a floor, not the whole
+  // protection.
+  ok(/sourceIp: (?:safeIp\()?obj\.action_remote_ip[,)],?\s*\n\s*hostname: obj\.endpoint_name/.test(lp) &&
+     !/obj\.action_remote_ip \|\| obj\.actor_primary_username/.test(lp),
     "logParsers.ts parseCortexXDR: sourceIp must not fall back to actor_primary_username (a username in an IP-typed field corrupts correlation/GeoIP)");
 }
 
@@ -3724,11 +3727,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // CEF shost/dhost are Source/Dest Host Name; they fed sourceIp/destinationIp AHEAD of
   // the real sourceAddress/destinationAddress, so a hostname overwrote the IP. They must
   // only feed `hostname`.
-  ok(/sourceIp: extensions\.src \|\| extensions\.srcip \|\| extensions\.sourceAddress,/.test(lp) &&
-     !/sourceIp: extensions\.src \|\| extensions\.srcip \|\| extensions\.shost/.test(lp),
+  // Both expressions are now funnelled through safeIp(), which additionally rejects any
+  // non-IP-shaped value — the no-fallback guarantee below is a floor, not the whole
+  // protection.
+  ok(/sourceIp: (?:safeIp\()?extensions\.src \|\| extensions\.srcip \|\| extensions\.sourceAddress[,)]/.test(lp) &&
+     !/extensions\.src \|\| extensions\.srcip \|\| extensions\.shost/.test(lp),
     "logParsers.ts CEF: sourceIp must not fall back to shost (a hostname) — corrupts the IP-typed field");
-  ok(/destinationIp: extensions\.dst \|\| extensions\.dstip \|\| extensions\.destinationAddress,/.test(lp) &&
-     !/destinationIp: extensions\.dst \|\| extensions\.dstip \|\| extensions\.dhost/.test(lp),
+  ok(/destinationIp: (?:safeIp\()?extensions\.dst \|\| extensions\.dstip \|\| extensions\.destinationAddress[,)]/.test(lp) &&
+     !/extensions\.dst \|\| extensions\.dstip \|\| extensions\.dhost/.test(lp),
     "logParsers.ts CEF: destinationIp must not fall back to dhost (a hostname)");
   // Windows RDS ClientName is a NetBIOS host name; it must not fall back into sourceIp.
   ok(!/sourceIp: ipAddr \?\? clientName/.test(lp),
@@ -3949,8 +3955,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const lp = read("server/logParsers.ts");
   // parseJumpCloudB234Json used `obj.src_ip || obj.source_ip || obj.useragent?.os`, so a
   // useragent OS string ("Windows") corrupted the IP-typed sourceIp field.
-  ok(/sourceIp: obj\.src_ip \|\| obj\.source_ip,/.test(lp) &&
-     !/sourceIp: obj\.src_ip \|\| obj\.source_ip \|\| obj\.useragent\?\.os/.test(lp),
+  // The expression is now funnelled through safeIp(), which additionally rejects any
+  // non-IP-shaped value — the guarantee below is a floor, not the whole protection.
+  ok(/sourceIp: (?:safeIp\()?obj\.src_ip \|\| obj\.source_ip[,)]/.test(lp) &&
+     !/obj\.src_ip \|\| obj\.source_ip \|\| obj\.useragent\?\.os/.test(lp),
     "logParsers.ts parseJumpCloudB234Json: sourceIp must not fall back to useragent.os (an OS string, not an IP)");
 }
 
@@ -6019,7 +6027,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // auditd emits addr=? / hostname=? for local (non-network) events; the literal "?" used to
   // land in sourceIp/hostname, polluting IP correlation/enrichment. Must treat "?" as absent.
   ok(/const auditAddr = fields\.addr && fields\.addr !== "\?" \? fields\.addr : undefined;/.test(lp) &&
-     /sourceIp: auditAddr \|\| auditHost,/.test(lp),
+     /sourceIp: (?:safeIp\()?auditAddr \|\| auditHost[,)]/.test(lp),
     "logParsers auditd: addr=?/hostname=? must be treated as absent, not stored as the literal '?'");
 }
 
@@ -10101,6 +10109,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
   ok(existsSync(join(ROOT, "tests/parser-throughput.bench.mjs")),
     "…with the throughput benchmark checked in so a re-linearisation is visible");
+}
+
+// ── 658. Parser identity fields hold real values, not placeholders ──
+{
+  console.log("\n[658] Parser field quality — IP / user funnels");
+  const lp = read("server/logParsers.ts");
+  // source_ip / destination_ip are text columns, so a non-address flows into
+  // storage silently and poisons every IP-keyed feature at once: threat intel,
+  // geo, correlation, UEBA entities, watchlists. And a placeholder username
+  // ("N/A", "unknown", "") INVENTS an entity UEBA will baseline. Both are now
+  // funnelled through one guard each, covering the untested long tail too.
+  ok(/export function safeIp\(/.test(lp) && /export function safeUser\(/.test(lp),
+    "logParsers: safeIp and safeUser exist as the single funnels");
+  const ipSites = (lp.match(/(?:sourceIp|destinationIp): safeIp\(/g) || []).length;
+  const userSites = (lp.match(/user: safeUser\(/g) || []).length;
+  ok(ipSites >= 4000 && userSites >= 1500,
+    `…and every identity field flows through them (${ipSites} IP sites, ${userSites} user sites)`);
+  ok(/A 6-group MAC has neither/.test(lp),
+    "…with MACs explicitly rejected (Zeek dhcp.log put one in destinationIp)");
+
+  // Zeek TSV logs do not share one column layout; a positional read of dhcp /
+  // files / weird records wrote a MAC, a UID and a weird-name into IP/protocol.
+  ok(/const connShaped =/.test(lp) && /protoToken/.test(lp),
+    "logParsers: parseZeek verifies conn shape before trusting positional columns");
+
+  ok(/curated vendor lines carry meaningful values/.test(read("tests/parser-universe.test.ts")),
+    "…and the field-quality audit keeps it enforced on every curated vendor line");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
