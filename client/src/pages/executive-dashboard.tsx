@@ -45,6 +45,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { apiJson } from "@/lib/queryClient";
+import { copyText } from "@/lib/copyText";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -346,7 +347,7 @@ function BoardReportModal({
 
   const handleCopy = () => {
     if (reportText) {
-      navigator.clipboard.writeText(reportText);
+      copyText(reportText);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     }

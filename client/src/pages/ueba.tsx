@@ -554,6 +554,14 @@ export default function UebaPage() {
   });
   const anomalies = Array.isArray(anomaliesData) ? anomaliesData : [];
 
+  // The API can return up to 500 anomalies — rendering them all at once locks up
+  // the tab. Window the list and reveal more on demand.
+  const ANOMALIES_PAGE = 50;
+  const [anomaliesShown, setAnomaliesShown] = useState(ANOMALIES_PAGE);
+  useEffect(() => {
+    setAnomaliesShown(ANOMALIES_PAGE);
+  }, [anomaliesData]);
+
   const { data: riskRulesData = [] } = useQuery<RiskRule[]>({
     queryKey: ["/api/ueba/risk-rules"],
   });
@@ -967,7 +975,7 @@ export default function UebaPage() {
                   </div>
                 ) : (
                   <div className="space-y-4">
-                    {anomalies.map((anomaly) => (
+                    {anomalies.slice(0, anomaliesShown).map((anomaly) => (
                       <div key={anomaly.id} className="flex items-start justify-between p-4 border rounded-lg">
                         <div className="flex items-start gap-4">
                           <AlertTriangle className={`h-6 w-6 mt-1 ${
@@ -1085,6 +1093,17 @@ export default function UebaPage() {
                         </div>
                       </div>
                     ))}
+                    {anomalies.length > anomaliesShown && (
+                      <div className="text-center pt-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setAnomaliesShown((n) => n + ANOMALIES_PAGE)}
+                          data-testid="show-more-anomalies">
+                          Show more ({anomalies.length - anomaliesShown} remaining)
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 )}
               </CardContent>

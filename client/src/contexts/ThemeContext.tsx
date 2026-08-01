@@ -17,8 +17,14 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     // and every other page is theme-aware — so a light default left the app
     // visually split (dark ops pages next to light config pages). Defaulting to
     // dark makes the whole product consistent. An explicit user choice still wins.
-    const explicit = localStorage.getItem('theme-v2') as Theme | null;
-    if (explicit === 'light' || explicit === 'dark') return explicit;
+    // localStorage access can throw (storage blocked, sandboxed embeds, some
+    // private modes). This initializer runs ABOVE the app's ErrorBoundary
+    // (main.tsx mounts ThemeProvider outside App), so an unguarded throw here
+    // is a permanent white screen with no fallback.
+    try {
+      const explicit = localStorage.getItem('theme-v2') as Theme | null;
+      if (explicit === 'light' || explicit === 'dark') return explicit;
+    } catch { /* storage unavailable — fall through to default */ }
     return 'dark';
   });
 
@@ -32,7 +38,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     root.classList.add(theme);
     
     // Save to versioned key so legacy auto-dark sessions reset to light
-    localStorage.setItem('theme-v2', theme);
+    try { localStorage.setItem('theme-v2', theme); } catch { /* storage unavailable */ }
   }, [theme]);
 
   const toggleTheme = () => {

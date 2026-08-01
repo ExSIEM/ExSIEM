@@ -328,6 +328,9 @@ export default function SocCommandCenter() {
   const [lastRefresh, setLastRefresh] = useState<Date>(new Date());
 
   const refetchInterval = autoRefresh ? 15_000 : false;
+  // Attack-chain correlation and breach-likelihood are expensive server-side and
+  // change slowly — poll them at 60s instead of the 15s KPI cadence.
+  const slowRefetchInterval = autoRefresh ? 60_000 : false;
 
   // ── Data fetching ──────────────────────────────────────────────────────────
 
@@ -337,7 +340,7 @@ export default function SocCommandCenter() {
     isError: offensesError,
     dataUpdatedAt: offensesUpdatedAt,
   } = useQuery<Offense[]>({
-    queryKey: ["/api/offenses"],
+    queryKey: ["/api/offenses?limit=50"],
     refetchInterval,
     staleTime: 10_000,
     retry: 1,
@@ -360,7 +363,7 @@ export default function SocCommandCenter() {
     isError: chainsError,
   } = useQuery<AttackChainsResponse>({
     queryKey: ["/api/attack-chains/active"],
-    refetchInterval,
+    refetchInterval: slowRefetchInterval,
     staleTime: 10_000,
     retry: 1,
   });
@@ -371,7 +374,7 @@ export default function SocCommandCenter() {
     isError: breachError,
   } = useQuery<BreachLikelihood>({
     queryKey: ["/api/breach-likelihood"],
-    refetchInterval,
+    refetchInterval: slowRefetchInterval,
     staleTime: 10_000,
     retry: 1,
   });

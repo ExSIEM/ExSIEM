@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -399,17 +399,54 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
     [steps, onStepsChange, selectedStepId],
   );
 
-  const { nodes: initNodes, edges: initEdges } = buildPlaybookGraph(
-    steps,
-    playbook.triggerType,
-    handleDeleteNode,
+  // Seed the graph once (lazy init — building it in the render body redid the
+  // work every render just to be discarded); the effect below keeps it in sync.
+  const [initialGraph] = useState(() =>
+    buildPlaybookGraph(steps, playbook.triggerType, handleDeleteNode),
   );
 
-  const [nodes, setNodes, onNodesChange] = useNodesState(initNodes);
-  const [edges, setEdges, onEdgesChange] = useEdgesState(initEdges);
+  const [nodes, setNodes, onNodesChange] = useNodesState(initialGraph.nodes);
+  const [edges, setEdges, onEdgesChange] = useEdgesState(initialGraph.edges);
 
-  // Rebuild graph when steps change
+  // Sync graph when steps change. A full rebuild replaces every node, so each
+  // keystroke in the properties panel forced ReactFlow to re-measure the whole
+  // graph. Edges here are derived purely from step order, so when the ordered id
+  // list is unchanged (a pure edit) patch only node `data` in place; rebuild only
+  // on add/remove/reorder. onDelete closes over `steps`, so patches must refresh
+  // it too or deletes act on a stale array.
+  const graphStructureRef = useRef(steps.map((s) => s.id).join("|"));
   useEffect(() => {
+    const structure = steps.map((s) => s.id).join("|");
+    if (structure === graphStructureRef.current) {
+      const stepById = new Map(steps.map((s) => [s.id, s]));
+      setNodes((nds) =>
+        nds.map((node) => {
+          if (node.id === "trigger") {
+            return { ...node, data: { label: playbook.triggerType, triggerType: playbook.triggerType, onDelete: handleDeleteNode } };
+          }
+          if (node.id === "end") {
+            return { ...node, data: { ...node.data, onDelete: handleDeleteNode } };
+          }
+          const step = stepById.get(node.id.replace("step-", ""));
+          if (!step) return node;
+          return {
+            ...node,
+            type: step.actionType === "condition" ? "condition" : "action",
+            data: {
+              label: step.name,
+              actionType: step.actionType,
+              stepOrder: step.stepOrder,
+              field: (step.actionConfig?.field as string) ?? "",
+              operator: (step.actionConfig?.operator as string) ?? "",
+              value: (step.actionConfig?.value as string) ?? "",
+              onDelete: handleDeleteNode,
+            },
+          };
+        }),
+      );
+      return;
+    }
+    graphStructureRef.current = structure;
     const { nodes: freshNodes, edges: freshEdges } = buildPlaybookGraph(
       steps,
       playbook.triggerType,

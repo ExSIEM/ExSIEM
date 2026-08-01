@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useAuth } from "@/hooks/useAuth";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -334,8 +334,22 @@ export default function NetworkHierarchy() {
     return rootSegments;
   };
 
+  // Filtering all assets per segment on every render is O(segments × assets);
+  // index by segmentId once per assets change instead.
+  const assetsBySegment = useMemo(() => {
+    const map = new Map<string, NetworkAsset[]>();
+    for (const asset of assets) {
+      const list = map.get(asset.segmentId);
+      if (list) list.push(asset);
+      else map.set(asset.segmentId, [asset]);
+    }
+    return map;
+  }, [assets]);
+
+  const hierarchicalSegments = useMemo(() => buildSegmentHierarchy(segments), [segments]);
+
   const renderSegmentTree = (segment: NetworkSegment & { children?: NetworkSegment[] }, level: number = 0) => {
-    const segmentAssets = assets.filter(asset => asset.segmentId === segment.id);
+    const segmentAssets = assetsBySegment.get(segment.id) ?? [];
     const isExpanded = expandedSegments.has(segment.id);
     const hasChildren = segment.children && segment.children.length > 0;
     const hasAssets = segmentAssets.length > 0;
@@ -488,8 +502,6 @@ export default function NetworkHierarchy() {
       </div>
     );
   }
-
-  const hierarchicalSegments = buildSegmentHierarchy(segments);
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
@@ -943,11 +955,13 @@ Core Router,router,10.0.0.1,AA:BB:CC:DD:EE:03,core-rtr.local,Cisco IOS,online,Co
                       assetListFilter === "online" ? assets.filter(a => a.status === "active") :
                       assets.filter(isHighRiskAsset);
                     
+
                     if (filteredAssets.length === 0) {
                       return <p className="text-gray-500 dark:text-gray-400 text-center py-8">No assets found</p>;
                     }
-                    
-                    return filteredAssets.map(asset => {
+
+                    // Rendering thousands of asset rows locks up the modal — cap the list.
+                    const rows = filteredAssets.slice(0, 200).map(asset => {
                       const IconComponent = getAssetIcon(asset.assetType);
                       return (
                         <div key={asset.id} className="p-3 border rounded-lg flex justify-between items-center">
@@ -988,6 +1002,17 @@ Core Router,router,10.0.0.1,AA:BB:CC:DD:EE:03,core-rtr.local,Cisco IOS,online,Co
                         </div>
                       );
                     });
+
+                    return (
+                      <>
+                        {rows}
+                        {filteredAssets.length > 200 && (
+                          <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-3">
+                            Showing 200 of {filteredAssets.length} assets — refine your search
+                          </p>
+                        )}
+                      </>
+                    );
                   })()}
                 </div>
               )}

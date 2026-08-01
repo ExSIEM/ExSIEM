@@ -1,4 +1,5 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
+import { copyText } from "@/lib/copyText";
 import { RoleGuard, ContentDevOnly } from "@/components/RoleGuard";
 import { useAuth } from "@/hooks/useAuth";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -45,6 +46,9 @@ import {
 } from "lucide-react";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
+
+// DOM cap for the MISP attribute browser (see MispEventBrowser).
+const MAX_RENDERED_ATTRIBUTES = 200;
 
 interface IOCEntry {
   id: string;
@@ -126,8 +130,10 @@ export default function IOCManagement() {
     }
   });
 
-  // Transform API data to match component interface
-  const iocs = Array.isArray(iocsData) ? iocsData.map((ioc: any) => ({
+  // Transform API data to match component interface. Memoized: this allocates
+  // two Dates per row for up to 5,000 rows, and running it on EVERY render
+  // (each keystroke, dialog toggle, etc.) was a visible source of typing lag.
+  const iocs = useMemo(() => (Array.isArray(iocsData) ? iocsData.map((ioc: any) => ({
     ...ioc,
     firstSeen: new Date(ioc.createdAt),
     lastSeen: new Date(ioc.lastSeen || ioc.updatedAt),
@@ -136,7 +142,7 @@ export default function IOCManagement() {
     detectionCount: ioc.detectionCount || 0,
     falsePositiveCount: ioc.falsePositiveCount || 0,
     tags: Array.isArray(ioc.tags) ? ioc.tags : [],
-  })) : [];
+  })) : []), [iocsData]);
 
   // Fetch MISP configurations from API
   const { data: mispConfigs = [] as any[], isLoading: mispLoading, isError: mispError } = useQuery<any[]>({
@@ -313,15 +319,29 @@ export default function IOCManagement() {
     }
   };
 
-  const filteredIOCs = iocs.filter(ioc => {
-    const matchesSearch = ioc.value.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                         ioc.description?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                         ioc.tags.some((tag: string) => tag.toLowerCase().includes(searchQuery.toLowerCase()));
-    const matchesType = typeFilter === "all" || ioc.type === typeFilter;
-    const matchesThreatLevel = threatLevelFilter === "all" || ioc.threatLevel === threatLevelFilter;
-    
-    return matchesSearch && matchesType && matchesThreatLevel;
-  });
+  // Filter on the DEBOUNCED search term, memoized. Filtering on the raw
+  // keystroke value meant the 350ms debounce only saved network — every key
+  // still re-scanned up to 5,000 rows (3-4 toLowerCase calls each) and
+  // re-rendered the 100 visible cards.
+  const filteredIOCs = useMemo(() => {
+    const q = debouncedSearch.toLowerCase();
+    return iocs.filter(ioc => {
+      const matchesSearch = !q ||
+                           ioc.value.toLowerCase().includes(q) ||
+                           ioc.description?.toLowerCase().includes(q) ||
+                           ioc.tags.some((tag: string) => tag.toLowerCase().includes(q));
+      const matchesType = typeFilter === "all" || ioc.type === typeFilter;
+      const matchesThreatLevel = threatLevelFilter === "all" || ioc.threatLevel === threatLevelFilter;
+
+      return matchesSearch && matchesType && matchesThreatLevel;
+    });
+  }, [iocs, debouncedSearch, typeFilter, threatLevelFilter]);
+
+  // Stat-card counts in one memoized pass instead of two full scans per render.
+  const iocStats = useMemo(() => ({
+    active: iocs.filter(ioc => ioc.isActive).length,
+    critical: iocs.filter(ioc => ioc.threatLevel === 'critical').length,
+  }), [iocs]);
 
   // Cap what we render to the DOM. The /api/iocs endpoint returns up to 5,000 rows
   // (2,000 on the search path) and each IOC renders as a heavy <Card> (multiple
@@ -502,10 +522,9 @@ export default function IOCManagement() {
   };
 
   const copyIOC = (value: string) => {
-    navigator.clipboard.writeText(value);
-    toast({
-      title: "Copied",
-      description: "IOC value copied to clipboard",
+    void copyText(value).then((ok) => {
+      if (ok) toast({ title: "Copied", description: "IOC value copied to clipboard" });
+      else toast({ title: "Copy failed", description: "Clipboard is unavailable in this browser.", variant: "destructive" });
     });
   };
 
@@ -571,9 +590,7 @@ export default function IOCManagement() {
                 <CheckCircle className="h-5 w-5 text-green-600" />
                 <div>
                   <p className="text-sm font-medium text-muted-foreground">Active IOCs</p>
-                  <p className="text-lg font-bold text-green-600">
-                    {iocs.filter(ioc => ioc.isActive).length}
-                  </p>
+                  <p className="text-lg font-bold text-green-600">{iocStats.active}</p>
                 </div>
               </div>
             </CardContent>
@@ -585,9 +602,7 @@ export default function IOCManagement() {
                 <AlertTriangle className="h-5 w-5 text-orange-600" />
                 <div>
                   <p className="text-sm font-medium text-muted-foreground">Critical Level</p>
-                  <p className="text-lg font-bold text-orange-600">
-                    {iocs.filter(ioc => ioc.threatLevel === 'critical').length}
-                  </p>
+                  <p className="text-lg font-bold text-orange-600">{iocStats.critical}</p>
                 </div>
               </div>
             </CardContent>
@@ -1519,7 +1534,9 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
   const [events, setEvents] = useState<any[]>([]);
   const [selectedEvent, setSelectedEvent] = useState<any>(null);
   const [eventAttributes, setEventAttributes] = useState<any[]>([]);
-  const [selectedAttributes, setSelectedAttributes] = useState<string[]>([]);
+  // A Set, not an array: selection is checked per rendered row, and
+  // `array.includes` per row made selection O(n²) over large events.
+  const [selectedAttributes, setSelectedAttributes] = useState<Set<string>>(new Set());
   const [isLoading, setIsLoading] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   
@@ -1590,7 +1607,7 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
 
   // Import selected attributes
   const importAttributes = async () => {
-    if (!selectedEvent || selectedAttributes.length === 0) {
+    if (!selectedEvent || selectedAttributes.size === 0) {
       toast({ 
         title: "No attributes selected", 
         description: "Please select attributes to import",
@@ -1606,7 +1623,7 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           eventId: selectedEvent.id,
-          attributeIds: selectedAttributes
+          attributeIds: Array.from(selectedAttributes)
         })
       });
       
@@ -1619,7 +1636,7 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
       });
       
       onImportSuccess();
-      setSelectedAttributes([]);
+      setSelectedAttributes(new Set());
       setSelectedEvent(null);
     } catch (error: any) {
       toast({ 
@@ -1711,7 +1728,7 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
                     onClick={() => {
                       setSelectedEvent(event);
                       fetchEventAttributes(event.id);
-                      setSelectedAttributes([]);
+                      setSelectedAttributes(new Set());
                     }}
                     data-testid={`card-event-${event.id}`}
                   >
@@ -1760,9 +1777,9 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
               <CardTitle className="text-lg">
                 Attributes {selectedEvent && `(${eventAttributes.length})`}
               </CardTitle>
-              {selectedAttributes.length > 0 && (
+              {selectedAttributes.size > 0 && (
                 <Badge variant="default">
-                  {selectedAttributes.length} selected
+                  {selectedAttributes.size} selected
                 </Badge>
               )}
             </div>
@@ -1786,34 +1803,44 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
                     size="sm"
                     variant="outline"
                     onClick={() => {
-                      if (selectedAttributes.length === eventAttributes.length) {
-                        setSelectedAttributes([]);
+                      if (selectedAttributes.size === eventAttributes.length) {
+                        setSelectedAttributes(new Set());
                       } else {
-                        setSelectedAttributes(eventAttributes.map(attr => attr.id));
+                        setSelectedAttributes(new Set(eventAttributes.map(attr => attr.id)));
                       }
                     }}
                     data-testid="button-select-all"
                   >
-                    {selectedAttributes.length === eventAttributes.length ? 'Deselect All' : 'Select All'}
+                    {selectedAttributes.size === eventAttributes.length ? 'Deselect All' : 'Select All'}
                   </Button>
                 </div>
-                {eventAttributes.map((attr) => (
-                  <Card 
+                {/* Cap the rendered list: MISP fetches ALL attributes of an event
+                    (feed events routinely carry tens of thousands), and mounting a
+                    Card per attribute killed the tab. Select All still selects
+                    every attribute — only the DOM is capped. */}
+                {eventAttributes.length > MAX_RENDERED_ATTRIBUTES && (
+                  <p className="text-xs text-muted-foreground">
+                    Showing {MAX_RENDERED_ATTRIBUTES} of {eventAttributes.length} attributes — use Select All to import everything.
+                  </p>
+                )}
+                {eventAttributes.slice(0, MAX_RENDERED_ATTRIBUTES).map((attr) => (
+                  <Card
                     key={attr.id}
-                    className={`cursor-pointer transition-all ${selectedAttributes.includes(attr.id) ? 'ring-2 ring-green-500' : 'hover:shadow-sm'}`}
+                    className={`cursor-pointer transition-all ${selectedAttributes.has(attr.id) ? 'ring-2 ring-green-500' : 'hover:shadow-sm'}`}
                     onClick={() => {
-                      setSelectedAttributes(prev =>
-                        prev.includes(attr.id)
-                          ? prev.filter(id => id !== attr.id)
-                          : [...prev, attr.id]
-                      );
+                      setSelectedAttributes(prev => {
+                        const next = new Set(prev);
+                        if (next.has(attr.id)) next.delete(attr.id);
+                        else next.add(attr.id);
+                        return next;
+                      });
                     }}
                     data-testid={`card-attribute-${attr.id}`}
                   >
                     <CardContent className="p-3">
                       <div className="flex items-start gap-3">
                         <div className="flex-shrink-0 mt-0.5">
-                          {selectedAttributes.includes(attr.id) ? (
+                          {selectedAttributes.has(attr.id) ? (
                             <CheckCircle className="h-4 w-4 text-green-500" />
                           ) : (
                             <Circle className="h-4 w-4 text-muted-foreground" />
@@ -1849,8 +1876,8 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
       {/* Action Buttons */}
       <div className="flex justify-between items-center pt-4 border-t">
         <div className="text-sm text-muted-foreground">
-          {selectedAttributes.length > 0 && (
-            <span>{selectedAttributes.length} attribute(s) selected for import</span>
+          {selectedAttributes.size > 0 && (
+            <span>{selectedAttributes.size} attribute(s) selected for import</span>
           )}
         </div>
         <div className="flex gap-2">
@@ -1859,11 +1886,11 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
           </Button>
           <Button
             onClick={importAttributes}
-            disabled={selectedAttributes.length === 0 || isImporting}
+            disabled={selectedAttributes.size === 0 || isImporting}
             data-testid="button-import-selected"
           >
             <Download className="h-4 w-4 mr-2" />
-            {isImporting ? "Importing..." : `Import Selected (${selectedAttributes.length})`}
+            {isImporting ? "Importing..." : `Import Selected (${selectedAttributes.size})`}
           </Button>
         </div>
       </div>

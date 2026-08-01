@@ -24,6 +24,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { apiJson } from "@/lib/queryClient";
+import { copyText } from "@/lib/copyText";
 import { useToast } from "@/hooks/use-toast";
 import SIEMNavigation from "@/components/SIEMNavigation";
 
@@ -272,7 +273,7 @@ function CopyButton({ text }: { text: string }) {
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(text);
+      if (!(await copyText(text))) throw new Error("copy failed");
       setCopied(true);
       toast({ title: "Copied to clipboard" });
       setTimeout(() => setCopied(false), 2000);

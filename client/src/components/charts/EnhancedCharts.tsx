@@ -167,6 +167,7 @@ export function Sparkline({
           strokeWidth={1.5}
           fill={`url(#${gradientId})`}
           dot={showDots}
+          isAnimationActive={false}
         />
       </AreaChart>
     </ResponsiveContainer>
@@ -302,6 +303,7 @@ export function ThreatRadarChart({ data, title = "Threat Categories" }: ThreatRa
               fill="#06b6d4"
               fillOpacity={0.3}
               strokeWidth={2}
+              isAnimationActive={false}
             />
             <Radar
               name="Previous"
@@ -311,6 +313,7 @@ export function ThreatRadarChart({ data, title = "Threat Categories" }: ThreatRa
               fillOpacity={0.1}
               strokeWidth={2}
               strokeDasharray="5 5"
+              isAnimationActive={false}
             />
             <Tooltip 
               contentStyle={{ 
@@ -359,6 +362,7 @@ export function SeverityDonut({
                 outerRadius={70}
                 paddingAngle={3}
                 dataKey="count"
+                isAnimationActive={false}
               >
                 {safeData.map((entry, index) => (
                   <Cell
@@ -471,6 +475,7 @@ export function ThreatTrendChart({ data, title = "Threat Trends", height = 300 }
               stroke="#ef4444"
               strokeWidth={2}
               fill="url(#threatGradient)"
+              isAnimationActive={false}
             />
             <Line
               type="monotone"
@@ -478,6 +483,7 @@ export function ThreatTrendChart({ data, title = "Threat Trends", height = 300 }
               stroke="#22c55e"
               strokeWidth={2}
               dot={false}
+              isAnimationActive={false}
             />
             <Line
               type="monotone"
@@ -486,6 +492,7 @@ export function ThreatTrendChart({ data, title = "Threat Trends", height = 300 }
               strokeWidth={2}
               strokeDasharray="5 5"
               dot={false}
+              isAnimationActive={false}
             />
           </ComposedChart>
         </ResponsiveContainer>
@@ -787,10 +794,10 @@ export function SeverityTrendChart({ data, title = "Severity Trends", height = 3
                 fontSize: '12px'
               }}
             />
-            <Area type="monotone" dataKey="critical" stackId="1" stroke="#ef4444" fill="url(#colorCritical)" />
-            <Area type="monotone" dataKey="high" stackId="1" stroke="#f97316" fill="url(#colorHigh)" />
-            <Area type="monotone" dataKey="medium" stackId="1" stroke="#eab308" fill="url(#colorMedium)" />
-            <Area type="monotone" dataKey="low" stackId="1" stroke="#22c55e" fill="url(#colorLow)" />
+            <Area type="monotone" dataKey="critical" stackId="1" stroke="#ef4444" fill="url(#colorCritical)" isAnimationActive={false} />
+            <Area type="monotone" dataKey="high" stackId="1" stroke="#f97316" fill="url(#colorHigh)" isAnimationActive={false} />
+            <Area type="monotone" dataKey="medium" stackId="1" stroke="#eab308" fill="url(#colorMedium)" isAnimationActive={false} />
+            <Area type="monotone" dataKey="low" stackId="1" stroke="#22c55e" fill="url(#colorLow)" isAnimationActive={false} />
           </AreaChart>
         </ResponsiveContainer>
       </CardContent>
@@ -954,6 +961,7 @@ export function ProtocolDistributionChart({ data, title = "Protocol Distribution
               paddingAngle={2}
               dataKey="value"
               nameKey="protocol"
+              isAnimationActive={false}
             >
               {data.map((entry, index) => (
                 <Cell key={`cell-${index}`} fill={entry.color || CHART_COLORS[index % CHART_COLORS.length]} />

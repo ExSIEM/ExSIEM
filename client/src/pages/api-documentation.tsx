@@ -7,6 +7,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { copyText } from "@/lib/copyText";
 import { 
   FileText, 
   Shield, 
@@ -215,12 +216,9 @@ export default function APIDocumentation() {
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   const copyToClipboard = async (text: string, id: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+    if (await copyText(text)) {
       setCopiedCode(id);
       setTimeout(() => setCopiedCode(null), 2000);
-    } catch {
-      // Clipboard API unavailable — silently ignore
     }
   };
 

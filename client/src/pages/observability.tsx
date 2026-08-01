@@ -317,10 +317,10 @@ export default function ObservabilityPage() {
             </CardHeader>
             <CardContent>
               <div className="text-4xl font-bold">
-                {formatNumber(data?.eventQueue.eventsPerSecond || 0)}
+                {formatNumber(data?.eventQueue?.eventsPerSecond || 0)}
               </div>
               <p className="text-xs text-muted-foreground mt-1">
-                {formatNumber(data?.eventQueue.totalProcessed || 0)} total processed
+                {formatNumber(data?.eventQueue?.totalProcessed || 0)} total processed
               </p>
             </CardContent>
           </Card>
@@ -334,10 +334,10 @@ export default function ObservabilityPage() {
             </CardHeader>
             <CardContent>
               <div className="text-4xl font-bold">
-                {data?.aiModels.successRate || "100"}%
+                {data?.aiModels?.successRate || "100"}%
               </div>
               <p className="text-xs text-muted-foreground mt-1">
-                {data?.aiModels.healthyModels}/{data?.aiModels.activeModels} models healthy
+                {data?.aiModels?.healthyModels}/{data?.aiModels?.activeModels} models healthy
               </p>
             </CardContent>
           </Card>
@@ -351,10 +351,10 @@ export default function ObservabilityPage() {
             </CardHeader>
             <CardContent>
               <div className="text-4xl font-bold">
-                {formatUptime(data?.system.uptime || 0)}
+                {formatUptime(data?.system?.uptime || 0)}
               </div>
               <p className="text-xs text-muted-foreground mt-1">
-                Memory: {data?.system.memoryMB}MB / {data?.system.memoryMaxMB}MB
+                Memory: {data?.system?.memoryMB}MB / {data?.system?.memoryMaxMB}MB
               </p>
             </CardContent>
           </Card>
@@ -374,14 +374,14 @@ export default function ObservabilityPage() {
             <CardContent className="space-y-4">
               <div className="flex items-center justify-between">
                 <span className="text-sm font-medium">Back Pressure</span>
-                <Badge variant={data?.eventQueue.backPressure ? "destructive" : "secondary"}>
-                  {data?.eventQueue.backPressure ? "ACTIVE" : "Normal"}
+                <Badge variant={data?.eventQueue?.backPressure ? "destructive" : "secondary"}>
+                  {data?.eventQueue?.backPressure ? "ACTIVE" : "Normal"}
                 </Badge>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-sm font-medium">Circuit Breaker</span>
-                <Badge variant={data?.eventQueue.circuitBreakerOpen ? "destructive" : "secondary"}>
-                  {data?.eventQueue.circuitBreakerOpen ? "OPEN" : "Closed"}
+                <Badge variant={data?.eventQueue?.circuitBreakerOpen ? "destructive" : "secondary"}>
+                  {data?.eventQueue?.circuitBreakerOpen ? "OPEN" : "Closed"}
                 </Badge>
               </div>
 
@@ -389,40 +389,40 @@ export default function ObservabilityPage() {
                 <div>
                   <div className="flex justify-between text-sm mb-1">
                     <span className="text-red-600 font-medium">Critical</span>
-                    <span>{formatNumber(data?.eventQueue.queueDepth.critical || 0)}</span>
+                    <span>{formatNumber(data?.eventQueue?.queueDepth?.critical || 0)}</span>
                   </div>
                   <Progress 
-                    value={Math.min(100, (data?.eventQueue.queueDepth.critical || 0) / 1000 * 100)} 
+                    value={Math.min(100, (data?.eventQueue?.queueDepth?.critical || 0) / 1000 * 100)} 
                     className="h-2"
                   />
                 </div>
                 <div>
                   <div className="flex justify-between text-sm mb-1">
                     <span className="text-orange-600 font-medium">High</span>
-                    <span>{formatNumber(data?.eventQueue.queueDepth.high || 0)}</span>
+                    <span>{formatNumber(data?.eventQueue?.queueDepth?.high || 0)}</span>
                   </div>
                   <Progress 
-                    value={Math.min(100, (data?.eventQueue.queueDepth.high || 0) / 2500 * 100)} 
+                    value={Math.min(100, (data?.eventQueue?.queueDepth?.high || 0) / 2500 * 100)} 
                     className="h-2"
                   />
                 </div>
                 <div>
                   <div className="flex justify-between text-sm mb-1">
                     <span className="text-yellow-600 font-medium">Medium</span>
-                    <span>{formatNumber(data?.eventQueue.queueDepth.medium || 0)}</span>
+                    <span>{formatNumber(data?.eventQueue?.queueDepth?.medium || 0)}</span>
                   </div>
                   <Progress 
-                    value={Math.min(100, (data?.eventQueue.queueDepth.medium || 0) / 5000 * 100)} 
+                    value={Math.min(100, (data?.eventQueue?.queueDepth?.medium || 0) / 5000 * 100)} 
                     className="h-2"
                   />
                 </div>
                 <div>
                   <div className="flex justify-between text-sm mb-1">
                     <span className="text-blue-600 font-medium">Low</span>
-                    <span>{formatNumber(data?.eventQueue.queueDepth.low || 0)}</span>
+                    <span>{formatNumber(data?.eventQueue?.queueDepth?.low || 0)}</span>
                   </div>
                   <Progress 
-                    value={Math.min(100, (data?.eventQueue.queueDepth.low || 0) / 10000 * 100)} 
+                    value={Math.min(100, (data?.eventQueue?.queueDepth?.low || 0) / 10000 * 100)} 
                     className="h-2"
                   />
                 </div>
@@ -431,17 +431,17 @@ export default function ObservabilityPage() {
               <div className="pt-4 border-t space-y-2">
                 <div className="flex justify-between text-sm">
                   <span>Avg Processing Time</span>
-                  <span className="font-medium">{data?.eventQueue.avgProcessingTime?.toFixed(0) || 0}ms</span>
+                  <span className="font-medium">{data?.eventQueue?.avgProcessingTime?.toFixed(0) || 0}ms</span>
                 </div>
                 <div className="flex justify-between text-sm">
                   <span>Failed Events</span>
-                  <span className="font-medium text-red-600">{formatNumber(data?.eventQueue.totalFailed || 0)}</span>
+                  <span className="font-medium text-red-600">{formatNumber(data?.eventQueue?.totalFailed || 0)}</span>
                 </div>
                 <div className="flex justify-between text-sm items-center">
                   <span>Dead Letter Queue</span>
                   <div className="flex items-center gap-2">
-                    <span className="font-medium">{formatNumber(data?.eventQueue.deadLetterSize || 0)}</span>
-                    {(data?.eventQueue.deadLetterSize || 0) > 0 && (
+                    <span className="font-medium">{formatNumber(data?.eventQueue?.deadLetterSize || 0)}</span>
+                    {(data?.eventQueue?.deadLetterSize || 0) > 0 && (
                       <Button size="sm" variant="outline" onClick={handleRetryDeadLetter}>
                         Retry All
                       </Button>
@@ -551,33 +551,33 @@ export default function ObservabilityPage() {
             <CardContent className="space-y-4">
               <div className="grid grid-cols-2 gap-4">
                 <div className="text-center p-3 bg-gray-100 dark:bg-gray-800 rounded-lg">
-                  <div className="text-2xl font-bold">{formatNumber(data?.aiModels.totalRequests || 0)}</div>
+                  <div className="text-2xl font-bold">{formatNumber(data?.aiModels?.totalRequests || 0)}</div>
                   <div className="text-xs text-muted-foreground">Total Requests</div>
                 </div>
                 <div className="text-center p-3 bg-gray-100 dark:bg-gray-800 rounded-lg">
-                  <div className="text-2xl font-bold">{data?.aiModels.avgLatency || 0}ms</div>
+                  <div className="text-2xl font-bold">{data?.aiModels?.avgLatency || 0}ms</div>
                   <div className="text-xs text-muted-foreground">Avg Latency</div>
                 </div>
                 <div className="text-center p-3 bg-gray-100 dark:bg-gray-800 rounded-lg">
-                  <div className="text-2xl font-bold">{formatNumber(data?.aiModels.totalTokens || 0)}</div>
+                  <div className="text-2xl font-bold">{formatNumber(data?.aiModels?.totalTokens || 0)}</div>
                   <div className="text-xs text-muted-foreground">Tokens Used</div>
                 </div>
                 <div className="text-center p-3 bg-gray-100 dark:bg-gray-800 rounded-lg">
-                  <div className="text-2xl font-bold">{data?.aiModels.queueDepth || 0}</div>
+                  <div className="text-2xl font-bold">{data?.aiModels?.queueDepth || 0}</div>
                   <div className="text-xs text-muted-foreground">Queue Depth</div>
                 </div>
               </div>
 
               <div className="flex items-center justify-between pt-2">
                 <span className="text-sm font-medium">Circuit Breakers Open</span>
-                <Badge variant={data?.aiModels.circuitBreakersOpen ? "destructive" : "secondary"}>
-                  {data?.aiModels.circuitBreakersOpen || 0}
+                <Badge variant={data?.aiModels?.circuitBreakersOpen ? "destructive" : "secondary"}>
+                  {data?.aiModels?.circuitBreakersOpen || 0}
                 </Badge>
               </div>
 
               <div className="space-y-2 pt-2">
                 <h4 className="text-sm font-medium">Model Status</h4>
-                {data?.aiModels.models && data.aiModels.models.length > 0 ? (
+                {data?.aiModels?.models && data.aiModels.models.length > 0 ? (
                   data.aiModels.models.map((model) => (
                     <div 
                       key={model.id} 
@@ -799,18 +799,18 @@ export default function ObservabilityPage() {
                 <div className="flex justify-between text-sm mb-2">
                   <span>Memory Usage</span>
                   <span className="font-medium">
-                    {data?.system.memoryMB}MB / {data?.system.memoryMaxMB}MB
+                    {data?.system?.memoryMB}MB / {data?.system?.memoryMaxMB}MB
                   </span>
                 </div>
                 <Progress 
-                  value={((data?.system.memoryMB || 0) / (data?.system.memoryMaxMB || 1)) * 100} 
+                  value={((data?.system?.memoryMB || 0) / (data?.system?.memoryMaxMB || 1)) * 100} 
                   className="h-3"
                 />
               </div>
               <div className="text-center">
                 <div className="text-sm text-muted-foreground">System Uptime</div>
                 <div className="text-2xl font-bold mt-1">
-                  {formatUptime(data?.system.uptime || 0)}
+                  {formatUptime(data?.system?.uptime || 0)}
                 </div>
               </div>
               <div className="text-center">

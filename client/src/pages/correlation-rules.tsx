@@ -16,6 +16,7 @@ import {
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
+import { copyText } from "@/lib/copyText";
 import {
   Plus,
   Search,
@@ -445,7 +446,7 @@ export default function CorrelationRules() {
   };
 
   const copyToClipboard = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
+    copyText(text);
     setCopiedExample(id);
     setTimeout(() => setCopiedExample(null), 2000);
   };

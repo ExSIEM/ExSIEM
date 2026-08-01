@@ -17,6 +17,7 @@ import InsightsPanel from "@/components/InsightsPanel";
 import ReportGenerator from "@/components/ReportGenerator";
 import MetricsCard from "@/components/MetricsCard";
 import { useState, useEffect, useMemo } from "react";
+import { copyText } from "@/lib/copyText";
 import type { SystemMetrics, AiModelStatus } from "@shared/schema";
 import {
   SecurityGauge,
@@ -704,7 +705,7 @@ function ThreatDetailView({ threat }: { threat: ThreatEvent }) {
   const [activeTab, setActiveTab] = useState("overview");
   
   const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
+    void copyText(text);
   };
   
   const getIOCIcon = (type: string) => {
@@ -950,6 +951,69 @@ export default function Dashboard() {
     refetchInterval: 60000,
   });
 
+  // Chart data transforms, memoized so the chart components keep a stable data
+  // identity between renders and only update when the stats refetch.
+  const threatTrendData = useMemo(
+    () =>
+      dashboardStats?.recentOffenses?.length
+        ? dashboardStats.recentOffenses.map((offense: any) => ({
+            date: offense.createdAt && !isNaN(new Date(offense.createdAt).getTime()) ? new Date(offense.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : "—",
+            threats: 1,
+            resolved: offense.status === 'resolved' || offense.status === 'closed' ? 1 : 0,
+            pending: offense.status === 'open' || offense.status === 'investigating' ? 1 : 0
+          }))
+        : [],
+    [dashboardStats]
+  );
+  const threatRadarData = useMemo(
+    () =>
+      dashboardStats?.attackPatterns
+        ? Object.entries(dashboardStats.attackPatterns).slice(0, 6).map(([category, count]) => ({
+            category,
+            current: count as number,
+            previous: 0
+          }))
+        : [],
+    [dashboardStats]
+  );
+  const severityDonutData = useMemo(
+    () =>
+      dashboardStats?.severityDistribution
+        ? [
+            { severity: "critical", count: dashboardStats.severityDistribution.critical },
+            { severity: "high", count: dashboardStats.severityDistribution.high },
+            { severity: "medium", count: dashboardStats.severityDistribution.medium },
+            { severity: "low", count: dashboardStats.severityDistribution.low },
+          ]
+        : [],
+    [dashboardStats]
+  );
+  const attackVectorData = useMemo(
+    () =>
+      dashboardStats?.attackPatterns
+        ? Object.entries(dashboardStats.attackPatterns).slice(0, 5).map(([vector, count]) => ({
+            vector,
+            count: count as number,
+            change: 0
+          }))
+        : [],
+    [dashboardStats]
+  );
+  const threatTimelineEvents = useMemo(
+    () =>
+      dashboardStats?.recentOffenses
+        ? dashboardStats.recentOffenses.slice(0, 5).map((offense: any, index: number) => ({
+            id: offense.id?.toString() || index.toString(),
+            timestamp: new Date(offense.createdAt),
+            type: offense.category || 'alert',
+            severity: offense.severity || 'medium',
+            title: offense.name || 'Security Event',
+            description: offense.description || 'Security event detected'
+          }))
+        : [],
+    [dashboardStats]
+  );
+
   // Only a dashboard-stats failure is fatal. /api/metrics is admin-only (global,
   // non-tenant-scoped platform metrics), so an analyst — who this page admits —
   // always gets a 403 there; making that fatal turned the whole dashboard into an
@@ -1160,26 +1224,13 @@ export default function Dashboard() {
 
             {/* Trend Chart and Radar */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-              <ThreatTrendChart 
-                data={dashboardStats?.recentOffenses?.length ? 
-                  dashboardStats.recentOffenses.map((offense: any) => ({
-                    date: offense.createdAt && !isNaN(new Date(offense.createdAt).getTime()) ? new Date(offense.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : "—",
-                    threats: 1,
-                    resolved: offense.status === 'resolved' || offense.status === 'closed' ? 1 : 0,
-                    pending: offense.status === 'open' || offense.status === 'investigating' ? 1 : 0
-                  })) : []
-                }
+              <ThreatTrendChart
+                data={threatTrendData}
                 title="Recent Threat Activity"
                 height={280}
               />
-              <ThreatRadarChart 
-                data={dashboardStats?.attackPatterns ? 
-                  Object.entries(dashboardStats.attackPatterns).slice(0, 6).map(([category, count]) => ({
-                    category,
-                    current: count as number,
-                    previous: 0
-                  })) : []
-                }
+              <ThreatRadarChart
+                data={threatRadarData}
                 title="Threat Category Comparison"
               />
             </div>
@@ -1192,40 +1243,20 @@ export default function Dashboard() {
                   title="Weekly Threat Activity Heatmap"
                 />
               </div>
-              <SeverityDonut 
-                data={dashboardStats?.severityDistribution ? [
-                  { severity: "critical", count: dashboardStats.severityDistribution.critical },
-                  { severity: "high", count: dashboardStats.severityDistribution.high },
-                  { severity: "medium", count: dashboardStats.severityDistribution.medium },
-                  { severity: "low", count: dashboardStats.severityDistribution.low },
-                ] : []}
+              <SeverityDonut
+                data={severityDonutData}
                 title="Alert Severity Distribution"
               />
             </div>
 
             {/* Attack Vectors and Timeline - Using Real Data */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <AttackVectorChart 
-                data={dashboardStats?.attackPatterns ? 
-                  Object.entries(dashboardStats.attackPatterns).slice(0, 5).map(([vector, count]) => ({
-                    vector,
-                    count: count as number,
-                    change: 0
-                  })) : []
-                }
+              <AttackVectorChart
+                data={attackVectorData}
                 title="Top Attack Vectors"
               />
-              <ThreatTimeline 
-                events={dashboardStats?.recentOffenses ? 
-                  dashboardStats.recentOffenses.slice(0, 5).map((offense: any, index: number) => ({
-                    id: offense.id?.toString() || index.toString(),
-                    timestamp: new Date(offense.createdAt),
-                    type: offense.category || 'alert',
-                    severity: offense.severity || 'medium',
-                    title: offense.name || 'Security Event',
-                    description: offense.description || 'Security event detected'
-                  })) : []
-                }
+              <ThreatTimeline
+                events={threatTimelineEvents}
                 title="Recent Threat Timeline"
                 maxItems={5}
               />

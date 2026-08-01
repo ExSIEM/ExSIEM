@@ -228,10 +228,17 @@ export const getQueryFn: <T>(options: {
     }
 
     await throwIfResNotOk(res);
-    // Guard against non-JSON responses (e.g., HTML 404 from SPA fallback)
+    // A 2xx with a non-JSON body on an API GET is a misrouted response — the
+    // SPA HTML fallback answering an /api path, a captive portal, a proxy error
+    // page. This used to return null, which flowed to components as "success"
+    // data — and `data: x = []` destructuring defaults do NOT apply to null, so
+    // 100+ call sites doing `x.map(...)` crashed to the error boundary (or, for
+    // AppShell, a white screen). Throwing instead puts the query in a visible,
+    // retryable error state and keeps `data` undefined so defaults apply.
     const contentType = res.headers.get("content-type");
     if (!contentType || !contentType.includes("application/json")) {
-      return null;
+      if (res.status === 204) return null; // genuine no-content success
+      throw new Error("The server returned an unexpected response. Please try again.");
     }
     return await res.json();
   };

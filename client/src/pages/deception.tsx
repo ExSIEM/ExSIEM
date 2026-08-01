@@ -14,6 +14,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { useWebSocket } from "@/hooks/use-websocket";
 import { apiJson } from "@/lib/queryClient";
+import { copyText } from "@/lib/copyText";
+import { coalesce } from "@/lib/coalesce";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import {
   Shield,
@@ -270,19 +272,27 @@ export default function DeceptionPage() {
 
   // ── Real-time WebSocket ──────────────────────────────────────────────────────
 
+  // Coalesced: honeypots are precisely what automated scanners hammer — a bot
+  // probing a trapped endpoint tens of times per second used to fire 4 refetches
+  // and a toast PER HIT, turning the page into a refetch storm mid-attack.
   useEffect(() => {
-    const unsub = subscribe("deception_trigger", (data: any) => {
+    const lastHit = { current: null as any };
+    const flush = coalesce((n) => {
+      const d = lastHit.current;
       toast({
-        title: "Honeypot Triggered!",
-        description: `Trap "${data.honeypotName}" hit from ${data.sourceIp}`,
+        title: n === 1 ? "Honeypot Triggered!" : `${n} Honeypot Hits!`,
+        description: n === 1
+          ? `Trap "${d?.honeypotName}" hit from ${d?.sourceIp}`
+          : `Latest: trap "${d?.honeypotName}" from ${d?.sourceIp}`,
         variant: "destructive",
       });
       queryClient.invalidateQueries({ queryKey: ["/api/deception/honeypots"] });
       queryClient.invalidateQueries({ queryKey: ["/api/deception/events"] });
       queryClient.invalidateQueries({ queryKey: ["/api/deception/stats"] });
       queryClient.invalidateQueries({ queryKey: ["/api/deception/attacker-intel"] });
-    });
-    return () => unsub();
+    }, 3000);
+    const unsub = subscribe("deception_trigger", (data: any) => { lastHit.current = data; flush(); });
+    return () => { unsub(); flush.cancel(); };
   }, [subscribe, toast, queryClient]);
 
   // ── Mutations ────────────────────────────────────────────────────────────────
@@ -382,7 +392,8 @@ export default function DeceptionPage() {
   }
 
   function handleCopyToken(value: string, id: string) {
-    navigator.clipboard.writeText(value).then(() => {
+    copyText(value).then((ok) => {
+      if (!ok) return;
       setCopiedToken(id);
       toast({ title: "Copied!", description: "Token copied to clipboard." });
       setTimeout(() => setCopiedToken(null), 2000);
@@ -1240,7 +1251,7 @@ export default function DeceptionPage() {
                                   size="sm"
                                   className="h-7 text-xs border-red-300 text-red-700 hover:bg-red-50 dark:border-red-700 dark:text-red-400"
                                   onClick={() => {
-                                    navigator.clipboard.writeText(intel.sourceIp || "");
+                                    copyText(intel.sourceIp || "");
                                     toast({
                                       title: "IP Copied",
                                       description: `${intel.sourceIp} copied — add to your firewall blocklist.`,

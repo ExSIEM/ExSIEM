@@ -13,6 +13,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { useWebSocket } from "@/hooks/use-websocket";
 import { apiJson, apiRequest } from "@/lib/queryClient";
+import { coalesce } from "@/lib/coalesce";
 import { 
   AlertTriangle, 
   ArrowLeft, 
@@ -471,18 +472,32 @@ export default function OffensesPage() {
   const queryClient = useQueryClient();
   const { subscribe } = useWebSocket();
 
-  // Subscribe to real-time offense + attack chain events
+  // Subscribe to real-time offense + attack chain events. Coalesced so an
+  // event burst (correlation engine catching up, mass rule match) doesn't fire
+  // a refetch + toast per event.
   useEffect(() => {
-    const unsubOffense = subscribe("offense_created", (data: any) => {
+    const lastOffense = { current: null as any };
+    const flushOffenses = coalesce((n) => {
       queryClient.invalidateQueries({ queryKey: ["/api/offenses"] });
       queryClient.invalidateQueries({ queryKey: ["/api/offenses/counts"] });
-      toast({ title: `New Offense: ${data.title || "Offense"}`, description: `Severity: ${data.severity || "unknown"}` });
-    });
-    const unsubChain = subscribe("attack_chain_discovered", (data: any) => {
+      const d = lastOffense.current;
+      toast({
+        title: n === 1 ? `New Offense: ${d?.title || "Offense"}` : `${n} new offenses`,
+        description: n === 1 ? `Severity: ${d?.severity || "unknown"}` : undefined,
+      });
+    }, 3000);
+    const lastChain = { current: null as any };
+    const flushChains = coalesce((n) => {
       queryClient.invalidateQueries({ queryKey: ["/api/attack-paths"] });
-      toast({ title: "Attack Chain Discovered", description: `${data.events || 0} events, root cause: ${data.rootCause || "unknown"}` });
-    });
-    return () => { unsubOffense(); unsubChain(); };
+      const d = lastChain.current;
+      toast({
+        title: n === 1 ? "Attack Chain Discovered" : `${n} attack chains discovered`,
+        description: n === 1 ? `${d?.events || 0} events, root cause: ${d?.rootCause || "unknown"}` : undefined,
+      });
+    }, 3000);
+    const unsubOffense = subscribe("offense_created", (data: any) => { lastOffense.current = data; flushOffenses(); });
+    const unsubChain = subscribe("attack_chain_discovered", (data: any) => { lastChain.current = data; flushChains(); });
+    return () => { unsubOffense(); unsubChain(); flushOffenses.cancel(); flushChains.cancel(); };
   }, [subscribe, queryClient, toast]);
 
   // New offense form state

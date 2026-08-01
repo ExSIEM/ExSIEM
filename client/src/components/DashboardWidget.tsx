@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -76,6 +76,10 @@ const MITRE_TACTICS = [
   "Impact",
 ];
 
+const MITRE_TACTIC_KEYWORDS = MITRE_TACTICS.map(
+  (tactic) => tactic.toLowerCase().replace(" & ", " ").split(" ")[0],
+);
+
 // ─── New Widget type renderers ────────────────────────────────────────────────
 
 function MetricCardWidget({ config }: { config: any }) {
@@ -147,6 +151,33 @@ function AlertTrendWidget({ config }: { config: any }) {
     select: (data) => (Array.isArray(data) ? data : []),
   });
 
+  const { chartData, seriesKeys } = useMemo(() => {
+    const now = new Date();
+    const dateMap: Record<string, Record<string, number>> = {};
+    for (let i = days - 1; i >= 0; i--) {
+      const d = new Date(now);
+      d.setDate(d.getDate() - i);
+      const key = d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+      dateMap[key] = {};
+    }
+
+    const keys = new Set<string>();
+    (offensesRaw || []).forEach((o: any) => {
+      const date = new Date(o.createdAt);
+      const dayKey = date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+      if (!dateMap[dayKey]) return;
+      const groupKey =
+        groupBy === "severity" ? (o.severity || "unknown") : (o.category || "unknown");
+      keys.add(groupKey);
+      dateMap[dayKey][groupKey] = (dateMap[dayKey][groupKey] || 0) + 1;
+    });
+
+    return {
+      chartData: Object.entries(dateMap).map(([date, counts]) => ({ date, ...counts })),
+      seriesKeys: Array.from(keys).slice(0, 5),
+    };
+  }, [offensesRaw, days, groupBy]);
+
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-full text-muted-foreground" data-testid="trend-loading">
@@ -162,29 +193,6 @@ function AlertTrendWidget({ config }: { config: any }) {
       </div>
     );
   }
-
-  const now = new Date();
-  const dateMap: Record<string, Record<string, number>> = {};
-  for (let i = days - 1; i >= 0; i--) {
-    const d = new Date(now);
-    d.setDate(d.getDate() - i);
-    const key = d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-    dateMap[key] = {};
-  }
-
-  const keys = new Set<string>();
-  offensesRaw.forEach((o: any) => {
-    const date = new Date(o.createdAt);
-    const dayKey = date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-    if (!dateMap[dayKey]) return;
-    const groupKey =
-      groupBy === "severity" ? (o.severity || "unknown") : (o.category || "unknown");
-    keys.add(groupKey);
-    dateMap[dayKey][groupKey] = (dateMap[dayKey][groupKey] || 0) + 1;
-  });
-
-  const chartData = Object.entries(dateMap).map(([date, counts]) => ({ date, ...counts }));
-  const seriesKeys = Array.from(keys).slice(0, 5);
 
   return (
     <div className="h-full p-1" data-testid="alert-trend-content">
@@ -341,16 +349,24 @@ function CategoryDonutWidget() {
 
 function RecentAlertsWidget({ config }: { config: any }) {
   const limit: number = parseInt(config.limit) || 5;
-  // config.severity is an ARRAY (WidgetConfigurationModal). The old `=== severityFilter`
-  // string compare against an array never matched, so the widget always showed zero
-  // alerts. Empty array = no filter (show all); otherwise keep alerts whose severity is
-  // in the selected set.
-  const severityFilter: string[] = Array.isArray(config.severity) ? config.severity : [];
 
   const { data: offensesRaw, isLoading } = useQuery<any[]>({
     queryKey: ["/api/offenses"],
     select: (data) => (Array.isArray(data) ? data : []),
   });
+
+  const alerts = useMemo(() => {
+    // config.severity is an ARRAY (WidgetConfigurationModal). The old `=== severityFilter`
+    // string compare against an array never matched, so the widget always showed zero
+    // alerts. Empty array = no filter (show all); otherwise keep alerts whose severity is
+    // in the selected set.
+    const severityFilter: string[] = Array.isArray(config.severity) ? config.severity : [];
+    let filtered = offensesRaw || [];
+    if (severityFilter.length > 0) {
+      filtered = filtered.filter((o: any) => severityFilter.includes(o.severity));
+    }
+    return filtered.slice(0, limit);
+  }, [offensesRaw, config.severity, limit]);
 
   if (isLoading) {
     return (
@@ -359,12 +375,6 @@ function RecentAlertsWidget({ config }: { config: any }) {
       </div>
     );
   }
-
-  let filtered = offensesRaw || [];
-  if (severityFilter.length > 0) {
-    filtered = filtered.filter((o: any) => severityFilter.includes(o.severity));
-  }
-  const alerts = filtered.slice(0, limit);
 
   if (alerts.length === 0) {
     return (
@@ -411,6 +421,21 @@ function MitreCoverageWidget() {
     select: (data) => (Array.isArray(data) ? data : []),
   });
 
+  const tacticCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    MITRE_TACTICS.forEach((t) => { counts[t] = 0; });
+
+    (offensesRaw || []).forEach((o: any) => {
+      const text = `${o.category || ""} ${o.description || ""} ${o.name || ""}`.toLowerCase();
+      MITRE_TACTIC_KEYWORDS.forEach((kw, i) => {
+        if (text.includes(kw)) {
+          counts[MITRE_TACTICS[i]] += 1;
+        }
+      });
+    });
+    return counts;
+  }, [offensesRaw]);
+
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-full text-muted-foreground">
@@ -418,19 +443,6 @@ function MitreCoverageWidget() {
       </div>
     );
   }
-
-  const tacticCounts: Record<string, number> = {};
-  MITRE_TACTICS.forEach((t) => { tacticCounts[t] = 0; });
-
-  (offensesRaw || []).forEach((o: any) => {
-    const text = `${o.category || ""} ${o.description || ""} ${o.name || ""}`.toLowerCase();
-    MITRE_TACTICS.forEach((tactic) => {
-      const kw = tactic.toLowerCase().replace(" & ", " ").split(" ")[0];
-      if (text.includes(kw)) {
-        tacticCounts[tactic] = (tacticCounts[tactic] || 0) + 1;
-      }
-    });
-  });
 
   const maxCount = Math.max(...Object.values(tacticCounts), 1);
 
@@ -694,20 +706,23 @@ function TrendIndicatorWidget({ config }: { config: any }) {
     select: (data) => (Array.isArray(data) ? data : []),
   });
 
-  if (isLoading) return <WidgetLoading />;
+  const { cur, prev, delta, pct } = useMemo(() => {
+    const now = Date.now();
+    const dayMs = 24 * 3600_000;
+    let cur = 0;
+    let prev = 0;
+    (offenses || []).forEach((o: any) => {
+      const t = new Date(o.createdAt).getTime();
+      if (isNaN(t)) return;
+      if (t >= now - dayMs) cur++;
+      else if (t >= now - 2 * dayMs) prev++;
+    });
+    const delta = cur - prev;
+    const pct = prev === 0 ? (cur > 0 ? 100 : 0) : Math.round((delta / prev) * 100);
+    return { cur, prev, delta, pct };
+  }, [offenses]);
 
-  const now = Date.now();
-  const dayMs = 24 * 3600_000;
-  let cur = 0;
-  let prev = 0;
-  (offenses || []).forEach((o: any) => {
-    const t = new Date(o.createdAt).getTime();
-    if (isNaN(t)) return;
-    if (t >= now - dayMs) cur++;
-    else if (t >= now - 2 * dayMs) prev++;
-  });
-  const delta = cur - prev;
-  const pct = prev === 0 ? (cur > 0 ? 100 : 0) : Math.round((delta / prev) * 100);
+  if (isLoading) return <WidgetLoading />;
   const up = delta > 0;
   // For offense volume, an upward trend is the bad direction.
   const color = delta === 0 ? "text-muted-foreground" : up ? "text-red-600" : "text-green-600";
@@ -852,7 +867,7 @@ function renderLegacyContent(widget: DashboardWidgetData, widgetData: any) {
       return (
         <div className="h-full overflow-auto" data-testid="recent-threats-content">
           <div className="space-y-2 p-2">
-            {widgetData.slice(0, widget.configuration.limit || 10).map((t: any, i: number) => (
+            {widgetData.slice(0, widget.configuration?.limit || 10).map((t: any, i: number) => (
               <div key={t.id || i} className="flex items-center justify-between p-2 border rounded">
                 <div className="flex-1 min-w-0">
                   <div className="font-medium text-sm truncate">{t.title}</div>
@@ -871,7 +886,7 @@ function renderLegacyContent(widget: DashboardWidgetData, widgetData: any) {
       return (
         <div className="h-full overflow-auto" data-testid="security-logs-content">
           <div className="space-y-1 p-2">
-            {widgetData.slice(0, widget.configuration.limit || 20).map((log: any, i: number) => (
+            {widgetData.slice(0, widget.configuration?.limit || 20).map((log: any, i: number) => (
               <div key={log.id || i} className="flex items-center gap-2 p-1 text-xs border-b">
                 <div className="text-muted-foreground">
                   {(log.timestamp || log.createdAt) && !isNaN(new Date(log.timestamp || log.createdAt).getTime()) ? new Date(log.timestamp || log.createdAt).toLocaleTimeString() : "—"}
@@ -907,29 +922,34 @@ export function DashboardWidget({
   onEdit,
   onDelete,
 }: DashboardWidgetProps) {
-  const [lastRefresh, setLastRefresh] = useState(new Date());
   const [refreshKey, setRefreshKey] = useState(0);
 
   const isNewType = NEW_WIDGET_TYPES.has(widget.widgetType);
+
+  // configuration is a raw jsonb column typed `any` — a null/non-object value on
+  // one widget would otherwise throw on `.limit` etc. and crash the whole
+  // dashboard render.
+  const cfg = widget.configuration ?? {};
 
   const {
     data: widgetData,
     isLoading,
     error,
     refetch,
+    dataUpdatedAt,
   } = useQuery({
     // The queryFn builds the request URL from configuration.limit/severity/timeRange,
     // so those MUST be in the key — otherwise editing a widget's config (which
     // refetches the widgets list and re-renders with the new configuration but the
     // same widget.id) leaves the data query key unchanged and React Query serves the
     // previous filter's cached data for up to the 5-min default staleTime.
-    queryKey: [`/api/dashboard-data/${widget.dataSource}`, widget.id, widget.configuration.limit, Array.isArray(widget.configuration.severity) ? widget.configuration.severity.join(",") : widget.configuration.severity, widget.configuration.timeRange, refreshKey],
+    queryKey: [`/api/dashboard-data/${widget.dataSource}`, widget.id, cfg.limit, Array.isArray(cfg.severity) ? cfg.severity.join(",") : cfg.severity, cfg.timeRange, refreshKey],
     queryFn: () => {
       const params = new URLSearchParams();
-      if (widget.configuration.limit) params.append("limit", widget.configuration.limit.toString());
-      if (widget.configuration.severity?.length > 0)
-        params.append("severity", widget.configuration.severity.join(","));
-      if (widget.configuration.timeRange) params.append("timeRange", widget.configuration.timeRange);
+      if (cfg.limit) params.append("limit", cfg.limit.toString());
+      if (cfg.severity?.length > 0)
+        params.append("severity", cfg.severity.join(","));
+      if (cfg.timeRange) params.append("timeRange", cfg.timeRange);
       const url = `/api/dashboard-data/${widget.dataSource}${params.toString() ? "?" + params.toString() : ""}`;
       return fetch(url, { credentials: "include" }).then((r) => {
         if (!r.ok) throw new Error(`API error ${r.status}`);
@@ -938,51 +958,43 @@ export function DashboardWidget({
     },
     enabled: widget.isVisible && !isNewType,
     refetchInterval:
-      !isNewType && widget.configuration.autoRefresh ? widget.refreshInterval * 1000 : false,
+      !isNewType && cfg.autoRefresh ? widget.refreshInterval * 1000 : false,
   });
 
   const handleRefresh = () => {
     setRefreshKey((p) => p + 1);
-    setLastRefresh(new Date());
     if (!isNewType) refetch();
   };
-
-  useEffect(() => {
-    if (widget.configuration.autoRefresh) {
-      const interval = setInterval(() => setLastRefresh(new Date()), widget.refreshInterval * 1000);
-      return () => clearInterval(interval);
-    }
-  }, [widget.refreshInterval, widget.configuration.autoRefresh]);
 
   const renderContent = () => {
     // New dedicated widget types
     switch (widget.widgetType) {
       case "metric_card":
-        return <MetricCardWidget config={widget.configuration} />;
+        return <MetricCardWidget config={cfg} />;
       case "alert_trend_chart":
-        return <AlertTrendWidget config={widget.configuration} />;
+        return <AlertTrendWidget config={cfg} />;
       case "top_sources_bar_chart":
-        return <TopSourcesWidget config={widget.configuration} />;
+        return <TopSourcesWidget config={cfg} />;
       case "category_donut_chart":
         return <CategoryDonutWidget />;
       case "recent_alerts_list":
-        return <RecentAlertsWidget config={widget.configuration} />;
+        return <RecentAlertsWidget config={cfg} />;
       case "mitre_coverage_heatmap":
         return <MitreCoverageWidget />;
       case "active-sessions-metric":
-        return <ActiveSessionsWidget config={widget.configuration} />;
+        return <ActiveSessionsWidget config={cfg} />;
       case "attack-vectors-chart":
-        return <AttackVectorsWidget config={widget.configuration} />;
+        return <AttackVectorsWidget config={cfg} />;
       case "network-activity-chart":
         return <NetworkActivityWidget />;
       case "top-ips-table":
-        return <TopIpsWidget config={widget.configuration} />;
+        return <TopIpsWidget config={cfg} />;
       case "threat-map":
         return <ThreatMapWidget />;
       case "security-posture":
         return <SecurityPostureWidget />;
       case "trend-indicator":
-        return <TrendIndicatorWidget config={widget.configuration} />;
+        return <TrendIndicatorWidget config={cfg} />;
       default:
         break;
     }
@@ -1063,9 +1075,9 @@ export function DashboardWidget({
             </Button>
           </div>
         </div>
-        {widget.configuration.autoRefresh && (
+        {cfg.autoRefresh && dataUpdatedAt > 0 && (
           <div className="text-xs text-muted-foreground">
-            Updated: {lastRefresh.toLocaleTimeString()}
+            Updated: {new Date(dataUpdatedAt).toLocaleTimeString()}
           </div>
         )}
       </CardHeader>

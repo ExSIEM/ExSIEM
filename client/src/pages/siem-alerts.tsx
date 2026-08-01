@@ -1,5 +1,6 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
+import { coalesce } from "@/lib/coalesce";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -233,17 +234,27 @@ export default function SIEMAlerts() {
     setSelectedAlertIds(next);
   };
 
-  // Subscribe to real-time alert events via WebSocket
+  // Subscribe to real-time alert events via WebSocket. Invalidations and toasts
+  // are coalesced: an alert storm delivers tens of events per second, and
+  // refetching the 200-row list + firing a toast PER EVENT turned this page into
+  // a network/render storm exactly when the operator most needs it.
   useEffect(() => {
-    const unsubAlert = subscribe("alert_created", (data: any) => {
+    const lastAlert = { current: null as any };
+    const flushAlerts = coalesce((n) => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'], exact: false });
       queryClient.invalidateQueries({ queryKey: ['/api/siem/metrics/realtime'] });
-      toast({ title: `New Alert: ${data.title || "Alert"}`, description: data.severity ? `Severity: ${data.severity}` : undefined });
-    });
-    const unsubOffense = subscribe("offense_created", () => {
+      const d = lastAlert.current;
+      toast({
+        title: n === 1 ? `New Alert: ${d?.title || "Alert"}` : `${n} new alerts`,
+        description: n === 1 && d?.severity ? `Severity: ${d.severity}` : undefined,
+      });
+    }, 3000);
+    const flushOffenses = coalesce(() => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'], exact: false });
-    });
-    return () => { unsubAlert(); unsubOffense(); };
+    }, 3000);
+    const unsubAlert = subscribe("alert_created", (data: any) => { lastAlert.current = data; flushAlerts(); });
+    const unsubOffense = subscribe("offense_created", () => flushOffenses());
+    return () => { unsubAlert(); unsubOffense(); flushAlerts.cancel(); flushOffenses.cancel(); };
   }, [subscribe, queryClient, toast]);
 
   const alertQueryParams = new URLSearchParams({ limit: "200" });
@@ -306,19 +317,28 @@ export default function SIEMAlerts() {
     }
   });
 
-  const safeAlerts = Array.isArray(alerts) ? alerts : [];
-  
-  const filteredAlerts = safeAlerts.filter((alert: Alert) => {
-    const matchesSearch = (alert?.title || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-                         (alert?.description || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-                         (alert?.source || '').toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesStatus = statusFilter === "all" || alert?.status === statusFilter;
-    const matchesSeverity = severityFilter === "all" || alert?.severity === severityFilter;
-    return matchesSearch && matchesStatus && matchesSeverity;
-  });
+  const safeAlerts = useMemo(() => (Array.isArray(alerts) ? alerts : []), [alerts]);
 
-  const openAlerts = safeAlerts.filter((a: Alert) => !['resolved', 'closed', 'false_positive'].includes(a?.status || ''));
-  const criticalAlerts = safeAlerts.filter((a: Alert) => a?.severity === 'critical' && a?.status === 'new');
+  const filteredAlerts = useMemo(() => {
+    const q = searchQuery.toLowerCase();
+    return safeAlerts.filter((alert: Alert) => {
+      const matchesSearch = (alert?.title || '').toLowerCase().includes(q) ||
+                           (alert?.description || '').toLowerCase().includes(q) ||
+                           (alert?.source || '').toLowerCase().includes(q);
+      const matchesStatus = statusFilter === "all" || alert?.status === statusFilter;
+      const matchesSeverity = severityFilter === "all" || alert?.severity === severityFilter;
+      return matchesSearch && matchesStatus && matchesSeverity;
+    });
+  }, [safeAlerts, searchQuery, statusFilter, severityFilter]);
+
+  const openAlerts = useMemo(
+    () => safeAlerts.filter((a: Alert) => !['resolved', 'closed', 'false_positive'].includes(a?.status || '')),
+    [safeAlerts]
+  );
+  const criticalAlerts = useMemo(
+    () => safeAlerts.filter((a: Alert) => a?.severity === 'critical' && a?.status === 'new'),
+    [safeAlerts]
+  );
 
   // KPI cards must reflect GLOBAL totals, not the filtered/limit:200 alerts fetch.
   // Selecting Status="Resolved" refetches only resolved alerts, which made

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, memo } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,9 @@ import {
 
 interface LiveLogEntry {
   id?: string;
+  /** Display time, formatted once at ingest — formatting per row per render was
+   *  an Intl call × every buffered row × every batch flush. */
+  timeStr?: string;
   timestamp: string;
   level: string;
   category: string;
@@ -54,6 +57,52 @@ function LevelIcon({ level }: { level: string }) {
   return <Icon className="h-3 w-3" />;
 }
 
+// Memoized row: with up to 5,000 buffered entries, re-rendering every row on
+// every batch flush (or on expanding a single row) reconciles tens of thousands
+// of DOM nodes. Entry objects are immutable once ingested, so memo lets React
+// skip all rows whose props didn't change.
+const LogRow = memo(function LogRow({ log, isExpanded, onToggle }: {
+  log: LiveLogEntry;
+  isExpanded: boolean;
+  onToggle: (id: string | null) => void;
+}) {
+  return (
+    <div
+      className={`border-b border-gray-900 px-3 py-1 cursor-pointer hover:bg-gray-900/50 transition-colors ${isExpanded ? "bg-gray-900/70" : ""}`}
+      onClick={() => onToggle(isExpanded ? null : (log.id ?? null))}
+    >
+      <div className="flex items-start gap-2 min-w-0">
+        <span className="text-gray-600 shrink-0 w-20 text-right">
+          {log.timeStr ?? "—"}
+        </span>
+        <span className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${LEVEL_BADGE[log.level] || LEVEL_BADGE.info}`}>
+          <LevelIcon level={log.level} />
+          {log.level}
+        </span>
+        <span className="shrink-0 text-purple-400 w-20 truncate">{log.category}</span>
+        <span className="shrink-0 text-cyan-400 w-24 truncate">{log.source}</span>
+        {log.sourceIp && (
+          <span className="shrink-0 text-gray-500 dark:text-gray-400 w-20 truncate">{log.sourceIp}</span>
+        )}
+        <span className={`flex-1 truncate ${isExpanded ? "whitespace-normal break-all" : ""}`}>
+          {log.message}
+        </span>
+        <ChevronRight className={`h-3 w-3 shrink-0 text-gray-600 transition-transform ${isExpanded ? "rotate-90" : ""}`} />
+      </div>
+      {isExpanded && (
+        <div className="mt-2 ml-24 p-2 rounded bg-gray-900 text-gray-300 space-y-1">
+          <div><span className="text-gray-500 dark:text-gray-400">Timestamp: </span>{log.timestamp}</div>
+          <div><span className="text-gray-500 dark:text-gray-400">Level: </span>{log.level}</div>
+          <div><span className="text-gray-500 dark:text-gray-400">Category: </span>{log.category}</div>
+          <div><span className="text-gray-500 dark:text-gray-400">Source: </span>{log.source}</div>
+          {log.sourceIp && <div><span className="text-gray-500 dark:text-gray-400">Source IP: </span>{log.sourceIp}</div>}
+          <div className="mt-1"><span className="text-gray-500 dark:text-gray-400">Message: </span><span className="whitespace-pre-wrap break-all">{log.message}</span></div>
+        </div>
+      )}
+    </div>
+  );
+});
+
 export default function LiveLogs() {
   const [logs, setLogs] = useState<LiveLogEntry[]>([]);
   const [isConnected, setIsConnected] = useState(false);
@@ -70,6 +119,11 @@ export default function LiveLogs() {
   const pendingRef = useRef<LiveLogEntry[]>([]);
   const frameRef = useRef<number | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  // Stats are tallied at push time, not flush time: the pending buffer is capped
+  // (see onmessage), so counting from the flushed batch would silently
+  // under-count whenever entries are dropped while the tab is hidden.
+  const statsRef = useRef({ total: 0, errors: 0, warnings: 0 });
+  const seqRef = useRef(0);
 
   // isPaused/maxLogs are client-only view concerns; reading them through refs
   // (instead of closing over the state) keeps them OUT of connect()'s deps, so
@@ -106,10 +160,26 @@ export default function LiveLogs() {
       if (isPausedRef.current) return;
       try {
         const entry: LiveLogEntry = JSON.parse(event.data);
-        if (!entry.id) entry.id = crypto.randomUUID();
+        // crypto.randomUUID only exists in secure contexts; on a plain-HTTP
+        // deployment it throws inside this try, every entry is silently dropped,
+        // and the page sits "connected" but permanently empty.
+        if (!entry.id) entry.id = crypto.randomUUID?.() ?? `e${Date.now()}-${seqRef.current++}`;
+        const t = entry.timestamp ? new Date(entry.timestamp) : null;
+        entry.timeStr = t && !isNaN(t.getTime())
+          ? t.toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })
+          : "—";
+        statsRef.current.total += 1;
+        if (entry.level === "error") statsRef.current.errors += 1;
+        else if (entry.level === "warn" || entry.level === "warning") statsRef.current.warnings += 1;
         pendingRef.current.push(entry);
+        // Cap the pending buffer AT PUSH TIME. Browsers suspend rAF in hidden
+        // tabs while the SSE stream keeps delivering, so a flush-time cap alone
+        // let this buffer grow at full EPS for as long as the tab was
+        // backgrounded — unbounded memory growth until the tab died.
+        const overflow = pendingRef.current.length - maxLogsRef.current;
+        if (overflow > 0) pendingRef.current.splice(0, overflow);
 
-        if (!frameRef.current) {
+        if (frameRef.current === null) {
           frameRef.current = requestAnimationFrame(() => {
             frameRef.current = null;
             const batch = pendingRef.current.splice(0);
@@ -118,11 +188,7 @@ export default function LiveLogs() {
               const next = [...prev, ...batch].slice(-maxLogsRef.current);
               return next;
             });
-            setStats(prev => ({
-              total: prev.total + batch.length,
-              errors: prev.errors + batch.filter(e => e.level === "error").length,
-              warnings: prev.warnings + batch.filter(e => e.level === "warn" || e.level === "warning").length,
-            }));
+            setStats({ ...statsRef.current });
           });
         }
       } catch {}
@@ -134,7 +200,12 @@ export default function LiveLogs() {
     return () => {
       esRef.current?.close();
       esRef.current = null;
-      if (frameRef.current) cancelAnimationFrame(frameRef.current);
+      // Reset the frame id after cancelling: a stale non-null id here blocked
+      // all future scheduling (the `frameRef.current === null` guard), freezing
+      // the view while the pending buffer kept filling.
+      if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
+      frameRef.current = null;
+      pendingRef.current = [];
     };
   }, [connect]);
 
@@ -146,9 +217,13 @@ export default function LiveLogs() {
 
   const handleClear = () => {
     setLogs([]);
+    pendingRef.current = [];
+    statsRef.current = { total: 0, errors: 0, warnings: 0 };
     setStats({ total: 0, errors: 0, warnings: 0 });
     setExpandedId(null);
   };
+
+  const handleToggleRow = useCallback((id: string | null) => setExpandedId(id), []);
 
   const handleExport = () => {
     const lines = logs.map(l =>
@@ -332,45 +407,14 @@ export default function LiveLogs() {
                 </div>
               ) : (
                 <div>
-                  {logs.map((log) => {
-                    const isExpanded = expandedId === log.id;
-                    return (
-                      <div
-                        key={log.id}
-                        className={`border-b border-gray-900 px-3 py-1 cursor-pointer hover:bg-gray-900/50 transition-colors ${isExpanded ? "bg-gray-900/70" : ""}`}
-                        onClick={() => setExpandedId(isExpanded ? null : (log.id ?? null))}
-                      >
-                        <div className="flex items-start gap-2 min-w-0">
-                          <span className="text-gray-600 shrink-0 w-20 text-right">
-                            {log.timestamp && !isNaN(new Date(log.timestamp).getTime()) ? new Date(log.timestamp).toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—"}
-                          </span>
-                          <span className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${LEVEL_BADGE[log.level] || LEVEL_BADGE.info}`}>
-                            <LevelIcon level={log.level} />
-                            {log.level}
-                          </span>
-                          <span className="shrink-0 text-purple-400 w-20 truncate">{log.category}</span>
-                          <span className="shrink-0 text-cyan-400 w-24 truncate">{log.source}</span>
-                          {log.sourceIp && (
-                            <span className="shrink-0 text-gray-500 dark:text-gray-400 w-20 truncate">{log.sourceIp}</span>
-                          )}
-                          <span className={`flex-1 truncate ${isExpanded ? "whitespace-normal break-all" : ""}`}>
-                            {log.message}
-                          </span>
-                          <ChevronRight className={`h-3 w-3 shrink-0 text-gray-600 transition-transform ${isExpanded ? "rotate-90" : ""}`} />
-                        </div>
-                        {isExpanded && (
-                          <div className="mt-2 ml-24 p-2 rounded bg-gray-900 text-gray-300 space-y-1">
-                            <div><span className="text-gray-500 dark:text-gray-400">Timestamp: </span>{log.timestamp}</div>
-                            <div><span className="text-gray-500 dark:text-gray-400">Level: </span>{log.level}</div>
-                            <div><span className="text-gray-500 dark:text-gray-400">Category: </span>{log.category}</div>
-                            <div><span className="text-gray-500 dark:text-gray-400">Source: </span>{log.source}</div>
-                            {log.sourceIp && <div><span className="text-gray-500 dark:text-gray-400">Source IP: </span>{log.sourceIp}</div>}
-                            <div className="mt-1"><span className="text-gray-500 dark:text-gray-400">Message: </span><span className="whitespace-pre-wrap break-all">{log.message}</span></div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                  {logs.map((log) => (
+                    <LogRow
+                      key={log.id}
+                      log={log}
+                      isExpanded={expandedId === log.id}
+                      onToggle={handleToggleRow}
+                    />
+                  ))}
                 </div>
               )}
             </div>

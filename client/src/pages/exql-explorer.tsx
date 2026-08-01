@@ -7,6 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
+import { copyText } from "@/lib/copyText";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import {
   Search, Play, Clock, HelpCircle, Terminal, BarChart3,
@@ -162,9 +163,11 @@ export default function ExQLExplorer() {
     mutationFn: async ({ q, off }: { q: string; off: number }) =>
       apiJson<ExQLResult>("/api/exql/execute", "POST", { query: q, offset: off }),
     onSuccess: (data, { q }) => {
+      // apiJson can resolve null (empty 2xx body) — don't clobber the last result
+      if (!data) return;
       setResult(data);
       setExpandedRow(null);
-      if (data.success && !history.includes(q)) {
+      if (data?.success && !history.includes(q)) {
         setHistory(prev => [q, ...prev].slice(0, 30));
       }
     },
@@ -210,9 +213,11 @@ export default function ExQLExplorer() {
   };
 
   const copyQuery = (q: string) => {
-    navigator.clipboard.writeText(q);
-    setCopiedQuery(q);
-    setTimeout(() => setCopiedQuery(null), 1500);
+    copyText(q).then(ok => {
+      if (!ok) return;
+      setCopiedQuery(q);
+      setTimeout(() => setCopiedQuery(null), 1500);
+    });
   };
 
   // Group examples by category
@@ -461,9 +466,9 @@ export default function ExQLExplorer() {
                 </div>
                 <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
                   <Clock className="h-3 w-3" />
-                  <span>{result.executionMs}ms</span>
-                  {result.columns.length > 0 && (
-                    <span className="text-slate-600">• {result.columns.length} col{result.columns.length !== 1 ? "s" : ""}</span>
+                  <span>{result.executionMs ?? 0}ms</span>
+                  {(result.columns ?? []).length > 0 && (
+                    <span className="text-slate-600">• {(result.columns ?? []).length} col{(result.columns ?? []).length !== 1 ? "s" : ""}</span>
                   )}
                 </div>
               </div>
@@ -559,7 +564,7 @@ export default function ExQLExplorer() {
                                 <div className="flex items-start justify-between mb-2">
                                   <span className="text-xs text-cyan-400 font-medium">Row {i + 1} — Full Record</span>
                                   <button
-                                    onClick={() => navigator.clipboard.writeText(JSON.stringify(row, null, 2))}
+                                    onClick={() => copyText(JSON.stringify(row, null, 2))}
                                     className="text-slate-500 dark:text-slate-400 hover:text-cyan-400 text-xs flex items-center gap-1"
                                   >
                                     <Copy className="h-3 w-3" /> Copy JSON

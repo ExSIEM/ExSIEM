@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
+import { copyText } from "@/lib/copyText";
 import { 
   Plus,
   Search,
@@ -304,7 +305,7 @@ export default function DataFields() {
   };
 
   const copyFieldName = (fieldName: string) => {
-    navigator.clipboard.writeText(fieldName);
+    copyText(fieldName);
     setCopiedField(fieldName);
     setTimeout(() => setCopiedField(null), 2000);
   };

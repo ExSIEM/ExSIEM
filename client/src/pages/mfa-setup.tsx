@@ -12,6 +12,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiJson } from "@/lib/queryClient";
 import { isUnauthorizedError } from "@/lib/authUtils";
+import { copyText } from "@/lib/copyText";
 import {
   Shield,
   Smartphone,
@@ -253,7 +254,7 @@ export default function MFASetup() {
 
   const copyBackupCodes = () => {
     if (backupCodes) {
-      navigator.clipboard.writeText(backupCodes.join('\n'));
+      copyText(backupCodes.join('\n'));
       setCopiedCodes(true);
       setTimeout(() => setCopiedCodes(false), 2000);
       toast({

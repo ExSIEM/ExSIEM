@@ -20,6 +20,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiJson } from "@/lib/queryClient";
+import { copyText } from "@/lib/copyText";
 import { useToast } from "@/hooks/use-toast";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import {
@@ -1066,7 +1067,7 @@ function IOCEnrichment({ artifacts }: { artifacts: OffenseArtifact[] }) {
   );
 
   const handleCopy = useCallback((value: string, id: string) => {
-    navigator.clipboard.writeText(value).catch(() => {});
+    copyText(value);
     setCopied(id);
     setTimeout(() => setCopied(null), 2000);
   }, []);

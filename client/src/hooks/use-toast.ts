@@ -6,7 +6,11 @@ import type {
 } from "@/components/ui/toast"
 
 const TOAST_LIMIT = 1
-const TOAST_REMOVE_DELAY = 1000000
+// Time a dismissed toast lingers (for exit animation) before being removed from
+// state. This was 1000000 (~16.7 min — almost certainly a typo for 1000), which
+// kept a live setTimeout per dismissed toast for 16 minutes each; on pages that
+// toast from WebSocket handlers that's hundreds of pending timers.
+const TOAST_REMOVE_DELAY = 5000
 
 type ToasterToast = ToastProps & {
   id: string
@@ -179,7 +183,9 @@ function useToast() {
         listeners.splice(index, 1)
       }
     }
-  }, [state])
+    // subscribe once per mount — depending on `state` re-subscribed this
+    // listener on every toast, churning the listeners array app-wide
+  }, [])
 
   return {
     ...state,

@@ -31,6 +31,7 @@ import { DashboardCreationModal } from "@/components/DashboardCreationModal";
 import { DashboardBuilder } from "@/components/DashboardBuilder";
 import { ToastAction } from "@/components/ui/toast";
 import { useToast } from "@/hooks/use-toast";
+import { copyText } from "@/lib/copyText";
 import type { CustomDashboard } from "@shared/schema";
 
 // ─── Dashboard List View ─────────────────────────────────────────────────────
@@ -65,10 +66,9 @@ function DashboardListView() {
 
   const shareDashboard = async (dashboard: CustomDashboard) => {
     const url = `${window.location.origin}/custom-dashboards/${dashboard.id}`;
-    try {
-      await navigator.clipboard.writeText(url);
+    if (await copyText(url)) {
       toast({ title: "Link Copied", description: "Dashboard link copied to clipboard." });
-    } catch {
+    } else {
       toast({ title: "Share URL", description: url });
     }
   };
@@ -299,7 +299,11 @@ function DashboardDetailView({ dashboardId }: { dashboardId: string }) {
   const refreshData = useCallback(async () => {
     setIsRefreshing(true);
     try {
+      // refetchType "active" limits the refetch to queries with mounted
+      // observers — widgets already run their own refetchInterval, so
+      // refetching inactive cache entries here just double-fetches.
       await queryClient.invalidateQueries({
+        refetchType: "active",
         predicate: (q) => {
           const k = q.queryKey?.[0];
           return (
@@ -321,6 +325,9 @@ function DashboardDetailView({ dashboardId }: { dashboardId: string }) {
   useEffect(() => {
     if (!refreshSeconds) return;
     const id = setInterval(() => {
+      // Skip ticks while the tab is hidden — the data refreshes on the next
+      // visible tick, and hidden-tab refetches are wasted requests.
+      if (document.visibilityState === "hidden") return;
       void refreshData();
     }, refreshSeconds * 1000);
     return () => clearInterval(id);
@@ -382,12 +389,11 @@ function DashboardDetailView({ dashboardId }: { dashboardId: string }) {
 
   const handleShare = async () => {
     const url = `${window.location.origin}/custom-dashboards/${dashboardId}`;
-    try {
-      await navigator.clipboard.writeText(url);
+    if (await copyText(url)) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
       toast({ title: "Link Copied", description: "Dashboard link copied to clipboard." });
-    } catch {
+    } else {
       toast({ title: "Share URL", description: url });
     }
   };

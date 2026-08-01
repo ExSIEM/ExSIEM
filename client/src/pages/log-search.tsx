@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { memo, useState, useEffect, useCallback, useMemo } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -113,6 +113,149 @@ const querySuggestions = [
     "Find configuration changes"
   ]}
 ];
+
+const getLogLevelColor = (level: string | null | undefined) => {
+  switch ((level ?? '').toLowerCase()) {
+    case "error": return "text-red-600";
+    case "warn": return "text-yellow-600";
+    case "info": return "text-blue-600";
+    case "debug": return "text-gray-600";
+    default: return "text-gray-800 dark:text-gray-200";
+  }
+};
+
+const formatTimestamp = (timestamp: string) => {
+  if (!timestamp) return "—";
+  const d = new Date(timestamp);
+  return isNaN(d.getTime()) ? "—" : d.toLocaleString();
+};
+
+interface LogResultsListProps {
+  logs: LogEntry[];
+  onSelectLog: (log: LogEntry) => void;
+  onViewOffense: (offenseId: string) => void;
+  onCreateOffense: (log: LogEntry) => void;
+}
+
+// The result cards (up to 200, each fairly heavy) are memoized as a block so
+// typing in the search box doesn't re-reconcile every card on each keystroke.
+const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewOffense, onCreateOffense }: LogResultsListProps) {
+  return (
+    <div className="space-y-4">
+      {logs.map((log) => (
+        <div
+          key={log.id}
+          className="border rounded-lg p-4 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors cursor-pointer group"
+          onClick={() => onSelectLog(log)}
+        >
+          <div className="flex items-start justify-between mb-2">
+            <div className="flex items-center gap-3">
+              <Badge variant="outline" className={getLogLevelColor(log.level)}>
+                {(log.level || 'info').toUpperCase()}
+              </Badge>
+              <Badge variant="secondary">{log.category}</Badge>
+              {log.offenseId && (
+                <Badge variant="destructive" className="text-xs">
+                  <AlertTriangle className="h-3 w-3 mr-1" />
+                  Offense: {log.offenseTitle}
+                </Badge>
+              )}
+              <span className="text-sm text-muted-foreground">
+                {formatTimestamp(log.timestamp)}
+              </span>
+              <div className="opacity-0 group-hover:opacity-100 transition-opacity">
+                <Eye className="h-4 w-4 text-blue-500" />
+              </div>
+            </div>
+
+            {log.threatScore && (
+              <Badge
+                variant="outline"
+                className={log.threatScore > 70 ? "text-red-600" : log.threatScore > 40 ? "text-yellow-600" : "text-green-600"}
+              >
+                Threat: {log.threatScore}%
+              </Badge>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-sm font-mono bg-gray-100 dark:bg-gray-700 p-2 rounded">
+              {log.message}
+            </p>
+
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+              <div>
+                <span className="font-medium">Source:</span> {log.source}
+              </div>
+              {log.sourceIp && (
+                <div>
+                  <span className="font-medium">Source IP:</span> {log.sourceIp}
+                </div>
+              )}
+              {log.destinationIp && (
+                <div>
+                  <span className="font-medium">Dest IP:</span> {log.destinationIp}
+                </div>
+              )}
+              {log.user && (
+                <div>
+                  <span className="font-medium">User:</span> {log.user}
+                </div>
+              )}
+            </div>
+
+            {log.iocs && log.iocs.length > 0 && (
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-medium">IOCs:</span>
+                <div className="flex flex-wrap gap-1">
+                  {log.iocs.map((ioc, index) => (
+                    <Badge key={ioc ?? index} variant="destructive" className="text-xs">
+                      {ioc}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between mt-2">
+              <div className="text-xs text-muted-foreground">
+                Click to view detailed log information and offense associations
+              </div>
+              <div className="flex items-center gap-2">
+                {log.offenseId && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      // Load offense details
+                      onViewOffense(log.offenseId!);
+                    }}
+                  >
+                    <ExternalLink className="h-3 w-3 mr-1" />
+                    View Offense
+                  </Button>
+                )}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    // Create new offense
+                    onCreateOffense(log);
+                  }}
+                >
+                  <Plus className="h-3 w-3 mr-1" />
+                  Create Offense
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+});
 
 export default function LogSearchPage() {
   const [searchQuery, setSearchQuery] = useState("");
@@ -293,23 +436,7 @@ export default function LogSearchPage() {
     }
   };
 
-  const getLogLevelColor = (level: string | null | undefined) => {
-    switch ((level ?? '').toLowerCase()) {
-      case "error": return "text-red-600";
-      case "warn": return "text-yellow-600";
-      case "info": return "text-blue-600";
-      case "debug": return "text-gray-600";
-      default: return "text-gray-800 dark:text-gray-200";
-    }
-  };
-
-  const formatTimestamp = (timestamp: string) => {
-    if (!timestamp) return "—";
-    const d = new Date(timestamp);
-    return isNaN(d.getTime()) ? "—" : d.toLocaleString();
-  };
-
-  const loadOffenseDetails = async (offenseId: string) => {
+  const loadOffenseDetails = useCallback(async (offenseId: string) => {
     try {
       const response = await apiRequest(`/api/offenses/${offenseId}`, "GET");
       const offense = await response.json();
@@ -322,9 +449,9 @@ export default function LogSearchPage() {
         variant: "destructive",
       });
     }
-  };
+  }, [toast]);
 
-  const createOffenseFromLog = (log: LogEntry) => {
+  const createOffenseFromLog = useCallback((log: LogEntry) => {
     const offenseData = {
       title: `Security Incident - ${log.category}`,
       description: `Automated offense created from log: ${log.message}`,
@@ -335,9 +462,24 @@ export default function LogSearchPage() {
       riskScore: log.threatScore || 50,
       logIds: [log.id], // Link this log to the offense
     };
-    
+
     createOffenseMutation.mutate(offenseData);
-  };
+  }, [createOffenseMutation.mutate]);
+
+  const openLogDetail = useCallback((log: LogEntry) => {
+    setSelectedLog(log);
+    setIsLogDetailOpen(true);
+  }, []);
+
+  // Per-result stats, computed once per result set instead of on every
+  // keystroke in the search box.
+  const resultStats = useMemo(() => {
+    const logs = searchResults?.logs ?? [];
+    return {
+      highRisk: logs.filter(log => log.threatScore && log.threatScore > 70).length,
+      sources: new Set(logs.map(log => log.source)).size,
+    };
+  }, [searchResults]);
 
   const sampleQueries = [
     "Show me failed login attempts from external IPs",
@@ -873,7 +1015,7 @@ export default function LogSearchPage() {
                       <AlertTriangle className="h-4 w-4 text-orange-600" />
                       <div>
                         <p className="text-2xl font-bold">
-                          {(searchResults.logs ?? []).filter(log => log.threatScore && log.threatScore > 70).length}
+                          {resultStats.highRisk}
                         </p>
                         <p className="text-sm text-muted-foreground">High Risk</p>
                       </div>
@@ -887,7 +1029,7 @@ export default function LogSearchPage() {
                       <Filter className="h-4 w-4 text-purple-600" />
                       <div>
                         <p className="text-2xl font-bold">
-                          {new Set((searchResults.logs ?? []).map(log => log.source)).size}
+                          {resultStats.sources}
                         </p>
                         <p className="text-sm text-muted-foreground">Sources</p>
                       </div>
@@ -902,7 +1044,7 @@ export default function LogSearchPage() {
                   <div className="flex items-center justify-between">
                     <CardTitle>Log Entries ({(searchResults.logs ?? []).length})</CardTitle>
                     <Button variant="outline" size="sm" onClick={() => {
-                      const rows = searchResults!.logs.map(log =>
+                      const rows = (searchResults?.logs ?? []).map(log =>
                         [log.timestamp, log.source, log.level, log.category, log.sourceIp ?? "", log.user ?? "", JSON.stringify(log.message)].join("\t")
                       );
                       const tsv = ["Timestamp\tSource\tLevel\tCategory\tSource IP\tUser\tMessage", ...rows].join("\n");
@@ -926,122 +1068,12 @@ export default function LogSearchPage() {
                       <p className="text-xs mt-1">Try widening the time range, removing filters, or rephrasing in natural language.</p>
                     </div>
                   ) : (
-                  <div className="space-y-4">
-                    {(searchResults.logs ?? []).map((log) => (
-                      <div 
-                        key={log.id} 
-                        className="border rounded-lg p-4 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors cursor-pointer group"
-                        onClick={() => {
-                          setSelectedLog(log);
-                          setIsLogDetailOpen(true);
-                        }}
-                      >
-                        <div className="flex items-start justify-between mb-2">
-                          <div className="flex items-center gap-3">
-                            <Badge variant="outline" className={getLogLevelColor(log.level)}>
-                              {(log.level || 'info').toUpperCase()}
-                            </Badge>
-                            <Badge variant="secondary">{log.category}</Badge>
-                            {log.offenseId && (
-                              <Badge variant="destructive" className="text-xs">
-                                <AlertTriangle className="h-3 w-3 mr-1" />
-                                Offense: {log.offenseTitle}
-                              </Badge>
-                            )}
-                            <span className="text-sm text-muted-foreground">
-                              {formatTimestamp(log.timestamp)}
-                            </span>
-                            <div className="opacity-0 group-hover:opacity-100 transition-opacity">
-                              <Eye className="h-4 w-4 text-blue-500" />
-                            </div>
-                          </div>
-                        
-                          {log.threatScore && (
-                            <Badge 
-                              variant="outline"
-                              className={log.threatScore > 70 ? "text-red-600" : log.threatScore > 40 ? "text-yellow-600" : "text-green-600"}
-                            >
-                              Threat: {log.threatScore}%
-                            </Badge>
-                          )}
-                        </div>
-                      
-                        <div className="space-y-2">
-                          <p className="text-sm font-mono bg-gray-100 dark:bg-gray-700 p-2 rounded">
-                            {log.message}
-                          </p>
-                        
-                          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
-                            <div>
-                              <span className="font-medium">Source:</span> {log.source}
-                            </div>
-                            {log.sourceIp && (
-                              <div>
-                                <span className="font-medium">Source IP:</span> {log.sourceIp}
-                              </div>
-                            )}
-                            {log.destinationIp && (
-                              <div>
-                                <span className="font-medium">Dest IP:</span> {log.destinationIp}
-                              </div>
-                            )}
-                            {log.user && (
-                              <div>
-                                <span className="font-medium">User:</span> {log.user}
-                              </div>
-                            )}
-                          </div>
-                        
-                          {log.iocs && log.iocs.length > 0 && (
-                            <div className="flex items-center gap-2">
-                              <span className="text-sm font-medium">IOCs:</span>
-                              <div className="flex flex-wrap gap-1">
-                                {log.iocs.map((ioc, index) => (
-                                  <Badge key={ioc ?? index} variant="destructive" className="text-xs">
-                                    {ioc}
-                                  </Badge>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-                        
-                          <div className="flex items-center justify-between mt-2">
-                            <div className="text-xs text-muted-foreground">
-                              Click to view detailed log information and offense associations
-                            </div>
-                            <div className="flex items-center gap-2">
-                              {log.offenseId && (
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    // Load offense details
-                                    loadOffenseDetails(log.offenseId!);
-                                  }}
-                                >
-                                  <ExternalLink className="h-3 w-3 mr-1" />
-                                  View Offense
-                                </Button>
-                              )}
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  // Create new offense
-                                  createOffenseFromLog(log);
-                                }}
-                              >
-                                <Plus className="h-3 w-3 mr-1" />
-                                Create Offense
-                              </Button>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+                    <LogResultsList
+                      logs={searchResults.logs ?? []}
+                      onSelectLog={openLogDetail}
+                      onViewOffense={loadOffenseDetails}
+                      onCreateOffense={createOffenseFromLog}
+                    />
                   )}
                 </CardContent>
               </Card>

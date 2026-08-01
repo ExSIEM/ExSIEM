@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useMemo } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -13,6 +13,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
+import { copyText } from "@/lib/copyText";
 import { useDropzone } from "react-dropzone";
 import { useRole } from "@/hooks/useRole";
 import {
@@ -679,7 +680,7 @@ export default function LogSources() {
     mutationFn: async (id: string) =>
       apiJson<{ token: string }>(`/api/siem/log-sources/${id}/rotate-token`, 'POST'),
     onSuccess: (data) => {
-      navigator.clipboard.writeText(data.token).catch(() => {});
+      void copyText(data.token);
       toast({ title: "Token rotated", description: "New API token copied to clipboard. Update any integrations using the old token." });
       queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources'] });
     },
@@ -872,14 +873,18 @@ export default function LogSources() {
     });
   };
 
-  const filteredSources = sources.filter((source: LogSource) => {
+  const filteredSources = useMemo(() => sources.filter((source: LogSource) => {
     return source.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
            source.description?.toLowerCase().includes(searchQuery.toLowerCase());
-  });
+  }), [sources, searchQuery]);
 
-  const safeSources = Array.isArray(sources) ? sources : [];
-  const activeSources = safeSources.filter((s: LogSource) => s?.status === 'active').length;
-  const totalEvents = safeSources.reduce((sum: number, s: LogSource) => sum + (s?.eventsReceived || 0), 0);
+  const { activeSources, totalEvents } = useMemo(() => {
+    const safeSources = Array.isArray(sources) ? sources : [];
+    return {
+      activeSources: safeSources.filter((s: LogSource) => s?.status === 'active').length,
+      totalEvents: safeSources.reduce((sum: number, s: LogSource) => sum + (s?.eventsReceived || 0), 0),
+    };
+  }, [sources]);
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
@@ -1076,9 +1081,12 @@ export default function LogSources() {
                                   <button
                                     className="text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
                                     title="Copy webhook URL"
-                                    onClick={() => {
-                                      navigator.clipboard.writeText(`${window.location.origin}/api/siem/log-sources/${source.id}/webhook`);
-                                      toast({ title: "Copied", description: "Webhook URL copied to clipboard" });
+                                    onClick={async () => {
+                                      if (await copyText(`${window.location.origin}/api/siem/log-sources/${source.id}/webhook`)) {
+                                        toast({ title: "Copied", description: "Webhook URL copied to clipboard" });
+                                      } else {
+                                        toast({ title: "Copy failed", description: "Could not copy the webhook URL", variant: "destructive" });
+                                      }
                                     }}
                                   >
                                     <Copy className="h-3 w-3" />
@@ -2086,7 +2094,7 @@ export default function LogSources() {
                 </code>
                 <Button size="icon" variant="outline" className="shrink-0"
                   aria-label="Copy ingest endpoint URL"
-                  onClick={() => { navigator.clipboard.writeText(`${window.location.origin}/api/siem/log-sources/${newSourceToken?.id}/ingest`); toast({ title: "Copied", description: "Endpoint URL copied." }); }}>
+                  onClick={async () => { if (await copyText(`${window.location.origin}/api/siem/log-sources/${newSourceToken?.id}/ingest`)) { toast({ title: "Copied", description: "Endpoint URL copied." }); } else { toast({ title: "Copy failed", description: "Could not copy the endpoint URL.", variant: "destructive" }); } }}>
                   <Copy className="h-4 w-4" />
                 </Button>
               </div>
@@ -2100,7 +2108,7 @@ export default function LogSources() {
                 </code>
                 <Button size="icon" variant="outline" className="shrink-0"
                   aria-label="Copy API token"
-                  onClick={() => { if (newSourceToken?.token) { navigator.clipboard.writeText(newSourceToken.token); toast({ title: "Copied", description: "API token copied to clipboard." }); } }}>
+                  onClick={async () => { if (newSourceToken?.token) { if (await copyText(newSourceToken.token)) { toast({ title: "Copied", description: "API token copied to clipboard." }); } else { toast({ title: "Copy failed", description: "Could not copy the API token.", variant: "destructive" }); } } }}>
                   <Copy className="h-4 w-4" />
                 </Button>
               </div>
@@ -2149,7 +2157,7 @@ headers=x-api-key:${newSourceToken?.token},Content-Type:application/json`}</pre>
             </div>
           </div>
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => { navigator.clipboard.writeText(newSourceToken?.token ?? ""); toast({ title: "Copied" }); }}>
+            <Button variant="outline" onClick={async () => { if (await copyText(newSourceToken?.token ?? "")) { toast({ title: "Copied" }); } else { toast({ title: "Copy failed", variant: "destructive" }); } }}>
               <Copy className="h-4 w-4 mr-2" /> Copy Token
             </Button>
             <Button onClick={() => setNewSourceToken(null)}>Done</Button>

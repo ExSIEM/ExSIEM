@@ -27,8 +27,16 @@ export function LiveEpsWidget({ compact = false }: Props) {
 
   useEffect(() => {
     let retryDelay = 1000;
+    // The reconnect timer must be tracked and the whole loop gated on
+    // `disposed`: an untracked setTimeout(connect) pending at unmount fired
+    // afterwards, opened an EventSource nobody could ever close, and its own
+    // onerror kept the zombie reconnecting forever (this widget mounts in the
+    // sidebar, so every navigation during a backend outage stacked another one).
+    let disposed = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
     function connect() {
+      if (disposed) return;
       const es = new EventSource('/api/stream/ingest-metrics');
       esRef.current = es;
 
@@ -49,13 +57,19 @@ export function LiveEpsWidget({ compact = false }: Props) {
       es.onerror = () => {
         setConnected(false);
         es.close();
-        setTimeout(connect, retryDelay);
+        if (disposed) return;
+        retryTimer = setTimeout(connect, retryDelay);
         retryDelay = Math.min(retryDelay * 2, 30000);
       };
     }
 
     connect();
-    return () => esRef.current?.close();
+    return () => {
+      disposed = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      esRef.current?.close();
+      esRef.current = null;
+    };
   }, []);
 
   const formatEps = (n: number) => {

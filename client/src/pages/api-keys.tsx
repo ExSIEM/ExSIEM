@@ -3,6 +3,7 @@ import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/useAuth";
 import { apiJson, queryClient } from "@/lib/queryClient";
+import { copyText } from "@/lib/copyText";
 import { useToast } from "@/hooks/use-toast";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -207,7 +208,7 @@ export default function ApiKeys() {
     }});
   };
 
-  const copyKey = async (val: string) => { await navigator.clipboard.writeText(val); setCopied(true); toast({ title: "Copied to clipboard" }); };
+  const copyKey = async (val: string) => { const ok = await copyText(val); if (!ok) { toast({ title: "Failed to copy", variant: "destructive" }); return; } setCopied(true); toast({ title: "Copied to clipboard" }); };
 
   const stats = useMemo(() => {
     const list = keys ?? [];

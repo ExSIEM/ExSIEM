@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -24,6 +24,7 @@ import { AgentCapabilityMatrix } from "@/components/AgentCapabilityMatrix";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity, Download, Loader2, Zap, ShieldAlert, Search, Cloud, Monitor, Apple, Container, Terminal, Package, ListChecks, type LucideIcon } from "lucide-react";
 import { apiRequest, apiJson } from "@/lib/queryClient";
+import { copyText } from "@/lib/copyText";
 
 // A face for each OS in the picker. Purely presentational — the list itself
 // still comes from AGENT_INSTALLER_OPTIONS, so adding an OS there shows up here
@@ -107,6 +108,66 @@ const DEFAULT_REGISTRY_PATHS = [
   "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
 ];
 
+const getStatusColor = (status: string) => {
+  // Handle both the lifecycle vocabulary (active/revoked/…) and the schema
+  // enum (connected/disconnected/error/pending) so the badge is never a
+  // meaningless gray for a valid status.
+  switch ((status || '').toLowerCase()) {
+    case 'active':
+    case 'connected': return 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200';
+    case 'inactive':
+    case 'pending': return 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200';
+    case 'revoked':
+    case 'disconnected':
+    case 'error': return 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200';
+    case 'suspended': return 'bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200';
+    default: return 'bg-gray-100 text-gray-800 dark:text-gray-200';
+  }
+};
+
+// Human-readable "time ago" for the last check-in.
+const relTime = (t: number) => {
+  const s = Math.max(0, Math.floor((Date.now() - t) / 1000));
+  if (s < 60) return `${s}s ago`;
+  const m = Math.floor(s / 60); if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60); if (h < 24) return `${h}h ago`;
+  return `${Math.floor(h / 24)}d ago`;
+};
+
+// Live connection state derived from the last heartbeat (agent checks in every
+// ~60s), the way Wazuh shows Active / Disconnected / Never connected. This is
+// distinct from the lifecycle `status` (active/revoked): an enrolled agent
+// stays "active" but goes Offline the moment it stops checking in.
+// Presentation for each level; the level/label decision lives in the shared,
+// unit-tested agentConnectionState() so the list can't drift from Fleet Health.
+const CONN_STYLES: Record<AgentConnLevel, { dot: string; badge: string }> = {
+  online:  { dot: "bg-green-500 animate-pulse", badge: "border-green-400 text-green-700 dark:text-green-400" },
+  stale:   { dot: "bg-amber-500",               badge: "border-amber-400 text-amber-700 dark:text-amber-400" },
+  offline: { dot: "bg-red-500",                 badge: "border-red-400 text-red-700 dark:text-red-400" },
+  never:   { dot: "bg-gray-400",                badge: "border-gray-300 text-gray-500 dark:text-gray-400" },
+};
+
+const connectionStateFor = (lastSeen: string | null | undefined, nowMs: number, staleAfterSecs: number) => {
+  const t = lastSeen ? new Date(lastSeen).getTime() : null;
+  const lastMs = t != null && Number.isFinite(t) ? t : null;
+  const { level, label } = agentConnectionState(lastMs, nowMs, staleAfterSecs);
+  const title = lastMs == null ? "This agent has never checked in" : `Last check-in ${relTime(lastMs)}`;
+  return { label, level, title, ...CONN_STYLES[level] };
+};
+type AgentConn = ReturnType<typeof connectionStateFor>;
+
+const getAgentTypeIcon = (type: string) => {
+  switch (type) {
+    case 'endpoint': return '🖥️';
+    case 'fluentbit': return '🚀';
+    case 'bindplane': return '📡';
+    case 'opentelemetry': return '🛰️';
+    case 'syslog': return '📋';
+    case 'custom': return '🔧';
+    default: return '📊';
+  }
+};
+
 export default function AgentsPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -173,7 +234,7 @@ export default function AgentsPage() {
     }
   };
 
-  const openConfigDialog = (agent: Agent) => {
+  const openConfigDialog = useCallback((agent: Agent) => {
     const cfg = getAgentConfig(agent);
     setConfigAgent(agent);
     setConfigForm({
@@ -209,7 +270,7 @@ export default function AgentsPage() {
       kernelTelemetrySidecarPath: String(cfg.kernelTelemetrySidecarPath ?? ""),
       kernelTelemetrySidecarSha256: String(cfg.kernelTelemetrySidecarSha256 ?? ""),
     });
-  };
+  }, []);
 
   const { data: agents = [] as Agent[], isLoading, isError: agentsError } = useQuery<Agent[]>({
     queryKey: ["/api/agents"],
@@ -430,10 +491,10 @@ export default function AgentsPage() {
     refetchInterval: liveQueryAgent ? 5000 : false,
   });
 
-  const openLiveQueryDialog = (agent: Agent) => {
+  const openLiveQueryDialog = useCallback((agent: Agent) => {
     setLiveQueryForm({ queryType: "processes", name: "", path: "", dir: "", namePattern: "", reason: "", ttlSecs: "300" });
     setLiveQueryAgent(agent);
-  };
+  }, []);
 
   const submitLiveQuery = () => {
     if (!liveQueryAgent) return;
@@ -458,10 +519,10 @@ export default function AgentsPage() {
     });
   };
 
-  const openResponseDialog = (agent: Agent) => {
+  const openResponseDialog = useCallback((agent: Agent) => {
     setResponseForm({ actionType: "block_ip", ip: "", pid: "", processName: "", username: "", reason: "", ttlSecs: "900" });
     setResponseAgent(agent);
-  };
+  }, []);
 
   const submitAction = () => {
     if (!responseAgent) return;
@@ -539,89 +600,77 @@ export default function AgentsPage() {
     createAgentMutation.mutate(data);
   };
 
-  const copyToClipboard = (text: string, label: string) => {
-    navigator.clipboard.writeText(text);
-    toast({
-      title: "Copied to Clipboard",
-      description: `${label} has been copied to your clipboard.`,
-    });
-  };
-
-  const getStatusColor = (status: string) => {
-    // Handle both the lifecycle vocabulary (active/revoked/…) and the schema
-    // enum (connected/disconnected/error/pending) so the badge is never a
-    // meaningless gray for a valid status.
-    switch ((status || '').toLowerCase()) {
-      case 'active':
-      case 'connected': return 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200';
-      case 'inactive':
-      case 'pending': return 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200';
-      case 'revoked':
-      case 'disconnected':
-      case 'error': return 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200';
-      case 'suspended': return 'bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200';
-      default: return 'bg-gray-100 text-gray-800 dark:text-gray-200';
+  const copyToClipboard = useCallback(async (text: string, label: string) => {
+    if (await copyText(text)) {
+      toast({
+        title: "Copied to Clipboard",
+        description: `${label} has been copied to your clipboard.`,
+      });
+    } else {
+      toast({
+        title: "Copy failed",
+        description: `Could not copy ${label} to the clipboard.`,
+        variant: "destructive",
+      });
     }
-  };
+  }, [toast]);
 
-  // Human-readable "time ago" for the last check-in.
-  const relTime = (t: number) => {
-    const s = Math.max(0, Math.floor((Date.now() - t) / 1000));
-    if (s < 60) return `${s}s ago`;
-    const m = Math.floor(s / 60); if (m < 60) return `${m}m ago`;
-    const h = Math.floor(m / 60); if (h < 24) return `${h}h ago`;
-    return `${Math.floor(h / 24)}d ago`;
-  };
-
-  // Live connection state derived from the last heartbeat (agent checks in every
-  // ~60s), the way Wazuh shows Active / Disconnected / Never connected. This is
-  // distinct from the lifecycle `status` (active/revoked): an enrolled agent
-  // stays "active" but goes Offline the moment it stops checking in.
-  // Presentation for each level; the level/label decision lives in the shared,
-  // unit-tested agentConnectionState() so the list can't drift from Fleet Health.
-  const CONN_STYLES: Record<AgentConnLevel, { dot: string; badge: string }> = {
-    online:  { dot: "bg-green-500 animate-pulse", badge: "border-green-400 text-green-700 dark:text-green-400" },
-    stale:   { dot: "bg-amber-500",               badge: "border-amber-400 text-amber-700 dark:text-amber-400" },
-    offline: { dot: "bg-red-500",                 badge: "border-red-400 text-red-700 dark:text-red-400" },
-    never:   { dot: "bg-gray-400",                badge: "border-gray-300 text-gray-500 dark:text-gray-400" },
-  };
-  // Capture "now" once per render so the badge, filter, sort, and count all
-  // classify a boundary agent identically (avoids Date.now() drifting across the
-  // many connectionState() calls in one render).
-  const nowMs = Date.now();
-  const connectionState = (lastSeen?: string | null) => {
-    const t = lastSeen ? new Date(lastSeen).getTime() : null;
-    const lastMs = t != null && Number.isFinite(t) ? t : null;
-    const { level, label } = agentConnectionState(lastMs, nowMs, staleAfterSecs);
-    const title = lastMs == null ? "This agent has never checked in" : `Last check-in ${relTime(lastMs)}`;
-    return { label, level, title, ...CONN_STYLES[level] };
-  };
+  // Each agent's connection state, computed ONCE per data refresh (the date
+  // parsing inside is not free at fleet scale) and reused by the filter, sort,
+  // counts, and cards. "now" is captured once inside the memo so all of them
+  // classify a boundary agent identically.
+  const connByAgent = useMemo(() => {
+    const nowMs = Date.now();
+    const m = new Map<string, AgentConn>();
+    for (const a of agents) m.set(a.id, connectionStateFor((a as any).lastHeartbeatAt, nowMs, staleAfterSecs));
+    return m;
+  }, [agents, staleAfterSecs]);
 
   // Online = within the SLA heartbeat window. Stale/Offline (both past the SLA)
   // and Never connected all count as down, matching the Fleet Health page.
   const isAgentOnline = (a: Agent) => {
-    return isAgentConnUp(connectionState((a as any).lastHeartbeatAt).level);
+    return isAgentConnUp(connByAgent.get(a.id)!.level);
   };
-  // Sort worst-first so problem agents surface to the top of the list.
-  const connRank = (a: Agent) => {
-    const l = connectionState((a as any).lastHeartbeatAt).label;
-    return l === "Offline" ? 0 : l === "Never connected" ? 1 : l === "Stale" ? 2 : 3;
-  };
-  const visibleAgents = agents
-    .filter((a) => {
-      const q = agentSearch.trim().toLowerCase();
-      if (q && !`${a.name ?? ""} ${(a as any).hostname ?? ""}`.toLowerCase().includes(q)) return false;
-      if (connFilter === "online" && !isAgentOnline(a)) return false;
-      if (connFilter === "offline" && isAgentOnline(a)) return false;
-      return true;
-    })
-    .sort((a, b) => connRank(a) - connRank(b));
+  const visibleAgents = useMemo(() => {
+    // Sort worst-first so problem agents surface to the top of the list.
+    const connRank = (a: Agent) => {
+      const l = connByAgent.get(a.id)!.label;
+      return l === "Offline" ? 0 : l === "Never connected" ? 1 : l === "Stale" ? 2 : 3;
+    };
+    const q = agentSearch.trim().toLowerCase();
+    return agents
+      .filter((a) => {
+        if (q && !`${a.name ?? ""} ${(a as any).hostname ?? ""}`.toLowerCase().includes(q)) return false;
+        if (connFilter === "online" && !isAgentOnline(a)) return false;
+        if (connFilter === "offline" && isAgentOnline(a)) return false;
+        return true;
+      })
+      .sort((a, b) => connRank(a) - connRank(b));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agents, connByAgent, agentSearch, connFilter]);
 
-  const toggleSelect = (id: string) => setSelectedIds((prev) => {
+  // One pass over the fleet for the summary card + filter-button counts,
+  // instead of five separate filter() sweeps per render.
+  const fleetCounts = useMemo(() => {
+    let online = 0;
+    let outdated = 0;
+    for (const a of agents) {
+      if (isAgentConnUp(connByAgent.get(a.id)!.level)) online++;
+      if (isAgentOutdated(a.agentVersion, serverAgentVersion)) outdated++;
+    }
+    return { online, offline: agents.length - online, outdated };
+  }, [agents, connByAgent, serverAgentVersion]);
+
+  const toggleSelect = useCallback((id: string) => setSelectedIds((prev) => {
     const n = new Set(prev);
     n.has(id) ? n.delete(id) : n.add(id);
     return n;
-  });
+  }), []);
+  const toggleApiKey = useCallback((id: string) => setShowApiKey((prev) => (prev === id ? null : id)), []);
+  const assignGroup = useCallback(
+    (agentId: string, groupId: string | null) => assignGroupMutation.mutate({ agentId, groupId }),
+    [assignGroupMutation.mutate],
+  );
   const allVisibleSelected = visibleAgents.length > 0 && visibleAgents.every((a) => selectedIds.has(a.id));
   const toggleSelectAll = () => setSelectedIds((prev) => {
     const n = new Set(prev);
@@ -629,18 +678,6 @@ export default function AgentsPage() {
     else visibleAgents.forEach((a) => n.add(a.id));
     return n;
   });
-
-  const getAgentTypeIcon = (type: string) => {
-    switch (type) {
-      case 'endpoint': return '🖥️';
-      case 'fluentbit': return '🚀';
-      case 'bindplane': return '📡';
-      case 'opentelemetry': return '🛰️';
-      case 'syslog': return '📋';
-      case 'custom': return '🔧';
-      default: return '📊';
-    }
-  };
 
   if (agentsError) {
     return (
@@ -1587,19 +1624,19 @@ export default function AgentsPage() {
               </div>
               <div>
                 <div className="text-2xl font-bold text-green-600 dark:text-green-400">
-                  {agents.filter((a) => connectionState((a as any).lastHeartbeatAt).label === "Online").length}
+                  {fleetCounts.online}
                 </div>
                 <div className="text-xs text-muted-foreground">Online</div>
               </div>
               <div>
                 <div className="text-2xl font-bold text-red-600 dark:text-red-400">
-                  {agents.filter((a) => !isAgentOnline(a)).length}
+                  {fleetCounts.offline}
                 </div>
                 <div className="text-xs text-muted-foreground">Offline</div>
               </div>
               <div>
                 <div className="text-2xl font-bold text-amber-600 dark:text-amber-400">
-                  {agents.filter((a) => isAgentOutdated(a.agentVersion, serverAgentVersion)).length}
+                  {fleetCounts.outdated}
                 </div>
                 <div className="text-xs text-muted-foreground">Outdated</div>
               </div>
@@ -1645,9 +1682,7 @@ export default function AgentsPage() {
                 {f === "all" ? "All" : f === "online" ? "Online" : "Offline"}
                 {f !== "all" && (
                   <span className="ml-1.5 text-xs opacity-70">
-                    {f === "online"
-                      ? agents.filter(isAgentOnline).length
-                      : agents.filter((a) => !isAgentOnline(a)).length}
+                    {f === "online" ? fleetCounts.online : fleetCounts.offline}
                   </span>
                 )}
               </Button>
@@ -1733,13 +1768,83 @@ export default function AgentsPage() {
             </Card>
           ) : (
             visibleAgents.map((agent: Agent) => (
-              <Card key={agent.id} data-testid={`card-agent-${agent.id}`}>
+              <AgentCard
+                key={agent.id}
+                agent={agent}
+                conn={connByAgent.get(agent.id)!}
+                serverAgentVersion={serverAgentVersion}
+                groups={groups}
+                selected={selectedIds.has(agent.id)}
+                apiKeyVisible={showApiKey === agent.id}
+                revokePending={revokeAgentMutation.isPending}
+                onToggleSelect={toggleSelect}
+                onToggleApiKey={toggleApiKey}
+                onCopyApiKey={copyToClipboard}
+                onAssignGroup={assignGroup}
+                onInstall={setInstallAgent}
+                onConfigure={openConfigDialog}
+                onLiveQuery={openLiveQueryDialog}
+                onResponse={openResponseDialog}
+                onHistory={setHistoryAgent}
+                onRevoke={revokeAgentMutation.mutate}
+              />
+            ))
+          )}
+        </div>
+      </div>
+    </RoleGuard>
+  );
+}
+
+interface AgentCardProps {
+  agent: Agent;
+  conn: AgentConn;
+  serverAgentVersion: string | null;
+  groups: AgentGroup[];
+  selected: boolean;
+  apiKeyVisible: boolean;
+  revokePending: boolean;
+  onToggleSelect: (id: string) => void;
+  onToggleApiKey: (id: string) => void;
+  onCopyApiKey: (text: string, label: string) => void;
+  onAssignGroup: (agentId: string, groupId: string | null) => void;
+  onInstall: (agent: Agent) => void;
+  onConfigure: (agent: Agent) => void;
+  onLiveQuery: (agent: Agent) => void;
+  onResponse: (agent: Agent) => void;
+  onHistory: (agent: Agent) => void;
+  onRevoke: (id: string) => void;
+}
+
+// Per-agent card, memoized so typing in the search box (or any other unrelated
+// state change) only re-renders the cards whose props actually changed.
+const AgentCard = React.memo(function AgentCard({
+  agent,
+  conn,
+  serverAgentVersion,
+  groups,
+  selected,
+  apiKeyVisible,
+  revokePending,
+  onToggleSelect,
+  onToggleApiKey,
+  onCopyApiKey,
+  onAssignGroup,
+  onInstall,
+  onConfigure,
+  onLiveQuery,
+  onResponse,
+  onHistory,
+  onRevoke,
+}: AgentCardProps) {
+  return (
+              <Card data-testid={`card-agent-${agent.id}`}>
                 <CardHeader>
                   <div className="flex items-center justify-between">
                     <div className="flex items-center space-x-3">
                       <Checkbox
-                        checked={selectedIds.has(agent.id)}
-                        onCheckedChange={() => toggleSelect(agent.id)}
+                        checked={selected}
+                        onCheckedChange={() => onToggleSelect(agent.id)}
                         aria-label={`Select ${agent.name}`}
                         data-testid={`checkbox-agent-${agent.id}`}
                       />
@@ -1752,15 +1857,10 @@ export default function AgentsPage() {
                       </div>
                     </div>
                     <div className="flex items-center space-x-2">
-                      {(() => {
-                        const c = connectionState((agent as any).lastHeartbeatAt);
-                        return (
-                          <Badge variant="outline" className={`flex items-center gap-1.5 ${c.badge}`} title={c.title}>
-                            <span className={`inline-block w-2 h-2 rounded-full ${c.dot}`} />
-                            {c.label}
-                          </Badge>
-                        );
-                      })()}
+                      <Badge variant="outline" className={`flex items-center gap-1.5 ${conn.badge}`} title={conn.title}>
+                        <span className={`inline-block w-2 h-2 rounded-full ${conn.dot}`} />
+                        {conn.label}
+                      </Badge>
                       <Badge className={getStatusColor(agent.status)}>
                         {(agent.status || 'unknown').toUpperCase()}
                       </Badge>
@@ -1858,7 +1958,7 @@ export default function AgentsPage() {
                     )}
                     <Select
                       value={(agent as any).groupId ?? "__none__"}
-                      onValueChange={(v) => assignGroupMutation.mutate({ agentId: agent.id, groupId: v === "__none__" ? null : v })}
+                      onValueChange={(v) => onAssignGroup(agent.id, v === "__none__" ? null : v)}
                     >
                       <SelectTrigger className="h-7 w-56 text-xs" data-testid={`select-group-${agent.id}`}>
                         <SelectValue placeholder="No group" />
@@ -1919,9 +2019,9 @@ export default function AgentsPage() {
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => setShowApiKey(showApiKey === agent.id ? null : agent.id)}
+                          onClick={() => onToggleApiKey(agent.id)}
                         >
-                          {showApiKey === agent.id ? (
+                          {apiKeyVisible ? (
                             <EyeOff className="w-4 h-4" />
                           ) : (
                             <Eye className="w-4 h-4" />
@@ -1931,14 +2031,14 @@ export default function AgentsPage() {
                           variant="ghost"
                           size="sm"
                           aria-label={`Copy API key for agent ${agent.id}`}
-                          onClick={() => copyToClipboard(agent.apiKey ?? "", "API Key")}
+                          onClick={() => onCopyApiKey(agent.apiKey ?? "", "API Key")}
                         >
                           <Copy className="w-4 h-4" />
                         </Button>
                       </div>
                     </div>
                     <code className="text-xs bg-background p-2 rounded block">
-                      {showApiKey === agent.id ? agent.apiKey : '•'.repeat(20)}
+                      {apiKeyVisible ? agent.apiKey : '•'.repeat(20)}
                     </code>
                   </div>
 
@@ -1953,7 +2053,7 @@ export default function AgentsPage() {
       Port        443
       URI         /api/agents/logs
       Format      json
-      Header      Authorization Bearer ${showApiKey === agent.id ? agent.apiKey : 'YOUR_API_KEY'}
+      Header      Authorization Bearer ${apiKeyVisible ? agent.apiKey : 'YOUR_API_KEY'}
       tls         on
       tls.verify  on`}
                       </code>
@@ -1973,7 +2073,7 @@ exporters:
     logs_endpoint: https://your-exsiem-host.com/api/agents/logs
     encoding: json
     headers:
-      Authorization: "Bearer ${showApiKey === agent.id ? agent.apiKey : 'YOUR_API_KEY'}"
+      Authorization: "Bearer ${apiKeyVisible ? agent.apiKey : 'YOUR_API_KEY'}"
     tls:
       insecure: false
 
@@ -1991,15 +2091,15 @@ service:
 
                   <div className="flex items-center justify-between pt-4 border-t">
                     <div className="flex items-center space-x-2">
-                      <Button variant="outline" size="sm" onClick={() => setInstallAgent(agent)}>
+                      <Button variant="outline" size="sm" onClick={() => onInstall(agent)}>
                         <Download className="w-4 h-4 mr-2" />
                         Install
                       </Button>
-                      <Button variant="outline" size="sm" onClick={() => openConfigDialog(agent)}>
+                      <Button variant="outline" size="sm" onClick={() => onConfigure(agent)}>
                         <Settings2 className="w-4 h-4 mr-2" />
                         Configure
                       </Button>
-                      <Button variant="outline" size="sm" onClick={() => openLiveQueryDialog(agent)}>
+                      <Button variant="outline" size="sm" onClick={() => onLiveQuery(agent)}>
                         <Activity className="w-4 h-4 mr-2" />
                         View Activity
                       </Button>
@@ -2009,13 +2109,13 @@ service:
                             variant="outline"
                             size="sm"
                             className="border-red-300 text-red-600 hover:text-red-700 dark:border-red-800 dark:text-red-400"
-                            onClick={() => openResponseDialog(agent)}
+                            onClick={() => onResponse(agent)}
                             data-testid={`button-response-${agent.id}`}
                           >
                             <Zap className="w-4 h-4 mr-2" />
                             Response
                           </Button>
-                          <Button variant="ghost" size="sm" onClick={() => setHistoryAgent(agent)}>
+                          <Button variant="ghost" size="sm" onClick={() => onHistory(agent)}>
                             History
                           </Button>
                         </>
@@ -2025,7 +2125,7 @@ service:
                           variant="outline"
                           size="sm"
                           className="border-blue-300 text-blue-600 hover:text-blue-700 dark:border-blue-800 dark:text-blue-400"
-                          onClick={() => openLiveQueryDialog(agent)}
+                          onClick={() => onLiveQuery(agent)}
                           data-testid={`button-livequery-${agent.id}`}
                         >
                           <Search className="w-4 h-4 mr-2" />
@@ -2038,8 +2138,8 @@ service:
                       <Button
                         variant="destructive"
                         size="sm"
-                        onClick={() => revokeAgentMutation.mutate(agent.id)}
-                        disabled={revokeAgentMutation.isPending}
+                        onClick={() => onRevoke(agent.id)}
+                        disabled={revokePending}
                         data-testid={`button-revoke-${agent.id}`}
                       >
                         <Trash2 className="w-4 h-4 mr-2" />
@@ -2049,10 +2149,5 @@ service:
                   </div>
                 </CardContent>
               </Card>
-            ))
-          )}
-        </div>
-      </div>
-    </RoleGuard>
   );
-}
+});

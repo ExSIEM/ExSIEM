@@ -166,7 +166,7 @@ function FleetHealthInner() {
             <p className="text-sm text-muted-foreground">Loading fleet…</p>
           ) : isError ? (
             <p className="text-sm text-destructive">Failed to load fleet health.</p>
-          ) : (data?.agents.length ?? 0) === 0 ? (
+          ) : (data?.agents?.length ?? 0) === 0 ? (
             <p className="text-sm text-muted-foreground">No agents enrolled yet.</p>
           ) : (
             <div className="overflow-x-auto">

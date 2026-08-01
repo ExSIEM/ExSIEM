@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
+import { copyText } from "@/lib/copyText";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import {
   LifeBuoy,
@@ -68,7 +69,7 @@ export default function SupportPage() {
 
   const copyId = () => {
     if (shortId) {
-      navigator.clipboard.writeText(shortId);
+      copyText(shortId);
       toast({ title: "Copied", description: "Installation ID copied to clipboard." });
     }
   };

@@ -363,11 +363,16 @@ interface SystemStatus {
 // on every request (see queryClient.withTenantHeader + enforceTenantIsolation).
 function TenantSwitcher() {
   const [selected, setSelected] = useState<string>(() => getSelectedTenant());
-  const { data: tenants = [] } = useQuery<Array<{ id: string; name: string }>>({
+  const { data: tenantsData } = useQuery<Array<{ id: string; name: string }>>({
     queryKey: ["/api/tenants"],
     staleTime: 300_000,
     retry: false,
   });
+  // The default query fn can resolve to null (misrouted non-JSON response), and
+  // a `= []` destructuring default does NOT apply to null. This component
+  // renders OUTSIDE the route ErrorBoundary, so `null.find(...)` here used to
+  // unmount the entire app to a white screen.
+  const tenants = Array.isArray(tenantsData) ? tenantsData : [];
 
   const apply = (value: string) => {
     setSelected(value);

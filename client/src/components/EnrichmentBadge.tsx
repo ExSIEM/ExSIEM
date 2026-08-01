@@ -55,9 +55,12 @@ export function EnrichmentBadge({ ip }: EnrichmentBadgeProps) {
     staleTime: 3_600_000, // 1 hour
     enabled: !!ip,
     refetchInterval: (query) => {
-      // Poll every 5s if the result is still pending (enrichment in progress)
+      // Poll every 5s while enrichment is in progress, but give up after ~2
+      // minutes: this badge renders once per table row, so N never-resolving
+      // enrichments (feed down, provider misconfigured) otherwise poll at
+      // N × 12 req/min indefinitely.
       const d = query.state.data as EnrichmentResult | undefined;
-      return d?.pending ? 5_000 : false;
+      return d?.pending && query.state.dataUpdateCount < 24 ? 5_000 : false;
     },
   });
 
