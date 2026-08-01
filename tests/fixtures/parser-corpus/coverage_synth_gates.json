@@ -2854,5 +2854,1141 @@
  {
   "label": "gen-zerotier-json",
   "line": "{\"action\":\"v1\",\"network_id\":\"v1\",\"member_id\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAkamaiSyslog",
+  "line": "2026-08-01T10:00:00 host1 akamai-kona: ruleId=7 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-akamai-kona-syslog",
+  "line": "2026-08-01T10:00:00 host1 kona-site-defender: ruleId=7 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-anomali",
+  "line": "2026-08-01T10:00:00 host1 anomali: indicator=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-ansible-tower",
+  "line": "2026-08-01T10:00:00 host1 ansible.tower: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-apache-pulsar-syslog",
+  "line": "2026-08-01T10:00:00 host1 pulsar-proxy: pulsar_alert=true user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-apparmor",
+  "line": "2026-08-01T10:00:00 host1 apparmor=: \"DENIED\" user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-arcon-pam-syslog",
+  "line": "2026-08-01T10:00:00 host1 arcon-server: account=ARC-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-arcserve-syslog",
+  "line": "2026-08-01T10:00:00 host1 arcserve-backup: job_id=7 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-aws-lambda",
+  "line": "REPORT RequestId: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-barracuda-waf-syslog",
+  "line": "2026-08-01T10:00:00 host1 barracuda-waf: attack_detail=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-broadcom-pam",
+  "line": "2026-08-01T10:00:00 host1 broadcom pam: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-carbon-black-response",
+  "line": "2026-08-01T10:00:00 host1 carbon.black: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-cisco-catalyst",
+  "line": "2026-08-01T10:00:00 host1 %SW_MATM: Gi7/7 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-cisco-ise-tacacs",
+  "line": "2026-08-01T10:00:00 host1 ISE TACACS: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-cisco-meraki",
+  "line": "2026-08-01T10:00:00 host1 meraki: vpn_connectivity_change user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseCiscoEmailExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 cisco-secure-email: mid=7 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-cisco-secure-email-syslog",
+  "line": "2026-08-01T10:00:00 host1 cisco-esa: mid=7 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-cisco-stealthwatch-syslog",
+  "line": "2026-08-01T10:00:00 host1 secure.network.analytics: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-clair-syslog",
+  "line": "2026-08-01T10:00:00 host1 clair-server: clair_alert=true user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-consul-connect-syslog",
+  "line": "2026-08-01T10:00:00 host1 consul-agent: consul_alert=true user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-cortex-analytics",
+  "line": "2026-08-01T10:00:00 host1 cortex.analytics: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-cowrie-syslog",
+  "line": "2026-08-01T10:00:00 host1 cowrie: sensor=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-crowdstrike-spotlight",
+  "line": "2026-08-01T10:00:00 host1 crowdstrike spotlight: CVE=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-cuckoo-syslog",
+  "line": "2026-08-01T10:00:00 host1 cuckoo-sandbox: task_id=7 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-digital-guardian-syslog",
+  "line": "2026-08-01T10:00:00 host1 dg-agent: rule_name=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-druva-insync-syslog",
+  "line": "2026-08-01T10:00:00 host1 druva-phoenix: device_name=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-elastic-stack",
+  "line": "2026-08-01T10:00:00 host1 logstash: level=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-fleetdm-syslog",
+  "line": "2026-08-01T10:00:00 host1 fleetdm-server: policy_name=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-fluentd-syslog",
+  "line": "2026-08-01T10:00:00 host1 fluentd: worker_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-fortianalyzer",
+  "line": "2026-08-01T10:00:00 host1 FAZ7: devid=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-gitlab-runner",
+  "line": "2026-08-01T10:00:00 host1 gitlab.runner: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-gurucul-syslog",
+  "line": "2026-08-01T10:00:00 host1 gurucul-ueba: risk_score=7 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-hybrid-analysis-syslog",
+  "line": "2026-08-01T10:00:00 host1 hybrid-analysis: threat_score=7 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-hyper-v",
+  "line": "2026-08-01T10:00:00 host1 hyper.v: VirtualMachineName=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-ibm-cloud",
+  "line": "2026-08-01T10:00:00 host1 ibm cloud: action=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-iboss",
+  "line": "2026-08-01T10:00:00 host1 iboss: action=Allow user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-imperva-cloud-waf-syslog",
+  "line": "2026-08-01T10:00:00 host1 incapsula: rule_id=7 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-ivanti-epm",
+  "line": "2026-08-01T10:00:00 host1 landesk: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-kube-hunter-syslog",
+  "line": "2026-08-01T10:00:00 host1 kubehunter-io: vulnerability=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-linkerd-syslog",
+  "line": "2026-08-01T10:00:00 host1 linkerd-io: identity= linkerd user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-manageengine-ad",
+  "line": "2026-08-01T10:00:00 host1 ADManager: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-microsoft-dns",
+  "line": "2026-08-01T10:00:00 host1 DNS Server: PACKET user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-mysql-audit",
+  "line": "2026-08-01T10:00:00 host1 mysql: audit_log user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseAWSRDSSyslog",
+  "line": "2026-08-01T10:00:00 host1 aws-rds-audit: instance=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseAquaTrivyExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 trivy_ext: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseAquaWaveSyslog",
+  "line": "2026-08-01T10:00:00 host1 aqua: shift user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseAwsSecurityHubFindingsSyslog",
+  "line": "2026-08-01T10:00:00 host1 aws-security-hub-finding: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseAzurePimSyslog",
+  "line": "2026-08-01T10:00:00 host1 AzurePIM: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseAzureDefenderRecommendationsSyslog",
+  "line": "2026-08-01T10:00:00 host1 azure-defender-recommendation: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseAzureInfoProtCloudSyslog",
+  "line": "2026-08-01T10:00:00 host1 azure-info-prot: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseAzureKeyVaultSyslog",
+  "line": "2026-08-01T10:00:00 host1 azure-keyvault: vaultName=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseBeyondTrustSyslog",
+  "line": "2026-08-01T10:00:00 host1 BT-PAM: session_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseBigIdSyslog",
+  "line": "2026-08-01T10:00:00 host1 bigid: privacy user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseBitbucketSyslog",
+  "line": "2026-08-01T10:00:00 host1 bitbucket: PullRequest user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseBrocadeSyslog",
+  "line": "2026-08-01T10:00:00 host1 broadcom san: raslog user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseCatoNetworksB237Syslog",
+  "line": "2026-08-01T10:00:00 host1 CATO_NETWORKS_EXT: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseCensysSyslog",
+  "line": "censys-asm user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseCensysAsmB240Syslog",
+  "line": "CENSYS_ASM user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseCertManagerSyslog",
+  "line": "2026-08-01T10:00:00 host1 cert-manager: not_after=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseCriblSyslog",
+  "line": "2026-08-01T10:00:00 host1 cribl: worker_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseCrowdStrikeOverWatch",
+  "line": "2026-08-01T10:00:00 host1 crowdstrike: ThreatName=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseCrowdStrikeRTR",
+  "line": "2026-08-01T10:00:00 host1 crowdstrike: SessionId=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseCyCognitoB240Syslog",
+  "line": "2026-08-01T10:00:00 host1 CYCOGNITO: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseCyberArkEPMSyslog",
+  "line": "2026-08-01T10:00:00 host1 epm-agent: agent_id=EPM-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseCyberArkSyslog",
+  "line": "2026-08-01T10:00:00 host1 EPM: vault=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseCyborgSecurityB236Syslog",
+  "line": "2026-08-01T10:00:00 host1 CYBORG_SECURITY: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseDatabricksSyslog",
+  "line": "2026-08-01T10:00:00 host1 databricks: runCreate user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseDefenderForServersSyslog",
+  "line": "2026-08-01T10:00:00 host1 defender-for-servers: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseDelineaSyslog",
+  "line": "2026-08-01T10:00:00 host1 secret server: secret_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseDevoPlatformExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 DEVO_PLATFORM_EXT: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseElasticSecExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 elastic security: rule_name=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseElasticSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 elastic security: mitre=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseEntrustHSMSyslog",
+  "line": "2026-08-01T10:00:00 host1 entrust hsm: operation=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseExchangeOnlineSyslog",
+  "line": "2026-08-01T10:00:00 host1 exchange online: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseFalcosidekickSyslog",
+  "line": "2026-08-01 10:00:00 falcosidekick-ui vulnerability severity=high scan alert finding user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseGcpDlpDiscoverySyslog",
+  "line": "2026-08-01T10:00:00 host1 gcp-dlp-discovery: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseGcpFuncSyslog",
+  "line": "cloudfunctions execution user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseGcpSccFindingsSyslog",
+  "line": "2026-08-01T10:00:00 host1 gcp-scc-finding: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseGcpWorkloadIdentityFederationSyslog",
+  "line": "2026-08-01T10:00:00 host1 wif: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseGoogleWorkspaceLoginSyslog",
+  "line": "2026-08-01T10:00:00 host1 google.workspace admin: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseIbmCpsDlpSyslog",
+  "line": "2026-08-01T10:00:00 host1 ibm-cps-dlp: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseIbmSoarCloudSyslog",
+  "line": "2026-08-01T10:00:00 host1 resilient-cloud: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseIvantiEPMMSyslog",
+  "line": "2026-08-01T10:00:00 host1 mobileiron: device_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseIvantiMobileIronSyslog",
+  "line": "2026-08-01T10:00:00 host1 mobileiron-core: mobileiron_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseJiraSMSyslog",
+  "line": "2026-08-01T10:00:00 host1 jira-service-management: event=IssueCreated user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseKnowBe4Syslog",
+  "line": "2026-08-01T10:00:00 host1 knowbe4: risk_score=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseMDISyslog",
+  "line": "2026-08-01T10:00:00 host1 defender identity: alert_name=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseMSDefenderForCloudSyslog",
+  "line": "2026-08-01T10:00:00 host1 defender cloud: alert_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseMSEntraIDSyslog",
+  "line": "2026-08-01T10:00:00 host1 entra id: ca_policy=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseMSSentinelSyslog",
+  "line": "2026-08-01T10:00:00 host1 microsoft sentinel: rule_name=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseManageEngineServiceDeskSyslog",
+  "line": "2026-08-01T10:00:00 host1 servicedesk-plus-server: sdp_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseNetAppONTAPSyslog",
+  "line": "2026-08-01T10:00:00 host1 netapp: sv_type=audit user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseNewRelicSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 newrelic: condition=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseOneTrustSyslog",
+  "line": "2026-08-01T10:00:00 host1 onetrust-server: onetrust_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseOpManagerSyslog",
+  "line": "2026-08-01T10:00:00 host1 manage-engine-opm: alarm=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseOracleCloudDataSafeSyslog",
+  "line": "2026-08-01T10:00:00 host1 data-safe-oci: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parsePagerDutySyslog",
+  "line": "2026-08-01T10:00:00 host1 pagerduty: event=trigger user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parsePaloAltoCortexXdrCloudSyslog",
+  "line": "2026-08-01T10:00:00 host1 paloalto_cortex_cloud: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parsePrismaCloudSyslog",
+  "line": "2026-08-01T10:00:00 host1 twistlock: policy_name=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parsePrismaSdwanSyslog",
+  "line": "2026-08-01T10:00:00 host1 CloudGenix: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseSCADAfenceSyslog",
+  "line": "2026-08-01T10:00:00 host1 SCADAFENCE: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseSectigoSyslog",
+  "line": "2026-08-01T10:00:00 host1 sectigo: cn=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseSentinelOneDeepVizSyslog",
+  "line": "2026-08-01T10:00:00 host1 sentinelone: deep.viz user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseSentinelOneRangerSyslog",
+  "line": "2026-08-01T10:00:00 host1 sentinelone ranger: device_ip=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseMicrosoftSentinelSoarSyslog",
+  "line": "2026-08-01T10:00:00 host1 sentinel-soar: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseSentinelSoarSyslog",
+  "line": "2026-08-01T10:00:00 host1 MS-Sentinel-SOAR: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseServiceNowCMDBSyslog",
+  "line": "2026-08-01T10:00:00 host1 servicenow-secops-soar: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseServiceNowSecOpsSoarCloudSyslog",
+  "line": "2026-08-01T10:00:00 host1 SN-SecOps-SOAR: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseSplunkSoarCloudSyslog",
+  "line": "2026-08-01T10:00:00 host1 phantom-cloud: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseSuricataSyslog",
+  "line": "2026-08-01 10:00:00 suricata Classification: vulnerability severity=high scan alert finding user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseSwimLaneSyslog",
+  "line": "2026-08-01T10:00:00 host1 swimlane-server: swimlane_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseSymantecCloudSOCSyslog",
+  "line": "2026-08-01T10:00:00 host1 cloudsoc-casb: cloudsoc_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseSymantecWebSyslog",
+  "line": "2026-08-01T10:00:00 host1 web-security-service: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseTenableOTSyslog",
+  "line": "2026-08-01T10:00:00 host1 tenableot: asset=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseTrendMicroCloudOneWorkloadSyslog",
+  "line": "2026-08-01T10:00:00 host1 cloud_one_workload: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseTrendMicroWorkloadSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 deep-security: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseTripwireB281Syslog",
+  "line": "2026-08-01T10:00:00 host1 TWE: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseTwistlockImagePrismaSyslog",
+  "line": "2026-08-01T10:00:00 host1 twistlock-image: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseUmbrellaDnsSyslog",
+  "line": "2026-08-01T10:00:00 host1 opendns: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseVMwareWorkspaceONESyslog",
+  "line": "2026-08-01T10:00:00 host1 airwatch-agent: airwatch_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseVMwarevSphereSyslog",
+  "line": "2026-08-01T10:00:00 host1 vsphere: vm=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseVeeamSyslog",
+  "line": "2026-08-01T10:00:00 host1 veeam: vm user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseVeritasNetBackupSyslog",
+  "line": "2026-08-01T10:00:00 host1 veritas backup: job_id=NB-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseVersaNetworksB237Syslog",
+  "line": "2026-08-01T10:00:00 host1 VERSA_NETWORKS_EXT: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseZoomSyslog",
+  "line": "2026-08-01T10:00:00 host1 zoom: MeetingJoined user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseZscalerDlpSyslog",
+  "line": "2026-08-01T10:00:00 host1 zscaler-cloud-connector: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseZscalerCloudConnectorSyslog",
+  "line": "2026-08-01T10:00:00 host1 zcc-connector: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-randori-syslog",
+  "line": "randori-asm target_id=RAN-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-rsa-archer-syslog",
+  "line": "2026-08-01T10:00:00 host1 rsa-archer: module=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-ruckus-smartzone-syslog",
+  "line": "2026-08-01T10:00:00 host1 smartzone-server: ap=RSZ-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-saltstack-syslog",
+  "line": "2026-08-01T10:00:00 host1 saltstack-master: jid=7 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-sap",
+  "line": "2026-08-01T10:00:00 host1 SAP: AUA user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-parseSecurityScorecardB192Syslog",
+  "line": "2026-08-01T10:00:00 host1 securityscorecard-io: score=7 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-securityscorecard-syslog",
+  "line": "2026-08-01T10:00:00 host1 ssc-report: score=7 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-solarwinds-dam-syslog",
+  "line": "2026-08-01T10:00:00 host1 swdam-agent: instance=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-symantec-sep",
+  "line": "2026-08-01T10:00:00 host1 SEP: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-threatq",
+  "line": "2026-08-01T10:00:00 host1 threat quotient: event_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-trellix-nsp",
+  "line": "2026-08-01T10:00:00 host1 NetworkSecurityPlatform: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-trellix-nx",
+  "line": "2026-08-01T10:00:00 host1 FireEye NX: alert_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-vector-pipeline-syslog",
+  "line": "2026-08-01T10:00:00 host1 vector-dev: vector_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 client_ip=203.0.113.5 status=200 severity=high action=blocked event=login result=failure reason=policy"
+ },
+ {
+  "label": "gen-actimize-json",
+  "line": "{\"account\":\"ACT-X1\",\"actimize_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-akamai-etp-json",
+  "line": "{\"threat_id\":\"AKM-X1\",\"threat_type\":\"v1\"}"
+ },
+ {
+  "label": "gen-akamai-kona-json",
+  "line": "{\"ruleId\":\"9001\",\"ruleGroup\":\"sqlX1\"}"
+ },
+ {
+  "label": "gen-ambassador-json",
+  "line": "{\"mapping\":\"AMB-X1\",\"ambassador_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-anyrun-json",
+  "line": "{\"taskId\":\"AR-9001\",\"verdict\":\"maliciousX1\"}"
+ },
+ {
+  "label": "gen-apache-camel-json",
+  "line": "{\"route\":\"CAM-X1\",\"camel_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-apache-druid-json",
+  "line": "{\"datasource\":\"DRD-X1\",\"druid_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-apache-pulsar-json",
+  "line": "{\"topic\":\"persistent://PPL-X1\",\"pulsar_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-appgate-json",
+  "line": "{\"device_id\":\"AG-X1\",\"entitlement\":\"v1\"}"
+ },
+ {
+  "label": "gen-arcon-pam-json",
+  "line": "{\"account\":\"ARC-X1\",\"arcon_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-arcserve-json",
+  "line": "{\"job_id\":\"9001\",\"job_type\":\"backupX1\"}"
+ },
+ {
+  "label": "gen-arctic-wolf-json",
+  "line": "{\"observation_id\":\"AW-9001\",\"severity\":\"criticalX1\"}"
+ },
+ {
+  "label": "gen-arkime-json",
+  "line": "{\"srcIp\":\"203.0.113.5\",\"dstIp\":\"203.0.113.5\",\"totBytes\":7}"
+ },
+ {
+  "label": "gen-avanan-json",
+  "line": "{\"avanan_event\":\"v1\",\"verdict\":\"v1\"}"
+ },
+ {
+  "label": "gen-backup-exec-json",
+  "line": "{\"job_name\":\"jdoe\",\"status\":\"failedX1\"}"
+ },
+ {
+  "label": "gen-betterstack-json",
+  "line": "{\"source\":\"BTK-X1\",\"betterstack_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-betteruptime-json",
+  "line": "{\"monitor_id\":\"BUT-X1\",\"betteruptime_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-bluevoyant-json",
+  "line": "{\"incident_id\":\"BV-9001\",\"severity\":\"criticalX1\"}"
+ },
+ {
+  "label": "gen-broadcom-email-json",
+  "line": "{\"broadcom_email_id\":\"9001\",\"verdict\":\"v1\"}"
+ },
+ {
+  "label": "gen-camunda-bpm-json",
+  "line": "{\"process\":\"CBP-X1\",\"camunda_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-parseCheckovB166Json",
+  "line": "{\"check_id\":\"CHK-X1\",\"check_type\":\"v1\"}"
+ },
+ {
+  "label": "gen-checkly-json",
+  "line": "{\"check_id\":\"CHK-X1\",\"checkly_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-checkmarx-json",
+  "line": "{\"queryName\":\"jdoe\",\"severity\":\"high\",\"status\":\"v1\"}"
+ },
+ {
+  "label": "gen-checkov-json",
+  "line": "{\"check_id\":\"9001\",\"check_result\":\"v1\"}"
+ },
+ {
+  "label": "gen-cilium-json",
+  "line": "{\"policy\":\"CIL-X1\",\"cilium_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-cisco-anyconnect-json",
+  "line": "{\"anyconnect_action\":\"v1\",\"client_ip\":\"203.0.113.5\"}"
+ },
+ {
+  "label": "gen-cisco-secure-email-json",
+  "line": "{\"mid\":\"9001\",\"verdict\":\"MALICIOUSX1\"}"
+ },
+ {
+  "label": "gen-citrix-gateway-json",
+  "line": "{\"vserver\":\"v1\",\"action\":\"loginX1\"}"
+ },
+ {
+  "label": "gen-clair-json",
+  "line": "{\"image\":\"CLR-X1\",\"clair_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-cockroachdb-json",
+  "line": "{\"node_id\":\"CRDB-X1\",\"event_type\":\"v1\"}"
+ },
+ {
+  "label": "gen-codeql-json",
+  "line": "{\"alert_id\":\"CQL-X1\",\"rule_id\":\"9001\"}"
+ },
+ {
+  "label": "gen-cohere-json",
+  "line": "{\"org_id\":\"COH-X1\",\"model\":\"v1\"}"
+ },
+ {
+  "label": "gen-conductor-json",
+  "line": "{\"workflow\":\"CDR-X1\",\"conductor_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-connectwise-siem-json",
+  "line": "{\"id\":\"CW-9001\",\"indicator_type\":\"v1\"}"
+ },
+ {
+  "label": "gen-consul-connect-json",
+  "line": "{\"service\":\"CSL-X1\",\"consul_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-parseCoralogixJson",
+  "line": "{\"rule_name\":\"jdoe\",\"severity\":\"high\",\"app_name\":\"jdoe\"}"
+ },
+ {
+  "label": "gen-contrast-security-json",
+  "line": "{\"rule_name\":\"jdoe\",\"Severity\":\"high\",\"app_name\":\"jdoe\"}"
+ },
+ {
+  "label": "gen-cortex-xsoar-json",
+  "line": "{\"id\":\"XSOAR-9001\",\"severity\":\"high\"}"
+ },
+ {
+  "label": "gen-cuckoo-json",
+  "line": "{\"task_id\":\"9001\",\"malscore\":7}"
+ },
+ {
+  "label": "gen-cyberx-json",
+  "line": "{\"asset\":\"CXS-X1\",\"cyberx_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-cymulate-json",
+  "line": "{\"cymulate_id\":\"9001\",\"simulation_type\":\"v1\"}"
+ },
+ {
+  "label": "gen-cyware-json",
+  "line": "{\"cyware_case\":\"v1\",\"workflow\":\"v1\"}"
+ },
+ {
+  "label": "gen-d3-soar-json",
+  "line": "{\"d3_incident\":\"v1\",\"playbook\":\"v1\"}"
+ },
+ {
+  "label": "gen-dagster-json",
+  "line": "{\"run_id\":\"DGS-X1\",\"pipeline\":\"v1\"}"
+ },
+ {
+  "label": "gen-datadome-json",
+  "line": "{\"endpoint\":\"DDM-X1\",\"datadome_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-datasunrise-json",
+  "line": "{\"datasunrise_session\":\"v1\",\"query_type\":\"v1\"}"
+ },
+ {
+  "label": "gen-debezium-json",
+  "line": "{\"connector\":\"DBZ-X1\",\"debezium_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-deepwatch-json",
+  "line": "{\"event_id\":\"DW-9001\",\"severity\":\"criticalX1\"}"
+ },
+ {
+  "label": "gen-denyall-waf-json",
+  "line": "{\"threat\":\"SQLIX1\",\"decision\":\"v1\"}"
+ },
+ {
+  "label": "gen-docker-scout-json",
+  "line": "{\"image\":\"DST-X1\",\"scout_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-dynatrace-json",
+  "line": "{\"severity\":\"high\",\"impactLevel\":\"v1\"}"
+ },
+ {
+  "label": "gen-expel-json",
+  "line": "{\"id\":\"EXP-9001\",\"status\":\"remediatedX1\"}"
+ },
+ {
+  "label": "gen-fastly-ngwaf-json",
+  "line": "{\"rule_id\":\"9001\",\"type\":\"sqliX1\"}"
+ },
+ {
+  "label": "gen-featurespace-json",
+  "line": "{\"entity\":\"FSP-X1\",\"featurespace_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-fleetdm-json",
+  "line": "{\"host_id\":\"FDM-X1\",\"policy_name\":\"jdoe\"}"
+ },
+ {
+  "label": "gen-fluentd-json",
+  "line": "{\"plugin_id\":\"9001\",\"type\":\"elasticsearchX1\"}"
+ },
+ {
+  "label": "gen-forticlient-vpn-json",
+  "line": "{\"vpntype\":\"sslX1\",\"action\":\"upX1\"}"
+ },
+ {
+  "label": "gen-fortinac-json",
+  "line": "{\"event_type\":\"v1\",\"host_name\":\"jdoe\",\"action\":\"v1\"}"
+ },
+ {
+  "label": "gen-fugue-cloud-json",
+  "line": "{\"fugue_rule\":\"v1\",\"status\":\"v1\"}"
+ },
+ {
+  "label": "gen-gigamon-threatinsight-json",
+  "line": "{\"gigamon_detection\":\"v1\",\"threat_category\":\"v1\"}"
+ },
+ {
+  "label": "gen-gitguardian-json",
+  "line": "{\"policy_break_count\":7,\"type\":\"v1\",\"repository\":\"v1\"}"
+ },
+ {
+  "label": "gen-gitlab-security-json",
+  "line": "{\"category\":\"v1\",\"severity\":\"high\",\"cve\":\"v1\"}"
+ },
+ {
+  "label": "gen-gloo-gateway-json",
+  "line": "{\"upstream\":\"GLO-X1\",\"gloo_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-gravwell-json",
+  "line": "{\"well\":\"GRV-X1\",\"gravwell_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-harness-cicd-json",
+  "line": "{\"harness_pipeline\":\"v1\",\"status\":\"v1\"}"
+ },
+ {
+  "label": "gen-horusec-json",
+  "line": "{\"rule_id\":\"HS-X1\",\"language\":\"v1\"}"
+ },
+ {
+  "label": "gen-hubble-json",
+  "line": "{\"flow_id\":\"HBL-X1\",\"hubble_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-huggingface-json",
+  "line": "{\"org_id\":\"HF-X1\",\"model\":\"v1\"}"
+ },
+ {
+  "label": "gen-hunters-ai-json",
+  "line": "{\"lead_id\":\"HNT-9001\",\"severity\":\"criticalX1\"}"
+ },
+ {
+  "label": "gen-hyperdx-json",
+  "line": "{\"team\":\"HDX-X1\",\"hyperdx_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-ibm-verify-json",
+  "line": "{\"user\":\"ISV-X1\",\"verify_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-imperva-cloud-waf-json",
+  "line": "{\"action\":\"v1\",\"imperva_site_id\":\"9001\",\"attack_type\":\"v1\"}"
+ },
+ {
+  "label": "gen-imperva-securesphere-json",
+  "line": "{\"db_user\":\"jdoe\",\"sql_verb\":\"v1\",\"action\":\"BLOCKX1\"}"
+ },
+ {
+  "label": "gen-indegy-json",
+  "line": "{\"device\":\"IDG-X1\",\"indegy_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-jumio-json",
+  "line": "{\"transaction\":\"JUM-X1\",\"jumio_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-kafka-connect-json",
+  "line": "{\"connector\":\"KFC-X1\",\"connect_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-kube-hunter-json",
+  "line": "{\"vulnerability\":\"v1\",\"category\":\"privilegeX1\"}"
+ },
+ {
+  "label": "gen-kubeflow-pipelines-json",
+  "line": "{\"run_id\":\"KFP-X1\",\"pipeline_name\":\"jdoe\"}"
+ },
+ {
+  "label": "gen-kuma-json",
+  "line": "{\"policy\":\"KUM-X1\",\"kuma_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-kyverno-json",
+  "line": "{\"policy\":\"v1\",\"action\":\"blockedX1\"}"
+ },
+ {
+  "label": "gen-langsmith-json",
+  "line": "{\"run_id\":\"LSM-X1\",\"project\":\"v1\"}"
+ },
+ {
+  "label": "gen-linkerd-json",
+  "line": "{\"direction\":\"inboundX1\",\"response_http_status_code\":\"v1\"}"
+ },
+ {
+  "label": "gen-lumu-networks-json",
+  "line": "{\"lumu_incident\":\"v1\",\"threat\":\"v1\"}"
+ },
+ {
+  "label": "gen-maas360-json",
+  "line": "{\"device_id\":\"M360-X1\",\"event\":\"v1\"}"
+ },
+ {
+  "label": "gen-medigate-json",
+  "line": "{\"device\":\"MDG-X1\",\"medigate_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-meilisearch-json",
+  "line": "{\"index\":\"MEI-X1\",\"meilisearch_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-milvus-json",
+  "line": "{\"collection\":\"MLV-X1\",\"milvus_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-mlflow-json",
+  "line": "{\"run_id\":\"MLF-X1\",\"experiment_name\":\"jdoe\"}"
+ },
+ {
+  "label": "gen-mobileiron-json",
+  "line": "{\"device_id\":\"MI-X1\",\"policy_violation\":\"v1\"}"
+ },
+ {
+  "label": "gen-nats-server-json",
+  "line": "{\"subject\":\"NTS-X1\",\"nats_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-nexpose-json",
+  "line": "{\"riskScore\":7,\"title\":\"v1\",\"asset\":\"v1\"}"
+ },
+ {
+  "label": "gen-nginx-plus-api-json",
+  "line": "{\"upstream\":\"NPL-X1\",\"nginx_plus_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-notary-json",
+  "line": "{\"artifact\":\"NTV-X1\",\"notary_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-observeit-json",
+  "line": "{\"observeit_session\":\"v1\",\"action\":\"v1\"}"
+ },
+ {
+  "label": "gen-openobserve-json",
+  "line": "{\"org\":\"OOB-X1\",\"openobserve_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-openssf-scorecard-json",
+  "line": "{\"repo\":\"OSS-X1\",\"scorecard_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-ordr-json",
+  "line": "{\"device\":\"ORD-X1\",\"ordr_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-parseAWSLambdaJson",
+  "line": "{\"functionName\":\"jdoe\"}"
+ },
+ {
+  "label": "gen-parseIronscalesJson",
+  "line": "{\"ironscales_version\":\"3.2.1\",\"simulation_id\":\"9001\"}"
+ },
+ {
+  "label": "gen-pentera-json",
+  "line": "{\"pentera_op\":\"v1\",\"result\":\"v1\"}"
+ },
+ {
+  "label": "gen-perimeter81-json",
+  "line": "{\"tunnel_id\":\"P81-X1\",\"network\":\"v1\"}"
+ },
+ {
+  "label": "gen-pinecone-json",
+  "line": "{\"index_id\":\"PIN-X1\",\"operation\":\"v1\"}"
+ },
+ {
+  "label": "gen-pingdom-json",
+  "line": "{\"check_id\":\"PDM-X1\",\"pingdom_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-pixie-json",
+  "line": "{\"script\":\"PXL-X1\",\"pixie_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-prefect-json",
+  "line": "{\"flow_run_id\":\"PRF-X1\",\"flow_name\":\"jdoe\"}"
+ },
+ {
+  "label": "gen-puppet-enterprise-json",
+  "line": "{\"catalog_type\":\"v1\",\"node\":\"v1\",\"status\":\"v1\"}"
+ },
+ {
+  "label": "gen-qdrant-json",
+  "line": "{\"collection\":\"QDR-X1\",\"operation\":\"v1\"}"
+ },
+ {
+  "label": "gen-qnap-json",
+  "line": "{\"nas_model\":\"v1\",\"action\":\"loginX1\"}"
+ },
+ {
+  "label": "gen-randori-json",
+  "line": "{\"randori_target\":\"v1\",\"exposure\":\"v1\"}"
+ },
+ {
+  "label": "gen-reblaze-json",
+  "line": "{\"reblaze_ip\":\"203.0.113.5\",\"action\":\"blockX1\"}"
+ },
+ {
+  "label": "gen-red-canary-json",
+  "line": "{\"id\":\"RC-9001\",\"headline\":\"v1\"}"
+ },
+ {
+  "label": "gen-redpanda-json",
+  "line": "{\"topic\":\"RPD-X1\",\"redpanda_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-rekor-json",
+  "line": "{\"log_id\":\"REK-X1\",\"artifact_type\":\"v1\"}"
+ },
+ {
+  "label": "gen-riskrecon-json",
+  "line": "{\"riskrecon_finding\":\"v1\",\"issue_type\":\"v1\"}"
+ },
+ {
+  "label": "gen-robusta-json",
+  "line": "{\"fingerprint\":\"ROB-X1\",\"alert_name\":\"jdoe\"}"
+ },
+ {
+  "label": "gen-rsa-archer-json",
+  "line": "{\"archer_record\":\"v1\",\"module\":\"v1\"}"
+ },
+ {
+  "label": "gen-scylladb-json",
+  "line": "{\"node_id\":\"SDB-X1\",\"keyspace\":\"v1\"}"
+ },
+ {
+  "label": "gen-semgrep-json",
+  "line": "{\"check_id\":\"9001\",\"severity\":\"high\"}"
+ },
+ {
+  "label": "gen-senhasegura-json",
+  "line": "{\"credential\":\"SHG-X1\",\"senhasegura_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-signoz-json",
+  "line": "{\"service\":\"SNZ-X1\",\"signoz_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-solarwinds-dam-json",
+  "line": "{\"instance\":\"v1\",\"event\":\"PermissionX1\"}"
+ },
+ {
+  "label": "gen-spinnaker-json",
+  "line": "{\"pipeline\":\"v1\",\"application\":\"v1\",\"status\":\"TERMINALX1\"}"
+ },
+ {
+  "label": "gen-spire-json",
+  "line": "{\"trust_domain\":\"v1\",\"action\":\"v1\"}"
+ },
+ {
+  "label": "gen-styra-das-json",
+  "line": "{\"styra_decision\":\"v1\",\"result\":\"v1\"}"
+ },
+ {
+  "label": "gen-sumsub-json",
+  "line": "{\"applicant\":\"SMB-X1\",\"sumsub_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-synology-json",
+  "line": "{\"dsm_version\":\"3.2.1\",\"action\":\"loginX1\"}"
+ },
+ {
+  "label": "gen-sysdig-enterprise-json",
+  "line": "{\"policy\":\"SDG-X1\",\"sysdig_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-tekton-json",
+  "line": "{\"taskrun\":\"v1\",\"status\":\"FailedX1\"}"
+ },
+ {
+  "label": "gen-temporal-json",
+  "line": "{\"namespace\":\"TMP-X1\",\"temporal_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-tenable",
+  "line": "{\"pluginID\":\"9001\",\"ip\":\"203.0.113.5\"}"
+ },
+ {
+  "label": "gen-tessian-json",
+  "line": "{\"tessian_event\":\"v1\",\"threat_type\":\"v1\"}"
+ },
+ {
+  "label": "gen-thehive-json",
+  "line": "{\"id\":\"THV-9001\",\"severity\":\"high\"}"
+ },
+ {
+  "label": "gen-tidb-json",
+  "line": "{\"conn_id\":\"TDB-X1\",\"event\":\"v1\"}"
+ },
+ {
+  "label": "gen-tpot-json",
+  "line": "{\"sensor\":\"v1\",\"type\":\"honeytrapX1\"}"
+ },
+ {
+  "label": "gen-typesense-json",
+  "line": "{\"collection\":\"TYP-X1\",\"typesense_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-uptimerobot-json",
+  "line": "{\"monitor_id\":\"UTR-X1\",\"uptime_robot_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-vector-pipeline-json",
+  "line": "{\"pipeline_id\":\"9001\",\"vector_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-windows-defender-json",
+  "line": "{\"ThreatName\":\"jdoe\",\"Computer\":\"v1\",\"SeverityName\":\"high\"}"
+ },
+ {
+  "label": "gen-workspace-one-json",
+  "line": "{\"device_id\":\"WS1-X1\",\"compliance_status\":\"v1\"}"
+ },
+ {
+  "label": "gen-xm-cyber-json",
+  "line": "{\"xmcyber_scenario\":\"v1\",\"risk\":\"v1\"}"
+ },
+ {
+  "label": "gen-zarf-json",
+  "line": "{\"package\":\"ZRF-X1\",\"zarf_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-zeebe-json",
+  "line": "{\"process\":\"ZBE-X1\",\"zeebe_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-zerto-json",
+  "line": "{\"vpg_name\":\"jdoe\",\"event\":\"vpgX1\"}"
+ },
+ {
+  "label": "gen-zingbox-json",
+  "line": "{\"device\":\"ZBX-X1\",\"zingbox_version\":\"3.2.1\"}"
  }
 ]
