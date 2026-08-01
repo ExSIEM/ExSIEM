@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.711.0] - 2026-08-01
+
+Test-tooling round. Found while trying to run the full test suite: there was no way to run it, and the schema-push command could report success after applying nothing.
+
+### Fixed
+- **`npm run db:push` reported SUCCESS when the schema push applied nothing** (`tools/db-push.cjs`). `drizzle-kit push` aborts — and still exits 0 — when a destructive change needs interactive confirmation but no TTY is attached (Docker, CI, any `npm run` with piped output): it prints `Interactive prompts require a TTY terminal` and applies nothing. The existing post-push guard probed "sentinel tables", but that only checks the tables **exist** — on an *upgrade* they always do, so the probe passed, `[db:push] schema verified` was printed, the SQL migrations ran, and the command exited 0 with the new **columns silently missing**. The app then dies at runtime with `column "..." does not exist`. Reproduced live: an existing database with rows in `tenants` left that table with 3 of its 12 columns. Fresh installs are unaffected (no rows → no destructive prompt), which is exactly why this only bites upgrades. Fix: capture drizzle-kit's output (still teed to the console verbatim) and fail loudly with an actionable message instead of trusting its exit code.
+
+### Added
+- **An actual test runner** (`tools/run-tests.cjs`, `npm run test:all`). The repo has 457 standalone tsx test files, but `npm test` only ever ran `tests/smoke.test.ts` — 1 of 457 — so there was no way to run the suite. The runner executes all of them, reports a pass/fail summary, exits non-zero on failure, and supports `--filter`, `--bail`, `--timeout`, and `--jobs`. It runs **serially by default**: the suite shares one Postgres database and several tests perform destructive DDL/TRUNCATE on shared tables, so concurrent runs corrupt each other (observed: a parallel run left `tenants` with 3 of 12 columns and produced 21 failures that were cross-talk, not defects). `--jobs N` is available but documented as unsafe for DB-touching tests.
+- `npm run test:gate` — shorthand for the security-regression gate.
+
+### Tests
+- `tests/db-push-tty-abort-not-silent-success.test.ts` (5 assertions) drives the real `tools/db-push.cjs` with a fake `npx` that reproduces the drizzle-kit TTY abort exactly (prints the signature, exits 0), and asserts db:push exits non-zero, does not claim "schema verified", tells the operator the schema was not updated, still surfaces drizzle-kit's own output, and does not go on to run the SQL migrations. Reverting the guard fails 3 of the 5.
+
+`tsc --noEmit` clean; security-regression gate 1515 passed / 0 failed.
+
 ## [2.710.0] - 2026-07-31
 
 ### Fixed — `/metrics` reported one arbitrary worker's counters as the whole node (`server/routes/metrics.ts`, `server/cluster.ts`)

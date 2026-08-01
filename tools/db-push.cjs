@@ -52,13 +52,40 @@ async function main() {
 
   // Hand off to drizzle-kit. Forward extra args (e.g. --force) verbatim.
   const args = ["drizzle-kit", "push", ...process.argv.slice(2)];
-  const res = spawnSync("npx", args, { stdio: "inherit", env: process.env });
+  // Capture stdout/stderr (and tee them straight back out, so operators still
+  // see drizzle-kit's own output verbatim) — the abort signature below is only
+  // visible in its text, never in its exit code.
+  const res = spawnSync("npx", args, {
+    stdio: ["inherit", "pipe", "pipe"],
+    encoding: "utf8",
+    env: process.env,
+  });
+  if (res.stdout) process.stdout.write(res.stdout);
+  if (res.stderr) process.stderr.write(res.stderr);
   if (res.error) {
     console.error(`[db:push] failed to launch drizzle-kit: ${res.error.message}`);
     process.exit(1);
   }
   if (res.status !== 0) {
     process.exit(res.status == null ? 1 : res.status);
+  }
+
+  // drizzle-kit ABORTS — and still exits 0 — when a destructive change needs
+  // interactive confirmation but no TTY is attached (Docker, CI, `npm run`
+  // with piped output). It prints "Do you want to truncate <table>?", throws
+  // "Interactive prompts require a TTY terminal", and returns 0 having applied
+  // NOTHING. The sentinel probe below cannot catch this on an UPGRADE: the
+  // tables already exist, so it passes while the new COLUMNS are silently
+  // missing, `npm run db:push` reports success, and the app then dies at
+  // runtime with `column "..." does not exist`. Only a FRESH database is safe
+  // (no rows → no destructive prompt), which is why fresh installs look fine
+  // and upgrades silently drift. Detect the signature in the captured output
+  // and fail loudly instead of trusting the exit code.
+  const drizzleOut = `${res.stdout ?? ""}${res.stderr ?? ""}`;
+  if (/Interactive prompts require a TTY|prompts require a TTY terminal/i.test(drizzleOut)) {
+    console.error("[db:push] ABORTED: drizzle-kit needed interactive confirmation for a destructive schema change, but no TTY was attached — so it applied NOTHING (it still exited 0; that exit code cannot be trusted).");
+    console.error("[db:push] Your schema has NOT been updated. Re-run this command in an interactive terminal to answer the prompt, or clear/repair the blocking rows first, then re-run.");
+    process.exit(1);
   }
 
   // drizzle-kit push can CRASH and still exit 0 (observed: its interactive
