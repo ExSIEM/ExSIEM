@@ -679,7 +679,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Network or process indicators matching Cobalt Strike C2 beacon patterns",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cobalt.?strike|cobaltstrike|beacon.*http|sleep.*jitter|malleable.*c2|CS.*listener|post-exploitation.*beacon)" },
+      { field: "message", operator: "regex", value: "(?i)(cobalt.?strike|cobaltstrike|\\\\pipe\\\\msagent_|\\\\pipe\\\\status_|\\\\pipe\\\\postex_|\\\\pipe\\\\MSSE-|rundll32\\.exe\\s*$|/[a-z0-9]{4}\\.(gif|png|jpg)\\?[a-z0-9]{40,})" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -2835,7 +2835,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects behavioral patterns associated with known Advanced Persistent Threat (APT) groups based on MITRE ATT&CK threat intelligence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(apt.*group.*detected|threat.*actor.*match|nation.*state.*indicator|APT28|APT29|Lazarus|Cozy.*Bear|Fancy.*Bear|Sandworm|Turla|TA505)" },
+      { field: "message", operator: "regex", value: "(?i)(apt.*group.*detected|threat.*actor.*match|nation.*state.*indicator|APT28|APT29|Lazarus|Cozy.*Bear|Fancy.*Bear|Sandworm|Turla|TA505|\\bmimikatz\\b|\\bcobalt.?strike\\b|\\bshadowpad\\b|\\bplugx\\b|\\bsunburst\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2944,7 +2944,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects Cobalt Strike beacon staging, malleable C2 traffic, and named pipe patterns used by Cobalt Strike post-exploitation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cobaltstrike|beacon.*staging|msagent_\\w+|\\\\pipe\\\\status_\\w+|sleep.*jitter.*beacon|malleable.*c2|CS.*teamserver)" },
+      { field: "message", operator: "regex", value: "(?i)(cobaltstrike|cobalt.strike|msagent_\\w+|\\\\pipe\\\\status_\\w+|\\\\pipe\\\\postex_\\w+|\\\\pipe\\\\msagent_|artifact\\.exe|beacon\\.(dll|exe|bin))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -4243,7 +4243,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects regular periodic outbound connections at consistent intervals, a hallmark of C2 beaconing behavior.",
     ruleType: "aggregation",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(periodic.*connection|regular.*interval.*outbound|consistent.*heartbeat.*external|beacon.*interval|jitter.*low.*outbound)" },
+      { field: "message", operator: "regex", value: "(?i)(\\.top\\b|\\.xyz\\b|\\.tk\\b|duckdns\\.org|ddns\\.net|no-ip\\.|\\bconnect\\b.*:(4444|8080|8443|50050)\\b|user-agent:\\s*$)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "source_ip", pattern: "periodic" },
     timeWindowMinutes: 60,
@@ -10303,7 +10303,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects technique cluster associated with APT29 (Cozy Bear) including EnvyScout and BEATDROP.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EnvyScout.*dropper|BEATDROP.*detected|APT29.*TTP.*cluster|Cozy.*Bear.*technique|NOBELIUM.*attack.*pattern|APT29.*HTML.*smuggling)" },
+      { field: "message", operator: "regex", value: "(?i)(EnvyScout.*dropper|BEATDROP.*detected|APT29.*TTP.*cluster|Cozy.*Bear.*technique|NOBELIUM.*attack.*pattern|APT29.*HTML.*smuggling|envyscout|beatdrop|boombox|\\.iso\\b.*\\.lnk\\b|avsvmcloud\\.com|solarwinds\\.orion\\.core\\.businesslayer)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -12445,7 +12445,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects Volt Typhoon (Chinese APT) LOL techniques targeting US critical infrastructure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Volt.*Typhoon.*detect|BRONZE.*SILHOUETTE.*TTP|netsh.*portproxy.*add.*suspicious|wmic.*process.*get.*lateral|frpc.*proxy.*volt.*typhoon)" },
+      { field: "message", operator: "regex", value: "(?i)(netsh\\s+interface\\s+portproxy\\s+add|netsh\\s+.*portproxy.*v4tov4|\\bfrpc?\\.exe\\b|ntdsutil.*ifm|wmic\\s+process\\s+call\\s+create|reg\\s+save\\s+hklm\\\\sam)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -12490,7 +12490,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects Scattered Spider (UNC3944) help desk social engineering and SIM swapping.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Scattered.*Spider.*detect|UNC3944.*social.*engineer|help.*desk.*reset.*sim.*swap|Okta.*MFA.*bypass.*social|Azure.*AD.*MFA.*help.*desk.*bypass)" },
+      { field: "message", operator: "regex", value: "(?i)(Scattered.*Spider.*detect|UNC3944.*social.*engineer|help.*desk.*reset.*sim.*swap|Okta.*MFA.*bypass.*social|Azure.*AD.*MFA.*help.*desk.*bypass|oktapus|resultType.{0,8}500121|strong.*authentication.*denied|anydesk|teamviewer|screenconnect)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -12965,7 +12965,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects Turla Snake rootkit peer-to-peer network infrastructure indicators.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Turla.*Snake.*rootkit|Turla.*Uroburos.*detect|Snake.*P2P.*network.*detect|VENOMOUS.*BEAR.*TTP|Turla.*Carbon.*backdoor)" },
+      { field: "message", operator: "regex", value: "(?i)(Turla.*Snake.*rootkit|Turla.*Uroburos.*detect|Snake.*P2P.*network.*detect|VENOMOUS.*BEAR.*TTP|Turla.*Carbon.*backdoor|uroburos|\\bcomrat\\b|\\bkazuar\\b|\\bepic.?turla\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -12980,7 +12980,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects APT41 (Double Dragon) dual espionage and financial crime tool indicators.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(APT41.*detect|Double.*Dragon.*TTP|BARIUM.*attack.*indicator|APT41.*Winnti.*malware|APT41.*supply.*chain.*compromise)" },
+      { field: "message", operator: "regex", value: "(?i)(APT41.*detect|Double.*Dragon.*TTP|BARIUM.*attack.*indicator|APT41.*Winnti.*malware|APT41.*supply.*chain.*compromise|shadowpad|\\bplugx\\b|messagetap|\\bwinnti\\b|\\bcrosswalk\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -12995,7 +12995,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects MuddyWater (Iranian APT) spear phishing using macro-laden Office documents.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(MuddyWater.*spear.*phish|TEMP.*ZAGROS.*TTP|STATIC.*KITTEN.*detect|MuddyWater.*POWERSTATS.*backdoor|Iranian.*APT.*MuddyWater)" },
+      { field: "message", operator: "regex", value: "(?i)(MuddyWater.*spear.*phish|TEMP.*ZAGROS.*TTP|STATIC.*KITTEN.*detect|MuddyWater.*POWERSTATS.*backdoor|Iranian.*APT.*MuddyWater|powerstats|\\bmori\\s?agent\\b|screenconnect\\.clientservice|\\bsyncro\\b.*install)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -18608,7 +18608,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects indicators associated with APT29 (Cozy Bear) WellMess/WellMail malware used against COVID-19 research.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wellmess.*malware|wellmail.*C2|APT29.*wellmess|cozy.*bear.*malware.*detect|SVR.*wellmess|YTTRIUM.*malware|well.*mess.*golang.*C2)" },
+      { field: "message", operator: "regex", value: "(?i)(wellmess.*malware|wellmail.*C2|APT29.*wellmess|cozy.*bear.*malware.*detect|SVR.*wellmess|YTTRIUM.*malware|well.*mess.*golang.*C2|wellmess|wellmail)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -18623,7 +18623,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects indicators of APT41 (Double Dragon) POISONPLUG/MESSAGETAP malware used in telecom targeting.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(poisonplug.*malware|messagetap.*APT41|APT41.*double.*dragon|winnti.*group.*telecom|barium.*APT.*malware|APT41.*plugin.*framework)" },
+      { field: "message", operator: "regex", value: "(?i)(poisonplug.*malware|messagetap.*APT41|APT41.*double.*dragon|winnti.*group.*telecom|barium.*APT.*malware|APT41.*plugin.*framework|poisonplug|messagetap|shadowpad|\\bplugx\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -18683,7 +18683,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects Scattered Spider (UNC3944) social engineering patterns including SIM swapping and MFA bypass via help desk.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(scattered.*spider.*pattern|UNC3944.*activity|octo.*tempest.*TTP|sim.*swap.*corporate|help.*desk.*MFA.*social.*engineer|vishing.*IT.*support.*MFA.*reset|scattered.*spider.*ransomware)" },
+      { field: "message", operator: "regex", value: "(?i)(scattered.*spider.*pattern|UNC3944.*activity|octo.*tempest.*TTP|sim.*swap.*corporate|help.*desk.*MFA.*social.*engineer|vishing.*IT.*support.*MFA.*reset|scattered.*spider.*ransomware|oktapus|resultType.{0,8}500121|anydesk|teamviewer|screenconnect|\\brclone\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -21343,7 +21343,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects Volt Typhoon (Bronze Silhouette) China-nexus APT LOL techniques targeting critical infrastructure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(volt.*typhoon.*TTP|bronze.*silhouette.*detect|china.*nexus.*LOL.*critical.*infra|volt.*typhoon.*netsh.*port.*proxy|volt.*typhoon.*SOHO.*router|volt.*typhoon.*wmic.*recon)" },
+      { field: "message", operator: "regex", value: "(?i)(volt.*typhoon.*TTP|bronze.*silhouette.*detect|china.*nexus.*LOL.*critical.*infra|volt.*typhoon.*netsh.*port.*proxy|volt.*typhoon.*SOHO.*router|volt.*typhoon.*wmic.*recon|netsh\\s+interface\\s+portproxy\\s+add|ntdsutil.*\\bifm\\b|reg\\s+save\\s+hklm|\\bfrpc?\\.exe\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -21358,7 +21358,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects Midnight Blizzard (NOBELIUM/APT29) credential spray and OAuth abuse patterns.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(midnight.*blizzard.*detect|nobelium.*credential.*spray|APT29.*OAuth.*abuse|midnight.*blizzard.*Teams.*phish|nobelium.*MFA.*bypass|midnight.*blizzard.*OAuth.*token)" },
+      { field: "message", operator: "regex", value: "(?i)(midnight.*blizzard.*detect|nobelium.*credential.*spray|APT29.*OAuth.*abuse|midnight.*blizzard.*Teams.*phish|nobelium.*MFA.*bypass|midnight.*blizzard.*OAuth.*token|add.*service.*principal.*credential|consent.*to.*application|resultType.{0,8}500121)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -21403,7 +21403,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects MuddyWater (MERCURY/Static Kitten) Iran-nexus APT targeting government and telecom sectors.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(muddywater.*APT|MERCURY.*detect|static.*kitten.*APT|muddywater.*moriagent|muddywater.*earth.*vetala|muddywater.*ScreenConnect.*abuse|MOIS.*cyberattack)" },
+      { field: "message", operator: "regex", value: "(?i)(muddywater.*APT|MERCURY.*detect|static.*kitten.*APT|muddywater.*moriagent|muddywater.*earth.*vetala|muddywater.*ScreenConnect.*abuse|MOIS.*cyberattack|powerstats|screenconnect\\.clientservice|\\bsyncro\\b.*install)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -23706,7 +23706,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects Turla group's Snake/Uroburos rootkit activity used for long-term espionage.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Turla.*Snake.*rootkit|Uroburos.*malware.*detect|Turla.*group.*detect|Snake.*rootkit.*Turla|Turla.*peer.*to.*peer.*C2|Turla.*kernel.*rootkit|VENOMOUS.*BEAR.*detect)" },
+      { field: "message", operator: "regex", value: "(?i)(Turla.*Snake.*rootkit|Uroburos.*malware.*detect|Turla.*group.*detect|Snake.*rootkit.*Turla|Turla.*peer.*to.*peer.*C2|Turla.*kernel.*rootkit|VENOMOUS.*BEAR.*detect|uroburos|\\bcomrat\\b|\\bkazuar\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -24572,7 +24572,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects tactics, techniques, and procedures associated with APT29 (Cozy Bear/SVR).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(APT29.*detect|CozyBear.*detect|Cozy.*Bear.*TTP|SUNBURST.*detect|TEARDROP.*detect|SUNSPOT.*detect|Solarwinds.*backdoor.*APT29|GOLDFISH.*malware|SolarWinds.*Orion.*backdoor)" },
+      { field: "message", operator: "regex", value: "(?i)(APT29.*detect|CozyBear.*detect|Cozy.*Bear.*TTP|SUNBURST.*detect|TEARDROP.*detect|SUNSPOT.*detect|Solarwinds.*backdoor.*APT29|GOLDFISH.*malware|SolarWinds.*Orion.*backdoor|avsvmcloud\\.com|solarwinds\\.orion\\.core\\.businesslayer|\\bteardrop\\b|\\bsunburst\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -24587,7 +24587,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects indicators associated with APT41 (Winnti Group/Barium) activities.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(APT41.*detect|Winnti.*detect|Barium.*TTP|ShadowPad.*detect|PlugX.*APT41|MESSAGETAP.*detect|POISONPLUG.*detect|double.*dragon.*apt)" },
+      { field: "message", operator: "regex", value: "(?i)(APT41.*detect|Winnti.*detect|Barium.*TTP|ShadowPad.*detect|PlugX.*APT41|MESSAGETAP.*detect|POISONPLUG.*detect|double.*dragon.*apt|shadowpad|\\bplugx\\b|messagetap|poisonplug|\\bwinnti\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -26205,7 +26205,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects TTPs associated with Volt Typhoon (Chinese state-sponsored)",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(volt.*typhoon|VANGUARD.*PANDA|netsh.*portproxy.*lolbas|wmic.*process.*call.*create.*volt|living.*off.*land.*critical.*infra|ntdsutil.*snapshot.*dc|manage-bde.*unusual|volt.*typhoon.*TTP)" },
+      { field: "message", operator: "regex", value: "(?i)(volt.*typhoon|VANGUARD.*PANDA|netsh.*portproxy.*lolbas|wmic.*process.*call.*create.*volt|living.*off.*land.*critical.*infra|ntdsutil.*snapshot.*dc|manage-bde.*unusual|volt.*typhoon.*TTP|netsh\\s+interface\\s+portproxy\\s+add|ntdsutil.*\\bifm\\b|reg\\s+save\\s+hklm|\\bfrpc?\\.exe\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -26220,7 +26220,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects TTPs of Scattered Spider social engineering-focused group",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(scattered.*spider|UNC3944|sim.*swap.*social.*engineer|mfa.*fatigue.*attack|okta.*cross.*tenant.*impersonat|help.*desk.*vishing|identity.*provider.*pivot|scattered.*spider.*TTP|oktapus)" },
+      { field: "message", operator: "regex", value: "(?i)(scattered.*spider|UNC3944|sim.*swap.*social.*engineer|mfa.*fatigue.*attack|okta.*cross.*tenant.*impersonat|help.*desk.*vishing|identity.*provider.*pivot|scattered.*spider.*TTP|oktapus|resultType.{0,8}500121|anydesk|teamviewer|screenconnect|\\brclone\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -26250,7 +26250,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects Midnight Blizzard (NOBELIUM/Cozy Bear) intrusion patterns",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(midnight.*blizzard|NOBELIUM|cozy.*bear.*TTP|APT29.*cloud.*tactic|SUNBURST.*solarwinds|SUNSPOT.*build|midnight.*blizzard.*oauth|teardrop.*malware|RAINDROP.*loader|APT29.*credential.*spray)" },
+      { field: "message", operator: "regex", value: "(?i)(midnight.*blizzard|NOBELIUM|cozy.*bear.*TTP|APT29.*cloud.*tactic|SUNBURST.*solarwinds|SUNSPOT.*build|midnight.*blizzard.*oauth|teardrop.*malware|RAINDROP.*loader|APT29.*credential.*spray|avsvmcloud\\.com|solarwinds\\.orion\\.core\\.businesslayer|add.*service.*principal.*credential)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
