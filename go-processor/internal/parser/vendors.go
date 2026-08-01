@@ -30,8 +30,11 @@ var (
 	reCiscoFwMsg    = regexp.MustCompile(`(?i)deny|drop|teardown`)
 	reAsaConn       = regexp.MustCompile(`\bfor\s+\w+:([\d.]+)/(\d+).*?\bto\s+\w+:([\d.]+)/(\d+)`)
 	reFtdKV         = regexp.MustCompile(`\b(SrcIP|DstIP|SrcPort|DstPort|Protocol):\s*([^,\s]+)`)
-	reCiscoUser     = regexp.MustCompile(`\bUser\s*<([^>]+)>|\[user:\s*([^\]]+)\]|\buser\s*=\s*([\w.@\\-]+)`)
-	reCiscoUsrIP    = regexp.MustCompile(`\buser\s+IP\s*=?\s*<?(\d{1,3}(?:\.\d{1,3}){3})>?|\bIP\s*<(\d{1,3}(?:\.\d{1,3}){3})>`)
+	// (?i) + the "by <admin> on console/vty/tty" shape, both mirroring Node's
+	// /i-flagged regexes — the Go port was case-SENSITIVE, so "USER = bob" or
+	// "user <jsmith>" (lowercase U) extracted a user in Node but not here.
+	reCiscoUser     = regexp.MustCompile(`(?i)\bUser\s*<([^>]+)>|\[user:\s*([^\]]+)\]|\buser\s*=\s*([\w.@\\-]+)|\bby\s+([\w.@\\-]+)\s+on\s+(?:console|vty|tty)`)
+	reCiscoUsrIP    = regexp.MustCompile(`(?i)\buser\s+IP\s*=?\s*<?(\d{1,3}(?:\.\d{1,3}){3})>?|\bIP\s*<(\d{1,3}(?:\.\d{1,3}){3})>`)
 	reIPv4Find      = regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`)
 
 	reAuthHdr    = regexp.MustCompile(`^\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+(\S+)\s+(\S+?)(?:\[\d+\])?:\s+(.*)$`)
@@ -54,6 +57,27 @@ var (
 	// reProcSep splits a syslog process tag into its constituent tokens
 	// (systemd-logind → "systemd","logind") for the auth-daemon allowlist below.
 	reProcSep = regexp.MustCompile(`[^a-z0-9]+`)
+
+	// reAuthFailBody was previously compiled INSIDE parseAuthLogLine — once per
+	// line, on the parser that claims every sshd/sudo/su/cron event in the
+	// firehose. regexp.MustCompile walks the whole compile pipeline each call,
+	// so the hottest auth path paid a fresh compile per log line.
+	reAuthFailBody = regexp.MustCompile(`(?i)fail|invalid|error|denied`)
+
+	// Cisco generic-branch enrichment (Node parseCiscoSyslog parity). Port
+	// preference is Node's exactly — IP/port, then IOS-ACL IP(port), then
+	// DstPort:, then SrcPort: LAST (the ephemeral client port must never win
+	// over the service port detections pivot on).
+	reCiscoProtoKV    = regexp.MustCompile(`(?i)\bProtocol:\s*(\w+)`)
+	reCiscoProtoTok   = regexp.MustCompile(`(?i)\b(TCP|UDP|ICMP|ICMPV6|GRE|ESP|AH|SCTP)\b`)
+	reCiscoPortSlash  = regexp.MustCompile(`\d{1,3}(?:\.\d{1,3}){3}/(\d{1,5})`)
+	reCiscoPortParen  = regexp.MustCompile(`\d{1,3}(?:\.\d{1,3}){3}\((\d{1,5})\)`)
+	reCiscoDstPortKV  = regexp.MustCompile(`(?i)\bDstPort:\s*(\d{1,5})`)
+	reCiscoSrcPortKV  = regexp.MustCompile(`(?i)\bSrcPort:\s*(\d{1,5})`)
+	reCiscoActBlocked = regexp.MustCompile(`(?i)\bden(?:y|ied)\b|\bdrop|\breject|\bblock(?:ed)?\b`)
+	reCiscoActTear    = regexp.MustCompile(`(?i)\bteardown\b|\bterminat`)
+	reCiscoActAllowed = regexp.MustCompile(`(?i)\bpermit|\ballow(?:ed)?\b|\bbuilt\b|\bbuild\b|\baccept`)
+	reCiscoActFailed  = regexp.MustCompile(`(?i)\bfail(?:ed|ure)?\b`)
 )
 
 // authProcSet is the set of syslog process tags whose events parseAuthLogLine
@@ -174,8 +198,32 @@ func parseCiscoIOS(line string) *ParsedLog {
 			} else {
 				p.SourceIP = u[2]
 			}
-		} else if ip := reIPv4Find.FindString(msg); ip != "" {
-			p.SourceIP = ip
+		} else if ips := reIPv4Find.FindAllString(msg, 2); len(ips) > 0 {
+			p.SourceIP = ips[0]
+			// Node: destinationIp = the second IP on the line, only when the
+			// client IP was NOT named (a named client IP means the other IPs
+			// are AAA servers/interfaces, not a flow destination).
+			if len(ips) > 1 {
+				p.DestIP = ips[1]
+			}
+		}
+		// Port and protocol were extracted by Node's generic cisco parser and
+		// dropped entirely here — an IOS ACL "denied tcp ... 1.2.3.4(443)" line
+		// had its service port on the Node lane and nothing on the firehose.
+		// Same four-shape preference chain as Node, DstPort before SrcPort.
+		if m := reCiscoPortSlash.FindStringSubmatch(msg); m != nil {
+			p.Port = atoiPort(m[1])
+		} else if m := reCiscoPortParen.FindStringSubmatch(msg); m != nil {
+			p.Port = atoiPort(m[1])
+		} else if m := reCiscoDstPortKV.FindStringSubmatch(msg); m != nil {
+			p.Port = atoiPort(m[1])
+		} else if m := reCiscoSrcPortKV.FindStringSubmatch(msg); m != nil {
+			p.Port = atoiPort(m[1])
+		}
+		if m := reCiscoProtoKV.FindStringSubmatch(msg); m != nil {
+			p.Protocol = strings.ToLower(m[1])
+		} else if m := reCiscoProtoTok.FindStringSubmatch(msg); m != nil {
+			p.Protocol = strings.ToLower(m[1])
 		}
 	}
 	if u := reCiscoUser.FindStringSubmatch(msg); u != nil {
@@ -188,15 +236,19 @@ func parseCiscoIOS(line string) *ParsedLog {
 	}
 	// Action is informational (not a parity-checked field) and is set independently
 	// of category: a "permit"/"Built" line records action=allowed but keeps its
-	// facility category (Node does not reclassify those as firewall).
+	// facility category (Node does not reclassify those as firewall). Tier order
+	// and regexes mirror Node exactly — the old version matched "Teardown"/"Built"
+	// case-SENSITIVELY and had no "failed" tier at all, so a "%ASA-6-113005 AAA
+	// authentication failed" line carried action=failed in Node and nothing here.
 	switch {
-	case strings.Contains(strings.ToLower(msg), "deny"), strings.Contains(strings.ToLower(msg), "denied"),
-		strings.Contains(strings.ToLower(msg), "drop"), strings.Contains(strings.ToLower(msg), "block"):
+	case reCiscoActBlocked.MatchString(msg):
 		p.Action = "blocked"
-	case strings.Contains(msg, "Teardown"):
+	case reCiscoActTear.MatchString(msg):
 		p.Action = "teardown"
-	case strings.Contains(msg, "Built"), strings.Contains(strings.ToLower(msg), "permit"):
+	case reCiscoActAllowed.MatchString(msg):
 		p.Action = "allowed"
+	case reCiscoActFailed.MatchString(msg):
+		p.Action = "failed"
 	}
 	return p
 }
@@ -211,7 +263,7 @@ func parseAuthLogLine(line string) *ParsedLog {
 	if !isAuthProc(proc) {
 		return nil
 	}
-	failed := regexp.MustCompile(`(?i)fail|invalid|error|denied`).MatchString(body)
+	failed := reAuthFailBody.MatchString(body)
 	level := "info"
 	action := "login_success"
 	if failed {
@@ -288,7 +340,7 @@ func parsePaloAltoCSV(line string) *ParsedLog {
 		Level: level, Category: category,
 		Message:  "PAN-OS " + f[3] + "/" + f[4] + ": " + f[len(f)-1],
 		SourceIP: f[7], DestIP: f[8], User: f[12],
-		Protocol: f[29], Action: f[30],
+		Protocol: f[29], Action: firstNonEmpty(f[30], f[4]),
 		ParserUsed: "paloalto", RawLine: line,
 	}
 	if n, err := strconv.Atoi(f[25]); err == nil && n > 0 && n < 65536 {

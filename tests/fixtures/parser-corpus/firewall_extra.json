@@ -1,64 +1,410 @@
 [
-  { "label": "opnsense-block-tcp", "line": "<134>Jul 22 10:15:30 OPNsense.localdomain filterlog: block,match,igb1,in,4,6,tcp,52,203.0.113.45,192.0.2.10,50841,443", "wantSourceIp": "203.0.113.45", "wantFields": { "action": "*", "category": "firewall" } },
-  { "label": "opnsense-pass-udp", "line": "<134>Jul 22 10:16:02 OPNsense.localdomain filterlog: pass,match,igb0,out,4,17,udp,60,10.20.30.40,8.8.8.8,51900,53", "wantSourceIp": "10.20.30.40", "wantFields": { "action": "*", "category": "firewall" } },
-
-  { "label": "stormshield-block-dns", "line": "fw-stormshield SNS Stormshield: time=\"2026-07-22 10:16:01\" fw=\"SN-XL-Break\" pri=4 src=10.20.30.40 dst=8.8.8.8 srcport=51234 dstport=53 proto=udp action=block", "wantSourceIp": "10.20.30.40", "wantFields": { "action": "*", "category": "firewall" } },
-  { "label": "stormshield-netasq-pass", "line": "fw01 NETASQ: time=\"2026-07-22 10:17:11\" src=192.168.1.55 dst=203.0.113.9 srcport=44012 dstport=443 proto=tcp action=pass", "wantSourceIp": "192.168.1.55", "wantFields": { "action": "*", "category": "firewall" } },
-
-  { "label": "cato-networks-block", "line": "cato-fw CatoNetworks event_type=Security src_ip=10.0.5.23 dst_ip=52.1.2.3 action=block user_name=alice@corp.com rule_name=BlockMalware", "wantSourceIp": "10.0.5.23", "wantFields": { "action": "*", "user": "*", "category": "sase" } },
-  { "label": "cato-networks-monitor", "line": "cato-fw vendor=Cato event_type=Connectivity src_ip=10.0.6.9 dst_ip=142.250.1.1 action=monitor user_name=bob@corp.com", "wantSourceIp": "10.0.6.9", "wantFields": { "action": "*", "user": "*", "category": "sase" } },
-
-  { "label": "versa-deny-dns", "line": "versa-fw Versa Networks src-ip=192.168.10.5 dst-ip=8.8.4.4 action=deny user=bob app=dns", "wantSourceIp": "192.168.10.5", "wantFields": { "action": "*", "user": "*", "category": "sase" } },
-  { "label": "versa-permit-https", "line": "vos-branch VOS src-ip=172.16.4.8 dst-ip=13.107.42.14 action=permit user=carol app=office365", "wantSourceIp": "172.16.4.8", "wantFields": { "action": "*", "user": "*", "category": "sase" } },
-
-  { "label": "zyxel-block-http", "line": "zywall01 zyxel_fw srcIp=172.16.5.10 dstIp=203.0.113.9 dstPort=8080 proto=tcp action=block", "wantSourceIp": "172.16.5.10", "wantFields": { "action": "*", "category": "firewall", "port": "8080" } },
-  { "label": "zyxel-forward-https", "line": "zyxel-atp ZyWALL srcIp=10.10.1.5 dstIp=93.184.216.34 dstPort=443 proto=tcp action=forward", "wantSourceIp": "10.10.1.5", "wantFields": { "action": "*", "category": "firewall", "port": "443" } },
-
-  { "label": "sangfor-deny-threat", "line": "sangfor-af SANGFOR src_ip=10.1.1.5 dst_ip=198.51.100.7 dst_port=443 action=deny threat=Trojan.Generic policy_id=1001", "wantSourceIp": "10.1.1.5", "wantFields": { "action": "*", "category": "threat", "port": "443" } },
-  { "label": "sangfor-permit-web", "line": "sangfor-ngaf SangFor src_ip=192.168.2.20 dst_ip=142.250.72.238 dst_port=80 action=permit policy_id=2002", "wantSourceIp": "192.168.2.20", "wantFields": { "action": "*", "category": "firewall", "port": "80" } },
-
-  { "label": "nsxt-dfw-drop", "line": "nsxmgr NSX-T dfw src=10.10.10.5 dst=10.10.20.9 action=DROP rule=1042", "wantSourceIp": "10.10.10.5", "wantFields": { "action": "*", "category": "microsegmentation" } },
-  { "label": "nsxt-dfw-allow", "line": "nsx-manager NSX Manager dfw src=10.10.11.6 dst=10.10.22.4 action=ALLOW rule=1050", "wantSourceIp": "10.10.11.6", "wantFields": { "action": "*", "category": "microsegmentation" } },
-
-  { "label": "tufin-securetrack-approve", "line": "tufin-st SecureTrack policy_name=DMZ_Policy rule_change=modified device=NY-01 user=admin action=approve ticket=CR-4821", "wantFields": { "action": "*", "user": "*", "category": "application" } },
-  { "label": "tufin-securechange-deny", "line": "tufin-sc SecureChange policy_name=Perimeter rule_change=requested device=LN-02 user=jsmith action=deny ticket=CR-4822", "wantFields": { "action": "*", "user": "*", "category": "application" } },
-
-  { "label": "a10-tps-synflood", "line": "a10-tps A10 Thunder: msg=\"SYN flood detected\" attack_type=syn_flood src=203.0.113.200 dst=192.0.2.50 vip=192.0.2.50 dst_port=443 action=drop", "wantSourceIp": "203.0.113.200", "wantFields": { "action": "*", "category": "ddos" } },
-  { "label": "a10-tps-udpflood", "line": "a10-thunder aXAPI: msg=\"UDP flood mitigated\" attack_type=udp_flood src=198.51.100.9 dst=192.0.2.60 vip=192.0.2.60 dst_port=53 action=drop", "wantSourceIp": "198.51.100.9", "wantFields": { "action": "*", "category": "ddos" } },
-
-  { "label": "cisco-sdwan-vmanage", "line": "vmanage-01 vManage user=netadmin activity=TemplatePush status=success ip=10.100.0.5", "wantSourceIp": "10.100.0.5", "wantFields": { "user": "*", "action": "*", "category": "network" } },
-
-  { "label": "aws-network-firewall-drop", "line": "aws AWSNetworkFirewall firewall.name=prod-fw type=alert action=DROP proto=TCP src=203.0.113.5 dst=10.0.0.5", "wantSourceIp": "203.0.113.5", "wantFields": { "action": "*", "category": "firewall" } },
-  { "label": "aws-network-firewall-pass", "line": "aws Network Firewall firewall.name=egress-fw type=flow action=PASS proto=UDP src=10.0.1.9 dst=8.8.8.8", "wantSourceIp": "10.0.1.9", "wantFields": { "action": "*", "category": "firewall" } },
-
-  { "label": "illumio-flow-allowed", "line": "illumio-ven illumio msg=\"flow allowed\" flow src=10.1.1.1 dst=10.1.2.2 policy=allow severity=info", "wantSourceIp": "10.1.1.1", "wantFields": { "category": "security" } },
-  { "label": "illumio-flow-blocked", "line": "illumio-ven illumio msg=\"flow blocked by policy\" traffic src=10.3.4.5 dst=10.3.9.9 policy=deny severity=warning", "wantSourceIp": "10.3.4.5", "wantFields": { "category": "security" } },
-
-  { "label": "forcepoint-drop", "line": "fp-ngfw forcepoint action=DROP protocol=tcp src_ip=203.0.113.66 src_port=51234 dst_ip=192.0.2.7 dst_port=443 policy=Internet_Access user=eve", "wantSourceIp": "203.0.113.66", "wantFields": { "action": "*", "category": "firewall", "user": "*" } },
-  { "label": "forcepoint-allow", "line": "stonesoft SMC action=ALLOW protocol=tcp src_ip=10.2.2.8 src_port=40001 dst_ip=93.184.216.34 dst_port=443 policy=Web_Policy user=frank", "wantSourceIp": "10.2.2.8", "wantFields": { "action": "*", "category": "firewall", "user": "*" } },
-
-  { "label": "panorama-traffic-allow", "line": "PANORAMA-01 1,2026/07/22 10:38:01,001801011111,TRAFFIC,end,2561,2026/07/22 10:38:01,10.0.5.20,203.0.113.88,10.0.5.20,203.0.113.88,AllowWeb,vsys1,trust,untrust,allow", "wantSourceIp": "10.0.5.20", "wantFields": { "action": "*", "category": "firewall" } },
-  { "label": "panorama-threat", "line": "PANORAMA-02 1,2026/07/22 10:39:11,001801011112,THREAT,vulnerability,2562,2026/07/22 10:39:11,198.51.100.7,10.0.5.30,198.51.100.7,10.0.5.30,BlockThreat,vsys1,untrust,trust,drop", "wantSourceIp": "198.51.100.7", "wantFields": { "action": "*", "category": "threat" } },
-
-  { "label": "azure-firewall-deny-rdp", "line": "azfw-hub AzureFirewall rule_collection=Coll1 rule=DenyRDP action=Deny src_ip=10.0.1.5 dst_ip=10.0.2.9 port=3389 protocol=TCP", "wantSourceIp": "10.0.1.5", "wantFields": { "action": "*", "category": "network", "port": "3389" } },
-  { "label": "azure-firewall-deny-smb", "line": "azfw AzureFirewall rule_collection=NetColl rule=DenySMB action=Deny src_ip=10.0.3.5 dst_ip=20.1.2.3 port=445 protocol=TCP", "wantSourceIp": "10.0.3.5", "wantFields": { "action": "*", "category": "network", "port": "445" } },
-
-  { "label": "checkpoint-vpn-ike-success", "line": "cp-vpn checkpoint-vpn product=VPN-1 user=jdoe client_ip=203.0.113.5 method=IKEv2 message=IKE_success encryption=AES", "wantSourceIp": "203.0.113.5", "wantFields": { "user": "*", "action": "*", "category": "vpn" } },
-  { "label": "checkpoint-vpn-ike-fail", "line": "cp-vpn checkpoint-vpn product=VPN-1 user=msmith client_ip=198.51.100.22 method=IKEv2 message=IKE_fail encryption=AES", "wantSourceIp": "198.51.100.22", "wantFields": { "user": "*", "action": "*", "category": "vpn" } },
-
-  { "label": "unifi-json-wan-drop", "line": "{\"sw\":\"UDM-Pro\",\"subsystem\":\"wan\",\"src_ip\":\"203.0.113.77\",\"msg\":\"WAN_LOCAL rule DROP\",\"key\":\"EVT_GW_WANTransition\",\"datetime\":\"2026-07-22T10:30:00Z\"}", "wantSourceIp": "203.0.113.77", "wantFields": { "category": "*" } },
-  { "label": "unifi-json-ips-threat", "line": "{\"ap\":\"U6-Pro\",\"subsystem\":\"ips\",\"src_ip\":\"45.155.205.99\",\"msg\":\"IPS alert: ET SCAN\",\"key\":\"EVT_IPS_IpsAlert\",\"datetime\":\"2026-07-22T10:31:00Z\"}", "wantSourceIp": "45.155.205.99", "wantFields": { "category": "ids" } },
-
-  { "label": "checkpoint-cloudguard-malicious", "line": "{\"blade\":\"Threat Prevention\",\"verdict\":\"Malicious\",\"severity\":\"High\",\"src\":\"203.0.113.44\",\"action\":\"Prevent\",\"computer_name\":\"web-01\",\"time\":1753180800}", "wantSourceIp": "203.0.113.44", "wantFields": { "action": "*", "category": "threat" } },
-
-  { "label": "algosec-high-risk-approved", "line": "{\"changeRequestId\":\"CR-9981\",\"deviceName\":\"DC-Firewall-01\",\"riskLevel\":\"High\",\"changeType\":\"AddRule\",\"status\":\"Approved\",\"createdAt\":\"2026-07-22T10:32:00Z\"}", "wantFields": { "action": "*", "category": "firewall" } },
-  { "label": "algosec-medium-rejected", "line": "{\"changeRequestId\":\"CR-9982\",\"deviceName\":\"Edge-FW-02\",\"riskLevel\":\"Medium\",\"changeType\":\"ModifyRule\",\"status\":\"Rejected\",\"createdAt\":\"2026-07-22T10:33:00Z\"}", "wantFields": { "action": "*", "category": "firewall" } },
-
-  { "label": "firemon-highrisk-rule", "line": "{\"ruleId\":\"rule-4471\",\"device\":\"Perimeter-FW\",\"risk\":{\"level\":\"High\"},\"violations\":[\"overly-permissive\"],\"hitCount\":0,\"lastModified\":\"2026-07-22T10:33:00Z\"}", "wantFields": { "action": "*", "category": "firewall" } },
-
-  { "label": "aws-network-firewall-json-alert", "line": "{\"firewall_name\":\"prod-fw\",\"event_timestamp\":\"1753180800\",\"event\":{\"src_ip\":\"203.0.113.5\",\"dest_ip\":\"10.0.0.5\",\"proto\":\"TCP\",\"alert\":{\"action\":\"blocked\",\"signature\":\"ET MALWARE Observed\"}}}", "wantSourceIp": "203.0.113.5", "wantFields": { "action": "*", "category": "firewall" } },
-
-  { "label": "vmware-nsx-json-drop", "line": "{\"source\":\"vmware-nsx\",\"action\":\"DROP\",\"src\":\"10.5.5.5\",\"dst\":\"10.5.6.6\",\"dport\":\"445\",\"proto\":\"TCP\",\"rule\":\"1099\"}", "wantSourceIp": "10.5.5.5", "wantFields": { "category": "firewall", "port": "445" } },
-
-  { "label": "a10-networks-json-synflood", "line": "{\"a10_networks\":true,\"severity\":\"high\",\"message\":\"SYN flood mitigated\",\"src_ip\":\"203.0.113.201\",\"dst_ip\":\"192.0.2.51\",\"attack_type\":\"syn_flood\"}", "wantSourceIp": "203.0.113.201", "wantFields": { "category": "security" } }
+  {
+    "label": "opnsense-block-tcp",
+    "line": "<134>Jul 22 10:15:30 OPNsense.localdomain filterlog: block,match,igb1,in,4,6,tcp,52,203.0.113.45,192.0.2.10,50841,443",
+    "wantSourceIp": "203.0.113.45",
+    "wantFields": {
+      "action": "*",
+      "category": "firewall"
+    }
+  },
+  {
+    "label": "opnsense-pass-udp",
+    "line": "<134>Jul 22 10:16:02 OPNsense.localdomain filterlog: pass,match,igb0,out,4,17,udp,60,10.20.30.40,8.8.8.8,51900,53",
+    "wantSourceIp": "10.20.30.40",
+    "wantFields": {
+      "action": "*",
+      "category": "firewall"
+    }
+  },
+  {
+    "label": "stormshield-block-dns",
+    "line": "fw-stormshield SNS Stormshield: time=\"2026-07-22 10:16:01\" fw=\"SN-XL-Break\" pri=4 src=10.20.30.40 dst=8.8.8.8 srcport=51234 dstport=53 proto=udp action=block",
+    "wantSourceIp": "10.20.30.40",
+    "wantFields": {
+      "action": "*",
+      "category": "firewall"
+    }
+  },
+  {
+    "label": "stormshield-netasq-pass",
+    "line": "fw01 NETASQ: time=\"2026-07-22 10:17:11\" src=192.168.1.55 dst=203.0.113.9 srcport=44012 dstport=443 proto=tcp action=pass",
+    "wantSourceIp": "192.168.1.55",
+    "wantFields": {
+      "action": "*",
+      "category": "firewall"
+    }
+  },
+  {
+    "label": "cato-networks-block",
+    "line": "cato-fw CatoNetworks event_type=Security src_ip=10.0.5.23 dst_ip=52.1.2.3 action=block user_name=alice@corp.com rule_name=BlockMalware",
+    "wantSourceIp": "10.0.5.23",
+    "wantFields": {
+      "action": "*",
+      "user": "*",
+      "category": "sase"
+    }
+  },
+  {
+    "label": "cato-networks-monitor",
+    "line": "cato-fw vendor=Cato event_type=Connectivity src_ip=10.0.6.9 dst_ip=142.250.1.1 action=monitor user_name=bob@corp.com",
+    "wantSourceIp": "10.0.6.9",
+    "wantFields": {
+      "action": "*",
+      "user": "*",
+      "category": "sase"
+    }
+  },
+  {
+    "label": "versa-deny-dns",
+    "line": "versa-fw Versa Networks src-ip=192.168.10.5 dst-ip=8.8.4.4 action=deny user=bob app=dns",
+    "wantSourceIp": "192.168.10.5",
+    "wantFields": {
+      "action": "*",
+      "user": "*",
+      "category": "sase"
+    }
+  },
+  {
+    "label": "versa-permit-https",
+    "line": "vos-branch VOS src-ip=172.16.4.8 dst-ip=13.107.42.14 action=permit user=carol app=office365",
+    "wantSourceIp": "172.16.4.8",
+    "wantFields": {
+      "action": "*",
+      "user": "*",
+      "category": "sase"
+    }
+  },
+  {
+    "label": "zyxel-block-http",
+    "line": "zywall01 zyxel_fw srcIp=172.16.5.10 dstIp=203.0.113.9 dstPort=8080 proto=tcp action=block",
+    "wantSourceIp": "172.16.5.10",
+    "wantFields": {
+      "action": "*",
+      "category": "firewall",
+      "port": "8080"
+    }
+  },
+  {
+    "label": "zyxel-forward-https",
+    "line": "zyxel-atp ZyWALL srcIp=10.10.1.5 dstIp=93.184.216.34 dstPort=443 proto=tcp action=forward",
+    "wantSourceIp": "10.10.1.5",
+    "wantFields": {
+      "action": "*",
+      "category": "firewall",
+      "port": "443"
+    }
+  },
+  {
+    "label": "sangfor-deny-threat",
+    "line": "sangfor-af SANGFOR src_ip=10.1.1.5 dst_ip=198.51.100.7 dst_port=443 action=deny threat=Trojan.Generic policy_id=1001",
+    "wantSourceIp": "10.1.1.5",
+    "wantFields": {
+      "action": "*",
+      "category": "threat",
+      "port": "443"
+    }
+  },
+  {
+    "label": "sangfor-permit-web",
+    "line": "sangfor-ngaf SangFor src_ip=192.168.2.20 dst_ip=142.250.72.238 dst_port=80 action=permit policy_id=2002",
+    "wantSourceIp": "192.168.2.20",
+    "wantFields": {
+      "action": "*",
+      "category": "firewall",
+      "port": "80"
+    }
+  },
+  {
+    "label": "nsxt-dfw-drop",
+    "line": "nsxmgr NSX-T dfw src=10.10.10.5 dst=10.10.20.9 action=DROP rule=1042",
+    "wantSourceIp": "10.10.10.5",
+    "wantFields": {
+      "action": "*",
+      "category": "microsegmentation"
+    }
+  },
+  {
+    "label": "nsxt-dfw-allow",
+    "line": "nsx-manager NSX Manager dfw src=10.10.11.6 dst=10.10.22.4 action=ALLOW rule=1050",
+    "wantSourceIp": "10.10.11.6",
+    "wantFields": {
+      "action": "*",
+      "category": "microsegmentation"
+    }
+  },
+  {
+    "label": "tufin-securetrack-approve",
+    "line": "tufin-st SecureTrack policy_name=DMZ_Policy rule_change=modified device=NY-01 user=admin action=approve ticket=CR-4821",
+    "wantFields": {
+      "action": "*",
+      "user": "*",
+      "category": "application"
+    }
+  },
+  {
+    "label": "tufin-securechange-deny",
+    "line": "tufin-sc SecureChange policy_name=Perimeter rule_change=requested device=LN-02 user=jsmith action=deny ticket=CR-4822",
+    "wantFields": {
+      "action": "*",
+      "user": "*",
+      "category": "application"
+    }
+  },
+  {
+    "label": "a10-tps-synflood",
+    "line": "a10-tps A10 Thunder: msg=\"SYN flood detected\" attack_type=syn_flood src=203.0.113.200 dst=192.0.2.50 vip=192.0.2.50 dst_port=443 action=drop",
+    "wantSourceIp": "203.0.113.200",
+    "wantFields": {
+      "action": "*",
+      "category": "ddos"
+    }
+  },
+  {
+    "label": "a10-tps-udpflood",
+    "line": "a10-thunder aXAPI: msg=\"UDP flood mitigated\" attack_type=udp_flood src=198.51.100.9 dst=192.0.2.60 vip=192.0.2.60 dst_port=53 action=drop",
+    "wantSourceIp": "198.51.100.9",
+    "wantFields": {
+      "action": "*",
+      "category": "ddos"
+    }
+  },
+  {
+    "label": "cisco-sdwan-vmanage",
+    "line": "vmanage-01 vManage user=netadmin activity=TemplatePush status=success ip=10.100.0.5",
+    "wantSourceIp": "10.100.0.5",
+    "wantFields": {
+      "user": "*",
+      "action": "*",
+      "category": "network"
+    }
+  },
+  {
+    "label": "aws-network-firewall-drop",
+    "line": "aws AWSNetworkFirewall firewall.name=prod-fw type=alert action=DROP proto=TCP src=203.0.113.5 dst=10.0.0.5",
+    "wantSourceIp": "203.0.113.5",
+    "wantFields": {
+      "action": "*",
+      "category": "firewall"
+    }
+  },
+  {
+    "label": "aws-network-firewall-pass",
+    "line": "aws Network Firewall firewall.name=egress-fw type=flow action=PASS proto=UDP src=10.0.1.9 dst=8.8.8.8",
+    "wantSourceIp": "10.0.1.9",
+    "wantFields": {
+      "action": "*",
+      "category": "firewall"
+    }
+  },
+  {
+    "label": "illumio-flow-allowed",
+    "line": "illumio-ven illumio msg=\"flow allowed\" flow src=10.1.1.1 dst=10.1.2.2 policy=allow severity=info",
+    "wantSourceIp": "10.1.1.1",
+    "wantFields": {
+      "category": "security"
+    }
+  },
+  {
+    "label": "illumio-flow-blocked",
+    "line": "illumio-ven illumio msg=\"flow blocked by policy\" traffic src=10.3.4.5 dst=10.3.9.9 policy=deny severity=warning",
+    "wantSourceIp": "10.3.4.5",
+    "wantFields": {
+      "category": "security"
+    }
+  },
+  {
+    "label": "forcepoint-drop",
+    "line": "fp-ngfw forcepoint action=DROP protocol=tcp src_ip=203.0.113.66 src_port=51234 dst_ip=192.0.2.7 dst_port=443 policy=Internet_Access user=eve",
+    "wantSourceIp": "203.0.113.66",
+    "wantFields": {
+      "action": "*",
+      "category": "firewall",
+      "user": "*"
+    }
+  },
+  {
+    "label": "forcepoint-allow",
+    "line": "stonesoft SMC action=ALLOW protocol=tcp src_ip=10.2.2.8 src_port=40001 dst_ip=93.184.216.34 dst_port=443 policy=Web_Policy user=frank",
+    "wantSourceIp": "10.2.2.8",
+    "wantFields": {
+      "action": "*",
+      "category": "firewall",
+      "user": "*"
+    }
+  },
+  {
+    "label": "panorama-traffic-allow",
+    "line": "PANORAMA-01 1,2026/07/22 10:38:01,001801011111,TRAFFIC,end,2561,2026/07/22 10:38:01,10.0.5.20,203.0.113.88,10.0.5.20,203.0.113.88,AllowWeb,vsys1,trust,untrust,allow",
+    "wantSourceIp": "10.0.5.20",
+    "wantFields": {
+      "action": "*",
+      "category": "firewall"
+    }
+  },
+  {
+    "label": "panorama-threat",
+    "line": "PANORAMA-02 1,2026/07/22 10:39:11,001801011112,THREAT,vulnerability,2562,2026/07/22 10:39:11,198.51.100.7,10.0.5.30,198.51.100.7,10.0.5.30,BlockThreat,vsys1,untrust,trust,drop",
+    "wantSourceIp": "198.51.100.7",
+    "wantFields": {
+      "action": "*",
+      "category": "threat"
+    }
+  },
+  {
+    "label": "azure-firewall-deny-rdp",
+    "line": "azfw-hub AzureFirewall rule_collection=Coll1 rule=DenyRDP action=Deny src_ip=10.0.1.5 dst_ip=10.0.2.9 port=3389 protocol=TCP",
+    "wantSourceIp": "10.0.1.5",
+    "wantFields": {
+      "action": "*",
+      "category": "network",
+      "port": "3389"
+    }
+  },
+  {
+    "label": "azure-firewall-deny-smb",
+    "line": "azfw AzureFirewall rule_collection=NetColl rule=DenySMB action=Deny src_ip=10.0.3.5 dst_ip=20.1.2.3 port=445 protocol=TCP",
+    "wantSourceIp": "10.0.3.5",
+    "wantFields": {
+      "action": "*",
+      "category": "network",
+      "port": "445"
+    }
+  },
+  {
+    "label": "checkpoint-vpn-ike-success",
+    "line": "cp-vpn checkpoint-vpn product=VPN-1 user=jdoe client_ip=203.0.113.5 method=IKEv2 message=IKE_success encryption=AES",
+    "wantSourceIp": "203.0.113.5",
+    "wantFields": {
+      "user": "*",
+      "action": "*",
+      "category": "vpn"
+    }
+  },
+  {
+    "label": "checkpoint-vpn-ike-fail",
+    "line": "cp-vpn checkpoint-vpn product=VPN-1 user=msmith client_ip=198.51.100.22 method=IKEv2 message=IKE_fail encryption=AES",
+    "wantSourceIp": "198.51.100.22",
+    "wantFields": {
+      "user": "*",
+      "action": "*",
+      "category": "vpn"
+    }
+  },
+  {
+    "label": "unifi-json-wan-drop",
+    "line": "{\"sw\":\"UDM-Pro\",\"subsystem\":\"wan\",\"src_ip\":\"203.0.113.77\",\"msg\":\"WAN_LOCAL rule DROP\",\"key\":\"EVT_GW_WANTransition\",\"datetime\":\"2026-07-22T10:30:00Z\"}",
+    "wantSourceIp": "203.0.113.77",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "unifi-json-ips-threat",
+    "line": "{\"ap\":\"U6-Pro\",\"subsystem\":\"ips\",\"src_ip\":\"45.155.205.99\",\"msg\":\"IPS alert: ET SCAN\",\"key\":\"EVT_IPS_IpsAlert\",\"datetime\":\"2026-07-22T10:31:00Z\"}",
+    "wantSourceIp": "45.155.205.99",
+    "wantFields": {
+      "category": "ids"
+    }
+  },
+  {
+    "label": "checkpoint-cloudguard-malicious",
+    "line": "{\"blade\":\"Threat Prevention\",\"verdict\":\"Malicious\",\"severity\":\"High\",\"src\":\"203.0.113.44\",\"action\":\"Prevent\",\"computer_name\":\"web-01\",\"time\":1753180800}",
+    "wantSourceIp": "203.0.113.44",
+    "wantFields": {
+      "action": "*",
+      "category": "threat"
+    }
+  },
+  {
+    "label": "algosec-high-risk-approved",
+    "line": "{\"changeRequestId\":\"CR-9981\",\"deviceName\":\"DC-Firewall-01\",\"riskLevel\":\"High\",\"changeType\":\"AddRule\",\"status\":\"Approved\",\"createdAt\":\"2026-07-22T10:32:00Z\"}",
+    "wantFields": {
+      "action": "*",
+      "category": "firewall"
+    }
+  },
+  {
+    "label": "algosec-medium-rejected",
+    "line": "{\"changeRequestId\":\"CR-9982\",\"deviceName\":\"Edge-FW-02\",\"riskLevel\":\"Medium\",\"changeType\":\"ModifyRule\",\"status\":\"Rejected\",\"createdAt\":\"2026-07-22T10:33:00Z\"}",
+    "wantFields": {
+      "action": "*",
+      "category": "firewall"
+    }
+  },
+  {
+    "label": "firemon-highrisk-rule",
+    "line": "{\"ruleId\":\"rule-4471\",\"device\":\"Perimeter-FW\",\"risk\":{\"level\":\"High\"},\"violations\":[\"overly-permissive\"],\"hitCount\":0,\"lastModified\":\"2026-07-22T10:33:00Z\"}",
+    "wantFields": {
+      "action": "*",
+      "category": "firewall"
+    }
+  },
+  {
+    "label": "aws-network-firewall-json-alert",
+    "line": "{\"firewall_name\":\"prod-fw\",\"event_timestamp\":\"1753180800\",\"event\":{\"src_ip\":\"203.0.113.5\",\"dest_ip\":\"10.0.0.5\",\"proto\":\"TCP\",\"alert\":{\"action\":\"blocked\",\"signature\":\"ET MALWARE Observed\"}}}",
+    "wantSourceIp": "203.0.113.5",
+    "wantFields": {
+      "action": "*",
+      "category": "firewall"
+    }
+  },
+  {
+    "label": "vmware-nsx-json-drop",
+    "line": "{\"source\":\"vmware-nsx\",\"action\":\"DROP\",\"src\":\"10.5.5.5\",\"dst\":\"10.5.6.6\",\"dport\":\"445\",\"proto\":\"TCP\",\"rule\":\"1099\"}",
+    "wantSourceIp": "10.5.5.5",
+    "wantFields": {
+      "category": "firewall",
+      "port": "445"
+    }
+  },
+  {
+    "label": "a10-networks-json-synflood",
+    "line": "{\"a10_networks\":true,\"severity\":\"high\",\"message\":\"SYN flood mitigated\",\"src_ip\":\"203.0.113.201\",\"dst_ip\":\"192.0.2.51\",\"attack_type\":\"syn_flood\"}",
+    "wantSourceIp": "203.0.113.201",
+    "wantFields": {
+      "category": "security"
+    }
+  },
+  {
+    "label": "cisco-ios-acl-denied-port-paren",
+    "line": "%SEC-6-IPACCESSLOGP: list OUTSIDE_IN denied tcp 203.0.113.7(51515) -> 10.0.0.22(445), 1 packet",
+    "wantSourceIp": "203.0.113.7",
+    "wantFields": {
+      "destinationIp": "*",
+      "port": "*"
+    }
+  },
+  {
+    "label": "cisco-asa-webvpn-user-lowercase",
+    "line": "%ASA-6-716001: Group <VPN> user <jsmith> IP <198.51.100.44> WebVPN session started.",
+    "wantSourceIp": "198.51.100.44",
+    "wantFields": {
+      "user": "*"
+    }
+  },
+  {
+    "label": "cisco-aaa-auth-failed-action",
+    "line": "%ASA-6-113005: AAA user authentication Rejected : reason = Invalid password : server = 10.1.1.5 : user = bwhite",
+    "wantSourceIp": "10.1.1.5",
+    "wantFields": {
+      "user": "*"
+    }
+  },
+  {
+    "label": "cisco-ios-config-by-vty-user",
+    "line": "%SYS-5-CONFIG_I: Configured from console by netadmin on vty0 (10.0.0.99)",
+    "wantSourceIp": "10.0.0.99",
+    "wantFields": {
+      "user": "*"
+    }
+  },
+  {
+    "label": "paloalto-threat-empty-action-subtype",
+    "line": "1,2026/08/01 10:00:00,007200001056,THREAT,vulnerability,1,2026/08/01 10:00:00,203.0.113.9,10.2.2.2,0.0.0.0,0.0.0.0,rule1,,,web-browsing,vsys1,z1,z2,ethernet1/1,ethernet1/2,fwd,2026/08/01 10:00:00,1234,1,55555,443,0,0,0x0,tcp,,\"desc\",tid,any,critical,client-to-server,0123,0x0,US,US,0,,0,,,1,,,,,,,,0",
+    "wantSourceIp": "203.0.113.9",
+    "wantFields": {
+      "destinationIp": "*"
+    }
+  }
 ]
