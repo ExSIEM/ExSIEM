@@ -3299,7 +3299,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // The queryFn builds the URL from configuration.limit/severity/timeRange, so those
   // must be in the key — else editing a widget's config serves the previous filter's
   // cached data (same widget.id key) for up to the 5-min default staleTime.
-  ok(/queryKey: \[`\/api\/dashboard-data\/\$\{widget\.dataSource\}`, widget\.id, widget\.configuration\.limit,[\s\S]{0,160}?widget\.configuration\.timeRange, refreshKey\]/.test(dw),
+  // Pinned on the PROPERTY names rather than one exact spelling of the config
+  // expression, so aliasing `widget.configuration` to a local is fine but dropping
+  // a field from the key is not.
+  const dwKey = (dw.match(/queryKey: \[`\/api\/dashboard-data\/[^\n]*\n/) || [""])[0];
+  ok(/refreshKey\]/.test(dwKey) &&
+     /\blimit\b/.test(dwKey) && /\bseverity\b/.test(dwKey) && /\btimeRange\b/.test(dwKey),
     "DashboardWidget.tsx: the data query key must include configuration.limit/severity/timeRange (the fields the request URL uses), or an edited widget shows stale data");
 }
 
@@ -7843,7 +7848,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "attack-chains: View Offense navigates to the chain's offense");
   has("client/src/pages/soar-playbooks.tsx", /onClick=\{\(\) => \{ setNewPlaybook\(\{ name: template\.name/,
     "soar-playbooks: Use Template prefills + opens the create dialog");
-  has("client/src/pages/agents.tsx", /onClick=\{\(\) => openLiveQueryDialog\(agent\)\}/,
+  // AgentCard is a memoized module-level component, so the row's button calls the
+  // handler prop and the page supplies openLiveQueryDialog. Both halves must hold —
+  // either one alone leaves the button inert.
+  has("client/src/pages/agents.tsx", /onClick=\{\(\) => onLiveQuery\(agent\)\}/,
+    "agents: the Live Query button on an agent row invokes its handler");
+  has("client/src/pages/agents.tsx", /onLiveQuery=\{openLiveQueryDialog\}/,
     "agents: View Activity opens the agent live-query dialog");
 }
 
@@ -9773,6 +9783,100 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…CRITICAL still bypasses the cap, so a real page is never withheld for budget");
   ok(/limit <= 0\) return false/.test(rp),
     "…and the cap is still default-off");
+}
+
+// ── 645. Fleet/entity/offense-log lists page server-side ──
+{
+  console.log("\n[645] Agents, entity profiles and offense logs page against the WHOLE set");
+  const st = stripComments(read("server/storage.ts"));
+
+  // Each paged list must have a count built from the SAME predicate builder, or
+  // "page 3 of 12" and the rows on it can disagree.
+  ok(/buildAgentConditions\(tenantId: string/.test(st) && /async getAgentCount\(/.test(st) &&
+     /async getAgentCount\([^)]*\): Promise<number> \{\s*const conditions = this\.buildAgentConditions\(tenantId, filters\);/.test(st),
+    "storage: agent list + count share one predicate builder");
+  ok(/buildEntityProfileConditions\(tenantId: string/.test(st) && /async getEntityProfileCount\(/.test(st),
+    "storage: entity-profile list + count share one predicate builder");
+  ok(/async getLogsByOffenseCount\(/.test(st),
+    "storage: offense-log pagination has a matching count");
+
+  // "Offline" must include agents that have NEVER checked in — the dangerous case.
+  // An `lt(lastHeartbeatAt, cutoff)` alone silently drops every NULL heartbeat.
+  ok(/or\(\s*lt\(agents\.lastHeartbeatAt, filters\.heartbeatCutoff\),\s*isNull\(agents\.lastHeartbeatAt\),\s*\)/.test(st),
+    "…and an agent that has never reported counts as OFFLINE, not as missing");
+
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/app\.get\("\/api\/agents\/summary"/.test(rt),
+    "/api/agents/summary exists, so the fleet tiles count the fleet and not one page");
+
+  const ag = stripComments(read("client/src/pages/agents.tsx"));
+  ok(/p\.set\("offset"/.test(ag) && /X-Total-Count/.test(ag) && !/const visibleAgents = \[\.\.\.agents\]\.filter/.test(ag),
+    "agents.tsx: search/filter/paging are server-side, not a client slice of a capped fetch");
+}
+
+// ── 646. A load failure never renders as a clean bill of health ──
+{
+  console.log("\n[646] Failed fetches surface as errors, not as empty/'0' security state");
+  // "No breaches found" / "0 providers" on a failed request is the worst possible
+  // lie a security console can tell: it reads as an all-clear.
+  const dw = stripComments(read("client/src/pages/dark-web-monitoring.tsx"));
+  ok(/breachesLoading \?/.test(dw) && /mentionsLoading \?/.test(dw),
+    "dark-web-monitoring: breaches/mentions show loading before the empty state");
+  ok(/breachesError \?/.test(dw) && /mentionsError \?/.test(dw),
+    "…and an error state instead of 'No Breaches Found'");
+
+  const integ = stripComments(read("client/src/pages/integrations.tsx"));
+  ok(/providersError \?/.test(integ) && !/\{providers\.length\}/.test(integ),
+    "integrations: a failed provider load is not rendered as '0 available providers'");
+}
+
+// ── 647. Dates and numbers never render as 'Invalid Date' or 'NaN' ──
+{
+  console.log("\n[647] Unparseable timestamps degrade to a placeholder");
+  const sd = stripComments(read("client/src/lib/safeDate.ts"));
+  // `new Date(garbage).toLocaleString()` is the literal string "Invalid Date",
+  // which an analyst reads as a value rather than as a missing one.
+  ok(/Number\.isFinite\(d\.getTime\(\)\) \? d : null/.test(sd),
+    "safeDate.parseDate returns null rather than an Invalid Date");
+  ok(/export function safeNumber/.test(sd) && /Number\.isFinite\(n\) \? n : fallback/.test(sd),
+    "safeDate.safeNumber keeps NaN out of formatted metrics");
+
+  const cm = stripComments(read("client/src/pages/cluster-management.tsx"));
+  // Node type/status come off the wire; a switch with no default rendered nothing.
+  ok((cm.match(/default:/g) || []).length >= 3,
+    "cluster-management: node-type/status maps have defaults for unknown values");
+}
+
+// ── 648. Rule-builder rows keep their identity across edits ──
+{
+  console.log("\n[648] Condition editors key on a stable id, not the array index");
+  // With an index key, deleting condition #1 makes React reuse its DOM node for
+  // #2 — focus, caret and the operator dropdown land on the wrong condition, so
+  // an operator silently ends up on a rule the analyst never edited.
+  for (const f of ["suppression-rules", "correlation-rules"]) {
+    const src = stripComments(read(`client/src/pages/${f}.tsx`));
+    ok(/key=\{cond\._key \?\? idx\}/.test(src),
+      `${f}.tsx: condition rows are keyed on a stable id`);
+  }
+  // The editor-only key must never reach the server.
+  const cr = stripComments(read("client/src/pages/correlation-rules.tsx"));
+  ok(/stripConditionKeys/.test(cr) && /ruleLogic: \{ \.\.\.data\.ruleLogic, conditions \}/.test(cr),
+    "correlation-rules: _key is stripped from BOTH the top-level and ruleLogic copies");
+  const sr = stripComments(read("client/src/pages/suppression-rules.tsx"));
+  ok(/conditions: formData\.conditions\.map\(\(\{ _key, \.\.\.rest \}\) => rest\)/.test(sr),
+    "suppression-rules: _key is stripped before POST");
+}
+
+// ── 649. An optimistic acknowledge is reverted when the write fails ──
+{
+  console.log("\n[649] Mobile ACK rolls back — a rejected acknowledge never eats an alert");
+  const md = stripComments(read("client/src/pages/mobile-dashboard.tsx"));
+  // The row used to hide itself in local state with no rollback, so a failed
+  // acknowledge silently removed a CRITICAL alert from the responder's screen.
+  ok(/onMutate: \(alertId: string\)/.test(md) && /next\.delete\(alertId\)/.test(md),
+    "mobile-dashboard: optimistic ACK state is reverted on error");
+  ok(!/const \[dismissed, setDismissed\] = useState\(false\)/.test(md),
+    "…and the un-rollback-able per-row dismissal is gone");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

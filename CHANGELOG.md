@@ -3,6 +3,50 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.718.0] - 2026-08-01
+
+### Fixed — the remaining UI audit findings (`docs/UI_AUDIT_2026-07-31.md`)
+
+Closes every outstanding `[REC]` item from the 96-page audit. Grouped by what could actually go wrong for an operator.
+
+#### A failed request must never look like a clean bill of health
+
+The worst thing a security console can do with a broken fetch is render it as "nothing found". `dark-web-monitoring` showed **"No Breaches Found"** and **"No Dark Web Mentions"** before the first response even landed — both tabs had an `isError` branch but no `isLoading` branch, so the empty state flashed on every visit and was indistinguishable from a real all-clear. `integrations` rendered a failed provider load as an empty picker and a **"0 Available Providers"** tile. Both now show loading and error states, and the provider tile shows `—` rather than a number it does not have.
+
+#### Rule builders lost track of which row you were editing
+
+Condition rows in **suppression-rules** and **correlation-rules** were keyed by array index. Deleting condition #1 makes React reuse its DOM node for #2, so focus, caret position and the operator dropdown slide onto a *different* condition — an analyst deleting one clause could silently change the operator on another, in a rule that decides what gets suppressed. Rows now carry a client-only stable `_key`, stripped from every write (including the `ruleLogic` copy that is persisted verbatim as JSON).
+
+#### Reorder, indent, and acknowledge did not do what they said
+
+- **`log-pipeline-rules`**: the priority arrows adjusted by `±1`. With the natural spacing (100/200/300) that is a **no-op**, and with two rules at the same priority it is a collision. They now swap with the actual neighbour.
+- **`network-hierarchy`**: the nesting indent was `ml-${level * 4}`, which Tailwind's JIT cannot see and therefore purges — every nested segment rendered flush left, so the hierarchy page showed no hierarchy. Inline style instead.
+- **`mobile-dashboard`**: ACK hid the alert in the row's own state with **no rollback**. A rejected acknowledge — offline responder, permission change, server error — silently removed a **critical** alert from the screen of the person on call. The optimistic state moved up to the page and is reverted on error.
+- **`entity-profiling`**: `ConfigCard` seeded its draft from props once and never resynced, so it kept showing stale weights after a refetch or another admin's save.
+- **`ai-analyst`**: a completed analysis invalidated `/api/ai-analyses` while the history list reads `/api/insights` — the run never appeared without a full reload.
+- **`tenants`**: "Manage All" used `window.location.href`, reloading the whole app instead of routing.
+- **`offenses`**: the note-type badge switch knew three values, **two of which are not in the `noteType` union at all**; six of the eight real types rendered the same grey badge.
+- **`license`**: an expired support grant kept rendering as **active** for as long as the tab stayed open. The status now polls and expiry is re-evaluated locally each minute.
+- **`ioc-management`**: bulk-import classified lines by testing for a dotted domain *before* URL and hash, so every imported URL was stored as a Domain.
+
+#### "Invalid Date" is not a value
+
+New `client/src/lib/safeDate.ts` (`parseDate` / `formatDateTime` / `formatDate` / `formatTime` / `timeAgo` / `safeNumber`). Timestamps reaching the UI come from agents, third-party integrations and imported feeds, so null and malformed values are routine — and `new Date(x).toLocaleString()` renders them as the literal string **"Invalid Date"**, which an analyst reads as data rather than as a missing field. Applied across `compliance`, `agents` and `mobile-dashboard`; `roi-dashboard` and `cluster-management` formatters now guard non-finite input (`$NaN`, `NaN ago`), and `cluster-management`'s node-type/status switches gained defaults so an unrecognised value from the server renders neutrally instead of rendering **nothing**.
+
+### Performance
+
+- **`live-logs`**: the search box is a *server-side* filter, so every keystroke tore down and reopened the SSE stream — a dozen connections for one word, each dropping its in-flight buffer. Debounced to 400ms.
+- **`ioc-management`**: the client re-applied the search/type/threat-level filters the query already sends to the server, so every render re-scanned the full result set to reproduce a filter the database had already applied — and, because it could only narrow the rows already received, matches beyond the response cap stayed invisible. Removed; verified against seeded data that the server returns exactly the filtered counts. Bulk import now runs a bounded worker pool instead of one `await` per line, and invalidates the list **once** rather than triggering a full refetch (and a possible toast) per imported row.
+- **`billing-dashboard`**: the "share" column re-reduced the entire tenant array inside the row map — O(n²) — and the footer reduced it five more times. One memoized pass.
+- **`home`**: memoized the priority-offense copy+sort and folded three fallback filters into a single pass.
+- **`live-logs` / `offense-detail`**: exported blob URLs were never revoked, pinning the full log text / forensic report in memory for the life of the document.
+
+### Gate
+
+Five new invariants (**#645–#649**) covering server-side paging for the fleet/entity/offense-log lists (including that an agent which has **never** checked in still counts as offline), fail-closed load states, the date/number guards, stable rule-builder row identity with `_key` stripped from writes, and ACK rollback. Two pre-existing invariants (#242 and the agents wiring check) were pinned to a literal spelling that the previous release's refactor changed while preserving the behaviour; both were re-pinned to the behaviour itself.
+
+**Verified:** `tsc` clean · security-regression gate **1559/1559** · smoke suite **13,938/13,938** · production build clean · paged/filtered endpoints exercised live against seeded data and the seed rows removed afterwards.
+
 ## [2.717.0] - 2026-08-01
 
 ### Fixed
