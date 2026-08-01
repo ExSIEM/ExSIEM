@@ -85,6 +85,8 @@ export interface AdmitInput {
   cluster: ClusterKeyState | null;
   /** The current aligned window, so a stale cluster snapshot is discarded. */
   windowStart: number;
+  /** Window length, so a snapshot from the IMMEDIATELY-previous window is recognisable. */
+  windowMs: number;
 }
 
 /**
@@ -94,12 +96,29 @@ export interface AdmitInput {
 export function admits(i: AdmitInput): boolean {
   if (i.limit <= 0) return true;                 // 0 / negative = unlimited (trusted)
 
-  // No cluster view (single process, first use of a key, or a snapshot from a
-  // window that has since rolled) — fall back to the exact local check. This is
-  // the pre-existing behaviour and is correct whenever this worker is the only
-  // one using the key.
   const c = i.cluster && i.cluster.windowStart === i.windowStart ? i.cluster : null;
-  if (!c) return i.localCount < i.limit;
+  if (!c) {
+    // No snapshot for the LIVE window yet. A snapshot from the immediately-
+    // previous window is not usage evidence — that spend reset with the window
+    // — but its PEER COUNT is still the best available estimate of how many
+    // workers share this key. Without this, every window opened with a hole:
+    // until the first snapshot landed (~one sync period), every worker was in
+    // the full-limit local fallback, so a burst timed into the window start
+    // got workers × limit through — the per-worker bug, recurring for one
+    // sync period at the top of every window. Splitting the fresh limit by
+    // last window's measured peers closes that for any key with history; a
+    // pinned single-worker client had peers = 1 and keeps its full rate.
+    const prev = i.cluster && i.cluster.windowStart === i.windowStart - i.windowMs ? i.cluster : null;
+    if (prev) {
+      const share = Math.max(1, Math.floor(i.limit / Math.max(1, prev.peers)));
+      return i.localCount < share;
+    }
+    // A key with no history at all (first use ever, or single-process mode):
+    // the exact local check. This is the one remaining cold-start bound — a
+    // brand-new key bursting on every worker simultaneously can admit up to
+    // workers × limit for one sync period, once, before measurement exists.
+    return i.localCount < i.limit;
+  }
 
   // What the fleet has left in this window. `total` already includes this
   // worker's contribution as of the last sync, so anything this worker has done
@@ -202,6 +221,7 @@ export class ClusterRateLimiter {
       localSinceSync: e.sinceSync,
       cluster: this.cluster.get(key) ?? null,
       windowStart,
+      windowMs: this.windowMs,
     });
     if (ok) { e.count++; e.sinceSync++; }
     return ok;
@@ -213,23 +233,42 @@ export class ClusterRateLimiter {
     return e && e.windowStart === alignWindow(nowMs, this.windowMs) ? e.count : 0;
   }
 
-  /** This worker's report, and the reset of the since-sync budgets it implies. */
+  /** This worker's report. Read-only: reporting must NOT re-arm the grant. */
   collectReport(nowMs: number): { windowStart: number; keys: KeyReport[] } {
     const windowStart = alignWindow(nowMs, this.windowMs);
     const live: KeyReport[] = [];
     for (const [key, e] of this.local) {
       if (e.windowStart === windowStart && e.count > 0) live.push({ key, count: e.count });
     }
-    const keys = selectReportKeys(live, MAX_SYNC_KEYS);
-    // The share is re-granted per sync interval; zeroing here is what makes
-    // `localSinceSync` mean "since the fleet last agreed", not "this window".
-    for (const [, e] of this.local) if (e.windowStart === windowStart) e.sinceSync = 0;
-    return { windowStart, keys };
+    return { windowStart, keys: selectReportKeys(live, MAX_SYNC_KEYS) };
   }
 
-  /** Apply the primary's folded snapshot. */
+  /**
+   * Apply the primary's folded snapshot — and ONLY here re-arm the since-sync
+   * grant. The first version of this class zeroed `sinceSync` in
+   * collectReport(), which runs on the worker's REPORT timer; the snapshot that
+   * refreshes the cluster totals arrives on the primary's BROADCAST timer. When
+   * those cadences differ (they did: reports every 1s, broadcasts every 10s), a
+   * worker re-granted itself a fresh share on every report against a total that
+   * had not moved — share × workers × (broadcast/report) admissions between
+   * snapshots. With 8 workers, limit 100 and a 10:1 ratio that is ~960 admitted
+   * per window: nearly the original per-worker bug, reintroduced by the fix.
+   * Tying the grant to the snapshot makes the invariant hold by construction:
+   * between two snapshots the fleet admits at most peers × share ≈ headroom.
+   */
   applyClusterState(windowStart: number, states: Array<[string, ClusterKeyState]>): void {
-    this.cluster = new Map(states.map(([k, v]) => [k, { ...v, windowStart }]));
+    const next = new Map(states.map(([k, v]) => [k, { ...v, windowStart }] as [string, ClusterKeyState]));
+    // Carry forward recent entries the new fold does not mention, keeping their
+    // OWN windowStart. The first fold after a window rolls is empty (workers
+    // report only live-window counts, and none exist yet); replacing the map
+    // wholesale would discard exactly the previous-window peer counts that
+    // admits() uses to bound the window-start burst. Anything older than one
+    // window is dropped, so the map cannot accumulate dead keys.
+    for (const [k, v] of this.cluster) {
+      if (!next.has(k) && v.windowStart >= windowStart - this.windowMs) next.set(k, v);
+    }
+    this.cluster = next;
+    for (const [, e] of this.local) if (e.windowStart === windowStart) e.sinceSync = 0;
   }
 
   /** Drop entries whose window has passed; hard-clear if that wasn't enough. */

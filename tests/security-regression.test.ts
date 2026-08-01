@@ -9879,6 +9879,44 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the un-rollback-able per-row dismissal is gone");
 }
 
+// ── 650. The rate-limit sync cadences cannot silently undo the limiter ──
+{
+  console.log("\n[650] Cluster rate limiter — grant, broadcast and window cadences agree");
+  const crl = stripComments(read("server/clusterRateLimiter.ts"));
+  const cl = read("server/cluster.ts");
+
+  // The since-sync grant is re-armed ONLY when a snapshot arrives. Zeroing it
+  // in collectReport (the first shipped version) re-granted a fresh share on
+  // every 1s report against totals that refreshed every 10s — share x workers
+  // x 10 admissions between snapshots, nearly the per-worker bug again.
+  const collectBody = crl.slice(crl.indexOf("collectReport("), crl.indexOf("applyClusterState("));
+  ok(!/sinceSync = 0/.test(collectBody),
+    "clusterRateLimiter: reporting does not re-arm the grant");
+  const applyBody = crl.slice(crl.indexOf("applyClusterState("), crl.indexOf("private evict"));
+  ok(/sinceSync = 0/.test(applyBody),
+    "…the grant renews with the snapshot, so grant and totals move together");
+
+  // The primary folds+broadcasts at report cadence. On the 10s stats timer, a
+  // window shorter than 10s never received a live snapshot — the limiter
+  // (correctly) discarded stale windows and silently fell back to per-worker
+  // counting: the exact bug being fixed, wearing the fix as a disguise.
+  ok(/setInterval\(broadcastRateSync, RATE_SYNC_MS\)/.test(cl),
+    "cluster.ts: snapshots go out on their own RATE_SYNC_MS timer");
+  ok(!/broadcastRateSync/.test(cl.slice(cl.indexOf("_statsTimer = setInterval"), cl.indexOf("}, 10_000)"))),
+    "…not on the 10s stats timer");
+  ok(/AI_RATE_WINDOW_MS = 10_000/.test(read("server/aiAnalysisSampler.ts")),
+    "…and the AI spend cap's window outlasts the sync round-trip (10s, cap scaled to match)");
+
+  // The window-start hole: until the first snapshot of a window lands, every
+  // worker was in the full-limit local fallback — workers x limit through in
+  // one sync period, at the top of EVERY window. Last window's measured peer
+  // count now splits the fresh headroom for any key with history.
+  ok(/i\.windowStart - i\.windowMs/.test(crl) && /prev\.peers/.test(crl),
+    "clusterRateLimiter: a previous-window snapshot still contributes its measured peer count");
+  ok(/v\.windowStart >= windowStart - this\.windowMs/.test(crl),
+    "…and applyClusterState carries recent peer counts across the empty first fold of a new window");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

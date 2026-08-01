@@ -666,6 +666,16 @@ function setupPrimaryMetrics(): void {
 
   // Periodically log aggregated stats when EPS > 0.
   // Handle stored so it can be cleared on graceful shutdown.
+  // Rate-limit snapshots go out on their OWN timer, at the same cadence the
+  // workers report (RATE_SYNC_MS). The first version piggybacked on the 10s
+  // stats timer above, which broke the limiter twice over: a snapshot for a
+  // window shorter than 10s always described an already-rolled window (workers
+  // discard stale windows, so short-window limiters silently fell back to
+  // per-worker counting), and workers re-armed their between-sync grant 10x
+  // per snapshot (see applyClusterState in clusterRateLimiter.ts).
+  const _rateSyncTimer = setInterval(broadcastRateSync, RATE_SYNC_MS);
+  _rateSyncTimer.unref();
+
   const _statsTimer = setInterval(() => {
     // Broadcast the current per-worker snapshot to every worker so
     // getClusterStats() (which only runs in workers) can report fleet-wide
@@ -675,7 +685,6 @@ function setupPrimaryMetrics(): void {
     for (const id in cluster.workers) {
       try { cluster.workers[id]?.send({ type: "CLUSTER_STATS_SNAPSHOT", snapshot, recycles: workerRecycles }); } catch { /* worker dying */ }
     }
-    broadcastRateSync();
     // Apply the same staleness filter as getClusterStats() so a worker that died
     // between heartbeats can't keep contributing its last EPS to the total.
     const stats = snapshot.filter(w => Date.now() - w.lastSeen < 15_000);

@@ -134,10 +134,23 @@ const DEFAULT_AI_RATE_CAP = 20; // AI calls per second per tenant
 // started whenever a tenant's first call happened to land; two workers' windows
 // never lined up, so the counts could not have been reconciled even in
 // principle. The limiter aligns windows to absolute time.
-const _aiLimiter = new ClusterRateLimiter("aisample", 1000);
+//
+// The window is 10s (with the cap scaled x10), NOT the 1s the cap is phrased
+// in. Cluster sync is a round trip — worker report, primary fold, broadcast,
+// worker apply — that takes about one RATE_SYNC_MS period, so a snapshot for a
+// 1s window always describes a window that has already rolled. The limiter
+// (correctly) discards stale windows, which means a 1s window NEVER sees
+// cluster state and silently degrades to per-worker counting — the exact bug
+// this exists to fix, wearing the fix as a disguise. At 10s the snapshot lands
+// well inside the live window. The trade is burst shape, not spend: a tenant
+// can front-load up to cap x 10 calls into one second of a window, but the
+// sustained rate — which is what a SPEND control bounds — is still cap/s.
+const AI_RATE_WINDOW_MS = 10_000;
+const _aiLimiter = new ClusterRateLimiter("aisample", AI_RATE_WINDOW_MS);
 
 function withinRateCap(tenantId: string, capPerSecond = DEFAULT_AI_RATE_CAP): boolean {
-  return _aiLimiter.tryConsume(tenantId, capPerSecond, Date.now());
+  const windowCap = capPerSecond * (AI_RATE_WINDOW_MS / 1000);
+  return _aiLimiter.tryConsume(tenantId, windowCap, Date.now());
 }
 
 /** Test hook: drop all per-tenant AI rate state. */

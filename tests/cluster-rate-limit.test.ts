@@ -95,6 +95,10 @@ function makeFleet(n: number, windowMs = WINDOW) {
       const states = Array.from(folded.entries());
       for (const w of workers) w.applyClusterState(windowStart, states);
     },
+    /** Report WITHOUT a broadcast — what happens between the primary's folds. */
+    reportOnly(now: number) {
+      for (const w of workers) w.collectReport(now);
+    },
   };
 }
 
@@ -157,41 +161,143 @@ console.log("\n=== a client pinned to one worker keeps its FULL rate ===");
   }
 }
 
+console.log("\n=== reporting must not re-arm the grant (the cadence bug) ===");
+{
+  // In production the worker REPORT timer and the primary BROADCAST timer are
+  // different timers — in the first shipped version, 1s and 10s. The original
+  // test only ever exercised them together (collect+fold+apply as one atomic
+  // "sync"), which is exactly why this bug shipped: zeroing the since-sync
+  // budget in collectReport() meant every 1s report re-granted the worker a
+  // fresh share against cluster totals that only refreshed every 10s. Eight
+  // workers x share 12 x 10 re-grants ≈ 960 admitted against a limit of 100 —
+  // nearly the original per-worker bug, reintroduced BY the fix for it.
+  if (!ClusterRateLimiter) { ok(false, "ClusterRateLimiter is exported"); }
+  else {
+    const LIMIT = 100, WORKERS = 8;
+    const f = makeFleet(WORKERS);
+    // Window 1: steady spread traffic with normal syncing, so the fleet has
+    // MEASURED that this key runs on 8 workers.
+    for (let i = 0; i < 2000; i++) {
+      if (i % 20 === 0) f.sync(W + 1);
+      f.hit(i % WORKERS, "acme", LIMIT, W + 1);
+    }
+    // Window 2: one early broadcast (the first fold after a roll is empty — no
+    // live counts exist yet — so this also exercises the carry-over of last
+    // window's peer counts), then ONLY reports: ten report ticks with traffic
+    // spread across all workers and no snapshot in between.
+    const W2 = W + WINDOW;
+    let admitted = 0;
+    f.sync(W2 + 1);
+    for (let tick = 0; tick < 10; tick++) {
+      f.reportOnly(W2 + 1 + tick);                   // the 1s report timer fires…
+      for (let i = 0; i < 400; i++) {                // …and traffic keeps arriving
+        if (f.hit(i % WORKERS, "acme", LIMIT, W2 + 1 + tick)) admitted++;
+      }
+    }
+    ok(admitted <= LIMIT * 1.5,
+      `ten reports with no snapshot re-grant NOTHING — ${admitted} admitted, not ~${LIMIT * 10}`);
+    ok(admitted >= Math.floor(LIMIT / WORKERS) * WORKERS * 0.5,
+      `…while the key is not strangled either (${admitted} admitted from last window's measured split)`);
+
+    // And the counter-model of the OLD behaviour, so the failure is witnessed:
+    // a grant re-armed on every report admits share x reports x workers.
+    const share = Math.max(1, Math.floor(LIMIT / WORKERS));
+    const oldAdmitted = Math.min(400 * 10, share * 10 * WORKERS);
+    ok(oldAdmitted >= LIMIT * 9,
+      `(witness: reset-on-report would have admitted ~${oldAdmitted} in the same scenario)`);
+
+    // A fresh snapshot is what renews the grant — and it carries the new
+    // totals, so renewal cannot overshoot: the fleet is at/over the limit now.
+    f.sync(W2 + 20);
+    let after = 0;
+    for (let i = 0; i < 400; i++) if (f.hit(i % WORKERS, "acme", LIMIT, W2 + 20)) after++;
+    // Not exactly 0: the anti-wedge floor grants each worker a share of at
+    // least 1, so once the fleet is NEAR the limit the residual overshoot is
+    // bounded by the peer count — 8 requests, not another 100 per worker.
+    ok(after <= WORKERS,
+      `…and the renewing snapshot brings the totals that end the window (${after} residual ≤ ${WORKERS} peers)`);
+    ok(admitted + after <= LIMIT * 1.5,
+      `…total across both phases stays near the limit (${admitted + after})`);
+  }
+
+  const crl = read("server/clusterRateLimiter.ts").replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+  const collectBody = crl.slice(crl.indexOf("collectReport("), crl.indexOf("applyClusterState("));
+  ok(!/sinceSync = 0/.test(collectBody),
+    "collectReport is read-only — reporting does not touch the grant");
+  const applyBody = crl.slice(crl.indexOf("applyClusterState("), crl.indexOf("private evict"));
+  ok(/sinceSync = 0/.test(applyBody),
+    "…applyClusterState is where the grant is re-armed, so grant and totals move together");
+}
+
+console.log("\n=== the broadcast runs at sync cadence, and windows must outlast it ===");
+{
+  // The primary folded+broadcast on its 10s stats timer. Two consequences: a
+  // limiter with a window shorter than 10s NEVER received a usable snapshot
+  // (every one described an already-rolled window, correctly discarded as
+  // stale) and silently fell back to per-worker counting — the exact bug being
+  // fixed, wearing the fix as a disguise.
+  const cl = read("server/cluster.ts");
+  ok(/setInterval\(broadcastRateSync, RATE_SYNC_MS\)/.test(cl),
+    "the primary folds and broadcasts on its own RATE_SYNC_MS timer");
+  const statsTimerBody = cl.slice(cl.indexOf("_statsTimer = setInterval"), cl.indexOf("}, 10_000)"));
+  ok(!/broadcastRateSync/.test(statsTimerBody),
+    "…not piggybacked on the 10s stats timer");
+
+  // And the one limiter that WANTED a 1s window now uses a window the sync can
+  // actually serve, with the cap scaled so the sustained rate is unchanged.
+  const ai = read("server/aiAnalysisSampler.ts");
+  ok(/AI_RATE_WINDOW_MS = 10_000/.test(ai) && /capPerSecond \* \(AI_RATE_WINDOW_MS \/ 1000\)/.test(ai),
+    "aisample uses a 10s window with the per-second cap scaled x10 (same sustained spend)");
+  ok(!/new ClusterRateLimiter\("aisample", 1000\)/.test(ai),
+    "…and the sync-starved 1s window is gone");
+}
+
 console.log("\n=== the admission rule, directly ===");
 {
-  ok(admits({ limit: 0, localCount: 999, localSinceSync: 999, cluster: null, windowStart: W }) === true,
+  ok(admits({ limit: 0, localCount: 999, localSinceSync: 999, cluster: null, windowStart: W, windowMs: WINDOW }) === true,
     "limit 0 means unlimited (the 'trusted internal tenant' escape hatch), not 'reject everything'");
-  ok(admits({ limit: 10, localCount: 9, localSinceSync: 9, cluster: null, windowStart: W }) === true,
+  ok(admits({ limit: 10, localCount: 9, localSinceSync: 9, cluster: null, windowStart: W, windowMs: WINDOW }) === true,
     "with no cluster view it is the exact local check — under the limit admits");
-  ok(admits({ limit: 10, localCount: 10, localSinceSync: 10, cluster: null, windowStart: W }) === false,
+  ok(admits({ limit: 10, localCount: 10, localSinceSync: 10, cluster: null, windowStart: W, windowMs: WINDOW }) === false,
     "…and at the limit rejects (single-process behaviour is unchanged and exact)");
 
   // peers = 1 → the whole headroom belongs to this worker.
   ok(admits({ limit: 100, localCount: 50, localSinceSync: 0,
-              cluster: { windowStart: W, total: 50, peers: 1 }, windowStart: W }) === true,
+              cluster: { windowStart: W, total: 50, peers: 1 }, windowStart: W, windowMs: WINDOW }) === true,
     "one peer takes the entire remaining headroom");
   // The fleet is already at the limit → reject regardless of local count.
   ok(admits({ limit: 100, localCount: 1, localSinceSync: 0,
-              cluster: { windowStart: W, total: 100, peers: 8 }, windowStart: W }) === false,
+              cluster: { windowStart: W, total: 100, peers: 8 }, windowStart: W , windowMs: WINDOW }) === false,
     "a worker that has barely used the key still rejects once the FLEET is at the limit");
   // Fair split among measured peers.
   const share = admits({ limit: 80, localCount: 0, localSinceSync: 10,
-                         cluster: { windowStart: W, total: 0, peers: 8 }, windowStart: W });
+                         cluster: { windowStart: W, total: 0, peers: 8 }, windowStart: W , windowMs: WINDOW });
   ok(share === false, "with 8 measured peers a worker stops at its 1/8 share between syncs (10 ≥ 80/8)");
   ok(admits({ limit: 80, localCount: 0, localSinceSync: 9,
-              cluster: { windowStart: W, total: 0, peers: 8 }, windowStart: W }) === true,
+              cluster: { windowStart: W, total: 0, peers: 8 }, windowStart: W , windowMs: WINDOW }) === true,
     "…and admits just below it");
 
   // Integer division must never wedge a key at zero throughput.
   ok(admits({ limit: 3, localCount: 0, localSinceSync: 0,
-              cluster: { windowStart: W, total: 0, peers: 8 }, windowStart: W }) === true,
+              cluster: { windowStart: W, total: 0, peers: 8 }, windowStart: W , windowMs: WINDOW }) === true,
     "headroom smaller than the peer count still lets each worker through at least once");
 
-  // A snapshot from a window that has since rolled must not be believed: it
-  // would throttle a key against spending it never did in the live window.
+  // A snapshot from the previous window contributes its PEER COUNT only — the
+  // spend it describes reset with the window and must not throttle the new one,
+  // but the measured concurrency is the best defence against a window-start
+  // burst (see below). So: fresh headroom, split by last window's peers.
   ok(admits({ limit: 100, localCount: 0, localSinceSync: 0,
-              cluster: { windowStart: W - WINDOW, total: 100, peers: 8 }, windowStart: W }) === true,
-    "a snapshot from the PREVIOUS window is discarded, not carried forward as usage");
+              cluster: { windowStart: W - WINDOW, total: 100, peers: 8 }, windowStart: W, windowMs: WINDOW }) === true,
+    "a previous-window snapshot does NOT carry its totals forward — the new window starts with full headroom");
+  ok(admits({ limit: 100, localCount: 12, localSinceSync: 12,
+              cluster: { windowStart: W - WINDOW, total: 100, peers: 8 }, windowStart: W, windowMs: WINDOW }) === false,
+    "…but its measured peer count still splits that headroom (12 ≥ 100/8) until a live snapshot lands");
+  ok(admits({ limit: 100, localCount: 99, localSinceSync: 99,
+              cluster: { windowStart: W - WINDOW, total: 50, peers: 1 }, windowStart: W, windowMs: WINDOW }) === true,
+    "…and a key that was single-worker last window keeps its full rate through the window boundary");
+  ok(admits({ limit: 100, localCount: 0, localSinceSync: 0,
+              cluster: { windowStart: W - 2 * WINDOW, total: 100, peers: 8 }, windowStart: W, windowMs: WINDOW }) === true,
+    "a snapshot OLDER than one window is fully discarded (its concurrency is no longer evidence)");
 }
 
 console.log("\n=== peers counts workers that USED the key, not workers that exist ===");
@@ -222,7 +328,7 @@ console.log("\n=== the wire is bounded, and says so ===");
     "keys with no usage are not reported at all");
 
   const src = read("server/clusterRateLimiter.ts");
-  ok(/fall back to the exact local check/.test(src),
+  ok(/fall back to the exact\s*\*?\s*local check/.test(src),
     "…and the degradation past the cap (per-worker counting) is named, not hidden");
 }
 
