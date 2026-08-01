@@ -10189,6 +10189,29 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…azure emits a short vendor token like every other parser");
 }
 
+// ── 661. The JSON dispatch prefilter must not be defeated by a \u-escaped key ─
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // The JSON lane is the one place where the prefilter and the real gate read
+  // DIFFERENT text: the gates inspect the PARSED object, the 3-gram index is
+  // built from the RAW line. JSON permits any key character as a \u escape,
+  // which JSON.parse resolves — so the gate sees the key, the index does not,
+  // and a parser that would have claimed the line is skipped. Escaping one
+  // character of one key across the corpus reproduced this 225 times, including
+  // lines routed to the WRONG parser, not merely dropped to the generic handler.
+  // When an escape is present the index answers "maybe" to everything.
+  ok(/function _ng3Json\(/.test(lp) && /_NG_ANY/.test(lp),
+    "logParsers: the JSON prefilter index falls back to match-everything when the line carries a \\u escape");
+  ok(/const NG = _ng3Json\(line\);/.test(lp),
+    "…and parseJSON uses that guarded index, not the raw _ng3");
+  // The vendor text chain deliberately does NOT need this: its gates match the
+  // same raw text the index is built from, so they fail on an escaped form too.
+  ok(/const NG = _ng3\(trimmed\.toLowerCase\(\)\);/.test(lp),
+    "…while the vendor text chain keeps the unguarded index (its gates read the same raw text)");
+  ok(/escaped-key mutations route exactly as the unescaped line does/.test(read("tests/parser-universe.test.ts")),
+    "…with every corpus line's escaped-key mutations checked against its plain routing");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -54032,7 +54032,7 @@ function _buildGenericJsonResult(obj: any, line: string): NormalizedLog {
 }
 
 function parseJSON(line: string): NormalizedLog | null {
-  const NG = _ng3(line.toLowerCase());
+  const NG = _ng3Json(line);
   // Accept three shapes:
   //  1. Pure JSON object — '{"...":"..."}'
   //  2. JSON array — '[{...}, {...}]' → parse the FIRST element so something
@@ -90481,6 +90481,20 @@ function _ng3(s: string): Set<number> {
     a = b; b = c;
   }
   return set;
+}
+
+// The JSON lane is the one place where the prefilter and the real gate look at
+// DIFFERENT text: the gates inspect the PARSED object, while this index is built
+// from the RAW line. A key written with a \u escape ("event\u004Eame") is
+// therefore present to the gate but absent from the index — the only way a
+// prefilter could skip a parser that would have matched. When the line carries
+// any \u escape the index answers "maybe" to everything and the full chain runs.
+//
+// The vendor text chain needs no such guard: there the real gates match the same
+// raw text the index is built from, so they fail on an escaped form too.
+const _NG_ANY: { has(k: number): boolean } = { has: () => true };
+function _ng3Json(line: string): { has(k: number): boolean } {
+  return line.includes("\\u") ? _NG_ANY : _ng3(line.toLowerCase());
 }
 
 function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: string): NormalizedLog {

@@ -212,6 +212,43 @@ const covered = new Set<string>();
   if (offenders.length === 0) console.log("  ✓ 24 year-less lines across all 12 months land in the past, within one year");
 }
 
+// ── 2d. JSON \u-escaped keys must not defeat the dispatch prefilter ─────────
+{
+  console.log("\n=== \\u-escaped JSON keys still reach their parser ===");
+  // The JSON lane is the one place where the prefilter and the real gate read
+  // DIFFERENT text: the gates inspect the PARSED object, the 3-gram index is
+  // built from the RAW line. JSON lets any key character be written as a \u
+  // escape, which JSON.parse resolves — so the gate sees the key and the index
+  // does not, and the prefilter skips a parser that would have claimed the line.
+  // Escaping one character of one key across the corpus reproduced this 225
+  // times, including lines routed to the WRONG parser rather than merely
+  // falling through to the generic JSON handler.
+  const escOf = (c: string) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0");
+  let tested = 0; const changed: string[] = [];
+  for (const e of corpus) {
+    const line = e.line;
+    if (!line || !line.trimStart().startsWith("{")) continue;
+    const base = (parseLogLine(line) as any)?.parserUsed;
+    if (!base) continue;
+    for (const m of [...line.matchAll(/"([A-Za-z_][A-Za-z0-9_.]{2,})"\s*:/g)].slice(0, 8)) {
+      const key = m[1];
+      for (let i = 0; i < key.length; i++) {
+        const mutated = line.slice(0, m.index! + 1) + key.slice(0, i) + escOf(key[i])
+                      + key.slice(i + 1) + line.slice(m.index! + 1 + key.length);
+        try { JSON.parse(mutated); } catch { continue; }
+        tested++;
+        let got: string | undefined;
+        try { got = (parseLogLine(mutated) as any)?.parserUsed; } catch { got = "THROW"; }
+        if (got !== base) changed.push(`${base} → ${got} (key ${key})`);
+      }
+    }
+  }
+  const uniq = [...new Set(changed)];
+  ok(uniq.length === 0,
+    `${tested} \\u-escaped-key mutations route exactly as the unescaped line does${uniq.length ? " — " + uniq.slice(0, 6).join("; ") : ""}`);
+  if (uniq.length === 0) console.log(`  ✓ ${tested} escaped-key mutations: routing identical to the plain line`);
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");
