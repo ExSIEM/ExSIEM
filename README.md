@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.727.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.728.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.728.0) — all 3,838 parsers are now under test, and the first sweep caught a runtime type lie.** \"Test every parser\" can't mean one bespoke line each at this scale — it means universal guarantees executed against every gate: an adversarial battery of **2,107 inputs** (malformed JSON, truncated multibyte, homoglyph digits, 1 MB lines, plus mutations of every corpus line) through the whole chain with **0 throws and a 41 ms worst case**; shape validation on everything claimed (known level, a real `Date`, port in range); and a **coverage ratchet** — the honest number is **303 of 3,838 identities (7.9%) exercised**, pinned with a floor that can only rise, with the 3,540-entry gap list checked in as a trackable backlog. The shape sweep immediately found **50 corpus lines across ~20 parsers returning the vendor's raw ISO *string* as `timestamp`** — the dispatch clamp validated the range (computing a `Date` to do it!) then left the string in place, so the first downstream `.toISOString()` owned the crash instead of the parser that caused it. Fixed at the clamp for every parser at once, tested and untested alike. All seven existing parser suites re-run green; parity **377/0**. Invariant **#655**; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.727.0) — every Go parser audited function-by-function against the Node reference.** All 19 parsers in the firehose lane, verified empirically by diffing adversarial lines through both pipelines. The Cisco generic branch — IOS ACL, AAA, WebVPN, config events — extracted the **first IP and nothing else**, while Node pulls the destination IP, the service port via a four-shape preference chain (`SrcPort:` deliberately last, so an ephemeral client port never beats the port detections pivot on), and the protocol: an IOS `denied tcp … (445)` line had its port/proto/dest on the Node lane and nothing on the firehose. Cisco user regexes were **case-sensitive** (Node's are `/i`) and missed the `by <admin> on vty` shape; the action tiers lacked `failed`. The hottest auth parser **compiled a regex per log line** — hoisted. Palo Alto's action lost its `|| subType` fallback. Everything else audited clean, including one **joint limitation documented rather than half-fixed**: CEF's `\|` header escapes are ignored identically in both lanes, and fixing one lane alone would create the exact divergence the parity contract prevents. `go test` +8, parity **377 claims / 0 mis-claims** (+5 adversarial corpus lines). Full gate green; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 

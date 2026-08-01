@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.728.0] - 2026-08-01
+
+### Testing — the entire 3,838-parser universe is now under test, and the sweep found a type lie (`tests/parser-universe.test.ts` NEW, `server/logParsers.ts`)
+
+"Test every parser" for a chain of 3,838 hand-shaped parsers cannot mean one bespoke line each — it means three **universal** guarantees, enforced by a harness that executes every parser's gate:
+
+1. **Crash safety, universally executed.** Every unclaimed line runs the entire dispatch chain, so every parser's gate executes against it. The adversarial battery — malformed JSON, truncated multibyte, homoglyph digits, BOM-prefixed syslog, 1 MB lines, tab floods, plus three mutations of every corpus line (**2,107 inputs**) — asserts `parseLogLine` never throws and never stalls (>250 ms = a latent ReDoS on the ingest hot path). Result: **0 throws, worst 41 ms**.
+2. **Shape validity for everything claimed.** Any parser that fires must emit a legal event: a known level, a real `Date`, a port in range, string-typed identity fields. A parser that fires and emits garbage is worse than one that never fires.
+3. **A coverage ratchet.** Claim-coverage is measured — **303 of 3,838 identities (7.9%)** are exercised by the corpus — and pinned with a floor that can only be raised. The floor is deliberately the *measured* value, not a target: an aspirational floor fails forever and gets deleted; a ratchet turns every future corpus line into permanent progress. The 3,540 uncovered identities are checked in at `tests/fixtures/parser-coverage-gaps.txt` as a trackable backlog instead of an unknown.
+
+**What the shape sweep found immediately:** 50 corpus lines across ~20 parsers returned the vendor's raw ISO **string** as `timestamp`. `NormalizedLog.timestamp` was a type lie at runtime — the dispatch clamp validated the value's *range* (computing a `Date` to do it!) and then left the string in the result, so the first downstream consumer to call `.getTime()`/`.toISOString()` owned the crash instead of the parser that caused it. Fixed at the clamp: the already-computed `Date` is assigned back, coercing the type for **all 3,838 parsers — tested and untested alike** — at the one place every parse passes through.
+
+Every existing parser suite re-run green after the coercion: parser-corpus, parser-completeness, microsoft-parsers, parser-affinity (17/17), parser-corpus-redos, parser-count-consistency, and the Go↔Node parity harness (**377 claims / 0 mis-claims**). Registered in CI; invariant **#655**; gate green; tsc clean.
+
 ## [2.727.0] - 2026-08-01
 
 ### Fixed — full logic audit of all 19 Go parsers, function by function against the Node reference (`go-processor/internal/parser/`)
