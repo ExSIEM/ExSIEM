@@ -228,7 +228,7 @@ func parseCEF(line string) *ParsedLog {
 		SourceIP:   kv["src"],
 		DestIP:     kv["dst"],
 		Port:       atoiPort(kv["dpt"]),
-		Protocol:   strings.ToLower(kv["proto"]),
+		Protocol:   normProto(kv["proto"]),
 		User:       kv["suser"],
 		Action:     actionFromKV(kv),
 		ParserUsed: "cef",
@@ -318,7 +318,7 @@ func parseLEEF(line string) *ParsedLog {
 		SourceIP:   kv["src"],
 		DestIP:     kv["dst"],
 		Port:       atoiPort(firstNonEmpty(kv["dstPort"], kv["dpt"])),
-		Protocol:   strings.ToLower(kv["proto"]),
+		Protocol:   normProto(kv["proto"]),
 		User:       kv["usrName"],
 		Action:     actionFromKV(kv),
 		ParserUsed: "leef",
@@ -603,7 +603,7 @@ func parseIPTables(line string) *ParsedLog {
 		SourceIP:   src,
 		DestIP:     kv["DST"],
 		Port:       atoiPort(kv["DPT"]),
-		Protocol:   strings.ToLower(kv["PROTO"]),
+		Protocol:   normProto(kv["PROTO"]),
 		Action:     action,
 		ParserUsed: "iptables",
 		RawLine:    line,
@@ -699,7 +699,7 @@ func parseJSON(line string) *ParsedLog {
 			Timestamp: ts, Source: "suricata", Level: level,
 			Category: category, Message: msg,
 			SourceIP: srcIP, DestIP: dstIP, Port: jsonNumField(obj, "dest_port"),
-			Protocol:   proto,
+			Protocol:   normProto(proto),
 			ParserUsed: "suricata", RawLine: line,
 		}
 	}
@@ -918,6 +918,38 @@ var reZeekTransport = regexp.MustCompile(`(?i)^(?:tcp|udp|icmp|icmp6|ipv6-icmp|g
 // isDottedQuadV4 accepts only a literal a.b.c.d with every octet ≤ 255 — the
 // same shape test Node's parseZeek uses, so both lanes agree on whether a
 // record is conn-shaped.
+// ianaProto maps the numeric IP protocol values a device may send instead of a
+// name. FortiGate writes proto=6, CEF and LEEF pass the number straight through,
+// OPNsense emits IPv6 extension numbers. Mirrors Node's _IANA_PROTO.
+var ianaProto = map[string]string{
+	"0": "hopopt", "1": "icmp", "2": "igmp", "4": "ipv4", "6": "tcp", "8": "egp",
+	"9": "igp", "17": "udp", "27": "rdp", "33": "dccp", "41": "ipv6", "43": "ipv6-route",
+	"44": "ipv6-frag", "46": "rsvp", "47": "gre", "50": "esp", "51": "ah",
+	"58": "ipv6-icmp", "59": "ipv6-nonxt", "60": "ipv6-opts", "88": "eigrp",
+	"89": "ospf", "94": "ipip", "103": "pim", "112": "vrrp", "115": "l2tp",
+	"132": "sctp", "136": "udplite", "137": "mpls-in-ip",
+}
+
+// normProto folds a protocol field to ONE canonical spelling: case-insensitive,
+// IANA numbers resolved to their name, empty or unknown-numeric dropped rather
+// than stored as a meaningless digit string. Mirrors Node's safeProto — without
+// it the SAME raw line yields "tcp" on one lane and "6" on the other, and a rule
+// written protocol=tcp matches only whichever lane happened to handle it.
+func normProto(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return ""
+	}
+	if isAllDigits(v) {
+		return ianaProto[v] // "" when unknown — a bare number is not a protocol name
+	}
+	v = strings.ToLower(v)
+	if len(v) > 24 {
+		return ""
+	}
+	return v
+}
+
 func isDottedQuadV4(s string) bool {
 	n := 0
 	for len(s) > 0 {
@@ -1065,7 +1097,7 @@ func parseZeek(line string) *ParsedLog {
 		Level: "info", Category: category,
 		Message:  "zeek " + logType + ": " + srcIP + " -> " + dstIP,
 		SourceIP: srcIP, DestIP: dstIP,
-		Port: dstPort, Protocol: proto,
+		Port: dstPort, Protocol: normProto(proto),
 		ParserUsed: "zeek", RawLine: line,
 	}
 }

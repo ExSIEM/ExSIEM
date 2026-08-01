@@ -1894,13 +1894,38 @@ async function pollCloudWatchMode(
 
 // ── Poll runner ───────────────────────────────────────────────────────────────
 
-/** Strip anything that looks like a credential out of a persisted error string. */
+/**
+ * Strip anything that looks like a credential out of a persisted error string.
+ *
+ * Redaction here has to be surgical, not enthusiastic. The first cut used
+ * `([Bb]earer|[Tt]oken|[Aa]uth(?:orization)?)\s+\S+` — ANY word following the
+ * literal word "token" or "auth" — which mangles the most common real AWS error
+ * messages there are:
+ *   "The security token included in the request is expired"
+ *      → "The security token [REDACTED] request is expired"
+ *   "The specified nextToken is invalid"
+ *      → "The specified nextToken [REDACTED] invalid"
+ * Those strings are what an operator reads out of last_error to work out what is
+ * wrong, so destroying them defeats the whole point of persisting them. A secret
+ * only ever appears after a scheme keyword (Bearer/Basic) or a `key: value` /
+ * `key=value` delimiter, so match exactly those shapes.
+ */
 function sanitizeError(raw: string): string {
   return raw
     .replace(/(AKIA|ASIA)[0-9A-Z]{8,}/g, "$1[REDACTED]")
-    .replace(/([Bb]earer|[Tt]oken|[Aa]uth(?:orization)?)\s+\S+/g, "$1 [REDACTED]")
-    .replace(/(Signature=)[0-9a-f]+/g, "$1[REDACTED]")
-    .replace(/([Ss]ecret|[Pp]assword|[Ss]ession[Tt]oken)\s*[:=]\s*\S+/g, "$1=[REDACTED]")
+    // Scheme-prefixed credentials: "Bearer eyJ…", "Basic dXNlcjpwdw==".
+    .replace(/\b(Bearer|Basic)\s+\S+/gi, "$1 [REDACTED]")
+    // SigV4 material — both halves of an echoed Authorization header.
+    .replace(/(Signature=)[0-9a-f]+/gi, "$1[REDACTED]")
+    .replace(/(Credential=)\S+/gi, "$1[REDACTED]")
+    // key=value / key: value forms only — never a bare word followed by prose.
+    // ("authorization" is intentionally absent: its VALUE is already covered by
+    // the Bearer/Basic/Credential=/Signature=/AKIA rules above, and including it
+    // here only double-redacts the same string into noise.)
+    .replace(
+      /\b((?:secret|password|passphrase|credential|(?:session[_-]?|security[_-]?)?token|api[_-]?key|access[_-]?key)[a-z]*)\s*[:=]\s*\S+/gi,
+      "$1=[REDACTED]",
+    )
     .slice(0, 2000);
 }
 
@@ -2196,7 +2221,12 @@ export async function createCloudTrailCollector(input: CloudTrailCollectorInput)
        ${JSON.stringify(encryptExtraConfig(input.extraConfig ?? {}))}::jsonb)
     RETURNING *
   `);
-  const created = rowToCollector(rowsOf(res)[0]);
+  const row = rowsOf(res)[0];
+  // A RETURNING that came back empty means the row was NOT written (a rule/trigger
+  // swallowed it, a read-only replica). Say so instead of dereferencing undefined
+  // and reporting a half-built collector object to the operator.
+  if (!row) throw new Error("CloudTrail collector insert returned no row — the collector was not created");
+  const created = rowToCollector(row);
   if (_running && created.enabled) scheduleCollector(created);
   return created;
 }

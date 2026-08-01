@@ -73,9 +73,11 @@ import { promises as fsp, watch as fsWatch, type FSWatcher } from "fs";
 import path from "path";
 import os from "os";
 import { randomUUID } from "crypto";
+import { constants as fsConstants } from "fs";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
+import { batchLogWriter } from "./batchLogWriter";
 import { isSafeRegex } from "./customParserEngine";
 import { processIngestedLogs, type IngestableLog } from "./routes";
 
@@ -131,10 +133,28 @@ const ALLOWED_ROOTS = ALLOW_ANY_PATH
   ? []
   : ALLOWED_ROOTS_RAW.split(":").map((r) => r.trim()).filter(Boolean).map((r) => path.resolve(r));
 
+/** Read-only open that refuses a symlinked final component where the platform
+ *  supports it (see the open() call in readRange for why that matters). */
+const READ_OPEN_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+
 const STATE_PATH =
   process.env.FILE_WATCH_STATE_PATH ?? path.join(process.cwd(), ".exsiem-state", "file-tailer-offsets.json");
 
-const VALID_ENCODINGS = new Set<BufferEncoding>(["utf8", "utf-8" as BufferEncoding, "latin1", "ascii", "utf16le", "ucs2"]);
+/**
+ * Encodings this tailer can actually read CORRECTLY — not the set Buffer knows.
+ *
+ * Lines are split on the raw byte stream at 0x0A (see extractLines), which is
+ * only sound for encodings where 0x0A cannot appear as a byte of a multi-byte
+ * character and where a line terminator is a single 0x0A byte. That is true of
+ * UTF-8 (continuation bytes are all ≥ 0x80), latin1 and ascii — and FALSE of
+ * utf16le/ucs2, where "\n" is the two bytes 0A 00 and where a lone 0x0A is one
+ * half of any character in U+0A00–U+0AFF. Offering utf16le would split lines in
+ * the middle of characters and leave a stray NUL on every line: a silently
+ * corrupted feed that still reports as healthy. Refuse the encoding instead
+ * (validateFileWatchConfig returns the reason) rather than accept a config we
+ * cannot honor.
+ */
+const VALID_ENCODINGS = new Set<BufferEncoding>(["utf8", "utf-8" as BufferEncoding, "latin1", "ascii"]);
 
 // ── Stats ────────────────────────────────────────────────────────────────────
 
@@ -155,6 +175,19 @@ export const fileTailerStats = {
    *  or already compressed). Surfaced, never hidden — a tailer that quietly loses
    *  the tail of every rotated file is worse than no tailer at all. */
   rotatedTailBytesLost: 0,
+  /** Bytes rewound because the events read from them never reached the pipeline.
+   *  They are re-read on the next cycle (at-least-once), so this is a duplicate
+   *  risk, not a loss — the opposite trade from rotatedTailBytesLost. */
+  bytesRewoundAfterFlushFailure: 0,
+  /** Reads whose offset could NOT be rewound after a flush failure because the
+   *  file rotated underneath us in the same cycle. THIS is real loss, and it is
+   *  the number an operator must see. */
+  eventsLostOnFlushFailure: 0,
+  /** Events the batch writer refused to hold (ingest lane full, durable spool
+   *  off). Triggers a rewind — the file is the durable buffer, so re-reading is
+   *  the correct recovery. Persistently non-zero means INGEST_SPOOL_ENABLED=true
+   *  or more ingest capacity is needed. */
+  eventsLostToBackpressure: 0,
   oversizedLinesTruncated: 0,
   multilineJoins: 0,
   multilineCapHits: 0,
@@ -711,6 +744,119 @@ const _registry = new Map<string, RegistryEntry>();
 const _live = new Map<string, LiveFileState>();
 let _registryDirty = false;
 
+/**
+ * Where a file's read position stood at the last point its events were known to
+ * be in the pipeline.
+ *
+ * A tailer's offset is a watermark, and the rule this repo has had to relearn
+ * three times is that a watermark must not advance past records that were never
+ * ingested. readRange() advances entry.offset as it consumes bytes, but the
+ * events only reach the pipeline later, in flushEvents(). If that flush throws —
+ * Postgres down, ingest queue unavailable — the offset is already past the lines
+ * and the 5-second persist timer writes it to disk, so the very next cycle starts
+ * AFTER data that was never stored. The file still holds those bytes; nothing but
+ * the advanced watermark stops us from reading them again. So every file touched
+ * since the last successful flush keeps an anchor, and a failed flush rewinds to
+ * it. Duplicates on retry are the acceptable half of at-least-once; a hole is not.
+ */
+interface FlushAnchor {
+  /** Offset of the byte after the last COMPLETE line already handed downstream. */
+  offset: number;
+  /** Identity at anchor time — a rewind into a different inode would be a rewind
+   *  into a different FILE, which is worse than admitting the loss. */
+  dev: number;
+  ino: number;
+  /** Multiline lines held at anchor time (consumed but not yet emitted). */
+  mlLines: string[];
+  mlBytes: number;
+}
+
+/**
+ * Rewind-safe offset for every file with a read in flight, keyed the same way as
+ * _registry.
+ *
+ * persistRegistry() runs on its own 5-second timer and does not know a cycle is
+ * mid-flight, so without this it can capture entry.offset AFTER readRange
+ * advanced it but BEFORE the flush that would make it true — and if the process
+ * dies in that window, the next boot resumes past events that were never stored.
+ * A key present here has a provisional offset; the value is the last one actually
+ * backed by a completed flush, and that is what goes to disk.
+ */
+const _inFlightAnchors = new Map<string, number>();
+
+/** Record a file's pre-read state once per flush window (first touch wins — a
+ *  file read twice before a flush must rewind to where the window began, not to
+ *  where its second read started). */
+function anchorFile(anchors: Map<string, FlushAnchor>, key: string, entry: RegistryEntry, live: LiveFileState): void {
+  if (anchors.has(key)) return;
+  // The remainder is an unterminated line: read, but not emitted. The rewind
+  // target is BEFORE it, exactly like the persisted offset.
+  const offset = Math.max(0, entry.offset - live.remainder.length);
+  anchors.set(key, {
+    offset,
+    dev: entry.dev,
+    ino: entry.ino,
+    mlLines: live.mlLines.slice(),
+    mlBytes: live.mlBytes,
+  });
+  _inFlightAnchors.set(key, offset);
+}
+
+/** Release a flush window's anchors after the events they cover are in the
+ *  pipeline. Nothing before this point may be rewound or under-persisted. */
+function releaseAnchors(anchors: Map<string, FlushAnchor>): void {
+  for (const key of anchors.keys()) _inFlightAnchors.delete(key);
+  anchors.clear();
+}
+
+/** Undo every read since the last successful flush. */
+function rewindToAnchors(anchors: Map<string, FlushAnchor>, sourceName: string): void {
+  for (const [key, a] of anchors) {
+    _inFlightAnchors.delete(key);
+    const entry = _registry.get(key);
+    const live = _live.get(key);
+    if (!entry || !live) continue;
+    if (entry.dev !== a.dev || entry.ino !== a.ino) {
+      // The file rotated between the read and the failed flush. Rewinding would
+      // seek into the NEW inode at an offset that means nothing there. Say what
+      // was lost instead of quietly re-reading the wrong file.
+      const lost = Math.max(0, entry.offset - a.offset);
+      fileTailerStats.eventsLostOnFlushFailure++;
+      log.error(
+        `[FileWatch] source '${sourceName}': ${entry.path} rotated between reading and a FAILED flush — ` +
+          `~${lost} byte(s) read from the previous inode could not be re-read and were NOT ingested.`,
+      );
+      continue;
+    }
+    fileTailerStats.bytesRewoundAfterFlushFailure += Math.max(0, entry.offset - a.offset);
+    entry.offset = a.offset;
+    live.remainder = Buffer.alloc(0);
+    live.mlLines = a.mlLines.slice();
+    live.mlBytes = a.mlBytes;
+    _registryDirty = true;
+  }
+  anchors.clear();
+}
+
+/**
+ * Events the batch writer has irrecoverably lost so far on this worker.
+ *
+ * processIngestedLogs' `dropped` count merges gate POLICY drops (intended — the
+ * operator configured that filter) with batch-writer SATURATION drops (the lane
+ * was full and INGEST_SPOOL_ENABLED is off, so the event was never held).
+ * Sampling this counter across the call is the only way to tell them apart, and
+ * the difference matters: a policy drop must advance the offset, a saturation
+ * drop must not.
+ */
+function writerLossCounter(): number {
+  try {
+    const s = batchLogWriter.getStats();
+    return (s.totalDropped ?? 0) + (s.spoolDroppedDiskFull ?? 0);
+  } catch {
+    return 0;
+  }
+}
+
 function regKey(sourceId: string, filePath: string): string {
   return `${sourceId}::${filePath}`;
 }
@@ -735,6 +881,11 @@ async function loadRegistry(): Promise<void> {
         if (_registry.size >= MAX_REGISTRY_ENTRIES) break;
         if (typeof v?.path !== "string" || typeof v?.sourceId !== "string") continue;
         if (now - Number(v.lastSeenMs ?? 0) > REGISTRY_TTL_MS) continue;
+        // Never clobber a live entry. startFileTailer() flips _running before
+        // awaiting loadRegistry(), so an API-triggered reloadSources() can start
+        // a cycle first; overwriting the entry that cycle just created with a
+        // stale on-disk offset re-reads (or skips) whatever lies between them.
+        if (_registry.has(key)) continue;
         _registry.set(key, {
           sourceId: v.sourceId,
           path: v.path,
@@ -774,7 +925,13 @@ async function persistRegistry(): Promise<void> {
   for (const [key, e] of _registry) {
     if (now - e.lastSeenMs > REGISTRY_TTL_MS) continue;
     const held = _live.get(key)?.remainder.length ?? 0;
-    files[key] = { ...e, offset: Math.max(0, e.offset - held) };
+    // Never persist past a read whose events are still in flight: entry.offset
+    // moves as bytes are consumed, but only a completed flush makes that offset
+    // true. _inFlightAnchors holds the last offset that IS true (see its doc);
+    // taking the minimum means a crash mid-flush re-reads rather than skips.
+    const provisional = Math.max(0, e.offset - held);
+    const floor = _inFlightAnchors.get(key);
+    files[key] = { ...e, offset: floor === undefined ? provisional : Math.min(provisional, floor) };
   }
   fileTailerStats.registryEntries = Object.keys(files).length;
   const payload = JSON.stringify({ version: 1, updatedAt: new Date(now).toISOString(), files });
@@ -799,6 +956,14 @@ function pruneRegistry(): void {
       _registryDirty = true;
     }
   }
+  // Per-file in-memory state whose registry entry is gone (source deleted, entry
+  // evicted, or a path that vanished mid-cycle) is unreachable but never freed by
+  // the loop above, which only walks _registry. On a churning drop directory that
+  // is an unbounded map of stale remainder buffers.
+  for (const key of Array.from(_live.keys())) {
+    if (!_registry.has(key) && !_inFlightAnchors.has(key)) _live.delete(key);
+  }
+
   if (_registry.size <= MAX_REGISTRY_ENTRIES) return;
   const sorted = Array.from(_registry.entries()).sort((a, b) => a[1].lastSeenMs - b[1].lastSeenMs);
   const excess = _registry.size - MAX_REGISTRY_ENTRIES;
@@ -976,8 +1141,23 @@ async function readRange(
   let total = 0;
   let fh;
   try {
-    fh = await fsp.open(filePath, "r");
+    // O_NOFOLLOW on the FINAL component closes the TOCTOU left open by checking
+    // the path in resolveSafePath() and opening it here: `filePath` is already a
+    // realpath, so it must not be a symlink — if it has become one between the
+    // two calls, someone with write access to a watched directory swapped it,
+    // and the whole point of the allowlist is that such a swap must not be able
+    // to redirect us at /etc/shadow. ELOOP here means exactly that; anything
+    // else (Windows, a platform without the flag) falls back to a plain read.
+    fh = await fsp.open(filePath, READ_OPEN_FLAGS);
   } catch (err: any) {
+    if (err?.code === "ELOOP") {
+      fileTailerStats.pathRejections++;
+      log.warn(
+        `[FileWatch] refusing ${filePath}: it became a symbolic link between the allowlist check and the open ` +
+          `(symlink swap). Not reading it.`,
+      );
+      return 0;
+    }
     if (err?.code !== "ENOENT") {
       fileTailerStats.readErrors++;
       log.warn(`[FileWatch] cannot open ${filePath}: ${err?.message ?? String(err)}`);
@@ -1048,12 +1228,75 @@ async function findRotatedFile(dir: string, dev: number, ino: number, excludePat
   return null;
 }
 
-async function tailFile(src: FileWatchSource, filePath: string, emit: EmitBuffer, startRe: RegExp | null): Promise<void> {
+/**
+ * Emit everything still held for a file that is about to become unreachable.
+ *
+ * Called on rotation and on truncation — the two moments where the bytes we hold
+ * in memory stop existing anywhere else.
+ *
+ * Two things are held after a read:
+ *   - `mlLines`: COMPLETE lines already consumed, waiting for the next multiline
+ *     start pattern. The offset is past them, so clearing them at a rotation
+ *     deletes the last stack trace of every rotated file, permanently.
+ *   - `remainder`: bytes after the last 0x0A. Mid-file that is an unterminated
+ *     line and holding it is correct; at a rotation it is the final line of a
+ *     file that will never get a terminator (a logrotate'd file usually ends
+ *     without one), and holding it means dropping it. Emit it, marked, so an
+ *     analyst can tell a genuinely-final line from a truncated one.
+ *
+ * The alternative — the previous behavior — is a tailer that quietly loses one
+ * line and one held event per rotation forever, which is precisely the class of
+ * loss the rotation handling above exists to prevent.
+ */
+function drainHeldState(
+  src: FileWatchSource,
+  filePath: string,
+  live: LiveFileState,
+  offset: number,
+  emit: EmitBuffer,
+  reason: "rotation" | "truncation",
+): void {
+  const at = new Date();
+  let emitted = 0;
+
+  if (live.mlLines.length > 0) {
+    emit.logs.push(lineToLog(src, filePath, live.mlLines.join("\n"), offset, at));
+    if (live.mlLines.length > 1) fileTailerStats.multilineJoins++;
+    live.mlLines = [];
+    live.mlBytes = 0;
+    emitted++;
+  }
+
+  if (live.remainder.length > 0) {
+    const enc = normalizeEncoding(src.encoding) as BufferEncoding;
+    let tail = live.remainder.toString(enc);
+    if (tail.endsWith("\r")) tail = tail.slice(0, -1);
+    if (tail.length > 0) {
+      emit.logs.push(
+        lineToLog(src, filePath, `${tail} …[final line, no terminator before ${reason}]`, offset, at),
+      );
+      emitted++;
+    }
+    live.remainder = Buffer.alloc(0);
+  }
+
+  if (emitted > 0) {
+    fileTailerStats.linesEmitted += emitted;
+    log.debug(`[FileWatch] ${filePath}: flushed ${emitted} held event(s) at ${reason}`);
+  }
+}
+
+async function tailFile(
+  src: FileWatchSource,
+  filePath: string,
+  emit: EmitBuffer,
+  startRe: RegExp | null,
+  anchors: Map<string, FlushAnchor>,
+): Promise<void> {
   const safe = await resolveSafePath(filePath);
   if (!safe) return;
 
   const key = regKey(src.id, safe);
-  const live = liveFor(key);
 
   let st;
   try {
@@ -1062,6 +1305,13 @@ async function tailFile(src: FileWatchSource, filePath: string, emit: EmitBuffer
     return; // vanished between discovery and stat
   }
   if (!st.isFile()) return;
+
+  // liveFor() only AFTER the file is known to exist and be a regular file.
+  // Creating the entry earlier leaks one _live record per path that vanished
+  // between discovery and stat — and since pruneRegistry() only evicts _live
+  // keys that have a _registry entry, those orphans are never reclaimed. On a
+  // drop directory with high file churn that is an unbounded map.
+  const live = liveFor(key);
 
   let entry = _registry.get(key);
 
@@ -1079,7 +1329,12 @@ async function tailFile(src: FileWatchSource, filePath: string, emit: EmitBuffer
       `[FileWatch] now tailing ${safe} (source '${src.name}') from offset ${startOffset} of ${st.size} ` +
         `(start_at=${src.startAt})`,
     );
+    anchorFile(anchors, key, entry, live);
   } else if (entry.ino !== st.ino || entry.dev !== st.dev) {
+    // Anchor against the OLD inode before anything about this file changes: the
+    // rotated-tail recovery below reads real bytes and produces real events, and
+    // if the flush of those events fails they have to be recoverable too.
+    anchorFile(anchors, key, entry, live);
     // ── ROTATION ──────────────────────────────────────────────────────────
     fileTailerStats.rotationsDetected++;
     const unread = Math.max(0, entry.size - entry.offset);
@@ -1117,6 +1372,10 @@ async function tailFile(src: FileWatchSource, filePath: string, emit: EmitBuffer
           `Use logrotate 'delaycompress' (or shorten poll_interval_ms) to close this window.`,
       );
     }
+    // The old file is finished — emit whatever is still held for it BEFORE the
+    // state is reset (see drainHeldState); otherwise the last line of every
+    // rotated file and every in-progress stack trace disappears at each rotation.
+    drainHeldState(src, entry.path, live, entry.offset, emit, "rotation");
     // Switch to the new file, from the top.
     entry.dev = st.dev;
     entry.ino = st.ino;
@@ -1129,6 +1388,10 @@ async function tailFile(src: FileWatchSource, filePath: string, emit: EmitBuffer
     // ── TRUNCATION (logrotate copytruncate, or `> file`) ─────────────────
     fileTailerStats.truncationsDetected++;
     log.info(`[FileWatch] ${safe} truncated (size ${st.size} < offset ${entry.offset}) — resuming from 0`);
+    anchorFile(anchors, key, entry, live);
+    // Same reasoning as rotation: these bytes were really read from the file and
+    // the file no longer holds them. Dropping them here is unrecoverable loss.
+    drainHeldState(src, safe, live, entry.offset, emit, "truncation");
     entry.offset = 0;
     live.remainder = Buffer.alloc(0);
     live.mlLines = [];
@@ -1141,12 +1404,18 @@ async function tailFile(src: FileWatchSource, filePath: string, emit: EmitBuffer
   entry.lastSeenMs = Date.now();
 
   if (st.size > entry.offset) {
+    anchorFile(anchors, key, entry, live);
     const budget = Math.min(st.size, entry.offset + MAX_BYTES_PER_CYCLE);
     await readRange(src, entry, live, safe, entry.offset, budget, emit, startRe);
     _registryDirty = true;
   }
 
-  if (startRe) {
+  if (startRe && live.mlLines.length > 0) {
+    // Anchor even when nothing was read this cycle: the idle flush below emits
+    // lines that were consumed in an EARLIER cycle, so the offset is already past
+    // them and only the anchor's mlLines snapshot can bring them back if the
+    // flush fails.
+    anchorFile(anchors, key, entry, live);
     const idle: string[] = [];
     flushIdleMultiline(live, idle);
     const at = new Date();
@@ -1184,10 +1453,25 @@ async function flushEvents(src: FileWatchSource, emit: EmitBuffer): Promise<numb
   let accepted = 0;
   for (let i = 0; i < all.length; i += FLUSH_BATCH) {
     const chunk = all.slice(i, i + FLUSH_BATCH);
+    const before = writerLossCounter();
     const r = await processIngestedLogs(chunk, src.tenantId, randomUUID(), "file_watch");
+    const writerLost = writerLossCounter() - before;
     accepted += r.accepted;
     fileTailerStats.eventsAccepted += r.accepted;
     fileTailerStats.eventsDropped += r.dropped;
+    // Our chunk reported drops AND the writer's irrecoverable-loss counter moved:
+    // at least some of these events were NOT held. Throwing rewinds the offsets
+    // (see rewindToAnchors) so the lines are re-read once the lane drains —
+    // unlike a network source, a file is its own durable buffer, which is exactly
+    // what makes re-reading the right answer here instead of a silent hole.
+    if (r.dropped > 0 && writerLost > 0) {
+      const lost = Math.min(r.dropped, writerLost);
+      fileTailerStats.eventsLostToBackpressure += lost;
+      throw new Error(
+        `ingest lane saturated: ${lost} of ${chunk.length} event(s) were not held by the batch writer ` +
+          `(INGEST_SPOOL_ENABLED is not on). Rewinding to re-read them.`,
+      );
+    }
     if (i + FLUSH_BATCH < all.length) await new Promise<void>((resolve) => setImmediate(resolve));
   }
   return accepted;
@@ -1197,14 +1481,26 @@ async function runCycle(rt: RuntimeSource): Promise<void> {
   if (rt.inCycle || !_running) return;
   rt.inCycle = true;
   const src = rt.cfg;
+  // Files read since the last successful flush, with the position to return to
+  // if that flush never happens. Cleared on every successful flush, replayed on
+  // failure — see FlushAnchor.
+  const anchors = new Map<string, FlushAnchor>();
   try {
     const now = Date.now();
-    if (now - rt.lastDiscovery > DISCOVERY_MS || rt.files.length === 0) {
+    // Re-globbing is a bounded but real directory walk (up to MAX_GLOB_ENTRIES
+    // stat-less entries). `rt.files.length === 0` used to force one on EVERY
+    // cycle, so a source whose glob currently matches nothing — a typo, a
+    // not-yet-created drop directory, a disabled app — walked the tree up to four
+    // times a second (MIN_POLL_MS is 250 ms) forever. Keep the fast retry that
+    // makes a newly-appearing file get picked up quickly, but floor it.
+    const dueIn = rt.files.length === 0 ? Math.min(DISCOVERY_MS, 5_000) : DISCOVERY_MS;
+    if (now - rt.lastDiscovery > dueIn) {
       try {
         rt.files = await expandGlob(src.pathGlob, src.excludeGlob);
         rt.lastDiscovery = now;
         syncWatchers(rt);
       } catch (err: any) {
+        rt.lastDiscovery = now; // don't hot-loop on a permanently failing glob
         await recordSourceError(src, `glob expansion failed: ${err?.message ?? String(err)}`);
       }
     }
@@ -1212,12 +1508,19 @@ async function runCycle(rt: RuntimeSource): Promise<void> {
     const emit: EmitBuffer = { logs: [] };
     for (const f of rt.files) {
       if (!_running) break;
-      await tailFile(src, f, emit, rt.startRe);
+      await tailFile(src, f, emit, rt.startRe, anchors);
       // Flush incrementally so a directory of many active files doesn't build a
       // single unbounded array before anything reaches the pipeline.
-      if (emit.logs.length >= FLUSH_BATCH) rt.eventsSinceReport += await flushEvents(src, emit);
+      if (emit.logs.length >= FLUSH_BATCH) {
+        rt.eventsSinceReport += await flushEvents(src, emit);
+        // Those events are in the pipeline: this is a new durability boundary,
+        // so nothing before it may be rewound. (Keeping the old anchors would
+        // re-read — and re-ingest — data that landed successfully.)
+        releaseAnchors(anchors);
+      }
     }
     rt.eventsSinceReport += await flushEvents(src, emit);
+    releaseAnchors(anchors);
 
     fileTailerStats.cyclesRun++;
     fileTailerStats.lastCycleAt = new Date().toISOString();
@@ -1226,18 +1529,22 @@ async function runCycle(rt: RuntimeSource): Promise<void> {
   } catch (err: any) {
     fileTailerStats.flushFailures++;
     fileTailerStats.lastError = err?.message ?? String(err);
-    // A pipeline failure means the events did NOT land. The offsets for the
-    // affected reads have already advanced in memory, so say so plainly rather
-    // than letting a "healthy" watcher hide a hole. (The registry is only
-    // persisted on a timer, so a hard failure + restart re-reads from the last
-    // persisted offset — at-least-once, never silent-zero.)
+    // The events did NOT land. readRange() already advanced entry.offset past
+    // them in memory, and the 5-second persist timer would write that advanced
+    // offset to disk — so without this rewind the next cycle (and every cycle
+    // after a restart) resumes AFTER data that was never stored. The bytes are
+    // still in the file; put the watermark back and read them again.
+    rewindToAnchors(anchors, src.name);
     log.error(
       `[FileWatch] cycle failed for source '${src.name}' (${src.id}): ${err?.message ?? String(err)} — ` +
-        `events from this cycle may not have been ingested`,
+        `read offsets were rewound; the affected lines will be re-read on the next cycle`,
       { stack: err?.stack },
     );
     await recordSourceError(src, err?.message ?? String(err));
   } finally {
+    // Belt and braces: an anchor left behind would pin the persisted offset of
+    // that file forever, so it would be re-read from that point on every restart.
+    releaseAnchors(anchors);
     rt.inCycle = false;
   }
 }

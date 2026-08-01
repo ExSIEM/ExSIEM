@@ -3032,7 +3032,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // every Azure event (which always carries a level string) collapsed to "warn" — a
   // Critical delete downgraded out of the HIGH lane. obj.level must flow INTO
   // normalizeLevel, with the result-based value parenthesized as the fallback.
-  ok(/normalizeLevel\(obj\.level \|\| \(obj\.resultType === "Failure" \|\| obj\.properties\?\.result === "failure" \? "warn" : "info"\)\)/.test(lp),
+  // The failure test moved into _azureFailed() because resultType is NOT always the
+  // word "Failure" — Azure writes a numeric error code string for sign-in-shaped
+  // records ("0" success, "50126" bad password). What this invariant protects is
+  // unchanged: obj.level is passed INTO normalizeLevel, not used as a truthiness gate.
+  ok(/normalizeLevel\(obj\.level \|\| \(_azureFailed\(obj\) \? "warn" : "info"\)\)/.test(lp)
+     && /function _azureFailed\(obj: any\): boolean/.test(lp),
     "logParsers.ts parseAzureLog: obj.level must be passed into normalizeLevel (parenthesized fallback), not used as a truthiness gate that collapses every Azure severity to warn");
 }
 
@@ -3942,7 +3947,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const lp = read("server/logParsers.ts");
   // parseOneLogin previously tested a non-existent string field (obj.event_type); OneLogin
   // only emits numeric event_type_id, so every failed login (id 6) was scored "info".
-  ok(/Number\(obj\.event_type_id\) === 6 \|\| \/fail\|denied\|locked\|mfa_denied\/i\.test\(obj\.event_type \|\| ""\)\) \? "warn" : "info"/.test(lp),
+  // The condition gained a `notes` test (the Events API puts the human-readable
+  // description there and sends no event_type string at all); the event_type_id 6
+  // guarantee this invariant exists for is unchanged.
+  ok(/Number\(obj\.event_type_id\) === 6/.test(lp)
+     && /\/fail\|denied\|locked\|mfa_denied\/i\.test\(String\(obj\.event_type \?\? ""\)\)/.test(lp)
+     && /\? "warn" : "info"/.test(lp),
     "logParsers.ts parseOneLogin: failed auth (event_type_id 6) must map to level warn");
   // parseOneLoginJson had an inverted map (5 & 8 as fail); 5=success, 6=fail, 8=logout.
   ok(/const isFail = typeId === 6 \|\| \/fail\|denied\|error\/i\.test\(typeName\)/.test(lp) &&
@@ -10210,6 +10220,95 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…while the vendor text chain keeps the unguarded index (its gates read the same raw text)");
   ok(/escaped-key mutations route exactly as the unescaped line does/.test(read("tests/parser-universe.test.ts")),
     "…with every corpus line's escaped-key mutations checked against its plain routing");
+}
+
+// ── 662. Windows specialist parsers must not be shadowed by the generic one ──
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // Dispatch is source-ordered. parseWindowsEventLog sits near the TOP of the chain
+  // and claims ANY line carrying a recognizable EventID; every richer Windows parser
+  // is defined thousands of lines later, so for text/XML input they were structurally
+  // unreachable. A 4104 arrived as a flat info-level "Windows Event 4104" with the
+  // deobfuscated script body discarded — PowerShell script-block logging is among the
+  // highest-value Windows telemetry there is — and a 4662 carrying the
+  // DS-Replication-Get-Changes GUID (DCSync) was indistinguishable from routine
+  // directory access.
+  ok(/const WIN_SPECIALIST: Record<string, \(line: string\) => NormalizedLog \| null>/.test(lp),
+    "logParsers: parseWindowsEventLog hands owned Event IDs to their specialist parser");
+  ok(/const specialist = WIN_SPECIALIST\[eid\];/.test(lp) && /if \(sp\) \{/.test(lp),
+    "…and falls through to the generic path when the specialist declines");
+  // The hand-off must not lose what the generic path already extracted — the
+  // specialists stamp their own timestamp/hostname and would otherwise drop the
+  // envelope fields.
+  ok(/timestamp: time \? winTs : sp\.timestamp/.test(lp) && /sourceIp: sp\.sourceIp \?\? srcIp/.test(lp),
+    "…backfilling the envelope fields the specialist does not parse itself");
+  // The DCSync property GUIDs are the detection; without them a 4662 is inert.
+  ok(/DCSYNC_GUIDS/.test(lp) && /1131f6aa-9c07-11d1-f79f-00c04fc2dcd2/.test(lp),
+    "logParsers: 4662 surfaces the DS-Replication-Get-Changes GUIDs (DCSync)");
+  // Fields that ARE the detection for their event and were previously dropped.
+  for (const [needle, why] of [
+    ["LogonType", "4624/4625 LogonType — the most-used Windows detection predicate"],
+    ["SubStatus", "4625 SubStatus — the real failure reason, not the generic Status"],
+    ["TicketEncryptionType", "4769 RC4 ticket encryption — Kerberoasting"],
+    ["ServiceFileName", "4697/7045 service image path — the persistence payload"],
+    ["RelativeTargetName", "5145 SMB relative target — the accessed path"],
+  ] as const) {
+    ok(new RegExp(needle).test(lp), `logParsers: Windows parser extracts ${why}`);
+  }
+  ok(/specialist reachable, payload field and event time survive/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block asserting each payload field survives end-to-end");
+}
+
+// ── 663. Protocol is normalised to one canonical spelling on BOTH lanes ──────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // Every parser passed the vendor's raw protocol token through, so the same
+  // protocol was stored as "tcp", "TCP" and "Tcp", and FortiGate/CEF/LEEF/OPNsense
+  // stored the raw IANA number ("6"). A rule written `protocol=tcp` matched only
+  // the sources that happened to use that exact spelling.
+  ok(/export function safeProto\(/.test(lp) && /_IANA_PROTO/.test(lp),
+    "logParsers: protocol values go through a normalising funnel with an IANA number map");
+  const wrapped = (lp.match(/protocol: safeProto\(/g) || []).length;
+  ok(wrapped >= 90, `…applied across the parser universe (${wrapped} sites)`);
+  ok(!/protocol: "[^"]*[A-Z]/.test(lp),
+    "…and no parser hardcodes an upper-case protocol literal");
+  // The Go lane must fold identically or the same raw line yields "tcp" on one
+  // pipeline and "6" on the other.
+  const gp = read("go-processor/internal/parser/parser.go");
+  ok(/func normProto\(/.test(gp) && /ianaProto/.test(gp),
+    "go-processor: the Go lane mirrors the same protocol normalisation");
+  // The parity harness compared sourceIp/destIp/port/user only, which is exactly
+  // why the lanes were able to drift on protocol unnoticed.
+  ok(/\["protocol", \(r\) => r\.protocol\]/.test(read("tools/parity-go-node.mjs")),
+    "…and protocol is part of the enforced Go/Node identity contract");
+  ok(/protocol values in one canonical spelling/.test(read("tests/parser-universe.test.ts")),
+    "…with every curated corpus line checked for casing and raw IANA numbers");
+}
+
+// ── 664. Identity: a failed sign-in must not be shaped like a successful one ──
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // Azure AD writes resultType as a NUMERIC error-code string ("0" success,
+  // "50126" bad password); comparing it against the literal "Failure" never
+  // matched, so every sign-in — success and failure alike — came out info with
+  // action "Sign-in activity". The 0-is-falsy trap on properties.status.errorCode
+  // is the same bug in numeric form and is compared explicitly.
+  ok(/function _azureFailed\(obj: any\): boolean/.test(lp) && /if \(typeof ec === "number"\) return ec !== 0;/.test(lp),
+    "logParsers azure: failure is decided by numeric resultType/errorCode, not a string compare (0 is a SUCCESS, not falsy)");
+  // The dedicated sign-in parser is defined later in the file than parseAzureLog,
+  // so source-ordered dispatch meant it never ran for Azure Monitor sign-in exports.
+  ok(/_AAD_SIGNIN_CATEGORIES/.test(lp) && /const signIn = parseAzureADSignIn\(obj\);/.test(lp),
+    "logParsers azure: sign-in categories are handed to the dedicated sign-in parser");
+  // Okta target[] was read only for an AppInstance displayName, discarding the
+  // target USER — the entire signal for an admin deactivating someone else's MFA.
+  ok(/const targetUsers = Array\.isArray\(obj\.target\)/.test(lp) && /otherTargets/.test(lp),
+    "logParsers okta: the target USER is surfaced, and only when it differs from the actor");
+  // OneLogin's Events API sends a numeric event_type_id and puts the description
+  // in `notes`; it sends no event_type string, so the message rendered as " by unknown".
+  ok(/obj\.notes \|\| ""/.test(lp),
+    "logParsers onelogin: the API's `notes` description reaches the message");
+  ok(/failures evident, target identity preserved/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block asserting failure and success are distinguishable");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

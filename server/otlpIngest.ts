@@ -345,11 +345,10 @@ export function otlpMetricsToEntries(body: any): OtlpLogEntry[] {
               ...(temporality != null ? { aggregationTemporality: temporality } : {}),
               ...(isMonotonic != null ? { isMonotonic } : {}),
               resource: resourceAttrs,
+              // Dot-free mirror of the semconv attributes, so they are addressable
+              // as rp.otel.* — the verbatim map above cannot be queried because
+              // every semconv key contains dots. See otelProjection().
               ...(Object.keys(otelProjection(resourceAttrs)).length ? { otel: otelProjection(resourceAttrs) } : {}),
-            // Dot-free mirror of the semconv attributes, so they are addressable
-            // as rp.otel.* — the verbatim map above cannot be queried because
-            // every semconv key contains dots. See otelProjection().
-            ...(Object.keys(otelProjection(resourceAttrs)).length ? { otel: otelProjection(resourceAttrs) } : {}),
               attributes: attrs,
               ...(scopeName ? { scope: scopeName } : {}),
             },

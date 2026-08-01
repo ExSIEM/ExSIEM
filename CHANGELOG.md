@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.741.0] - 2026-08-01
+## [2.745.0] - 2026-08-01
 
 Market-gap round: the product could see and detect, but much of what it claimed to *do* was not wired to anything. This closes that, and adds the ingest surfaces and enterprise controls whose absence loses evaluations outright.
 
@@ -40,6 +40,80 @@ Market-gap round: the product could see and detect, but much of what it claimed 
 Two "failures" during this round were **the harness, not the product**, and are recorded because the same trap will be walked into again. (1) The failover drill first reported that no survivor was ever promoted — `tsx` spawns a *child* node process, so killing the pid we held orphaned the real worker, which kept holding the advisory lock; nodes now run in their own process group and the drill **proves its victim is dead** before timing the promotion. (2) Several newly-wired routes returned an *intermittent* 404 — two server instances from earlier in the session were still bound to the port via `SO_REUSEPORT` and the kernel was load-balancing between them. In both cases the route/lock evidence contradicted the conclusion, which is what pointed at the environment. When a result looks impossible, suspect the harness first.
 
 Also worth stating plainly: the new cloud/identity/firewall connectors are written against the correct vendor API contracts, typecheck, bundle and are wired, but they have **not** been exercised against live CrowdStrike / Defender / Okta / PAN-OS tenants — that needs real credentials. The ingest surfaces that *could* be driven here were: HEC and Beats were tested with real clients over real sockets.
+## [2.744.0] - 2026-08-01
+
+Identity-provider round. Three defects of the same kind: the field that distinguishes a failure from a success, or names the other party in the event, was being dropped.
+
+### Fixed
+
+- **A failed Azure AD sign-in was indistinguishable from a successful one** (`server/logParsers.ts`). `resultType` is a NUMERIC error-code string for sign-in records — `"0"` is success, `"50126"` is a bad password — but the parser compared it against the literal word `"Failure"`, which never matches. Every sign-in came out `info` / category `SignInLogs` / action `"Sign-in activity"`, so password-spray and brute-force content had nothing to key on. `properties.status.errorCode` is the same trap in numeric form, with the extra edge that `0` is falsy — a naive truthiness check calls a SUCCESS a failure — so it is now compared explicitly.
+
+- **The dedicated Azure sign-in parser never ran** (`server/logParsers.ts`). `parseAzureADSignIn` reads the sign-in semantics properly (FAILED/OK verb, failure reason, risk level), but it is defined later in the file and `parseJSON` dispatches in source order, so `parseAzureLog` claimed every `SignInLogs` record first — the same shadowing class as the Windows round. Sign-in categories are now handed over, falling through if the specialist declines. A failed sign-in goes from `info` / `"Sign-in activity"` to `error` / `authentication` / `"FAILED sign-in: … (Invalid username or password) risk=high"`.
+
+- **Okta discarded the target user** (`server/logParsers.ts`). `target[]` was read only for an `AppInstance` displayName, so the target USER was thrown away — the entire signal for the admin-acting-on-someone-else events. A `user.mfa.factor.deactivate` naming a victim is MFA removal, and the record arrived carrying only the actor, so a rule could not tell whose MFA was stripped or that a second party existed. Target users are now surfaced and only when they differ from the actor, so a self-service password change does not report itself as a target. The client geo country and the `isProxy` flag are surfaced too — both present in the record, both dropped, both inputs to impossible-travel and anonymiser detection.
+
+- **OneLogin rendered a real record as `" by unknown"`** (`server/logParsers.ts`). The Events API sends a numeric `event_type_id` and puts the human-readable description in `notes`; it does not send an `event_type` string. The message was built from that missing field, so it carried no event and no principal, with `notes` ("Failed authentication") discarded. The message now resolves the code first and falls back through the fields the API actually populates, and `notes` also feeds the warn/info decision.
+
+### Caught before shipping
+
+The first OneLogin fix also widened its gate to accept `user_name` — not a OneLogin-distinctive field; Auth0 carries it too — and OneLogin promptly started claiming Auth0 records. The escaped-key routing block and the coverage ratchet both caught it (auth0 → onelogin, ratchet 2282 → 2281). The gate is unchanged from before; only the message is fixed. Recorded because it is exactly the failure mode a looser gate produces, and the harness earned its keep.
+
+### Testing
+
+- New parser-universe block asserts a failed and a successful Azure sign-in are not identical in level and action, that Okta keeps the target user but does NOT report a self-target, and that OneLogin's `notes` and warn level survive.
+- New invariant **#664**. Two existing invariants moved with the code and assert the new form: the Azure level expression (the guarantee that `obj.level` is passed INTO `normalizeLevel` is unchanged) and the OneLogin `event_type_id` 6 → warn mapping.
+- Gate 1,630 passed / 0 failed; parity 980 claims / 0 mis-claims; ratchet 2,283; `tsc --noEmit` clean.
+
+## [2.743.0] - 2026-08-01
+
+Two parser rounds on one theme: the field a detection actually keys on was being dropped, or spelled so inconsistently that no rule could match it.
+
+### Fixed
+
+- **The same protocol was stored three different ways** (`server/logParsers.ts`, `go-processor/internal/parser/`). Every parser passed the vendor's raw token straight through, and each vendor writes it differently: across the corpus the same protocol appeared as `"tcp"` (72 lines), `"TCP"` (28) and `"Tcp"` (1). Suricata, AWS Network Firewall, Azure Firewall, Zscaler, Sophos XG, Snort3, Defender, pfSense, CEF and LEEF all emit upper case, so a rule written `protocol=tcp` silently matched none of them — a rule that looks correct, runs clean, and never fires. Numeric IANA values had the same effect on a different set: FortiGate writes `proto=6`, CEF and LEEF pass the number through, OPNsense emits IPv6 extension numbers. `safeProto` now folds all 106 emission sites (case-insensitive, IANA numbers resolved, empty/unknown-numeric dropped rather than stored as bare digits); six hardcoded upper-case `"HTTP"` literals were lowercased too. Measured on curated vendor lines: `tcp` 72→108, `udp` 9→12, `http` 21→29, 57 non-normalised values → 0.
+
+- **The Go lane had the identical defect, and parity could not see it.** Go emitted `"6"` for a CEF line where Node emits `"tcp"`. `normProto` mirrors `safeProto`. The reason this drifted unnoticed is recorded: the Go↔Node parity harness compared `sourceIp`, `destIp`, `port` and `user` but **not** `protocol`. It is now part of the enforced identity contract, so the lanes cannot diverge on it again.
+
+- **Windows specialist parsers were structurally unreachable** (`server/logParsers.ts`). Dispatch returns the first parser that claims a line, and `parseWindowsEventLog` sits near the top claiming any line with a recognizable EventID; every richer Windows parser is defined thousands of lines later. PowerShell 4103/4104/4105/4106 were not in `WIN_EVENT_MAP` at all, so every one arrived as a flat info-level "Windows Event 4104" with the **ScriptBlockText — the deobfuscated script body — discarded entirely**. 4661/4662 likewise, so a 4662 carrying `1131f6aa-9c07-11d1-f79f-00c04fc2dcd2` (DS-Replication-Get-Changes, i.e. **DCSync**) was indistinguishable from routine directory access. The generic path now hands an owned Event ID to its specialist and falls through when it declines, backfilling the envelope fields — both specialists stamped `timestamp: new Date()`, so a naive hand-off would have traded a dropped field for a wrong event time. Both also only matched the `EventID=` key-value form, never `<EventID>N</EventID>`, so the XML shape that Windows Event Forwarding actually ships missed them even once reachable.
+
+- **Windows events surfaced the ID and nothing else.** Now extracted: LogonType / LogonProcessName / AuthenticationPackageName / WorkstationName (4624/4625/4634/4648 — LogonType is the most-used predicate in Windows detection content), Status + SubStatus (4625 — `0xC000006A` bad password vs `0xC0000234` locked out, where Status alone is the generic `0xC000006D`), TicketEncryptionType + TicketOptions (4768/4769 — `0x17` is Kerberoasting), ServiceFileName/ImagePath + start type + account (4697/7045), ShareName + RelativeTargetName + AccessMask (5140/5145), ObjectName/ObjectType/AccessMask, TaskName, and target account/domain. `WIN_EVENT_MAP` 215 → 227 entries.
+
+### Testing
+
+- New parser-universe blocks: eight realistic Windows events assert the specialist is reached, the payload field survives into the message, and the event's own time is preserved; every curated line is checked for protocol casing and raw IANA numbers (169 values, 0 offenders) with the numeric mapping itself pinned for FortiGate and CEF.
+- New invariants **#662** (specialist hand-off, envelope backfill, DCSync GUIDs, the dropped fields) and **#663** (funnel, Go mirror, parity contract, no hardcoded upper-case literals).
+- One Go test asserted `protocol == "TCP"` for Suricata; it pinned the old per-vendor spelling and now asserts the canonical form.
+- Gate 1,625 passed / 0 failed; parity 980 claims / 0 mis-claims with protocol included; ratchet 2,283; `go vet`, `go test` and `tsc --noEmit` clean.
+
+### Note
+
+A 12-agent parallel audit was attempted for this round and returned nothing: every subagent tool call was rejected by the environment's permission handler (`updatedInput for Bash ... required parameter 'command' is missing`), so the agents could not read the repo or run a single probe. The findings above were produced directly instead.
+
+## [2.742.0] - 2026-08-01
+
+### Fixed — the serial suite is fully green, and OTLP agent/server parity is restored
+
+The full serial suite run was interrupted by a container-level kill of PostgreSQL (and the runner itself — no shutdown record in the PG log, stale pid file: an external SIGKILL, not a product or PostgreSQL defect). A **PostgreSQL watchdog** now auto-restarts the cluster within seconds of a kill. The 88 outage-window failures (alphabetically contiguous, each dying in ~0.6s) re-ran clean; **four tests failed for real reasons**, each fixed:
+
+- **`otlp-agent-parity`** — a real product defect, not test drift: the server flatteners gained the `rp.otel.*` dot-free semconv projection, but the agent-side collector (`agent/exsiem-otlp.js`) did not. The same telemetry produced **different entries depending on which path ingested it**, so an ExQL query over `rp.otel.service_name` matched server-ingested rows and silently missed agent-ingested ones. The projection is ported to the agent (all three signals, identical key order), and a botched double-spread of the `otel` block in the server's **metrics** flattener is deduplicated.
+- **`notification-rate-cap`** — test drift: pinned the pre-2.716.0 per-worker window map, and its function-body extraction hunted for a `return false;\n}` ending that no longer exists, so every assertion failed for the wrong reason. Rewritten to brace-match the function and pin the current invariants: fleet-wide `ClusterRateLimiter` 60s window, default off, CRITICAL bypass, suppression counted and reported on a timer. 10/10.
+- **`integration-http`** — required first-user registration, impossible on a populated DB; now self-provisions its superadmin (bcrypt + upsert on `users_email_unique`), mirroring `api-coverage`. Its OTLP assertion also expected the old 415 JSON-only behavior — protobuf is a first-class OTLP content type since the exporter-default work, so it now asserts the meaningful thing: a garbage protobuf body fails with a **clear 400 decode error**, not a 500. 65/65.
+- **`saml-replay-deactivated`** — all 7 assertions passed but the process never exited (importing `server/samlAuth.ts` holds DB-pool/timer handles), so the runner's 300s timeout marked a fully green test FAILED. Explicit `process.exit(0)`.
+
+**Verified:** `tsc` clean · security-regression gate green · smoke **13,938/13,938** · the four repaired tests green individually · resume run of the interrupted suite: **190/194 → 194/194** after these fixes.
+
+## [2.741.0] - 2026-08-01
+
+Monitoring/investigation-page round against the production build: UEBA, Zero Trust, Threat Hunting, Hunt Workbench, Deception and Observability. Five of six were honest — UEBA picked up the seeded user with real anomaly counts and Zero Trust derives its 9/100 posture from actual log evidence. Observability was not.
+
+### Fixed
+
+- **Observability reported an unmeasured AI success rate as 100%** (`server/enterpriseRoutes.ts`, `client/src/pages/observability.tsx`). The endpoint substituted the literal `'100'` when zero AI requests had ever been made, and the client compounded it with `successRate || "100"` — so the page read "AI SUCCESS RATE 100% — 4/4 models healthy" on an install that had never made a single AI request (its only enabled "models" being leftover mock rows). The rate is now `null` until at least one request exists and renders as an em dash with "No AI requests yet" / "No AI models configured".
+- **The observability health score penalised AI-less installs** (same handler). `if (healthyModels === 0) score -= 30` docked 30 points from any install with no AI models configured — a legitimate configuration punished for a fault it could not have. The deduction now applies only when models are configured but none are healthy. Verified live: `successRate: null`, `healthScore: 100` on an AI-less install.
+
+### Added
+
+- `tests/observability-unmeasured-ai-rate.test.ts` — 13 assertions; 8 fail on revert.
 
 ## [2.740.0] - 2026-08-01
 

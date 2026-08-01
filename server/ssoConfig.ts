@@ -32,6 +32,16 @@
  *      configured for this tenant" and fail closed (503 / hide the SSO button) —
  *      never as "allow the login by some other means".
  *
+ * Two failure modes sit either side of rule 2 and are deliberately NOT the same:
+ *   - the sso_configs TABLE DOES NOT EXIST (the DDL never ran: restricted grants,
+ *     a read-only replica, a migration not applied) is definitive evidence that
+ *     no row exists, so it takes branch 2 and the env config keeps serving
+ *     logins. Anything else would mean shipping this module turns every
+ *     env-configured deployment's SSO off on upgrade.
+ *   - any OTHER query failure leaves us unable to tell whether a row exists, so
+ *     it returns null (branch 3, fail closed) rather than risk pointing a tenant
+ *     at the deployment-wide IdP that is not theirs.
+ *
  * `source` on every returned config records which of those branches produced it
  * ("database" | "env"), so a route, a log line, or an admin UI can always answer
  * "where did this IdP come from?" instead of guessing.
@@ -50,7 +60,12 @@
  *    login time rather than at 3am: unparseable IdP cert, non-https or
  *    SSRF-reachable issuer/discovery URLs, missing OIDC client secret, JIT
  *    provisioning with no email-domain allowlist, a default/group-mapped role
- *    above the low-privilege baseline.
+ *    above the low-privilege baseline. The provisioning-policy half of that list
+ *    (JIT / allowlist / roles) applies to BOTH protocols: those are shared
+ *    columns and both login paths provision users. Its ONE relaxation is that
+ *    the DNS-dependent reachability checks become warnings for a DISABLED
+ *    config, so turning a compromised or dead IdP OFF is never blocked by that
+ *    IdP being unreachable — re-enabling it re-runs the full check.
  *  - An attacker-supplied issuer_url/discovery_url is an SSRF vector (the server
  *    fetches it during discovery), so both go through isPublicFetchUrlSafe and
  *    every fetch goes through safeFetchJson, which pins the validated IP to the
@@ -225,6 +240,13 @@ export interface SsoResolution {
   saml: SsoConfig | null;
   /** Enabled OIDC config for the resolved tenant (DB row or env fallback), else null. */
   oidc: SsoConfig | null;
+  /**
+   * True when a host hint was supplied but the lookup FAILED (as opposed to
+   * finding nothing), so `tenantId` is the default tenant by fallback and not by
+   * evidence. Callers must not log a user in against a degraded resolution — see
+   * resolveSsoForRequest.
+   */
+  degraded: boolean;
 }
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -451,8 +473,13 @@ function asStringArray(v: unknown): string[] {
     try {
       const p = JSON.parse(v);
       if (Array.isArray(p)) return p.map((x) => String(x)).filter(Boolean);
-    } catch { /* fall through to comma-splitting */ }
-    return v.split(",").map((s) => s.trim()).filter(Boolean);
+    } catch { /* fall through to delimiter-splitting */ }
+    // Split on commas AND whitespace. OIDC scopes are SPACE-delimited everywhere
+    // an operator will have copied them from (the spec, every IdP console), so
+    // pasting "openid email profile" must not become the single bogus scope
+    // "openid email profile" — which would then fail the openid check and send
+    // an admin hunting a validation error they cannot see the cause of.
+    return v.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
   }
   return [];
 }
@@ -672,7 +699,10 @@ export function invalidateSsoConfigCache(tenantId?: string, protocol?: SsoProtoc
  *
  * A DB error is NOT treated as "no row": that would silently swap a tenant's IdP
  * for the deployment-wide env one during a transient outage. We fall back to env
- * only when the query definitively returned zero rows.
+ * when the query definitively returned zero rows — or when the table itself does
+ * not exist, which is equally definitive evidence that no row exists and is what
+ * keeps an env-configured install working when the DDL cannot run (see THE
+ * FALLBACK CONTRACT). Every other error returns null, uncached.
  */
 export async function getSsoConfig(tenantId: string, protocol: SsoProtocol): Promise<SsoConfig | null> {
   if (!tenantId) return null;
@@ -786,6 +816,7 @@ export async function resolveSsoForRequest(hostOrTenantHint?: string | null): Pr
   const hint = normalizeHint(hostOrTenantHint);
   let tenantId = "";
   let matchedBy: SsoResolution["matchedBy"] = "default_tenant";
+  let degraded = false;
 
   if (hint) {
     await ensureSsoConfigSchema();
@@ -831,10 +862,22 @@ export async function resolveSsoForRequest(hostOrTenantHint?: string | null): Pr
         }
       }
     } catch (err: any) {
-      // Resolution is best-effort; a DB blip must degrade to the default tenant
-      // (which is what every pre-multi-tenant deployment already uses) rather
-      // than failing the login outright.
-      log.warn(`SSO tenant resolution query failed for hint '${hint}': ${err?.message ?? String(err)}`);
+      if (isMissingTableError(err)) {
+        // No table means no host mappings exist AT ALL — a definitive "no match",
+        // which is the ordinary single-tenant/legacy shape. Fall through to the
+        // default tenant so the SAML_*/OIDC_* env configuration keeps serving
+        // logins exactly as it did before this module existed.
+        log.warn(`SSO tenant resolution: sso_configs table is unavailable; using the default tenant and the environment configuration for hint '${hint}'`);
+      } else {
+        // A real query failure means we do NOT know which tenant this host
+        // belongs to. Quietly defaulting would hand an MSSP customer's users to
+        // the DEFAULT tenant's IdP and, on a JIT path, provision them into the
+        // WRONG TENANT — the single worst outcome this function can produce, and
+        // one that survives the outage as bad data. Mark the resolution degraded
+        // and offer no provider; the login route must fail closed (503) instead.
+        degraded = true;
+        log.error(`SSO tenant resolution query failed for hint '${hint}' — refusing to assume the default tenant: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      }
     }
   }
 
@@ -845,11 +888,15 @@ export async function resolveSsoForRequest(hostOrTenantHint?: string | null): Pr
       : "default_tenant";
   }
 
+  // A degraded resolution offers NO provider: authenticating against an IdP we
+  // only guessed at is worse than not authenticating at all.
+  if (degraded) return { tenantId, matchedBy, saml: null, oidc: null, degraded };
+
   const [saml, oidc] = await Promise.all([
     getActiveSsoConfig(tenantId, "saml"),
     getActiveSsoConfig(tenantId, "oidc"),
   ]);
-  return { tenantId, matchedBy, saml, oidc };
+  return { tenantId, matchedBy, saml, oidc, degraded };
 }
 
 /** Non-secret description of one provider, safe for an UNAUTHENTICATED response. */
@@ -864,6 +911,8 @@ export interface PublicSsoStatus {
   tenantId: string;
   matchedBy: SsoResolution["matchedBy"];
   providers: PublicSsoProvider[];
+  /** True when the tenant for this host could not be determined (see SsoResolution). */
+  degraded: boolean;
 }
 
 /**
@@ -897,7 +946,7 @@ export async function getPublicSsoStatus(hostOrTenantHint?: string | null): Prom
       source: r.oidc.source,
     });
   }
-  return { tenantId: r.tenantId, matchedBy: r.matchedBy, providers };
+  return { tenantId: r.tenantId, matchedBy: r.matchedBy, providers, degraded: r.degraded };
 }
 
 // ── Certificate / key helpers ─────────────────────────────────────────────────
@@ -1361,7 +1410,13 @@ export async function testSsoConfig(cfg: SsoConfigInput | SsoConfig): Promise<Ss
     // Fetch the JWKS: an id_token cannot be verified without usable signing keys,
     // and a jwks_uri that 404s or serves an empty key set is a login-time failure
     // that discovery alone would not reveal.
-    if (typeof doc.jwks_uri === "string" && doc.jwks_uri.trim()) {
+    // Only fetch it when it is an https URL: jwks_uri comes out of the discovery
+    // DOCUMENT, i.e. from the remote side rather than from anything we validated,
+    // so it is the one URL in this function nobody has vetted. safeFetchJson would
+    // still refuse a private/loopback target and pin the socket to the checked IP,
+    // but there is no reason to make an http request for a key set at all — the
+    // required-endpoint loop above has already recorded the scheme problem.
+    if (typeof doc.jwks_uri === "string" && doc.jwks_uri.trim() && isHttpsUrl(doc.jwks_uri.trim()).ok) {
       try {
         const jres = await safeFetchJson(doc.jwks_uri.trim(), { method: "GET", timeoutMs: 10_000, maxBytes: 1024 * 1024 });
         if (!jres.ok) {
@@ -1492,10 +1547,41 @@ export function mapGroupsToRole(cfg: SsoConfig, groups: unknown): string | null 
   return best;
 }
 
-/** Clamp any role that came from an IdP to the JIT-provisionable set. */
+/**
+ * Clamp a role that came from the IdP ASSERTION (a role/claim attribute the
+ * directory — and sometimes the user — controls) to the JIT-provisionable set.
+ * `admin` is deliberately NOT in that set: an assertion attribute must never
+ * mint an ExSIEM admin.
+ *
+ * This is the clamp for the DEFAULT role and for raw claim values. It is NOT the
+ * clamp for a group→role mapping: that mapping is stored configuration an ExSIEM
+ * admin explicitly saved (and validateSsoConfig warned about), so it legitimately
+ * reaches `admin`. Use resolveProvisionedRole() to combine the two correctly —
+ * clampProvisioningRole(mapGroupsToRole(...)) silently downgrades a configured
+ * admin group to viewer, which looks like the group mapping "just doesn't work".
+ */
 export function clampProvisioningRole(role: string | null | undefined): string {
   const r = String(role ?? "").trim();
   return JIT_DEFAULT_ROLES.has(r) ? r : "viewer";
+}
+
+/**
+ * THE role a login should provision/assign, given the IdP's group claims.
+ *
+ * One function so both login paths (samlAuth.ts, auth.ts) apply identical policy:
+ *   1. an explicit, admin-configured group→role mapping wins (may be `admin`,
+ *      never `superadmin` — mapGroupsToRole cannot return it);
+ *   2. otherwise the tenant's configured default role, clamped to the
+ *      low-privilege JIT set so a hand-edited row cannot mass-provision admins.
+ *
+ * Returns "viewer" rather than throwing on nonsense input: an unexpected value
+ * here must degrade to the LEAST privilege, never to a default that happens to
+ * be higher.
+ */
+export function resolveProvisionedRole(cfg: SsoConfig, groups: unknown): string {
+  const mapped = mapGroupsToRole(cfg, groups);
+  if (mapped && PROVISIONABLE_ROLES.has(mapped)) return mapped;
+  return clampProvisioningRole(cfg.defaultRole);
 }
 
 // ── CRUD (all tenant-scoped) ──────────────────────────────────────────────────
@@ -1561,6 +1647,38 @@ function normalizeInput(input: SsoConfigInput): SsoConfigInput {
   };
 }
 
+/**
+ * Refuse a portal hostname that ANOTHER tenant has already claimed, for ANY
+ * protocol.
+ *
+ * The unique index is per (lower(host_hint), protocol), which is right for the
+ * legitimate case — one tenant owning both the SAML and the OIDC row for its own
+ * host — but it leaves a cross-tenant hole the index cannot express: tenant B can
+ * claim tenant A's portal hostname for the protocol A does not use. Nothing
+ * conflicts, yet resolveSsoForRequest then sees TWO tenants for that host and
+ * (correctly) refuses to guess, so A's users stop being routed to A's IdP and
+ * land on the default tenant instead. That is a login outage for A caused
+ * entirely by B — a cross-tenant denial of service — so the claim is checked at
+ * write time as well.
+ *
+ * The message never names the other tenant: which customers exist in an MSSP
+ * deployment is not something one customer's admin gets to enumerate.
+ */
+async function assertHostHintAvailable(hostHint: string, tenantId: string): Promise<void> {
+  const host = String(hostHint).trim().toLowerCase();
+  if (!host) return;
+  const taken = rowsOf(await db.execute(sql`
+    SELECT 1 FROM sso_configs
+    WHERE lower(host_hint) = ${host} AND tenant_id <> ${tenantId}
+    LIMIT 1
+  `));
+  if (taken.length > 0) {
+    throw new SsoConfigConflictError(
+      "That portal hostname is already claimed by another tenant — host-based login routing must resolve to exactly one tenant. Use a different hostname, or have the platform operator release the existing claim.",
+    );
+  }
+}
+
 export async function createSsoConfig(input: SsoConfigInput, actor?: string): Promise<SsoConfig> {
   await ensureSsoConfigSchema();
   const cfg = normalizeInput(input);
@@ -1575,6 +1693,7 @@ export async function createSsoConfig(input: SsoConfigInput, actor?: string): Pr
   if (existing.length > 0) {
     throw new SsoConfigConflictError(`A ${cfg.protocol.toUpperCase()} configuration already exists for this tenant — update it instead of creating a second one.`);
   }
+  if (cfg.hostHint) await assertHostHintAvailable(cfg.hostHint, cfg.tenantId);
 
   try {
     const rows = rowsOf(await db.execute(sql`
@@ -1600,6 +1719,13 @@ export async function createSsoConfig(input: SsoConfigInput, actor?: string): Pr
       ) RETURNING *
     `));
     invalidateSsoConfigCache(cfg.tenantId, cfg.protocol);
+    if (rows.length === 0) {
+      // RETURNING * with no row back means a driver/result-shape surprise, not a
+      // failed insert — the row may well exist. Say exactly that instead of
+      // dereferencing undefined and reporting a generic 500 the operator would
+      // reasonably read as "nothing was created".
+      throw new Error("SSO configuration was written but the database returned no row — reload the list to confirm before retrying (a retry will report a duplicate).");
+    }
     return rowToSsoConfig(rows[0]);
   } catch (err: any) {
     if (err?.code === "23505") {
@@ -1628,6 +1754,10 @@ export async function updateSsoConfig(
   if (!isUuid(id) || !tenantId) return null;
   await ensureSsoConfigSchema();
   const cfg = normalizeInput({ ...(patch as SsoConfigInput), tenantId, protocol: (patch.protocol ?? "saml") as SsoProtocol });
+  // Same cross-tenant hostname claim guard as create (see assertHostHintAvailable):
+  // an UPDATE that moves host_hint onto another tenant's portal hostname breaks
+  // that tenant's host-based login routing just as effectively as a create would.
+  if (patch.hostHint !== undefined && cfg.hostHint) await assertHostHintAvailable(cfg.hostHint, tenantId);
   const sets: string[] = [];
   const vals: unknown[] = [];
   const push = (frag: string, v: unknown) => { sets.push(frag.replace("$?", `$${vals.push(v)}`)); };
@@ -1864,6 +1994,25 @@ export function createSsoConfigRouter(deps: SsoRouterDeps = {}): Router {
       }
       res.json({ configs: masked, envFallback: fallback });
     } catch (err: any) {
+      if (isMissingTableError(err)) {
+        // The table could not be created (restricted grants / read-only replica).
+        // An EMPTY list would read as "this tenant has no SSO configured", which
+        // is a different and much more comforting statement than the truth, so
+        // report the storage failure explicitly alongside the env fallback that
+        // is actually serving logins right now.
+        log.warn(`GET sso configs: sso_configs table unavailable — ${err?.message ?? String(err)}`);
+        const fallback: SsoConfig[] = [];
+        for (const protocol of ["saml", "oidc"] as SsoProtocol[]) {
+          const env = envSsoConfig((req as any).tenantId ?? "", protocol);
+          if (env) fallback.push(maskSsoConfig(env));
+        }
+        return res.status(503).json({
+          message: "The SSO configuration table is unavailable, so stored configurations cannot be read or written. Logins are being served by the SAML_*/OIDC_* environment configuration (if any).",
+          configs: [],
+          envFallback: fallback,
+          schemaError: ssoSchemaFailureReason() ?? (err?.message ?? String(err)),
+        });
+      }
       log.error(`GET sso configs failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       fail(res, 500, "Failed to list SSO configurations");
     }
@@ -1928,6 +2077,23 @@ export function createSsoConfigRouter(deps: SsoRouterDeps = {}): Router {
       }
 
       const created = await createSsoConfig(input, actorOf(req));
+
+      // A stored row SHADOWS the env fallback even when it is disabled (see THE
+      // FALLBACK CONTRACT). So saving a half-finished, disabled draft silently
+      // switches this tenant's SSO OFF if the deployment was relying on
+      // SAML_*/OIDC_*. That is an authentication outage produced by an action that
+      // otherwise reads as "I only created a draft" — say it out loud, in the
+      // response the admin is looking at and in the audit trail.
+      const shadowedEnv = envSsoConfig(tenantId, created.protocol);
+      const responseWarnings = [...validation.warnings];
+      if (!created.enabled) {
+        responseWarnings.push(
+          shadowedEnv
+            ? `Saved DISABLED. A stored configuration takes precedence over the deployment-wide ${created.protocol.toUpperCase()} environment variables, so ${created.protocol.toUpperCase()} SSO is now OFF for this tenant — it was previously served by the environment configuration. Set enabled=true to activate this IdP, or delete this row to go back to the environment configuration.`
+            : `Saved DISABLED — this IdP will not be offered at login until you set enabled=true.`,
+        );
+      }
+
       auditLog(SecurityEvents.CONFIG_CHANGED, {
         action: "sso_config_created",
         resourceType: "sso_config",
@@ -1939,10 +2105,13 @@ export function createSsoConfigRouter(deps: SsoRouterDeps = {}): Router {
         // Credential VALUES never appear in the audit record — only whether one is set.
         hasClientSecret: !!created.clientSecret,
         hasSpPrivateKey: !!created.spPrivateKey,
+        // Did creating this row take the tenant off the env-configured IdP?
+        shadowsEnvFallback: !!shadowedEnv,
+        suppressedEnvSso: !!shadowedEnv && !created.enabled,
         description: `SSO ${created.protocol.toUpperCase()} configuration created for tenant ${tenantId}`,
       }, req);
 
-      res.status(201).json({ config: maskSsoConfig(created), warnings: validation.warnings });
+      res.status(201).json({ config: maskSsoConfig(created), warnings: responseWarnings });
     } catch (err: any) {
       if (err instanceof SsoConfigConflictError) return fail(res, 409, err.message);
       log.error(`POST sso config failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -1994,6 +2163,17 @@ export function createSsoConfigRouter(deps: SsoRouterDeps = {}): Router {
       const updated = await updateSsoConfig(req.params.id, tenantId, { ...patch, protocol: existing.protocol }, actorOf(req));
       if (!updated) return fail(res, 404, "SSO configuration not found");
 
+      // Disabling a row does NOT hand the tenant back to the env configuration —
+      // the row still wins (that is the point of the contract: disabling must not
+      // silently re-enable a deployment-wide IdP). An admin who expects a fallback
+      // would otherwise discover SSO is simply off, at the next login attempt.
+      const responseWarnings = [...validation.warnings];
+      if (existing.enabled && !updated.enabled) {
+        responseWarnings.push(
+          `${updated.protocol.toUpperCase()} SSO is now OFF for this tenant. Disabling a stored configuration does NOT fall back to the deployment-wide ${updated.protocol === "saml" ? "SAML_*" : "OIDC_*"} environment configuration — the stored row remains authoritative. Delete this configuration if you want the environment configuration to take over.`,
+        );
+      }
+
       auditLog(SecurityEvents.CONFIG_CHANGED, {
         action: "sso_config_updated",
         resourceType: "sso_config",
@@ -2006,10 +2186,13 @@ export function createSsoConfigRouter(deps: SsoRouterDeps = {}): Router {
         changedFields: changedFieldNames(patch),
         enabledChanged: existing.enabled !== updated.enabled,
         secretRotated: patch.clientSecret !== undefined || patch.spPrivateKey !== undefined,
+        // A host_hint change re-points which portal hostname routes to this
+        // tenant's IdP — a login-routing change, worth its own audit field.
+        hostHintChanged: patch.hostHint !== undefined && patch.hostHint !== existing.hostHint,
         description: `SSO ${updated.protocol.toUpperCase()} configuration updated for tenant ${tenantId}`,
       }, req);
 
-      res.json({ config: maskSsoConfig(updated), warnings: validation.warnings });
+      res.json({ config: maskSsoConfig(updated), warnings: responseWarnings });
     } catch (err: any) {
       if (err instanceof SsoConfigConflictError) return fail(res, 409, err.message);
       log.error(`PUT sso config failed: ${err?.message ?? String(err)}`, { stack: err?.stack });

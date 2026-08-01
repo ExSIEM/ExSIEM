@@ -164,6 +164,48 @@ export function safePort(val: unknown): number | undefined {
  * Extract-less beats extract-wrong: dropping a bad value costs one empty field,
  * keeping it corrupts every downstream join on that address.
  */
+// IANA protocol numbers a device may put in a `proto`/`protocol` field instead of
+// a name. FortiGate writes proto=6, CEF and LEEF pass the number through, OPNsense
+// emits IPv6 extension numbers. Storing the digits means a rule written
+// `protocol=tcp` never matches that source at all.
+const _IANA_PROTO: Record<string, string> = {
+  "0": "hopopt", "1": "icmp", "2": "igmp", "4": "ipv4", "6": "tcp", "8": "egp",
+  "9": "igp", "17": "udp", "27": "rdp", "33": "dccp", "41": "ipv6", "43": "ipv6-route",
+  "44": "ipv6-frag", "46": "rsvp", "47": "gre", "50": "esp", "51": "ah",
+  "58": "ipv6-icmp", "59": "ipv6-nonxt", "60": "ipv6-opts", "88": "eigrp",
+  "89": "ospf", "94": "ipip", "103": "pim", "112": "vrrp", "115": "l2tp",
+  "132": "sctp", "136": "udplite", "137": "mpls-in-ip",
+};
+
+/**
+ * Normalise a protocol field to ONE canonical spelling.
+ *
+ * The same protocol was being stored three ways — "tcp" (72 corpus lines), "TCP"
+ * (28) and "Tcp" (1) — because each vendor writes it its own way and every parser
+ * passed the raw token through. Suricata, AWS Network Firewall, Azure Firewall,
+ * Zscaler, Sophos XG, Snort3, Defender, CEF and LEEF all emit uppercase, so a rule
+ * written `protocol=tcp` silently missed every one of them. Numeric IANA values had
+ * the same effect for FortiGate/CEF/LEEF/OPNsense.
+ *
+ * Case is folded, IANA numbers are resolved to their name, and an empty or unknown
+ * numeric value becomes undefined rather than a meaningless digit string. Named
+ * application protocols (http, ssh, radius, …) are kept — they are real information,
+ * just lowercased so they compare consistently.
+ */
+export function safeProto(val: unknown): string | undefined {
+  if (typeof val === "number") {
+    if (!Number.isFinite(val)) return undefined;
+    return _IANA_PROTO[String(val)] ?? undefined;
+  }
+  if (typeof val !== "string") return undefined;
+  const s = val.trim();
+  if (!s) return undefined;
+  if (/^\d+$/.test(s)) return _IANA_PROTO[s] ?? undefined;
+  const lower = s.toLowerCase();
+  if (_USER_PLACEHOLDER.test(lower)) return undefined;
+  return lower.length > 24 ? undefined : lower;
+}
+
 export function safeIp(val: unknown): string | undefined {
   if (typeof val !== "string") return undefined;
   const s = val.trim();
@@ -742,7 +784,7 @@ function parseCEF(line: string): NormalizedLog | null {
     sourceIp: safeIp(extensions.src || extensions.srcip || extensions.sourceAddress),
     destinationIp: safeIp(extensions.dst || extensions.dstip || extensions.destinationAddress),
     port: safePort(extensions.dpt || extensions.dstport),
-    protocol: extensions.proto,
+    protocol: safeProto(extensions.proto),
     // act is the canonical CEF action field ("blocked", "allowed", "alerted").
     // Fall back to the Name field (m[6]) when act is absent — many CEF
     // producers omit act for non-network events and rely on Name to convey
@@ -852,7 +894,7 @@ function parseLEEF(line: string): NormalizedLog | null {
     sourceIp: safeIp(extensions.src || extensions.srcip || extensions.sourceAddress || extensions.identSrc),
     destinationIp: safeIp(extensions.dst || extensions.dstip || extensions.destinationAddress),
     port: safePort(extensions.dstPort || extensions.dstport),
-    protocol: extensions.proto,
+    protocol: safeProto(extensions.proto),
     // LEEF EventID is often the canonical action descriptor; promote to
     // action when extensions don't carry a more specific one.
     action: extensions.action ?? (eventId && eventId.length <= 64 ? eventId : undefined),
@@ -1160,6 +1202,26 @@ const WIN_EVENT_MAP: Record<string, { level: "error" | "warn" | "info"; category
   // ── Non-Audit / Event Log ────────────────────────────────────────────────
   "1100": { level: "warn",  category: "system",            desc: "Event logging service shut down" },
   "1102": { level: "error", category: "defense_evasion",   desc: "Audit log was cleared" },
+  // ── PowerShell (Microsoft-Windows-PowerShell/Operational) ────────────────
+  // Script-block logging is among the highest-value Windows telemetry there is:
+  // 4104 carries the DEOBFUSCATED script body. These IDs were absent from the map
+  // entirely, so every PowerShell event arrived as a flat info-level
+  // "Windows Event 4104" with the script text discarded.
+  "600":  { level: "info",  category: "endpoint",          desc: "PowerShell provider lifecycle" },
+  "4103": { level: "info",  category: "endpoint",          desc: "PowerShell module/pipeline execution" },
+  "4104": { level: "warn",  category: "endpoint",          desc: "PowerShell script block logging" },
+  "4105": { level: "info",  category: "endpoint",          desc: "PowerShell script start" },
+  "4106": { level: "info",  category: "endpoint",          desc: "PowerShell script stop" },
+  // ── Directory Service / SAM object access ────────────────────────────────
+  // 4662 carries the Properties GUID; 1131f6aa-…/1131f6ad-…/89e95b76-… are the
+  // DS-Replication-Get-Changes rights — the canonical DCSync signal.
+  "4661": { level: "warn",  category: "credential_access", desc: "Handle to an object was requested (SAM/DS)" },
+  "4662": { level: "warn",  category: "credential_access", desc: "Operation performed on an Active Directory object" },
+  // ── Microsoft Defender Antivirus (Windows Defender/Operational) ──────────
+  "1116": { level: "error", category: "endpoint",          desc: "Defender detected malware" },
+  "1117": { level: "warn",  category: "endpoint",          desc: "Defender took action on malware" },
+  "1118": { level: "warn",  category: "endpoint",          desc: "Defender action on malware failed" },
+  "1119": { level: "error", category: "endpoint",          desc: "Defender critically failed to act on malware" },
   // ── System / Security State ──────────────────────────────────────────────
   "4608": { level: "info",  category: "system",            desc: "Windows is starting up" },
   "4609": { level: "info",  category: "system",            desc: "Windows is shutting down" },
@@ -1345,6 +1407,7 @@ const WIN_EVENT_MAP: Record<string, { level: "error" | "warn" | "info"; category
   "4775": { level: "warn",  category: "authentication",    desc: "Account could not be mapped for logon" },
   "4776": { level: "info",  category: "authentication",    desc: "DC validated credentials (NTLM)" },
   "4777": { level: "warn",  category: "authentication",    desc: "DC failed to validate credentials (NTLM)" },
+  "4820": { level: "warn",  category: "authentication",    desc: "Kerberos TGT denied (Protected User group)" },
   "4821": { level: "warn",  category: "authentication",    desc: "Kerberos service ticket denied (access control)" },
   "4822": { level: "warn",  category: "authentication",    desc: "NTLM authentication failed — Protected User group" },
   "4823": { level: "warn",  category: "authentication",    desc: "NTLM authentication failed — access control restrictions" },
@@ -1404,6 +1467,24 @@ const WIN_EVENT_ACTION: Record<string, string> = {
   "4726": "account-deleted",
   "4740": "account-locked-out",
   "4767": "account-unlocked",
+};
+
+// Event IDs owned by a richer, specialised parser. Dispatch is source-ordered and
+// parseWindowsEventLog sits near the top of the chain, so without this hand-off the
+// specialists below only ever ran for input that never reaches here. Values are
+// function declarations (hoisted), so referencing them ahead of their definition is
+// resolved at module evaluation, before any line is parsed.
+const WIN_SPECIALIST: Record<string, (line: string) => NormalizedLog | null> = {
+  "600":  parseWindowsPowerShellEvent,
+  "4103": parseWindowsPowerShellEvent,
+  "4104": parseWindowsPowerShellEvent,
+  "4105": parseWindowsPowerShellEvent,
+  "4106": parseWindowsPowerShellEvent,
+  "4661": parseWindowsCredentialAccess,
+  "4662": parseWindowsCredentialAccess,
+  "5379": parseWindowsCredentialAccess,
+  "5381": parseWindowsCredentialAccess,
+  "5382": parseWindowsCredentialAccess,
 };
 
 function parseWindowsEventLog(line: string): NormalizedLog | null {
@@ -1490,14 +1571,95 @@ function parseWindowsEventLog(line: string): NormalizedLog | null {
   if (parentProcess) processParts.push(`parent=${parentProcess}`);
   const processContext = processParts.length > 0 ? ` | ${processParts.join(" ")}` : "";
 
+  // Fields that ARE the detection for their event, and that this parser used to drop
+  // on the floor — the ID alone told you an event happened, not whether it mattered.
+  // LogonType separates an interactive console logon (2) from a network logon (3) and
+  // from the RDP (10) and cached-credential (11) cases; it is the most-used predicate
+  // in Windows detection content. TicketEncryptionType 0x17 on a 4769 is Kerberoasting.
+  // The 4662 property GUIDs are DS-Replication-Get-Changes[-All] — DCSync. The service
+  // image path on a 4697/7045 is the payload a new-service persistence rule inspects.
+  const bits: string[] = [];
+  const push = (k: string, v?: string) => { if (v && v !== "-") bits.push(`${k}=${v}`); };
+  const dataOrKv = (name: string) =>
+    line.match(new RegExp(`<Data\\s+Name=["']${name}["']>([^<]+)</Data>`, "i"))?.[1]
+    ?? line.match(new RegExp(`\\b${name}(?:\\s*[=:]\\s*|\\s+)([^\\s,;<>]+)`, "i"))?.[1];
+  if (eid === "4624" || eid === "4625" || eid === "4634" || eid === "4648") {
+    push("logonType", dataOrKv("LogonType"));
+    push("logonProcess", dataOrKv("LogonProcessName"));
+    push("authPackage", dataOrKv("AuthenticationPackageName"));
+    push("workstation", dataOrKv("WorkstationName"));
+  }
+  if (eid === "4625") {
+    // SubStatus carries the real reason (0xC0000064 no such user, 0xC000006A bad
+    // password, 0xC0000234 locked out) — Status alone is the generic 0xC000006D.
+    push("status", dataOrKv("Status"));
+    push("subStatus", dataOrKv("SubStatus"));
+  }
+  if (eid === "4768" || eid === "4769" || eid === "4771") {
+    push("ticketEncryption", dataOrKv("TicketEncryptionType"));
+    push("ticketOptions", dataOrKv("TicketOptions"));
+    push("serviceName", dataOrKv("ServiceName"));
+    push("failureCode", dataOrKv("Status") ?? dataOrKv("FailureCode"));
+  }
+  if (eid === "4697" || eid === "7045") {
+    push("serviceName", dataOrKv("ServiceName"));
+    push("serviceFile", dataOrKv("ServiceFileName") ?? dataOrKv("ImagePath"));
+    push("serviceStart", dataOrKv("ServiceStartType") ?? dataOrKv("StartType"));
+    push("serviceAccount", dataOrKv("ServiceAccountName") ?? dataOrKv("AccountName"));
+  }
+  if (eid === "5140" || eid === "5145") {
+    push("share", dataOrKv("ShareName"));
+    push("relativeTarget", dataOrKv("RelativeTargetName"));
+    push("accessMask", dataOrKv("AccessMask"));
+  }
+  if (eid === "4657" || eid === "4663" || eid === "4656" || eid === "4660") {
+    push("objectName", dataOrKv("ObjectName"));
+    push("objectType", dataOrKv("ObjectType"));
+    push("accessMask", dataOrKv("AccessMask"));
+  }
+  if (eid === "4698" || eid === "4702") {
+    push("taskName", dataOrKv("TaskName"));
+  }
+  if (eid === "4720" || eid === "4726" || eid === "4728" || eid === "4732" || eid === "4756") {
+    push("targetAccount", dataOrKv("TargetUserName"));
+    push("targetDomain", dataOrKv("TargetDomainName"));
+  }
+  const detail = bits.length ? ` | ${bits.join(" ")}` : "";
+  const winTs = time && !isNaN(new Date(time).getTime()) ? new Date(time) : new Date();
+
+  // Several Event IDs are owned by a SPECIALIST parser further down the file that
+  // extracts fields this generic path does not — PowerShell's ScriptBlockText, the
+  // LSASS GrantedAccess mask, the 4662 property GUID. Dispatch is source-ordered and
+  // this parser sits near the top, so for text/XML input those specialists were
+  // structurally unreachable: every 4104 arrived as a flat info-level
+  // "Windows Event 4104" with the deobfuscated script body discarded, and a DCSync
+  // 4662 arrived with the replication GUID gone. Offer the line to the specialist
+  // first and fall through when it declines, backfilling the envelope fields it does
+  // not itself parse (it would otherwise stamp new Date() over the real event time).
+  const specialist = WIN_SPECIALIST[eid];
+  if (specialist) {
+    const sp = specialist(line);
+    if (sp) {
+      return {
+        ...sp,
+        timestamp: time ? winTs : sp.timestamp,
+        sourceIp: sp.sourceIp ?? srcIp,
+        port: sp.port ?? (ipPort && ipPort !== "0" ? safePort(ipPort) : undefined),
+        hostname: sp.hostname ?? computer,
+        user: sp.user ?? user,
+        action: sp.action ?? action,
+      };
+    }
+  }
+
   return {
-    timestamp: time ? new Date(time) : new Date(),
+    timestamp: winTs,
     source: computer || "windows",
     level: evt.level,
     category: evt.category,
-    message: `[EventID ${eid}] ${subject}${processContext}`,
+    message: `[EventID ${eid}] ${subject}${processContext}${detail}`,
     sourceIp: safeIp(srcIp),
-    port: safePort(ipPort && ipPort !== "0" ? safePort(ipPort) : undefined),
+    port: ipPort && ipPort !== "0" ? safePort(ipPort) : undefined,
     action,
     user,
     hostname: computer,
@@ -1603,7 +1765,7 @@ function parsePaloAlto(line: string): NormalizedLog | null {
     // whole batch insert. safePort clamps to valid 0..65535 or returns
     // undefined for anything outside.
     port: safePort(logType === "SYSTEM" ? undefined : safePort(fields[25])),
-    protocol: logType === "SYSTEM" ? undefined : fields[29],
+    protocol: safeProto(logType === "SYSTEM" ? undefined : fields[29]),
     action: fields[30] || subType,
     user: safeUser(logType === "SYSTEM" ? (line.match(/\buser\s+([A-Za-z0-9._\\@\-]+)/i)?.[1]) : fields[12]),
     hostname: fields[2],
@@ -1683,7 +1845,7 @@ function parseCiscoSyslog(line: string): NormalizedLog | null {
     message: msg,
     sourceIp: safeIp(clientIp ?? extractIPs(msg)[0]),
     destinationIp: safeIp(clientIp ? undefined : extractIPs(msg)[1]),
-    protocol,
+    protocol: safeProto(protocol),
     port,
     user,
     action,
@@ -1786,7 +1948,7 @@ function parseFortinet(line: string): NormalizedLog | null {
     sourceIp: safeIp(fields.srcip || fields.src || fields.remip || fields.client_ip || fields.remote_ip),
     destinationIp: safeIp(fields.dstip || fields.dst),
     port: safePort(fields.dstport),
-    protocol: fields.proto || fields.service,
+    protocol: safeProto(fields.proto || fields.service),
     action: fields.action || fields.status,
     user: safeUser(fields.user || fields.srcuser || fields.sender || fields.recipient || fields.authuser),
     hostname: fields.devname || fields.hostname,
@@ -1937,7 +2099,7 @@ function parseIptables(line: string): NormalizedLog | null {
     sourceIp: safeIp(src),
     destinationIp: safeIp(dst),
     port: safePort(dpt ? parseInt(dpt) : undefined),
-    protocol: proto?.toLowerCase(),
+    protocol: safeProto(proto?.toLowerCase()),
     action: isBlock ? "blocked" : "allowed",
     rawLine: line,
     parserUsed: "iptables",
@@ -1983,7 +2145,7 @@ function parseSuricataEVE(obj: any): NormalizedLog | null {
     sourceIp: safeIp(obj.src_ip),
     destinationIp: safeIp(obj.dest_ip),
     port: safePort(obj.dest_port),
-    protocol: obj.proto,
+    protocol: safeProto(obj.proto),
     action: obj.alert?.action || (obj.event_type === "alert" ? "alert" : obj.event_type),
     application,
     user,
@@ -2113,7 +2275,7 @@ function parseZeek(line: string): NormalizedLog | null {
     // For ssl records, fields[off+6] is the TLS VERSION (e.g. "TLSv12"), not a
     // transport — SSL/TLS is always over TCP. Writing the version into `protocol`
     // corrupted protocol analytics; the version stays in the message.
-    protocol: logTypeResolved === "http" ? "http" : logTypeResolved === "ssl" ? "tcp" : protoToken,
+    protocol: safeProto(logTypeResolved === "http" ? "http" : logTypeResolved === "ssl" ? "tcp" : protoToken),
     action: zeekAction,
     rawLine: line,
     parserUsed: `zeek-${logTypeResolved}`,
@@ -2268,7 +2430,7 @@ function parseVPCFlowLog(line: string): NormalizedLog | null {
     sourceIp: safeIp(fields[3]),
     destinationIp: safeIp(fields[4]),
     port: safePort(fields[6]),
-    protocol: fields[7] === "6" ? "tcp" : fields[7] === "17" ? "udp" : fields[7],
+    protocol: safeProto(fields[7] === "6" ? "tcp" : fields[7] === "17" ? "udp" : fields[7]),
     action: action === "REJECT" ? "blocked" : "allowed",
     rawLine: line,
     parserUsed: "vpcflow",
@@ -2278,6 +2440,30 @@ function parseVPCFlowLog(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 // 22. Azure Activity / Diagnostic Logs
 // ══════════════════════════════════════════════════════════════════════════════
+
+// Azure Monitor diagnostic categories that carry a SIGN-IN record. Each has its
+// own shape but all are handled by parseAzureADSignIn.
+function _azureFailed(obj: any): boolean {
+  const rt = obj?.resultType;
+  if (typeof rt === "number") return rt !== 0;
+  if (typeof rt === "string") {
+    const t = rt.trim();
+    if (/^\d+$/.test(t)) return t !== "0";
+    if (/^(?:fail|failure|error|denied)/i.test(t)) return true;
+  }
+  const ec = obj?.properties?.status?.errorCode;
+  if (typeof ec === "number") return ec !== 0;
+  if (typeof ec === "string" && /^\d+$/.test(ec)) return ec !== "0";
+  return String(obj?.properties?.result ?? "").toLowerCase() === "failure";
+}
+
+const _AAD_SIGNIN_CATEGORIES = new Set([
+  "SignInLogs",
+  "NonInteractiveUserSignInLogs",
+  "ServicePrincipalSignInLogs",
+  "ManagedIdentitySignInLogs",
+  "ADFSSignInLogs",
+]);
 
 function parseAzureLog(obj: any): NormalizedLog | null {
   // resourceId / tenantId alone are too generic (every IaaS tool uses
@@ -2309,6 +2495,20 @@ function parseAzureLog(obj: any): NormalizedLog | null {
     ? claims.name ?? claims.upn
       ?? (Object.entries(claims).find(([k]) => /\/(?:upn|name|email)$/i.test(k))?.[1] as string | undefined)
     : undefined;
+
+  // Sign-in diagnostics have a dedicated parser that reads the sign-in semantics
+  // properly — but it is defined LATER in the file, and parseJSON dispatches in
+  // source order, so this parser claimed every SignInLogs record first and the
+  // specialist never ran. The cost was severe and silent: a FAILED Azure AD
+  // sign-in came out `info`/`SignInLogs` with action "Sign-in activity" — byte
+  // for byte the same shape as a SUCCESS — so password-spray and brute-force
+  // content had nothing to key on. Hand sign-in categories over; fall through if
+  // the specialist declines.
+  if (_AAD_SIGNIN_CATEGORIES.has(String(obj.category ?? ""))) {
+    const signIn = parseAzureADSignIn(obj);
+    if (signIn) return signIn;
+  }
+
   return {
     timestamp: obj.time ? new Date(obj.time) : new Date(),
     // `source` is a low-cardinality origin label and a groupBy dimension on the
@@ -2330,7 +2530,13 @@ function parseAzureLog(obj: any): NormalizedLog | null {
     // benign Informational events were inflated. Pass obj.level INTO normalizeLevel,
     // with the result-based value only as a fallback when level is absent (some
     // diagnostic exports omit it).
-    level: normalizeLevel(obj.level || (obj.resultType === "Failure" || obj.properties?.result === "failure" ? "warn" : "info")),
+    // resultType is NOT always the word "Failure": Azure writes a numeric error
+    // code string for sign-in-shaped records ("0" success, "50126" bad password)
+    // and a word for Activity records. Comparing only against "Failure" meant
+    // every numeric failure read as a success. `properties.status.errorCode` is
+    // the same trap in numeric form — and 0 being falsy makes a naive truthiness
+    // check call a SUCCESS a failure, so it is compared explicitly.
+    level: normalizeLevel(obj.level || (_azureFailed(obj) ? "warn" : "info")),
     category: obj.category || "cloud",
     // Surface AAD audit `modifiedProperties` (the changed values — consent scopes,
     // conditional-access state, role names, etc.) into the message. They carry the
@@ -2543,7 +2749,7 @@ function parseEDRJson(obj: any): NormalizedLog | null {
       sourceIp: safeIp(obj.MachineIp || obj.DeviceIp || obj.SourceIP || obj.sourceIPAddress || obj.LocalIP),
       destinationIp: safeIp(obj.RemoteIP),
       port: safePort(obj.RemotePort),
-      protocol: obj.Protocol,
+      protocol: safeProto(obj.Protocol),
       user: safeUser(obj.UserName || obj.UserPrincipalName || obj.InitiatingProcessAccountName || obj.AccountName),
       hostname: obj.MachineName || obj.DeviceName,
       action: obj.ActionType,
@@ -2881,7 +3087,7 @@ function parseSonicWall(line: string): NormalizedLog | null {
     message: fields.msg || line, sourceIp: safeIp(src.ip), destinationIp: safeIp(dst.ip),
     port: safePort(fields.dstport ? parseInt(fields.dstport) : dst.port ?? src.port),
     // proto is "tcp/https" / "icmp/8" — keep the transport half.
-    protocol: fields.proto?.split("/")[0],
+    protocol: safeProto(fields.proto?.split("/")[0]),
     action: fields.fw_action && fields.fw_action !== "NA" ? fields.fw_action
       : /drop|deny|block/i.test(fields.msg || "") ? "blocked" : "allowed",
     user: safeUser(fields.usr), rawLine: line, parserUsed: "sonicwall",
@@ -2912,7 +3118,7 @@ function parsePfSense(line: string): NormalizedLog | null {
     timestamp: new Date(), source: "pfsense",
     level: action === "block" ? "warn" : "info", category: "firewall",
     message: line, sourceIp: safeIp(isV6 ? f[15] : f[18]), destinationIp: safeIp(isV6 ? f[16] : f[19]),
-    port: safePort(isV6 ? f[18] : f[21]), protocol: isV6 ? f[12] : f[16],
+    port: safePort(isV6 ? f[18] : f[21]), protocol: safeProto(isV6 ? f[12] : f[16]),
     action: action === "block" ? "blocked" : "allowed",
     rawLine: line, parserUsed: "pfsense",
   };
@@ -2970,7 +3176,7 @@ function parseWatchGuard(line: string): NormalizedLog | null {
     category: isIps ? "ids" : "firewall",
     message: fields.msg || line, sourceIp: safeIp(srcIp), destinationIp: safeIp(dstIp),
     port: safePort(dstPort ? parseInt(dstPort) : undefined),
-    protocol: proto,
+    protocol: safeProto(proto),
     action: /Deny|Drop/.test(line) ? "blocked" : "allowed",
     rawLine: line, parserUsed: "watchguard",
   };
@@ -3073,7 +3279,7 @@ function parseSnort(line: string): NormalizedLog | null {
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(dstPort),
-    protocol: proto.toLowerCase(),
+    protocol: safeProto(proto.toLowerCase()),
     // Snort SID `gid:sid:rev` is the signature identifier — promote it into
     // `application` so detection rules can pivot on it directly (ExQL
     // `application="1:1000001:1"`). srcPort is informative for flow
@@ -3192,11 +3398,35 @@ function parseOkta(obj: any): NormalizedLog | null {
     ? obj.target.find((t: any) => t?.type === "AppInstance")?.displayName
        ?? obj.target[0]?.displayName
     : undefined;
+  // target[] was read ONLY for an AppInstance displayName, so the target USER was
+  // discarded. That is the whole signal for the admin-acting-on-someone-else
+  // events: `user.mfa.factor.deactivate` naming a victim is MFA removal,
+  // `user.account.update_password` / `user.lifecycle.*` naming another account is
+  // account takeover prep. Those records came out carrying only the ACTOR, so a
+  // rule could not tell whose MFA was stripped — or that anyone else was involved.
+  const targetUsers = Array.isArray(obj.target)
+    ? obj.target
+        .filter((t: any) => t && (t.type === "User" || t.type === "AppUser"))
+        .map((t: any) => t.alternateId || t.displayName)
+        .filter((v: any): v is string => typeof v === "string" && !!v)
+        .slice(0, 5)
+    : [];
+  const actorId = obj.actor?.alternateId || obj.actor?.displayName;
+  // Only note the target when it is someone OTHER than the actor — a self-service
+  // password change names the same principal twice and is not the interesting case.
+  const otherTargets = targetUsers.filter((t: string) => t !== actorId);
+  const detail = [
+    obj.outcome?.reason || obj.displayMessage || "",
+    otherTargets.length ? `target=${otherTargets.join(",")}` : "",
+    targetApp ? `app=${targetApp}` : "",
+    obj.client?.geographicalContext?.country ? `country=${obj.client.geographicalContext.country}` : "",
+    obj.securityContext?.isProxy === true ? "proxy=true" : "",
+  ].filter(Boolean).join(" ");
   return {
     timestamp: obj.published ? new Date(obj.published) : new Date(),
     source: "okta", level: isFailure ? "warn" : "info",
     category: "authentication",
-    message: `${obj.eventType || ""} ${obj.outcome?.reason || obj.displayMessage || ""}`,
+    message: `${obj.eventType || "okta event"}${detail ? " " + detail : ""}`,
     sourceIp: safeIp(obj.client?.ipAddress),
     user: safeUser(obj.actor?.alternateId || obj.actor?.displayName),
     // Okta eventType is the canonical action — user.session.start /
@@ -3257,7 +3487,7 @@ function parseZscaler(obj: any): NormalizedLog | null {
       sourceIp: safeIp(e.csip || e.ssip),
       destinationIp: safeIp(e.cdip || e.sdip),
       port: safePort(e.cdport || e.sdport),
-      protocol: e.proto,
+      protocol: safeProto(e.proto),
       user: safeUser(e.user || e.login),
       action: e.action,
       rawLine: JSON.stringify(obj), parserUsed: "zscaler",
@@ -3670,7 +3900,7 @@ function parseNetFlow(line: string): NormalizedLog | null {
       level: "info", category: "flow",
       message: `${m[3]} ${m[4]} → ${m[5]} ${m[6]} pkts ${m[7]} bytes`,
       sourceIp: safeIp(srcIp), destinationIp: safeIp(dstIp),
-      port: safePort(dstPort), protocol: m[3].toLowerCase(),
+      port: safePort(dstPort), protocol: safeProto(m[3].toLowerCase()),
       rawLine: line, parserUsed: "netflow",
     };
   }
@@ -3685,7 +3915,7 @@ function parseNetFlow(line: string): NormalizedLog | null {
       message: `${m[4]} ${m[2]} → ${m[3]}${m[5] ? ` ${m[5]} pkts ${m[6]} bytes` : ""}`,
       sourceIp: safeIp(srcIp), destinationIp: safeIp(dstIp),
       port: safePort(dstPort) ?? safePort(srcPort),
-      protocol: m[4].toLowerCase(),
+      protocol: safeProto(m[4].toLowerCase()),
       rawLine: line, parserUsed: "netflow",
     };
   }
@@ -3889,7 +4119,7 @@ function parseGuardDuty(obj: any): NormalizedLog | null {
               || instanceNets?.[0]?.privateIpAddresses?.[0]?.privateIpAddress || instanceNets?.[0]?.publicIp,
     destinationIp: safeIp(netConn?.localIpDetails?.ipAddressV4),
     port: safePort(netConn?.localPortDetails?.port ?? netConn?.remotePortDetails?.port),
-    protocol: netConn?.protocol ? netConn.protocol.toLowerCase() : undefined,
+    protocol: safeProto(netConn?.protocol ? netConn.protocol.toLowerCase() : undefined),
     action: normalizeAction(obj.service?.action?.actionType),
     user: safeUser(obj.resource?.accessKeyDetails?.userName || obj.resource?.iamInstanceProfile?.arn?.split("/").pop()),
     hostname: obj.resource?.instanceDetails?.instanceId,
@@ -4012,7 +4242,7 @@ function parseMeraki(line: string): NormalizedLog | null {
     sourceIp: safeIp(srcMatch?.[1]?.split(":")[0]),
     destinationIp: safeIp(dstMatch?.[1]?.split(":")[0]),
     port: safePort(dstPort ?? srcPort),
-    protocol: proto,
+    protocol: safeProto(proto),
     user,
     action: normalizeAction(action) ?? (/[Aa]llow/i.test(line) ? "allow" : /[Dd]eny|[Bb]lock/i.test(line) ? "block" : undefined),
     rawLine: line, parserUsed: "meraki",
@@ -4528,17 +4758,28 @@ function parseCyberArk(line: string): NormalizedLog | null {
 
 function parseOneLogin(obj: any): NormalizedLog | null {
   if (!obj.event_type_id && !obj.actor_user_name) return null;
+  // The Events API exposes a NUMERIC event_type_id and puts the human-readable
+  // description in `notes`; it does not send an `event_type` string. The message
+  // was built from that missing field plus actor_user_name, so a real record
+  // rendered as literally " by unknown" — no event, no principal, and `notes`
+  // ("Failed authentication", "MFA denied", …) discarded. Resolve the code first
+  // and fall back through the fields the API actually populates.
+  const oneLoginAction: string | undefined = obj.event_type
+    || ({ "5": "login_success", "6": "login_failed", "8": "logout" } as Record<string, string>)[String(obj.event_type_id)]
+    || (obj.event_type_id != null ? `event_${obj.event_type_id}` : undefined);
+  const oneLoginUser = obj.actor_user_name || obj.user_name;
   return {
-    timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
-    source: "onelogin", level: (Number(obj.event_type_id) === 6 || /fail|denied|locked|mfa_denied/i.test(obj.event_type || "")) ? "warn" : "info",
+    timestamp: obj.created_at || obj.event_timestamp ? new Date(obj.created_at || obj.event_timestamp) : new Date(),
+    source: "onelogin",
+    level: (Number(obj.event_type_id) === 6
+            || /fail|denied|locked|mfa_denied/i.test(String(obj.event_type ?? ""))
+            || /fail|denied|locked|invalid|suspicious/i.test(String(obj.notes ?? ""))) ? "warn" : "info",
     category: "authentication",
-    message: `${obj.event_type || ""} by ${obj.actor_user_name || "unknown"}`,
-    sourceIp: safeIp(obj.ipaddr), user: safeUser(obj.actor_user_name || obj.user_name),
-    // The API exposes only a numeric event_type_id; normalize the common
-    // authentication codes and keep the raw id for the rest.
-    action: obj.event_type
-      || ({ "5": "login_success", "6": "login_failed", "8": "logout" } as Record<string, string>)[String(obj.event_type_id)]
-      || (obj.event_type_id != null ? `event_${obj.event_type_id}` : undefined),
+    message: [oneLoginAction ?? "onelogin event", obj.notes || "",
+              oneLoginUser ? `by ${oneLoginUser}` : "",
+              obj.app_name ? `app=${obj.app_name}` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(obj.ipaddr || obj.ip_address), user: safeUser(oneLoginUser),
+    action: oneLoginAction,
     rawLine: JSON.stringify(obj), parserUsed: "onelogin",
   };
 }
@@ -4628,7 +4869,7 @@ function parseCheckPoint(line: string): NormalizedLog | null {
     sourceIp: safeIp(kv.src),
     destinationIp: safeIp(kv.dst),
     port: safePort(kv.dport ? parseInt(kv.dport) : kv.service ? parseInt(kv.service) : undefined),
-    protocol: kv.proto,
+    protocol: safeProto(kv.proto),
     action,
     user: safeUser(kv.user || kv.src_user_name),
     hostname: kv.orig,
@@ -4761,7 +5002,7 @@ function parseCiscoFTD(line: string): NormalizedLog | null {
     sourceIp: safeIp(kv.SourceIP || kv.src || extractIPs(msg)[0]),
     destinationIp: safeIp(kv.DestinationIP || kv.dst || extractIPs(msg)[1]),
     port: safePort(kv.DestinationPort ? parseInt(kv.DestinationPort) : undefined),
-    protocol: kv.Protocol,
+    protocol: safeProto(kv.Protocol),
     action: /deny|drop|block/i.test(msg) ? "blocked" : /allow|permit/i.test(msg) ? "allowed" : undefined,
     user: safeUser(kv.User),
     rawLine: line,
@@ -4788,7 +5029,7 @@ function parseCiscoISE(line: string): NormalizedLog | null {
     category: "authentication",
     message: line.replace(/^.*CISE_\w+\s+/i, "").substring(0, 400),
     sourceIp: safeIp(kv.NAS_IP || kv.NASIPAddress || kv.Remote_Address || extractIPs(line)[0]),
-    protocol: kv.Protocol || kv.NetworkDeviceGroups,
+    protocol: safeProto(kv.Protocol || kv.NetworkDeviceGroups),
     action: isFailure ? "deny" : "allow",
     user,
     rawLine: line,
@@ -4826,7 +5067,7 @@ function parseBarracudaNGFW(line: string): NormalizedLog | null {
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(dstPort ? parseInt(dstPort) : undefined),
-    protocol: kv.Protocol || kv.proto || kv.Service,
+    protocol: safeProto(kv.Protocol || kv.proto || kv.Service),
     action: action.toLowerCase(),
     user: safeUser(kv.User),
     rawLine: line,
@@ -4855,7 +5096,7 @@ function parseHuaweiUSG(line: string): NormalizedLog | null {
     sourceIp: safeIp(ips[0]),
     destinationIp: safeIp(ips[1]),
     port: safePort(portM ? parseInt(portM[1]) : undefined),
-    protocol: proto,
+    protocol: safeProto(proto),
     action,
     rawLine: line,
     parserUsed: "huawei-usg",
@@ -4888,7 +5129,7 @@ function parseForcepoint(line: string): NormalizedLog | null {
     sourceIp: safeIp(kv.src_ip),
     destinationIp: safeIp(kv.dst_ip),
     port: safePort(kv.dst_port ? parseInt(kv.dst_port) : undefined),
-    protocol: kv.protocol,
+    protocol: safeProto(kv.protocol),
     action: (kv.action || "").toLowerCase(),
     user: safeUser(kv.user),
     rawLine: line,
@@ -4925,7 +5166,7 @@ function parseHillstone(line: string): NormalizedLog | null {
     sourceIp: safeIp(src),
     destinationIp: safeIp(dst),
     port: safePort(dstPort ? parseInt(dstPort) : undefined),
-    protocol: kv.proto,
+    protocol: safeProto(kv.proto),
     action,
     user: safeUser(kv.user),
     rawLine: line,
@@ -4951,7 +5192,7 @@ function parseArubaClearPass(line: string): NormalizedLog | null {
     category: "authentication",
     message: kv.action ? `${kv.action} user=${kv.username || kv.user} src=${kv.src_ip || ""}` : line.substring(0, 300),
     sourceIp: safeIp(kv.src_ip || kv.nas_ip || extractIPs(line)[0]),
-    protocol: kv.request_protocol || "RADIUS",
+    protocol: safeProto(kv.request_protocol || "RADIUS"),
     action: isFailure ? "deny" : "allow",
     user: safeUser(kv.username || kv.user),
     rawLine: line,
@@ -5011,7 +5252,7 @@ function parseIIS(line: string): NormalizedLog | null {
     sourceIp: safeIp(clientIp !== "-" ? clientIp : undefined),
     destinationIp: safeIp(serverIp),
     port,
-    protocol: "HTTP",
+    protocol: "http",
     action: status >= 400 ? "deny" : "allow",
     user,
     fields,
@@ -5222,7 +5463,7 @@ function parseBeyondTrust(line: string): NormalizedLog | null {
     category: "iam",
     message: action ? `${action} user=${kv.user || kv.username || ""} target=${kv.target || kv.asset || ""}` : line.substring(0, 300),
     sourceIp: safeIp(kv.client_ip || kv.ClientIP || extractIPs(line)[0]),
-    protocol: kv.protocol,
+    protocol: safeProto(kv.protocol),
     action: action.toLowerCase(),
     user: safeUser(kv.user || kv.username),
     rawLine: line,
@@ -5426,7 +5667,7 @@ function parseDovecot(line: string): NormalizedLog | null {
     sourceIp: safeIp(ripM ? ripM[1] : extractIPs(line)[0]),
     action: isFailure ? "deny" : "allow",
     user: safeUser(userM ? userM[1] : undefined),
-    protocol: method || "IMAP",
+    protocol: safeProto(method || "IMAP"),
     rawLine: line,
     parserUsed: "dovecot",
   };
@@ -5452,7 +5693,7 @@ function parseADFS(line: string): NormalizedLog | null {
     sourceIp: safeIp(kv.clientIP || kv.ipAddress || extractIPs(line)[0]),
     action: isFailure ? "deny" : "allow",
     user: safeUser(kv.upn || kv.user || kv.username),
-    protocol: kv.authType || kv.authMethod || "SAML",
+    protocol: safeProto(kv.authType || kv.authMethod || "SAML"),
     rawLine: line,
     parserUsed: "adfs",
   };
@@ -5523,7 +5764,7 @@ function parseA10Networks(line: string): NormalizedLog | null {
     sourceIp: safeIp(kv.src || kv.src_ip),
     destinationIp: safeIp(kv.dst || kv.vip),
     port: safePort(kv.dst_port ? parseInt(kv.dst_port) : undefined),
-    protocol: kv.protocol,
+    protocol: safeProto(kv.protocol),
     action: (kv.action || "").toLowerCase(),
     rawLine: line,
     parserUsed: "a10-networks",
@@ -5731,7 +5972,7 @@ function parseEnvoy(line: string): NormalizedLog | null {
     level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
     category: "webserver",
     message: `${m[2]} ${m[3]} ${status}`,
-    protocol: "HTTP",
+    protocol: "http",
     action: status >= 400 ? "deny" : "allow",
     rawLine: line,
     parserUsed: "envoy",
@@ -6034,7 +6275,7 @@ function parseMikrotik(line: string): NormalizedLog | null {
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(flow?.[4]),
-    protocol: proto,
+    protocol: safeProto(proto),
     action,
     rawLine: line,
     parserUsed: "mikrotik",
@@ -6384,7 +6625,7 @@ function parseZyxel(line: string): NormalizedLog | null {
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(dport ? parseInt(dport) : undefined),
-    protocol: proto,
+    protocol: safeProto(proto),
     action: action?.toLowerCase(),
     rawLine: line,
     parserUsed: "zyxel",
@@ -6520,7 +6761,7 @@ function parseNginxIngress(line: string): NormalizedLog | null {
     category: "webserver",
     message: `${m[4]} ${m[5]} ${status}`,
     sourceIp: safeIp(m[1]),
-    protocol: "HTTP",
+    protocol: "http",
     action: status >= 400 ? "deny" : "allow",
     rawLine: line,
     parserUsed: "nginx-ingress",
@@ -6810,7 +7051,7 @@ function parseFMC(line: string): NormalizedLog | null {
     sourceIp: safeIp(src),
     destinationIp: safeIp(dst),
     port: safePort(dstPort ? parseInt(dstPort) : undefined),
-    protocol: proto,
+    protocol: safeProto(proto),
     action: action?.toLowerCase(),
     rawLine: line,
     parserUsed: "fmc",
@@ -7797,7 +8038,7 @@ function parseJuniperSRX(line: string): NormalizedLog | null {
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(dstPort ? parseInt(dstPort) : undefined),
-    protocol: proto,
+    protocol: safeProto(proto),
     action: action,
     rawLine: line,
     parserUsed: "juniper-srx",
@@ -7835,7 +8076,7 @@ function parseAWSELB(line: string): NormalizedLog | null {
     category: "webserver",
     message: `${method} ${url} ${status}`,
     sourceIp: safeIp(clientIp),
-    protocol: "HTTP",
+    protocol: "http",
     action: status >= 400 ? "deny" : "allow",
     rawLine: line,
     parserUsed: "aws-elb",
@@ -8014,7 +8255,7 @@ function parseTraefik(obj: any): NormalizedLog | null {
       : `${obj.msg || "traefik event"} router=${obj.routerName || obj.RouterName || ""} entryPoint=${obj.entryPointName || ""}`,
     sourceIp: safeIp(obj.ClientHost || clientAddr?.[1]),
     port: safePort(clientAddr?.[2]),
-    protocol: "HTTP",
+    protocol: "http",
     action: status >= 400 ? "deny" : "allow",
     user: safeUser(obj.ClientUsername),
     rawLine: JSON.stringify(obj).substring(0, 500),
@@ -8327,7 +8568,7 @@ function parseWALLIX(line: string): NormalizedLog | null {
     message: `[WALLIX Bastion] user=${user || ""} target=${target || ""} proto=${protocol || ""} action=${action || ""}`,
     user,
     hostname: target,
-    protocol,
+    protocol: safeProto(protocol),
     action: isSuspicious ? "deny" : "allow",
     rawLine: line,
     parserUsed: "wallix-bastion",
@@ -16908,7 +17149,7 @@ function parsePacketbeatSyslog(line: string): NormalizedLog | null {
     timestamp: ts, source: "packetbeat", level, category: "network",
     message: `Packetbeat: type=${type ?? "?"}${src ? ` src=${src}` : ""}${dst ? ` dst=${dst}` : ""}${dport ? `:${dport}` : ""} ${proto ?? ""} status=${status ?? "?"}`,
     sourceIp: safeIp(src), destinationIp: safeIp(dst), port: safePort(dport ? Number(dport) : undefined),
-    protocol: proto, hostname: host, rawLine: line, parserUsed: "parsePacketbeatSyslog",
+    protocol: safeProto(proto), hostname: host, rawLine: line, parserUsed: "parsePacketbeatSyslog",
   };
 }
 
@@ -16951,7 +17192,7 @@ function parseVMwareNSXSyslog(line: string): NormalizedLog | null {
     timestamp: ts, source: "vmware-nsx", level, category: "firewall",
     message: `VMware NSX: ${action ?? "?"} ${proto ?? ""}${src ? ` src=${src}` : ""}${dst ? ` dst=${dst}` : ""}${dport ? `:${dport}` : ""}${rule ? ` rule=${rule}` : ""}`,
     sourceIp: safeIp(src), destinationIp: safeIp(dst), port: safePort(dport ? Number(dport) : undefined),
-    protocol: proto, hostname: host, rawLine: line, parserUsed: "parseVMwareNSXSyslog",
+    protocol: safeProto(proto), hostname: host, rawLine: line, parserUsed: "parseVMwareNSXSyslog",
   };
 }
 
@@ -18051,7 +18292,7 @@ function parseCiliumSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts, source: "cilium", level: lvl, category: "network-security",
     message: `Cilium: policy=${policy ?? "?"}${srcIp ? ` src=${srcIp}` : ""}${dstIp ? ` dst=${dstIp}` : ""}${port ? ` port=${port}` : ""}${proto ? ` proto=${proto}` : ""}${action ? ` action=${action}` : ""}`,
-    sourceIp: safeIp(srcIp), destinationIp: safeIp(dstIp), port: safePort(port ? parseInt(port, 10) : undefined), protocol: proto, action,
+    sourceIp: safeIp(srcIp), destinationIp: safeIp(dstIp), port: safePort(port ? parseInt(port, 10) : undefined), protocol: safeProto(proto), action,
     rawLine: line, parserUsed: "cilium-syslog",
   };
 }
@@ -18072,7 +18313,7 @@ function parseHubbleSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts, source: "hubble", level: lvl, category: "network-observability",
     message: `Hubble: flow=${flowId ?? "?"}${srcIp ? ` src=${srcIp}` : ""}${dstIp ? ` dst=${dstIp}` : ""}${port ? ` port=${port}` : ""}${proto ? ` proto=${proto}` : ""}${verdict ? ` verdict=${verdict}` : ""}`,
-    sourceIp: safeIp(srcIp), destinationIp: safeIp(dstIp), port: safePort(port ? parseInt(port, 10) : undefined), protocol: proto, action: verdict,
+    sourceIp: safeIp(srcIp), destinationIp: safeIp(dstIp), port: safePort(port ? parseInt(port, 10) : undefined), protocol: safeProto(proto), action: verdict,
     rawLine: line, parserUsed: "hubble-syslog",
   };
 }
@@ -20757,7 +20998,7 @@ function parseSymantecDLPSyslog(line: string): NormalizedLog | null {
     message: `[SymantecDLP] policy=${policy || ""} incident=${incId || ""} user=${user || ""} action=${action || ""} proto=${protocol || ""}`,
     user,
     hostname: endpoint,
-    protocol: protocol?.toLowerCase(),
+    protocol: safeProto(protocol?.toLowerCase()),
     action: isBlock ? "deny" : "allow",
     rawLine: line,
     parserUsed: "symantec-dlp-syslog",
@@ -21037,7 +21278,7 @@ function parseFortiClientVPNSyslog(line: string): NormalizedLog | null {
     message: `[FortiClientVPN] action=${action || ""} user=${user || ""} src=${srcIp || ""} type=${tunnelType || ""} group=${group || ""}`,
     sourceIp: safeIp(srcIp),
     user,
-    protocol: tunnelType?.toLowerCase(),
+    protocol: safeProto(tunnelType?.toLowerCase()),
     action: isConnected ? "allow" : "allow",
     rawLine: line,
     parserUsed: "forticlient-vpn-syslog",
@@ -21063,7 +21304,7 @@ function parseCheckPointVPNSyslog(line: string): NormalizedLog | null {
     message: `[CheckPointVPN] ${message || "event"} user=${user || ""} src=${clientIp || ""} method=${method || ""} enc=${encryption || ""}`,
     sourceIp: safeIp(clientIp),
     user,
-    protocol: method?.toLowerCase(),
+    protocol: safeProto(method?.toLowerCase()),
     action: isFailure ? "deny" : "allow",
     rawLine: line,
     parserUsed: "checkpoint-vpn-syslog",
@@ -21577,7 +21818,7 @@ function parseTPotSyslog(line: string): NormalizedLog | null {
     message: `[T-Pot] ${hType || "honeypot"} src=${srcIp || ""} country=${country || ""} port=${dstPort || ""} attacks=${attacks || "1"}`,
     sourceIp: safeIp(srcIp),
     port: safePort(dstPort ? parseInt(dstPort) : undefined),
-    protocol: proto?.toLowerCase(),
+    protocol: safeProto(proto?.toLowerCase()),
     hostname: sensor,
     action: "deny",
     rawLine: line,
@@ -22661,7 +22902,7 @@ function parseSuricataSyslog(line: string): NormalizedLog | null {
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(dstPort ? parseInt(dstPort, 10) : undefined),
-    protocol: proto.toLowerCase(),
+    protocol: safeProto(proto.toLowerCase()),
     action: "alert",
     rawLine: line,
     parserUsed: "parseSuricataSyslog",
@@ -30706,7 +30947,7 @@ function parsePacketbeatJson(obj: any): NormalizedLog | null {
     source: "packetbeat", level, category: "network",
     message: `Packetbeat: type=${obj.type ?? "flow"}${srcIp ? ` src=${srcIp}` : ""}${dstIp ? ` dst=${dstIp}` : ""}${dport ? `:${dport}` : ""} ${proto ?? ""}${status ? ` http=${status}` : ""}`,
     sourceIp: safeIp(srcIp), destinationIp: safeIp(dstIp), port: safePort(dport ? Number(dport) : undefined),
-    protocol: proto, rawLine: JSON.stringify(obj), parserUsed: "parsePacketbeatJson",
+    protocol: safeProto(proto), rawLine: JSON.stringify(obj), parserUsed: "parsePacketbeatJson",
   };
 }
 
@@ -30739,7 +30980,7 @@ function parseVMwareNSXJson(obj: any): NormalizedLog | null {
     source: "vmware-nsx", level, category: "firewall",
     message: `VMware NSX: ${obj.action}${obj.src ? ` src=${obj.src}` : ""}${obj.dst ? ` dst=${obj.dst}` : ""}${obj.dport ? `:${obj.dport}` : ""}${obj.rule ? ` rule=${obj.rule}` : ""}`,
     sourceIp: safeIp(obj.src), destinationIp: safeIp(obj.dst), port: safePort(obj.dport ? Number(obj.dport) : undefined),
-    protocol: obj.proto, rawLine: JSON.stringify(obj), parserUsed: "parseVMwareNSXJson",
+    protocol: safeProto(obj.proto), rawLine: JSON.stringify(obj), parserUsed: "parseVMwareNSXJson",
   };
 }
 
@@ -31125,7 +31366,7 @@ function parseCyberXJson(obj: any): NormalizedLog | null {
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.alert ? "warn" : "info");
   const msg = obj.message ?? `CyberX asset=${obj.asset} proto=${obj.protocol ?? "?"} alert=${obj.alert ?? "none"}`;
-  return { timestamp: ts, source: "cyberx", level: lvl, category: "ics-security", message: msg, sourceIp: safeIp(obj.src_ip), destinationIp: safeIp(obj.dst_ip), protocol: obj.protocol, rawLine: JSON.stringify(obj), parserUsed: "cyberx-json" };
+  return { timestamp: ts, source: "cyberx", level: lvl, category: "ics-security", message: msg, sourceIp: safeIp(obj.src_ip), destinationIp: safeIp(obj.dst_ip), protocol: safeProto(obj.protocol), rawLine: JSON.stringify(obj), parserUsed: "cyberx-json" };
 }
 
 // Indegy / Tenable OT Security JSON event
@@ -31136,7 +31377,7 @@ function parseIndegyJson(obj: any): NormalizedLog | null {
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.severity === "HIGH" || obj.severity === "CRITICAL" ? "warn" : "info");
   const msg = obj.message ?? `Indegy device=${obj.device} proto=${obj.protocol ?? "?"} event=${obj.event ?? "?"} severity=${obj.severity ?? "?"}`;
-  return { timestamp: ts, source: "indegy", level: lvl, category: "ics-security", message: msg, sourceIp: safeIp(obj.src_ip), destinationIp: safeIp(obj.dst_ip), protocol: obj.protocol, rawLine: JSON.stringify(obj), parserUsed: "indegy-json" };
+  return { timestamp: ts, source: "indegy", level: lvl, category: "ics-security", message: msg, sourceIp: safeIp(obj.src_ip), destinationIp: safeIp(obj.dst_ip), protocol: safeProto(obj.protocol), rawLine: JSON.stringify(obj), parserUsed: "indegy-json" };
 }
 
 // Zingbox / Palo Alto IoT Security JSON event
@@ -31446,7 +31687,7 @@ function parseCiliumJson(obj: any): NormalizedLog | null {
   const action = obj.action ?? obj.verdict;
   const lvl = obj.level ?? (action === "DENY" ? "warn" : "info");
   const msg = obj.message ?? `Cilium policy=${obj.policy} src=${obj.src_ip ?? "?"} dst=${obj.dst_ip ?? "?"} action=${action ?? "?"}`;
-  return { timestamp: ts, source: "cilium", level: lvl, category: "network-security", message: msg, sourceIp: safeIp(obj.src_ip), destinationIp: safeIp(obj.dst_ip), port: safePort(obj.port), protocol: obj.proto, action, rawLine: JSON.stringify(obj), parserUsed: "cilium-json" };
+  return { timestamp: ts, source: "cilium", level: lvl, category: "network-security", message: msg, sourceIp: safeIp(obj.src_ip), destinationIp: safeIp(obj.dst_ip), port: safePort(obj.port), protocol: safeProto(obj.proto), action, rawLine: JSON.stringify(obj), parserUsed: "cilium-json" };
 }
 
 // Hubble observability JSON event
@@ -31457,7 +31698,7 @@ function parseHubbleJson(obj: any): NormalizedLog | null {
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.verdict === "DROPPED" ? "warn" : "info");
   const msg = obj.message ?? `Hubble flow=${obj.flow_id} src=${obj.src_ip ?? "?"} dst=${obj.dst_ip ?? "?"} verdict=${obj.verdict ?? "?"}`;
-  return { timestamp: ts, source: "hubble", level: lvl, category: "network-observability", message: msg, sourceIp: safeIp(obj.src_ip), destinationIp: safeIp(obj.dst_ip), port: safePort(obj.port), protocol: obj.proto, action: obj.verdict, rawLine: JSON.stringify(obj), parserUsed: "hubble-json" };
+  return { timestamp: ts, source: "hubble", level: lvl, category: "network-observability", message: msg, sourceIp: safeIp(obj.src_ip), destinationIp: safeIp(obj.dst_ip), port: safePort(obj.port), protocol: safeProto(obj.proto), action: obj.verdict, rawLine: JSON.stringify(obj), parserUsed: "hubble-json" };
 }
 
 // Pixie eBPF observability JSON event
@@ -34059,7 +34300,7 @@ function parseSymantecDLPJson(obj: any): NormalizedLog | null {
     message: `[SymantecDLP] policy=${obj.policy_name || ""} incident=${obj.incident_id || ""} user=${obj.user || ""} action=${obj.action || ""} id=${obj.data_identifier || ""}`,
     user: safeUser(obj.user),
     hostname: obj.endpoint,
-    protocol: obj.protocol?.toLowerCase(),
+    protocol: safeProto(obj.protocol?.toLowerCase()),
     action: isBlock ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "symantec-dlp-json",
@@ -34301,7 +34542,7 @@ function parseFortiClientVPNJson(obj: any): NormalizedLog | null {
     message: `[FortiClientVPN] action=${obj.action || ""} user=${obj.user || ""} src=${obj.srcip || ""} type=${obj.vpntype || obj.tunnel_type || ""}`,
     sourceIp: safeIp(obj.srcip),
     user: safeUser(obj.user),
-    protocol: (obj.vpntype || obj.tunnel_type || "").toLowerCase(),
+    protocol: safeProto((obj.vpntype || obj.tunnel_type || "").toLowerCase()),
     action: isConnected ? "allow" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "forticlient-vpn-json",
@@ -34324,7 +34565,7 @@ function parseCheckPointVPNJson(obj: any): NormalizedLog | null {
     message: `[CheckPointVPN] ${obj.message || "event"} user=${obj.user || ""} src=${obj.client_ip || ""} method=${obj.method || ""}`,
     sourceIp: safeIp(obj.client_ip),
     user: safeUser(obj.user),
-    protocol: obj.method?.toLowerCase(),
+    protocol: safeProto(obj.method?.toLowerCase()),
     action: isFailure ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "checkpoint-vpn-json",
@@ -34766,7 +35007,7 @@ function parseTPotJson(obj: any): NormalizedLog | null {
     message: `[T-Pot] ${obj.type || obj.honeypot_type} src=${obj.src_ip || ""} country=${obj.country_code || ""} port=${obj.dst_port || ""}`,
     sourceIp: safeIp(obj.src_ip),
     port: safePort(typeof obj.dst_port === "number" ? obj.dst_port : parseInt(obj.dst_port || "0") || undefined),
-    protocol: obj.proto?.toLowerCase(),
+    protocol: safeProto(obj.proto?.toLowerCase()),
     hostname: obj.sensor || obj.tpot_sensor,
     action: "deny",
     rawLine: JSON.stringify(obj).substring(0, 500),
@@ -35590,7 +35831,7 @@ function parseZeekJson(obj: any): NormalizedLog | null {
     sourceIp: safeIp(origH),
     destinationIp: safeIp(respH),
     port: safePort(Number(respPort) || undefined),
-    protocol: proto,
+    protocol: safeProto(proto),
     action: String(action),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseZeekJson",
@@ -36343,7 +36584,7 @@ function parseCiscoASASyslog(line: string): NormalizedLog | null {
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(dstPort ? parseInt(dstPort, 10) : undefined),
-    protocol: proto.toLowerCase(),
+    protocol: safeProto(proto.toLowerCase()),
     action,
     rawLine: line,
     parserUsed: "parseCiscoASASyslog",
@@ -36376,7 +36617,7 @@ function parseFortiGateSyslog(line: string): NormalizedLog | null {
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(dstPort ? parseInt(dstPort, 10) : undefined),
-    protocol: protoName,
+    protocol: safeProto(protoName),
     action,
     rawLine: line,
     parserUsed: "parseFortiGateSyslog",
@@ -36408,7 +36649,7 @@ function parseAzureNSGFlowSyslog(line: string): NormalizedLog | null {
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(dstPort ? parseInt(dstPort, 10) : undefined),
-    protocol,
+    protocol: safeProto(protocol),
     action,
     rawLine: line,
     parserUsed: "parseAzureNSGFlowSyslog",
@@ -36437,7 +36678,7 @@ function parseCiscoASAJson(obj: any): NormalizedLog | null {
     sourceIp: safeIp(String(srcIp)),
     destinationIp: safeIp(String(dstIp)),
     port: safePort(Number(dstPort) || undefined),
-    protocol: String(proto).toLowerCase(),
+    protocol: safeProto(String(proto).toLowerCase()),
     action: String(action),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseCiscoASAJson",
@@ -36470,7 +36711,7 @@ function parseFortiGateJson(obj: any): NormalizedLog | null {
     sourceIp: safeIp(String(srcIp)),
     destinationIp: safeIp(String(dstIp)),
     port: safePort(Number(dstPort) || undefined),
-    protocol: protoName,
+    protocol: safeProto(protoName),
     action: String(action),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseFortiGateJson",
@@ -36505,7 +36746,7 @@ function parseAzureNSGFlowJson(obj: any): NormalizedLog | null {
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(Number(dstPort) || undefined),
-    protocol: proto,
+    protocol: safeProto(proto),
     action,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseAzureNSGFlowJson",
@@ -36539,7 +36780,7 @@ function parseGCPVPCFlowJson(obj: any): NormalizedLog | null {
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(Number(dstPort) || undefined),
-    protocol: proto,
+    protocol: safeProto(proto),
     action,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseGCPVPCFlowJson",
@@ -37028,7 +37269,7 @@ function parseBeyondTrustSyslog(line: string): NormalizedLog | null {
     message: `BeyondTrust ${action} ${protocol} user=${user} target=${target} session=${sessionId} policy=${policy}`,
     user,
     hostname: target,
-    protocol,
+    protocol: safeProto(protocol),
     action,
     rawLine: line,
     parserUsed: "parseBeyondTrustSyslog",
@@ -37112,7 +37353,7 @@ function parseCiscoMerakiSyslog(line: string): NormalizedLog | null {
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(port ? parseInt(port, 10) : undefined),
-    protocol: proto,
+    protocol: safeProto(proto),
     action,
     rawLine: line,
     parserUsed: "parseCiscoMerakiSyslog",
@@ -37358,7 +37599,7 @@ function parseJuniperSRXSyslog(line: string): NormalizedLog | null {
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(dstPort ? parseInt(dstPort, 10) : undefined),
-    protocol: proto,
+    protocol: safeProto(proto),
     action,
     rawLine: line,
     parserUsed: "parseJuniperSRXSyslog",
@@ -37823,7 +38064,7 @@ function parseAzureFirewallSyslog(line: string): NormalizedLog | null {
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(port ? parseInt(port, 10) : undefined),
-    protocol,
+    protocol: safeProto(protocol),
     action,
     rawLine: line,
     parserUsed: "parseAzureFirewallSyslog",
@@ -38315,16 +38556,29 @@ function parseSysmonEnhanced(line: string): NormalizedLog | null {
 //   PowerShell: EventID=4104 Path=... ScriptBlockText=... UserName=... HostName=...
 function parseWindowsPowerShellEvent(line: string): NormalizedLog | null {
   if (!/\bPowerShell\b/i.test(line) && !/\bPSEventLog\b/i.test(line)) return null;
-  const eid = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
+  // EVTX/WEF exports carry the id and the payload as XML elements, not key=value.
+  // Matching only the key=value form meant the XML shape — which is what Windows
+  // Event Forwarding actually ships — never reached this parser, so the
+  // deobfuscated script body was dropped for the most common transport.
+  const eid = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1]
+           ?? line.match(/<EventID>(\d+)<\/EventID>/)?.[1];
   if (!["4103","4104","4105","4106","600"].includes(eid ?? "")) return null;
-  const scriptText = line.match(/ScriptBlockText[=:\s]+(.*?)(?:UserName|;|$)/i)?.[1]?.trim();
-  const path = line.match(/\bPath[=:\s]+([^\s,;]+)/i)?.[1];
-  const user = line.match(/\b(?:UserName|User)[=:\s]+([^\s,;]+)/i)?.[1];
-  const hostName = line.match(/\b(?:HostName|Computer)[=:\s]+([^\s,;]+)/i)?.[1];
+  const scriptText = line.match(/<Data\s+Name=["']ScriptBlockText["']>([\s\S]*?)<\/Data>/i)?.[1]?.trim()
+    ?? line.match(/ScriptBlockText[=:\s]+(.*?)(?:UserName|;|$)/i)?.[1]?.trim();
+  const path = line.match(/<Data\s+Name=["'](?:Path|ScriptName)["']>([^<]+)<\/Data>/i)?.[1]
+    ?? line.match(/\bPath[=:\s]+([^\s,;]+)/i)?.[1];
+  const user = line.match(/<Data\s+Name=["'](?:UserId|User)["']>([^<]+)<\/Data>/i)?.[1]
+    ?? line.match(/\b(?:UserName|User)[=:\s]+([^\s,;]+)/i)?.[1];
+  const hostName = line.match(/<Computer>([^<]+)<\/Computer>/i)?.[1]
+    ?? line.match(/\b(?:HostName|Computer)[=:\s]+([^\s,;]+)/i)?.[1];
+  const psTime = line.match(/<TimeCreated SystemTime=['"]([^'"]+)['"]/)?.[1]
+    ?? line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
   if (!scriptText && !path) return null;
   const isSuspicious = /invoke-expression|iex\s*\(|downloadstring|webclient|base64|encodedcommand|bypass|hidden|noprofile|amsiutils|mimikatz/i.test(scriptText ?? path ?? "");
   return {
-    timestamp: new Date(),
+    // Stamping new Date() discarded the real event time, so a replayed or spooled
+    // backlog looked like it all happened at ingest.
+    timestamp: psTime && !isNaN(new Date(psTime).getTime()) ? new Date(psTime) : new Date(),
     source: "powershell",
     level: isSuspicious ? "error" : eid === "4104" ? "warn" : "info",
     category: "endpoint",
@@ -38378,16 +38632,36 @@ function parseWindowsCredentialAccess(line: string): NormalizedLog | null {
   const isLsass = /lsass/i.test(targetImage ?? line);
   const isSam = /(?:SAM|security\.hive|ntds\.dit)/i.test(line);
   if (eid === "10" && !isLsass) return null;
-  const sourceImg = line.match(/\bSourceImage[=:\s]+([^\s,;]+)/i)?.[1];
-  const grantedAccess = line.match(/\bGrantedAccess[=:\s]+([^\s,;]+)/i)?.[1];
-  const user = line.match(/\b(?:UserName|SubjectUserName|AccountName)[=:\s]+([^\s,;]+)/i)?.[1];
-  const hostname = line.match(/\b(?:Computer|ComputerName)[=:\s]+([^\s,;]+)/i)?.[1];
+  const sourceImg = line.match(/<Data\s+Name=["']SourceImage["']>([^<]+)<\/Data>/i)?.[1]
+    ?? line.match(/\bSourceImage[=:\s]+([^\s,;]+)/i)?.[1];
+  const grantedAccess = line.match(/<Data\s+Name=["']GrantedAccess["']>([^<]+)<\/Data>/i)?.[1]
+    ?? line.match(/\bGrantedAccess[=:\s]+([^\s,;]+)/i)?.[1];
+  const user = line.match(/<Data\s+Name=["'](?:SubjectUserName|TargetUserName)["']>([^<]+)<\/Data>/i)?.[1]
+    ?? line.match(/\b(?:UserName|SubjectUserName|AccountName)[=:\s]+([^\s,;]+)/i)?.[1];
+  const hostname = line.match(/<Computer>([^<]+)<\/Computer>/i)?.[1]
+    ?? line.match(/\b(?:Computer|ComputerName)[=:\s]+([^\s,;]+)/i)?.[1];
+  const credTime = line.match(/<TimeCreated SystemTime=['"]([^'"]+)['"]/)?.[1]
+    ?? line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
+  // 4662 names the extended right by GUID in Properties, and those three GUIDs are
+  // DS-Replication-Get-Changes / -All / -In-Filtered-Set — a domain controller
+  // replication pull, i.e. DCSync. Without surfacing them a 4662 is indistinguishable
+  // from routine directory access and the single highest-fidelity AD credential-theft
+  // detection cannot fire at all.
+  const props = line.match(/<Data\s+Name=["']Properties["']>([\s\S]*?)<\/Data>/i)?.[1]
+    ?? line.match(/\bProperties[=:\s]+([^\s;]+)/i)?.[1];
+  const objectType = line.match(/<Data\s+Name=["']ObjectType["']>([^<]+)<\/Data>/i)?.[1]
+    ?? line.match(/\bObjectType[=:\s]+([^\s,;]+)/i)?.[1];
+  const DCSYNC_GUIDS = /1131f6aa-9c07-11d1-f79f-00c04fc2dcd2|1131f6ad-9c07-11d1-f79f-00c04fc2dcd2|89e95b76-444d-4c62-991a-0facbeda640c/i;
+  const isDcSync = !!props && DCSYNC_GUIDS.test(props);
   return {
-    timestamp: new Date(),
+    timestamp: credTime && !isNaN(new Date(credTime).getTime()) ? new Date(credTime) : new Date(),
     source: hostname ?? "windows-security",
     level: "error",
     category: "credential_access",
-    message: `Windows CredAccess [EID ${eid}]: ${isLsass ? "LSASS access" : isSam ? "SAM access" : "credential access"} source=${sourceImg?.split("\\").pop() ?? "?"} grantedAccess=${grantedAccess ?? "?"} user=${user ?? "?"}`,
+    message: `Windows CredAccess [EID ${eid}]: ${
+      isDcSync ? "DCSYNC directory replication" : isLsass ? "LSASS access" : isSam ? "SAM access" : "credential access"
+    } source=${sourceImg?.split("\\").pop() ?? "?"} grantedAccess=${grantedAccess ?? "?"} user=${user ?? "?"}${
+      objectType ? ` objectType=${objectType}` : ""}${props ? ` properties=${props.slice(0, 120)}` : ""}`,
     user: safeUser(user),
     hostname: hostname,
     rawLine: line,
@@ -39030,7 +39304,7 @@ function parseNtopngSyslog(line: string): NormalizedLog | null {
     message: `ntopng: ${alertType ?? "traffic alert"}${srcIp ? ` from ${srcIp}` : ""}${dstIp ? ` to ${dstIp}` : ""}${proto ? ` [${proto}]` : ""}${info ? ` — ${info}` : ""}`,
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
-    protocol: proto,
+    protocol: safeProto(proto),
     rawLine: line,
     parserUsed: "ntopng-syslog",
   };
@@ -39843,7 +40117,7 @@ function parseTrellixNX(line: string): NormalizedLog | null {
     message: `Trellix NX: ${alertType ?? "alert"} [${severity ?? "?"}] malware=${malware ?? "?"} src=${srcIp ?? "?"} dst=${dstIp ?? "?"} action=${action ?? "?"}`,
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
-    protocol,
+    protocol: safeProto(protocol),
     action,
     rawLine: line,
     parserUsed: "trellix-nx",
@@ -41459,7 +41733,7 @@ function parseOPNsense(line: string): NormalizedLog | null {
     sourceIp: safeIp(/^\d+\.\d+\.\d+\.\d+$/.test(srcIp) ? srcIp : undefined),
     destinationIp: safeIp(/^\d+\.\d+\.\d+\.\d+$/.test(dstIp) ? dstIp : undefined),
     port: safePort(/^\d+$/.test(dstPort) ? parseInt(dstPort) : undefined),
-    protocol: protocol || undefined,
+    protocol: safeProto(protocol || undefined),
     action,
     rawLine: line,
     parserUsed: "opnsense",
@@ -43024,7 +43298,7 @@ function parseJuniperSRXJson(obj: any): NormalizedLog | null {
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(dstPort ? parseInt(String(dstPort), 10) : undefined),
-    protocol: proto,
+    protocol: safeProto(proto),
     action,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseJuniperSRXJson",
@@ -43485,7 +43759,7 @@ function parseAzureFirewallJson(obj: any): NormalizedLog | null {
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(port ? parseInt(String(port), 10) : undefined),
-    protocol,
+    protocol: safeProto(protocol),
     action,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseAzureFirewallJson",
@@ -45952,7 +46226,7 @@ function parseNtopngJson(obj: any): NormalizedLog | null {
     message: `ntopng: ${alertType}${srcIp ? ` from ${srcIp}` : ""}${dstIp ? ` to ${dstIp}` : ""}${proto ? ` [${proto}]` : ""}${info ? ` — ${info}` : ""}`,
     sourceIp: safeIp(srcIp || undefined),
     destinationIp: safeIp(dstIp || undefined),
-    protocol: proto || undefined,
+    protocol: safeProto(proto || undefined),
     rawLine: JSON.stringify(obj),
     parserUsed: "ntopng-json",
   };
@@ -45982,7 +46256,7 @@ function parseArkimeMolochJson(obj: any): NormalizedLog | null {
     sourceIp: safeIp(srcIp || undefined),
     destinationIp: safeIp(dstIp || undefined),
     port: safePort(dstPort || undefined),
-    protocol: proto || undefined,
+    protocol: safeProto(proto || undefined),
     rawLine: JSON.stringify(obj),
     parserUsed: "arkime-json",
   };
@@ -47291,7 +47565,7 @@ function parseTrellixNXJson(obj: any): NormalizedLog | null {
     message: `Trellix NX: ${alertType} [${severity}] malware=${malwareName ?? "?"} src=${srcIp} dst=${dstIp ?? "?"}${action ? ` action=${action}` : ""}`,
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
-    protocol,
+    protocol: safeProto(protocol),
     action,
     rawLine: JSON.stringify(obj),
     parserUsed: "trellix-nx-json",
@@ -48757,7 +49031,7 @@ function parseAWSNetworkFirewallJson(obj: any): NormalizedLog | null {
     message: `[AWS Network Firewall] firewall=${obj.firewall_name} action=${alert.action || ""} sig="${alert.signature || ""}" src=${ev.src_ip || ""} dst=${ev.dest_ip || ""}`,
     sourceIp: safeIp(ev.src_ip),
     destinationIp: safeIp(ev.dest_ip),
-    protocol: ev.proto,
+    protocol: safeProto(ev.proto),
     action: isBlocked ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "aws-network-firewall-json",
@@ -49766,7 +50040,7 @@ function parseStamusNetworks(obj: any): NormalizedLog | null {
     message: `[Stamus] ${obj.alert.signature} src=${obj.src_ip} dst=${obj.dest_ip || ""} sev=${sev}`,
     sourceIp: safeIp(obj.src_ip),
     destinationIp: safeIp(obj.dest_ip),
-    protocol: obj.proto,
+    protocol: safeProto(obj.proto),
     action: "deny",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "stamus",
@@ -50617,7 +50891,7 @@ function parseCiscoMeraki(line: string): NormalizedLog | null {
     message: `[Meraki] ${decision || "flow"} src=${src || ""} dst=${dst || ""} proto=${proto || ""}`,
     sourceIp: safeIp(src),
     destinationIp: safeIp(dst),
-    protocol: proto,
+    protocol: safeProto(proto),
     action: isDeny ? "deny" : "allow",
     rawLine: line,
     parserUsed: "cisco-meraki",
@@ -50642,7 +50916,7 @@ function parseUniFiSyslog(line: string): NormalizedLog | null {
     message: `[UniFi] ${isDrop ? "DROP" : "ACCEPT"} IN=${inIf || ""} src=${src || ""} dst=${dst || ""} proto=${proto || ""}`,
     sourceIp: safeIp(src),
     destinationIp: safeIp(dst),
-    protocol: proto,
+    protocol: safeProto(proto),
     action: isDrop ? "deny" : "allow",
     rawLine: line,
     parserUsed: "unifi",
@@ -51210,7 +51484,7 @@ function parseSophosXG(line: string): NormalizedLog | null {
     sourceIp: safeIp(src),
     destinationIp: safeIp(dst),
     port: safePort(dstPort ? parseInt(dstPort) : undefined),
-    protocol: proto,
+    protocol: safeProto(proto),
     user,
     action: isDeny ? "deny" : "allow",
     rawLine: line,
@@ -51255,7 +51529,7 @@ function parseSophosUTM(line: string): NormalizedLog | null {
     sourceIp: safeIp(src),
     destinationIp: safeIp(dst),
     port: safePort(dstPort),
-    protocol: proto,
+    protocol: safeProto(proto),
     user: safeUser(from),
     action: actionAttr ?? (isDeny ? "deny" : "allow"),
     rawLine: line,
@@ -51290,7 +51564,7 @@ function parseCheckPointSyslog(line: string): NormalizedLog | null {
     sourceIp: safeIp(src),
     destinationIp: safeIp(dst),
     port: safePort(svcPort ? parseInt(svcPort) : undefined),
-    protocol: proto,
+    protocol: safeProto(proto),
     user,
     action: isDeny ? "deny" : "allow",
     rawLine: line,
@@ -51779,7 +52053,7 @@ function parsePingFederate(obj: any): NormalizedLog | null {
     sourceIp: safeIp(obj.ip || obj.ip_address || obj.client_ip),
     action: isFailure ? "deny" : "allow",
     user: safeUser(obj.subject),
-    protocol: obj.protocol || obj.authn_protocol,
+    protocol: safeProto(obj.protocol || obj.authn_protocol),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "pingfederate",
   };
@@ -51844,7 +52118,7 @@ function parseAzureFirewall(obj: any): NormalizedLog | null {
     sourceIp: safeIp(p.SourceIP),
     destinationIp: safeIp(p.DestinationIP),
     port: safePort(p.DestinationPort ? parseInt(p.DestinationPort) : undefined),
-    protocol: p.Protocol,
+    protocol: safeProto(p.Protocol),
     action: (p.Action || p.action || "").toLowerCase(),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "azure-firewall",
@@ -51923,7 +52197,7 @@ function parseClaroty(obj: any): NormalizedLog | null {
     message: `[${sev}] ${obj.description.substring(0, 200)}`,
     sourceIp: safeIp(obj.src_ip),
     destinationIp: safeIp(obj.dst_ip),
-    protocol: obj.protocol,
+    protocol: safeProto(obj.protocol),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "claroty",
   };
@@ -51945,7 +52219,7 @@ function parseNozomi(obj: any): NormalizedLog | null {
     message: `[${sev}] ${obj.name} src=${obj.src?.ip || ""} dst=${obj.dst?.ip || ""} proto=${obj.protocol || ""}`,
     sourceIp: safeIp(obj.src?.ip),
     destinationIp: safeIp(obj.dst?.ip),
-    protocol: obj.protocol,
+    protocol: safeProto(obj.protocol),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "nozomi",
   };
@@ -52052,7 +52326,7 @@ function parseKongGateway(obj: any): NormalizedLog | null {
     category: "webserver",
     message: `${obj.request.method || "GET"} ${obj.request.url} → ${status} service=${obj.service.name}`,
     sourceIp: safeIp(obj.client_ip),
-    protocol: "HTTP",
+    protocol: "http",
     action: status >= 400 ? "deny" : "allow",
     user: safeUser(obj.authenticated_entity?.id),
     rawLine: JSON.stringify(obj).substring(0, 500),
@@ -52219,7 +52493,7 @@ function parseIllumio(obj: any): NormalizedLog | null {
     message: `${obj.event_type} src=${obj.src?.ip || ""} dst=${obj.dst?.ip || ""} proto=${obj.network_traffic?.proto || ""}`,
     sourceIp: safeIp(obj.src?.ip),
     destinationIp: safeIp(obj.dst?.ip),
-    protocol: obj.network_traffic?.proto,
+    protocol: safeProto(obj.network_traffic?.proto),
     action: obj.action || (isBlocked ? "deny" : "allow"),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "illumio",
@@ -52266,7 +52540,7 @@ function parseCorelight(obj: any): NormalizedLog | null {
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(obj.id?.resp_p || obj["id.resp_p"] || obj.p),
-    protocol: obj.proto,
+    protocol: safeProto(obj.proto),
     // conn records: conn_state (SF/REJ/…) is the connection outcome;
     // notice records list the responses taken in actions[].
     action: obj.conn_state
@@ -52337,7 +52611,7 @@ function parseStamus(obj: any): NormalizedLog | null {
     sourceIp: safeIp(obj.src_ip),
     destinationIp: safeIp(obj.dest_ip),
     port: safePort(obj.dest_port),
-    protocol: obj.proto,
+    protocol: safeProto(obj.proto),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "stamus",
   };
@@ -52981,7 +53255,7 @@ function parseNetflowJson(obj: any): NormalizedLog | null {
     // universe shape sweep flags because a NaN port poisons range queries and
     // the CH writer's UInt16 column downstream.
     port: safePort(obj.dst_port),
-    protocol: protoName,
+    protocol: safeProto(protoName),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "netflow-json",
   };
@@ -53378,7 +53652,7 @@ function parseElasticECS(obj: any): NormalizedLog | null {
     sourceIp: safeIp(src?.ip),
     destinationIp: safeIp(dst?.ip),
     port: safePort(typeof dst?.port === "number" ? dst.port : undefined),
-    protocol: net?.transport ?? net?.protocol,
+    protocol: safeProto(net?.transport ?? net?.protocol),
     user: safeUser(user?.name ?? user?.email),
     hostname: host?.name ?? host?.hostname,
     action: action || undefined,
@@ -53877,7 +54151,7 @@ function parseBarracudaWebGateway(obj: any): NormalizedLog | null {
     sourceIp: safeIp(obj.src_ip),
     destinationIp: safeIp(obj.dst_ip),
     port: safePort(obj.dst_port),
-    protocol: obj.protocol,
+    protocol: safeProto(obj.protocol),
     user: safeUser(obj.user),
     action: obj.action,
     rawLine: JSON.stringify(obj).substring(0, 500),
@@ -53903,7 +54177,7 @@ function parseSnort3Alert(obj: any): NormalizedLog | null {
     sourceIp: safeIp(obj.src_addr || String(obj.src_ap || "").split(":")[0]),
     destinationIp: safeIp(obj.dst_addr || String(obj.dst_ap || "").split(":")[0]),
     port: safePort(obj.dst_port ?? obj.src_port),
-    protocol: obj.proto,
+    protocol: safeProto(obj.proto),
     action: obj.action,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "snort3",
@@ -53957,7 +54231,7 @@ function parseCaddyAccess(obj: any): NormalizedLog | null {
     message: `${req.method || "GET"} ${req.host || ""}${req.uri || ""} → ${status}`,
     sourceIp: safeIp(req.remote_ip || req.client_ip),
     port: safePort(req.remote_port),
-    protocol: req.proto,
+    protocol: safeProto(req.proto),
     action: status >= 400 ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "caddy",
@@ -57520,7 +57794,7 @@ function parseJSON(line: string): NormalizedLog | null {
       sourceIp: safeIp(_str(obj.source_ip) || _str(obj.src_ip) || _str(obj.src) || _str(obj.client_ip) || _str(obj.remote_addr) || _str(obj.ClientIP) || _str(obj.clientIP) || _str(obj.remotehost) || _str(obj.remote_host) || _str(obj.sourceIPAddress) || _str(obj.SourceIP) || _str(obj.ip) || _str(obj.ipAddress) || _str(obj.callerIpAddress) || _str(obj.callerIp) || _str(obj.srcaddr) || _str(obj.aip) || _str(obj.x_forwarded_for) || _str(obj.reqEndUserIP) || _str(obj.PROXY_HOST) || _nestedSrcIp),
       destinationIp: safeIp(_str(obj.dest_ip) || _str(obj.dst_ip) || _str(obj.destination_ip) || _nestedDstIp),
       port: safePort(typeof obj.port === "number" ? obj.port : safePort(obj.port ?? obj.dst_port ?? obj.dest_port)),
-      protocol: _str(obj.protocol) || _str(obj.proto),
+      protocol: safeProto(_str(obj.protocol) || _str(obj.proto)),
       action: _str(obj.action) || _str(obj.event_action) || _str(_nestedAction),
       user: safeUser(_str(obj.user) || _str(obj.username) || _str(obj.user_name) || _str(obj.UserName) || _str(_nestedUser)),
       hostname: _str(obj.hostname) || _str(obj.host) || _str(obj.computer) || _str(obj.MachineName),
@@ -58458,7 +58732,7 @@ function parseRadwareDefenseProB205Json(line: string): NormalizedLog | null {
       message: obj.attack_name || obj.protection_name || obj.description || "",
       sourceIp: safeIp(obj.src_ip || obj.source_address),
       destinationIp: safeIp(obj.dst_ip || obj.destination_address),
-      protocol: obj.protocol,
+      protocol: safeProto(obj.protocol),
       hostname: obj.defensepro_device || obj.hostname,
       rawLine: line,
       parserUsed: "parseRadwareDefenseProB205Json",
@@ -58500,7 +58774,7 @@ function parseA10NetworksB205Json(line: string): NormalizedLog | null {
       message: obj.ddos_event || obj.slb_event || obj.message || "",
       sourceIp: safeIp(obj.src_ip || obj.source),
       destinationIp: safeIp(obj.dst_ip || obj.dest),
-      protocol: obj.protocol,
+      protocol: safeProto(obj.protocol),
       hostname: obj.a10_device || obj.hostname,
       rawLine: line,
       parserUsed: "parseA10NetworksB205Json",
@@ -58548,7 +58822,7 @@ function parseF5AFMB205Json(line: string): NormalizedLog | null {
       sourceIp: safeIp(obj.src_ip || obj.src_addr),
       destinationIp: safeIp(obj.dest_ip || obj.dst_addr),
       port: safePort(obj.dest_port ?? obj.dst_port),
-      protocol: obj.ip_protocol || obj.protocol,
+      protocol: safeProto(obj.ip_protocol || obj.protocol),
       hostname: obj.f5_device_name || obj.hostname,
       rawLine: line,
       parserUsed: "parseF5AFMB205Json",
@@ -76887,7 +77161,7 @@ function parseAWSVPCFlowLogsJson(line: string): NormalizedLog | null {
       sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.srcaddr),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip || obj.dstaddr),
       port: safePort(obj.port || obj.dstport),
-      protocol: obj.protocol,
+      protocol: safeProto(obj.protocol),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host || obj.interface_id,
       rawLine: line,
@@ -76931,7 +77205,7 @@ function parseAzureNSGFlowLogsJson(line: string): NormalizedLog | null {
       sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.sourceAddress),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip || obj.destinationAddress),
       port: safePort(obj.port || obj.destinationPort),
-      protocol: obj.protocol,
+      protocol: safeProto(obj.protocol),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host || obj.resourceId,
       rawLine: line,
@@ -76975,7 +77249,7 @@ function parseGCPVPCFlowLogsJson(line: string): NormalizedLog | null {
       sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.connection?.src_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip || obj.connection?.dest_ip),
       port: safePort(obj.port || obj.connection?.dest_port),
-      protocol: obj.protocol || obj.connection?.protocol,
+      protocol: safeProto(obj.protocol || obj.connection?.protocol),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host || obj.src_instance?.vm_name,
       rawLine: line,
@@ -77019,7 +77293,7 @@ function parseAWSNetworkFirewallB295Json(line: string): NormalizedLog | null {
       sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.event?.src_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip || obj.event?.dest_ip),
       port: safePort(obj.port || obj.event?.dest_port),
-      protocol: obj.protocol || obj.event?.proto,
+      protocol: safeProto(obj.protocol || obj.event?.proto),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host || obj.firewall_name,
       rawLine: line,
@@ -77063,7 +77337,7 @@ function parseAzureFirewallB295Json(line: string): NormalizedLog | null {
       sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.SourceIP),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip || obj.DestinationIP),
       port: safePort(obj.port || obj.DestinationPort),
-      protocol: obj.protocol || obj.Protocol,
+      protocol: safeProto(obj.protocol || obj.Protocol),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host || obj.resourceId,
       rawLine: line,
@@ -77941,7 +78215,7 @@ function parseSuricataIDSAuditJson(line: string): NormalizedLog | null {
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       port: safePort(obj.port || obj.dest_port),
-      protocol: obj.protocol || obj.proto,
+      protocol: safeProto(obj.protocol || obj.proto),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
       rawLine: line,
@@ -77985,7 +78259,7 @@ function parseZeekBroAuditJson(line: string): NormalizedLog | null {
       sourceIp: safeIp(obj.src_ip || obj.source_ip || obj["id.orig_h"]),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip || obj["id.resp_h"]),
       port: safePort(obj.port || obj["id.resp_p"]),
-      protocol: obj.protocol || obj.proto,
+      protocol: safeProto(obj.protocol || obj.proto),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
       rawLine: line,
@@ -99403,7 +99677,7 @@ function _parseCsvRowWithHeader(row: string, header: string[], rawLine: string):
     user: safeUser(get("user")),
     action,
     port: safePort(get("port")),
-    protocol: get("protocol"),
+    protocol: safeProto(get("protocol")),
     hostname: get("hostname"),
     rawLine,
     parserUsed: "csv-header",

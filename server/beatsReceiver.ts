@@ -81,6 +81,7 @@ import { readFileSync } from "fs";
 import { createHash, randomUUID, timingSafeEqual } from "crypto";
 import { createChildLogger } from "./logger";
 import { storage } from "./storage";
+import { batchLogWriter } from "./batchLogWriter";
 import { lookupSourceConfig, startSourceConfigCache } from "./sourceConfigCache";
 import { resolveCertPaths } from "./tlsCert";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
@@ -113,6 +114,22 @@ const MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
  *  header, otherwise a legitimate maximum-size compressed frame could never be
  *  assembled across chunks and we would disconnect a well-behaved shipper. */
 const MAX_CONN_BUFFER = MAX_COMPRESSED_BYTES + 8 * 1024 * 1024;
+/**
+ * Frame-assembly memory summed across EVERY connection.
+ *
+ * MAX_CONN_BUFFER alone is a per-connection limit, and the connection caps are
+ * generous by design (2000 global / 64 per IP), so the per-connection bound
+ * multiplies out to ~48 GiB of legal heap on a listener that accepts
+ * unauthenticated TCP by default. Nothing has to be malformed to get there:
+ * 2000 peers each half-way through a large compressed frame is enough. This is
+ * the ceiling that actually protects the process; a connection that would push
+ * the total over it is closed (without an ack, so its batch is replayed) rather
+ * than served.
+ */
+const MAX_TOTAL_BUFFER = Math.max(
+  MAX_CONN_BUFFER,
+  (parseInt(process.env.BEATS_MAX_TOTAL_BUFFER_MB ?? "", 10) || 512) * 1024 * 1024,
+);
 /** Largest single JSON document / KV value. */
 const MAX_EVENT_BYTES = 16 * 1024 * 1024;
 /** Cap on the announced window. libbeat never exceeds a few thousand. */
@@ -123,8 +140,40 @@ const MAX_KV_KEY_BYTES = 4096;
 /** A decompressed stream of minimal frames could otherwise yield millions of
  *  events from one 16 MB frame; bound what a single parse round may produce. */
 const MAX_EVENTS_PER_PARSE = 200_000;
-/** 'C' inside 'C' is not a thing libbeat does; allow one nesting level only. */
-const MAX_FRAME_NESTING = 2;
+/**
+ * Frame and batch caps for ONE parse round.
+ *
+ * MAX_EVENTS_PER_PARSE alone does not bound this parser, because the cheapest
+ * frames carry no events at all. A 'W' frame is six bytes and a 64 MiB inflated
+ * payload therefore holds ~11 million of them — and every one allocates a fresh
+ * ParsedBatch ({events: [], window, version}) that MAX_EVENTS_PER_PARSE never
+ * sees, because ctx.totalEvents stays at zero the whole time. Sixty-four MiB of
+ * repeated `32 57 00 00 00 01` compresses to roughly two kilobytes, so a single
+ * small 'C' frame from an unauthenticated peer turns into a multi-gigabyte heap
+ * of empty batch objects. The same shape holds for 'A' frames (six bytes, no
+ * event, no allocation but ~11M loop iterations). Bound the frame count and the
+ * batch count directly; a real shipper sends a handful of windows and at most a
+ * few thousand frames per TCP read.
+ */
+const MAX_FRAMES_PER_PARSE = 250_000;
+const MAX_BATCHES_PER_PARSE = 4_096;
+/**
+ * Total v1 'D' key/value pairs one parse round may materialize. MAX_KV_PAIRS
+ * bounds a single frame; without a round-level budget a 64 MiB inflated buffer
+ * can still hold ~2,000 maximal 'D' frames and mint ~8 million object
+ * properties from a payload that compressed to a few kilobytes.
+ */
+const MAX_KV_PAIRS_PER_PARSE = 200_000;
+/**
+ * 'C' inside 'C' is not a thing libbeat (or go-lumber) does — the window frame
+ * is sent uncompressed and the data frames live inside exactly one 'C'. Allowing
+ * a second level is a decompression-amplification chain: each nesting level may
+ * inflate to MAX_DECOMPRESSED_BYTES, and one 64 MiB inflated buffer can hold
+ * thousands of further 'C' frames, so 16 MiB on the wire becomes terabytes of
+ * synchronous inflate work. Depth 1 means "the top-level stream may contain
+ * compressed frames; their contents may not".
+ */
+const MAX_FRAME_NESTING = 1;
 /** Chunk size handed to processIngestedLogs, with a setImmediate yield between
  *  chunks — the same courtesy the HTTP ingest path pays the event loop. */
 const PIPELINE_BATCH = 2_000;
@@ -152,11 +201,20 @@ export const beatsStats = {
   connectionsTotal: 0,
   connectionsActive: 0,
   connectionsRejected: 0, // over the global/per-IP cap
+  /** Closed because the SUM of all connections' frame-assembly buffers hit
+   *  MAX_TOTAL_BUFFER. Unacked, so nothing is lost — but it means the listener
+   *  is memory-bound and the operator should see it. */
+  bufferPressureDisconnects: 0,
   framesParsed: 0,
   compressedFrames: 0,
   eventsReceived: 0,
   eventsAccepted: 0,
   eventsDropped: 0, // dropped by the gate (policy), not lost
+  /** Events the batch writer could NOT hold (lane full, spool off). These are the
+   *  only real losses on this path, and they are never acked — the batch is
+   *  refused so the shipper replays it. An operator seeing this climb needs
+   *  INGEST_SPOOL_ENABLED=true or more ingest capacity, and should be told so. */
+  eventsLostToBackpressure: 0,
   malformedEvents: 0, // JSON that didn't parse — ingested as raw text, never discarded
   acksSent: 0,
   protocolErrors: 0,
@@ -222,16 +280,35 @@ interface ParseCtx {
    *  client isn't handed a v2 ack it will not recognize. */
   version: number;
   depth: number;
+  /** Frames decoded in this round (INCLUDING zero-event frames — see
+   *  MAX_FRAMES_PER_PARSE, which is the bound MAX_EVENTS_PER_PARSE cannot give). */
+  frames: number;
+  /** v1 'D' key/value pairs materialized in this round. */
+  kvPairs: number;
+}
+
+function newParseCtx(version: number): ParseCtx {
+  return { batches: [], current: null, totalEvents: 0, version, depth: 0, frames: 0, kvPairs: 0 };
+}
+
+/** Open a new ack batch, refusing to mint an unbounded number of them. */
+function openBatch(ctx: ParseCtx, window: number, version: number): ParsedBatch {
+  if (ctx.batches.length >= MAX_BATCHES_PER_PARSE) {
+    throw new BeatsProtocolError(
+      `frame stream opened more than ${MAX_BATCHES_PER_PARSE} windows in one parse round`,
+    );
+  }
+  const b: ParsedBatch = { events: [], window, version };
+  ctx.batches.push(b);
+  ctx.current = b;
+  return b;
 }
 
 /** Append to the open batch, opening an implicit one for peers that send data
  *  frames without a preceding window frame (legacy v1 shippers do this). */
 function pushEvent(ctx: ParseCtx, ev: PendingEvent): void {
-  if (!ctx.current) {
-    ctx.current = { events: [], window: 0, version: ctx.version };
-    ctx.batches.push(ctx.current);
-  }
-  ctx.current.events.push(ev);
+  if (!ctx.current) openBatch(ctx, 0, ctx.version);
+  ctx.current!.events.push(ev);
   ctx.totalEvents++;
 }
 
@@ -248,6 +325,7 @@ function pushEvent(ctx: ParseCtx, ev: PendingEvent): void {
 function parseDataFrameBody(
   buf: Buffer,
   start: number,
+  ctx: ParseCtx,
 ): { seq: number; doc: Record<string, unknown>; end: number } | null {
   if (buf.length - start < 8) return null;
   const seq = buf.readUInt32BE(start);
@@ -255,8 +333,20 @@ function parseDataFrameBody(
   if (pairCount > MAX_KV_PAIRS) {
     throw new BeatsProtocolError(`'D' frame declares ${pairCount} key/value pairs (cap ${MAX_KV_PAIRS})`);
   }
+  if (ctx.kvPairs + pairCount > MAX_KV_PAIRS_PER_PARSE) {
+    throw new BeatsProtocolError(
+      `'D' frames declared more than ${MAX_KV_PAIRS_PER_PARSE} key/value pairs in one parse round`,
+    );
+  }
   let p = start + 8;
-  const doc: Record<string, unknown> = {};
+  // Null-prototype: the keys come straight off the wire, so `__proto__`,
+  // `constructor` and friends must land as ordinary own properties instead of
+  // hitting Object.prototype's accessors — where `__proto__` assignment is
+  // silently swallowed (the field would vanish from the stored event with no
+  // error) and every other inherited name shadows something downstream code may
+  // read. The result is JSON-serialized into rawPayload, so a null prototype
+  // costs nothing.
+  const doc: Record<string, unknown> = Object.create(null);
   for (let i = 0; i < pairCount; i++) {
     if (buf.length - p < 4) return null;
     const klen = buf.readUInt32BE(p);
@@ -276,6 +366,7 @@ function parseDataFrameBody(
     doc[key] = buf.toString("utf8", p + 4, p + 4 + vlen);
     p = p + 4 + vlen;
   }
+  ctx.kvPairs += pairCount;
   return { seq, doc, end: p };
 }
 
@@ -303,6 +394,16 @@ function parseFrames(buf: Buffer, ctx: ParseCtx, nested: boolean): number {
       break;
     }
 
+    // Counted BEFORE the frame is decoded, and counted for every frame type —
+    // including the zero-event 'W'/'A' frames that MAX_EVENTS_PER_PARSE is blind
+    // to. Without this a few kilobytes of DEFLATE expands into millions of
+    // iterations and batch objects (see MAX_FRAMES_PER_PARSE).
+    if (++ctx.frames > MAX_FRAMES_PER_PARSE) {
+      throw new BeatsProtocolError(
+        `frame stream contained more than ${MAX_FRAMES_PER_PARSE} frames in one parse round`,
+      );
+    }
+
     const ver = buf[off];
     const type = buf[off + 1];
     if (ver !== VER_1 && ver !== VER_2) {
@@ -328,8 +429,7 @@ function parseFrames(buf: Buffer, ctx: ParseCtx, nested: boolean): number {
         // partial ack is legal and is exactly how Logstash keeps a slow pipeline
         // from tripping the client's ack timeout — but we never merge it with the
         // previous window.
-        ctx.current = { events: [], window: w, version: ver };
-        ctx.batches.push(ctx.current);
+        openBatch(ctx, w, ver);
         beatsStats.framesParsed++;
         off = body + 4;
         break;
@@ -397,7 +497,7 @@ function parseFrames(buf: Buffer, ctx: ParseCtx, nested: boolean): number {
       }
 
       case FRAME_DATA: {
-        const parsed = parseDataFrameBody(buf, body);
+        const parsed = parseDataFrameBody(buf, body, ctx);
         if (parsed === null) {
           if (nested) throw new BeatsProtocolError("truncated 'D' frame inside a compressed payload");
           break frames;
@@ -727,9 +827,13 @@ export function beatsDocToLog(doc: Record<string, unknown>, peerIp: string): Ing
     // IS the event. Serializing it keeps the data searchable instead of storing
     // an empty row that looks like ingest succeeded but shows nothing.
     try {
-      message = JSON.stringify(doc);
+      message = JSON.stringify(doc) ?? "";
     } catch {
-      message = String(doc);
+      // NOT String(doc): a v1 'D' document has a null prototype (see
+      // parseDataFrameBody), and String() on a null-prototype object throws
+      // "Cannot convert object to primitive value" — turning an unserializable
+      // document into a thrown error that kills the whole connection's batch.
+      message = `[unserializable beats document: ${Object.keys(doc).slice(0, 20).join(",")}]`;
     }
   }
   if (message.length > MAX_MESSAGE_CHARS) message = message.slice(0, MAX_MESSAGE_CHARS) + "…[truncated]";
@@ -818,6 +922,21 @@ const _connsPerIp = new Map<string, number>();
 let _server: net.Server | tls.Server | null = null;
 const _sockets = new Set<net.Socket>();
 
+/** Sum of every connection's frame-assembly buffer (see MAX_TOTAL_BUFFER). */
+let _bufferedBytes = 0;
+
+/** Single writer for st.buf so the global accounting can never drift out of sync
+ *  with the buffers it is supposed to be measuring. */
+function setConnBuffer(st: ConnState, next: Buffer): void {
+  _bufferedBytes += next.length - st.buf.length;
+  // A negative total can only come from double-releasing a connection (e.g. a
+  // 'close' after stopBeatsReceiver already tore the socket down). Clamp rather
+  // than carry a negative baseline forward, which would quietly RAISE the
+  // effective cap for every connection that follows.
+  if (_bufferedBytes < 0) _bufferedBytes = 0;
+  st.buf = next;
+}
+
 function acquireIpSlot(ip: string): boolean {
   const c = (_connsPerIp.get(ip) ?? 0) + 1;
   if (c > MAX_CONNS_PER_IP) return false;
@@ -829,6 +948,23 @@ function releaseIpSlot(ip: string): void {
   const c = (_connsPerIp.get(ip) ?? 1) - 1;
   if (c <= 0) _connsPerIp.delete(ip);
   else _connsPerIp.set(ip, c);
+}
+
+/**
+ * Events the batch writer has irrecoverably lost so far on this worker. Used as
+ * a before/after sample around processIngestedLogs to tell a gate policy drop
+ * (fine, ack it) from a saturation drop (NOT held, must not be acked).
+ */
+function writerLossCounter(): number {
+  try {
+    const s = batchLogWriter.getStats();
+    return (s.totalDropped ?? 0) + (s.spoolDroppedDiskFull ?? 0);
+  } catch {
+    // If the writer can't report, assume no loss rather than refusing every ack
+    // — a stuck shipper is its own outage. The throw path above still covers
+    // every case where the pipeline itself fails.
+    return 0;
+  }
 }
 
 /**
@@ -867,9 +1003,33 @@ async function deliverBatch(st: ConnState, socket: net.Socket, batch: ParsedBatc
 
   for (let i = 0; i < logs.length; i += PIPELINE_BATCH) {
     const chunk = logs.slice(i, i + PIPELINE_BATCH);
+    // processIngestedLogs' `dropped` conflates two very different outcomes: a
+    // gate POLICY drop (the operator asked for that event to be discarded — a
+    // normal result that must still be acked, or the shipper resends it forever)
+    // and a batch-writer SATURATION drop (the ingest lane was full and the
+    // durable spool is off, so the event was NOT held — processIngestedLogs'
+    // own comment says the caller must let the source retry). Acking the second
+    // case is the exact silent-loss bug the ACK contract exists to prevent:
+    // Filebeat advances its registry and the file rotates away underneath us.
+    // The writer's global totalDropped/spoolDroppedDiskFull counters are the only
+    // signal that separates them, so sample them across the call and treat "our
+    // chunk reported drops AND the writer's loss counter moved" as a failure.
+    // The counters are process-wide, so a concurrent surface's drop can make us
+    // refuse an ack we could have sent — that costs a replay (duplicates are
+    // deduplicated by id on the write path and are in any case what at-least-once
+    // means), whereas the inverse costs the events.
+    const before = writerLossCounter();
     const result = await processIngestedLogs(chunk, st.tenantId, randomUUID(), "beats");
+    const lost = writerLossCounter() - before;
     beatsStats.eventsAccepted += result.accepted;
     beatsStats.eventsDropped += result.dropped;
+    if (result.dropped > 0 && lost > 0) {
+      beatsStats.eventsLostToBackpressure += Math.min(result.dropped, lost);
+      throw new Error(
+        `ingest lane saturated: ${Math.min(result.dropped, lost)} of ${chunk.length} event(s) were not held ` +
+          `(batch writer dropped them and INGEST_SPOOL_ENABLED is not on). Refusing to ACK so the shipper replays.`,
+      );
+    }
     if (i + PIPELINE_BATCH < logs.length) {
       // Yield between chunks so a 200k-event window can't monopolize the loop —
       // the same courtesy the HTTP ingest path pays.
@@ -965,7 +1125,7 @@ function handleConnection(socket: net.Socket): void {
   socket.on("data", (chunk: Buffer) => {
     if (st.closed) return;
     beatsStats.bytesIn += chunk.length;
-    st.buf = st.buf.length === 0 ? chunk : Buffer.concat([st.buf, chunk]);
+    setConnBuffer(st, st.buf.length === 0 ? chunk : Buffer.concat([st.buf, chunk]));
 
     if (st.buf.length > MAX_CONN_BUFFER) {
       // A client that never completes a frame (slow-loris, or a corrupt length
@@ -975,6 +1135,21 @@ function handleConnection(socket: net.Socket): void {
       beatsStats.protocolErrors++;
       log.warn(
         `[Beats] ${peerIp} exceeded the ${MAX_CONN_BUFFER}-byte frame-assembly buffer without completing a frame — closing`,
+      );
+      st.closed = true;
+      socket.destroy();
+      return;
+    }
+
+    if (_bufferedBytes > MAX_TOTAL_BUFFER) {
+      // Every connection is individually within its limit; collectively they are
+      // not. Shed the connection that crossed the line — it has not been acked,
+      // so libbeat still owns the batch and replays it once we have room.
+      beatsStats.bufferPressureDisconnects++;
+      log.warn(
+        `[Beats] total frame-assembly buffer across ${_sockets.size} connection(s) reached ${_bufferedBytes} bytes ` +
+          `(cap ${MAX_TOTAL_BUFFER}) — closing ${peerIp} unacked; it will replay. ` +
+          `Raise BEATS_MAX_TOTAL_BUFFER_MB or lower BEATS_MAX_CONNS if this is steady state.`,
       );
       st.closed = true;
       socket.destroy();
@@ -992,7 +1167,7 @@ function handleConnection(socket: net.Socket): void {
     // partial ack, which every lumberjack client handles), the second with the
     // rest. What must never happen is the reverse — two windows collapsed into
     // one ack — which is why 'W' always opens a new batch.
-    const ctx: ParseCtx = { batches: [], current: null, totalEvents: 0, version: st.version, depth: 0 };
+    const ctx = newParseCtx(st.version);
     let consumed = 0;
     try {
       consumed = parseFrames(st.buf, ctx, false);
@@ -1010,8 +1185,8 @@ function handleConnection(socket: net.Socket): void {
     // the entire (up to 24 MB) assembly buffer alive for the sake of a few
     // trailing bytes, so a long-lived connection retains one full buffer per
     // partial frame. The tail is small; the copy is not the hot path.
-    if (consumed >= st.buf.length) st.buf = EMPTY_BUFFER;
-    else if (consumed > 0) st.buf = Buffer.from(st.buf.subarray(consumed));
+    if (consumed >= st.buf.length) setConnBuffer(st, EMPTY_BUFFER);
+    else if (consumed > 0) setConnBuffer(st, Buffer.from(st.buf.subarray(consumed)));
 
     if (ctx.totalEvents > 0) {
       beatsStats.eventsReceived += ctx.totalEvents;
@@ -1033,6 +1208,10 @@ function handleConnection(socket: net.Socket): void {
 
   socket.on("close", () => {
     st.closed = true;
+    // Release this connection's share of the global frame-assembly budget. Missing
+    // this leaks the budget on every disconnect until the listener refuses every
+    // new connection — a slow, self-inflicted outage.
+    setConnBuffer(st, EMPTY_BUFFER);
     // Anything still queued was never acked, so the shipper still owns it and
     // will replay it on reconnect. Dropping it here loses nothing.
     if (st.queue.length > 0) {
@@ -1196,7 +1375,7 @@ export function _parseFramesForTest(buf: Buffer): {
   version: number;
   windowSize: number;
 } {
-  const ctx: ParseCtx = { batches: [], current: null, totalEvents: 0, version: VER_2, depth: 0 };
+  const ctx = newParseCtx(VER_2);
   const consumed = parseFrames(buf, ctx, false);
   const events = ctx.batches.flatMap((b) => b.events);
   return { events, batches: ctx.batches, consumed, version: ctx.version, windowSize: ctx.current?.window ?? 0 };

@@ -366,7 +366,10 @@ function expandIpv6(ip: string): string | null {
 export function canonicalIp(raw: string): string | null {
   const s = String(raw ?? "").trim().replace(/^\[|\]$/g, "");
   const kind = isIP(s.split("%")[0]);
-  if (kind === 4) return s;
+  // Strip the zone id here too: returning "1.2.3.4%eth0" verbatim would hand a
+  // non-address string to every equality check downstream (siemOwnAddresses,
+  // addressVerdict), so a scoped literal could dodge a guard by never matching.
+  if (kind === 4) return s.split("%")[0];
   if (kind !== 6) return null;
   const exp = expandIpv6(s);
   if (!exp) return null;
@@ -379,10 +382,72 @@ export function canonicalIp(raw: string): string | null {
   return exp;
 }
 
+/**
+ * The form we put ON THE WIRE and show to humans: RFC 5952 compressed for IPv6
+ * ("2001:db8::1"), unchanged for IPv4.
+ *
+ * canonicalIp deliberately EXPANDS IPv6 so string equality is sound internally,
+ * but that expanded form must not be what we send to a device. Every appliance
+ * here normalizes an address on ingest and hands back its own compressed form,
+ * so sending the 39-character expanded literal made two things go wrong:
+ * OPNsense's alias_util list is filtered server-side by `searchPhrase`, and the
+ * expanded string matches no row the device will ever return (a successful add
+ * then read back as "not present" → a truthful block reported as a failure);
+ * and FortiGate object names embedded the expanded form, so an unblock issued
+ * after any change in representation would look for a name that is not there.
+ */
+export function compactIp(raw: string): string {
+  const c = canonicalIp(raw);
+  if (!c) return String(raw ?? "").trim();
+  if (isIP(c) === 4) return c;
+  const groups = c.split(":").map((g) => g.replace(/^0+(?=[0-9a-f])/, ""));
+  // Longest run of all-zero groups (>= 2) collapses to "::" — first run wins on
+  // a tie, which is what RFC 5952 requires.
+  let bestStart = -1, bestLen = 0, curStart = -1, curLen = 0;
+  for (let i = 0; i < groups.length; i++) {
+    if (groups[i] === "0") {
+      if (curStart < 0) { curStart = i; curLen = 1; } else { curLen++; }
+      if (curLen > bestLen) { bestLen = curLen; bestStart = curStart; }
+    } else {
+      curStart = -1; curLen = 0;
+    }
+  }
+  if (bestLen < 2) return groups.join(":");
+  return `${groups.slice(0, bestStart).join(":")}::${groups.slice(bestStart + bestLen).join(":")}`;
+}
+
+/**
+ * Address equality as the DEVICE means it, not as JavaScript means it.
+ *
+ * Every vendor read-back compares what we asked for against what the appliance
+ * says it stored, and appliances re-render addresses: "2001:0db8:...:0001" comes
+ * back as "2001:db8::1", and pf tables render a host entry as "203.0.113.5/32".
+ * A raw === compare therefore produced two distinct wrong answers, and the
+ * unblock one is a FALSE SUCCESS rather than a false failure: `has` computed
+ * false for an IPv6 address that IS in the group, so the connector returned
+ * effected:true with "was not a member — already unblocked" while the address
+ * stayed blocked on the perimeter. That is precisely the lie this module exists
+ * to prevent, so all membership tests go through here.
+ */
+function sameIp(a: unknown, b: unknown): boolean {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const strip = (s: string) => s.trim().replace(/^\[|\]$/g, "").replace(/\/(?:32|128)$/, "");
+  const x = strip(a), y = strip(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  const cx = canonicalIp(x), cy = canonicalIp(y);
+  return cx !== null && cy !== null && cx === cy;
+}
+
 function isPrivateTarget(ip: string): boolean {
   // Reuse the guard's own definition so "private" means one thing in this
   // process. isPrivateHost also covers CGNAT, ULA and link-local.
-  return isPrivateHost(ip);
+  //
+  // Both spellings are tested because lib/ssrfGuard matches on the COMPRESSED
+  // textual form while canonicalIp expands IPv6: "::" canonicalizes to
+  // "0000:…:0000", which isPrivateHost does not recognise, so an expanded-only
+  // test would classify it as a public routable target.
+  return isPrivateHost(ip) || isPrivateHost(compactIp(ip));
 }
 
 /** This host's own addresses + the SIEM manager address, canonicalized. */
@@ -608,15 +673,34 @@ function needsLocalTransport(cfg: FirewallConnector): boolean {
  * The global guard itself is never weakened: this decision is scoped to one
  * request on one connector.
  */
+const V6_UNSPECIFIED = "0000:0000:0000:0000:0000:0000:0000:0000";
+const V6_LOOPBACK = "0000:0000:0000:0000:0000:0000:0000:0001";
+
 function addressVerdict(cfg: FirewallConnector, addr: string): { allowed: boolean; reason?: string } {
-  const ip = canonicalIp(addr) ?? addr;
-  if (isMetadataHost(ip)) {
+  // BOTH forms are tested against the shared guard, and that is load-bearing, not
+  // belt-and-braces. lib/ssrfGuard's predicates are written against the COMPRESSED
+  // textual forms ("::", "::1", "::ffff:…"), while canonicalIp deliberately EXPANDS
+  // IPv6 — so feeding it only the canonical form silently disarmed those checks.
+  // `http://[::]/` was the live bypass: isPrivateHost("0000:…:0000") is false, the
+  // explicit loopback line below only listed ::1, and "::" is an IP literal so the
+  // connect-time lookup never fires to catch it — an allow_private_ip connector
+  // could therefore reach the SIEM's own loopback services, exactly what the
+  // comment above promises is impossible. Test raw AND canonical, and name the
+  // unspecified address explicitly in both spellings.
+  const raw = String(addr ?? "").trim().replace(/^\[|\]$/g, "").split("%")[0];
+  const ip = canonicalIp(raw) ?? raw;
+  if (isMetadataHost(raw) || isMetadataHost(ip)) {
     return { allowed: false, reason: `${addr} is a cloud metadata / link-local address` };
   }
-  if (ip === "0.0.0.0" || /^127\./.test(ip) || ip === "0000:0000:0000:0000:0000:0000:0000:0001" || ip === "::1") {
+  const loopbackOrAny =
+    ip === "0.0.0.0" || raw === "0.0.0.0" ||
+    /^127\./.test(ip) || /^127\./.test(raw) ||
+    ip === V6_LOOPBACK || ip === V6_UNSPECIFIED ||
+    raw === "::1" || raw === "::";
+  if (loopbackOrAny) {
     return { allowed: false, reason: `${addr} is loopback/unspecified — a firewall management interface is never on the SIEM's own loopback; if you are tunnelling to the device, bind the tunnel to a LAN address` };
   }
-  if (!isPrivateHost(ip)) return { allowed: true };
+  if (!isPrivateHost(ip) && !isPrivateHost(raw)) return { allowed: true };
   if (!cfg.allowPrivateIp) {
     return { allowed: false, reason: `${addr} is a private address and this connector does not have the explicit 'allow private management IP' opt-in enabled` };
   }
@@ -666,7 +750,7 @@ function fwGuardedRequest(cfg: FirewallConnector, rawUrl: string, opts: FwHttpOp
     const checkAddress = (addr: string): string | null => {
       const v = addressVerdict(cfg, addr);
       if (!v.allowed) return v.reason ?? `${addr} is not an allowed destination`;
-      if (cleartext && !isPrivateHost(canonicalIp(addr) ?? addr)) {
+      if (cleartext && !isPrivateTarget(canonicalIp(addr) ?? addr)) {
         return `${addr} is a public address and this connector uses plain HTTP — refusing to send the credential in cleartext over the internet`;
       }
       return null;
@@ -853,6 +937,26 @@ function parsePanosReply(xml: string): PanosReply {
 // (never persisted — the operator configured a username/password, not a key).
 const _panKeyCache = new Map<string, { key: string; at: number }>();
 const PAN_KEY_TTL_MS = 60 * 60 * 1000;
+// Bounded because the cache key includes a hash of the CREDENTIAL (see below):
+// the pre-save "test connection" route shares one synthetic connector id, so an
+// admin iterating on a password mints a fresh entry per attempt and nothing ever
+// evicted them. Small, but it is an unbounded map holding live API keys, and
+// keeping firewall credentials in memory forever is not a leak we want.
+const PAN_KEY_CACHE_MAX = 64;
+
+function panKeyCacheSet(cacheKey: string, key: string): void {
+  if (_panKeyCache.size >= PAN_KEY_CACHE_MAX) {
+    const now = Date.now();
+    for (const [k, v] of _panKeyCache) if (now - v.at >= PAN_KEY_TTL_MS) _panKeyCache.delete(k);
+    // Still full → evict in insertion order (Map preserves it), oldest first.
+    while (_panKeyCache.size >= PAN_KEY_CACHE_MAX) {
+      const oldest = _panKeyCache.keys().next();
+      if (oldest.done) break;
+      _panKeyCache.delete(oldest.value);
+    }
+  }
+  _panKeyCache.set(cacheKey, { key, at: Date.now() });
+}
 
 async function panosApiKey(cfg: FirewallConnector): Promise<string> {
   if (cfg.apiKey) return cfg.apiKey;
@@ -888,7 +992,7 @@ async function panosApiKey(cfg: FirewallConnector): Promise<string> {
   if (reply.status !== "success" || !key) {
     throw new Error(`PAN-OS keygen failed: ${reply.messages.join("; ") || "no key in response"}`);
   }
-  _panKeyCache.set(cacheKey, { key, at: Date.now() });
+  panKeyCacheSet(cacheKey, key);
   return key;
 }
 
@@ -1103,14 +1207,22 @@ async function fortigateBlock(cfg: FirewallConnector, ip: string, unblock: boole
   }
 
   // 3. Read back — the device's own view of the group is the only acceptable
-  //    evidence that the block exists.
+  //    evidence that the block exists. When the read-back itself does not answer
+  //    we must SAY so: the success detail used to claim "read-back confirms"
+  //    unconditionally, so a PUT that returned 200 while the verifying GET
+  //    failed (auth expiry mid-sequence, a vdom the token cannot read, an HA
+  //    failover between the two calls) produced an audit line asserting evidence
+  //    nobody ever collected. Unverified is not the same as verified.
+  let verified = false;
   const verify = await fwRequest(cfg, grpUrl, { headers, timeoutMs: 20_000 });
   if (verify.ok) {
     const vm: Array<{ name: string }> = verify.json<FortiReply>()?.results?.[0]?.member ?? [];
     const present = vm.some((m) => m?.name === objName);
     if (!unblock && !present) return fail(cfg, method, `FortiGate accepted the update but '${objName}' is not in group '${group}' on read-back`);
     if (unblock && present) return fail(cfg, method, `FortiGate accepted the update but '${objName}' is still in group '${group}' on read-back`);
+    verified = true;
   }
+  const evidence = verified ? "read-back confirms" : `read-back unavailable (verifying GET returned HTTP ${verify.status})`;
 
   if (unblock) {
     // Best-effort cleanup of the object we created. It may still be referenced
@@ -1123,8 +1235,8 @@ async function fortigateBlock(cfg: FirewallConnector, ip: string, unblock: boole
   }
   return done(cfg, method,
     unblock
-      ? `${objName} removed from address group '${group}'${vdom ? ` (vdom ${vdom})` : ""}; read-back confirms${placeholderNote}`
-      : `${ip} added to address group '${group}'${vdom ? ` (vdom ${vdom})` : ""} as '${objName}'; read-back confirms`);
+      ? `${objName} removed from address group '${group}'${vdom ? ` (vdom ${vdom})` : ""}; ${evidence}${placeholderNote}`
+      : `${ip} added to address group '${group}'${vdom ? ` (vdom ${vdom})` : ""} as '${objName}'; ${evidence}`);
 }
 
 // ── OPNsense ─────────────────────────────────────────────────────────────────
@@ -1170,7 +1282,10 @@ async function opnsenseBlock(cfg: FirewallConnector, ip: string, unblock: boolea
     });
     if (list.ok) {
       const rows: any[] = list.json<any>()?.rows ?? [];
-      present = rows.some((r) => String(r?.ip ?? r?.address ?? "").trim() === ip);
+      // pf renders a host table entry as "203.0.113.5/32" and IPv6 in its own
+      // compressed form, so this compare has to be address-aware — a literal
+      // === turned a successful add into a reported failure.
+      present = rows.some((r) => sameIp(r?.ip ?? r?.address, ip));
     }
   } catch { /* verification best-effort */ }
 
@@ -1212,6 +1327,20 @@ async function pfProbe(cfg: FirewallConnector, base: string, alias: string): Pro
   | { mode: PfMode; alias: any; addresses: string[]; id?: number }
   | { error: string }
 > {
+  // What each probe ACTUALLY answered, so the failure below can name the real
+  // cause. The original version discarded this and always blamed a missing
+  // package, which is the one diagnosis an operator cannot act on when the
+  // package is installed and simply rejected the credential: a 401 from a
+  // mistyped API key and a 404 from an absent package produced identical advice
+  // ("install pfSense-pkg-API"), sending them to reinstall a working package
+  // while the block kept silently failing.
+  const observed: string[] = [];
+  const note = (label: string, what: string) => observed.push(`${label}: ${what}`);
+  const authHint = (status: number) =>
+    status === 401 || status === 403
+      ? " — the API answered but REJECTED the credential (check the key/secret, the client's privileges, and that the package's auth mode matches what is configured here)"
+      : "";
+
   // v1 first: it is the most widely deployed and its response shape is stable.
   try {
     const r = await fwRequest(cfg, `${base}/api/v1/firewall/alias`, { headers: pfHeaders(cfg, "v1"), timeoutMs: 20_000 });
@@ -1224,8 +1353,18 @@ async function pfProbe(cfg: FirewallConnector, base: string, alias: string): Pro
         const addresses = typeof found.address === "string" ? found.address.split(/\s+/).filter(Boolean) : (Array.isArray(found.address) ? found.address : []);
         return { mode: "v1", alias: found, addresses };
       }
+      note("v1", `HTTP ${r.status} but the body was not the expected {data:[…]} shape`);
+    } else {
+      // 401/403 is decisive: something IS serving the API. Do not keep probing
+      // and then blame a missing package for what is a credential problem.
+      if (r.status === 401 || r.status === 403) {
+        return { error: `pfSense API v1 returned HTTP ${r.status}${authHint(r.status)}` };
+      }
+      note("v1", `HTTP ${r.status}`);
     }
-  } catch { /* try v2 */ }
+  } catch (e: any) {
+    note("v1", redactSecrets(e?.message ?? String(e)));
+  }
   try {
     const r = await fwRequest(cfg, `${base}/api/v2/firewall/aliases?limit=0`, { headers: pfHeaders(cfg, "v2"), timeoutMs: 20_000 });
     if (r.ok) {
@@ -1238,10 +1377,18 @@ async function pfProbe(cfg: FirewallConnector, base: string, alias: string): Pro
           : typeof found.address === "string" ? found.address.split(/\s+/).filter(Boolean) : [];
         return { mode: "v2", alias: found, addresses, id: Number(found.id) };
       }
+      note("v2", `HTTP ${r.status} but the body was not the expected {data:[…]} shape`);
+    } else {
+      if (r.status === 401 || r.status === 403) {
+        return { error: `pfSense API v2 returned HTTP ${r.status}${authHint(r.status)}` };
+      }
+      note("v2", `HTTP ${r.status}`);
     }
-  } catch { /* fall through to the honest failure */ }
+  } catch (e: any) {
+    note("v2", redactSecrets(e?.message ?? String(e)));
+  }
   return {
-    error: "no pfSense REST API responded at this base URL (tried /api/v1/firewall/alias and /api/v2/firewall/aliases). " +
+    error: `no pfSense REST API answered usably at this base URL (${observed.join("; ") || "no response"}). ` +
       "pfSense CE has no built-in API — install the pfSense-pkg-API package, or use the OPNsense connector if you are on OPNsense",
   };
 }
@@ -1257,7 +1404,11 @@ async function pfsenseBlock(cfg: FirewallConnector, ip: string, unblock: boolean
   const probe = await pfProbe(cfg, base, alias);
   if ("error" in probe) return fail(cfg, method, probe.error);
 
-  const has = probe.addresses.includes(ip);
+  // sameIp rather than Array.includes: pf renders a host entry as "203.0.113.5/32"
+  // and an IPv6 address in its own compressed form, so an exact-string membership
+  // test reported "not in the alias" for an address that is — returning
+  // effected:true for an unblock that removed nothing.
+  const has = probe.addresses.some((a) => sameIp(a, ip));
   if (!unblock && has) return done(cfg, method, `${ip} is already in pfSense alias '${alias}' (idempotent no-op)`);
   if (unblock && !has) return done(cfg, method, `${ip} was not in pfSense alias '${alias}' — already unblocked`);
 
@@ -1273,7 +1424,7 @@ async function pfsenseBlock(cfg: FirewallConnector, ip: string, unblock: boolean
     }
   } else {
     const headers = pfHeaders(cfg, "v2");
-    const next = unblock ? probe.addresses.filter((a) => a !== ip) : [...probe.addresses, ip];
+    const next = unblock ? probe.addresses.filter((a) => !sameIp(a, ip)) : [...probe.addresses, ip];
     const r = await fwRequest(cfg, `${base}/api/v2/firewall/alias`, {
       method: "PATCH", headers,
       body: JSON.stringify({ id: probe.id, name: alias, address: next }),
@@ -1295,7 +1446,7 @@ async function pfsenseBlock(cfg: FirewallConnector, ip: string, unblock: boolean
   if ("error" in after) {
     return done(cfg, method, `${ip} ${unblock ? "removed from" : "added to"} pfSense alias '${alias}' (device accepted; read-back unavailable: ${after.error})`);
   }
-  const now = after.addresses.includes(ip);
+  const now = after.addresses.some((a) => sameIp(a, ip));
   if (!unblock && !now) return fail(cfg, method, `pfSense accepted the add but ${ip} is not in alias '${alias}' on read-back`);
   if (unblock && now) return fail(cfg, method, `pfSense accepted the delete but ${ip} is still in alias '${alias}' on read-back`);
   return done(cfg, method, `${ip} ${unblock ? "removed from" : "added to"} pfSense alias '${alias}' via API ${probe.mode}; read-back confirms${!unblock && reason ? ` — ${reason}` : ""}`);
@@ -1343,7 +1494,11 @@ async function asaBlock(cfg: FirewallConnector, ip: string, unblock: boolean, re
   }
   const obj = get.json<any>();
   const members: AsaMember[] = Array.isArray(obj?.members) ? obj.members : [];
-  const has = members.some((m) => m?.value === ip);
+  // sameIp, not ===: the ASA re-renders an address it stored, so a raw compare
+  // said "not a member" for an IPv6 address that IS one — and on the unblock
+  // path that answer is returned as effected:true ("already unblocked") while
+  // the address stays blocked.
+  const has = members.some((m) => sameIp(m?.value, ip));
   if (!unblock && has) return done(cfg, method, `${ip} is already a member of ASA object-group '${group}' (idempotent no-op)`);
   if (unblock && !has) return done(cfg, method, `${ip} was not a member of ASA object-group '${group}' — already unblocked`);
 
@@ -1351,7 +1506,7 @@ async function asaBlock(cfg: FirewallConnector, ip: string, unblock: boolean, re
   // shorthand exists on some images but not all; sending the whole list works
   // everywhere at the cost of clobbering a concurrent admin edit — which the
   // read-back below turns into an honest failure rather than a silent one.
-  const next = unblock ? members.filter((m) => m?.value !== ip) : [...members, { kind, value: ip }];
+  const next = unblock ? members.filter((m) => !sameIp(m?.value, ip)) : [...members, { kind, value: ip }];
   const patch = await fwRequest(cfg, url, {
     method: "PATCH", headers, body: JSON.stringify({ members: next }), timeoutMs: 25_000,
   });
@@ -1359,13 +1514,19 @@ async function asaBlock(cfg: FirewallConnector, ip: string, unblock: boolean, re
     return fail(cfg, method, `ASA object-group update failed: HTTP ${patch.status} ${stripTags(patch.text).slice(0, 200)}`);
   }
 
+  // As on FortiGate: a failed verifying GET means UNVERIFIED, and the detail has
+  // to say that rather than assert "read-back confirms" over evidence we never
+  // obtained.
+  let verified = false;
   const verify = await fwRequest(cfg, url, { headers, timeoutMs: 20_000 });
   if (verify.ok) {
     const vm: AsaMember[] = verify.json<any>()?.members ?? [];
-    const present = vm.some((m) => m?.value === ip);
+    const present = vm.some((m) => sameIp(m?.value, ip));
     if (!unblock && !present) return fail(cfg, method, `ASA accepted the PATCH but ${ip} is not in object-group '${group}' on read-back`);
     if (unblock && present) return fail(cfg, method, `ASA accepted the PATCH but ${ip} is still in object-group '${group}' on read-back`);
+    verified = true;
   }
+  const evidence = verified ? "read-back confirms" : `read-back unavailable (verifying GET returned HTTP ${verify.status})`;
 
   // The change is live in the running-config immediately; persisting it is a
   // separate step. If write mem fails the block IS in effect, so this is a
@@ -1378,7 +1539,7 @@ async function asaBlock(cfg: FirewallConnector, ip: string, unblock: boolean, re
     saveNote = ` — WARNING: 'write mem' failed (${redactSecrets(e?.message ?? String(e))}), the change is in running-config only`;
   }
   return done(cfg, method,
-    `${ip} ${unblock ? "removed from" : "added to"} ASA object-group '${group}'; read-back confirms${saveNote}${!unblock && reason ? ` — ${reason}` : ""}`);
+    `${ip} ${unblock ? "removed from" : "added to"} ASA object-group '${group}'; ${evidence}${saveNote}${!unblock && reason ? ` — ${reason}` : ""}`);
 }
 
 // ── Cisco Secure Firewall Management Center (FTD) ────────────────────────────
@@ -1433,13 +1594,13 @@ async function fmcBlock(cfg: FirewallConnector, ip: string, unblock: boolean, re
   if (!one.ok) return fail(cfg, method, `FMC network-group read failed: HTTP ${one.status}`);
   const obj = one.json<any>();
   const literals: Array<{ type: string; value: string }> = Array.isArray(obj?.literals) ? obj.literals : [];
-  const has = literals.some((l) => l?.value === ip);
+  const has = literals.some((l) => sameIp(l?.value, ip));
   if (!unblock && has) return done(cfg, method, `${ip} is already a literal of FMC group '${group}' (idempotent no-op; note FMC still needs a deploy for any PRIOR pending change)`);
   if (unblock && !has) return done(cfg, method, `${ip} was not a literal of FMC group '${group}' — already unblocked`);
 
   // Literals avoid creating (and later garbage-collecting) a Host object per IP.
   const nextLiterals = unblock
-    ? literals.filter((l) => l?.value !== ip)
+    ? literals.filter((l) => !sameIp(l?.value, ip))
     : [...literals, { type: isIP(ip) === 6 ? "Network" : "Host", value: ip }];
   const put = await fwRequest(cfg, `${cfgRoot}/object/networkgroups/${encodeURIComponent(target.id)}`, {
     method: "PUT", headers,
@@ -1448,10 +1609,32 @@ async function fmcBlock(cfg: FirewallConnector, ip: string, unblock: boolean, re
   });
   if (!put.ok) return fail(cfg, method, `FMC network-group update failed: HTTP ${put.status} ${stripTags(put.text).slice(0, 200)}`);
 
+  // FMC echoes the STORED object back on a successful PUT, and that echo is the
+  // only read-back available here without another round trip — so use it. Every
+  // other vendor in this module bases `effected` on the device's own view of its
+  // state; FMC was basing it on "the PUT returned 2xx", which would hide a 200
+  // whose saved literals do not contain our address (a stale `id` carried over
+  // from the paginated list, a concurrent edit of the same group). Getting that
+  // wrong here is worse than elsewhere: the deployment below would then push a
+  // configuration that does not contain the block, and we would report the push
+  // as containment.
+  const putBody = put.json<any>();
+  let evidence = "read-back unavailable (FMC did not echo the stored literals)";
+  if (putBody && Array.isArray(putBody.literals)) {
+    const present = putBody.literals.some((l: any) => sameIp(l?.value, ip));
+    if (!unblock && !present) {
+      return fail(cfg, method, `FMC accepted the update (HTTP ${put.status}) but the stored group '${group}' does not contain ${ip} — the object was NOT changed, so nothing would be deployed`);
+    }
+    if (unblock && present) {
+      return fail(cfg, method, `FMC accepted the update (HTTP ${put.status}) but ${ip} is still a literal of group '${group}'`);
+    }
+    evidence = "read-back confirms the stored object";
+  }
+
   const autoDeploy = String(cfg.extraConfig?.fmcAutoDeploy ?? "").toLowerCase() === "true";
   if (!autoDeploy) {
     const accept = String(cfg.extraConfig?.fmcAcceptPendingDeploy ?? "").toLowerCase() === "true";
-    const msg = `FMC group '${group}' updated (${ip} ${unblock ? "removed" : "added"}), but FTD does NOT enforce it until a deployment runs`;
+    const msg = `FMC group '${group}' updated (${ip} ${unblock ? "removed" : "added"}; ${evidence}), but FTD does NOT enforce it until a deployment runs`;
     return accept
       ? done(cfg, method, `${msg}. Reported as effected because this connector sets fmcAcceptPendingDeploy=true — traffic is NOT blocked until your next deploy`)
       : fail(cfg, method, `${msg}. Set extraConfig.fmcAutoDeploy=true to have ExSIEM deploy, or deploy from FMC`);
@@ -1477,7 +1660,7 @@ async function fmcBlock(cfg: FirewallConnector, ip: string, unblock: boolean, re
   // "the packet is already dropped".
   const taskId = start.json<any>()?.metadata?.task?.id ?? start.json<any>()?.id ?? "unknown";
   return done(cfg, method,
-    `${ip} ${unblock ? "removed from" : "added to"} FMC group '${group}' and deployment ${taskId} accepted for ${devices.length} device(s) — enforcement follows once the deploy completes${!unblock && reason ? ` — ${reason}` : ""}`);
+    `${ip} ${unblock ? "removed from" : "added to"} FMC group '${group}' (${evidence}) and deployment ${taskId} accepted for ${devices.length} device(s) — enforcement follows once the deploy completes${!unblock && reason ? ` — ${reason}` : ""}`);
 }
 
 // ── Generic webhook ──────────────────────────────────────────────────────────
@@ -1565,7 +1748,11 @@ export async function applyFirewallAction(
   return applyToConnector(cfg, verdict.ip, unblock, reason);
 }
 
-async function applyToConnector(cfg: FirewallConnector, ip: string, unblock: boolean, reason: string): Promise<FirewallActionResult> {
+async function applyToConnector(cfg: FirewallConnector, canonical: string, unblock: boolean, reason: string): Promise<FirewallActionResult> {
+  // Guardrails run on the EXPANDED canonical form (string equality has to be
+  // sound there); devices get the compressed one they will echo back. See
+  // compactIp for the read-back failures the expanded form caused.
+  const ip = compactIp(canonical);
   switch (cfg.vendor) {
     case "panos": return panosBlock(cfg, ip, unblock, reason);
     case "fortigate": return fortigateBlock(cfg, ip, unblock, reason);
@@ -1642,11 +1829,19 @@ export async function dispatchFirewallBlock(
     // DC/DNS/gateway address in an alert field). Refuse unless this connector's
     // operator explicitly said their device does internal segmentation too.
     if (verdict.isPrivate && !unblock && String(c.extraConfig?.allowPrivateTargets ?? "").toLowerCase() !== "true") {
-      tried.push(`${c.vendor}(${c.name}): refused — ${target} is an internal/RFC1918 address; set extraConfig.allowPrivateTargets=true on this connector if it also enforces internal segments`);
+      tried.push(`${c.vendor}(${c.name}): refused — ${compactIp(target)} is an internal/RFC1918 address; set extraConfig.allowPrivateTargets=true on this connector if it also enforces internal segments`);
       continue;
     }
     try {
-      const r = await applyToConnector(c, target, unblock, reason);
+      const raw = await applyToConnector(c, target, unblock, reason);
+      // Redact on the way OUT, not just into last_error. A vendor failure string
+      // is quoted verbatim in several of the effectors above (PAN-OS puts the
+      // whole request — query string included — in its <msg>), and this detail
+      // travels further than the DB column does: into the SOAR case timeline, the
+      // API response of the manual block route, and the process log. Scrubbing it
+      // in one place and not the other is how a firewall API key ends up in an
+      // incident export.
+      const r: FirewallActionResult = { ...raw, detail: redactSecrets(raw.detail) };
       await recordOutcome(c.id, tenantId, r.effected, r.effected ? null : r.detail);
       if (r.effected) {
         log.info(`firewall ${unblock ? "unblock" : "block"} effected via ${r.method}: ${r.detail}`, { tenantId, ip: target });
@@ -1659,10 +1854,17 @@ export async function dispatchFirewallBlock(
       tried.push(`${c.vendor}(${c.name}): ${msg}`);
     }
   }
+  // Capped: seven connectors each contributing a vendor error can produce a
+  // detail string long enough to be truncated (or rejected) by whatever stores
+  // it downstream, and a truncated summary loses the LAST connector's reason —
+  // usually the one the operator most needs. Cap here, deliberately, and say
+  // that we did.
+  const summary = tried.join("; ");
+  const capped = summary.length > 1800 ? `${summary.slice(0, 1800)}… (${tried.length} connectors tried; summary truncated)` : summary;
   return {
     effected: false,
     method: "firewall",
-    detail: `no firewall connector effected the ${unblock ? "unblock" : "block"} of ${target} — ${tried.join("; ")}`,
+    detail: `no firewall connector effected the ${unblock ? "unblock" : "block"} of ${compactIp(target)} — ${capped}`,
   };
 }
 
@@ -1771,7 +1973,25 @@ export async function testFirewallConnector(cfg: FirewallConnector): Promise<Fir
         if (!raw) return no("no webhook URL configured");
         const probeUrl = renderTemplate(raw, { ip: "192.0.2.1", action: "test", reason: "connectivity test", tag: cfg.objectName ?? "", connector: cfg.name, timestamp: new Date().toISOString() }, "url");
         const res = await fwRequest(cfg, probeUrl, { method: "HEAD", timeoutMs: 15_000 });
-        return ok(`Endpoint reachable (HEAD → HTTP ${res.status}). This proves the URL resolves and passes the SSRF policy; it does NOT prove the block payload is accepted — set extraConfig.expectResponseContains so real blocks are verified.`);
+        // The status has to be judged, not just printed. Reporting success:true
+        // for a 404 or a 502 put a green tick next to a URL that cannot possibly
+        // accept a block — the operator's one chance to catch a typo'd path or a
+        // dead endpoint BEFORE an incident, spent telling them everything is
+        // fine. 405/501 are genuinely fine: plenty of blocklist endpoints accept
+        // POST and refuse HEAD, and that answer still proves something is
+        // listening. 401/403 likewise prove reachability, but the credential is
+        // wrong for a real call, so they are surfaced as a failure.
+        const s = res.status;
+        if (s === 405 || s === 501) {
+          return ok(`Endpoint reachable — it refused HEAD (HTTP ${s}), which is normal for a POST-only blocklist endpoint. This proves the URL resolves and passes the SSRF policy; it does NOT prove the block payload is accepted — set extraConfig.expectResponseContains so real blocks are verified.`);
+        }
+        if (s === 401 || s === 403) {
+          return no(`Endpoint reachable but it rejected the credential (HTTP ${s}) — a real block would be refused the same way. Check the API key and extraConfig.authHeaderName/authHeaderValueTemplate.`);
+        }
+        if (s >= 400 || s === 0) {
+          return no(`Endpoint returned HTTP ${s} to a HEAD on ${new URL(probeUrl).pathname} — the URL resolves but nothing usable is serving that path, so a block would not be accepted. (If this endpoint genuinely only answers POST, it should return 405, not ${s}.)`);
+        }
+        return ok(`Endpoint reachable (HEAD → HTTP ${s}). This proves the URL resolves and passes the SSRF policy; it does NOT prove the block payload is accepted — set extraConfig.expectResponseContains so real blocks are verified.`);
       }
       default:
         return no(`unknown vendor '${String(cfg.vendor)}'`);
@@ -1824,6 +2044,16 @@ function validateInput(data: Partial<FirewallConnectorInput>): void {
   if (data.vendor !== undefined && !FIREWALL_VENDORS.includes(data.vendor)) {
     throw new Error(`unknown firewall vendor '${String(data.vendor)}' (expected one of: ${FIREWALL_VENDORS.join(", ")})`);
   }
+  // An unnamed connector is unusable in every place a connector is reported: the
+  // dispatcher's "tried" summary, last_error, the audit line. Reject it here so
+  // the API answers with the reason instead of a NOT NULL violation from the
+  // driver, which reads as an internal error rather than a bad request.
+  if (data.name !== undefined && String(data.name).trim() === "") {
+    throw new Error("connector name is required");
+  }
+  if (data.priority !== undefined && !Number.isFinite(Number(data.priority))) {
+    throw new Error("priority must be a number");
+  }
   if (data.objectName != null && data.objectName !== "" && !OBJECT_NAME_RE.test(data.objectName)) {
     throw new Error("object name must be letters/digits/._- and spaces, max 63 characters");
   }
@@ -1845,6 +2075,12 @@ function validateInput(data: Partial<FirewallConnectorInput>): void {
 
 export async function createFirewallConnector(data: FirewallConnectorInput): Promise<FirewallConnector> {
   await ensureSchema();
+  // On CREATE these are mandatory, not merely "valid if present" — an INSERT
+  // with a missing vendor otherwise reached the database and came back as a
+  // NOT NULL constraint error, which the route surfaces as an opaque failure
+  // instead of "vendor is required".
+  if (!data.name || String(data.name).trim() === "") throw new Error("connector name is required");
+  if (!data.vendor) throw new Error(`vendor is required (one of: ${FIREWALL_VENDORS.join(", ")})`);
   validateInput(data);
   const rows = await db.execute(sql`
     INSERT INTO firewall_connectors
@@ -1903,7 +2139,7 @@ export async function updateFirewallConnector(
   if (data.enabled !== undefined) set("enabled", data.enabled);
   if (data.verifyTls !== undefined) set("verify_tls", data.verifyTls);
   if (data.allowPrivateIp !== undefined) set("allow_private_ip", data.allowPrivateIp);
-  if (data.priority !== undefined) set("priority", Number(data.priority));
+  if (data.priority !== undefined) set("priority", Number(data.priority)); // finiteness enforced by validateInput above
   if (sets.length === 0) return getFirewallConnector(id, tenantId);
 
   const idIdx = vals.push(id);
