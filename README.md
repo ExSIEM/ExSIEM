@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.735.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.736.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.736.0) — the parser dispatch ran ~5,500 regexes per unmatched line; now it doesn't.** The Node chain is **two** linear chains (~2,741 vendor sites + ~800 inside `parseJSON`), and a line matching no vendor ran **every** gate: measured **736 lines/sec, 1.36 ms/line** - one core parsing ~700 EPS, which is the common case for any tenant whose devices aren't in the catalogue. Every site requires a distinctive literal (a vendor token, an `includes()` string, a JSON key), so a per-line **3-gram index** now skips impossible gates with one Set lookup instead of two regexes - 2,815 sites prefiltered, built lazily so JSON/CEF/LEEF/syslog traffic never pays for it. Unmatched text **736 -> ~1,530 lines/sec (2.1x)**, corpus 1.5x, and worst-case adversarial latency **45 ms -> 7 ms (6.4x)** - that one is ReDoS headroom. The prefilter is **necessary-only by construction** (the real gate still runs), and soundness took four iterations, each caught by the coverage ratchet rather than by inspection - including stripping punctuation into needles that never occur (`BT-PAM` -> `btpam`) and reading a `typeof` type-name as required text. **Verified identical:** a routing diff over all 2,671 corpus lines reports **zero** changes; ratchet holds at 2,282; parity **980/0**. Benchmark checked in. Invariant **#657**; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.734.0) — one fuzz, 13 parsers with the same NaN-port bug, one systemic fix.** Turning the port-shape fuzz (added after netflow-json) loose on all 2,671 covered corpus lines — mutating every port to `\"\"`, `\"https\"`, `4294967296`, `3.14` — found 12 MORE parsers emitting a `NaN` or out-of-range integer into a number-typed field, which poisons range queries and overflows the ClickHouse `UInt16` column: sophos-xg, barracuda-ngfw, huawei-usg, hillstone, stormshield, zyxel, sangfor, a10-networks, forcepoint, azure-firewall, vmware-nsx, suricata. The root pattern (`dstPort ? parseInt(dstPort) : undefined` — guards empty but not NaN/range) is now funnelled through the file's own `safePort()` at **every** port site (88 wrapped, 46 → 134), so the untested long-tail is covered too, not just the 13 the fuzz reached. The fuzz is a permanent harness block (848 mutations/run) so it can't regress. 0 defects post-fix (was 12); parity **980/0**; all suites green; tsc clean. New invariant **#656**. See [CHANGELOG.md](CHANGELOG.md).
 

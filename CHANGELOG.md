@@ -3,6 +3,29 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.736.0] - 2026-08-02
+
+### Performance — 3-gram dispatch prefilter across both parser chains: 2.1x on unmatched input, 6.4x better worst-case latency (`server/logParsers.ts`)
+
+The Node parser dispatch is **two** linear chains — ~2,741 vendor sites in `parseLogLineInternal` and ~800 object-parser sites inside `parseJSON`. A line matching no vendor executed **every** gate, roughly 5,500 regex tests. Measured before this change: **736 lines/sec (1.36 ms/line)** for structured-but-unmatched text. That is the number that matters — unmatched input is the common case for any tenant whose devices aren't in the catalogue, and it means one core parses ~700 EPS.
+
+Every dispatch site requires at least one distinctive literal — a vendor token (`nsx`, `harfanglab`), an `includes()` string, or a JSON key/value that must appear verbatim in the raw line. `_ng3` builds a Set of every 3-gram of the lowercased line as a packed int; a site whose literals have no 3-gram present cannot match, so its gate is skipped with one Set lookup instead of two regexes. **2,620 vendor sites + 195 parseJSON sites** now carry a precheck, built lazily at first use so JSON/CEF/LEEF/syslog lines never pay for it.
+
+**Soundness is the entire risk, and it is necessary-only by construction:** the original gate still runs on every candidate that passes. If literal L (length >= 3) occurs in the line, L's first 3-gram is in the index, so a real match can never be filtered out; char codes are masked to 8 bits, which can only add false positives.
+
+Getting that right took four iterations, **each caught by the coverage ratchet or a suite rather than by inspection**: prefiltering `A || B` on A's literals alone (19 corpus lines re-routed, including `iptables -> syslog3164-bsd` losing all firewall fields); treating a mandatory group `(ERROR|WARN|INFO|DEBUG)` as if one branch were necessary (killed Cassandra/Tomcat/Envoy/Spring-Boot); **stripping** non-alphanumerics and fabricating needles that never occur in the text (`BT-PAM` -> `btpam`, `in-toto` -> `intoto`); and `!A && !B` silently dropping the branch it could not read, so `parseTheHiveJson` was prefiltered on `thehive_id` alone and every line qualifying via a `THV-` id was filtered out. The same pass fixed a `typeof` comparison whose type name was being read as required text.
+
+| workload | before | after |
+|---|---|---|
+| corpus (claimed) | 1,749 lines/sec | ~2,700 (1.5x) |
+| unmatched text | **736 lines/sec** | **~1,530 (2.1x)** |
+| unmatched JSON | 2,441 lines/sec | ~3,000 (1.2x) |
+| worst-case adversarial latency | 45 ms | **7 ms (6.4x)** |
+
+The last row is ReDoS headroom, not just throughput.
+
+**Verified identical behaviour, not merely green tests:** a routing diff over all 2,671 corpus lines (`parserUsed` before vs after) reports **zero changes**, the coverage ratchet holds at **2,282/3,838**, and parser-corpus, parser-completeness, microsoft-parsers, parser-corpus-redos, parser-count-consistency, parser-affinity and Go-Node parity (**980 claims / 0 mis-claims**) are all green. `tests/parser-throughput.bench.mjs` is checked in with the baseline recorded. New invariant **#657**; tsc clean.
+
 ## [2.735.0] - 2026-08-01
 
 Follow-on UI sweep over the dashboards not covered by 2.733.0.
