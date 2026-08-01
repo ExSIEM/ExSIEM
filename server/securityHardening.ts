@@ -94,6 +94,17 @@ function sanitizeObject(obj: any, depth = 0): any {
 }
 
 export function sanitizeBody(req: Request, res: Response, next: NextFunction): void {
+  // A Buffer body is RAW BYTES from an express.raw() route, not a structured
+  // object — and `typeof buffer === "object"` is true, so it used to fall into
+  // sanitizeObject(), which rebuilds it key-by-key and hands the handler a plain
+  // object of numeric byte indices (`{"0":123,"1":34,…}`) instead of the Buffer.
+  // Every raw-body route is silently corrupted by that: the Splunk HEC receiver
+  // saw its event payload turn into a numeric map and rejected valid events with
+  // "Invalid data format" (found by an end-to-end request, not by unit tests).
+  // Walking a multi-megabyte Buffer one index at a time is also pathologically
+  // slow. Raw bytes carry no prototype-pollution risk — there are no attacker-
+  // controlled KEY names in a Buffer — so skipping is safe as well as correct.
+  if (Buffer.isBuffer(req.body)) return next();
   if (req.body && typeof req.body === "object") {
     req.body = sanitizeObject(req.body);
   }

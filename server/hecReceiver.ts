@@ -31,6 +31,56 @@ import { processIngestedLogs, authorizeIngestApiKey, type IngestableLog } from "
 
 const log = createChildLogger("hec");
 
+/**
+ * Path prefixes the HEC receiver serves. Exported so server/index.ts can mount
+ * the raw-body capture on exactly these paths and nothing else.
+ */
+export const HEC_PATH_PREFIXES = ["/services/collector", "/api/hec"];
+
+/**
+ * Raw-body capture for HEC paths — MUST be mounted BEFORE the global
+ * express.json()/express.urlencoded() parsers in server/index.ts.
+ *
+ * Why this exists (found by an end-to-end curl, not by unit tests): the global
+ * parsers run at index.ts:388-389, long before registerRoutes() mounts these
+ * routes, and a body stream can only be consumed ONCE. So a Splunk client
+ * POSTing `application/json` had its body eaten by express.json and arrived here
+ * as a parsed OBJECT — `String(obj)` is "[object Object]", which parses to
+ * nothing and returned {"text":"No data"} for a perfectly valid event. Worse,
+ * HEC's real-world /event body is often SEVERAL concatenated JSON objects, which
+ * is not valid JSON at all: express.json rejects it outright, and /raw bodies
+ * (arbitrary bytes, frequently sent as x-www-form-urlencoded by shippers and
+ * curl alike) were mangled into form KEYS by express.urlencoded.
+ *
+ * Capturing raw bytes first fixes all three. body-parser sets `req._body = true`,
+ * so the later global parsers see the body as already handled and skip it —
+ * nothing else in the app changes.
+ */
+export const hecRawBody = express.raw({ type: () => true, limit: "20mb" });
+
+/**
+ * Normalize whatever survived the middleware chain into the raw request text.
+ * Buffer (correctly captured) → string. Already-a-string → itself. A parsed
+ * object means the early capture was NOT mounted; re-serializing recovers the
+ * single-well-formed-event case rather than failing outright, though the
+ * concatenated multi-object form is unrecoverable by then — which is precisely
+ * why the early capture is not optional in production.
+ */
+function rawBodyText(req: Request): string {
+  const b: any = (req as any).body;
+  if (Buffer.isBuffer(b)) return b.toString("utf8");
+  if (typeof b === "string") return b;
+  if (b && typeof b === "object") {
+    const keys = Object.keys(b);
+    if (keys.length === 0) return "";
+    // express.urlencoded turns a raw text body into a single KEY with an empty
+    // value — recover that text rather than JSON-stringifying a bogus wrapper.
+    if (keys.length === 1 && b[keys[0]] === "") return keys[0];
+    try { return JSON.stringify(b); } catch { return ""; }
+  }
+  return "";
+}
+
 // Splunk HEC response codes we emit (subset of the documented set).
 const HEC = {
   success: { text: "Success", code: 0 },
@@ -154,11 +204,12 @@ function eventToLog(ev: any, reqIp: string | undefined): IngestableLog | null {
 }
 
 export function registerHecRoutes(app: Express): void {
-  // Capture the raw body regardless of content-type: HEC clients send
-  // application/json, but the /event body is often concatenated JSON objects
-  // that express.json() would reject, and /raw is arbitrary bytes. A 20 MB cap
-  // matches Splunk's default max content length.
-  const rawBody = express.text({ type: () => true, limit: "20mb" });
+  // Defense in depth: also attach the raw capture at the route level. In
+  // production index.ts mounts `hecRawBody` on HEC_PATH_PREFIXES ahead of the
+  // global parsers (the only placement that actually works — see hecRawBody);
+  // this second mount is a no-op there (body-parser skips an already-parsed
+  // body) but keeps the router self-contained if it is ever mounted standalone.
+  const rawBody = hecRawBody;
 
   const eventHandler = async (req: Request, res: Response) => {
     try {
@@ -166,7 +217,7 @@ export function registerHecRoutes(app: Express): void {
       if ("status" in auth) return res.status(auth.status).json(auth.body);
       const tenantId = auth.tenantId;
 
-      const raw = typeof req.body === "string" ? req.body : (req.body?.toString?.() ?? "");
+      const raw = rawBodyText(req);
       const events = parseHecEventBody(raw);
       if (events.length === 0) return res.status(400).json(HEC.noData);
       if (events.length > MAX_EVENTS_PER_REQUEST) {
@@ -196,7 +247,7 @@ export function registerHecRoutes(app: Express): void {
       if ("status" in auth) return res.status(auth.status).json(auth.body);
       const tenantId = auth.tenantId;
 
-      const body = typeof req.body === "string" ? req.body : (req.body?.toString?.() ?? "");
+      const body = rawBodyText(req);
       const lines = body.split(/\r?\n/).filter((l: string) => l.trim());
       if (lines.length === 0) return res.status(400).json(HEC.noData);
       if (lines.length > MAX_EVENTS_PER_REQUEST) {

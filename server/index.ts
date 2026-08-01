@@ -13,6 +13,7 @@ import { wsManager } from "./websocket";
 import { getSessionStore, getSession, isAuthenticated } from "./auth";
 import passport from "passport";
 import { startSyslogServer } from "./syslogServer";
+import { HEC_PATH_PREFIXES, hecRawBody } from "./hecReceiver";
 import { batchLogWriter } from "./batchLogWriter";
 import { aiResourceManager } from "./aiResourceManager";
 import { startRealtimePipeline, ensureRulesLoaded, getNotificationsSuppressed } from "./realtimePipeline";
@@ -385,6 +386,14 @@ async function startServer(): Promise<void> {
       return compression.filter(req, res);
     },
   }));
+  // Splunk HEC raw-body capture — MUST precede the global parsers below. A body
+  // stream is consumable once: express.json() would eat a HEC `application/json`
+  // event (leaving the handler a parsed object, not the raw text it must scan for
+  // Splunk's CONCATENATED multi-object form, which is not valid JSON at all), and
+  // express.urlencoded() would mangle a /raw body into form keys. Scoped to the
+  // HEC path prefixes only; body-parser marks the body handled so the parsers
+  // below skip these requests and every other route is unaffected.
+  app.use(HEC_PATH_PREFIXES, hecRawBody);
   app.use(express.json({ limit: "10mb" }));
   app.use(express.urlencoded({ extended: false, limit: "10mb" }));
   // Strip NUL (0x00) bytes from structured request bodies. PostgreSQL cannot
@@ -394,7 +403,12 @@ async function startServer(): Promise<void> {
   // ingest) are objects-or-undefined here and left untouched.
   app.use((req, _res, next) => {
     const b: any = (req as any).body;
-    if (b && typeof b === "object") {
+    // Skip a Buffer body (express.raw routes such as the HEC receiver): it is raw
+    // bytes, so there are no JSON strings to clean, and Object.keys() on a Buffer
+    // enumerates one entry PER BYTE — a 20 MB body would walk 20 million numeric
+    // indices to strip nothing. Those bytes reach the DB only after the handler
+    // decodes and parses them, where the normal parsed-body path applies.
+    if (b && typeof b === "object" && !Buffer.isBuffer(b)) {
       const strip = (v: any, depth: number): any => {
         if (depth > 64) return v;
         if (typeof v === "string") return v.includes("\u0000") ? v.replace(/\u0000/g, "") : v;
