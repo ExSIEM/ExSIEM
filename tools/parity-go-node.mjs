@@ -50,6 +50,11 @@ const IDENTITY = [
   ["destIp", (r) => r.destinationIp ?? r.destIp],
   ["port", (r) => r.port],
   ["user", (r) => r.user],
+  // protocol was NOT compared, so the two lanes drifted on it unnoticed: Node
+  // folded FortiGate/CEF proto=6 to "tcp" while Go still emitted "6", and every
+  // vendor's own casing ("TCP"/"Tcp") survived on whichever lane handled the line.
+  // Both lanes now normalise (safeProto / normProto); this keeps them together.
+  ["protocol", (r) => r.protocol],
 ];
 
 let punted = 0, claimed = 0, agreed = 0;

@@ -10249,6 +10249,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block asserting each payload field survives end-to-end");
 }
 
+// ── 663. Protocol is normalised to one canonical spelling on BOTH lanes ──────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // Every parser passed the vendor's raw protocol token through, so the same
+  // protocol was stored as "tcp", "TCP" and "Tcp", and FortiGate/CEF/LEEF/OPNsense
+  // stored the raw IANA number ("6"). A rule written `protocol=tcp` matched only
+  // the sources that happened to use that exact spelling.
+  ok(/export function safeProto\(/.test(lp) && /_IANA_PROTO/.test(lp),
+    "logParsers: protocol values go through a normalising funnel with an IANA number map");
+  const wrapped = (lp.match(/protocol: safeProto\(/g) || []).length;
+  ok(wrapped >= 90, `…applied across the parser universe (${wrapped} sites)`);
+  ok(!/protocol: "[^"]*[A-Z]/.test(lp),
+    "…and no parser hardcodes an upper-case protocol literal");
+  // The Go lane must fold identically or the same raw line yields "tcp" on one
+  // pipeline and "6" on the other.
+  const gp = read("go-processor/internal/parser/parser.go");
+  ok(/func normProto\(/.test(gp) && /ianaProto/.test(gp),
+    "go-processor: the Go lane mirrors the same protocol normalisation");
+  // The parity harness compared sourceIp/destIp/port/user only, which is exactly
+  // why the lanes were able to drift on protocol unnoticed.
+  ok(/\["protocol", \(r\) => r\.protocol\]/.test(read("tools/parity-go-node.mjs")),
+    "…and protocol is part of the enforced Go/Node identity contract");
+  ok(/protocol values in one canonical spelling/.test(read("tests/parser-universe.test.ts")),
+    "…with every curated corpus line checked for casing and raw IANA numbers");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -340,7 +340,7 @@ func parsePaloAltoCSV(line string) *ParsedLog {
 		Level: level, Category: category,
 		Message:  "PAN-OS " + f[3] + "/" + f[4] + ": " + f[len(f)-1],
 		SourceIP: f[7], DestIP: f[8], User: f[12],
-		Protocol: f[29], Action: firstNonEmpty(f[30], f[4]),
+		Protocol: normProto(f[29]), Action: firstNonEmpty(f[30], f[4]),
 		ParserUsed: "paloalto", RawLine: line,
 	}
 	if n, err := strconv.Atoi(f[25]); err == nil && n > 0 && n < 65536 {
@@ -471,7 +471,7 @@ func parseSonicWallKV(line string) *ParsedLog {
 		Timestamp: time.Now().UTC(), Source: "sonicwall",
 		Level: level, Category: category, Message: kv["msg"],
 		SourceIP: srcIP, DestIP: dstIP,
-		Protocol:   strings.Split(kv["proto"], "/")[0],
+		Protocol:   normProto(strings.Split(kv["proto"], "/")[0]),
 		ParserUsed: "sonicwall", RawLine: line,
 	}
 	if p.Message == "" {

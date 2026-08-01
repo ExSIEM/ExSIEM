@@ -43,8 +43,13 @@ func TestSuricataAlertLevelParity(t *testing.T) {
 			if p.Port != 80 {
 				t.Errorf("port = %d, want 80 (dest_port)", p.Port)
 			}
-			if p.Protocol != "TCP" {
-				t.Errorf("protocol = %q, want TCP", p.Protocol)
+			// Suricata writes "TCP"; both lanes now fold protocol to ONE canonical
+			// lowercase spelling (normProto / safeProto). The same protocol was
+			// being stored as "tcp", "TCP" and "Tcp" across vendors, so a rule
+			// written protocol=tcp silently missed whichever spelling it did not
+			// happen to use.
+			if p.Protocol != "tcp" {
+				t.Errorf("protocol = %q, want tcp (canonical, folded from Suricata's TCP)", p.Protocol)
 			}
 			if p.SourceIP != "192.168.1.100" || p.DestIP != "203.0.113.5" {
 				t.Errorf("src/dst = %q/%q", p.SourceIP, p.DestIP)

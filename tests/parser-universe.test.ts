@@ -304,6 +304,49 @@ const covered = new Set<string>();
   if (bad.length === 0) console.log(`  ✓ ${cases.length} Windows events keep the field their detection keys on`);
 }
 
+// ── 2f. Protocol is ONE canonical spelling across every vendor ───────────────
+{
+  console.log("\n=== protocol: one canonical spelling, never a raw IANA number ===");
+  // Each vendor writes the protocol its own way and every parser passed the raw
+  // token through, so the SAME protocol was stored three ways — "tcp" (72 corpus
+  // lines), "TCP" (28) and "Tcp" (1). Suricata, AWS Network Firewall, Azure
+  // Firewall, Zscaler, Sophos XG, Snort3, Defender, CEF and LEEF all emit
+  // uppercase, so a rule written `protocol=tcp` silently missed every one of them.
+  // FortiGate/CEF/LEEF/OPNsense had the same effect with raw IANA numbers
+  // (proto=6). safeProto folds case and resolves the numbers.
+  const offenders: string[] = [];
+  let checked = 0;
+  for (const e of corpus) {
+    if (String((e as any).label ?? "").startsWith("gen-")) continue;
+    let r: any; try { r = parseLogLine(e.line); } catch { continue; }
+    const v = r?.protocol;
+    if (v == null) continue;
+    checked++;
+    const sv = String(v);
+    if (sv !== sv.toLowerCase()) offenders.push(`${r.parserUsed}: ${JSON.stringify(sv)} not lowercase`);
+    else if (/^\d+$/.test(sv)) offenders.push(`${r.parserUsed}: ${JSON.stringify(sv)} is a raw IANA number`);
+    else if (sv.trim() === "") offenders.push(`${r.parserUsed}: empty protocol should be undefined`);
+  }
+  const uniq = [...new Set(offenders)];
+  ok(uniq.length === 0,
+    `${checked} curated lines with a protocol: all lowercase, none a raw IANA number${uniq.length ? " — " + uniq.slice(0, 6).join("; ") : ""}`);
+  if (uniq.length === 0) console.log(`  ✓ ${checked} protocol values in one canonical spelling`);
+
+  // And the mapping itself must be right, not merely consistent.
+  const cases: [string, string][] = [
+    ['date=2026-07-30 time=10:00:00 devname="FG01" type="traffic" srcip=203.0.113.9 srcport=51515 dstip=10.1.1.50 dstport=445 action="deny" proto=6', "tcp"],
+    ['date=2026-07-30 time=10:00:00 devname="FG01" type="traffic" srcip=203.0.113.9 srcport=51515 dstip=10.1.1.50 dstport=53 action="accept" proto=17', "udp"],
+    ['CEF:0|Forcepoint|NGFW|1.0|1|Conn|5|src=203.0.113.9 dst=10.1.1.50 dpt=445 proto=6', "tcp"],
+  ];
+  const wrong: string[] = [];
+  for (const [line, want] of cases) {
+    let r: any; try { r = parseLogLine(line); } catch { wrong.push("throw"); continue; }
+    if (r?.protocol !== want) wrong.push(`${r?.parserUsed}: got ${JSON.stringify(r?.protocol)}, want ${want}`);
+  }
+  ok(wrong.length === 0,
+    `numeric IANA protocols resolve to their name${wrong.length ? " — " + wrong.join("; ") : ""}`);
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");
