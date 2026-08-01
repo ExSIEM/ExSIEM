@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.737.0] - 2026-08-01
+
+Analyst-workflow round: seeded live data through the real ingest chain, then walked the offenses, alerts, log-search and cases pages against the production build. Offenses, alerts and search all held up — the AI log-search endpoint returns the seeded events even with no AI model configured (fallback path works). Cases did not.
+
+### Fixed
+
+- **A degraded `cases` table 500'd all of case management, permanently** (`server/caseRoutes.ts`). The case tables are boot-migrated by this module — they are not in drizzle-kit's push set — and the migration was only `CREATE TABLE IF NOT EXISTS`, which silently no-ops when the table exists **with the wrong shape**. Observed live: a `cases` table carrying only `(id, offense_id, tenant_id)`, planted by an earlier version of `tests/audit-v16-fixes.test.ts`. Every `/api/cases` query then referenced missing columns, every endpoint answered 500, the Cases page showed "Failed to load cases", and nothing ever repaired it — the one signal that would have exposed it (CREATE INDEX on `cases(status)` failing) was swallowed by a catch-all commented "tables already exist — not fatal". Boot now diffs `information_schema.columns` against the expected shape for `cases` / `case_activities` / `case_evidence` and adds any missing columns (`ADD COLUMN IF NOT EXISTS` with defaults, safe with existing rows), logging exactly what it repaired; the migration body retries through transient boot-time pool contention (observed aborting the first heal attempt, with no corresponding Postgres error — client-side timeout) and reports its final failure with the underlying cause instead of swallowing it. The trap-planting test now creates the full boot shape. **Verified live: boot against the 3-column stub added all 18 missing columns and `/api/cases` went from 500 to 200.**
+
+### Added
+
+- `tests/case-tables-self-heal-shape.test.ts` — 38 assertions pinning the heal, the retry, the loud failure path, and the corrected test DDL; 36 fail on revert.
+
 ## [2.736.0] - 2026-08-02
 
 ### Performance — 3-gram dispatch prefilter across both parser chains: 2.1x on unmatched input, 6.4x better worst-case latency (`server/logParsers.ts`)

@@ -35,10 +35,36 @@ async function main() {
   if (!process.env.DATABASE_URL) { console.log("⚠️  DATABASE_URL not set — skipping."); return; }
   await db.execute(sql`INSERT INTO users (id,email,first_name,last_name,is_active) VALUES ('system','system@exsiem.local','E','S',false) ON CONFLICT (id) DO NOTHING`);
   await db.execute(sql`INSERT INTO tenants (id,name,contact_email) VALUES (${T},${T},${T+'@local'}) ON CONFLICT (id) DO NOTHING`);
-  // `cases` is created by a boot migration (caseRoutes.ts), not drizzle-kit push —
-  // create the minimal shape deleteOffense/restoreOffense touch (offense_id) so this
-  // runs on a schema-push-only test DB, matching the boot-migrated production table.
-  await db.execute(sql`CREATE TABLE IF NOT EXISTS cases (id varchar PRIMARY KEY DEFAULT gen_random_uuid(), offense_id varchar, tenant_id varchar)`);
+  // `cases` is created by a boot migration (caseRoutes.ts), not drizzle-kit push.
+  // Create the FULL boot shape, not a minimal one: an earlier version of this
+  // test created only (id, offense_id, tenant_id), and because the boot
+  // migration is CREATE TABLE IF NOT EXISTS, that stub then shadowed the real
+  // table forever — every /api/cases query 500'd on the shared dev DB until the
+  // shape was repaired. A test must never leave a trap the product then
+  // mistakes for its own table.
+  await db.execute(sql`CREATE TABLE IF NOT EXISTS cases (
+    id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id VARCHAR,
+    title TEXT NOT NULL DEFAULT 'Untitled case',
+    description TEXT,
+    status TEXT NOT NULL DEFAULT 'open',
+    priority TEXT NOT NULL DEFAULT 'medium',
+    severity TEXT NOT NULL DEFAULT 'medium',
+    category TEXT,
+    assigned_to VARCHAR,
+    offense_id VARCHAR,
+    tags JSONB DEFAULT '[]',
+    sla_deadline TIMESTAMP,
+    sla_breached BOOLEAN DEFAULT false,
+    resolution_notes TEXT,
+    closed_at TIMESTAMP,
+    closed_by VARCHAR,
+    evidence_count INTEGER DEFAULT 0,
+    activity_count INTEGER DEFAULT 0,
+    created_by VARCHAR,
+    created_at TIMESTAMP DEFAULT NOW(),
+    updated_at TIMESTAMP DEFAULT NOW()
+  )`);
   // Clean slate for this tenant (isolate from any prior run).
   await db.execute(sql`DELETE FROM offense_deletions WHERE tenant_id = ${T}`);
   await db.execute(sql`DELETE FROM offenses WHERE tenant_id = ${T}`);

@@ -160,8 +160,7 @@ async function logActivity(
 
 export function registerCaseRoutes(app: any) {
   // Ensure tables exist (best-effort — migrations handle this in production)
-  async function ensureTables() {
-    try {
+  async function ensureTablesOnce() {
       await db.execute(sql`
         CREATE TABLE IF NOT EXISTS cases (
           id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -225,6 +224,59 @@ export function registerCaseRoutes(app: any) {
           deleted_at TIMESTAMP DEFAULT NOW()
         )
       `);
+      // CREATE TABLE IF NOT EXISTS silently no-ops when the table already
+      // exists with the WRONG shape, and this module is the only migration the
+      // case tables have (they are not in drizzle-kit's push set). Observed in
+      // the field: a `cases` table carrying only (id, offense_id, tenant_id) —
+      // every query in this file then 500s, the UI shows "Failed to load
+      // cases", and nothing ever repairs it because "exists" was mistaken for
+      // "correct". Diff the live shape against the expected one and add any
+      // missing columns.
+      await healMissingColumns("cases", {
+        offense_id: "VARCHAR",
+        tenant_id: "VARCHAR",
+        title: "TEXT NOT NULL DEFAULT 'Untitled case'",
+        description: "TEXT",
+        status: "TEXT NOT NULL DEFAULT 'open'",
+        priority: "TEXT NOT NULL DEFAULT 'medium'",
+        severity: "TEXT NOT NULL DEFAULT 'medium'",
+        category: "TEXT",
+        assigned_to: "VARCHAR",
+        tags: "JSONB DEFAULT '[]'",
+        sla_deadline: "TIMESTAMP",
+        sla_breached: "BOOLEAN DEFAULT false",
+        resolution_notes: "TEXT",
+        closed_at: "TIMESTAMP",
+        closed_by: "VARCHAR",
+        evidence_count: "INTEGER DEFAULT 0",
+        activity_count: "INTEGER DEFAULT 0",
+        created_by: "VARCHAR",
+        created_at: "TIMESTAMP DEFAULT NOW()",
+        updated_at: "TIMESTAMP DEFAULT NOW()",
+      });
+      await healMissingColumns("case_activities", {
+        case_id: "VARCHAR",
+        tenant_id: "VARCHAR",
+        activity_type: "TEXT NOT NULL DEFAULT 'note'",
+        content: "TEXT",
+        old_value: "TEXT",
+        new_value: "TEXT",
+        performed_by: "VARCHAR",
+        created_at: "TIMESTAMP DEFAULT NOW()",
+      });
+      await healMissingColumns("case_evidence", {
+        case_id: "VARCHAR",
+        tenant_id: "VARCHAR",
+        evidence_type: "TEXT NOT NULL DEFAULT 'note'",
+        title: "TEXT NOT NULL DEFAULT 'Untitled evidence'",
+        description: "TEXT",
+        content: "TEXT",
+        source: "TEXT",
+        collected_by: "VARCHAR",
+        collected_at: "TIMESTAMP DEFAULT NOW()",
+        created_at: "TIMESTAMP DEFAULT NOW()",
+      });
+
       // Indexes (best-effort, ignore if already exist)
       await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_deletions_tenant ON case_deletions(tenant_id, deleted_at)`);
       await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_deletions_case ON case_deletions(case_id)`);
@@ -234,9 +286,77 @@ export function registerCaseRoutes(app: any) {
       await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_assigned_to ON cases(assigned_to)`);
       await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_activities_case ON case_activities(case_id)`);
       await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_evidence_case ON case_evidence(case_id)`);
-    } catch (err: any) {
-      // Tables already exist or migration already handled — not fatal
+  }
+
+  /**
+   * The whole migration body is idempotent (IF NOT EXISTS everywhere), and boot
+   * is a burst of concurrent DDL and seeding on one pool — a transient pool
+   * acquire timeout or lock race must not leave the case tables in a degraded
+   * shape until the next restart. Retry the body a few times; only after the
+   * final attempt does the failure get reported (loudly — the old catch said
+   * "tables already exist — not fatal" and swallowed everything, which is
+   * exactly how a 3-column `cases` stub stayed invisible while every
+   * /api/cases query 500'd).
+   */
+  async function ensureTables(attempts = 3): Promise<void> {
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        await ensureTablesOnce();
+        return;
+      } catch (err: any) {
+        if (attempt === attempts) {
+          caseLog.error(
+            `Case-table migration failed after ${attempts} attempts — case management may be degraded: ` +
+            `${err?.message ?? String(err)} | cause: ${err?.cause?.message ?? String(err?.cause ?? "none")}`,
+          );
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 3000 * attempt));
+      }
     }
+  }
+
+  /**
+   * Adds any expected columns missing from an existing table. Column DDL uses
+   * only ADD COLUMN IF NOT EXISTS with defaults, so it is safe against a table
+   * that already has rows, and a no-op against a correctly-shaped table.
+   */
+  async function healMissingColumns(table: string, expected: Record<string, string>): Promise<void> {
+    const live = await db.execute(sql`
+      SELECT column_name FROM information_schema.columns
+      WHERE table_schema = current_schema() AND table_name = ${table}
+    `);
+    const have = new Set(((live.rows ?? []) as Array<{ column_name: string }>).map((r) => r.column_name));
+    if (have.size === 0) return; // table absent — the CREATE above handles it
+    const missing = Object.keys(expected).filter((c) => !have.has(c));
+    if (missing.length === 0) return;
+    for (const col of missing) {
+      // Boot is DDL-heavy and several engines start concurrently on the same
+      // pool, so a single ALTER can lose a lock race. It is idempotent
+      // (IF NOT EXISTS) — retry a few times before giving up on the column.
+      let lastErr: any;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          await db.execute(sql.raw(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${col} ${expected[col]}`));
+          lastErr = undefined;
+          break;
+        } catch (err: any) {
+          lastErr = err;
+          await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+        }
+      }
+      if (lastErr) {
+        caseLog.error(
+          `[case-migration] Could not add ${table}.${col} after 3 attempts: ` +
+          `${lastErr?.message ?? String(lastErr)} | cause: ${lastErr?.cause?.message ?? String(lastErr?.cause ?? "none")}`,
+        );
+        throw lastErr;
+      }
+    }
+    caseLog.warn(
+      `[case-migration] Table "${table}" existed with ${missing.length} missing column(s) — added: ${missing.join(", ")}. ` +
+      `A prior partial migration or external DDL left it in a degraded shape.`,
+    );
   }
 
   if (workerId() <= 1) ensureTables().catch(() => {});
