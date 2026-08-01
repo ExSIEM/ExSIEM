@@ -5816,7 +5816,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(result);
     } catch (error: any) {
       routeLog.error(`Error fetching dashboard metrics: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ criticalAlerts: 0, activeOffenses: 0, threatScore: 0, systemHealth: 100 });
+      // Never ship healthy-looking numbers in an error body. This used to
+      // respond with { criticalAlerts: 0, threatScore: 0, systemHealth: 100 } —
+      // a total handler failure presented to any consumer that read the body as
+      // a clean system with perfect health.
+      res.status(500).json({ error: "Failed to compute dashboard metrics" });
     }
   });
 

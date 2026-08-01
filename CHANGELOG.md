@@ -3,6 +3,23 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.735.0] - 2026-08-01
+
+Follow-on UI sweep over the dashboards not covered by 2.733.0.
+
+### Fixed
+
+- **Mobile dashboard reported perfect health when its metrics endpoint failed** (`server/routes.ts`, `client/src/pages/mobile-dashboard.tsx`). `GET /api/dashboard/metrics` answered a handler failure with status 500 and the body `{ criticalAlerts: 0, activeOffenses: 0, threatScore: 0, systemHealth: 100 }`, and the client — which tracked `metricsError` but never consulted it — fell back to the same invented numbers. A dead endpoint therefore rendered "Health 100%" in green and "0 Critical Alerts" on the on-call's phone. The error body now carries an error; every stat card renders an em dash on load, error, or missing data; a genuinely measured zero still renders as 0.
+- **The billing cost-breakdown donut contradicted its own legend** (`client/src/pages/billing-dashboard.tsx`). Shares were fixed literals (45/25/20/10) gated only on "is the metric nonzero", so a tenant whose sole activity was one logged-in user got a donut drawn as a full circle — its only slice — labelled "Users — 10%", and the legend never summed to 100 for any partial combination. Shares are now normalised over the categories present with largest-remainder rounding (integers always sum to exactly 100); no activity renders no donut.
+
+### Verified, not changed
+
+- SOC Command Center, Fleet, Custom Dashboards, Backup, and the billing info/invoice endpoints — screenshotted against the production build; all derive from real data. The SOC Command Center "timeout" seen earlier was `networkidle2` never settling because the page holds an SSE stream open, not a page fault.
+
+### Added
+
+- `tests/mobile-billing-no-invented-status.test.ts` — pins both fixes; verified to fail when either file is reverted.
+
 ## [2.734.0] - 2026-08-01
 
 ### Fixed — systemic NaN / out-of-range port across 13 parsers, funnelled through one guard (`server/logParsers.ts`)

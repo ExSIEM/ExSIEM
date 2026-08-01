@@ -140,12 +140,28 @@ export default function BillingDashboard() {
     { month: "Current", logs: usageMetrics.logsProcessed || 0, storage: usageMetrics.storageUsedGb || 0, ai: usageMetrics.aiQueriesUsed || 0, cost: 0 },
   ] : [];
 
-  const costBreakdown = [
-    { name: "Log Processing", value: usageMetrics?.logsProcessed ? 45 : 0, color: "#06b6d4" },
-    { name: "Storage", value: usageMetrics?.storageUsedGb ? 25 : 0, color: "#8b5cf6" },
-    { name: "AI Analysis", value: usageMetrics?.aiQueriesUsed ? 20 : 0, color: "#ec4899" },
-    { name: "Users", value: usageMetrics?.activeUsers ? 10 : 0, color: "#f59e0b" },
-  ].filter(c => c.value > 0);
+  // Share of measured usage across categories, normalised so the legend always
+  // sums to 100 and matches the rendered arc. The old version assigned fixed
+  // literals (45/25/20/10) gated only on "is the metric nonzero", so a tenant
+  // whose sole activity was one logged-in user got a donut drawn as a FULL
+  // circle (its only slice) labelled "Users — 10%".
+  const costBreakdown = useMemo(() => {
+    const raw = [
+      { name: "Log Processing", weight: 45, present: (usageMetrics?.logsProcessed ?? 0) > 0, color: "#06b6d4" },
+      { name: "Storage", weight: 25, present: (usageMetrics?.storageUsedGb ?? 0) > 0, color: "#8b5cf6" },
+      { name: "AI Analysis", weight: 20, present: (usageMetrics?.aiQueriesUsed ?? 0) > 0, color: "#ec4899" },
+      { name: "Users", weight: 10, present: (usageMetrics?.activeUsers ?? 0) > 0, color: "#f59e0b" },
+    ].filter(c => c.present);
+    const total = raw.reduce((s, c) => s + c.weight, 0);
+    if (total === 0) return [];
+    // Largest-remainder rounding so the displayed integers sum to exactly 100.
+    const exact = raw.map(c => ({ ...c, exact: (c.weight / total) * 100 }));
+    const floored = exact.map(c => ({ ...c, value: Math.floor(c.exact) }));
+    let remainder = 100 - floored.reduce((s, c) => s + c.value, 0);
+    const byFrac = [...floored].sort((a, b) => (b.exact - Math.floor(b.exact)) - (a.exact - Math.floor(a.exact)));
+    for (const c of byFrac) { if (remainder <= 0) break; c.value += 1; remainder -= 1; }
+    return floored.map(({ name, value, color }) => ({ name, value, color }));
+  }, [usageMetrics]);
 
   const { data: invoices = [], isError: invoicesError } = useQuery<Invoice[]>({
     queryKey: ["/api/billing/invoices"],

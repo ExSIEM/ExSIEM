@@ -490,7 +490,12 @@ export default function MobileDashboard() {
     else setActiveTab("dashboard");
   }, [navigate]);
 
-  const m = metrics ?? { criticalAlerts: 0, activeOffenses: 0, threatScore: 0, systemHealth: 100 };
+  // No invented numbers when the fetch failed: the old fallback object claimed
+  // criticalAlerts: 0 and systemHealth: 100, so a dead metrics endpoint showed
+  // the on-call a clean, perfectly healthy system on their phone. Each card now
+  // renders an em dash until real data exists.
+  const m = metrics ?? { criticalAlerts: null, activeOffenses: null, threatScore: null, systemHealth: null };
+  const statValue = (v: number | null) => (metricsLoading || metricsError || v === null ? "—" : v);
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
@@ -630,25 +635,25 @@ export default function MobileDashboard() {
             <div style={{ display: "flex", gap: 8 }}>
               <StatCard
                 label="Critical Alerts"
-                value={metricsLoading ? "—" : m.criticalAlerts}
+                value={statValue(m.criticalAlerts)}
                 color="#dc2626"
                 icon={ShieldAlert}
               />
               <StatCard
                 label="Active Offenses"
-                value={metricsLoading ? "—" : m.activeOffenses}
+                value={statValue(m.activeOffenses)}
                 color="#ea580c"
                 icon={AlertTriangle}
               />
               <StatCard
                 label="Threat Score"
-                value={metricsLoading ? "—" : m.threatScore}
+                value={statValue(m.threatScore)}
                 color="#a855f7"
                 icon={Swords}
               />
               <StatCard
                 label="Health %"
-                value={metricsLoading ? "—" : m.systemHealth}
+                value={statValue(m.systemHealth)}
                 color="#22c55e"
                 icon={Heart}
               />
