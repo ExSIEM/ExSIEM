@@ -3,6 +3,26 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.738.0] - 2026-08-01
+
+Parser field-quality round. The existing shape tests asked whether a field was *populated*; this round asked whether the value is *plausible for its type*. Four defect classes came back from the 692 curated vendor corpus lines, and the same Zeek bug turned out to exist on both lanes.
+
+### Fixed
+
+- **A MAC address and a Zeek connection UID were being stored as `destinationIp`** (`server/logParsers.ts`, `go-processor/internal/parser/parser.go`). Zeek's TSV logs do not share one column layout: `conn`/`dns`/`ssl`/`http` put `(orig_h, orig_p, resp_h, resp_p)` at `off+2..off+5`, but `dhcp.log` is `(client_addr, server_addr, mac, host_name)` and `files.log` is `(fuid, tx_hosts, rx_hosts, conn_uids)`. Reading those positions unconditionally put `00:0c:29:aa:bb:cc` and `Cxyz789` into an IP-typed field and a client hostname into `protocol`. A record is now verified to have **conn shape** (IP, numeric port, IP, numeric port) before those columns are trusted; otherwise the addresses are recovered by scanning the record and **no** port or protocol is invented from the wrong columns. `weird.log` is conn-shaped through `off+5` but carries the weird NAME at `off+6` (`unknown_HTTP_method`), so the protocol column is additionally held to the transport tokens Zeek emits. The Go lane had the identical defect — **Go↔Node parity went from 2 mis-claims to 0** across 2,671 corpus lines.
+
+- **Non-IP values reaching IP-typed fields, and placeholders reaching `user`** (`server/logParsers.ts`). A hostname, an OS string or a `-` in `sourceIp` is worse than an empty field: correlation, GeoIP and threat-intel enrichment all treat it as a real value, so the parser manufactures telemetry rather than reporting what the line said. Two new funnels — `safeIp()` and `safeUser()` — are applied at **6,113 emission sites** (3,086 `sourceIp`, 1,326 `destinationIp`, 1,701 `user`), so the untested long tail is covered, not just the parsers the audit reached. A field-value diff over every curated line confirmed all 15 resulting changes were intended drops of garbage, with no legitimate value lost.
+
+- **GCP VPC flow logs produced no message** (`server/logParsers.ts`) — added a fallback so the record carries a readable summary.
+
+### Testing
+
+- Field-quality audit baked into `tests/parser-universe.test.ts` as a permanent block (four defect classes, curated lines only — the synthetic `gen-` filler is excluded because it produces false positives by construction). 0 defects post-fix.
+- New source invariant **#658** (parser identity fields hold real values, not placeholders).
+- Three Go tests pinning the `dhcp.log` / `files.log` / `weird.log` shapes.
+- Five existing source-text invariants had their patterns widened to match the `safeIp()`-wrapped expressions; the guarantee each asserts is unchanged and is now additionally enforced by the funnel itself.
+- Coverage ratchet holds at 2,282; gate 1,597 passed / 0 failed; `tsc --noEmit` clean.
+
 ## [2.737.0] - 2026-08-01
 
 Analyst-workflow round: seeded live data through the real ingest chain, then walked the offenses, alerts, log-search and cases pages against the production build. Offenses, alerts and search all held up — the AI log-search endpoint returns the seeded events even with no AI model configured (fallback path works). Cases did not.
