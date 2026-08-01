@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.717.0] - 2026-08-01
+
+### Fixed
+- **`case-delete-audit` pinned an obsolete implementation** (`tests/case-delete-audit.test.ts`). The `DELETE /api/cases/:id` handler was since improved: it now runs inside a transaction and archives the case, its evidence and its activities to `case_deletions` first, so the delete is **restorable** (recycle bin), with the counts taken from the exact rows archived. The test still required the previous spelling — `db.delete(caseEvidence)…​.returning()`, `evidenceDeleted: evDeleted.length`, and a literal `db.delete(cases)` — so it failed against a strictly better handler. That is test drift, not a product defect. Rewritten to assert the *invariants*: counts are derived from the rows actually destroyed (accepting either the `.returning()` form or the snapshot-row form, and rejecting hardcoded values), the event carries both counts, the audit call sits after the deletes and before the response (on either `db.` or `tx.`), and — new — the material is archived to `case_deletions` inside the same transaction. 8/8 pass, and the counts assertion is verified **non-vacuous**: hardcoding the counts in the handler still fails it.
+
+### Result
+The serial suite's remaining failures are down to **1** (`api-coverage`), which needs its own documented prerequisites — a pristine database with no users and a current `npm run build` — rather than any code change.
+
+`tsc --noEmit` clean.
+
 ## [2.716.0] - 2026-08-01
 
 ### Fixed — the notification fan-out cap overspent by the worker count, and suppressed pages in silence (`server/realtimePipeline.ts`)
