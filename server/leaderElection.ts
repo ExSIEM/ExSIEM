@@ -107,7 +107,17 @@ async function tryAcquire(): Promise<void> {
     catch {
       llog.warn("Leader session lost — relinquishing leadership and stopping singleton engines");
       _leader = false;
-      try { _client.release(); } catch {}
+      // DESTROY the pinned connection — release(true) — never return it to the
+      // pool. A failed SELECT 1 does not prove the session is dead: a statement
+      // timeout or a transient blip leaves it alive, and a plain release() puts
+      // a live session that still HOLDS the advisory lock back into the pool.
+      // From there every pg_try_advisory_lock in the whole cluster returns
+      // false forever (verified against real Postgres: the lock rides the idle
+      // pooled session, and pool reuse keeps that session alive indefinitely) —
+      // a permanently leaderless cluster, with retention, UEBA, tiering and the
+      // SOAR schedulers all silently stopped on every node. Destroying ends the
+      // session, so Postgres frees the lock either way.
+      try { _client.release(true); } catch {}
       _client = null;
       // Stop the cluster-singleton engines this process started — a follower on
       // another node will acquire the (PG-auto-released) lock and start its own, so
@@ -134,7 +144,11 @@ async function tryAcquire(): Promise<void> {
       client.release();        // a peer holds the lock → stay a follower
     }
   } catch (e: any) {
-    try { client.release(); } catch {}
+    // Destroy, don't pool: if the error struck between the lock being granted
+    // server-side and the result reaching us, a plain release() would strand
+    // the lock exactly as above. A connection that just errored is not worth
+    // recycling anyway.
+    try { client.release(true); } catch {}
     llog.warn(`Leader acquisition attempt failed (will retry): ${e?.message ?? e}`);
   }
 }
@@ -167,7 +181,10 @@ export function stopLeaderElection(): void {
     const c = _client; _client = null; _leader = false;
     c.query("SELECT pg_advisory_unlock($1, $2)", [LOCK_K1, LOCK_K2])
       .catch(() => {})
-      .finally(() => { try { c.release(); } catch {} });
+      // Destroy regardless of whether the unlock succeeded: if it failed, a
+      // plain release() would strand the still-held lock in the pool (see
+      // tryAcquire); if it succeeded, retiring one connection costs nothing.
+      .finally(() => { try { c.release(true); } catch {} });
   }
 }
 

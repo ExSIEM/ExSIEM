@@ -9969,6 +9969,29 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and asserts fleet metrics + fleet-gated admission over fresh (kernel-spread) connections");
 }
 
+// ── 653. Leadership loss can never strand the advisory lock in the pool ──
+{
+  console.log("\n[653] Leader election — a demoted leader destroys its session, never pools it");
+  const le = stripComments(read("server/leaderElection.ts"));
+
+  // A failed SELECT 1 does not prove the pinned session is dead. Returning a
+  // LIVE session to the pool keeps its advisory lock held; from then on every
+  // pg_try_advisory_lock in the cluster returns false and the pool's reuse of
+  // the stranded session keeps it alive — a permanently LEADERLESS cluster
+  // (retention, UEBA, tiering, SOAR schedulers silently stopped on every node,
+  // each process believing a peer is leading). Witnessed against real Postgres
+  // in tests/leader-lock-stranding.test.ts.
+  const demote = le.slice(le.indexOf("Leader session lost"), le.indexOf("copyPool.connect()"));
+  ok(/_client\.release\(true\)/.test(demote) && !/_client\.release\(\)/.test(demote),
+    "leaderElection: liveness failure DESTROYS the pinned session so PG frees the lock");
+  ok(/catch \(e: any\) \{[\s\S]{0,400}?client\.release\(true\)/.test(le),
+    "…an acquisition error destroys its connection too (a grant could be stranded mid-error)");
+  ok(/finally\(\(\) => \{ try \{ c\.release\(true\); \} catch \{\} \}\)/.test(le),
+    "…and shutdown destroys the pinned connection even when the explicit unlock fails");
+  ok(existsSync(join(ROOT, "tests/leader-lock-stranding.test.ts")),
+    "…with the real-Postgres witness checked in");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
