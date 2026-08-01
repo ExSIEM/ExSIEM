@@ -3,6 +3,38 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.713.0] - 2026-08-01
+
+### Fixed — a configured rate limit was multiplied by the worker count (`server/clusterRateLimiter.ts` NEW, `apiKeyService.ts`, `tenantQuotas.ts`, `aiAnalysisSampler.ts`)
+
+Three limiters counted into module-level `Map`s. Each of up to `CLUSTER_WORKERS` workers (production default cap: **8**) held its own private copy, and the kernel load-balances connections across all of them — so a limit an operator configured as **N** was really enforced at up to **N × workers**:
+
+- **`apiKeyService`** — an API key's per-minute throttle. A security control, and its number is displayed in the UI right next to the key.
+- **`tenantQuotas`** — per-tenant fair-share. The control exists to stop one tenant starving the others, which an 8× overshoot defeats.
+- **`aiAnalysisSampler`** — per-tenant AI calls/second. Every admitted call is paid or GPU-bound, so this one is money.
+
+`tenantQuotas` is the instructive case: it **documented** the overshoot and accepted it, on two premises that are both false. It claimed tenant traffic is *"sticky-routed by load balancer, so most requests for one tenant hit the same worker"* — the standalone deployment the installer produces has no load balancer at all, and the kernel spreads connections across workers via `SO_REUSEPORT`. And it claimed *"worker count is small (4 typically)"* when `CLUSTER_WORKERS_MAX` defaults to **8**. The trade was never made with correct information, which is exactly why it survived. That comment now names the real mechanism and the real default, and an invariant stops the old rationale returning. The bug was also invisible in development, which runs a single worker.
+
+**Both obvious fixes are wrong.** A shared Postgres counter is exact and costs a database round trip on every request — the wrong trade for a limiter whose whole job is to be cheaper than the work it protects. And dividing the limit by the worker count needs no coordination but breaks the dominant traffic shape: an API client on a single keep-alive connection is pinned to **one** worker forever, so giving that worker `limit/8` throttles a legitimate integration to an eighth of its configured rate while seven shares sit idle. A false 429 is worse than the overshoot being fixed.
+
+So the fleet syncs instead. Workers publish their per-key counts on a 1-second timer; the primary folds them and broadcasts the total **plus how many workers actually used each key**. A worker then admits against the fleet's remaining headroom, split among those measured peers:
+
+```
+headroom = limit - clusterTotalAtLastSync
+share    = headroom / peersUsingThisKey
+admit while localSinceLastSync < share
+```
+
+`peers` being **measured rather than assumed** is the entire difference from blind division: one peer takes the whole headroom (so the keep-alive case is untouched), eight peers take an eighth each (so the fleet total lands on the limit). Measured in the test — 8 workers with a limit of 100 admit **104**, where the old code admitted **800**; a client pinned to one worker still gets its full **100**, not 12.
+
+Windows are now aligned to absolute time. The old limiters used floating `now + windowMs` windows that started whenever a key's first request happened to land, so two workers' windows never coincided and their counts could not have been reconciled even in principle.
+
+Single-process mode stays exact and unchanged — no peers and no cluster total means the decision reduces to `localCount < limit`, and the sync timer is a no-op. The wire is bounded to the busiest `RATE_SYNC_MAX_KEYS` keys; past that a key falls back to the local check, i.e. the previous per-worker behaviour — a named, bounded degradation rather than an unbounded IPC message. A rejected request is not counted, so being throttled cannot extend its own throttle.
+
+### Testing
+
+`tests/cluster-rate-limit.test.ts` (38 assertions) demonstrates the 8× overshoot against a faithful model of the old limiter rather than merely asserting it, then pins the admission rule directly, measured-vs-assumed peers, window alignment, the bounded wire, the no-self-extending-lockout property, and the single-process path. Reverting degrades rather than crashes. New invariant **#642**; gate **1525/0**; tsc clean.
+
 ## [2.712.0] - 2026-08-01
 
 Verification round: proving that logs arriving over the API/cloud-connector path are searchable, correlate, and raise offenses.
