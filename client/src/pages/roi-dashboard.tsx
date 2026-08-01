@@ -5,8 +5,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import SIEMNavigation from "@/components/SIEMNavigation";
-import { 
-  DollarSign, 
+import { safeNumber } from "@/lib/safeDate";
+import {
+  DollarSign,
   TrendingUp,
   Shield,
   Clock,
@@ -112,13 +113,16 @@ export default function RoiDashboardPage() {
     roiPercentage: 0,
   };
 
-  const formatCurrency = (value: number) => {
+  // Guard every metric: a missing/NaN upstream value would otherwise print "$NaN".
+  const formatCurrency = (raw: number) => {
+    const value = safeNumber(raw);
     if (value >= 1000000) return `$${(value / 1000000).toFixed(1)}M`;
     if (value >= 1000) return `$${(value / 1000).toFixed(0)}K`;
     return `$${value.toFixed(0)}`;
   };
 
-  const formatNumber = (value: number) => {
+  const formatNumber = (raw: number) => {
+    const value = safeNumber(raw);
     if (value >= 1000000) return `${(value / 1000000).toFixed(1)}M`;
     if (value >= 1000) return `${(value / 1000).toFixed(1)}K`;
     return value.toString();

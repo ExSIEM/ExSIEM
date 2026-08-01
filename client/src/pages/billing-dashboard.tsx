@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -154,6 +154,19 @@ export default function BillingDashboard() {
   const { data: tenantUsage = [], isError: tenantUsageError } = useQuery<TenantUsage[]>({
     queryKey: ["/api/billing/tenant-usage"],
   });
+
+  // Totals were recomputed per row (the share column re-reduced the whole array
+  // inside .map(), i.e. O(n^2)) and again five times in the footer. One pass.
+  const usageTotals = useMemo(() => tenantUsage.reduce(
+    (acc, t) => ({
+      charge: acc.charge + (t.estimatedCost ?? t.monthlyCharge ?? 0),
+      logs: acc.logs + (t.logsThisMonth ?? t.logsProcessed ?? 0),
+      storageGb: acc.storageGb + (t.storageUsedGb ?? 0),
+      aiQueries: acc.aiQueries + (t.aiQueries ?? 0),
+      activeUsers: acc.activeUsers + (t.activeUsers ?? 0),
+    }),
+    { charge: 0, logs: 0, storageGb: 0, aiQueries: 0, activeUsers: 0 },
+  ), [tenantUsage]);
 
   const formatCurrency = (amount: number) => {
     return new Intl.NumberFormat('en-US', {
@@ -588,8 +601,7 @@ export default function BillingDashboard() {
                       {tenantUsage.map((tenant, idx) => {
                         const charge = tenant.estimatedCost ?? tenant.monthlyCharge ?? 0;
                         const logs = tenant.logsThisMonth ?? tenant.logsProcessed ?? 0;
-                        const totalCharge = tenantUsage.reduce((sum, t) => sum + (t.estimatedCost ?? t.monthlyCharge ?? 0), 0);
-                        const share = totalCharge > 0 ? ((charge / totalCharge) * 100).toFixed(1) : "0.0";
+                        const share = usageTotals.charge > 0 ? ((charge / usageTotals.charge) * 100).toFixed(1) : "0.0";
                         return (
                           <tr key={tenant.tenantId} className="border-b border-gray-100 dark:border-gray-800/50 hover:bg-gray-50 dark:hover:bg-gray-800/50">
                             <td className="py-3 px-4">
@@ -616,19 +628,19 @@ export default function BillingDashboard() {
                       <tr className="bg-gray-100 dark:bg-gray-800/50">
                         <td className="py-3 px-4 font-semibold text-gray-900 dark:text-white">Total</td>
                         <td className="text-right py-3 px-4 font-semibold text-gray-900 dark:text-white">
-                          {formatNumber(tenantUsage.reduce((sum, t) => sum + (t.logsThisMonth ?? t.logsProcessed ?? 0), 0))}
+                          {formatNumber(usageTotals.logs)}
                         </td>
                         <td className="text-right py-3 px-4 font-semibold text-gray-900 dark:text-white">
-                          {tenantUsage.reduce((sum, t) => sum + (t.storageUsedGb ?? 0), 0)} GB
+                          {usageTotals.storageGb} GB
                         </td>
                         <td className="text-right py-3 px-4 font-semibold text-gray-900 dark:text-white">
-                          {formatNumber(tenantUsage.reduce((sum, t) => sum + (t.aiQueries ?? 0), 0))}
+                          {formatNumber(usageTotals.aiQueries)}
                         </td>
                         <td className="text-right py-3 px-4 font-semibold text-gray-900 dark:text-white">
-                          {tenantUsage.reduce((sum, t) => sum + (t.activeUsers ?? 0), 0)}
+                          {usageTotals.activeUsers}
                         </td>
                         <td className="text-right py-3 px-4 font-semibold text-cyan-600 dark:text-cyan-400">
-                          {formatCurrency(tenantUsage.reduce((sum, t) => sum + (t.estimatedCost ?? t.monthlyCharge ?? 0), 0))}
+                          {formatCurrency(usageTotals.charge)}
                         </td>
                         <td className="text-right py-3 px-4 font-semibold text-gray-900 dark:text-white">100%</td>
                       </tr>

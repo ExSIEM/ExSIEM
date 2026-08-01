@@ -178,7 +178,7 @@ import {
   type VulnerabilityFinding, type InsertVulnerabilityFinding, vulnerabilityFindings
 } from "@shared/schema";
 import { db, pool, copyPool, isConnectionError } from "./db";
-import { eq, desc, asc, and, or, sql, gt, gte, lte, count, ilike, isNull, ne, inArray } from "drizzle-orm";
+import { eq, desc, asc, and, or, sql, gt, gte, lt, lte, count, ilike, isNull, ne, inArray } from "drizzle-orm";
 import { randomUUID, createHash, randomBytes } from "crypto";
 import bcrypt from "bcrypt";
 import { ipAllowed } from "./apiKeyService";
@@ -398,7 +398,8 @@ export interface IStorage {
   restoreOffense(offenseId: string, tenantId?: string): Promise<boolean>;
   getOffensesByThreatId(threatId: string, tenantId?: string): Promise<Offense[]>;
   linkLogToOffense(logId: string, offenseId: string): Promise<void>;
-  getLogsByOffense(offenseId: string): Promise<SecurityLog[]>;
+  getLogsByOffense(offenseId: string, opts?: { limit?: number; offset?: number }): Promise<SecurityLog[]>;
+  getLogsByOffenseCount(offenseId: string): Promise<number>;
   
   // Offense Notes operations (for case management)
   createOffenseNote(note: InsertOffenseNote): Promise<OffenseNote>;
@@ -462,7 +463,9 @@ export interface IStorage {
 
   // Agent Management operations
   createAgent(agent: InsertAgent): Promise<Agent>;
-  getAgents(tenantId?: string): Promise<Agent[]>;
+  getAgents(tenantId?: string, filters?: { search?: string; conn?: "online" | "offline"; heartbeatCutoff?: Date; limit?: number; offset?: number }): Promise<Agent[]>;
+  getAgentCount(tenantId: string, filters?: { search?: string; conn?: "online" | "offline"; heartbeatCutoff?: Date }): Promise<number>;
+  getAgentFleetSummary(tenantId: string, heartbeatCutoff?: Date): Promise<{ total: number; online: number; offline: number; byVersion: Record<string, number> }>;
   getAgentById(id: string): Promise<Agent | undefined>;
   getAgentByApiKey(apiKey: string): Promise<Agent | undefined>;
   rotateAgentApiKey(id: string): Promise<string | null>;
@@ -821,7 +824,8 @@ export interface IStorage {
   updateComplianceReport(id: string, data: Partial<ComplianceReport>): Promise<ComplianceReport | undefined>;
 
   // Entity Profiling
-  getEntityProfiles(tenantId: string, filters?: { entityType?: string; riskLevel?: string; status?: string }): Promise<EntityProfile[]>;
+  getEntityProfiles(tenantId: string, filters?: { entityType?: string; riskLevel?: string; status?: string; limit?: number; offset?: number }): Promise<EntityProfile[]>;
+  getEntityProfileCount(tenantId: string, filters?: { entityType?: string; riskLevel?: string; status?: string }): Promise<number>;
   getEntityProfile(id: string): Promise<EntityProfile | undefined>;
   getEntityProfileByValue(tenantId: string, entityType: string, normalizedValue: string): Promise<EntityProfile | undefined>;
   getEntityProfilesByValues(tenantId: string, entityType: string, normalizedValues: string[]): Promise<EntityProfile[]>;
@@ -2200,7 +2204,18 @@ export class DatabaseStorage implements IStorage {
     });
   }
 
-  async getLogsByOffense(offenseId: string): Promise<SecurityLog[]> {
+  async getLogsByOffenseCount(offenseId: string): Promise<number> {
+    // Same tenant-guarded join as getLogsByOffense so the total can never include
+    // a log the list itself would refuse to return.
+    const [row] = await db.select({ n: sql<number>`count(*)::int` })
+      .from(logOffenseMapping)
+      .innerJoin(offenses, eq(logOffenseMapping.offenseId, offenses.id))
+      .innerJoin(securityLogs, and(eq(logOffenseMapping.logId, securityLogs.id), eq(securityLogs.tenantId, offenses.tenantId)))
+      .where(eq(logOffenseMapping.offenseId, offenseId));
+    return Number((row as any)?.n ?? 0);
+  }
+
+  async getLogsByOffense(offenseId: string, opts?: { limit?: number; offset?: number }): Promise<SecurityLog[]> {
     // Cross-tenant guard (authoritative): only return logs whose tenant matches the
     // offense's tenant. `POST /api/offenses {logIds:[…]}` links raw caller-supplied log
     // ids with no tenant check, so a mapping row can point at ANOTHER tenant's log;
@@ -2213,7 +2228,11 @@ export class DatabaseStorage implements IStorage {
     .innerJoin(offenses, eq(logOffenseMapping.offenseId, offenses.id))
     .innerJoin(securityLogs, and(eq(logOffenseMapping.logId, securityLogs.id), eq(securityLogs.tenantId, offenses.tenantId)))
     .where(eq(logOffenseMapping.offenseId, offenseId))
-    .limit(500);
+    // Deterministic order + paging so the modal can walk a noisy offense's logs
+    // instead of silently truncating at the first 500.
+    .orderBy(desc(securityLogs.timestamp), desc(securityLogs.id))
+    .limit(Math.min(Math.max(opts?.limit ?? 500, 1), 500))
+    .offset(Math.max(opts?.offset ?? 0, 0));
 
     return mappings.map((m: any) => m.log).filter(Boolean) as SecurityLog[];
   }
@@ -3075,8 +3094,78 @@ export class DatabaseStorage implements IStorage {
   }
 
   // Agent Management - Real database implementations
-  async getAgents(tenantId: string): Promise<Agent[]> {
-    return await db.select().from(agents).where(eq(agents.tenantId, tenantId)).limit(1000);
+  /**
+   * Shared predicate builder for the agent fleet list and its counts.
+   *
+   * `conn` maps the UI's online/offline state to SQL using the tenant's heartbeat
+   * SLA cutoff, so filtering a large fleet happens in the database instead of
+   * fetching every agent and filtering in the browser (which also meant the
+   * filter only ever saw the first 1000 agents).
+   */
+  private buildAgentConditions(tenantId: string, filters?: { search?: string; conn?: "online" | "offline"; heartbeatCutoff?: Date }): any[] {
+    const conditions: any[] = [eq(agents.tenantId, tenantId)];
+    if (filters?.search) {
+      const like = `%${filters.search.replace(/[%_]/g, (m: string) => "\\" + m)}%`;
+      conditions.push(or(
+        ilike(agents.name, like),
+        ilike(agents.hostname, like),
+        ilike(agents.ipAddress, like),
+      ));
+    }
+    if (filters?.conn && filters.heartbeatCutoff && !isNaN(filters.heartbeatCutoff.getTime())) {
+      if (filters.conn === "online") {
+        conditions.push(gte(agents.lastHeartbeatAt, filters.heartbeatCutoff));
+      } else {
+        // Offline = past the SLA window OR never checked in at all.
+        conditions.push(or(
+          lt(agents.lastHeartbeatAt, filters.heartbeatCutoff),
+          isNull(agents.lastHeartbeatAt),
+        ));
+      }
+    }
+    return conditions;
+  }
+
+  async getAgents(tenantId: string, filters?: { search?: string; conn?: "online" | "offline"; heartbeatCutoff?: Date; limit?: number; offset?: number }): Promise<Agent[]> {
+    const conditions = this.buildAgentConditions(tenantId, filters);
+    const limit = Math.min(Math.max(filters?.limit ?? 1000, 1), 1000);
+    const offset = Math.max(filters?.offset ?? 0, 0);
+    // Worst-first (never-checked-in, then oldest heartbeat) matches the page's
+    // sort intent; `id` keeps the order total so pages can't overlap or skip.
+    return await db.select().from(agents)
+      .where(and(...conditions))
+      .orderBy(sql`${agents.lastHeartbeatAt} ASC NULLS FIRST`, desc(agents.id))
+      .limit(limit).offset(offset);
+  }
+
+  async getAgentCount(tenantId: string, filters?: { search?: string; conn?: "online" | "offline"; heartbeatCutoff?: Date }): Promise<number> {
+    const conditions = this.buildAgentConditions(tenantId, filters);
+    const [row] = await db.select({ n: sql<number>`count(*)::int` }).from(agents).where(and(...conditions));
+    return Number((row as any)?.n ?? 0);
+  }
+
+  /**
+   * Fleet summary for the stat cards, computed over ALL agents (not the page on
+   * screen). `byVersion` lets the client apply its semver "outdated" rule without
+   * downloading every agent row.
+   */
+  async getAgentFleetSummary(tenantId: string, heartbeatCutoff?: Date): Promise<{ total: number; online: number; offline: number; byVersion: Record<string, number> }> {
+    const cutoffOk = heartbeatCutoff && !isNaN(heartbeatCutoff.getTime());
+    const [totals] = await db.select({
+      total: sql<number>`count(*)::int`,
+      online: cutoffOk
+        ? sql<number>`count(*) FILTER (WHERE ${agents.lastHeartbeatAt} >= ${heartbeatCutoff})::int`
+        : sql<number>`0::int`,
+    }).from(agents).where(eq(agents.tenantId, tenantId));
+    const versionRows = await db.select({
+      v: agents.agentVersion,
+      n: sql<number>`count(*)::int`,
+    }).from(agents).where(eq(agents.tenantId, tenantId)).groupBy(agents.agentVersion).limit(200);
+    const byVersion: Record<string, number> = {};
+    for (const r of versionRows as any[]) byVersion[String(r.v ?? "unknown")] = Number(r.n) || 0;
+    const total = Number((totals as any)?.total ?? 0);
+    const online = Number((totals as any)?.online ?? 0);
+    return { total, online, offline: Math.max(0, total - online), byVersion };
   }
 
   // Cross-tenant agent list for the fleet-health sweep (server/agentHealth.ts).
@@ -4066,15 +4155,31 @@ export class DatabaseStorage implements IStorage {
   }
 
   // Entity Profiling
-  async getEntityProfiles(tenantId: string, filters?: { entityType?: string; riskLevel?: string; status?: string }): Promise<EntityProfile[]> {
+  /** Shared predicate builder so the profile page and its count always agree. */
+  private buildEntityProfileConditions(tenantId: string, filters?: { entityType?: string; riskLevel?: string; status?: string }): any[] {
     const conditions = [eq(entityProfiles.tenantId, tenantId)];
     if (filters?.entityType) conditions.push(eq(entityProfiles.entityType, filters.entityType as any));
     if (filters?.riskLevel) conditions.push(eq(entityProfiles.riskLevel, filters.riskLevel as any));
     if (filters?.status) conditions.push(eq(entityProfiles.status, filters.status as any));
+    return conditions;
+  }
+
+  async getEntityProfiles(tenantId: string, filters?: { entityType?: string; riskLevel?: string; status?: string; limit?: number; offset?: number }): Promise<EntityProfile[]> {
+    const conditions = this.buildEntityProfileConditions(tenantId, filters);
+    // `id` tiebreaker keeps the sort a strict total order so LIMIT/OFFSET pages
+    // can't overlap or skip rows when several profiles share a risk score.
+    const limit = Math.min(Math.max(filters?.limit ?? 500, 1), 500);
+    const offset = Math.max(filters?.offset ?? 0, 0);
     return await db.select().from(entityProfiles)
       .where(and(...conditions))
-      .orderBy(desc(entityProfiles.riskScore))
-      .limit(500);
+      .orderBy(desc(entityProfiles.riskScore), desc(entityProfiles.id))
+      .limit(limit).offset(offset);
+  }
+
+  async getEntityProfileCount(tenantId: string, filters?: { entityType?: string; riskLevel?: string; status?: string }): Promise<number> {
+    const conditions = this.buildEntityProfileConditions(tenantId, filters);
+    const [row] = await db.select({ n: sql<number>`count(*)::int` }).from(entityProfiles).where(and(...conditions));
+    return Number((row as any)?.n ?? 0);
   }
 
   async getEntityProfile(id: string): Promise<EntityProfile | undefined> {
@@ -5552,6 +5657,9 @@ export class MemStorage implements IStorage {
     }
     return allAgents;
   }
+
+  async getAgentCount(_tenantId: string, _filters?: any): Promise<number> { return 0; }
+  async getAgentFleetSummary(_tenantId: string, _cutoff?: Date): Promise<{ total: number; online: number; offline: number; byVersion: Record<string, number> }> { return { total: 0, online: 0, offline: 0, byVersion: {} }; }
 
   async listAllAgents(): Promise<Agent[]> {
     this.agents = this.agents || new Map();
@@ -7537,6 +7645,7 @@ export class MemStorage implements IStorage {
 
   // Entity Profiling stubs
   async getEntityProfiles(_tenantId: string, _filters?: any): Promise<EntityProfile[]> { return []; }
+  async getEntityProfileCount(_tenantId: string, _filters?: any): Promise<number> { return 0; }
   async getEntityProfile(_id: string): Promise<EntityProfile | undefined> { return undefined; }
   async getEntityProfileByValue(_tenantId: string, _entityType: string, _normalizedValue: string): Promise<EntityProfile | undefined> { return undefined; }
   async getEntityProfilesByValues(_tenantId: string, _entityType: string, _normalizedValues: string[]): Promise<EntityProfile[]> { return []; }
@@ -7592,6 +7701,7 @@ export class MemStorage implements IStorage {
   async getAllArtifacts(_tenantId: string): Promise<any[]> { return []; }
   async linkLogToOffense(_logId: string, _offenseId: string): Promise<void> {}
   async getLogsByOffense(_offenseId: string): Promise<any[]> { return []; }
+  async getLogsByOffenseCount(_offenseId: string): Promise<number> { return 0; }
   async createAlertRule(_r: any): Promise<any> { throw new Error("Not implemented"); }
   async getAlertRules(_tenantId?: string): Promise<any[]> { return []; }
   async getAlertRule(_id: string): Promise<any> { return undefined; }

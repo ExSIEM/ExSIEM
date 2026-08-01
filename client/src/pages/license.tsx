@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -40,9 +40,23 @@ export default function LicensePage() {
   // anyone have support access to this deployment right now, and until when".
   const { data: status } = useQuery<SupportStatus>({
     queryKey: ["/api/license/status"],
+    // A support grant is time-boxed (7 days max). Without a poll, an expired grant
+    // kept rendering as "active" for as long as the tab stayed open.
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: true,
   });
 
-  const isActive = Boolean(status?.active ?? status?.valid);
+  // Re-evaluate locally each minute too, so the countdown ticks down and a grant
+  // that lapses between polls stops showing as active immediately.
+  const [, setClockTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setClockTick((n) => n + 1), 60_000);
+    return () => clearInterval(t);
+  }, []);
+
+  const expiresAt = status?.expiresAt ? new Date(status.expiresAt).getTime() : null;
+  const expired = expiresAt !== null && Number.isFinite(expiresAt) && expiresAt <= Date.now();
+  const isActive = Boolean(status?.active ?? status?.valid) && !expired;
   const left = remaining(status?.expiresAt);
   const fromEnv = status?.source === "env";
 

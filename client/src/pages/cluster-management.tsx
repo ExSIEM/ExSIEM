@@ -67,17 +67,20 @@ interface AiPool {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function formatNumber(n: number): string {
+function formatNumber(raw: number): string {
+  const n = Number.isFinite(raw) ? raw : 0;
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
   return String(n);
 }
 
-function formatWithCommas(n: number): string {
-  return n.toLocaleString();
+function formatWithCommas(raw: number): string {
+  return (Number.isFinite(raw) ? raw : 0).toLocaleString();
 }
 
-function formatHeartbeat(seconds: number): string {
+function formatHeartbeat(raw: number): string {
+  if (!Number.isFinite(raw)) return "unknown";
+  const seconds = Math.max(0, raw);
   if (seconds < 60) return `${seconds}s ago`;
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}m ago`;
@@ -93,6 +96,10 @@ function getNodeIcon(nodeType: ClusterNode["nodeType"]) {
       return <Database className="w-5 h-5 text-purple-400" />;
     case "ingest":
       return <Cpu className="w-5 h-5 text-green-400" />;
+    // The server may add node types this build has never heard of; render a
+    // neutral icon rather than nothing at all.
+    default:
+      return <Server className="w-5 h-5 text-gray-400" />;
   }
 }
 
@@ -104,6 +111,8 @@ function getNodeTypeBadgeClass(nodeType: ClusterNode["nodeType"]): string {
       return "bg-green-500/20 text-green-300 border-green-500/30";
     case "database":
       return "bg-purple-500/20 text-purple-300 border-purple-500/30";
+    default:
+      return "bg-gray-500/20 text-gray-300 border-gray-500/30";
   }
 }
 
@@ -115,6 +124,8 @@ function getStatusDot(status: ClusterNode["status"]): string {
       return "bg-yellow-400";
     case "offline":
       return "bg-red-400";
+    default:
+      return "bg-gray-400";
   }
 }
 

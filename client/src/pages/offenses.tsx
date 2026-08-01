@@ -575,18 +575,33 @@ export default function OffensesPage() {
     retry: 1,
   });
 
-  const { data: offenseLogs = [] } = useQuery<LogEntry[]>({
-    queryKey: ["/api/offenses/logs", selectedOffense?.id],
+  // Linked logs are paged: a noisy offense can link far more than one screenful,
+  // and the previous read silently truncated with no way to reach the rest.
+  const OFFENSE_LOGS_PAGE_SIZE = 50;
+  const [offenseLogPage, setOffenseLogPage] = useState(0);
+  useEffect(() => { setOffenseLogPage(0); }, [selectedOffense?.id]);
+
+  const { data: offenseLogsResult } = useQuery<{ items: LogEntry[]; total: number }>({
+    queryKey: ["/api/offenses/logs", selectedOffense?.id, offenseLogPage],
     queryFn: async () => {
-      if (!selectedOffense?.id) return [];
-      const response = await fetch(`/api/offenses/${selectedOffense.id}/logs`, {
-        credentials: 'include'
-      });
-      if (!response.ok) throw new Error('Failed to fetch logs');
-      return response.json();
+      if (!selectedOffense?.id) return { items: [], total: 0 };
+      const res = await apiRequest(
+        `/api/offenses/${selectedOffense.id}/logs?limit=${OFFENSE_LOGS_PAGE_SIZE}&offset=${offenseLogPage * OFFENSE_LOGS_PAGE_SIZE}`,
+        "GET",
+      );
+      const items = await res.json();
+      const total = parseInt(res.headers.get("X-Total-Count") || "0", 10);
+      return {
+        items: Array.isArray(items) ? items : [],
+        total: Number.isFinite(total) ? total : (Array.isArray(items) ? items.length : 0),
+      };
     },
     enabled: !!selectedOffense?.id,
+    placeholderData: (prev) => prev,
   });
+  const offenseLogs = offenseLogsResult?.items ?? [];
+  const totalOffenseLogs = offenseLogsResult?.total ?? 0;
+  const totalOffenseLogPages = Math.max(1, Math.ceil(totalOffenseLogs / OFFENSE_LOGS_PAGE_SIZE));
 
   const { data: offenseNotes = [] } = useQuery<OffenseNote[]>({
     queryKey: ["/api/offenses", selectedOffense?.id, "notes"],
@@ -1013,14 +1028,23 @@ export default function OffensesPage() {
     }
   };
 
-  const getNoteTypeColor = (type: string) => {
-    switch (type) {
-      case "investigation": return "bg-blue-100 text-blue-800";
-      case "resolution": return "bg-green-100 text-green-800";
-      case "escalation": return "bg-red-100 text-red-800";
-      default: return "bg-gray-100 text-gray-800 dark:text-gray-200";
-    }
+  // Covers the full note-type union declared on OffenseNote. The old switch only
+  // knew "investigation"/"resolution"/"escalation" — two of which aren't even valid
+  // values — so six of the eight real types all rendered the same grey badge.
+  const NOTE_TYPE_COLORS: Record<string, string> = {
+    investigation: "bg-blue-100 text-blue-800 dark:bg-blue-950/40 dark:text-blue-300",
+    analysis:      "bg-indigo-100 text-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300",
+    evidence:      "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300",
+    action_taken:  "bg-green-100 text-green-800 dark:bg-green-950/40 dark:text-green-300",
+    decision:      "bg-purple-100 text-purple-800 dark:bg-purple-950/40 dark:text-purple-300",
+    communication: "bg-cyan-100 text-cyan-800 dark:bg-cyan-950/40 dark:text-cyan-300",
+    technical:     "bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200",
+    general:       "bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-200",
   };
+
+  const getNoteTypeColor = (type: string) =>
+    NOTE_TYPE_COLORS[(type || "general").toLowerCase()] ??
+    "bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-200";
 
   const getPriorityColor = (priority: string) => {
     switch (priority) {
@@ -1820,6 +1844,24 @@ export default function OffensesPage() {
                           <p className="text-sm text-muted-foreground">No logs associated with this offense</p>
                         </div>
                       )}
+
+                      {/* Page through all linked logs rather than truncating. */}
+                      {totalOffenseLogs > OFFENSE_LOGS_PAGE_SIZE && (
+                        <div className="flex items-center justify-between border-t pt-3 mt-3">
+                          <p className="text-xs text-muted-foreground">
+                            Showing {offenseLogPage * OFFENSE_LOGS_PAGE_SIZE + 1}–{Math.min((offenseLogPage + 1) * OFFENSE_LOGS_PAGE_SIZE, totalOffenseLogs)} of {totalOffenseLogs.toLocaleString()}
+                          </p>
+                          <div className="flex items-center gap-2">
+                            <Button variant="outline" size="sm" disabled={offenseLogPage === 0}
+                              onClick={() => setOffenseLogPage((p) => Math.max(0, p - 1))}>Previous</Button>
+                            <span className="text-xs text-muted-foreground">
+                              Page {offenseLogPage + 1} of {totalOffenseLogPages.toLocaleString()}
+                            </span>
+                            <Button variant="outline" size="sm" disabled={offenseLogPage + 1 >= totalOffenseLogPages}
+                              onClick={() => setOffenseLogPage((p) => p + 1)}>Next</Button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </TabsContent>
 
@@ -2415,7 +2457,7 @@ export default function OffensesPage() {
                 <div className="text-center py-4">
                   <Link2 className="mx-auto h-12 w-12 text-muted-foreground mb-2" />
                   <p className="text-sm text-muted-foreground">
-                    Currently linked: <span className="font-medium">{offenseLogs?.length || 0}</span> logs
+                    Currently linked: <span className="font-medium">{totalOffenseLogs.toLocaleString()}</span> logs
                   </p>
                 </div>
               

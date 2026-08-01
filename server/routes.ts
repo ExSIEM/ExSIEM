@@ -3830,11 +3830,49 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/agents", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const agents = await storage.getAgents(tenantId);
+      // Optional server-side fleet filtering + paging. `conn` (online/offline) is
+      // resolved against the tenant's heartbeat SLA cutoff supplied by the caller,
+      // so a large fleet is filtered in SQL instead of shipping every agent row.
+      const search = typeof req.query.search === "string" && req.query.search.trim() ? req.query.search.trim() : undefined;
+      const connRaw = typeof req.query.conn === "string" ? req.query.conn : "";
+      const conn: "online" | "offline" | undefined = connRaw === "online" ? "online" : connRaw === "offline" ? "offline" : undefined;
+      const staleSecs = parseInt(req.query.staleAfterSecs as string, 10);
+      const heartbeatCutoff = Number.isFinite(staleSecs) && staleSecs > 0
+        ? new Date(Date.now() - staleSecs * 1000) : undefined;
+      const rawLimit = parseInt(req.query.limit as string, 10);
+      const rawOffset = parseInt(req.query.offset as string, 10);
+      const filters = { search, conn, heartbeatCutoff };
+      const [agents, total] = await Promise.all([
+        storage.getAgents(tenantId, {
+          ...filters,
+          limit: Number.isFinite(rawLimit) ? rawLimit : undefined,
+          offset: Number.isFinite(rawOffset) ? rawOffset : undefined,
+        }),
+        storage.getAgentCount(tenantId, filters),
+      ]);
+      res.setHeader("X-Total-Count", String(total));
       res.json(Array.isArray(agents) ? agents.map(maskAgent) : agents);
     } catch (error: any) {
       routeLog.error(`GET /api/agents failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch agents" });
+    }
+  });
+
+  // Fleet stat cards computed over ALL agents (not the page on screen). Returns
+  // the version histogram so the client can apply its semver "outdated" rule
+  // without downloading every agent row.
+  app.get("/api/agents/summary", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const staleSecs = parseInt(req.query.staleAfterSecs as string, 10);
+      const cutoff = Number.isFinite(staleSecs) && staleSecs > 0
+        ? new Date(Date.now() - staleSecs * 1000) : undefined;
+      const summary = await storage.getAgentFleetSummary(tenantId, cutoff);
+      res.set("Cache-Control", "private, max-age=10");
+      res.json(summary);
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/summary failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch agent summary" });
     }
   });
 
@@ -9956,7 +9994,18 @@ Be specific, actionable, and concise. Use security terminology.`;
       const offense = await storage.getOffense(offenseId);
       if (!offense) return res.status(404).json({ message: "Offense not found" });
       if (!assertTenantAccess(req, res, offense.tenantId, "Offense")) return;
-      const logs = await storage.getLogsByOffense(offenseId);
+      // Paged + total: a noisy offense can link far more logs than one page, and
+      // the old capped read silently truncated with no way to see the rest.
+      const rawLimit = parseInt(req.query.limit as string, 10);
+      const rawOffset = parseInt(req.query.offset as string, 10);
+      const [logs, total] = await Promise.all([
+        storage.getLogsByOffense(offenseId, {
+          limit: Number.isFinite(rawLimit) ? rawLimit : undefined,
+          offset: Number.isFinite(rawOffset) ? rawOffset : undefined,
+        }),
+        storage.getLogsByOffenseCount(offenseId),
+      ]);
+      res.setHeader("X-Total-Count", String(total));
       res.json(logs);
     } catch (error: any) {
       routeLog.error(`Error fetching offense logs: ${error?.message ?? String(error)}`, { stack: error?.stack });

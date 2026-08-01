@@ -65,7 +65,10 @@ const severityBg: Record<string, string> = {
 };
 
 function timeAgo(dateStr: string): string {
-  const diff = Date.now() - new Date(dateStr).getTime();
+  const ts = new Date(dateStr).getTime();
+  if (!Number.isFinite(ts)) return "unknown";
+  const diff = Date.now() - ts;
+  if (diff < 0) return "just now";
   const mins = Math.floor(diff / 60000);
   if (mins < 1) return "just now";
   if (mins < 60) return `${mins}m ago`;
@@ -155,16 +158,18 @@ function QuickActionButton({
 
 function AlertRow({
   alert,
+  acknowledged,
   onAcknowledge,
 }: {
   alert: Alert;
+  // Owned by the parent so a failed acknowledge can put the row back.
+  acknowledged: boolean;
   onAcknowledge: (id: string) => void;
 }) {
   const color = severityColors[alert.severity] || "#94a3b8";
   const bg = severityBg[alert.severity] || "rgba(148,163,184,0.1)";
-  const [dismissed, setDismissed] = useState(false);
 
-  if (dismissed) return null;
+  if (acknowledged) return null;
 
   return (
     <div
@@ -211,10 +216,7 @@ function AlertRow({
         </div>
       </div>
       <button
-        onClick={() => {
-          onAcknowledge(alert.id);
-          setDismissed(true);
-        }}
+        onClick={() => onAcknowledge(alert.id)}
         style={{
           background: "rgba(34,197,94,0.15)",
           border: "1px solid rgba(34,197,94,0.3)",
@@ -450,13 +452,25 @@ export default function MobileDashboard() {
     retry: 1,
   });
 
+  // Optimistically hidden alert ids. Kept here (not in the row) so a rejected
+  // acknowledge restores the row instead of silently swallowing the alert.
+  const [acknowledgedIds, setAcknowledgedIds] = useState<Set<string>>(new Set());
+
   const acknowledgeMutation = useMutation({
     mutationFn: (alertId: string) =>
       apiJson(`/api/siem/alerts/${alertId}/acknowledge`, "POST"),
+    onMutate: (alertId: string) => {
+      setAcknowledgedIds((prev) => new Set(prev).add(alertId));
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/siem/alerts"] });
     },
-    onError: (error: any) => {
+    onError: (error: any, alertId: string) => {
+      setAcknowledgedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(alertId);
+        return next;
+      });
       toast({ title: "Error", description: error?.message || "Failed to acknowledge alert", variant: "destructive" });
     },
   });
@@ -812,6 +826,7 @@ export default function MobileDashboard() {
                   <AlertRow
                     key={alert.id}
                     alert={alert}
+                    acknowledged={acknowledgedIds.has(alert.id)}
                     onAcknowledge={(id) => acknowledgeMutation.mutate(id)}
                   />
                 ))}

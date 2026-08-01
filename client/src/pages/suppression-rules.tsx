@@ -26,6 +26,8 @@ interface SuppressionCondition {
   field: string;
   operator: string;
   value: string;
+  /** Client-only stable identity for the editor rows; stripped before POST. */
+  _key?: string;
 }
 
 interface SuppressionRule {
@@ -44,10 +46,17 @@ interface SuppressionRule {
 
 const OPERATORS = SUPPRESSION_OPERATORS;
 
+let conditionKeySeq = 0;
+// Editor rows are keyed by this, not by array index: with an index key, deleting
+// condition #1 makes React reuse its DOM node for #2, so the operator dropdown and
+// any focus/caret state slide onto the wrong row.
+const nextConditionKey = () => `cond-${++conditionKeySeq}`;
+
 const defaultCondition = (): SuppressionCondition => ({
   field: "",
   operator: "contains",
   value: "",
+  _key: nextConditionKey(),
 });
 
 const defaultForm = () => ({
@@ -143,7 +152,9 @@ export default function SuppressionRules() {
       description: suggestion.description ?? "",
       suppressDurationMinutes: suggestion.suppressDurationMinutes ?? 0,
       reason: suggestion.reason ?? "",
-      conditions: suggestion.conditions ?? [defaultCondition()],
+      conditions: (suggestion.conditions ?? [defaultCondition()]).map(
+        (c: SuppressionCondition) => ({ ...c, _key: c._key ?? nextConditionKey() }),
+      ),
     });
     setIsSuggestOpen(false);
     setIsCreateOpen(true);
@@ -381,7 +392,7 @@ export default function SuppressionRules() {
                 {formData.conditions.map((cond, idx) => {
                   const opMeta = OPERATORS.find((o) => o.value === cond.operator);
                   return (
-                  <div key={idx} className="flex items-center gap-2">
+                  <div key={cond._key ?? idx} className="flex items-center gap-2">
                     <ComboboxInput
                       placeholder="Field (e.g. sourceIp)"
                       value={cond.field}
@@ -432,7 +443,10 @@ export default function SuppressionRules() {
 
               <DialogFooter>
                 <Button
-                  onClick={() => createMutation.mutate(formData)}
+                  onClick={() => createMutation.mutate({
+                    ...formData,
+                    conditions: formData.conditions.map(({ _key, ...rest }) => rest),
+                  })}
                   disabled={createMutation.isPending || !formData.name}
                 >
                   {createMutation.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}

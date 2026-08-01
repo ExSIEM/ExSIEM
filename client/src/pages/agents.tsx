@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -25,6 +25,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity, Download, Loader2, Zap, ShieldAlert, Search, Cloud, Monitor, Apple, Container, Terminal, Package, ListChecks, type LucideIcon } from "lucide-react";
 import { apiRequest, apiJson } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
+import { formatDateTime } from "@/lib/safeDate";
 
 // A face for each OS in the picker. Purely presentational — the list itself
 // still comes from AGENT_INSTALLER_OPTIONS, so adding an OS there shows up here
@@ -272,19 +273,6 @@ export default function AgentsPage() {
     });
   }, []);
 
-  const { data: agents = [] as Agent[], isLoading, isError: agentsError } = useQuery<Agent[]>({
-    queryKey: ["/api/agents"],
-    // Poll so the live connection state (Online/Stale/Offline) stays current
-    // without a manual refresh, the way Wazuh's agent list does.
-    refetchInterval: 30_000,
-  });
-
-  // Agent groups (for the per-agent group selector + badge) and the server's
-  // current agent runtime version (for the "outdated" badge + fleet summary).
-  const { data: groups = [] as AgentGroup[] } = useQuery<AgentGroup[]>({ queryKey: ["/api/agent-groups"] });
-  const { data: agentVersionInfo } = useQuery<{ version: string }>({ queryKey: ["/api/agent-version"] });
-  const serverAgentVersion = agentVersionInfo?.version ?? null;
-
   // The tenant's Fleet Health SLA drives when an agent counts as "down", so the
   // list's Online/Offline boundary matches the Fleet Health page (which marks an
   // agent stale once it misses this heartbeat window). Defaults to 300s.
@@ -296,6 +284,61 @@ export default function AgentsPage() {
   // would keep 0 and classify the whole fleet Offline against a 1s window.
   const _slaSecs = healthPolicy?.policy?.staleAfterSecs;
   const staleAfterSecs = typeof _slaSecs === "number" && _slaSecs > 0 ? _slaSecs : 300;
+
+  // Server-side fleet search + connection filter + paging. The list used to fetch
+  // every agent (capped at 1000) and filter in the browser, so a large fleet both
+  // shipped every row on each 30s poll and could never show agents past the cap.
+  const AGENTS_PAGE_SIZE = 25;
+  const [agentPage, setAgentPage] = useState(0);
+  const [debouncedAgentSearch, setDebouncedAgentSearch] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedAgentSearch(agentSearch.trim()), 350);
+    return () => clearTimeout(t);
+  }, [agentSearch]);
+  useEffect(() => { setAgentPage(0); }, [debouncedAgentSearch, connFilter]);
+
+  const agentsQs = (() => {
+    const p = new URLSearchParams();
+    if (debouncedAgentSearch) p.set("search", debouncedAgentSearch);
+    if (connFilter !== "all") { p.set("conn", connFilter); p.set("staleAfterSecs", String(staleAfterSecs)); }
+    p.set("limit", String(AGENTS_PAGE_SIZE));
+    p.set("offset", String(agentPage * AGENTS_PAGE_SIZE));
+    return p.toString();
+  })();
+
+  const { data: agentsResult, isLoading, isError: agentsError } = useQuery<{ items: Agent[]; total: number }>({
+    queryKey: ["/api/agents", agentsQs],
+    queryFn: async () => {
+      const res = await apiRequest(`/api/agents?${agentsQs}`, "GET");
+      const items = await res.json();
+      const total = parseInt(res.headers.get("X-Total-Count") || "0", 10);
+      return {
+        items: Array.isArray(items) ? items : [],
+        total: Number.isFinite(total) ? total : (Array.isArray(items) ? items.length : 0),
+      };
+    },
+    // Poll so the live connection state (Online/Stale/Offline) stays current
+    // without a manual refresh, the way Wazuh's agent list does.
+    refetchInterval: 30_000,
+    placeholderData: (prev) => prev,
+  });
+  const agents = agentsResult?.items ?? [];
+  const totalAgents = agentsResult?.total ?? 0;
+  const totalAgentPages = Math.max(1, Math.ceil(totalAgents / AGENTS_PAGE_SIZE));
+
+  // Fleet stat cards computed server-side over ALL agents (the page on screen is
+  // only one slice). `byVersion` lets the "outdated" rule stay client-side.
+  const { data: fleetSummary } = useQuery<{ total: number; online: number; offline: number; byVersion: Record<string, number> }>({
+    queryKey: [`/api/agents/summary?staleAfterSecs=${staleAfterSecs}`],
+    refetchInterval: 30_000,
+    retry: false,
+  });
+
+  // Agent groups (for the per-agent group selector + badge) and the server's
+  // current agent runtime version (for the "outdated" badge + fleet summary).
+  const { data: groups = [] as AgentGroup[] } = useQuery<AgentGroup[]>({ queryKey: ["/api/agent-groups"] });
+  const { data: agentVersionInfo } = useQuery<{ version: string }>({ queryKey: ["/api/agent-version"] });
+  const serverAgentVersion = agentVersionInfo?.version ?? null;
 
   const assignGroupMutation = useMutation({
     mutationFn: async ({ agentId, groupId }: { agentId: string; groupId: string | null }) => {
@@ -631,23 +674,16 @@ export default function AgentsPage() {
   const isAgentOnline = (a: Agent) => {
     return isAgentConnUp(connByAgent.get(a.id)!.level);
   };
+  // Search and the online/offline filter run SERVER-side (see the agents query), so
+  // `agents` is already the current page. Sort worst-first so problem agents surface
+  // to the top, reusing the per-poll connection map rather than recomputing per row.
   const visibleAgents = useMemo(() => {
-    // Sort worst-first so problem agents surface to the top of the list.
     const connRank = (a: Agent) => {
       const l = connByAgent.get(a.id)!.label;
       return l === "Offline" ? 0 : l === "Never connected" ? 1 : l === "Stale" ? 2 : 3;
     };
-    const q = agentSearch.trim().toLowerCase();
-    return agents
-      .filter((a) => {
-        if (q && !`${a.name ?? ""} ${(a as any).hostname ?? ""}`.toLowerCase().includes(q)) return false;
-        if (connFilter === "online" && !isAgentOnline(a)) return false;
-        if (connFilter === "offline" && isAgentOnline(a)) return false;
-        return true;
-      })
-      .sort((a, b) => connRank(a) - connRank(b));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agents, connByAgent, agentSearch, connFilter]);
+    return [...agents].sort((a, b) => connRank(a) - connRank(b));
+  }, [agents, connByAgent]);
 
   // One pass over the fleet for the summary card + filter-button counts,
   // instead of five separate filter() sweeps per render.
@@ -1473,7 +1509,7 @@ export default function AgentsPage() {
                     <p className="text-xs text-muted-foreground break-all">params: {JSON.stringify(a.params)}</p>
                     <p className="text-xs">Reason: {a.reason}</p>
                     {a.result?.message && <p className="text-xs text-muted-foreground">Result: {a.result.message}</p>}
-                    <p className="text-xs text-muted-foreground">{a.createdAt ? new Date(a.createdAt).toLocaleString() : ""}</p>
+                    <p className="text-xs text-muted-foreground">{formatDateTime(a.createdAt, "")}</p>
                   </div>
                 ))
               )}
@@ -1602,7 +1638,7 @@ export default function AgentsPage() {
                       {q.result?.note && <p className="text-xs text-amber-600 dark:text-amber-400">{q.result.note}</p>}
                       {q.status === "failed" && <p className="text-xs text-red-600 dark:text-red-400">Error: {q.result?.error || "query failed"}</p>}
                       {(q.status === "pending" || q.status === "sent") && <p className="text-xs text-muted-foreground">Waiting for the agent to answer…</p>}
-                      <p className="text-xs text-muted-foreground">{q.createdAt ? new Date(q.createdAt).toLocaleString() : ""}</p>
+                      <p className="text-xs text-muted-foreground">{formatDateTime(q.createdAt, "")}</p>
                     </div>
                   ))
                 )}
@@ -1615,28 +1651,31 @@ export default function AgentsPage() {
           </DialogContent>
         </Dialog>
 
-        {agents.length > 0 && (
+        {totalAgents > 0 && (
           <Card>
             <CardContent className="flex flex-wrap items-center gap-6 py-4">
               <div>
-                <div className="text-2xl font-bold">{agents.length}</div>
+                <div className="text-2xl font-bold">{(fleetSummary?.total ?? totalAgents).toLocaleString()}</div>
                 <div className="text-xs text-muted-foreground">Agents</div>
               </div>
               <div>
                 <div className="text-2xl font-bold text-green-600 dark:text-green-400">
-                  {fleetCounts.online}
+                  {(fleetSummary?.online ?? fleetCounts.online).toLocaleString()}
                 </div>
                 <div className="text-xs text-muted-foreground">Online</div>
               </div>
               <div>
                 <div className="text-2xl font-bold text-red-600 dark:text-red-400">
-                  {fleetCounts.offline}
+                  {(fleetSummary?.offline ?? fleetCounts.offline).toLocaleString()}
                 </div>
                 <div className="text-xs text-muted-foreground">Offline</div>
               </div>
               <div>
                 <div className="text-2xl font-bold text-amber-600 dark:text-amber-400">
-                  {fleetCounts.outdated}
+                  {(fleetSummary
+                    ? Object.entries(fleetSummary.byVersion ?? {}).reduce(
+                        (n, [v, c]) => n + (isAgentOutdated(v === "unknown" ? null : v, serverAgentVersion) ? c : 0), 0)
+                    : fleetCounts.outdated).toLocaleString()}
                 </div>
                 <div className="text-xs text-muted-foreground">Outdated</div>
               </div>
@@ -1682,7 +1721,9 @@ export default function AgentsPage() {
                 {f === "all" ? "All" : f === "online" ? "Online" : "Offline"}
                 {f !== "all" && (
                   <span className="ml-1.5 text-xs opacity-70">
-                    {f === "online" ? fleetCounts.online : fleetCounts.offline}
+                    {f === "online"
+                      ? (fleetSummary?.online ?? fleetCounts.online)
+                      : (fleetSummary?.offline ?? fleetCounts.offline)}
                   </span>
                 )}
               </Button>
@@ -1789,6 +1830,24 @@ export default function AgentsPage() {
                 onRevoke={revokeAgentMutation.mutate}
               />
             ))
+          )}
+
+          {/* Server-side pagination — page through the whole (filtered) fleet. */}
+          {totalAgents > AGENTS_PAGE_SIZE && (
+            <div className="flex items-center justify-between border-t border-gray-200 dark:border-gray-700 pt-4 mt-2">
+              <p className="text-sm text-muted-foreground">
+                Showing {agentPage * AGENTS_PAGE_SIZE + 1}–{Math.min((agentPage + 1) * AGENTS_PAGE_SIZE, totalAgents)} of {totalAgents.toLocaleString()}
+              </p>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" disabled={agentPage === 0 || isLoading}
+                  onClick={() => setAgentPage((p) => Math.max(0, p - 1))}>Previous</Button>
+                <span className="text-sm text-muted-foreground">
+                  Page {agentPage + 1} of {totalAgentPages.toLocaleString()}
+                </span>
+                <Button variant="outline" size="sm" disabled={agentPage + 1 >= totalAgentPages || isLoading}
+                  onClick={() => setAgentPage((p) => p + 1)}>Next</Button>
+              </div>
+            </div>
           )}
         </div>
       </div>

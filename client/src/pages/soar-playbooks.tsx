@@ -888,7 +888,7 @@ export default function SoarPlaybooksPage() {
   });
   const playbooks = Array.isArray(playbooksData) ? playbooksData : [];
 
-  const { data: executionsData = [] } = useQuery<Execution[]>({
+  const { data: executionsData = [], isError: executionsError } = useQuery<Execution[]>({
     queryKey: ["/api/soar/executions"],
   });
   const executions = Array.isArray(executionsData) ? executionsData : [];
@@ -1575,7 +1575,11 @@ export default function SoarPlaybooksPage() {
                 <CardDescription>Track the status and results of playbook runs</CardDescription>
               </CardHeader>
               <CardContent>
-                {recentExecutions.length === 0 ? (
+                {executionsError ? (
+                  <div className="text-center py-8 text-red-500">
+                    Couldn't load execution history — this is a load error, not an empty history. Please retry.
+                  </div>
+                ) : recentExecutions.length === 0 ? (
                   <div className="text-center py-8 text-muted-foreground">
                     No executions yet. Run a playbook to see execution history.
                   </div>

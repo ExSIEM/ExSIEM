@@ -355,7 +355,7 @@ export default function NetworkHierarchy() {
     const hasAssets = segmentAssets.length > 0;
 
     return (
-      <div key={segment.id} className={`ml-${level * 4}`}>
+      <div key={segment.id} style={{ marginLeft: `${Math.min(level, 8)}rem` }}>
         <Card className="mb-2">
           <CardContent className="p-4">
             <div className="flex items-center justify-between">

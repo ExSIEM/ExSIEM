@@ -319,23 +319,11 @@ export default function IOCManagement() {
     }
   };
 
-  // Filter on the DEBOUNCED search term, memoized. Filtering on the raw
-  // keystroke value meant the 350ms debounce only saved network — every key
-  // still re-scanned up to 5,000 rows (3-4 toLowerCase calls each) and
-  // re-rendered the 100 visible cards.
-  const filteredIOCs = useMemo(() => {
-    const q = debouncedSearch.toLowerCase();
-    return iocs.filter(ioc => {
-      const matchesSearch = !q ||
-                           ioc.value.toLowerCase().includes(q) ||
-                           ioc.description?.toLowerCase().includes(q) ||
-                           ioc.tags.some((tag: string) => tag.toLowerCase().includes(q));
-      const matchesType = typeFilter === "all" || ioc.type === typeFilter;
-      const matchesThreatLevel = threatLevelFilter === "all" || ioc.threatLevel === threatLevelFilter;
-
-      return matchesSearch && matchesType && matchesThreatLevel;
-    });
-  }, [iocs, debouncedSearch, typeFilter, threatLevelFilter]);
+  // The query above already sends search/type/threatLevel to the server, which
+  // applies them across the WHOLE table. Re-applying them here could only narrow the
+  // rows already received, so it cost a full re-scan per render and still missed
+  // matches beyond the response cap. `iocs` IS the filtered set.
+  const filteredIOCs = iocs;
 
   // Stat-card counts in one memoized pass instead of two full scans per render.
   const iocStats = useMemo(() => ({
@@ -445,45 +433,65 @@ export default function IOCManagement() {
     });
   };
 
+  const [bulkImporting, setBulkImporting] = useState(false);
+
+  // Classify before the dotted-domain test, otherwise every URL and every dotted
+  // hash lands in the Domain bucket.
+  const classifyIocLine = (v: string): IOCEntry['type'] => {
+    if (/^https?:\/\//i.test(v)) return 'URL';
+    if (v.includes('@')) return 'Email';
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(v)) return 'IP';
+    if (/^[a-f0-9]{32}$|^[a-f0-9]{40}$|^[a-f0-9]{64}$/i.test(v)) return 'Hash';
+    if (v.includes('.')) return 'Domain';
+    return 'IP';
+  };
+
   const processBulkIOCs = async () => {
     if (!bulkIOCText.trim()) return;
 
-    const lines = bulkIOCText.trim().split('\n').filter(l => l.trim());
+    const lines = Array.from(new Set(
+      bulkIOCText.trim().split('\n').map(l => l.trim()).filter(Boolean)
+    ));
     if (lines.length === 0) return;
 
     setBulkIOCText("");
     setShowImportModal(false);
+    setBulkImporting(true);
 
     let succeeded = 0;
     const failed: string[] = [];
 
-    for (const line of lines) {
-      const trimmedLine = line.trim();
-      if (!trimmedLine) continue;
-
-      let type: IOCEntry['type'] = 'IP';
-      if (trimmedLine.includes('@')) type = 'Email';
-      else if (trimmedLine.includes('.') && !trimmedLine.match(/^\d+\.\d+\.\d+\.\d+$/)) type = 'Domain';
-      else if (trimmedLine.startsWith('http')) type = 'URL';
-      else if (trimmedLine.length === 32 || trimmedLine.length === 40 || trimmedLine.length === 64) type = 'Hash';
-
-      try {
-        await createIocMutation.mutateAsync({
-          type,
-          value: trimmedLine,
-          confidence: 75,
-          source: "Bulk Import",
-          tags: ["bulk-import"],
-          description: "Imported via bulk upload",
-          threatLevel: "medium",
-          isActive: true,
-          tlp: "white",
-        });
-        succeeded++;
-      } catch {
-        failed.push(trimmedLine);
+    // Post directly rather than through createIocMutation: that mutation invalidates
+    // /api/iocs and raises a toast per call, so a 500-line paste triggered 500 full
+    // list refetches and up to 500 stacked error toasts. Run a bounded worker pool
+    // (serial was one round trip per line) and refresh the list exactly once.
+    const CONCURRENCY = 8;
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < lines.length) {
+        const value = lines[cursor++];
+        try {
+          await apiJson('/api/iocs', 'POST', {
+            type: classifyIocLine(value),
+            value,
+            confidence: 75,
+            source: "Bulk Import",
+            tags: ["bulk-import"],
+            description: "Imported via bulk upload",
+            threatLevel: "medium",
+            isActive: true,
+            tlp: "white",
+          });
+          succeeded++;
+        } catch {
+          failed.push(value);
+        }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, lines.length) }, worker));
+
+    queryClient.invalidateQueries({ queryKey: ['/api/iocs'] });
+    setBulkImporting(false);
 
     if (failed.length === 0) {
       toast({
@@ -1414,8 +1422,8 @@ export default function IOCManagement() {
               <Button variant="outline" onClick={() => setShowImportModal(false)}>
                 Cancel
               </Button>
-              <Button onClick={processBulkIOCs} disabled={!bulkIOCText.trim()} data-testid="btn-import-iocs">
-                Import IOCs
+              <Button onClick={processBulkIOCs} disabled={!bulkIOCText.trim() || bulkImporting} data-testid="btn-import-iocs">
+                {bulkImporting ? "Importing…" : "Import IOCs"}
               </Button>
             </div>
           </DialogContent>

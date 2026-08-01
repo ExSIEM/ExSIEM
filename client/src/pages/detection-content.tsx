@@ -39,7 +39,7 @@ export default function DetectionContentPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: catalog, isLoading } = useQuery<CatalogEntry[]>({
+  const { data: catalog, isLoading, isError: catalogError } = useQuery<CatalogEntry[]>({
     queryKey: ["/api/detection-content/catalog"],
   });
 
@@ -102,6 +102,8 @@ export default function DetectionContentPage() {
 
       {isLoading ? (
         <p className="text-muted-foreground text-sm">Loading sources…</p>
+      ) : catalogError ? (
+        <p className="text-red-500 text-sm">Couldn't load the detection-content catalog. Please retry.</p>
       ) : (
         <div className="space-y-3">
           {(catalog ?? []).map((entry) => (

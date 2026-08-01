@@ -209,6 +209,17 @@ const FUNCTIONS_HELP = [
   { fn: "sequence(...)", description: "Detect ordered sequence of events" },
 ];
 
+// Editor rows need stable identity. With an index key, deleting condition #1 makes
+// React reuse its DOM node for #2, dragging focus/caret and the operator dropdown
+// onto the wrong row. `_key` is client-only and is stripped before every write.
+let correlationConditionKeySeq = 0;
+const nextConditionKey = () => `cc-${++correlationConditionKeySeq}`;
+const newCondition = () => ({ field: "message", operator: "contains", value: "", _key: nextConditionKey() });
+const withConditionKeys = (conds: any[]): any[] =>
+  (conds ?? []).map((c: any) => ({ ...c, _key: c?._key ?? nextConditionKey() }));
+const stripConditionKeys = (conds: any[]): any[] =>
+  (conds ?? []).map(({ _key, ...rest }: any) => rest);
+
 export default function CorrelationRules() {
   const [searchQuery, setSearchQuery] = useState("");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -228,7 +239,7 @@ export default function CorrelationRules() {
     category: "threat_detection",
     mitreAttackIds: "",
     ruleLogic: {
-      conditions: [{ field: "message", operator: "contains", value: "" }],
+      conditions: [newCondition()],
       timeWindow: 5,
       threshold: 1,
       customExpression: ""
@@ -280,11 +291,15 @@ export default function CorrelationRules() {
   const createMutation = useMutation({
     mutationFn: async (data: any) => {
       const mitreIds = data.mitreAttackIds.split(',').map((s: string) => s.trim()).filter(Boolean);
+      const conditions = stripConditionKeys(data.ruleLogic?.conditions ?? []);
       return apiJson('/api/siem/correlation-rules', 'POST', {
         ...data,
         mitreAttackIds: mitreIds,
+        // ruleLogic is persisted verbatim as JSON, so the editor-only _key has to be
+        // stripped from both copies of the conditions, not just the top-level one.
+        ruleLogic: { ...data.ruleLogic, conditions },
         // Send conditions at top level so backend stores them correctly
-        conditions: data.ruleLogic?.conditions ?? [],
+        conditions,
       });
     },
     onSuccess: () => {
@@ -301,12 +316,14 @@ export default function CorrelationRules() {
 
   const updateMutation = useMutation({
     mutationFn: async ({ id, data }: { id: string; data: any }) => {
+      const conditions = stripConditionKeys(data.ruleLogic?.conditions ?? []);
       return apiJson(`/api/siem/correlation-rules/${id}`, 'PATCH', {
         ...data,
         mitreAttackIds: typeof data.mitreAttackIds === 'string'
           ? data.mitreAttackIds.split(',').map((s: string) => s.trim()).filter(Boolean)
           : data.mitreAttackIds,
-        conditions: data.ruleLogic?.conditions ?? [],
+        ruleLogic: { ...data.ruleLogic, conditions },
+        conditions,
       });
     },
     onSuccess: () => {
@@ -403,7 +420,7 @@ export default function CorrelationRules() {
         category: aiGeneratedRule.category || "threat_detection",
         mitreAttackIds: (aiGeneratedRule.mitreAttackIds || []).join(', '),
         ruleLogic: {
-          conditions: aiGeneratedRule.conditions || [{ field: "message", operator: "contains", value: "" }],
+          conditions: withConditionKeys(aiGeneratedRule.conditions?.length ? aiGeneratedRule.conditions : [newCondition()]),
           // AI emits timeWindow in SECONDS (preview shows `${timeWindow}s`) but this
           // field is MINUTES — writing it raw saved a 300s rule as 300 minutes (5h).
           timeWindow: Math.max(1, Math.round((aiGeneratedRule.timeWindow || 300) / 60)),
@@ -434,7 +451,7 @@ export default function CorrelationRules() {
       category: "threat_detection",
       mitreAttackIds: "",
       ruleLogic: {
-        conditions: [{ field: "message", operator: "contains", value: "" }],
+        conditions: [newCondition()],
         timeWindow: 5,
         threshold: 1,
         customExpression: ""
@@ -634,7 +651,7 @@ export default function CorrelationRules() {
                               const existingConditions =
                                 (rule.conditions?.length ? rule.conditions : null) ??
                                 (ruleLogicData.conditions?.length ? ruleLogicData.conditions : null) ??
-                                [{ field: "message", operator: "contains", value: "" }];
+                                [newCondition()];
                               setFormData({
                                 name: rule.name,
                                 description: rule.description || "",
@@ -643,7 +660,7 @@ export default function CorrelationRules() {
                                 mitreAttackIds: rule.mitreAttackIds?.join(', ') || "",
                                 ruleLogic: {
                                   ...ruleLogicData,
-                                  conditions: existingConditions,
+                                  conditions: withConditionKeys(existingConditions),
                                   customExpression: ruleLogicData.customExpression || ""
                                 },
                                 isEnabled: rule.isEnabled
@@ -827,7 +844,7 @@ export default function CorrelationRules() {
                             ...formData.ruleLogic,
                             conditions: [
                               ...(formData.ruleLogic?.conditions ?? []),
-                              { field: "message", operator: "contains", value: "" }
+                              newCondition()
                             ]
                           }
                         })}
@@ -840,7 +857,7 @@ export default function CorrelationRules() {
                     {(formData.ruleLogic?.conditions ?? []).map((cond: any, idx: number) => {
                       const opMeta = CORRELATION_OPERATORS.find((o) => o.value === (cond.operator ?? "contains"));
                       return (
-                      <div key={idx} className="flex items-center gap-2" data-testid={`condition-row-${idx}`}>
+                      <div key={cond._key ?? idx} className="flex items-center gap-2" data-testid={`condition-row-${idx}`}>
                         <ComboboxInput
                           className="w-40 text-xs"
                           placeholder="field (or payload path)"

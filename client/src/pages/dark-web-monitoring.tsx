@@ -89,12 +89,12 @@ export default function DarkWebMonitoringPage() {
   });
   const domains = Array.isArray(domainsData) ? domainsData : [];
 
-  const { data: breachesData = [], isError: breachesError } = useQuery<CredentialBreach[]>({
+  const { data: breachesData = [], isLoading: breachesLoading, isError: breachesError } = useQuery<CredentialBreach[]>({
     queryKey: ["/api/credential-breaches"],
   });
   const breaches = Array.isArray(breachesData) ? breachesData : [];
 
-  const { data: mentionsData = [], isError: mentionsError } = useQuery<DarkWebMention[]>({
+  const { data: mentionsData = [], isLoading: mentionsLoading, isError: mentionsError } = useQuery<DarkWebMention[]>({
     queryKey: ["/api/dark-web-mentions"],
   });
   const mentions = Array.isArray(mentionsData) ? mentionsData : [];
@@ -366,7 +366,11 @@ export default function DarkWebMonitoringPage() {
             </TabsContent>
 
             <TabsContent value="breaches" className="space-y-4">
-              {breachesError ? (
+              {breachesLoading ? (
+                <div className="flex items-center justify-center py-12">
+                  <Loader2 className="h-8 w-8 animate-spin" />
+                </div>
+              ) : breachesError ? (
                 <Card>
                   <CardContent className="p-12 text-center">
                     <AlertTriangle className="h-12 w-12 mx-auto text-red-500 mb-4" />
@@ -448,7 +452,11 @@ export default function DarkWebMonitoringPage() {
             </TabsContent>
 
             <TabsContent value="mentions" className="space-y-4">
-              {mentionsError ? (
+              {mentionsLoading ? (
+                <div className="flex items-center justify-center py-12">
+                  <Loader2 className="h-8 w-8 animate-spin" />
+                </div>
+              ) : mentionsError ? (
                 <Card>
                   <CardContent className="p-12 text-center">
                     <AlertTriangle className="h-12 w-12 mx-auto text-red-500 mb-4" />

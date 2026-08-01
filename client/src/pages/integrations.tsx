@@ -28,7 +28,8 @@ import {
   Shield,
   Bell,
   Cloud,
-  Zap
+  Zap,
+  AlertTriangle
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { RoleGuard } from "@/components/RoleGuard";
@@ -104,7 +105,7 @@ export default function Integrations() {
     queryKey: ['/api/siem/integrations'],
   });
 
-  const { data: providers = [] } = useQuery<Provider[]>({
+  const { data: providers = [], isError: providersError } = useQuery<Provider[]>({
     queryKey: ['/api/siem/integration-providers'],
   });
 
@@ -271,7 +272,8 @@ export default function Integrations() {
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Available Providers</p>
-                    <p className="text-3xl font-bold text-purple-600">{providers.length}</p>
+                    <p className="text-3xl font-bold text-purple-600" data-testid="stat-providers">{providersError ? "—" : safeProviders.length}</p>
+                    {providersError && <p className="text-xs text-red-600 dark:text-red-400">Unavailable</p>}
                   </div>
                   <Zap className="h-8 w-8 text-purple-500" />
                 </div>
@@ -406,6 +408,12 @@ export default function Integrations() {
           <DialogHeader>
             <DialogTitle>Select Integration Provider</DialogTitle>
           </DialogHeader>
+          {providersError && (
+            <div className="flex items-center gap-2 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300" data-testid="providers-error">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>Failed to load available providers. Refresh and try again.</span>
+            </div>
+          )}
           <Tabs defaultValue="ticketing">
             <TabsList className="grid w-full grid-cols-5">
               <TabsTrigger value="ticketing">Ticketing</TabsTrigger>

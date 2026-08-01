@@ -177,7 +177,9 @@ export default function AIAnalystPage() {
         description: "AI analyst has finished processing your request.",
       });
       setAnalysisQuery("");
-      queryClient.invalidateQueries({ queryKey: ["/api/ai-analyses"] });
+      // The history list below reads /api/insights — invalidating /api/ai-analyses
+      // refreshed nothing, so a new analysis never appeared until a hard reload.
+      queryClient.invalidateQueries({ queryKey: ["/api/insights"] });
     },
     onError: (error: any) => {
       toast({

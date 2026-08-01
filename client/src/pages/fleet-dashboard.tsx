@@ -514,10 +514,14 @@ function CoverageBanner({ coverage }: { coverage: FleetCoverage | undefined }) {
   );
 }
 
-function AlertFeed({ alerts, coverage }: { alerts: FleetAlert[] | undefined; coverage?: FleetCoverage }) {
+function AlertFeed({ alerts, coverage, isError }: { alerts: FleetAlert[] | undefined; coverage?: FleetCoverage; isError?: boolean }) {
   const [, setLocation] = useLocation();
   const displayed = alerts ? alerts.slice(0, 50) : [];
 
+  // An ERROR must not render as a permanent loading skeleton.
+  if (isError) {
+    return <p className="text-sm text-red-500 py-4">Couldn't load fleet alerts. Please retry.</p>;
+  }
   if (!alerts) {
     return (
       <div className="space-y-2">
@@ -607,7 +611,10 @@ function AlertFeed({ alerts, coverage }: { alerts: FleetAlert[] | undefined; cov
 
 // ─── Storage Overview ─────────────────────────────────────────────────────────
 
-function StorageOverview({ storage }: { storage: StorageNode[] | undefined }) {
+function StorageOverview({ storage, isError }: { storage: StorageNode[] | undefined; isError?: boolean }) {
+  if (isError) {
+    return <p className="text-sm text-red-500 py-4">Couldn't load storage nodes. Please retry.</p>;
+  }
   if (!storage) {
     return (
       <div className="space-y-3">
@@ -755,7 +762,7 @@ export default function FleetDashboard() {
     refetchInterval: 60_000,
   });
 
-  const { data: alertsResponse } = useQuery<FleetAlertsResponse>({
+  const { data: alertsResponse, isError: alertsError } = useQuery<FleetAlertsResponse>({
     queryKey: ["/api/fleet/alerts"],
     queryFn: () => apiJson<FleetAlertsResponse>("/api/fleet/alerts"),
     refetchInterval: 60_000,
@@ -763,7 +770,7 @@ export default function FleetDashboard() {
   const alerts = alertsResponse?.alerts;
   const coverage = alertsResponse?.coverage;
 
-  const { data: storage } = useQuery<StorageNode[]>({
+  const { data: storage, isError: storageError } = useQuery<StorageNode[]>({
     queryKey: ["/api/fleet/storage"],
     queryFn: () => apiJson<StorageNode[]>("/api/fleet/storage"),
     refetchInterval: 60000,
@@ -876,7 +883,7 @@ export default function FleetDashboard() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <AlertFeed alerts={alerts} coverage={coverage} />
+                  <AlertFeed alerts={alerts} coverage={coverage} isError={alertsError} />
                 </CardContent>
               </Card>
 
@@ -889,7 +896,7 @@ export default function FleetDashboard() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <StorageOverview storage={storage} />
+                  <StorageOverview storage={storage} isError={storageError} />
                 </CardContent>
               </Card>
             </div>

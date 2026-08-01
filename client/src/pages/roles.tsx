@@ -117,12 +117,12 @@ export default function RolesPage() {
   });
 
   // Users data
-  const { data: users = [], isLoading: usersLoading } = useQuery<User[]>({
+  const { data: users = [], isLoading: usersLoading, isError: usersError } = useQuery<User[]>({
     queryKey: ["/api/users"],
   });
 
   // Security logs for audit tab
-  const { data: securityLogs = [], isLoading: logsLoading } = useQuery<any[]>({
+  const { data: securityLogs = [], isLoading: logsLoading, isError: securityLogsError } = useQuery<any[]>({
     queryKey: ["/api/security-logs"],
   });
 
@@ -794,8 +794,8 @@ export default function RolesPage() {
                       ))}
                       {filteredUsers.length === 0 && (
                         <TableRow>
-                          <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
-                            No users found
+                          <TableCell colSpan={5} className={`text-center py-8 ${usersError ? "text-red-500" : "text-muted-foreground"}`}>
+                            {usersError ? "Couldn't load users — this is a load error, not an empty directory." : "No users found"}
                           </TableCell>
                         </TableRow>
                       )}
@@ -1133,7 +1133,9 @@ export default function RolesPage() {
                           <TableRow>
                             <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
                               <History className="h-10 w-10 mx-auto mb-2 opacity-50" />
-                              <p>No audit logs available</p>
+                              <p className={securityLogsError ? "text-red-500" : undefined}>
+                                {securityLogsError ? "Couldn't load audit logs — this is a load error, not an empty trail." : "No audit logs available"}
+                              </p>
                               <p className="text-xs mt-1">Security events will appear here as they occur</p>
                             </TableCell>
                           </TableRow>

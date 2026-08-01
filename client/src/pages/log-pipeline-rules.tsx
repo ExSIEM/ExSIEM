@@ -168,6 +168,20 @@ export default function LogPipelineRules() {
 
   const sorted = [...rules].sort((a, b) => (a.priority - b.priority) || a.id.localeCompare(b.id));
 
+  // Reordering swaps priorities with the adjacent rule. A naive +/-1 does nothing when
+  // priorities are spaced (100/200/300) and flips nothing when two rules tie.
+  const moveRule = (index: number, dir: -1 | 1) => {
+    const rule = sorted[index];
+    const neighbor = sorted[index + dir];
+    if (!rule || !neighbor) return;
+    if (rule.priority === neighbor.priority) {
+      priorityMutation.mutate({ id: rule.id, priority: rule.priority + dir });
+      return;
+    }
+    priorityMutation.mutate({ id: rule.id, priority: neighbor.priority });
+    priorityMutation.mutate({ id: neighbor.id, priority: rule.priority });
+  };
+
   return (
     <RoleGuard minimum="content_developer" fallback="page">
       <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
@@ -301,11 +315,11 @@ export default function LogPipelineRules() {
                         <TableCell className="whitespace-nowrap">
                           <Badge variant="outline">{r.priority}</Badge>
                           <Button variant="ghost" size="icon" className="h-6 w-6" disabled={i === 0}
-                            onClick={() => priorityMutation.mutate({ id: r.id, priority: r.priority - 1 })}
+                            onClick={() => moveRule(i, -1)}
                             aria-label={`Move pipeline rule ${r.id} up`}
                             data-testid={`button-up-${r.id}`}><ArrowUp className="h-3 w-3" /></Button>
                           <Button variant="ghost" size="icon" className="h-6 w-6" disabled={i === sorted.length - 1}
-                            onClick={() => priorityMutation.mutate({ id: r.id, priority: r.priority + 1 })}
+                            onClick={() => moveRule(i, 1)}
                             aria-label={`Move pipeline rule ${r.id} down`}
                             data-testid={`button-down-${r.id}`}><ArrowDown className="h-3 w-3" /></Button>
                         </TableCell>

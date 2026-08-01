@@ -47,11 +47,24 @@ router.get("/entity-profiles", async (req: Request, res: Response) => {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const { entityType, riskLevel, status } = req.query;
-    const profiles = await storage.getEntityProfiles(tenantId, {
+    const filters = {
       entityType: entityType as string,
       riskLevel: riskLevel as string,
       status: status as string,
-    });
+    };
+    // Page + FILTERED total together so a tenant with thousands of profiles can
+    // page through them instead of receiving one capped slice with no total.
+    const rawLimit = parseInt(req.query.limit as string, 10);
+    const rawOffset = parseInt(req.query.offset as string, 10);
+    const [profiles, total] = await Promise.all([
+      storage.getEntityProfiles(tenantId, {
+        ...filters,
+        limit: Number.isFinite(rawLimit) ? rawLimit : undefined,
+        offset: Number.isFinite(rawOffset) ? rawOffset : undefined,
+      }),
+      storage.getEntityProfileCount(tenantId, filters),
+    ]);
+    res.setHeader("X-Total-Count", String(total));
     res.json(profiles);
   } catch (error: any) {
     entityLog.error(`GET /entity-profiles failed: ${error?.message ?? String(error)}`, { stack: error?.stack });

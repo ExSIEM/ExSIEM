@@ -146,8 +146,10 @@ function TenantRetentionSection({ tenant }: { tenant: Tenant }) {
               <Settings className="h-3 w-3 mr-1" />
               {tenantPolicy && !isInherited ? 'Change Policy' : 'Assign Policy'}
             </Button>
-            <Button size="sm" variant="ghost" className="text-xs h-7 text-cyan-400" onClick={() => window.location.href = "/retention-settings"}>
-              <Calendar className="h-3 w-3 mr-1" /> Manage All
+            <Button asChild size="sm" variant="ghost" className="text-xs h-7 text-cyan-400">
+              <Link href="/retention-settings" onClick={(e) => e.stopPropagation()}>
+                <Calendar className="h-3 w-3 mr-1" /> Manage All
+              </Link>
             </Button>
           </div>
 

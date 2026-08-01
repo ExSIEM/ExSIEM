@@ -69,7 +69,7 @@ function StatCard({
 }
 
 export default function IocEnrichmentPage() {
-  const { data: stats, isLoading } = useQuery<EnrichmentStats>({
+  const { data: stats, isLoading, isError: statsError } = useQuery<EnrichmentStats>({
     queryKey: ["/api/ioc/enrichment-stats"],
     queryFn: () =>
       fetch("/api/ioc/enrichment-stats", { credentials: "include" }).then(r =>
@@ -252,7 +252,9 @@ export default function IocEnrichmentPage() {
                       </div>
                     </>
                   ) : (
-                    <div className="py-8 text-center text-muted-foreground text-sm">Loading...</div>
+                    <div className={`py-8 text-center text-sm ${statsError ? "text-red-500" : "text-muted-foreground"}`}>
+                      {statsError ? "Couldn't load enrichment stats. Please retry." : "Loading..."}
+                    </div>
                   )}
                 </CardContent>
               </Card>

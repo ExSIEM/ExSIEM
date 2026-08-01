@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useRole } from "@/hooks/useRole";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { apiJson, queryClient } from "@/lib/queryClient";
+import { apiJson, queryClient, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -127,26 +127,40 @@ function EntityProfilesTab() {
   const [statusFilter, setStatusFilter] = useState("");
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
+  // Server-side pagination: a large estate can hold far more profiles than one
+  // page, and the old unbounded fetch both shipped every row and capped at 500.
+  const PROFILES_PAGE_SIZE = 25;
+  const [profilePage, setProfilePage] = useState(0);
+  useEffect(() => { setProfilePage(0); }, [entityTypeFilter, riskLevelFilter, statusFilter]);
+
   const queryParams = new URLSearchParams();
   if (entityTypeFilter && entityTypeFilter !== "all") queryParams.set("entityType", entityTypeFilter);
   if (riskLevelFilter && riskLevelFilter !== "all") queryParams.set("riskLevel", riskLevelFilter);
   if (statusFilter && statusFilter !== "all") queryParams.set("status", statusFilter);
+  queryParams.set("limit", String(PROFILES_PAGE_SIZE));
+  queryParams.set("offset", String(profilePage * PROFILES_PAGE_SIZE));
   const qs = queryParams.toString();
 
   const { data: stats } = useQuery<EntityStats>({
     queryKey: ["/api/entity-profiling/stats"],
   });
 
-  const { data: profilesData = [], isLoading, isError: profilesError } = useQuery<EntityProfile[]>({
-    queryKey: ["/api/entity-profiles", entityTypeFilter, riskLevelFilter, statusFilter],
+  const { data: profilesResult, isLoading, isError: profilesError } = useQuery<{ items: EntityProfile[]; total: number }>({
+    queryKey: ["/api/entity-profiles", qs],
     queryFn: async () => {
-      const url = qs ? `/api/entity-profiles?${qs}` : "/api/entity-profiles";
-      const res = await fetch(url, { credentials: "include" });
-      if (!res.ok) throw new Error(`${res.status}: ${res.statusText}`);
-      return res.json();
+      const res = await apiRequest(`/api/entity-profiles?${qs}`, "GET");
+      const items = await res.json();
+      const total = parseInt(res.headers.get("X-Total-Count") || "0", 10);
+      return {
+        items: Array.isArray(items) ? items : [],
+        total: Number.isFinite(total) ? total : (Array.isArray(items) ? items.length : 0),
+      };
     },
+    placeholderData: (prev) => prev, // keep the page visible while the next loads
   });
-  const profiles = Array.isArray(profilesData) ? profilesData : [];
+  const profiles = profilesResult?.items ?? [];
+  const totalProfiles = profilesResult?.total ?? 0;
+  const totalProfilePages = Math.max(1, Math.ceil(totalProfiles / PROFILES_PAGE_SIZE));
 
   const { data: sightingsData = [] } = useQuery<EntitySighting[]>({
     queryKey: ["/api/entity-profiles", expandedId, "sightings"],
@@ -394,6 +408,24 @@ function EntityProfilesTab() {
               })}
             </div>
           )}
+
+          {/* Server-side pagination — page through the full filtered set. */}
+          {totalProfiles > 0 && (
+            <div className="flex items-center justify-between border-t border-gray-200 dark:border-gray-700 pt-4 mt-4">
+              <p className="text-sm text-muted-foreground">
+                Showing {profilePage * PROFILES_PAGE_SIZE + 1}–{Math.min((profilePage + 1) * PROFILES_PAGE_SIZE, totalProfiles)} of {totalProfiles.toLocaleString()}
+              </p>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" disabled={profilePage === 0 || isLoading}
+                  onClick={() => setProfilePage((p) => Math.max(0, p - 1))}>Previous</Button>
+                <span className="text-sm text-muted-foreground">
+                  Page {profilePage + 1} of {totalProfilePages.toLocaleString()}
+                </span>
+                <Button variant="outline" size="sm" disabled={profilePage + 1 >= totalProfilePages || isLoading}
+                  onClick={() => setProfilePage((p) => p + 1)}>Next</Button>
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>
@@ -470,6 +502,12 @@ function ConfigurationTab() {
 function ConfigCard({ config, Icon }: { config: EntityProfilingConfig; Icon: typeof Network }) {
   const { toast } = useToast();
   const [localConfig, setLocalConfig] = useState(config);
+
+  // The card keeps a draft copy; without this it stays pinned to the first render's
+  // props and shows stale values after a refetch (or another admin's save).
+  useEffect(() => {
+    setLocalConfig(config);
+  }, [config]);
 
   const updateMutation = useMutation({
     mutationFn: (data: Partial<EntityProfilingConfig>) =>

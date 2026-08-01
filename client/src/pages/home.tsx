@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -189,19 +189,34 @@ export default function Home() {
   // queue (a critical offense already marked resolved still counted). Matches
   // soc-command-center's active-status list.
   const isActive = (status: string) => status === "open" || status === "investigating";
-  const priorityOffenses = [...offenses]
-    .filter((o) => isActive(o.status))
-    .sort((a, b) => severityOrder(a.severity) - severityOrder(b.severity))
-    .slice(0, 10);
+
+  // Memoized: this page re-renders on every keystroke in the password dialog and on
+  // each poll tick, and the copy+sort plus the three fallback filters ran every time.
+  const priorityOffenses = useMemo(
+    () => [...offenses]
+      .filter((o) => isActive(o.status))
+      .sort((a, b) => severityOrder(a.severity) - severityOrder(b.severity))
+      .slice(0, 10),
+    [offenses],
+  );
+
+  // Fallback tallies in a single pass over the bounded list.
+  const localTallies = useMemo(() => {
+    let critical = 0, high = 0, open = 0;
+    for (const o of offenses) {
+      const active = isActive(o.status);
+      if (active && o.severity === "critical") critical++;
+      if (active && o.severity === "high") high++;
+      if (o.status === "open") open++;
+    }
+    return { critical, high, open };
+  }, [offenses]);
 
   // Accurate at any scale (server aggregate), with a graceful fallback to the
   // bounded list if the counts request hasn't resolved yet.
-  const criticalCount = offenseCounts?.activeBySeverity?.critical
-    ?? offenses.filter((o) => o.severity === "critical" && isActive(o.status)).length;
-  const highCount = offenseCounts?.activeBySeverity?.high
-    ?? offenses.filter((o) => o.severity === "high" && isActive(o.status)).length;
-  const openCount = offenseCounts?.byStatus?.open
-    ?? offenses.filter((o) => o.status === "open").length;
+  const criticalCount = offenseCounts?.activeBySeverity?.critical ?? localTallies.critical;
+  const highCount = offenseCounts?.activeBySeverity?.high ?? localTallies.high;
+  const openCount = offenseCounts?.byStatus?.open ?? localTallies.open;
 
   const threatScore = systemStatus?.threatScore ?? 0;
   const scaledScore = threatScore * 10;
@@ -357,7 +372,7 @@ export default function Home() {
                 {
                   label: "Ingestion pipeline",
                   ok: systemStatus?.systemStatus !== "error",
-                  detail: systemStatus?.systemStatus === "error" ? "Degraded" : "Operational",
+                  detail: systemStatusError ? "Status unavailable" : systemStatus?.systemStatus === "error" ? "Degraded" : "Operational",
                 },
                 {
                   label: "AI inference",

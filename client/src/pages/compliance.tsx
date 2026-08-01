@@ -8,6 +8,7 @@ import {
 } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
+import { formatDateTime, parseDate } from "@/lib/safeDate";
 import {
   ClipboardCheck, Loader2, Download, CheckCircle, XCircle, AlertCircle, RefreshCw, FileSearch, ShieldCheck,
 } from "lucide-react";
@@ -258,7 +259,7 @@ export default function Compliance() {
                     {fimEvents.map((evt) => (
                       <TableRow key={evt.id}>
                         <TableCell className="text-xs text-gray-500 dark:text-gray-400">
-                          {new Date(evt.timestamp).toLocaleString()}
+                          {formatDateTime(evt.timestamp)}
                         </TableCell>
                         <TableCell>{fimActionBadge(evt.metadata?.action)}</TableCell>
                         <TableCell className="text-sm font-mono">{evt.metadata?.path ?? "—"}</TableCell>
@@ -305,7 +306,7 @@ export default function Compliance() {
                   for (const evt of scaEvents) {
                     const key = `${evt.metadata?.policyId}:${evt.metadata?.checkId}`;
                     const existing = latestByCheck.get(key);
-                    if (!existing || new Date(evt.timestamp) > new Date(existing.timestamp)) {
+                    if (!existing || (parseDate(evt.timestamp)?.getTime() ?? 0) > (parseDate(existing.timestamp)?.getTime() ?? 0)) {
                       latestByCheck.set(key, evt);
                     }
                   }
@@ -332,7 +333,7 @@ export default function Compliance() {
                               <TableCell className="text-sm">{evt.metadata?.title ?? evt.metadata?.checkId}</TableCell>
                               <TableCell>{scaResultBadge(evt.metadata?.result)}</TableCell>
                               <TableCell className="text-xs text-gray-500 dark:text-gray-400">
-                                {new Date(evt.timestamp).toLocaleString()}
+                                {formatDateTime(evt.timestamp)}
                               </TableCell>
                             </TableRow>
                           ))}

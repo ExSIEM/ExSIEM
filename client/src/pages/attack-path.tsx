@@ -132,7 +132,11 @@ export default function AttackPathPage() {
       const url = selectedOffense && selectedOffense !== "all"
         ? `/api/attack-paths?offenseId=${selectedOffense}`
         : "/api/attack-paths";
+      // fetch() does NOT throw on HTTP 4xx/5xx — without this check a real server
+      // error was coerced to [] and rendered as the "No attack paths" empty state,
+      // so isError could never fire.
       const res = await fetch(url, { credentials: "include" });
+      if (!res.ok) throw new Error(`${res.status}: failed to load attack paths`);
       const data = await res.json();
       return Array.isArray(data) ? data : [];
     },
@@ -161,6 +165,7 @@ export default function AttackPathPage() {
     queryKey: ["/api/attack-paths", selectedPath?.id],
     queryFn: async () => {
       const res = await fetch(`/api/attack-paths/${selectedPath?.id}`, { credentials: "include" });
+      if (!res.ok) throw new Error(`${res.status}: failed to load attack path`);
       return res.json();
     },
     enabled: !!selectedPath?.id,
@@ -458,13 +463,21 @@ export default function AttackPathPage() {
                       </CardHeader>
                       <CardContent>
                         <div className="flex flex-wrap gap-2">
-                          {pathDetails?.nodes?.flatMap(n => n.mitreTechniques || []).filter((v, i, a) => a.indexOf(v) === i).slice(0, 8).map((technique, idx) => (
-                            <Badge key={technique ?? idx} variant="outline" className="text-xs">
-                              {technique}
-                            </Badge>
-                          )) || (
-                            <p className="text-sm text-muted-foreground">No techniques identified</p>
-                          )}
+                          {/* Compute first, then branch on LENGTH: `[].map(…) || fallback`
+                              never showed the fallback because an empty array is truthy. */}
+                          {(() => {
+                            const techs = (pathDetails?.nodes ?? [])
+                              .flatMap(n => n.mitreTechniques || [])
+                              .filter((v, i, a) => a.indexOf(v) === i)
+                              .slice(0, 8);
+                            return techs.length > 0 ? techs.map((technique, idx) => (
+                              <Badge key={technique ?? idx} variant="outline" className="text-xs">
+                                {technique}
+                              </Badge>
+                            )) : (
+                              <p className="text-sm text-muted-foreground">No techniques identified</p>
+                            );
+                          })()}
                         </div>
                       </CardContent>
                     </Card>

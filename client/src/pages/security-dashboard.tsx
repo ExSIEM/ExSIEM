@@ -117,6 +117,7 @@ export default function SecurityDashboard() {
   const {
     data: sessions,
     isLoading: sessionsLoading,
+    isError: sessionsError,
     refetch: refetchSessions,
   } = useQuery<ActiveSession[]>({
     queryKey: ["/api/security/sessions/active"],
@@ -325,8 +326,10 @@ export default function SecurityDashboard() {
                     ))
                   ) : (
                     <TableRow className="border-gray-800">
-                      <TableCell colSpan={5} className="text-center text-gray-500 dark:text-gray-400 py-8">
-                        No active sessions found
+                      <TableCell colSpan={5} className={`text-center py-8 ${sessionsError ? "text-red-500" : "text-gray-500 dark:text-gray-400"}`}>
+                        {sessionsError
+                          ? "Couldn't load active sessions — session status is unknown, not empty."
+                          : "No active sessions found"}
                       </TableCell>
                     </TableRow>
                   )}

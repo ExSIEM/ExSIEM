@@ -1663,6 +1663,9 @@ export default function OffenseDetail() {
     onSuccess: (data) => {
       if (data?.url) {
         window.open(data.url, "_blank");
+        // The new tab has already resolved the blob by the time this fires; holding
+        // the URL any longer pins the whole forensic report in memory for the session.
+        setTimeout(() => URL.revokeObjectURL(data.url), 60_000);
       }
     },
     onError: (error: any) => {

@@ -136,14 +136,23 @@ export default function LiveLogs() {
   useEffect(() => { isPausedRef.current = isPaused; }, [isPaused]);
   useEffect(() => { maxLogsRef.current = maxLogs; }, [maxLogs]);
 
+  // The search box is a *server-side* filter, so every character used to tear down
+  // and reopen the SSE stream — a dozen connections for one word, each losing the
+  // in-flight buffer. Debounce it so only a settled query reconnects.
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(searchFilter), 400);
+    return () => clearTimeout(t);
+  }, [searchFilter]);
+
   const buildUrl = useCallback(() => {
     const params = new URLSearchParams();
     if (levelFilter !== "all") params.set("level", levelFilter);
     if (categoryFilter !== "all") params.set("category", categoryFilter);
-    if (searchFilter) params.set("search", searchFilter);
+    if (debouncedSearch) params.set("search", debouncedSearch);
     const qs = params.toString();
     return `/api/logs/live${qs ? `?${qs}` : ""}`;
-  }, [levelFilter, categoryFilter, searchFilter]);
+  }, [levelFilter, categoryFilter, debouncedSearch]);
 
   const connect = useCallback(() => {
     if (esRef.current) {
@@ -231,9 +240,13 @@ export default function LiveLogs() {
     ).join("\n");
     const blob = new Blob([lines], { type: "text/plain" });
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
+    const url = URL.createObjectURL(blob);
+    a.href = url;
     a.download = `live-logs-${new Date().toISOString().slice(0, 19)}.txt`;
     a.click();
+    // Blob URLs are pinned for the lifetime of the document; exporting a large
+    // stream repeatedly without this leaks the full log text every time.
+    setTimeout(() => URL.revokeObjectURL(url), 0);
   };
 
   return (
