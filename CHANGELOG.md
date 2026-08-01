@@ -3,6 +3,24 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.719.0] - 2026-08-01
+
+### Fixed — self-audit: three cadence defects made parts of the 2.713.0 cluster rate limiter inert (`server/clusterRateLimiter.ts`, `server/cluster.ts`, `server/aiAnalysisSampler.ts`)
+
+Auditing my own recently-shipped work found that the cluster rate limiter depended on timing relationships its test never exercised — the test's `sync()` helper collected, folded and applied in one atomic step, **coupling the very timers production decouples**. Three defects:
+
+**Reporting re-armed the grant.** `collectReport()` zeroed the between-sync budget, but reports fire on the worker's 1-second timer while the snapshot that refreshes the cluster totals shipped on the primary's **10-second** stats timer. Every report re-granted the worker a fresh share against totals that had not moved: share × workers × 10 admissions between snapshots — with 8 workers and a limit of 100, roughly **960 per window**. Nearly the per-worker bug, reintroduced *by* the fix for it. The grant now renews only in `applyClusterState()`, so the grant and the totals move together.
+
+**The broadcast rode the 10s stats timer.** A limiter whose window is shorter than the broadcast period never received a snapshot for a window that was still live — every one described an already-rolled window, which the limiter (correctly) discards as stale. The 1-second `aisample` window therefore **never saw cluster state** and silently fell back to per-worker counting: the exact bug being fixed, wearing the fix as a disguise. Snapshots now go out on their own `RATE_SYNC_MS` timer, and the AI spend cap uses a **10s window with the per-second cap scaled ×10** — identical sustained spend, window long enough for the sync round-trip to land inside it.
+
+**Every window opened with a hole.** Until a window's first snapshot arrived (~one sync period), every worker sat in the full-limit local fallback, so a burst timed into the window start got workers × limit through — at the top of *every* window. A previous-window snapshot now contributes its measured **peer count** (never its totals — that spend reset with the window): fresh headroom, split by last window's measured concurrency. A pinned single-worker client had peers = 1 and keeps its full rate through the boundary; a key with no history at all keeps the exact local check, leaving one bounded cold-start (workers × limit, once per key ever, before measurement exists) that is documented rather than hidden. `applyClusterState` carries recent peer counts across the empty first fold of a new window so the hint survives the roll.
+
+**Measured under the real decoupled cadences:** one snapshot then ten report-only ticks with spread traffic admits **96** against a limit of 100 (was **800** through the window-start hole; would be ~**960** with reset-on-report), with the renewing snapshot's residual bounded by the peer count.
+
+### Testing
+
+`tests/cluster-rate-limit.test.ts` grows to **52 assertions**: the decoupled report/broadcast scenario run against real limiter instances, the previous-window peer semantics (totals never carried forward, peers split the fresh headroom, older-than-one-window fully discarded), and source pins on all three cadence properties. New invariant **#650**; gate **1566/0**; tsc clean.
+
 ## [2.718.0] - 2026-08-01
 
 ### Fixed — the remaining UI audit findings (`docs/UI_AUDIT_2026-07-31.md`)
