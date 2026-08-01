@@ -136,6 +136,9 @@ export default function SecurityAuditLogs() {
     });
 
   const loginsParams = new URLSearchParams();
+  // Forward the search term, same as the events tab above. Without this the
+  // logins tab rendered a search box that silently did nothing.
+  if (debouncedSearch) loginsParams.set("search", debouncedSearch);
   loginsParams.set("limit", String(PAGE_SIZE));
   loginsParams.set("offset", String((loginsPage - 1) * PAGE_SIZE));
 

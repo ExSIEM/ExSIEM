@@ -73,12 +73,15 @@ router.use(enforceTenantIsolation);
 router.get('/login-events', requireAdmin, async (req: any, res) => {
   try {
     const tenantId = req.tenantId;
-    const { userId, success, suspicious, limit, offset } = req.query;
+    const { userId, success, suspicious, search, limit, offset } = req.query;
 
     const filters = {
       userId: userId as string,
       success: success !== undefined ? success === 'true' : undefined,
       suspicious: suspicious !== undefined ? suspicious === 'true' : undefined,
+      // Server-side free-text search over email/IP/user/geo. The logins tab's
+      // search box was rendered but never forwarded, so it silently no-op'd.
+      search: typeof search === 'string' && search.trim() ? search.trim() : undefined,
     };
     // Page + FILTERED total together so the client can paginate the whole set
     // rather than client-slicing one capped fetch.

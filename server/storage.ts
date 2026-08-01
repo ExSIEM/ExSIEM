@@ -261,6 +261,26 @@ export function escapeLike(s: string): string {
   return s.replace(/[\\%_]/g, '\\$&');
 }
 
+// Free-text predicate for the Login Events table. The UI ships a box labelled
+// "Search by email, IP address, location…", but when Round 421 moved filtering
+// server-side the logins tab's term was never threaded through — so the control
+// looked like it worked (debounce fired, table reset to page 1) and silently
+// returned the SAME unfiltered page. During an incident that is worse than an
+// absent feature: an admin searching a suspicious sign-in gets a confident wrong
+// answer. Shared by getLoginEvents and getLoginEventCount so the rows and the
+// X-Total-Count always agree.
+export function buildLoginEventSearch(search?: string) {
+  const term = typeof search === 'string' ? search.trim() : '';
+  if (!term) return null;
+  const like = `%${escapeLike(term)}%`;
+  return or(
+    ilike(loginEvents.email, like),
+    ilike(loginEvents.ipAddress, like),
+    ilike(loginEvents.userId, like),
+    ilike(loginEvents.geoLocation, like),
+  );
+}
+
 // Derive a fleet-broadcast batch's rollup status from its child per-agent
 // queries. Compute-on-read (see routes) keeps the machine result callback
 // untouched — a broadcast is just N normal per-agent queries. Semantics:
@@ -3825,26 +3845,30 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async getLoginEvents(tenantId?: string, filters?: { userId?: string; success?: boolean; suspicious?: boolean; limit?: number; offset?: number }): Promise<LoginEvent[]> {
+  async getLoginEvents(tenantId?: string, filters?: { userId?: string; success?: boolean; suspicious?: boolean; search?: string; limit?: number; offset?: number }): Promise<LoginEvent[]> {
     const conditions: any[] = [];
     if (tenantId) conditions.push(eq(loginEvents.tenantId, tenantId));
     if (filters?.userId) conditions.push(eq(loginEvents.userId, filters.userId));
     if (filters?.success !== undefined) conditions.push(eq(loginEvents.success, filters.success));
     if (filters?.suspicious !== undefined) conditions.push(eq(loginEvents.suspicious, filters.suspicious));
+    const _loginSearch = buildLoginEventSearch(filters?.search);
+    if (_loginSearch) conditions.push(_loginSearch);
 
     const query = db.select().from(loginEvents);
     const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
     return await filtered.orderBy(desc(loginEvents.createdAt), desc(loginEvents.id)).limit(filters?.limit || 100).offset(filters?.offset || 0);
   }
 
-  async getLoginEventCount(tenantId?: string, filters?: { userId?: string; success?: boolean; suspicious?: boolean; since?: Date }): Promise<number> {
+  async getLoginEventCount(tenantId?: string, filters?: { userId?: string; success?: boolean; suspicious?: boolean; search?: string; since?: Date }): Promise<number> {
     const conditions: any[] = [];
     if (tenantId) conditions.push(eq(loginEvents.tenantId, tenantId));
-    // userId/suspicious mirror getLoginEvents so a paged list and its
+    // userId/suspicious/search mirror getLoginEvents so a paged list and its
     // X-Total-Count are computed over exactly the same predicate.
     if (filters?.userId) conditions.push(eq(loginEvents.userId, filters.userId));
     if (filters?.success !== undefined) conditions.push(eq(loginEvents.success, filters.success));
     if (filters?.suspicious !== undefined) conditions.push(eq(loginEvents.suspicious, filters.suspicious));
+    const _loginSearchC = buildLoginEventSearch(filters?.search);
+    if (_loginSearchC) conditions.push(_loginSearchC);
     if (filters?.since && !isNaN(filters.since.getTime())) conditions.push(gte(loginEvents.createdAt, filters.since));
     const query = db.select({ count: count() }).from(loginEvents);
     const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
@@ -3956,6 +3980,11 @@ export class DatabaseStorage implements IStorage {
         ilike(securityAuditEvents.ipAddress, like),
         ilike(securityAuditEvents.resourceType, like),
         ilike(securityAuditEvents.resourceId, like),
+        // `source` is advertised in the search box's own placeholder ("Search
+        // events by type, description, source, IP…") and the pre-Round-421
+        // client-side filter did cover it — omitting it here made searches by
+        // source return nothing while looking like a legitimate empty result.
+        ilike(securityAuditEvents.source, like),
       ));
     }
     // Ignore Invalid Date (e.g. ?startDate=not-a-date) — truthy but binds as
@@ -7421,12 +7450,14 @@ export class MemStorage implements IStorage {
     return result;
   }
 
-  async getLoginEvents(tenantId?: string, filters?: { userId?: string; success?: boolean; suspicious?: boolean; limit?: number; offset?: number }): Promise<LoginEvent[]> {
+  async getLoginEvents(tenantId?: string, filters?: { userId?: string; success?: boolean; suspicious?: boolean; search?: string; limit?: number; offset?: number }): Promise<LoginEvent[]> {
     const conditions: any[] = [];
     if (tenantId) conditions.push(eq(loginEvents.tenantId, tenantId));
     if (filters?.userId) conditions.push(eq(loginEvents.userId, filters.userId));
     if (filters?.success !== undefined) conditions.push(eq(loginEvents.success, filters.success));
     if (filters?.suspicious !== undefined) conditions.push(eq(loginEvents.suspicious, filters.suspicious));
+    const _loginSearch = buildLoginEventSearch(filters?.search);
+    if (_loginSearch) conditions.push(_loginSearch);
 
     const query = db.select().from(loginEvents);
     const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
