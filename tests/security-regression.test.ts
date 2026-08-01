@@ -10349,6 +10349,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…the shorthand form is rewritten to pass through the funnel");
 }
 
+// ── 667. EDR: the process command line must reach the event ─────────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // `endpoint_id` was listed as a Sophos-distinctive marker. It is Cortex XDR's
+  // PRIMARY field, and parseSophosCentral sits ~47,000 lines ahead of
+  // parseCortexXDR, so every Cortex telemetry record was claimed as Sophos —
+  // wrong vendor, endpoint_id written into hostname, user/IP/command line dropped.
+  ok(/const sophosType = typeof obj\.type === "string" && obj\.type\.startsWith\("Event::"\)/.test(lp),
+    "logParsers sophos: the gate uses the Sophos Event:: type namespace, not the shared endpoint_id");
+  ok(!/if \(!obj\.endpoint_type && !obj\.endpoint_id && !obj\.customer_id/.test(lp),
+    "…a bare endpoint_id no longer qualifies a record as Sophos Central");
+  // The command line is what nearly every process-execution rule matches on.
+  ok(/obj\.ProcessCommandLine \|\| obj\.InitiatingProcessCommandLine/.test(lp),
+    "logParsers defender: ProcessCommandLine reaches the message");
+  ok(/obj\.process_cmdline \|\| ""/.test(lp),
+    "logParsers carbonblack: endpoint-event records build a real message, not a raw JSON dump");
+  ok(/obj\.process_username/.test(lp),
+    "…and process_username reaches the user field");
+  ok(/obj\.agentRealtimeInfo\?\.agentComputerName/.test(lp),
+    "logParsers sentinelone: the v2.1 threats API nests the endpoint under agentRealtimeInfo");
+  ok(/defender \/ cortex \/ carbonblack \/ sentinelone \/ sophos each keep their payload/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving each vendor keeps its payload and its own records");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

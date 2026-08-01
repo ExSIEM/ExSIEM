@@ -2743,15 +2743,27 @@ function parseEDRJson(obj: any): NormalizedLog | null {
       source: "defender",
       level: defenderLevel,
       category: "edr",
+      // Advanced-hunting rows carry the process that actually RAN in FileName +
+      // ProcessCommandLine; the old message used InitiatingProcessFileName (the
+      // parent) and never mentioned the command line at all — so the single most
+      // valuable EDR field, and the one nearly every process-execution rule matches
+      // on, was absent from the searchable text.
       message: obj.Title || obj.Description || obj.AlertName
-        || (obj.ActionType ? `${obj.ActionType} ${obj.InitiatingProcessFileName || ""} ${obj.RemoteIP ? `→ ${obj.RemoteIP}:${obj.RemotePort ?? ""}` : ""}`.trim() : "")
+        || (obj.ActionType
+            ? [obj.ActionType,
+               obj.FileName || obj.InitiatingProcessFileName || "",
+               obj.ProcessCommandLine || obj.InitiatingProcessCommandLine || "",
+               obj.InitiatingProcessFileName && obj.FileName ? `parent=${obj.InitiatingProcessFileName}` : "",
+               obj.RemoteIP ? `→ ${obj.RemoteIP}:${obj.RemotePort ?? ""}` : "",
+              ].filter(Boolean).join(" ").trim()
+            : "")
         || JSON.stringify(obj).substring(0, 300),
       sourceIp: safeIp(obj.MachineIp || obj.DeviceIp || obj.SourceIP || obj.sourceIPAddress || obj.LocalIP),
       destinationIp: safeIp(obj.RemoteIP),
       port: safePort(obj.RemotePort),
       protocol: safeProto(obj.Protocol),
       user: safeUser(obj.UserName || obj.UserPrincipalName || obj.InitiatingProcessAccountName || obj.AccountName),
-      hostname: obj.MachineName || obj.DeviceName,
+      hostname: obj.MachineName || obj.DeviceName || obj.computerDnsName,
       action: obj.ActionType,
       rawLine: JSON.stringify(obj),
       parserUsed: "defender",
@@ -3320,7 +3332,13 @@ function parseSentinelOne(obj: any): NormalizedLog | null {
       || obj.networkInterfaces?.[0]?.inet?.[0] || obj.sourceIp || obj.externalIp,
     user: safeUser(obj.agentLastLoggedInUserName || obj.agentDetectionInfo?.agentLastLoggedInUserName)
       || obj.threatInfo?.initiatedBy,
-    hostname: obj.agentComputerName || obj.agentDetectionInfo?.agentComputerName,
+    // The v2.1 /threats API nests the endpoint under agentRealtimeInfo;
+    // agentDetectionInfo holds detection-time state. Reading only the latter left
+    // every threat record with NO hostname — nothing to pivot on, and nothing for
+    // asset correlation to join.
+    hostname: obj.agentComputerName
+      || obj.agentRealtimeInfo?.agentComputerName
+      || obj.agentDetectionInfo?.agentComputerName,
     // Prefer the explicit verdict (firewallControl action / mitigationStatus),
     // then the threat classification (Malware / Ransomware / etc.) as the
     // canonical action pivot for detection rules.
@@ -3367,9 +3385,22 @@ function parseCarbonBlack(obj: any): NormalizedLog | null {
              : obj.timestamp ? new Date(typeof obj.timestamp === "number" && obj.timestamp < 1e12 ? obj.timestamp * 1000 : obj.timestamp)
              : new Date(),
     source: "carbonblack", level: normalizeLevel(obj.severity?.toString() || "medium"),
-    category: "edr", message: obj.reason || obj.alert_type || JSON.stringify(obj).substring(0, 300),
-    sourceIp: safeIp(obj.device_internal_ip || obj.device_external_ip || obj.sensor_ip),
-    user: safeUser(obj.device_username || obj.username),
+    // Endpoint-event records (endpoint.event.procstart / .netconn / .filemod, the
+    // bulk of CB Cloud's volume) carry neither `reason` nor `alert_type`, so the
+    // message fell through to a raw JSON dump — the process, its command line and
+    // its parent were present in the record but absent from the searchable text,
+    // and process_username never reached `user` at all.
+    category: "edr",
+    message: obj.reason || obj.alert_type
+      || [obj.type || "", obj.process_name || obj.process_path || "",
+          obj.process_cmdline || "",
+          obj.parent_name || obj.parent_path ? `parent=${obj.parent_name || obj.parent_path}` : "",
+          obj.netconn_domain ? `domain=${obj.netconn_domain}` : "",
+         ].filter(Boolean).join(" ").trim()
+      || JSON.stringify(obj).substring(0, 300),
+    sourceIp: safeIp(obj.device_internal_ip || obj.device_external_ip || obj.sensor_ip
+                     || obj.netconn_local_ipv4),
+    user: safeUser(obj.device_username || obj.username || obj.process_username),
     hostname: obj.device_name || obj.computer_name,
     // sensor_action is the CB Cloud enforcement verdict (TERMINATE / DENY /
     // ALLOW); run_state/threat_cause_vector never carry a verb.
@@ -4699,11 +4730,16 @@ function parseSymantecEP(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSophosCentral(obj: any): NormalizedLog | null {
-  // 'name' and 'threat' alone are too generic. Require an actual
-  // Sophos-distinctive marker: endpoint_type, endpoint_id, customer_id,
-  // group, location (Sophos device hostname), or the Sophos vendor tag.
-  if (!obj.endpoint_type && !obj.endpoint_id && !obj.customer_id
-      && !obj.location && !obj.group
+  // `endpoint_id` was listed here as Sophos-distinctive. It is not — it is Cortex
+  // XDR's PRIMARY field, and this parser sits ~47,000 lines ahead of parseCortexXDR
+  // in source order, so every Cortex telemetry record was claimed as Sophos Central:
+  // wrong vendor, the endpoint_id written into hostname in place of host_name, and
+  // the user, IP and process command line all dropped. `location` and `group` are
+  // likewise generic. Require a marker that really is Sophos-only — endpoint_type,
+  // customer_id, the Sophos `Event::…` type namespace, or an explicit vendor tag —
+  // and accept endpoint_id only alongside one of those.
+  const sophosType = typeof obj.type === "string" && obj.type.startsWith("Event::");
+  if (!obj.endpoint_type && !obj.customer_id && !sophosType
       && obj.vendor !== 'sophos' && obj.source !== 'sophos-central' && !obj.sophos_central) {
     return null;
   }
