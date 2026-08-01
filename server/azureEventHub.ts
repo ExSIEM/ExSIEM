@@ -22,11 +22,13 @@
  * consumer group. Offsets are committed to the broker-side consumer group, so the
  * cursor survives a restart without any local state.
  *
- * Mode B reads the `insights-logs-<category>/resourceId=/…/y=/m=/d=/h=/m=/PT1H.json`
- * append-blob layout with a per-blob **byte offset + ETag** watermark, so a blob that
- * is still being appended to is re-read from the tail only — never re-ingested whole.
- * Auth is either a SAS token (query-string, nothing to sign) or Shared Key
- * (HMAC-SHA256 over the canonicalized headers + resource, hand-rolled below).
+ * Mode B reads the diagnostic-settings archive layout — a container per category
+ * (`insights-logs-auditlogs`, `insights-logs-networksecuritygroupflowevent`, …)
+ * holding append blobs at `resourceId=/SUBSCRIPTIONS/…/y=2026/m=08/d=01/h=13/m=00/PT1H.json`
+ * — with a per-blob **byte offset + ETag** watermark, so a blob that is still being
+ * appended to is re-read from the tail only, never re-ingested whole. Auth is either
+ * a SAS token (query-string, nothing to sign) or Shared Key (HMAC-SHA256 over the
+ * canonicalized headers + resource, hand-rolled below).
  *
  * Normalization note (IMPORTANT — read before "improving" the mapping): the record
  * handed to `processIngestedLogs` carries the **raw Azure JSON as its message**, so
@@ -44,7 +46,7 @@
  * #StumpIndustriesLLC;)
  */
 
-import { createHmac, createHash, randomUUID } from "crypto";
+import { createHmac, randomUUID } from "crypto";
 import { Kafka, logLevel, type Consumer } from "kafkajs";
 import { sql } from "drizzle-orm";
 import { db, pool } from "./db";
@@ -187,8 +189,12 @@ const BLOB_SUFFIXES = [
   "blob.core.chinacloudapi.cn",
   "blob.core.usgovcloudapi.net",
 ];
-/** Container: 3–63 chars, lowercase alphanumerics + single hyphens. */
-const CONTAINER_RE = /^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){1,61}[a-z0-9]$/;
+/**
+ * Container: 3–63 chars, lowercase alphanumerics + single (non-doubled, non-trailing)
+ * hyphens — plus Azure's three reserved system containers, since `$logs` is where
+ * Storage Analytics writes and operators do point a collector at it.
+ */
+const CONTAINER_RE = /^(?:\$root|\$logs|\$web|[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){1,61}[a-z0-9])$/;
 /** Event Hub / Kafka topic name. */
 const EVENTHUB_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
 /** Consumer group — `$Default` is Event Hubs' built-in group, so `$` must be allowed. */
@@ -625,10 +631,15 @@ async function flushStats(): Promise<void> {
   _pendingStats.clear();
   for (const [id, n] of snapshot) {
     try {
+      // last_polled_at is stamped here ONLY for eventhub rows, where it is the sole
+      // liveness signal a streaming consumer has. For blob rows it is written solely
+      // by the cross-node claim, at poll START — re-stamping it at poll END would push
+      // the next due-time out by the poll's own duration every cycle, the same
+      // cadence-drift defect documented on edrCollectors.updateCursorAndStats.
       await db.execute(sql`
         UPDATE azure_collectors
            SET events_collected = events_collected + ${n},
-               last_polled_at   = NOW()
+               last_polled_at   = CASE WHEN mode = 'eventhub' THEN NOW() ELSE last_polled_at END
          WHERE id = ${id}
       `);
     } catch (err: any) {
@@ -650,9 +661,13 @@ function scrubError(err: unknown): string {
     .slice(0, 2000);
 }
 
+/**
+ * Deliberately does NOT touch last_polled_at: for blob mode that column is the
+ * cross-node claim's lease and is owned by the claim UPDATE alone (see flushStats).
+ */
 async function setLastError(id: string, message: string | null): Promise<void> {
   try {
-    await db.execute(sql`UPDATE azure_collectors SET last_error = ${message}, last_polled_at = NOW() WHERE id = ${id}`);
+    await db.execute(sql`UPDATE azure_collectors SET last_error = ${message} WHERE id = ${id}`);
   } catch (err: any) {
     log.warn(`[azure] failed to persist last_error for ${id}: ${err?.message ?? String(err)}`);
   }
@@ -1005,6 +1020,13 @@ async function startEventHubConsumer(c: AzureCollector): Promise<void> {
     // and leaving this on turns a typo'd hub name into a confusing broker error
     // instead of "topic not found".
     allowAutoTopicCreation: false,
+    // NOTE on compression: kafkajs decompresses gzip natively, which covers Azure
+    // Monitor's own diagnostic-settings producer and the default for most clients.
+    // A third-party producer writing snappy/lz4/zstd to the same hub would make
+    // kafkajs throw "unsupported compression codec" — that surfaces as a CRASH with
+    // the codec named in last_error and an exponential-backoff restart, NOT as
+    // silently skipped events. Adding a codec would need a new dependency, which
+    // this project does not take (see the module header).
     retry: { initialRetryTime: 500, maxRetryTime: 60_000, retries: 10 },
   });
 
@@ -1058,30 +1080,60 @@ async function startEventHubConsumer(c: AzureCollector): Promise<void> {
       let backpressured = false;
 
       const flush = async (): Promise<boolean> => {
-        if (group.length === 0) return true;
-        const logs = group.flatMap((g) => g.logs);
-        const offsets = group.map((g) => g.offset);
+        const entries = group;
         group = [];
         pendingCount = 0;
-        if (logs.length === 0) {
-          for (const o of offsets) resolveOffset(o);
-          return true;
-        }
-        const result = await processIngestedLogs(logs, c.tenantId, randomUUID(), "azure_eventhub");
-        if (result.dropped > 0) {
-          // Backpressure shed part of this chunk. Do NOT resolve — leaving the offsets
-          // unresolved means kafkajs re-fetches from the last resolved offset, so the
-          // shed events are re-delivered instead of silently lost. Duplicates on
-          // re-delivery are always preferable to losing a real security event.
-          log.warn(
-            `[azure] ${c.name}: ${result.dropped}/${logs.length} events shed by ingest backpressure — `
-            + `holding Kafka offsets for re-delivery (no data loss)`,
-          );
+        if (entries.length === 0) return true;
+
+        // Two independent constraints have to hold at once:
+        //  - the hand-off to processIngestedLogs is capped at MAX_LOGS_PER_FLUSH, and a
+        //    SINGLE message can blow past that on its own (a {"records":[…]} envelope
+        //    routinely carries hundreds), so the cap is applied across message
+        //    boundaries rather than per message;
+        //  - an offset may only be resolved once EVERY log that message produced has
+        //    been accepted, otherwise a message straddling a chunk boundary would be
+        //    marked consumed while its tail was still shed.
+        let buf: IngestableLog[] = [];
+        let unresolved: string[] = [];
+
+        const send = async (): Promise<boolean> => {
+          if (buf.length === 0) return true;
+          const chunk = buf;
+          buf = [];
+          const result = await processIngestedLogs(chunk, c.tenantId, randomUUID(), "azure_eventhub");
           bumpEvents(c.id, result.accepted);
-          return false;
+          if (result.dropped > 0) {
+            // Backpressure shed part of this chunk. Do NOT resolve — leaving the offsets
+            // unresolved means kafkajs re-fetches from the last resolved offset, so the
+            // shed events are re-delivered instead of silently lost. Duplicates on
+            // re-delivery are always preferable to losing a real security event.
+            log.warn(
+              `[azure] ${c.name}: ${result.dropped}/${chunk.length} events shed by ingest backpressure — `
+              + `holding Kafka offsets for re-delivery (no data loss)`,
+            );
+            return false;
+          }
+          return true;
+        };
+
+        for (const entry of entries) {
+          for (const l of entry.logs) {
+            buf.push(l);
+            if (buf.length >= MAX_LOGS_PER_FLUSH) {
+              if (!(await send())) return false;
+              await heartbeat();
+            }
+          }
+          unresolved.push(entry.offset);
+          // Everything up to and including this message is durably accepted only when
+          // the buffer has drained; otherwise its tail is still pending.
+          if (buf.length === 0) {
+            for (const o of unresolved) resolveOffset(o);
+            unresolved = [];
+          }
         }
-        for (const o of offsets) resolveOffset(o);
-        bumpEvents(c.id, result.accepted);
+        if (!(await send())) return false;
+        for (const o of unresolved) resolveOffset(o);
         await commitOffsetsIfNecessary();
         return true;
       };
@@ -1680,9 +1732,14 @@ export function startAzureCollectors(): void {
     .then(loadEnabledAzureCollectors)
     .then(async (collectors) => {
       for (const c of collectors) {
+        // A SIGTERM during the schema/load round-trip must not leave consumers that
+        // are connected AFTER stopAzureCollectors() has already drained the map —
+        // they would never be disconnected and would hold their group membership.
+        if (!_running) return;
         try { await startOne(c); }
         catch (err: any) { log.warn(`[azure] failed to start ${c.name}: ${scrubError(err)}`); }
       }
+      if (!_running) return;
       const hubs = collectors.filter((c) => c.mode === "eventhub").length;
       const blobs = collectors.length - hubs;
       log.info(`[azure] started ${collectors.length} collector(s)`, { eventhub: hubs, blob: blobs });
@@ -1707,6 +1764,18 @@ export async function stopAzureCollectors(): Promise<void> {
 
   const ids = Array.from(_consumers.keys());
   await Promise.all(ids.map((id) => stopOne(id)));
+
+  // Give an in-flight blob poll a bounded moment to finish its current chunk.
+  // pollAzureBlobCollector re-checks _running between blobs so it exits promptly;
+  // waiting here means its last processIngestedLogs call has landed in the writer
+  // before the shutdown path moves on to flushing that writer.
+  const drainDeadline = Date.now() + 5_000;
+  while (_inFlight.size > 0 && Date.now() < drainDeadline) {
+    await new Promise<void>((r) => setTimeout(r, 100).unref?.());
+  }
+  if (_inFlight.size > 0) {
+    log.warn(`[azure] ${_inFlight.size} blob poll(s) still in flight at shutdown — their un-advanced watermarks mean the tail is re-read on next start (no loss)`);
+  }
 
   if (_statsTimer) { clearInterval(_statsTimer); _statsTimer = null; }
   // Flush the coalesced counters so a restart does not lose the last window's tally.
@@ -1823,14 +1892,23 @@ export async function runAzureCollectorOnce(
         : "Event Hub collectors stream continuously; there is nothing to poll. The consumer is NOT currently connected — check last_error.",
     };
   }
-  const { ingested, blobsRead } = await pollAzureBlobCollector(c);
-  await flushStats();
-  await setLastError(c.id, null);
-  return { ok: true, mode: "blob", ingested, message: `Read ${blobsRead} blob(s), ingested ${ingested} event(s)` };
-}
-
-// Kept so a future digest/dedup of blob names has one hashing helper rather than
-// re-importing crypto at the call site.
-export function blobNameHash(name: string): string {
-  return createHash("sha256").update(name).digest("hex").slice(0, 16);
+  // A manual poll deliberately bypasses the cross-node claim (the operator asked for
+  // it NOW), but it must still respect the in-process overlap guard: running it
+  // alongside the scheduled poll would have both reading the same watermark window
+  // and ingesting the same blob bytes twice.
+  if (_inFlight.has(c.id)) {
+    return { ok: false, mode: "blob", ingested: 0, message: "A poll for this collector is already running — try again shortly." };
+  }
+  _inFlight.add(c.id);
+  try {
+    const { ingested, blobsRead } = await pollAzureBlobCollector(c);
+    await flushStats();
+    await setLastError(c.id, null);
+    // Stamp the claim lease so the scheduled timer does not immediately re-poll the
+    // window this manual run just consumed.
+    await db.execute(sql`UPDATE azure_collectors SET last_polled_at = NOW() WHERE id = ${c.id}`);
+    return { ok: true, mode: "blob", ingested, message: `Read ${blobsRead} blob(s), ingested ${ingested} event(s)` };
+  } finally {
+    _inFlight.delete(c.id);
+  }
 }
