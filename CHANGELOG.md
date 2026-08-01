@@ -3,6 +3,19 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.741.0] - 2026-08-01
+
+Monitoring/investigation-page round against the production build: UEBA, Zero Trust, Threat Hunting, Hunt Workbench, Deception and Observability. Five of six were honest — UEBA picked up the seeded user with real anomaly counts and Zero Trust derives its 9/100 posture from actual log evidence. Observability was not.
+
+### Fixed
+
+- **Observability reported an unmeasured AI success rate as 100%** (`server/enterpriseRoutes.ts`, `client/src/pages/observability.tsx`). The endpoint substituted the literal `'100'` when zero AI requests had ever been made, and the client compounded it with `successRate || "100"` — so the page read "AI SUCCESS RATE 100% — 4/4 models healthy" on an install that had never made a single AI request (its only enabled "models" being leftover mock rows). The rate is now `null` until at least one request exists and renders as an em dash with "No AI requests yet" / "No AI models configured".
+- **The observability health score penalised AI-less installs** (same handler). `if (healthyModels === 0) score -= 30` docked 30 points from any install with no AI models configured — a legitimate configuration punished for a fault it could not have. The deduction now applies only when models are configured but none are healthy. Verified live: `successRate: null`, `healthScore: 100` on an AI-less install.
+
+### Added
+
+- `tests/observability-unmeasured-ai-rate.test.ts` — 13 assertions; 8 fail on revert.
+
 ## [2.740.0] - 2026-08-01
 
 Prefilter soundness round, plus a measured negative result recorded so the experiment is not repeated.

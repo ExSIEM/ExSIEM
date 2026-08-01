@@ -255,9 +255,11 @@ router.get('/observability', isAuthenticated, async (req, res) => {
       },
       aiModels: {
         totalRequests: aiStats.totalRequests,
-        successRate: aiStats.totalRequests > 0 
-          ? (aiStats.successfulRequests / aiStats.totalRequests * 100).toFixed(1) 
-          : '100',
+        // null, not '100': zero requests means the rate is UNMEASURED. The
+        // card used to display "100%" as if it were an observed success rate.
+        successRate: aiStats.totalRequests > 0
+          ? (aiStats.successfulRequests / aiStats.totalRequests * 100).toFixed(1)
+          : null,
         avgLatency: Math.round(aiStats.avgLatency),
         queueDepth: aiStats.queueDepth,
         totalTokens: aiStats.totalTokens,
@@ -386,7 +388,10 @@ function calculateHealthScore(
   
   // AI health
   if (aiStats.circuitBreakersOpen > 0) score -= aiStats.circuitBreakersOpen * 10;
-  if (aiStats.healthyModels === 0) score -= 30;
+  // Only penalise unhealthy models when models are actually configured — an
+  // install that runs without AI (a legitimate configuration) used to lose 30
+  // health points for a fault it could not have.
+  if (aiStats.activeModels > 0 && aiStats.healthyModels === 0) score -= 30;
   const successRate = aiStats.totalRequests > 0 
     ? aiStats.successfulRequests / aiStats.totalRequests 
     : 1;

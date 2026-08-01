@@ -333,11 +333,15 @@ export default function ObservabilityPage() {
               </CardTitle>
             </CardHeader>
             <CardContent>
+              {/* null = no AI requests yet — an unmeasured rate must not read
+                  as a perfect one (the old fallback rendered "100%"). */}
               <div className="text-4xl font-bold">
-                {data?.aiModels?.successRate || "100"}%
+                {data?.aiModels?.successRate == null ? "—" : `${data.aiModels.successRate}%`}
               </div>
               <p className="text-xs text-muted-foreground mt-1">
-                {data?.aiModels?.healthyModels}/{data?.aiModels?.activeModels} models healthy
+                {data?.aiModels?.successRate == null
+                  ? (data?.aiModels?.activeModels ? "No AI requests yet" : "No AI models configured")
+                  : `${data?.aiModels?.healthyModels}/${data?.aiModels?.activeModels} models healthy`}
               </p>
             </CardContent>
           </Card>
