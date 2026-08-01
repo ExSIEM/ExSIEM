@@ -5863,6 +5863,36 @@ router.post("/compliance/report", isAuthenticated, requireAnalyst, enforceTenant
   }
 });
 
+// GET /api/siem/compliance/coverage-matrix?framework=X[&format=csv]
+// The control → detection-rule coverage matrix: for each framework control that
+// expects threat detection, which of the tenant's ENABLED rules satisfy it (by
+// ATT&CK technique/tactic), the coverage %, and the named gaps. This is the
+// auditor-facing artifact the count-based report can't produce.
+router.get("/compliance/coverage-matrix", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const framework = String(req.query.framework ?? "").toUpperCase();
+    const format = String(req.query.format ?? "json").toLowerCase();
+    const { frameworkHasCoverage, computeCoverageMatrix, coverageMatrixToCsv } = await import("../complianceCoverage");
+    if (!frameworkHasCoverage(framework)) {
+      return res.status(400).json({ error: "framework must be one of: SOC2, PCI_DSS, HIPAA, NIST_CSF, ISO27001" });
+    }
+    if (format !== "json" && format !== "csv") {
+      return res.status(400).json({ error: "format must be 'json' or 'csv'" });
+    }
+    const matrix = await computeCoverageMatrix(framework, tenantId);
+    if (format === "csv") {
+      res.setHeader("Content-Type", "text/csv");
+      res.setHeader("Content-Disposition", `attachment; filename="${framework}_coverage_matrix.csv"`);
+      return res.send(coverageMatrixToCsv(matrix));
+    }
+    res.json(matrix);
+  } catch (err: any) {
+    siemLog.error(`Coverage matrix error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    res.status(500).json({ error: "Failed to compute coverage matrix" });
+  }
+});
+
 // ===== TASK 3: ALERT SUPPRESSION RULE ENGINE =====
 
 import {
