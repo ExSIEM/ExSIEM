@@ -2048,6 +2048,129 @@ export function suppressOverlappingAnomalies(anomalies: DetectedAnomaly[]): Dete
 // ══════════════════════════════════════════════════════════════════════════════
 // ALL DETECTORS REGISTRY
 // ══════════════════════════════════════════════════════════════════════════════
+// PEER-GROUP (COHORT) OUTLIER DETECTION
+//
+// Every other detector is LONGITUDINAL: it compares an entity to its OWN past
+// (a self-baseline). That misses two whole classes of threat — an account with
+// no usable history (freshly compromised, or newly created by an attacker), and
+// a slow drift where the self-baseline creeps along WITH the attacker so nothing
+// ever looks anomalous relative to yesterday.
+//
+// This detector is CROSS-SECTIONAL: within the current window it computes a
+// metric per user, builds a cohort baseline ACROSS all users, and flags a user
+// whose metric stands out from its PEERS right now. "This account is behaving
+// unlike every other account this hour" is exactly the peer-group / rarity
+// analytic that distinguishes real UEBA from single-entity thresholding.
+//
+// Guardrails against cohort noise: a minimum cohort size (a 3-user tenant has no
+// meaningful "peer group"), a per-metric absolute floor (so a cohort of near-zero
+// values can't turn a trivial count into a giant z), and the same z threshold the
+// longitudinal detectors use.
+// ══════════════════════════════════════════════════════════════════════════════
+
+interface PeerMetricSpec {
+  key: string;
+  label: string;
+  /** Minimum value for a user to even be considered an outlier on this metric. */
+  floor: number;
+}
+
+const PEER_METRICS: PeerMetricSpec[] = [
+  { key: "events", label: "total events", floor: 50 },
+  { key: "distinctDstHosts", label: "distinct destination hosts", floor: 10 },
+  { key: "distinctSrcIps", label: "distinct source IPs", floor: 3 },
+  { key: "failedAuths", label: "failed authentications", floor: 10 },
+  { key: "offHoursEvents", label: "off-hours events", floor: 20 },
+];
+
+// A tenant needs enough active users for "peer group" to mean anything.
+const PEER_MIN_COHORT = 5;
+
+function detectPeerGroupOutliers(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+
+  // 1. Aggregate per-user metrics for this window in a single pass.
+  interface UserAgg {
+    events: number;
+    dstHosts: Set<string>;
+    srcIps: Set<string>;
+    failedAuths: number;
+    offHoursEvents: number;
+    logs: any[];
+  }
+  const byUser = new Map<string, UserAgg>();
+  for (const l of logs) {
+    const user = l.user;
+    if (!user || typeof user !== "string") continue;
+    let a = byUser.get(user);
+    if (!a) { a = { events: 0, dstHosts: new Set(), srcIps: new Set(), failedAuths: 0, offHoursEvents: 0, logs: [] }; byUser.set(user, a); }
+    a.events++;
+    if (l.destinationIp) a.dstHosts.add(l.destinationIp);
+    if (l.sourceIp) a.srcIps.add(l.sourceIp);
+    const act = String(l.action ?? "").toLowerCase();
+    const msg = String(l.message ?? "").toLowerCase();
+    if (l.level === "error" && (act.includes("fail") || act.includes("denied") || msg.includes("failed password") || msg.includes("authentication fail"))) a.failedAuths++;
+    const hr = new Date(l.timestamp).getHours();
+    if (hr < 6 || hr >= 22) a.offHoursEvents++;
+    if (a.logs.length < 10) a.logs.push(l);
+  }
+
+  if (byUser.size < PEER_MIN_COHORT) return anomalies; // cohort too small to be meaningful
+
+  // 2. Materialize the metric vector per user.
+  const users = [...byUser.entries()].map(([user, a]) => ({
+    user,
+    logs: a.logs,
+    values: {
+      events: a.events,
+      distinctDstHosts: a.dstHosts.size,
+      distinctSrcIps: a.srcIps.size,
+      failedAuths: a.failedAuths,
+      offHoursEvents: a.offHoursEvents,
+    } as Record<string, number>,
+  }));
+
+  // 3. For each metric build the COHORT baseline and flag high-side outliers.
+  //    Record each user's worst metric so one anomaly per user carries the
+  //    strongest signal rather than emitting five near-duplicates.
+  const worst = new Map<string, { z: number; metric: PeerMetricSpec; value: number; cohortMean: number; cohortStd: number }>();
+  for (const metric of PEER_METRICS) {
+    const cohort = buildBaseline(users.map(u => u.values[metric.key]));
+    if (cohort.count < PEER_MIN_COHORT || cohort.stddev <= 0) continue;
+    for (const u of users) {
+      const v = u.values[metric.key];
+      if (v < metric.floor || v <= cohort.mean) continue; // only meaningful, high-side outliers
+      const z = zScore(v, cohort, 1.0);
+      if (z < CONFIG.ANOMALY_ZSCORE_THRESHOLD) continue;
+      const prev = worst.get(u.user);
+      if (!prev || z > prev.z) worst.set(u.user, { z, metric, value: v, cohortMean: cohort.mean, cohortStd: cohort.stddev });
+    }
+  }
+
+  // 4. Emit one anomaly per outlier user.
+  for (const u of users) {
+    const w = worst.get(u.user);
+    if (!w) continue;
+    anomalies.push({
+      entityId: u.user, entityType: "user",
+      detectorName: "peer_group_outlier", mitreTactic: "Discovery",
+      // T1078 Valid Accounts — anomalous account behavior vs its peer cohort.
+      mitreTechniqueId: "T1078", mitreTechniqueName: "Valid Accounts",
+      severity: severityFromZScore(w.z),
+      description: `${u.user} is a peer-group outlier on ${w.metric.label}: ${w.value} vs cohort ${Math.round(w.cohortMean)} ± ${Math.round(w.cohortStd)} (${w.z.toFixed(1)}σ across ${users.length} active users)`,
+      baselineDeviation: w.z,
+      evidence: {
+        metric: w.metric.key, value: w.value,
+        cohortMean: Number(w.cohortMean.toFixed(2)), cohortStddev: Number(w.cohortStd.toFixed(2)),
+        cohortSize: users.length, analysis: "cross-sectional peer-group",
+      },
+      relatedLogIds: u.logs.slice(0, 10).map(l => l.id),
+    });
+  }
+  return anomalies;
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 
 const DETECTORS: { name: string; fn: Detector; tactic: string }[] = [
   // Discovery (TA0007)
@@ -2085,6 +2208,9 @@ const DETECTORS: { name: string; fn: Detector; tactic: string }[] = [
   { name: "impossible_travel", fn: detectImpossibleTravel, tactic: "Initial Access" },
   // Lateral Movement (TA0008)
   { name: "lateral_hopping", fn: detectLateralHopping, tactic: "Lateral Movement" },
+  // Discovery (TA0007) — cross-sectional peer-group (cohort) outlier analysis,
+  // complementing the longitudinal self-baseline detectors above.
+  { name: "peer_group_outlier", fn: detectPeerGroupOutliers, tactic: "Discovery" },
 ];
 
 // ══════════════════════════════════════════════════════════════════════════════

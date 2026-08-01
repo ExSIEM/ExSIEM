@@ -28,7 +28,7 @@ ExSIEM is a full-stack open-source SIEM built with TypeScript, React, PostgreSQL
               │                        │                        │
     ┌─────────▼─────────┐   ┌─────────▼─────────┐   ┌─────────▼─────────┐
     │ Correlation Engine │   │   AI Sampler       │   │   BLADE Engine    │
-    │ 22 rules           │   │   Rate-limited     │   │   16 detectors    │
+    │ 22 rules           │   │   Rate-limited     │   │   23 detectors    │
     │ Compiled regex     │   │   LLM + rule-based │   │   8 MITRE tactics │
     └────────┬──────────┘   └────────┬──────────┘   └────────┬──────────┘
              │                       │                        │
@@ -51,7 +51,7 @@ ExSIEM is a full-stack open-source SIEM built with TypeScript, React, PostgreSQL
 | Engine | File | Cycle | Purpose |
 |--------|------|-------|---------|
 | **Real-time Pipeline** | `realtimePipeline.ts` | On flush | Correlates logs against rules, triggers AI analysis |
-| **BLADE** | `uebaEngine.ts` | 5 min | Behavioral analytics: 16 detectors, z-score baselines |
+| **BLADE** | `uebaEngine.ts` | 5 min | Behavioral analytics (statistical, not ML): 23 detectors, z-score self-baselines + peer-group cohort |
 | **Alert Stitching** | `alertStitchingEngine.ts` | 60 sec | Groups alerts into offenses, SmartScore 0-100 |
 | **Causality Engine** | `causalityEngine.ts` | 10 min | Attack chain discovery, root cause identification |
 | **Threat Intel Hub** | `threatIntelHub.ts` | 30 min | IOC feed polling + log correlation |
@@ -106,19 +106,26 @@ Works without LLM (regex fallback + structured templates).
 
 ## BLADE — Behavioral Analytics
 
-16 detectors across 8 MITRE tactics. Builds baselines per entity over 14-day sliding windows. Flags activity ≥2.5 standard deviations from mean.
+**Honest framing:** BLADE is **statistical** UEBA, not machine learning. There is no trained model, no neural net, no gradient anywhere in the engine — it is deterministic, explainable statistics (mean / standard deviation / z-score, circular hour-of-day baselines, absolute cold-start floors). That is a deliberate design choice: every anomaly it raises can be traced to the exact numbers that produced it, with no opaque model to tune or trust. LLMs enter only *after* detection, for triage/explanation (`bladeAI.ts`), never for the detection decision itself.
+
+It runs analytics along **two independent dimensions**:
+
+- **Longitudinal (self-baseline):** each entity is compared to its *own* 14-day history and flagged at ≥2.5σ from its personal mean. This is what most of the detectors below do.
+- **Cross-sectional (peer-group / cohort):** within the current window, an entity is compared to *its peers right now* — "this account is behaving unlike every other account this hour." This catches what self-baselining structurally cannot: an account with no usable history (freshly compromised or attacker-created), and slow drift where the self-baseline creeps along *with* the attacker (`peer_group_outlier`, cohort z-score across active users, min cohort size + per-metric floors to suppress small-tenant noise).
 
 | Tactic | Detectors |
 |--------|-----------|
-| Discovery | port_scan, network_sweep, connection_spike |
-| Lateral Movement | abnormal_remote_access, unusual_credential_use |
+| Discovery | port_scan, network_sweep, connection_spike, **peer_group_outlier** (cohort) |
+| Lateral Movement | abnormal_remote_access, unusual_credential_use, lateral_hopping |
 | C2 | beaconing, abnormal_dns, dns_volume_spike |
 | Exfiltration | unusual_outbound_volume |
 | Credential Access | brute_force, password_spray, credential_dumping |
 | Defense Evasion | log_clearing, security_tool_disabled, unusual_login_hours |
 | Execution | suspicious_execution |
 | Persistence | persistence_mechanism |
-| Privilege Escalation | privilege_escalation |
+| Privilege Escalation | privilege_escalation, off_hours_privileged_access |
+| Collection | data_staging, mass_file_access |
+| Initial Access | impossible_travel |
 
 ## Database (98 tables)
 
