@@ -9953,6 +9953,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "dark-web-monitoring.tsx renders capped slices on both tabs");
 }
 
+// ── 652. The live cluster harness exists (the only artifact that exercises real IPC) ──
+{
+  console.log("\n[652] Live cluster verification harness present");
+  // Every fleet-aggregation and cluster-rate-limit property in this gate is
+  // proven against models and source text. tests/cluster-rate-live.mjs is the
+  // one artifact that runs the real cluster.fork() IPC chain end to end —
+  // deleting it would leave a wiring mistake (unstarted timer, unregistered
+  // message type) invisible to all of the above. First live run 2026-08-01:
+  // 3 workers, phase 1 60/60 (cold-start bound 90), phase 2 0/60 admitted.
+  ok(existsSync(join(ROOT, "tests/cluster-rate-live.mjs")),
+    "tests/cluster-rate-live.mjs exists");
+  const live = read("tests/cluster-rate-live.mjs");
+  ok(/exsiem_cluster_workers/.test(live) && /phase 2/.test(live) && /Connection: 'close'/.test(live),
+    "…and asserts fleet metrics + fleet-gated admission over fresh (kernel-spread) connections");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
