@@ -9661,6 +9661,48 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "metrics.ts: queue depth is NOT summed across workers (shared table), and says why");
 }
 
+// ── 642. A configured rate limit is the limit in force, not limit × workers ──
+{
+  console.log("\n[642] Rate limits are cluster-wide, not per-worker");
+  const crl = read("server/clusterRateLimiter.ts");
+  const quotas = read("server/tenantQuotas.ts");
+
+  // Every limiter counted into a module-level Map, so each of up to
+  // CLUSTER_WORKERS (default cap 8) workers enforced its own private copy of
+  // the operator's number. The API-key throttle is a security control whose
+  // value is shown in the UI; the tenant quota is the isolation control; the
+  // AI cap is a spend control. All three were up to 8x.
+  ok(/export function admits/.test(crl) && /c\.peers/.test(crl),
+    "clusterRateLimiter: admission is against the FLEET headroom, split among measured peers");
+  ok(/Math\.max\(1, c\.peers\)/.test(crl) && /Math\.max\(1, Math\.floor\(headroom \/ peers\)\)/.test(crl),
+    "…with a floor of 1, so integer division can never wedge a key at zero throughput");
+  for (const f of ["server/apiKeyService.ts", "server/tenantQuotas.ts", "server/aiAnalysisSampler.ts"]) {
+    ok(/new ClusterRateLimiter\(/.test(read(f)), `${f}: counts through the cluster limiter, not a private Map`);
+  }
+
+  // peers must be MEASURED. Counting workers that exist rather than workers
+  // using the key degenerates into blind division, which throttles a client
+  // pinned to one worker (a keep-alive connection) to limit/N.
+  ok(/if \(n <= 0\) continue;/.test(crl) && /zero usage is not a peer/.test(crl),
+    "clusterRateLimiter: an idle worker is not counted as a peer");
+
+  // Windows must align across workers or the counts are not comparable.
+  ok(/export function alignWindow/.test(crl) && /Math\.floor\(nowMs \/ windowMs\) \* windowMs/.test(crl),
+    "clusterRateLimiter: windows are absolute-time aligned, so every worker rolls together");
+
+  // The sync must actually run, and must be a no-op single-process.
+  const cl = read("server/cluster.ts");
+  ok(/export function startRateSync/.test(cl) && /startRateSync\(\);/.test(read("server/index.ts")),
+    "cluster.ts/index.ts: the fleet sync is started at worker boot");
+  ok(/if \(!cluster\.worker\) return null;/.test(cl),
+    "…and is a no-op in single-process mode, where the local count is already exact");
+
+  // The rationale that kept this bug alive was factually wrong; it must not
+  // come back, or the next reader will accept the overshoot again.
+  ok(!/Worker count is small \(4 typically\)/.test(quotas) && /SO_REUSEPORT/.test(quotas),
+    "tenantQuotas: the false 'sticky LB / 4 workers' rationale is replaced with the real mechanism");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

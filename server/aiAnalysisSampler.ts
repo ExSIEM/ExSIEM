@@ -30,6 +30,7 @@
  */
 
 import type { BatchLogEntry } from "./batchLogWriter";
+import { ClusterRateLimiter } from "./clusterRateLimiter";
 import type { AiModel } from "@shared/schema";
 import { aiResourceManager, TIER_SAMPLE_RATES, TIER_AI_RATE_CAPS } from "./aiResourceManager";
 
@@ -116,35 +117,31 @@ export const _dedupCleanupTimer = setInterval(() => {
   for (const [k, v] of dedupWindow) {
     if (v.firstSeen < cutoff) dedupWindow.delete(k);
   }
-  // Also drop expired per-tenant rate buckets so a long-lived MSSP process that
-  // cycles many tenants doesn't accumulate a stale bucket per tenant forever.
-  const rnow = Date.now();
-  for (const [t, b] of tenantRateBuckets) {
-    if (rnow >= b.resetAt) tenantRateBuckets.delete(t);
-  }
+  // Per-tenant rate buckets no longer live here: counting moved to the cluster
+  // limiter, which bounds its own key space (RATE_LIMIT_MAX_KEYS) and evicts
+  // entries from elapsed windows, so a long-lived MSSP process cycling many
+  // tenants still cannot accumulate a bucket per tenant forever.
 }, 10_000).unref();
 
 // ── Per-tenant rate caps ───────────────────────────────────────────────────
 
-interface TenantRateBucket {
-  count: number;
-  resetAt: number;
-}
-
-const tenantRateBuckets = new Map<string, TenantRateBucket>();
 const DEFAULT_AI_RATE_CAP = 20; // AI calls per second per tenant
 
+// Cluster-aware since 2.711.0. This is a SPEND control — every admitted call is
+// a paid or GPU-bound inference — and it was counted per worker, so a cap the
+// operator set at 20/s was really up to 20 x CLUSTER_WORKERS (default cap 8) =
+// 160/s. Also note the old window was `now + 1000`, a floating window that
+// started whenever a tenant's first call happened to land; two workers' windows
+// never lined up, so the counts could not have been reconciled even in
+// principle. The limiter aligns windows to absolute time.
+const _aiLimiter = new ClusterRateLimiter("aisample", 1000);
+
 function withinRateCap(tenantId: string, capPerSecond = DEFAULT_AI_RATE_CAP): boolean {
-  const now = Date.now();
-  let bucket = tenantRateBuckets.get(tenantId);
-  if (!bucket || now >= bucket.resetAt) {
-    bucket = { count: 0, resetAt: now + 1000 };
-    tenantRateBuckets.set(tenantId, bucket);
-  }
-  if (bucket.count >= capPerSecond) return false;
-  bucket.count++;
-  return true;
+  return _aiLimiter.tryConsume(tenantId, capPerSecond, Date.now());
 }
+
+/** Test hook: drop all per-tenant AI rate state. */
+export function _resetAiRateLimiter(): void { _aiLimiter._reset(); }
 
 // ── Sampling rates by severity ─────────────────────────────────────────────
 
@@ -255,9 +252,13 @@ export class AIAnalysisSampler {
     return entries.filter(e => this.shouldAnalyze(e));
   }
 
-  /** Diagnostic stats for the observability dashboard */
-  getRateBuckets(): Record<string, { count: number; resetAt: number }> {
-    return Object.fromEntries(tenantRateBuckets);
+  /**
+   * Diagnostic stats for the observability dashboard. Reports this worker's
+   * count alongside the fleet total as of the last sync — separately, because
+   * the cap being enforced is the cluster's, not this process's.
+   */
+  getRateBuckets(): Record<string, { count: number; clusterTotal: number; peers: number }> {
+    return _aiLimiter.snapshot(Date.now());
   }
 }
 

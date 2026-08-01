@@ -21,6 +21,7 @@
  * #StumpIndustriesLLC;)
  */
 import type { Request, Response, NextFunction } from "express";
+import { ClusterRateLimiter } from "./clusterRateLimiter";
 import { createHash, randomBytes } from "crypto";
 import ipaddr from "ipaddr.js";
 import { db } from "./db";
@@ -470,20 +471,21 @@ export function keyAllowsReadToPath(scopes: string[] | null | undefined, path: s
 // and shown in the UI but never enforced — an operator's per-key throttle was a
 // phantom control. Keyed on the key id (not IP+user, which all a user's keys
 // shared). Bounded map to cap memory.
-const keyRateBuckets = new Map<string, { windowStart: number; count: number }>();
-const KEY_RATE_MAX_BUCKETS = 50_000;
+// Cluster-aware since 2.711.0. The bucket used to be a plain module-level Map,
+// so every worker enforced its own private copy of the operator's limit and the
+// number in force was up to `limit × CLUSTER_WORKERS` (default cap 8) — the
+// throttle was still substantially phantom, just less so than before it existed.
+// An API client on one keep-alive connection is pinned to a single worker, so
+// dividing the limit by the worker count would have throttled a legitimate
+// integration to an eighth of its configured rate; see clusterRateLimiter.ts.
+const _keyLimiter = new ClusterRateLimiter("apikey", 60_000);
 export function apiKeyRateExceeded(id: string, perMin: number | null | undefined, nowMs: number): boolean {
   const limit = Number(perMin);
   if (!Number.isFinite(limit) || limit <= 0) return false; // no per-key limit configured
-  let b = keyRateBuckets.get(id);
-  if (!b || nowMs - b.windowStart >= 60_000) {
-    if (!b && keyRateBuckets.size >= KEY_RATE_MAX_BUCKETS) keyRateBuckets.clear();
-    b = { windowStart: nowMs, count: 0 };
-    keyRateBuckets.set(id, b);
-  }
-  b.count++;
-  return b.count > limit;
+  return !_keyLimiter.tryConsume(id, limit, nowMs);
 }
+/** Test hook: drop all per-key rate state. */
+export function _resetKeyRateLimiter(): void { _keyLimiter._reset(); }
 
 /**
  * Express middleware: require a scope when the request is authenticated by an

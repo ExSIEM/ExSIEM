@@ -37,6 +37,7 @@ const clusterLog = createChildLogger("cluster");
 import os from "os";
 import v8 from "v8";
 import { getRegisteredGateStats } from "./gateStatsRegistry";
+import { allLimiters, getLimiter, foldReports, type KeyReport, type ClusterKeyState } from "./clusterRateLimiter";
 
 const isPrimary = cluster.isPrimary;
 const WORKER_COUNT = resolveWorkerCount();
@@ -504,7 +505,66 @@ function ensureWorkerStatsReceiver(): void {
       workerCachedSnapshot = msg.snapshot as WorkerStats[];
       if (msg.recycles) cachedRecycles = msg.recycles as RecycleCounts;
     }
+    // Folded rate-limit state for every limiter, from the primary. Without
+    // this each worker enforced its own copy of every limit, so the number an
+    // operator configured was really enforced at up to N × workers.
+    if (msg?.type === "RATE_SYNC_SNAPSHOT" && msg.limiters) {
+      for (const [name, payload] of Object.entries<any>(msg.limiters)) {
+        getLimiter(name)?.applyClusterState(payload.windowStart, payload.states);
+      }
+    }
   });
+}
+
+// ── Cluster-wide rate-limit sync ─────────────────────────────────────────────
+// Workers publish their per-key counts; the primary folds them and broadcasts
+// the totals plus how many workers actually used each key. See
+// clusterRateLimiter.ts for why the fold carries `peers` and not just a sum.
+
+const RATE_SYNC_MS = Math.max(200, parseInt(process.env.RATE_SYNC_INTERVAL_MS || "1000", 10) || 1000);
+/** limiter name → workerId → that worker's latest report */
+const rateReports = new Map<string, Map<number, { windowStart: number; keys: KeyReport[] }>>();
+
+/** Called on each worker's sync timer: ship this worker's counts to the primary. */
+export function reportRateCounts(): void {
+  if (!cluster.worker) return;                 // single process: nothing to sync
+  ensureWorkerStatsReceiver();
+  const now = Date.now();
+  const limiters: Record<string, { windowStart: number; keys: KeyReport[] }> = {};
+  for (const l of allLimiters()) limiters[l.name] = l.collectReport(now);
+  try { process.send?.({ type: "RATE_SYNC", limiters }); } catch { /* channel closed */ }
+}
+
+/** Start the per-worker sync timer. No-op in single-process mode. */
+export function startRateSync(): NodeJS.Timeout | null {
+  if (!cluster.worker) return null;
+  return setInterval(reportRateCounts, RATE_SYNC_MS).unref();
+}
+
+/**
+ * Fold every worker's rate-limit report and broadcast the result.
+ *
+ * Reports from a window that has already rolled are discarded rather than
+ * folded: mixing two windows would credit a key with usage from a window that
+ * has already reset, throttling it against spending it never did in the window
+ * it is actually in.
+ */
+function broadcastRateSync(): void {
+  const limiters: Record<string, { windowStart: number; states: Array<[string, ClusterKeyState]> }> = {};
+  for (const [name, byWorker] of rateReports) {
+    const reports = Array.from(byWorker.entries()).map(([workerId, r]) => ({ workerId, ...r }));
+    if (reports.length === 0) continue;
+    // The newest window any worker has reported. A worker still on the previous
+    // window contributes nothing rather than polluting this one.
+    const windowStart = Math.max(...reports.map((r) => r.windowStart));
+    const current = reports.filter((r) => r.windowStart === windowStart);
+    const folded = foldReports(current, windowStart);
+    limiters[name] = { windowStart, states: Array.from(folded.entries()) };
+  }
+  if (Object.keys(limiters).length === 0) return;
+  for (const id in cluster.workers) {
+    try { cluster.workers[id]?.send({ type: "RATE_SYNC_SNAPSHOT", limiters }); } catch { /* worker dying */ }
+  }
 }
 
 function setupPrimaryMetrics(): void {
@@ -557,6 +617,16 @@ function setupPrimaryMetrics(): void {
       }
       return;
     }
+    // Per-worker rate-limit counts. Stored per (limiter, worker) and folded on
+    // the broadcast tick, so a worker that dies simply stops contributing.
+    if (msg?.type === "RATE_SYNC" && msg.limiters) {
+      for (const [name, payload] of Object.entries<any>(msg.limiters)) {
+        let byWorker = rateReports.get(name);
+        if (!byWorker) { byWorker = new Map(); rateReports.set(name, byWorker); }
+        byWorker.set(worker.id, { windowStart: payload.windowStart, keys: payload.keys ?? [] });
+      }
+      return;
+    }
     if (msg?.type === "WORKER_STATS") {
       workerStats.set(worker.id, {
         workerId: worker.id,
@@ -600,6 +670,7 @@ function setupPrimaryMetrics(): void {
     for (const id in cluster.workers) {
       try { cluster.workers[id]?.send({ type: "CLUSTER_STATS_SNAPSHOT", snapshot, recycles: workerRecycles }); } catch { /* worker dying */ }
     }
+    broadcastRateSync();
     // Apply the same staleness filter as getClusterStats() so a worker that died
     // between heartbeats can't keep contributing its last EPS to the total.
     const stats = snapshot.filter(w => Date.now() - w.lastSeen < 15_000);

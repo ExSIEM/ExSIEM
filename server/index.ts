@@ -2,7 +2,7 @@ import express, { type Request, Response, NextFunction } from "express";
 import compression from "compression";
 import { createChildLogger } from "./logger";
 const startLog = createChildLogger("start");
-import { startCluster, workerId, reportWorkerStats } from "./cluster";
+import { startCluster, workerId, reportWorkerStats, startRateSync } from "./cluster";
 import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
 import { requestContext, auditMiddleware, performanceMiddleware } from "./middleware/audit";
@@ -949,6 +949,10 @@ async function startServer(): Promise<void> {
     // OTEL collector as OTLP logs. No-op unless ENABLE_OTLP_EXPORT=true.
     try { const { startOtlpExporter } = await import("./otlpExporter"); startOtlpExporter(); }
     catch (e: any) { startLog.warn(`OTLP exporter start failed: ${e?.message ?? String(e)}`); }
+
+    // Publish this worker's rate-limit counts so the fleet enforces ONE copy of
+    // each configured limit instead of one per worker. No-op single-process.
+    startRateSync();
 
     // Report this worker's batch-writer stats to the cluster primary every 5 seconds.
     // reportWorkerStats ends in process.send(); during an IPC-channel teardown
