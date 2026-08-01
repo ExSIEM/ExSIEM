@@ -6887,7 +6887,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 517. RFC3164 timestamps: deterministic UTC, never server-local ──
 {
   const lp = read("server/logParsers.ts");
-  ok(/export function _parseRfc3164Utc\(/.test(lp) && /Date\.UTC\(year, mon,/.test(lp),
+  // The UTC construction now lives in the shared year-less helper that
+  // _parseRfc3164Utc delegates to; the guarantee is unchanged — the instant is
+  // built from numeric UTC components, never by parsing a date STRING (which V8
+  // reads in the server's local timezone).
+  ok(/export function _parseRfc3164Utc\(/.test(lp)
+     && /export function _yearlessUtcMs\(/.test(lp)
+     && /Date\.UTC\(y, mon, day, hh, mi, ss, ms\)/.test(lp)
+     && /_yearlessUtcMs\(\s*\n?\s*mon,/.test(lp),
     "logParsers: RFC3164 parse must go through Date.UTC (deterministic), not new Date(string) local-tz");
   ok(/SYSLOG_TZ_OFFSET_MINUTES/.test(lp),
     "logParsers: device-local fleets must have the SYSLOG_TZ_OFFSET_MINUTES override");
@@ -10136,6 +10143,50 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
   ok(/curated vendor lines carry meaningful values/.test(read("tests/parser-universe.test.ts")),
     "…and the field-quality audit keeps it enforced on every curated vendor line");
+}
+
+// ── 659. Year-less timestamps infer the most recent year, never a future one ─
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // RFC-3164 (and Snort fast-alert, and klog) carry no year. Stamping the CURRENT
+  // year is wrong whenever the month/day is later in the year than today — an
+  // "Oct 15" line read on Aug 1 is from LAST October. The old rule special-cased
+  // only December-in-January, so every other backdated month landed months in the
+  // FUTURE: sorted to the top of every time-ordered view, outside every retention
+  // window, unjoinable by any time-windowed correlation rule. One shared helper
+  // now decides the year for every year-less format in the file.
+  ok(/export function _yearlessUtcMs\(/.test(lp),
+    "logParsers: one shared helper infers the year for every year-less timestamp format");
+  ok(/_YEARLESS_FUTURE_TOLERANCE_MS/.test(lp) && /_YEARLESS_STALE_MS/.test(lp),
+    "…with an explicit device-clock-skew tolerance and a stale-archive guard, not a bare month comparison");
+  // The three ad-hoc year-inference sites must be gone: two of them also built the
+  // date from a STRING ("Oct 15 14:22:31 2026"), which V8 reads in the SERVER's
+  // local timezone — the exact off-by-offset bug _parseRfc3164Utc exists to prevent.
+  ok(!/new Date\(`\$\{[^}]*\} \$\{new Date\(\)\.getFullYear\(\)\}`\)/.test(lp),
+    "logParsers: no year-less timestamp is built by string-concatenating the current year (reads in server-local time)");
+  ok(!/Date\.UTC\(new Date\(\)\.getUTCFullYear\(\)/.test(lp),
+    "logParsers: no parser pins the current year directly — all go through _yearlessUtcMs");
+  // Both lanes must agree, or the same raw line is dated differently depending on
+  // which pipeline handled it.
+  const gp = read("go-processor/internal/parser/parser.go");
+  ok(/func yearlessUTC\(/.test(gp) && /yearlessFutureTolerance/.test(gp) && /yearlessStale/.test(gp),
+    "go-processor: the Go lane mirrors the same year-less inference (lane parity on timestamps)");
+  ok(/all 12 RFC-3164 months infer the most recent occurrence/.test(read("tests/parser-universe.test.ts")),
+    "…and every month is exercised so the guarantee holds whatever date CI runs on");
+}
+
+// ── 660. `source` stays a low-cardinality origin label ───────────────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // `source` is a groupBy dimension on the analytics endpoints (routes.ts
+  // ?groupBy=source). The Azure parser emitted the full ARM resource path — a
+  // ~120-char per-VM/per-vault/per-tenant string — so every Azure resource became
+  // its own group: "top sources" degenerated into a list of one-event resources
+  // and the aggregate "azure produced N events" was unreachable.
+  ok(!/source: obj\.resourceId/.test(lp),
+    "logParsers azure: the ARM resource path must not be used as `source` (unbounded groupBy cardinality)");
+  ok(/source: "azure",/.test(lp),
+    "…azure emits a short vendor token like every other parser");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

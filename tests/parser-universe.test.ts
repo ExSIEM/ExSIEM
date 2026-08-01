@@ -116,6 +116,10 @@ const covered = new Set<string>();
     return bare.includes("::") && /^[0-9a-fA-F:]+$/.test(bare);
   };
   const PLACEHOLDER = /^(?:-+|n\/?a|null|none|unknown|undefined|nil|\?+|\*+|empty|<none>|not_available)$/i;
+  const LEVELS = new Set(["debug", "info", "warn", "warning", "error", "critical", "alert", "emergency", "notice", "fatal", "trace"]);
+  const NOW = Date.now();
+  // The same allowance the year-less inference makes for device clock skew.
+  const FUTURE_TOL = 26 * 60 * 60 * 1000;
   const bad: string[] = [];
   let audited = 0;
   for (const e of corpus) {
@@ -134,11 +138,78 @@ const covered = new Set<string>();
       bad.push(`${r.parserUsed} protocol=${JSON.stringify(r.protocol).slice(0, 36)}`);
     if (r.message == null || String(r.message).trim() === "")
       bad.push(`${r.parserUsed} empty message`);
+    // A timestamp AHEAD of now is the worst of these: it sorts to the top of
+    // every time-ordered view, falls outside every retention window, and can
+    // never be joined by a time-windowed correlation rule. Found 15 of them —
+    // year-less formats (RFC-3164, Snort fast-alert, klog) stamped with the
+    // CURRENT year even when that month/day has not happened yet this year.
+    if (r.timestamp != null) {
+      const ms = r.timestamp instanceof Date ? r.timestamp.getTime() : Date.parse(String(r.timestamp));
+      if (!Number.isFinite(ms)) bad.push(`${r.parserUsed} invalid timestamp`);
+      else if (ms > NOW + FUTURE_TOL) bad.push(`${r.parserUsed} ts in the future: ${new Date(ms).toISOString()}`);
+      else if (ms < Date.parse("2000-01-01")) bad.push(`${r.parserUsed} ts before 2000: ${new Date(ms).toISOString()}`);
+    }
+    if (typeof r.level === "string" && r.level && !LEVELS.has(r.level.toLowerCase()))
+      bad.push(`${r.parserUsed} level=${JSON.stringify(r.level).slice(0, 30)}`);
+    // `source` is a low-cardinality origin label and a groupBy dimension on the
+    // analytics endpoints — the Azure parser was putting the full ~120-char ARM
+    // resource path there, so every VM/vault/tenant became its own group.
+    if (typeof r.source === "string" && (r.source.length > 48 || /\s{2,}/.test(r.source)))
+      bad.push(`${r.parserUsed} source=${JSON.stringify(r.source).slice(0, 44)}`);
+    for (const f of ["hostname", "action"] as const) {
+      const v = r[f];
+      if (typeof v === "string" && v && PLACEHOLDER.test(v.trim()))
+        bad.push(`${r.parserUsed} ${f}=${JSON.stringify(v)}`);
+    }
+    // An IP in the user field is the mirror of a hostname in an IP field: it
+    // makes identity correlation join on something that is not an identity.
+    if (typeof r.user === "string" && r.user && isIp(r.user))
+      bad.push(`${r.parserUsed} user is an IP: ${r.user}`);
   }
   const uniq = [...new Set(bad)];
   ok(uniq.length === 0,
-    `${audited} curated vendor lines: no non-IP in an IP field, no placeholder user, no malformed protocol, no empty message${uniq.length ? " — " + uniq.slice(0, 8).join("; ") : ""}`);
+    `${audited} curated vendor lines: no non-IP in an IP field, no placeholder user/host/action, no malformed protocol, no empty message, no future timestamp, no off-enum level, no high-cardinality source${uniq.length ? " — " + uniq.slice(0, 8).join("; ") : ""}`);
   if (uniq.length === 0) console.log(`  ✓ ${audited} curated vendor lines carry meaningful values in every populated field`);
+}
+
+// ── 2c. Year-less timestamp inference never lands in the future ──────────────
+{
+  console.log("\n=== year-less formats: the inferred year is the most recent, not the current ===");
+  // RFC-3164 (and Snort fast-alert, and klog) carry no year. Stamping the
+  // CURRENT year is wrong whenever the month/day is later in the year than
+  // today — an "Oct 15" line read on Aug 1 is from LAST October. The old rule
+  // special-cased only December-in-January, so every other backdated month was
+  // stamped months into the FUTURE: sorted to the top of every time-ordered
+  // view, outside every retention window, unjoinable by any time-windowed
+  // correlation rule. This walks all twelve months, so the assertion holds
+  // whatever today's date happens to be when CI runs.
+  const TOL = 26 * 60 * 60 * 1000;            // the device-clock-skew allowance
+  const YEAR_PLUS = 366 * 24 * 3600_000 + TOL;
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const now = Date.now();
+  const offenders: string[] = [];
+  for (const mon of MONTHS) {
+    for (const line of [
+      `<34>${mon} 15 14:22:31 host01 sshd[1]: Failed password for root from 198.51.100.9 port 22 ssh2`,
+      `<13>${mon} 15 14:22:31 host01 someprog: routine status line`,
+    ]) {
+      const r: any = parseLogLine(line);
+      if (!r?.timestamp) { offenders.push(`${mon}: no timestamp`); continue; }
+      const ms = r.timestamp instanceof Date ? r.timestamp.getTime() : Date.parse(String(r.timestamp));
+      if (ms - now > TOL) offenders.push(`${mon} → ${new Date(ms).toISOString()} (future)`);
+      // It must be the MOST RECENT occurrence of that month/day, not an older
+      // one — a rule that just subtracts a year unconditionally would pass the
+      // future check while dating everything a year stale.
+      else if (now - ms > YEAR_PLUS) offenders.push(`${mon} → ${new Date(ms).toISOString()} (stale)`);
+      // And the month/day the line actually named must survive the inference.
+      else if (new Date(ms).getUTCMonth() !== MONTHS.indexOf(mon)) {
+        offenders.push(`${mon} → month became ${new Date(ms).getUTCMonth()}`);
+      }
+    }
+  }
+  ok(offenders.length === 0,
+    `all 12 RFC-3164 months infer the most recent occurrence, never a future or stale one${offenders.length ? " — " + offenders.slice(0, 6).join("; ") : ""}`);
+  if (offenders.length === 0) console.log("  ✓ 24 year-less lines across all 12 months land in the past, within one year");
 }
 
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──

@@ -475,27 +475,15 @@ func parseSyslog3164(line string) *ParsedLog {
 	} else {
 		// RFC-3164 syslog carries no year, so time.Parse yields year 0000.
 		// AddDate(Year(),..) is wrong — its first arg is a year *delta*, which
-		// pushed every timestamp ~2000 years into the future. Stamp the current
-		// year explicitly instead — EXCEPT across the new-year boundary: a
-		// December event arriving in January belongs to the year that just
-		// ended, not the one that just began (Node _parseRfc3164Utc parity).
-		// Stamping the new year put it ~a year in the FUTURE, and the window
-		// where this fires is not exotic: the durable ingest spool replays
-		// buffered lines after an outage, so a New-Year's-Eve backlog replayed
-		// on Jan 1 mis-dated every 3164 line in it.
-		now := time.Now().UTC()
-		year := now.Year()
-		if ts.Month() == time.December && now.Month() == time.January {
-			year--
-		}
-		ts = time.Date(year, ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), ts.Nanosecond(), time.UTC)
-		// Devices configured to log local wall-clock time are corrected by the
-		// same env the Node lane honors (SYSLOG_TZ_OFFSET_MINUTES) — otherwise
-		// the two lanes stamped the SAME raw line minutes-to-hours apart. Node
-		// clamps |offset| to 14h and falls back to 0; mirrored in init below.
-		if syslogTZOffsetMin != 0 {
-			ts = ts.Add(-time.Duration(syslogTZOffsetMin) * time.Minute)
-		}
+		// pushed every timestamp ~2000 years into the future. The year has to be
+		// inferred instead; see yearlessUTC for the rule and why "current year"
+		// is not it. Node _yearlessUtcMs parity.
+		//
+		// The device-local-time correction (SYSLOG_TZ_OFFSET_MINUTES, |14h|
+		// clamped, mirrored in init below) is applied INSIDE the inference so
+		// both lanes decide the year from the same corrected instant — otherwise
+		// a line within hours of a year boundary could land on different years.
+		ts = yearlessUTC(ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), ts.Nanosecond(), syslogTZOffsetMin)
 	}
 	return &ParsedLog{
 		Timestamp:   ts,
@@ -1080,6 +1068,50 @@ func parseZeek(line string) *ParsedLog {
 		Port: dstPort, Protocol: proto,
 		ParserUsed: "zeek", RawLine: line,
 	}
+}
+
+// How far ahead of "now" a year-less stamp may legitimately land before we
+// conclude it belongs to the previous year. Must comfortably exceed real device
+// clock skew and timezone misconfiguration — SYSLOG_TZ_OFFSET_MINUTES itself
+// permits |14h| — so a genuinely-current event is never pushed back a year.
+// Mirrors Node's _YEARLESS_FUTURE_TOLERANCE_MS / _YEARLESS_STALE_MS.
+const (
+	yearlessFutureTolerance = 26 * time.Hour
+	yearlessStale           = 300 * 24 * time.Hour
+)
+
+// yearlessUTC chooses the year for a timestamp format that does not carry one.
+//
+// Stamping the CURRENT year unconditionally is wrong whenever the month/day is
+// later in the year than today: an "Oct 15" line read on Aug 1 is from LAST
+// October — this October has not happened yet. That is the normal case for a
+// spool replay after an outage, a re-forwarded archive, or any device catching
+// up, and the consequence is severe: a future-stamped event sorts to the top of
+// every time-ordered view, falls outside every retention window, and can never
+// be joined by time-windowed correlation. The old rule special-cased only
+// December-arriving-in-January, so every other backdated month was stamped
+// months into the future.
+//
+// The rule is now "the most recent occurrence of this month/day that is not
+// meaningfully in the future", with a symmetric forward roll that only engages
+// within ~a day of a New Year boundary (a "Jan 01 00:05" line read at 23:59 on
+// Dec 31 belongs to the year about to start, not the one ending).
+func yearlessUTC(mon time.Month, day, hh, mi, ss, ns, offsetMin int) time.Time {
+	now := time.Now().UTC()
+	stamp := func(y int) time.Time {
+		return time.Date(y, mon, day, hh, mi, ss, ns, time.UTC).
+			Add(-time.Duration(offsetMin) * time.Minute)
+	}
+	t := stamp(now.Year())
+	if t.Sub(now) > yearlessFutureTolerance {
+		return stamp(now.Year() - 1)
+	}
+	if now.Sub(t) > yearlessStale {
+		if fwd := stamp(now.Year() + 1); fwd.Sub(now) <= yearlessFutureTolerance {
+			return fwd
+		}
+	}
+	return t
 }
 
 // syslogTZOffsetMin mirrors Node's _SYSLOG_TZ_OFFSET_MIN (logParsers.ts): the

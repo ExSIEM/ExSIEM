@@ -269,21 +269,67 @@ const _SYSLOG_TZ_OFFSET_MIN = (() => {
   const v = parseInt(process.env.SYSLOG_TZ_OFFSET_MINUTES ?? "0", 10);
   return Number.isFinite(v) && Math.abs(v) <= 14 * 60 ? v : 0;
 })();
+// How far ahead of "now" a year-less stamp may legitimately land before we
+// conclude it belongs to the previous year. Must comfortably exceed real device
+// clock skew and timezone misconfiguration — SYSLOG_TZ_OFFSET_MINUTES itself
+// permits |14h| — so a genuinely-current event is never pushed back a year.
+const _YEARLESS_FUTURE_TOLERANCE_MS = 26 * 60 * 60 * 1000;
+// Only ever consults the year AFTER this one within the tolerance window above,
+// i.e. within ~a day of a New Year boundary; this guard keeps a legitimately
+// old January archive from being dragged forward.
+const _YEARLESS_STALE_MS = 300 * 24 * 60 * 60 * 1000;
+
+/**
+ * Choose the year for a timestamp format that does not carry one (RFC-3164
+ * syslog, Snort fast-alert, klog, …) and return it as epoch ms in UTC.
+ *
+ * Stamping the CURRENT year unconditionally is wrong whenever the month/day is
+ * later in the year than today: an "Oct 15" line read on Aug 1 is from LAST
+ * October — this October has not happened yet. That is the normal case for a
+ * spool replay after an outage, a re-forwarded archive, or any device catching
+ * up, and the consequence is severe: a future-stamped event sorts to the top of
+ * every time-ordered view, falls outside every retention window, and can never
+ * be joined by time-windowed correlation. The rule used to special-case only
+ * December-arriving-in-January, so every other backdated month was stamped
+ * months into the future.
+ *
+ * The rule is now simply "the most recent occurrence of this month/day that is
+ * not meaningfully in the future", with a symmetric forward roll that only
+ * engages within ~a day of a New Year boundary (a "Jan 01 00:05" line read at
+ * 23:59 on Dec 31 belongs to the year about to start, not the one ending).
+ */
+export function _yearlessUtcMs(
+  mon: number, day: number, hh: number, mi: number, ss: number, ms: number, offsetMin: number,
+): number {
+  const nowMs = Date.now();
+  const stamp = (y: number) => Date.UTC(y, mon, day, hh, mi, ss, ms) - offsetMin * 60_000;
+  const year = new Date(nowMs).getUTCFullYear();
+  let t = stamp(year);
+  if (t - nowMs > _YEARLESS_FUTURE_TOLERANCE_MS) {
+    t = stamp(year - 1);
+  } else if (nowMs - t > _YEARLESS_STALE_MS) {
+    const forward = stamp(year + 1);
+    if (forward - nowMs <= _YEARLESS_FUTURE_TOLERANCE_MS) t = forward;
+  }
+  return t;
+}
+
+// Per-source override (Log Sources → parserConfig.timezoneOffsetMinutes) wins
+// over the global env default — Splunk-props-style per-device timezones.
+function _syslogOffsetMin(tzOffsetMinutes?: number): number {
+  return tzOffsetMinutes !== undefined && Number.isFinite(tzOffsetMinutes) && Math.abs(tzOffsetMinutes) <= 14 * 60
+    ? tzOffsetMinutes : _SYSLOG_TZ_OFFSET_MIN;
+}
+
 export function _parseRfc3164Utc(ts: string, tzOffsetMinutes?: number): Date | null {
   const m = ts.match(/^([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})/);
   if (!m) return null;
   const mon = _RFC3164_MONTHS[m[1]];
   if (mon === undefined) return null;
-  const now = new Date();
-  let year = now.getUTCFullYear();
-  // December events arriving in January belong to the year that just ended.
-  if (mon === 11 && now.getUTCMonth() === 0) year -= 1;
-  // Per-source override (Log Sources → parserConfig.timezoneOffsetMinutes) wins
-  // over the global env default — Splunk-props-style per-device timezones.
-  const offsetMin = tzOffsetMinutes !== undefined && Number.isFinite(tzOffsetMinutes) && Math.abs(tzOffsetMinutes) <= 14 * 60
-    ? tzOffsetMinutes : _SYSLOG_TZ_OFFSET_MIN;
-  const t = Date.UTC(year, mon, parseInt(m[2], 10), parseInt(m[3], 10), parseInt(m[4], 10), parseInt(m[5], 10))
-          - offsetMin * 60_000;
+  const t = _yearlessUtcMs(
+    mon, parseInt(m[2], 10), parseInt(m[3], 10), parseInt(m[4], 10), parseInt(m[5], 10), 0,
+    _syslogOffsetMin(tzOffsetMinutes),
+  );
   const d = new Date(t);
   return isNaN(d.getTime()) ? null : d;
 }
@@ -2265,7 +2311,15 @@ function parseAzureLog(obj: any): NormalizedLog | null {
     : undefined;
   return {
     timestamp: obj.time ? new Date(obj.time) : new Date(),
-    source: obj.resourceId || "azure",
+    // `source` is a low-cardinality origin label and a groupBy dimension on the
+    // analytics endpoints (routes.ts ?groupBy=source). Putting the full ARM
+    // resource path here — a ~120-char per-VM/per-vault/per-tenant string —
+    // meant every Azure resource became its own group, so "top sources"
+    // degenerated into a list of one-event resources and the aggregate "azure
+    // produced N events" was unreachable. Every other parser emits a short
+    // vendor token; Azure now does too. The resource itself is not lost: the
+    // name lands on `hostname` (below) and the full id stays in rawLine.
+    source: "azure",
     // Precedence: === binds tighter than ||, and || tighter than ?:. The parens
     // are load-bearing — without them the expression was
     //   normalizeLevel( (obj.level || resultType==="Failure" || result==="failure") ? "warn" : "info" )
@@ -2300,6 +2354,15 @@ function parseAzureLog(obj: any): NormalizedLog | null {
     // operationName is the canonical Azure verb (Add user / Delete role /
     // Microsoft.Compute/virtualMachines/write) — surface it for rules.
     action: obj.operationName || obj.properties?.activityDisplayName || undefined,
+    // The affected resource — the trailing segment of the ARM id (…/VIRTUALMACHINES/WEB01
+    // → WEB01). Skipped when the id ends at a provider namespace
+    // (/tenants/<id>/providers/Microsoft.aadiam), which names a service, not a resource.
+    hostname: (() => {
+      const segs = String(obj.resourceId ?? "").split("/").filter(Boolean);
+      const last = segs[segs.length - 1];
+      if (!last || segs.length < 2 || /^microsoft\./i.test(last)) return undefined;
+      return segs[segs.length - 2]?.toLowerCase() === "providers" ? undefined : last;
+    })(),
     rawLine: JSON.stringify(obj),
     parserUsed: "azure",
   };
@@ -2992,7 +3055,10 @@ function parseSnort(line: string): NormalizedLog | null {
   if (fastTs) {
     const [, mo, dd, hh, mi, ss, frac] = fastTs;
     const ms = frac ? Math.round(Number(`0.${frac}`) * 1000) : 0;
-    const d = new Date(Date.UTC(new Date().getUTCFullYear(), Number(mo) - 1, Number(dd), Number(hh), Number(mi), Number(ss), ms));
+    // Snort/Suricata fast-alert carries MM/DD but no year — same yearless
+    // inference as RFC-3164, so an alert replayed from a spool after the date
+    // has passed is not stamped into the future.
+    const d = new Date(_yearlessUtcMs(Number(mo) - 1, Number(dd), Number(hh), Number(mi), Number(ss), ms, 0));
     timestamp = isNaN(d.getTime()) ? extractTimestamp(line) : d.toISOString();
   } else {
     timestamp = extractTimestamp(line);
@@ -3296,12 +3362,13 @@ function parseKlog(line: string): NormalizedLog | null {
   const [, sev, mm, dd, time, , file, , msg] = m;
   const level: "error" | "warn" | "info" | "debug" =
     sev === "F" || sev === "E" ? "error" : sev === "W" ? "warn" : "info";
-  // klog omits the year — assume current year. Off-by-one across new-year
-  // boundaries doesn't matter for triage.
-  const year = new Date().getUTCFullYear();
-  let ts: Date;
-  try { ts = new Date(`${year}-${mm}-${dd}T${time}Z`); }
-  catch { ts = new Date(); }
+  // klog omits the year, so it gets the same yearless inference as RFC-3164 —
+  // assuming the current year stamped any already-passed date months into the
+  // future, which is not a triage nuisance but a sorting and retention defect.
+  const [khh, kmi, kss] = String(time).split(":");
+  let ts = new Date(_yearlessUtcMs(
+    Number(mm) - 1, Number(dd), Number(khh), Number(kmi), Math.trunc(Number(kss)) || 0, 0, 0,
+  ));
   if (!Number.isFinite(ts.getTime())) ts = new Date();
   const ipFromMsg = extractIPs(msg)[0];
   return {
@@ -6188,7 +6255,12 @@ function parseKerberos(line: string): NormalizedLog | null {
   const isFail = !!errCode || /fail|error|denied|reject|invalid/i.test(line);
   const tsM = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}|\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2})/);
   return {
-    timestamp: tsM ? new Date(tsM[1].includes("-") ? tsM[1] : `${tsM[1]} ${new Date().getFullYear()}`) : new Date(),
+    // `new Date("Oct 15 14:22:31 2026")` reads in the SERVER's local timezone —
+    // the same off-by-offset bug _parseRfc3164Utc exists to prevent — and pinned
+    // the current year, stamping already-passed dates into the future.
+    timestamp: (tsM
+      ? (tsM[1].includes("-") ? new Date(tsM[1] + "Z") : _parseRfc3164Utc(tsM[1]))
+      : null) ?? new Date(),
     source: "kerberos",
     level: isFail ? "warn" : "info",
     category: "authentication",
@@ -99046,7 +99118,11 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
         // syslog framing and a neutral "syslog" category. Detection still runs
         // on the message text; only the misleading category is corrected.
         return {
-          timestamp: new Date(`${bsd[1]} ${new Date().getFullYear()}`),
+          // Same trap as the Kerberos branch: the string form reads in the
+          // SERVER's local timezone and pins the current year. This is the
+          // generic BSD-syslog fallback, so it carries a large share of the
+          // year-less traffic in the product.
+          timestamp: _parseRfc3164Utc(bsd[1]) ?? new Date(),
           source: bsd[3],
           level: "info",
           category: "syslog",
