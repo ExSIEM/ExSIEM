@@ -10327,6 +10327,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block proving neither vendor steals the other's records");
 }
 
+// ── 666. Shorthand object properties must not bypass the identity funnels ────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // The safeIp/safeUser/safePort/safeProto funnels were applied to the
+  // `field: expression` form only. JavaScript shorthand — a bare `user,` meaning
+  // `user: user` — looks nothing like that pattern, so 199 emission sites inside
+  // real parser results were never funnelled. parseDatabricksJson was one of them
+  // and emitted a NUMERIC user (obj.userId is numeric in Databricks audit logs),
+  // which breaks identity correlation and every string operation downstream. Found
+  // only once corpus coverage reached that parser — inspection had missed it twice.
+  const shorthand = (lp.match(/\n\s*(?:user|sourceIp|destinationIp|port|protocol),(?=\s*\n)/g) || [])
+    .length;
+  // A few shorthand uses remain in NON-parser helper objects, which must not be
+  // wrapped; what matters is that none survive inside a parser result.
+  const results = lp.split("return {").filter((b) => b.includes("parserUsed:"));
+  const leaked = results.filter((b) => /\n\s*(?:user|sourceIp|destinationIp|port|protocol),(?=\s*\n)/.test(b.slice(0, 2000)));
+  ok(leaked.length === 0,
+    `logParsers: no parser result emits an identity field via un-funnelled shorthand (${shorthand} shorthand uses remain outside parser results)`);
+  ok(/user: safeUser\(user\)/.test(lp),
+    "…the shorthand form is rewritten to pass through the funnel");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
