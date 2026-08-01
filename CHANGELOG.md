@@ -3,6 +3,34 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.748.0] - 2026-08-01
+
+EDR round, plus a funnel gap found by raising coverage rather than by reading code.
+
+### Fixed
+
+- **Cortex XDR was parsed as Sophos** (`server/logParsers.ts`). `parseSophosCentral`'s gate listed `endpoint_id` as a "Sophos-distinctive marker". It is Cortex XDR's PRIMARY field — it appears in `parseCortexXDR`'s own gate — and `parseSophosCentral` sits ~47,000 lines earlier in source order, so every Cortex telemetry record was claimed as Sophos Central: wrong vendor, the `endpoint_id` written into `hostname` in place of `host_name`, and the user, IP and command line all dropped. The message came out as `":  on "`. `location` and `group` were listed as markers too and are equally generic. The gate now requires something genuinely Sophos-only — `endpoint_type`, `customer_id`, the Sophos `Event::…` type namespace, or an explicit vendor tag. Verified both directions.
+
+- **Defender never surfaced `ProcessCommandLine`** (`server/logParsers.ts`). The advanced-hunting message was built from `InitiatingProcessFileName` — the PARENT process — and never mentioned the command line, so `"WINWORD.EXE" /q …\invoice.docm` was absent from the searchable text while "explorer.exe" was present. The message now names the process that actually ran, its command line, and the parent as context. `computerDnsName` (what the `/api/alerts` payload uses) also now feeds `hostname`.
+
+- **Carbon Black endpoint events were a raw JSON dump** (`server/logParsers.ts`). `endpoint.event.procstart` / `.netconn` / `.filemod` — the bulk of CB Cloud's volume — carry neither `reason` nor `alert_type`, so the message fell through to `JSON.stringify`. The process, its command line and its parent were all present in the record and absent from the message, and `process_username` never reached `user`.
+
+- **SentinelOne threat records had no hostname** (`server/logParsers.ts`). The v2.1 `/threats` API nests the endpoint under `agentRealtimeInfo`; the parser read only `agentDetectionInfo`, which holds detection-time state. Every threat record therefore had nothing to pivot on and nothing for asset correlation to join.
+
+- **199 identity fields bypassed the safeIp/safeUser funnels via shorthand syntax** (`server/logParsers.ts`). The funnels were applied to the `field: expression` form; JavaScript shorthand — a bare `user,` meaning `user: user` — looks nothing like that pattern. Two earlier rounds funnelled 6,113 sites and both missed these. `parseDatabricksJson` emitted a NUMERIC user (`obj.userId` is numeric in Databricks audit logs), breaking identity correlation and every string operation downstream. Shorthand is now rewritten to pass through the funnel, but only inside object literals carrying `parserUsed:` — a helper returning `{user, host}` is not a parser result and must not be touched.
+
+### Coverage as an instrument
+
+The Databricks defect was found by raising coverage, not by inspection. A reachability sweep synthesised candidate lines for never-exercised parsers; 96 of them reach their intended parser and were added as a synthetic tranche, taking coverage 2,282 → 2,378 of 3,838 (59.5% → 62.0%) and raising the ratchet floor to match. The very first run of the enlarged corpus failed on the Databricks line — the shape validator caught the numeric user immediately, after it had survived two funnel sweeps and direct reading of the file.
+
+One harvested candidate targeted the generic `json` parser itself and was dropped: a line falling through to the generic handler is exactly what `parser-corpus.test.ts` exists to flag, so keeping it would have disarmed that check.
+
+### Testing
+
+- New parser-universe blocks: five EDR vendors each keep their command line, host and user (and Sophos keeps its own records after the tightening); vendor attribution is checked in both directions.
+- New invariants **#666** (no parser result emits an identity field via un-funnelled shorthand, checked structurally per `return {` block) and **#667** (EDR command line, Sophos gate, SentinelOne nesting).
+- Gate 1,642 passed / 0 failed; ratchet floor 2,378; corpus 2,767 lines all routing correctly; `tsc --noEmit` clean.
+
 ## [2.747.0] - 2026-08-01
 
 Intel/admin-page round plus interactive mutation flows. Threat-intel, vulnerabilities, MITRE coverage, compliance, log-sources, scheduled-reports and security-audit-logs all reviewed clean against the production build — the compliance report cites real per-control evidence and reads "partial" where it cannot verify, and case create/close, playbook dry-run and bulk alert acknowledge all work end-to-end with chain-of-custody activities. One security defect found and fixed.
