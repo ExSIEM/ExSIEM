@@ -43,6 +43,7 @@ import { eq, and, ne, desc, sql, asc, inArray } from "drizzle-orm";
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendNotificationToAllIntegrations, isSensitiveHeaderName } from "./integrationService";
 import { encryptField, decryptField, isEncrypted } from "./security";
 import { storage, escapeLike } from "./storage";
+import { dispatchContainment } from "./containmentDispatch";
 
 // ── Playbook-step action_config secret hygiene ───────────────────────────────
 // A step's action_config (jsonb) routinely carries live secrets — a ticketing/IdP
@@ -320,23 +321,44 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         const singleIp = rawIp || context.sourceIp || context.triggerData?.sourceIp;
         const ips = ipList.length ? ipList : (singleIp && !String(singleIp).startsWith("{{") ? [singleIp] : []);
         if (ips.length === 0) throw new Error("No IP address specified for block");
-        const ip = ips[0];
-        // Record the block action — in production this would call firewall API
-        output = ips.length === 1
-          ? { action: "ip_blocked", ip, method: config.method || "internal_blocklist", message: `IP ${ip} added to blocklist` }
-          : { action: "ip_blocked", ips, count: ips.length, method: config.method || "internal_blocklist", message: `${ips.length} IPs added to blocklist: ${ips.join(", ")}` };
-        // Create an alert for visibility
+        // Actually block each IP through a real effector (the covering endpoint
+        // agent's host firewall). `dispatchContainment` returns effected:false
+        // when nothing can enforce it — we then FAIL the step (unless the
+        // operator opts into a manual-fallback record) instead of the old
+        // behaviour of reporting a phantom block.
+        const reason = config.reason || `SOAR playbook "${context.playbookName}" block_ip`;
+        const results = [] as Array<{ ip: string; effected: boolean; via: string; detail: string }>;
+        for (const oneIp of ips) {
+          const oc = await dispatchContainment(context.tenantId, "block_ip", oneIp, { reason, requestedBy: null });
+          results.push({ ip: oneIp, effected: oc.effected, via: oc.via, detail: oc.detail });
+        }
+        const effectedIps = results.filter(r => r.effected).map(r => r.ip);
+        const missed = results.filter(r => !r.effected);
+        // Record what actually happened (effected vs not) as an alert for visibility.
         if (context.tenantId) {
-          const who = ips.length === 1 ? `IP ${ip}` : `${ips.length} IPs: ${ips.join(", ")}`;
           await db.insert(alerts).values({
             tenantId: context.tenantId,
-            title: ips.length === 1 ? `SOAR: IP ${ip} blocked` : `SOAR: ${ips.length} IPs blocked`,
-            description: `Playbook "${context.playbookName}" automatically blocked ${who}`,
+            title: effectedIps.length ? `SOAR: ${effectedIps.length}/${ips.length} IP(s) blocked` : `SOAR: block_ip could not be enforced`,
+            description: `Playbook "${context.playbookName}" block_ip — enforced: ${effectedIps.join(", ") || "none"}${missed.length ? `; not enforced: ${missed.map(m => `${m.ip} (${m.detail})`).join("; ")}` : ""}`,
             severity: "high",
             category: "policy_violation",
             status: "new",
           } as any);
         }
+        if (effectedIps.length === 0 && config.allowManualFallback !== true) {
+          // No agent/effector blocked anything. Fail loudly so onFailure fires
+          // and stepsFailed reflects reality — never a silent no-op.
+          throw new Error(`block_ip enforced nothing: ${missed.map(m => `${m.ip} (${m.detail})`).join("; ")}. Deploy a covering agent, or set allowManualFallback:true to record intent without enforcement.`);
+        }
+        output = {
+          action: "ip_blocked",
+          enforced: effectedIps,
+          notEnforced: missed.map(m => ({ ip: m.ip, reason: m.detail })),
+          via: results.map(r => r.via),
+          message: effectedIps.length === ips.length
+            ? `Blocked ${effectedIps.length} IP(s): ${effectedIps.join(", ")}`
+            : `Blocked ${effectedIps.length}/${ips.length} IP(s); ${missed.length} recorded for manual action`,
+        };
         break;
       }
 
@@ -354,10 +376,30 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         if (!host || String(host).startsWith("{{")) {
           throw new Error("No host specified for isolate_host");
         }
+        // Real isolation: covering agent (iptables/netsh) first, then EDR
+        // connector (CrowdStrike contain / Defender isolate / S1 disconnect).
+        const isoReason = config.reason || `SOAR playbook "${context.playbookName}" isolate_host`;
+        const iso = await dispatchContainment(context.tenantId, "isolate_host", host, { reason: isoReason, requestedBy: null });
+        if (context.tenantId) {
+          await db.insert(alerts).values({
+            tenantId: context.tenantId,
+            title: iso.effected ? `SOAR: host ${host} isolated` : `SOAR: isolate_host could not be enforced for ${host}`,
+            description: `Playbook "${context.playbookName}" isolate_host for ${host} — ${iso.effected ? `enforced via ${iso.via}: ${iso.detail}` : `NOT enforced: ${iso.detail}`}`,
+            severity: iso.effected ? "high" : "critical",
+            category: "policy_violation",
+            status: "new",
+          } as any);
+        }
+        if (!iso.effected && config.allowManualFallback !== true) {
+          throw new Error(`isolate_host enforced nothing for ${host}: ${iso.detail}. Deploy a covering agent or configure an EDR connector, or set allowManualFallback:true.`);
+        }
         output = {
-          action: "host_isolation_requested",
+          action: iso.effected ? "host_isolated" : "host_isolation_requested",
           host,
-          message: `Host isolation requested for ${host}. Manual intervention may be required for network-level isolation.`,
+          effected: iso.effected,
+          via: iso.via,
+          agentActionId: iso.agentActionId,
+          message: iso.effected ? `Host ${host} isolated via ${iso.via}: ${iso.detail}` : `Host isolation for ${host} recorded for manual action: ${iso.detail}`,
         };
         break;
       }
@@ -812,18 +854,29 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
           }
           output = { action: "user_disabled", username, apiStatus: resp.status, ok: resp.ok };
         } else {
-          // Record as an internal alert if no external API is configured
+          // No custom apiUrl: use the real effectors — an identity connector
+          // (Entra accountEnabled=false / Okta suspend) via the tenant's
+          // configured edr_collectors, or a covering agent for a LOCAL account
+          // (config.hostname/triggerData.hostname locates the machine).
+          const duReason = config.reason || `SOAR playbook "${context.playbookName}" disable_user`;
+          const hostHint = (config.hostname && !String(config.hostname).startsWith("{{")) ? config.hostname : context.triggerData?.hostname;
+          const du = await dispatchContainment(context.tenantId, "disable_user", username, { reason: duReason, requestedBy: null, hostHint });
           if (context.tenantId) {
             await db.insert(alerts).values({
               tenantId: context.tenantId,
-              title: `SOAR: User account disabled — ${username}`,
-              description: `Playbook "${context.playbookName}" requested account disable for user ${username}. Manual action may be required.`,
-              severity: "high",
+              title: du.effected ? `SOAR: User account disabled — ${username}` : `SOAR: disable_user could not be enforced for ${username}`,
+              description: `Playbook "${context.playbookName}" disable_user for ${username} — ${du.effected ? `enforced via ${du.via}: ${du.detail}` : `NOT enforced: ${du.detail}`}`,
+              severity: du.effected ? "high" : "critical",
               category: "policy_violation",
               status: "new",
             } as any);
           }
-          output = { action: "user_disable_requested", username, note: "Alert created — configure apiUrl for automated disable" };
+          if (!du.effected && config.allowManualFallback !== true) {
+            throw new Error(`disable_user enforced nothing for ${username}: ${du.detail}. Configure an identity connector (Entra/Okta), deploy a covering agent, or set allowManualFallback:true.`);
+          }
+          output = du.effected
+            ? { action: "user_disabled", username, via: du.via, agentActionId: du.agentActionId, detail: du.detail }
+            : { action: "user_disable_requested", username, note: `Recorded for manual action: ${du.detail}` };
         }
         break;
       }

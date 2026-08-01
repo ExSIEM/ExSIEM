@@ -1,0 +1,163 @@
+/**
+ * Containment Dispatch — the single place SOAR/analyst containment verbs turn
+ * into a REAL effect.
+ *
+ * Before this module, soarEngine's block_ip/isolate_host/disable_user recorded
+ * an alert and returned {action:"ip_blocked"} without calling anything — the
+ * one containment mechanism that actually works (the HMAC-signed agent action
+ * queue: real iptables/netsh/usermod on the endpoint) was unreachable from the
+ * playbook engine, and the 18 EDR pollers had no write-back path at all.
+ *
+ * This dispatcher resolves a containment verb in priority order:
+ *   1. **Endpoint agent** — if a live agent covers the target host, enqueue the
+ *      signed agent action (block_ip / isolate_host / disable_user). This is the
+ *      product's own effector and needs no third-party credentials.
+ *   2. **EDR / identity connector** — CrowdStrike contain, Defender isolate,
+ *      SentinelOne disconnect, Entra/Okta disable, via edrResponseActions.
+ *   3. **Nothing** — no effector available. We return effected:false so the
+ *      caller can FAIL LOUDLY. A containment no-op must never look successful.
+ *
+ * #StumpIndustriesLLC;)
+ */
+
+import { storage } from "./storage";
+import { computeActionSignature } from "./activeResponse";
+import { dispatchEdrResponse, type EdrResponseResult } from "./edrResponseActions";
+import { createChildLogger } from "./logger";
+import { isValidIp } from "./activeResponse";
+
+const log = createChildLogger("containment");
+
+export type ContainmentVerb = "block_ip" | "isolate_host" | "disable_user";
+
+export interface ContainmentOutcome {
+  effected: boolean;
+  /** "agent" | "crowdstrike:network-contain" | "edr" | "none" */
+  via: string;
+  detail: string;
+  /** Set when routed through the agent queue, for the audit trail. */
+  agentActionId?: string;
+  connectorId?: string;
+}
+
+/** How recently an agent must have heartbeat to be considered live enough to command. */
+const AGENT_LIVE_WINDOW_MS = 5 * 60 * 1000;
+
+/**
+ * Find a live agent that covers `target` (a hostname or IP). Returns the most
+ * recently-seen matching agent, or null. Only agents heartbeating within
+ * AGENT_LIVE_WINDOW_MS are eligible — a silent/dead agent cannot contain.
+ */
+async function findLiveAgentForTarget(tenantId: string, target: string): Promise<any | null> {
+  let agents: any[];
+  try {
+    // getAgents already supports a `search` that matches name/hostname/ipAddress.
+    agents = await storage.getAgents(tenantId, { search: target, limit: 50 });
+  } catch (e: any) {
+    log.warn(`agent lookup failed for '${target}': ${e?.message ?? e}`);
+    return null;
+  }
+  const cutoff = Date.now() - AGENT_LIVE_WINDOW_MS;
+  const t = target.toLowerCase();
+  const matches = agents.filter((a) => {
+    const hn = String(a.hostname ?? "").toLowerCase();
+    const ip = String(a.ipAddress ?? a.lastIpAddress ?? "").toLowerCase();
+    const hostMatch = hn === t || ip === t;
+    const hb = a.lastHeartbeatAt ? new Date(a.lastHeartbeatAt).getTime() : 0;
+    return hostMatch && a.status === "active" && hb >= cutoff;
+  });
+  matches.sort((a, b) => new Date(b.lastHeartbeatAt ?? 0).getTime() - new Date(a.lastHeartbeatAt ?? 0).getTime());
+  return matches[0] ?? null;
+}
+
+/** Enqueue a signed action for the covering agent to execute. */
+async function enqueueAgentAction(
+  agent: any,
+  actionType: "block_ip" | "isolate_host" | "disable_user",
+  params: Record<string, any>,
+  reason: string,
+  requestedBy: string | null,
+): Promise<string> {
+  const createdAt = new Date();
+  const ttlSecs = 900;
+  const signature = computeActionSignature({ agentId: agent.id, actionType, params, createdAt, ttlSecs });
+  const row = await storage.createAgentAction({
+    tenantId: agent.tenantId,
+    agentId: agent.id,
+    actionType,
+    params,
+    status: "pending",
+    reason,
+    requestedBy,
+    ttlSecs,
+    signature,
+    createdAt,
+  } as any);
+  return row?.id;
+}
+
+/**
+ * Resolve a containment verb to a real effect.
+ *
+ * @param target for block_ip: the IP; for isolate_host: hostname/IP; for
+ *   disable_user: the username/UPN.
+ * @param hostHint optional hostname/IP to locate a covering agent when the
+ *   primary target is a username (disable_user) — lets the agent disable a
+ *   LOCAL account on the machine the user is on.
+ */
+export async function dispatchContainment(
+  tenantId: string,
+  verb: ContainmentVerb,
+  target: string,
+  opts: { reason: string; requestedBy?: string | null; hostHint?: string } = { reason: "SOAR containment" },
+): Promise<ContainmentOutcome> {
+  const requestedBy = opts.requestedBy ?? null;
+
+  // ── 1. Endpoint agent (the product's own effector) ──────────────────────────
+  // block_ip/isolate_host locate the agent by the target host; disable_user
+  // locates it by hostHint (the machine the account is local to), since the
+  // target there is a username, not a host.
+  const agentLocator = verb === "disable_user" ? (opts.hostHint ?? "") : target;
+  if (agentLocator) {
+    const agent = await findLiveAgentForTarget(tenantId, agentLocator);
+    if (agent) {
+      const params =
+        verb === "block_ip" ? { ip: target } :
+        verb === "isolate_host" ? {} :
+        { username: target };
+      try {
+        const id = await enqueueAgentAction(agent, verb, params, opts.reason, requestedBy);
+        return {
+          effected: true,
+          via: "agent",
+          detail: `queued ${verb} on agent ${agent.name} (${agent.hostname ?? agent.id}); signed action ${id}`,
+          agentActionId: id,
+        };
+      } catch (e: any) {
+        log.warn(`agent enqueue failed, falling back to EDR: ${e?.message ?? e}`);
+      }
+    }
+  }
+
+  // ── 2. EDR / identity connector write-back ──────────────────────────────────
+  // block_ip has no clean EDR analogue (perimeter block ≠ host contain), so only
+  // isolate_host and disable_user fan out to connectors.
+  if (verb === "isolate_host" || verb === "disable_user") {
+    const edrAction = verb === "isolate_host" ? "isolate_host" : "disable_user";
+    let r: EdrResponseResult;
+    try {
+      r = await dispatchEdrResponse(tenantId, edrAction as any, target);
+    } catch (e: any) {
+      r = { effected: false, method: "edr", detail: e?.message ?? String(e) };
+    }
+    if (r.effected) {
+      return { effected: true, via: r.method, detail: r.detail, connectorId: r.connectorId };
+    }
+    return { effected: false, via: "none", detail: `no agent covers '${agentLocator || target}' and ${r.detail}` };
+  }
+
+  // block_ip with no covering agent: honest miss. A perimeter-firewall connector
+  // would slot in here; none ships, so we do not pretend.
+  const ipNote = isValidIp(target) ? "" : " (target is not a valid IP)";
+  return { effected: false, via: "none", detail: `no live agent covers '${target}'${ipNote}; no network-firewall connector configured` };
+}
