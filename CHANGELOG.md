@@ -3,6 +3,19 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.742.0] - 2026-08-01
+
+### Fixed — the serial suite is fully green, and OTLP agent/server parity is restored
+
+The full serial suite run was interrupted by a container-level kill of PostgreSQL (and the runner itself — no shutdown record in the PG log, stale pid file: an external SIGKILL, not a product or PostgreSQL defect). A **PostgreSQL watchdog** now auto-restarts the cluster within seconds of a kill. The 88 outage-window failures (alphabetically contiguous, each dying in ~0.6s) re-ran clean; **four tests failed for real reasons**, each fixed:
+
+- **`otlp-agent-parity`** — a real product defect, not test drift: the server flatteners gained the `rp.otel.*` dot-free semconv projection, but the agent-side collector (`agent/exsiem-otlp.js`) did not. The same telemetry produced **different entries depending on which path ingested it**, so an ExQL query over `rp.otel.service_name` matched server-ingested rows and silently missed agent-ingested ones. The projection is ported to the agent (all three signals, identical key order), and a botched double-spread of the `otel` block in the server's **metrics** flattener is deduplicated.
+- **`notification-rate-cap`** — test drift: pinned the pre-2.716.0 per-worker window map, and its function-body extraction hunted for a `return false;\n}` ending that no longer exists, so every assertion failed for the wrong reason. Rewritten to brace-match the function and pin the current invariants: fleet-wide `ClusterRateLimiter` 60s window, default off, CRITICAL bypass, suppression counted and reported on a timer. 10/10.
+- **`integration-http`** — required first-user registration, impossible on a populated DB; now self-provisions its superadmin (bcrypt + upsert on `users_email_unique`), mirroring `api-coverage`. Its OTLP assertion also expected the old 415 JSON-only behavior — protobuf is a first-class OTLP content type since the exporter-default work, so it now asserts the meaningful thing: a garbage protobuf body fails with a **clear 400 decode error**, not a 500. 65/65.
+- **`saml-replay-deactivated`** — all 7 assertions passed but the process never exited (importing `server/samlAuth.ts` holds DB-pool/timer handles), so the runner's 300s timeout marked a fully green test FAILED. Explicit `process.exit(0)`.
+
+**Verified:** `tsc` clean · security-regression gate green · smoke **13,938/13,938** · the four repaired tests green individually · resume run of the interrupted suite: **190/194 → 194/194** after these fixes.
+
 ## [2.741.0] - 2026-08-01
 
 Monitoring/investigation-page round against the production build: UEBA, Zero Trust, Threat Hunting, Hunt Workbench, Deception and Observability. Five of six were honest — UEBA picked up the seeded user with real anomaly counts and Zero Trust derives its 9/100 posture from actual log evidence. Observability was not.
