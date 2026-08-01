@@ -588,9 +588,28 @@ export function normalizeParsedLine(
     if (parsed.user) flat["user"] = parsed.user;
     if (parsed.hostname) flat["hostname"] = parsed.hostname;
     if (parsed.fields) {
+      // 1. Canonical alias map: parser keys whose spelling differs from what
+      //    doNormalize's pick() lists expect (eventId→EventID, requestUrl→url, …).
       for (const [k, alias] of Object.entries(_NORM_FIELD_ALIASES)) {
         const v = parsed.fields[k];
         if (v !== undefined && v !== null && v !== "" && flat[alias] === undefined) flat[alias] = v;
+      }
+      // 2. Pass through the parser's FULL field surface under each key's own name,
+      //    so doNormalize's extensive pick lists (process_name/ProcessName/cmdline/
+      //    dns.question.name/sc-status/user_agent/awsRegion/rule_name/Hashes/…) can
+      //    recognize any field the parser emitted — not just the ~dozen aliased
+      //    above. This is what finally lands the parser's whole extracted field set
+      //    (previously computed then discarded) into the ECS tree. Guarded exactly
+      //    like the extraRaw copy: skip bulky/duplicate keys, prototype-pollution
+      //    keys, empties, and cap the fan-out.
+      const fkeys = Object.keys(parsed.fields);
+      if (fkeys.length <= 200) {
+        for (const k of fkeys) {
+          const v = parsed.fields[k];
+          if (v === undefined || v === null || v === "") continue;
+          if (_NORM_SKIP_KEYS.has(k) || _DANGEROUS_KEYS.has(k)) continue;
+          if (flat[k] === undefined) flat[k] = v; // never clobber a first-class/aliased value
+        }
       }
     }
     if (Object.keys(flat).length === 0 && !rawText) return undefined;
