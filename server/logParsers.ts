@@ -1160,6 +1160,26 @@ const WIN_EVENT_MAP: Record<string, { level: "error" | "warn" | "info"; category
   // ── Non-Audit / Event Log ────────────────────────────────────────────────
   "1100": { level: "warn",  category: "system",            desc: "Event logging service shut down" },
   "1102": { level: "error", category: "defense_evasion",   desc: "Audit log was cleared" },
+  // ── PowerShell (Microsoft-Windows-PowerShell/Operational) ────────────────
+  // Script-block logging is among the highest-value Windows telemetry there is:
+  // 4104 carries the DEOBFUSCATED script body. These IDs were absent from the map
+  // entirely, so every PowerShell event arrived as a flat info-level
+  // "Windows Event 4104" with the script text discarded.
+  "600":  { level: "info",  category: "endpoint",          desc: "PowerShell provider lifecycle" },
+  "4103": { level: "info",  category: "endpoint",          desc: "PowerShell module/pipeline execution" },
+  "4104": { level: "warn",  category: "endpoint",          desc: "PowerShell script block logging" },
+  "4105": { level: "info",  category: "endpoint",          desc: "PowerShell script start" },
+  "4106": { level: "info",  category: "endpoint",          desc: "PowerShell script stop" },
+  // ── Directory Service / SAM object access ────────────────────────────────
+  // 4662 carries the Properties GUID; 1131f6aa-…/1131f6ad-…/89e95b76-… are the
+  // DS-Replication-Get-Changes rights — the canonical DCSync signal.
+  "4661": { level: "warn",  category: "credential_access", desc: "Handle to an object was requested (SAM/DS)" },
+  "4662": { level: "warn",  category: "credential_access", desc: "Operation performed on an Active Directory object" },
+  // ── Microsoft Defender Antivirus (Windows Defender/Operational) ──────────
+  "1116": { level: "error", category: "endpoint",          desc: "Defender detected malware" },
+  "1117": { level: "warn",  category: "endpoint",          desc: "Defender took action on malware" },
+  "1118": { level: "warn",  category: "endpoint",          desc: "Defender action on malware failed" },
+  "1119": { level: "error", category: "endpoint",          desc: "Defender critically failed to act on malware" },
   // ── System / Security State ──────────────────────────────────────────────
   "4608": { level: "info",  category: "system",            desc: "Windows is starting up" },
   "4609": { level: "info",  category: "system",            desc: "Windows is shutting down" },
@@ -1345,6 +1365,7 @@ const WIN_EVENT_MAP: Record<string, { level: "error" | "warn" | "info"; category
   "4775": { level: "warn",  category: "authentication",    desc: "Account could not be mapped for logon" },
   "4776": { level: "info",  category: "authentication",    desc: "DC validated credentials (NTLM)" },
   "4777": { level: "warn",  category: "authentication",    desc: "DC failed to validate credentials (NTLM)" },
+  "4820": { level: "warn",  category: "authentication",    desc: "Kerberos TGT denied (Protected User group)" },
   "4821": { level: "warn",  category: "authentication",    desc: "Kerberos service ticket denied (access control)" },
   "4822": { level: "warn",  category: "authentication",    desc: "NTLM authentication failed — Protected User group" },
   "4823": { level: "warn",  category: "authentication",    desc: "NTLM authentication failed — access control restrictions" },
@@ -1404,6 +1425,24 @@ const WIN_EVENT_ACTION: Record<string, string> = {
   "4726": "account-deleted",
   "4740": "account-locked-out",
   "4767": "account-unlocked",
+};
+
+// Event IDs owned by a richer, specialised parser. Dispatch is source-ordered and
+// parseWindowsEventLog sits near the top of the chain, so without this hand-off the
+// specialists below only ever ran for input that never reaches here. Values are
+// function declarations (hoisted), so referencing them ahead of their definition is
+// resolved at module evaluation, before any line is parsed.
+const WIN_SPECIALIST: Record<string, (line: string) => NormalizedLog | null> = {
+  "600":  parseWindowsPowerShellEvent,
+  "4103": parseWindowsPowerShellEvent,
+  "4104": parseWindowsPowerShellEvent,
+  "4105": parseWindowsPowerShellEvent,
+  "4106": parseWindowsPowerShellEvent,
+  "4661": parseWindowsCredentialAccess,
+  "4662": parseWindowsCredentialAccess,
+  "5379": parseWindowsCredentialAccess,
+  "5381": parseWindowsCredentialAccess,
+  "5382": parseWindowsCredentialAccess,
 };
 
 function parseWindowsEventLog(line: string): NormalizedLog | null {
@@ -1490,14 +1529,95 @@ function parseWindowsEventLog(line: string): NormalizedLog | null {
   if (parentProcess) processParts.push(`parent=${parentProcess}`);
   const processContext = processParts.length > 0 ? ` | ${processParts.join(" ")}` : "";
 
+  // Fields that ARE the detection for their event, and that this parser used to drop
+  // on the floor — the ID alone told you an event happened, not whether it mattered.
+  // LogonType separates an interactive console logon (2) from a network logon (3) and
+  // from the RDP (10) and cached-credential (11) cases; it is the most-used predicate
+  // in Windows detection content. TicketEncryptionType 0x17 on a 4769 is Kerberoasting.
+  // The 4662 property GUIDs are DS-Replication-Get-Changes[-All] — DCSync. The service
+  // image path on a 4697/7045 is the payload a new-service persistence rule inspects.
+  const bits: string[] = [];
+  const push = (k: string, v?: string) => { if (v && v !== "-") bits.push(`${k}=${v}`); };
+  const dataOrKv = (name: string) =>
+    line.match(new RegExp(`<Data\\s+Name=["']${name}["']>([^<]+)</Data>`, "i"))?.[1]
+    ?? line.match(new RegExp(`\\b${name}(?:\\s*[=:]\\s*|\\s+)([^\\s,;<>]+)`, "i"))?.[1];
+  if (eid === "4624" || eid === "4625" || eid === "4634" || eid === "4648") {
+    push("logonType", dataOrKv("LogonType"));
+    push("logonProcess", dataOrKv("LogonProcessName"));
+    push("authPackage", dataOrKv("AuthenticationPackageName"));
+    push("workstation", dataOrKv("WorkstationName"));
+  }
+  if (eid === "4625") {
+    // SubStatus carries the real reason (0xC0000064 no such user, 0xC000006A bad
+    // password, 0xC0000234 locked out) — Status alone is the generic 0xC000006D.
+    push("status", dataOrKv("Status"));
+    push("subStatus", dataOrKv("SubStatus"));
+  }
+  if (eid === "4768" || eid === "4769" || eid === "4771") {
+    push("ticketEncryption", dataOrKv("TicketEncryptionType"));
+    push("ticketOptions", dataOrKv("TicketOptions"));
+    push("serviceName", dataOrKv("ServiceName"));
+    push("failureCode", dataOrKv("Status") ?? dataOrKv("FailureCode"));
+  }
+  if (eid === "4697" || eid === "7045") {
+    push("serviceName", dataOrKv("ServiceName"));
+    push("serviceFile", dataOrKv("ServiceFileName") ?? dataOrKv("ImagePath"));
+    push("serviceStart", dataOrKv("ServiceStartType") ?? dataOrKv("StartType"));
+    push("serviceAccount", dataOrKv("ServiceAccountName") ?? dataOrKv("AccountName"));
+  }
+  if (eid === "5140" || eid === "5145") {
+    push("share", dataOrKv("ShareName"));
+    push("relativeTarget", dataOrKv("RelativeTargetName"));
+    push("accessMask", dataOrKv("AccessMask"));
+  }
+  if (eid === "4657" || eid === "4663" || eid === "4656" || eid === "4660") {
+    push("objectName", dataOrKv("ObjectName"));
+    push("objectType", dataOrKv("ObjectType"));
+    push("accessMask", dataOrKv("AccessMask"));
+  }
+  if (eid === "4698" || eid === "4702") {
+    push("taskName", dataOrKv("TaskName"));
+  }
+  if (eid === "4720" || eid === "4726" || eid === "4728" || eid === "4732" || eid === "4756") {
+    push("targetAccount", dataOrKv("TargetUserName"));
+    push("targetDomain", dataOrKv("TargetDomainName"));
+  }
+  const detail = bits.length ? ` | ${bits.join(" ")}` : "";
+  const winTs = time && !isNaN(new Date(time).getTime()) ? new Date(time) : new Date();
+
+  // Several Event IDs are owned by a SPECIALIST parser further down the file that
+  // extracts fields this generic path does not — PowerShell's ScriptBlockText, the
+  // LSASS GrantedAccess mask, the 4662 property GUID. Dispatch is source-ordered and
+  // this parser sits near the top, so for text/XML input those specialists were
+  // structurally unreachable: every 4104 arrived as a flat info-level
+  // "Windows Event 4104" with the deobfuscated script body discarded, and a DCSync
+  // 4662 arrived with the replication GUID gone. Offer the line to the specialist
+  // first and fall through when it declines, backfilling the envelope fields it does
+  // not itself parse (it would otherwise stamp new Date() over the real event time).
+  const specialist = WIN_SPECIALIST[eid];
+  if (specialist) {
+    const sp = specialist(line);
+    if (sp) {
+      return {
+        ...sp,
+        timestamp: time ? winTs : sp.timestamp,
+        sourceIp: sp.sourceIp ?? srcIp,
+        port: sp.port ?? (ipPort && ipPort !== "0" ? safePort(ipPort) : undefined),
+        hostname: sp.hostname ?? computer,
+        user: sp.user ?? user,
+        action: sp.action ?? action,
+      };
+    }
+  }
+
   return {
-    timestamp: time ? new Date(time) : new Date(),
+    timestamp: winTs,
     source: computer || "windows",
     level: evt.level,
     category: evt.category,
-    message: `[EventID ${eid}] ${subject}${processContext}`,
+    message: `[EventID ${eid}] ${subject}${processContext}${detail}`,
     sourceIp: safeIp(srcIp),
-    port: safePort(ipPort && ipPort !== "0" ? safePort(ipPort) : undefined),
+    port: ipPort && ipPort !== "0" ? safePort(ipPort) : undefined,
     action,
     user,
     hostname: computer,
@@ -38315,16 +38435,29 @@ function parseSysmonEnhanced(line: string): NormalizedLog | null {
 //   PowerShell: EventID=4104 Path=... ScriptBlockText=... UserName=... HostName=...
 function parseWindowsPowerShellEvent(line: string): NormalizedLog | null {
   if (!/\bPowerShell\b/i.test(line) && !/\bPSEventLog\b/i.test(line)) return null;
-  const eid = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
+  // EVTX/WEF exports carry the id and the payload as XML elements, not key=value.
+  // Matching only the key=value form meant the XML shape — which is what Windows
+  // Event Forwarding actually ships — never reached this parser, so the
+  // deobfuscated script body was dropped for the most common transport.
+  const eid = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1]
+           ?? line.match(/<EventID>(\d+)<\/EventID>/)?.[1];
   if (!["4103","4104","4105","4106","600"].includes(eid ?? "")) return null;
-  const scriptText = line.match(/ScriptBlockText[=:\s]+(.*?)(?:UserName|;|$)/i)?.[1]?.trim();
-  const path = line.match(/\bPath[=:\s]+([^\s,;]+)/i)?.[1];
-  const user = line.match(/\b(?:UserName|User)[=:\s]+([^\s,;]+)/i)?.[1];
-  const hostName = line.match(/\b(?:HostName|Computer)[=:\s]+([^\s,;]+)/i)?.[1];
+  const scriptText = line.match(/<Data\s+Name=["']ScriptBlockText["']>([\s\S]*?)<\/Data>/i)?.[1]?.trim()
+    ?? line.match(/ScriptBlockText[=:\s]+(.*?)(?:UserName|;|$)/i)?.[1]?.trim();
+  const path = line.match(/<Data\s+Name=["'](?:Path|ScriptName)["']>([^<]+)<\/Data>/i)?.[1]
+    ?? line.match(/\bPath[=:\s]+([^\s,;]+)/i)?.[1];
+  const user = line.match(/<Data\s+Name=["'](?:UserId|User)["']>([^<]+)<\/Data>/i)?.[1]
+    ?? line.match(/\b(?:UserName|User)[=:\s]+([^\s,;]+)/i)?.[1];
+  const hostName = line.match(/<Computer>([^<]+)<\/Computer>/i)?.[1]
+    ?? line.match(/\b(?:HostName|Computer)[=:\s]+([^\s,;]+)/i)?.[1];
+  const psTime = line.match(/<TimeCreated SystemTime=['"]([^'"]+)['"]/)?.[1]
+    ?? line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
   if (!scriptText && !path) return null;
   const isSuspicious = /invoke-expression|iex\s*\(|downloadstring|webclient|base64|encodedcommand|bypass|hidden|noprofile|amsiutils|mimikatz/i.test(scriptText ?? path ?? "");
   return {
-    timestamp: new Date(),
+    // Stamping new Date() discarded the real event time, so a replayed or spooled
+    // backlog looked like it all happened at ingest.
+    timestamp: psTime && !isNaN(new Date(psTime).getTime()) ? new Date(psTime) : new Date(),
     source: "powershell",
     level: isSuspicious ? "error" : eid === "4104" ? "warn" : "info",
     category: "endpoint",
@@ -38378,16 +38511,36 @@ function parseWindowsCredentialAccess(line: string): NormalizedLog | null {
   const isLsass = /lsass/i.test(targetImage ?? line);
   const isSam = /(?:SAM|security\.hive|ntds\.dit)/i.test(line);
   if (eid === "10" && !isLsass) return null;
-  const sourceImg = line.match(/\bSourceImage[=:\s]+([^\s,;]+)/i)?.[1];
-  const grantedAccess = line.match(/\bGrantedAccess[=:\s]+([^\s,;]+)/i)?.[1];
-  const user = line.match(/\b(?:UserName|SubjectUserName|AccountName)[=:\s]+([^\s,;]+)/i)?.[1];
-  const hostname = line.match(/\b(?:Computer|ComputerName)[=:\s]+([^\s,;]+)/i)?.[1];
+  const sourceImg = line.match(/<Data\s+Name=["']SourceImage["']>([^<]+)<\/Data>/i)?.[1]
+    ?? line.match(/\bSourceImage[=:\s]+([^\s,;]+)/i)?.[1];
+  const grantedAccess = line.match(/<Data\s+Name=["']GrantedAccess["']>([^<]+)<\/Data>/i)?.[1]
+    ?? line.match(/\bGrantedAccess[=:\s]+([^\s,;]+)/i)?.[1];
+  const user = line.match(/<Data\s+Name=["'](?:SubjectUserName|TargetUserName)["']>([^<]+)<\/Data>/i)?.[1]
+    ?? line.match(/\b(?:UserName|SubjectUserName|AccountName)[=:\s]+([^\s,;]+)/i)?.[1];
+  const hostname = line.match(/<Computer>([^<]+)<\/Computer>/i)?.[1]
+    ?? line.match(/\b(?:Computer|ComputerName)[=:\s]+([^\s,;]+)/i)?.[1];
+  const credTime = line.match(/<TimeCreated SystemTime=['"]([^'"]+)['"]/)?.[1]
+    ?? line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
+  // 4662 names the extended right by GUID in Properties, and those three GUIDs are
+  // DS-Replication-Get-Changes / -All / -In-Filtered-Set — a domain controller
+  // replication pull, i.e. DCSync. Without surfacing them a 4662 is indistinguishable
+  // from routine directory access and the single highest-fidelity AD credential-theft
+  // detection cannot fire at all.
+  const props = line.match(/<Data\s+Name=["']Properties["']>([\s\S]*?)<\/Data>/i)?.[1]
+    ?? line.match(/\bProperties[=:\s]+([^\s;]+)/i)?.[1];
+  const objectType = line.match(/<Data\s+Name=["']ObjectType["']>([^<]+)<\/Data>/i)?.[1]
+    ?? line.match(/\bObjectType[=:\s]+([^\s,;]+)/i)?.[1];
+  const DCSYNC_GUIDS = /1131f6aa-9c07-11d1-f79f-00c04fc2dcd2|1131f6ad-9c07-11d1-f79f-00c04fc2dcd2|89e95b76-444d-4c62-991a-0facbeda640c/i;
+  const isDcSync = !!props && DCSYNC_GUIDS.test(props);
   return {
-    timestamp: new Date(),
+    timestamp: credTime && !isNaN(new Date(credTime).getTime()) ? new Date(credTime) : new Date(),
     source: hostname ?? "windows-security",
     level: "error",
     category: "credential_access",
-    message: `Windows CredAccess [EID ${eid}]: ${isLsass ? "LSASS access" : isSam ? "SAM access" : "credential access"} source=${sourceImg?.split("\\").pop() ?? "?"} grantedAccess=${grantedAccess ?? "?"} user=${user ?? "?"}`,
+    message: `Windows CredAccess [EID ${eid}]: ${
+      isDcSync ? "DCSYNC directory replication" : isLsass ? "LSASS access" : isSam ? "SAM access" : "credential access"
+    } source=${sourceImg?.split("\\").pop() ?? "?"} grantedAccess=${grantedAccess ?? "?"} user=${user ?? "?"}${
+      objectType ? ` objectType=${objectType}` : ""}${props ? ` properties=${props.slice(0, 120)}` : ""}`,
     user: safeUser(user),
     hostname: hostname,
     rawLine: line,

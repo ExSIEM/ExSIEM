@@ -10212,6 +10212,43 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with every corpus line's escaped-key mutations checked against its plain routing");
 }
 
+// ── 662. Windows specialist parsers must not be shadowed by the generic one ──
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // Dispatch is source-ordered. parseWindowsEventLog sits near the TOP of the chain
+  // and claims ANY line carrying a recognizable EventID; every richer Windows parser
+  // is defined thousands of lines later, so for text/XML input they were structurally
+  // unreachable. A 4104 arrived as a flat info-level "Windows Event 4104" with the
+  // deobfuscated script body discarded — PowerShell script-block logging is among the
+  // highest-value Windows telemetry there is — and a 4662 carrying the
+  // DS-Replication-Get-Changes GUID (DCSync) was indistinguishable from routine
+  // directory access.
+  ok(/const WIN_SPECIALIST: Record<string, \(line: string\) => NormalizedLog \| null>/.test(lp),
+    "logParsers: parseWindowsEventLog hands owned Event IDs to their specialist parser");
+  ok(/const specialist = WIN_SPECIALIST\[eid\];/.test(lp) && /if \(sp\) \{/.test(lp),
+    "…and falls through to the generic path when the specialist declines");
+  // The hand-off must not lose what the generic path already extracted — the
+  // specialists stamp their own timestamp/hostname and would otherwise drop the
+  // envelope fields.
+  ok(/timestamp: time \? winTs : sp\.timestamp/.test(lp) && /sourceIp: sp\.sourceIp \?\? srcIp/.test(lp),
+    "…backfilling the envelope fields the specialist does not parse itself");
+  // The DCSync property GUIDs are the detection; without them a 4662 is inert.
+  ok(/DCSYNC_GUIDS/.test(lp) && /1131f6aa-9c07-11d1-f79f-00c04fc2dcd2/.test(lp),
+    "logParsers: 4662 surfaces the DS-Replication-Get-Changes GUIDs (DCSync)");
+  // Fields that ARE the detection for their event and were previously dropped.
+  for (const [needle, why] of [
+    ["LogonType", "4624/4625 LogonType — the most-used Windows detection predicate"],
+    ["SubStatus", "4625 SubStatus — the real failure reason, not the generic Status"],
+    ["TicketEncryptionType", "4769 RC4 ticket encryption — Kerberoasting"],
+    ["ServiceFileName", "4697/7045 service image path — the persistence payload"],
+    ["RelativeTargetName", "5145 SMB relative target — the accessed path"],
+  ] as const) {
+    ok(new RegExp(needle).test(lp), `logParsers: Windows parser extracts ${why}`);
+  }
+  ok(/specialist reachable, payload field and event time survive/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block asserting each payload field survives end-to-end");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
