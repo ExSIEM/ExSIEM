@@ -300,6 +300,26 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
 // AI sub-actions can hang off many namespaces (e.g. /api/alerts/:id/investigate).
 const AI_ACTION_RE = /(investigate|\/analyze|\/ask\b|ai-analysis|\/summarize)/i;
 
+// Endpoint-agent active response and live query. These live under /api/agents/:id/…,
+// which prefix rules cannot express (the id sits in the middle) and which the
+// `/api/agents/logs` ingestion rule does NOT prefix-match. Unmapped, they fell to the
+// coarse write floor where ANY write-ish scope passes — so an ingest key scoped
+// ["write:logs"] could isolate every host in the tenant (a DoS-by-security-control that
+// severs the fleet from the network) or broadcast a file-read live query across up to
+// 1000 endpoints and read back arbitrary paths — fleet-wide recon that scope never granted.
+// Isolating a host is exactly the "active response" boundary, so it is confined to
+// respond:actions; manage:config is accepted as the administrative superset.
+const AGENT_RESPOND_RE = /^\/api\/agents\/(?:[^/]+\/(?:actions|queries)|queries\/broadcast)(?:\/|$)/i;
+
+// Agent credential issuance. GET /api/agents/:id/installer is STATE-CHANGING: it
+// rotates the agent's API key and returns the PLAINTEXT in the response body. Being a
+// GET, the write floor never runs on it, and /api/agents appears in no read rule — so a
+// key scoped e.g. ["read:logs"] could walk every agent id and mint+steal each agent's
+// credential. That simultaneously revokes the DEPLOYED agent's key (fleet telemetry
+// blackout during an incident) and lets the holder forge that host's logs and collect its
+// pending containment commands. Issuing a credential is a config-management act.
+const AGENT_INSTALLER_RE = /^\/api\/agents\/[^/]+\/installer(?:\/|$)/i;
+
 // SOAR trigger/execute sub-actions. respond:actions ("active response") authorizes FIRING
 // a playbook or a response action, but not authoring one — so it is accepted only for these
 // execute/trigger paths, while bare /api/soar/playbooks (create/edit/delete/steps/import/
@@ -345,6 +365,11 @@ export function keyAllowsWriteToPath(scopes: string[] | null | undefined, path: 
   if (isReadViaPostSearchPath(p)) {
     for (const s of held) if (SEARCH_READ_SCOPES.has(s)) return true;
     return false;
+  }
+  // Endpoint containment / live query — checked before the prefix rules because the
+  // agent id sits mid-path, which no prefix can express. See AGENT_RESPOND_RE.
+  if (AGENT_RESPOND_RE.test(p)) {
+    return held.has("respond:actions") || held.has("manage:config");
   }
   for (const rule of WRITE_PATH_RULES) {
     if (rule.prefixes.some((pre) => p === pre || p.startsWith(pre + "/") || p.startsWith(pre))) {
@@ -457,6 +482,11 @@ export function keyAllowsReadToPath(scopes: string[] | null | undefined, path: s
   if (scopes.includes("admin")) return true;
   const held = new Set(scopes.map(String));
   const p = (path || "").toLowerCase();
+  // Credential-minting GET — gated here because the write floor never sees a GET.
+  // See AGENT_INSTALLER_RE.
+  if (AGENT_INSTALLER_RE.test(p)) {
+    return held.has("manage:config");
+  }
   for (const rule of READ_SENSITIVE_PATH_RULES) {
     if (rule.prefixes.some((pre) => p === pre || p.startsWith(pre + "/"))) {
       for (const s of rule.scopes) if (held.has(s)) return true;
