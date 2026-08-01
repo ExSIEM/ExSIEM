@@ -3,6 +3,28 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.716.0] - 2026-08-01
+
+### Fixed — the notification fan-out cap overspent by the worker count, and suppressed pages in silence (`server/realtimePipeline.ts`)
+
+`NOTIFICATION_RATE_LIMIT_PER_MIN` caps outbound notifications per tenant because a grouped correlation rule fires once per distinct group value with no global cooldown: an attacker spraying from many source IPs produces N alerts, each fanning out across every connector and channel — PagerDuty pages, billed Twilio SMS, SendGrid quota. Three defects, found together.
+
+**It counted per worker.** `_notifyRateWindow` was a module-level `Map`, so each of up to `CLUSTER_WORKERS` workers (production default cap **8**) enforced its own private copy of the budget. An operator capping notifications at 60/minute could still be billed for up to **480** — on the one control whose entire purpose is bounding third-party spend. Counting now goes through the cluster limiter, so the fleet shares one budget.
+
+**Suppression was only reported if another notification arrived later.** The log lived inside the window-roll branch — `if (!w || now - w.windowStart >= 60_000) { if (w && w.suppressed > 0) plog.warn(...) }` — which runs only when the **next** notification for that tenant shows up in a **later** window. A burst that suppressed 500 messages and then stopped — the normal shape of a spray, and precisely the case the cap exists for — was never reported at all. The operator's pages were withheld in silence, and the only record of it was waiting on a notification that never came. Reporting is now driven by a **timer**, so the end of a storm is when the report happens rather than what prevents it.
+
+**The map never evicted.** Every tenant that ever fired a notification left a permanent entry, in a worker designed to run for months. Both sibling limiters (`apiKeyService`, `tenantQuotas`) grew explicit bounded maps after the same leak; this one was missed. The cluster limiter bounds its own key space, so the counting side is now fixed by construction, and the pending-report map is cleared on every flush.
+
+Suppressed notifications are also a node-wide `/metrics` counter now — **`exsiem_notifications_suppressed_total`**, summed across workers with the same counter semantics as the ingest series. A control that withholds pages has to be observable as a number, not only as a log line somebody must already suspect in order to go looking for.
+
+**Unchanged:** `CRITICAL` severity still bypasses the cap entirely, so a real page is never withheld for budget, and the feature is still default-off (limit `0` means byte-for-byte previous behaviour).
+
+Also widened the length bound in invariant (e) of the `index.ts` IPC-guard check — the reported stats payload grew, while the structure that invariant asserts (the call sits inside a `try`/`catch`) is unchanged and still enforced.
+
+### Testing
+
+`tests/notification-cap.test.ts` (19 assertions) models the 8x overspend against the old per-worker behaviour, then pins the timer-driven flush — including that it logs **before** clearing, since a flush that cleared first would silently discard exactly what it exists to report — the bounded maps, the node-wide counter and its wire coercion, and both preserved safety properties. New invariant **#644**; gate **1540/0**; tsc clean.
+
 ## [2.715.0] - 2026-08-01
 
 Test-suite integrity round. Makes the full suite runnable end to end instead of destroying the database partway through.
