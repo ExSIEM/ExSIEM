@@ -43032,10 +43032,21 @@ function parseSailPointINowJson(obj: any): NormalizedLog | null {
 function parseOneIdentityJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // One Identity Safeguard JSON: EventType + Asset + User + Account + TicketNumber
-  const eventType = obj.EventType ?? obj.event_type ?? obj.Type ?? "";
-  const asset = obj.Asset ?? obj.HostName ?? obj.AssetName ?? "";
+  // `Type` and `HostName` are universal field names, not One Identity markers.
+  // Accepting them meant any JSON carrying Type + User was claimed as Safeguard —
+  // observed live on a real CyberArk PAS record ({"Type":"CyberArk","User":…,
+  // "ActionType":"Retrieve password","Safe":"UnixRoot","TargetUser":"root"}), which
+  // was filed under the wrong product with its Safe / TargetUser / ActionType
+  // dropped. A privileged password retrieval for root attributed to the wrong PAM
+  // vendor is worse than an unparsed line: it looks like real, trustworthy telemetry.
+  const eventType = obj.EventType ?? obj.event_type ?? "";
+  const asset = obj.Asset ?? obj.AssetName ?? "";
   if (!eventType && !asset) return null;
   if (!obj.User && !obj.Account && !obj.Principal) return null;
+  // Require at least one field that is actually distinctive of Safeguard, so a
+  // generic EventType+User document does not land here either.
+  if (!obj.Asset && !obj.AssetName && !obj.TicketNumber && !obj.Ticket
+      && !obj.RequestingUser && !obj.Request && !obj.AccessRequestType) return null;
   const user = obj.User ?? obj.Principal ?? obj.RequestingUser ?? "";
   const account = obj.Account ?? obj.AccountName ?? "";
   const ticket = obj.TicketNumber ?? obj.Ticket ?? obj.Request?.Number ?? "";

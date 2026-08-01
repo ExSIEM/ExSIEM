@@ -10311,6 +10311,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block asserting failure and success are distinguishable");
 }
 
+// ── 665. Vendor gates must not key on universal field names ─────────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // `Type` and `HostName` are universal field names, not One Identity markers.
+  // Accepting them meant any JSON carrying Type + User was claimed as Safeguard —
+  // observed on a real CyberArk PAS record, which was filed under the wrong PAM
+  // product with its Safe / TargetUser / ActionType dropped. Mis-attributed
+  // telemetry is worse than unparsed telemetry: it looks trustworthy.
+  ok(!/const eventType = obj\.EventType \?\? obj\.event_type \?\? obj\.Type/.test(lp),
+    "logParsers oneIdentity: a bare `Type` must not qualify a record as One Identity Safeguard");
+  ok(/!obj\.Asset && !obj\.AssetName && !obj\.TicketNumber/.test(lp),
+    "…the gate requires a field actually distinctive of Safeguard");
+  ok(/cyberark and one-identity each claim their own records/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving neither vendor steals the other's records");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

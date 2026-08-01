@@ -43,7 +43,6 @@ crowdstrike-falcon-json
 crowdstrike-identity-json
 crowdstrike-spotlight-json
 csv-header
-cyberark-json
 cyberark-pas
 datadog
 datadome-syslog
@@ -1004,6 +1003,7 @@ parseOktaWorkforceB331Json
 parseOktaWorkforceJson
 parseOmadaIdentitySuiteJson
 parseOneDriveJson
+parseOneIdentityJson
 parseOneLoginB201Json
 parseOneTrustDSARJson
 parseOneTrustPrivacyAssessmentJson

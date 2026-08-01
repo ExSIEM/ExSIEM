@@ -406,6 +406,39 @@ const covered = new Set<string>();
   if (fails.length === 0) console.log("  ✓ azure-ad / okta / onelogin: failures evident, target identity preserved");
 }
 
+// ── 2h. A parser must not claim another vendor's records ────────────────────
+{
+  console.log("\n=== vendor attribution: over-broad gates do not steal other products ===");
+  // A gate keyed on universal field names claims other vendors' logs, and the
+  // result is worse than an unparsed line: it looks like real, trustworthy
+  // telemetry filed under the wrong product, with that product's own fields
+  // dropped. parseOneIdentityJson accepted a bare `Type` + `User`, so a real
+  // CyberArk PAS record — a privileged password retrieval for root — was labelled
+  // One Identity Safeguard with its Safe / TargetUser / ActionType discarded.
+  const cases: Array<{ name: string; line: any; mustNotBe: RegExp; wantLike?: RegExp }> = [
+    { name: "CyberArk PAS retrieve-password",
+      line: { Type: "CyberArk", PAMActionID: 295, Username: "jdoe", User: "jdoe",
+              ActionType: "Retrieve password", Safe: "UnixRoot", TargetUser: "root",
+              SourceHost: "203.0.113.9", Timestamp: "2026-07-30T10:00:00Z" },
+      mustNotBe: /one-?identity/i, wantLike: /cyberark/i },
+    // …and the tightening must not cost One Identity its own records.
+    { name: "One Identity Safeguard checkout",
+      line: { EventType: "PasswordCheckout", Asset: "unix-prod-01", User: "jdoe",
+              Account: "root", TicketNumber: "INC123", Timestamp: "2026-07-30T10:00:00Z" },
+      mustNotBe: /cyberark/i, wantLike: /one-?identity/i },
+  ];
+  const bad: string[] = [];
+  for (const c of cases) {
+    let r: any; try { r = parseLogLine(JSON.stringify(c.line)); } catch (e: any) { bad.push(`${c.name}: THROW`); continue; }
+    const p = String(r?.parserUsed ?? "") + " " + String(r?.source ?? "");
+    if (c.mustNotBe.test(p)) bad.push(`${c.name}: claimed by the wrong vendor (${r?.parserUsed})`);
+    if (c.wantLike && !c.wantLike.test(p)) bad.push(`${c.name}: not attributed to its own vendor (${r?.parserUsed})`);
+  }
+  ok(bad.length === 0,
+    `vendor records are attributed to their own product${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ cyberark and one-identity each claim their own records, not each other's");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");
