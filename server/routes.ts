@@ -77,6 +77,7 @@ import enterpriseRoutes from './enterpriseRoutes';
 import securityRoutes from './securityRoutes';
 import { registerApiKeyRoutes } from "./apiKeyRoutes";
 import { registerBackupRoutes } from "./backupRoutes";
+import { registerHecRoutes } from "./hecReceiver";
 import { buildLogExportResponse } from "./logExportResponse";
 import { autoCreateCaseForOffense } from "./caseRoutes";
 import { registerAiHarnessRoutes } from "./aiHarnessRoutes";
@@ -1743,7 +1744,7 @@ async function ensureIocUniqueConstraint(): Promise<void> {
  *  true for an unrestricted (empty scopes / empty allowedIps) key. Returns
  *  { tenantId } on success, or { status, message } to send. Agent Bearer tokens
  *  are a separate credential handled by the caller. */
-function authorizeIngestApiKey(key: any, req: any): { tenantId: string } | { status: number; message: string } {
+export function authorizeIngestApiKey(key: any, req: any): { tenantId: string } | { status: number; message: string } {
   if (!key || key.isActive === false || key.revokedAt) return { status: 401, message: "API key is inactive or revoked." };
   if (key.expiresAt && new Date(key.expiresAt) < new Date()) return { status: 401, message: "API key has expired." };
   const clientIp = (req.ip || (req.socket as any)?.remoteAddress || "").replace(/^::ffff:/, "");
@@ -1779,7 +1780,7 @@ async function resolveIngestTenant(req: any): Promise<string | null> {
   return null;
 }
 
-interface IngestableLog {
+export interface IngestableLog {
   timestamp: Date; source: string; level: "error" | "warn" | "info" | "debug";
   category: string; message: string; rawPayload: any;
   sourceIp?: string; user?: string; destinationIp?: string;
@@ -1809,7 +1810,7 @@ interface IngestableLog {
 /** Run normalized logs through the standard pipeline (ingest-node forward →
  *  gate → batch writer → Kafka → AI classifier). Shared so every ingestion
  *  surface behaves identically. */
-async function processIngestedLogs(
+export async function processIngestedLogs(
   logs: IngestableLog[], tenantId: string, batchId: string, ingestSource: string,
   sourceAgentId?: string,
 ): Promise<{ accepted: number; dropped: number; forwarded?: number; total: number }> {
@@ -2482,6 +2483,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.use('/api/security', apiLimiter, securityRoutes);
   registerApiKeyRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerBackupRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+  // Splunk HEC-compatible receiver — token-authenticated inside the handler (no
+  // session), so it is NOT gated by isAuthenticated, mirroring /api/logs/ingest.
+  registerHecRoutes(app);
   registerAiHarnessRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter, requireAdmin);
   registerAttackChainRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerDataExportRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
