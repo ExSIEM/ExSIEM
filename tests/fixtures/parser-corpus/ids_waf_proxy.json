@@ -617,5 +617,25 @@
       "destinationIp": "10.8.8.8",
       "port": 22
     }
+  },
+  {
+    "label": "zeek-dns-syslog-marker",
+    "line": "dns\t1751465100.5\tCxT2dns01\t10.0.0.7\t53533\t198.51.100.3\t53\tudp\t7\texample.com\t-\t-\t-\tA",
+    "wantSourceIp": "10.0.0.7",
+    "wantFields": {
+      "destinationIp": "*",
+      "port": "*",
+      "category": "*"
+    }
+  },
+  {
+    "label": "zeek-ssl-syslog-marker",
+    "line": "ssl\t1751465200.5\tCxT3ssl01\t10.0.0.8\t51000\t203.0.113.4\t443\tTLSv12\t-\t-\texample.org",
+    "wantSourceIp": "10.0.0.8",
+    "wantFields": {
+      "destinationIp": "*",
+      "port": "*",
+      "category": "*"
+    }
   }
 ]

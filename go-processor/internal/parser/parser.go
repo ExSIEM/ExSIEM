@@ -5,6 +5,7 @@ package parser
 
 import (
 	"encoding/json"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -100,8 +101,13 @@ var (
 	reIPTables = regexp.MustCompile(`\b(UFW|iptables|IPTABLES|nftables)\b|kernel:.*\[UFW|\bIN=\S+.*\bDPT=`)
 	// Suricata EVE
 	reSuricata = regexp.MustCompile(`"event_type"\s*:\s*"`)
-	// Zeek
-	reZeek = regexp.MustCompile(`^\d+\.\d+\t[A-Za-z0-9]+\t\d+\.\d+\.\d+\.\d+`)
+	// Zeek TSV. An optional leading log-type marker (dns/ssl/conn/http/…) covers
+	// Zeek forwarded via syslog, where field 0 names the log and every column
+	// shifts right by one — Node handles the same shift (parseZeek "v13 QA #11").
+	// The IPv4 requirement on the orig_h column stays: it is what makes this
+	// gate safe against claiming arbitrary float-led TSV as network telemetry
+	// (an IPv6-only Zeek line falls through to the Node lane — extract-less).
+	reZeek = regexp.MustCompile(`^(?:(?:conn|dns|ssl|http|x509|files|weird|notice)\t)?\d+\.\d+\t\S+\t\d+\.\d+\.\d+\.\d+`)
 	// KV pairs
 	reKV = regexp.MustCompile(`\b(\w+)=`)
 	// IP
@@ -470,9 +476,26 @@ func parseSyslog3164(line string) *ParsedLog {
 		// RFC-3164 syslog carries no year, so time.Parse yields year 0000.
 		// AddDate(Year(),..) is wrong — its first arg is a year *delta*, which
 		// pushed every timestamp ~2000 years into the future. Stamp the current
-		// year explicitly instead.
+		// year explicitly instead — EXCEPT across the new-year boundary: a
+		// December event arriving in January belongs to the year that just
+		// ended, not the one that just began (Node _parseRfc3164Utc parity).
+		// Stamping the new year put it ~a year in the FUTURE, and the window
+		// where this fires is not exotic: the durable ingest spool replays
+		// buffered lines after an outage, so a New-Year's-Eve backlog replayed
+		// on Jan 1 mis-dated every 3164 line in it.
 		now := time.Now().UTC()
-		ts = time.Date(now.Year(), ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), ts.Nanosecond(), time.UTC)
+		year := now.Year()
+		if ts.Month() == time.December && now.Month() == time.January {
+			year--
+		}
+		ts = time.Date(year, ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), ts.Nanosecond(), time.UTC)
+		// Devices configured to log local wall-clock time are corrected by the
+		// same env the Node lane honors (SYSLOG_TZ_OFFSET_MINUTES) — otherwise
+		// the two lanes stamped the SAME raw line minutes-to-hours apart. Node
+		// clamps |offset| to 14h and falls back to 0; mirrored in init below.
+		if syslogTZOffsetMin != 0 {
+			ts = ts.Add(-time.Duration(syslogTZOffsetMin) * time.Minute)
+		}
 	}
 	return &ParsedLog{
 		Timestamp:   ts,
@@ -890,24 +913,99 @@ func parseWindowsXML(line string) *ParsedLog {
 	}
 }
 
+// zeekLogTypes mirrors Node's ZEEK_LOG_TYPES — the markers a syslog-forwarded
+// Zeek line may carry in field 0, shifting every column right by one.
+var zeekLogTypes = map[string]bool{
+	"conn": true, "dns": true, "ssl": true, "http": true,
+	"x509": true, "files": true, "weird": true, "notice": true,
+}
+
+var reHTTPMethod = regexp.MustCompile(`(?i)^(?:GET|POST|PUT|DELETE|HEAD|OPTIONS|PATCH|CONNECT|TRACE)$`)
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func parseZeek(line string) *ParsedLog {
 	parts := strings.Split(line, "\t")
-	if len(parts) < 5 {
+	// Node requires ≥8 tab fields before claiming a line as Zeek; a shorter TSV
+	// is not a conn record, and extracting positional fields from it would be
+	// noise presented as telemetry.
+	off := 0
+	if len(parts) > 0 && zeekLogTypes[parts[0]] {
+		off = 1
+	}
+	if len(parts) < 8+off {
 		return parseRaw(line)
 	}
+	logType := "conn"
+	if off == 1 {
+		logType = parts[0]
+	}
 	ts := time.Now().UTC()
-	if t, err := strconv.ParseFloat(parts[0], 64); err == nil {
+	if t, err := strconv.ParseFloat(parts[off], 64); err == nil {
 		sec := int64(t)
 		ns := int64((t - float64(sec)) * 1e9)
 		ts = time.Unix(sec, ns).UTC()
 	}
+	srcIP, dstIP := parts[off+2], parts[off+4]
+	dstPort := atoiPort(parts[off+5])
+	proto := parts[off+6]
+	// Unmarked http.log is column-compatible with conn.log until the proto slot,
+	// which holds trans_depth (a small integer) followed by the HTTP method —
+	// mirror Node's disambiguation so http.log is not read as a connection.
+	if logType == "conn" && off+7 < len(parts) && isAllDigits(proto) && reHTTPMethod.MatchString(parts[off+7]) {
+		logType = "http"
+	}
+	// Protocol mirrors Node: http.log speaks http; ssl.log's proto column holds
+	// the TLS VERSION (TLSv12), not a transport — SSL is always TCP, and writing
+	// the version into protocol corrupts protocol analytics.
+	switch logType {
+	case "http":
+		proto = "http"
+	case "ssl":
+		proto = "tcp"
+	}
+	category := "network"
+	switch logType {
+	case "dns":
+		category = "dns"
+	case "ssl":
+		category = "encrypted"
+	}
+	// Port and protocol are the fields the old port DROPPED entirely — it
+	// emitted "Zeek conn" with the two IPs only, so any detection keyed on dest
+	// port or protocol (the two most common network-rule predicates) missed
+	// every Go-lane Zeek line while the Node lane matched the same raw line
+	// (the F-03 same-line-different-fidelity class).
 	return &ParsedLog{
 		Timestamp: ts, Source: "zeek",
-		Level: "info", Category: "network", Message: "Zeek conn",
-		SourceIP: parts[2], DestIP: parts[4],
+		Level: "info", Category: category,
+		Message:  "zeek " + logType + ": " + srcIP + " -> " + dstIP,
+		SourceIP: srcIP, DestIP: dstIP,
+		Port: dstPort, Protocol: proto,
 		ParserUsed: "zeek", RawLine: line,
 	}
 }
+
+// syslogTZOffsetMin mirrors Node's _SYSLOG_TZ_OFFSET_MIN (logParsers.ts): the
+// SYSLOG_TZ_OFFSET_MINUTES env corrects RFC-3164 timestamps from fleets whose
+// devices emit local wall-clock time. Same clamp as Node: |offset| ≤ 14h, else 0.
+var syslogTZOffsetMin = func() int {
+	v, err := strconv.Atoi(os.Getenv("SYSLOG_TZ_OFFSET_MINUTES"))
+	if err != nil || v < -14*60 || v > 14*60 {
+		return 0
+	}
+	return v
+}()
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
