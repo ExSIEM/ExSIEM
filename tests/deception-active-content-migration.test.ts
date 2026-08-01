@@ -23,6 +23,7 @@
  * Usage: npx tsx tests/deception-active-content-migration.test.ts
  */
 import { sql } from "drizzle-orm";
+import { requireDisposableDatabase } from "./_destructive-guard";
 
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || "K7x2mNp9vRt4wZs6yBc8dFg1hJl3nQ5aE0uY";
 
@@ -39,6 +40,7 @@ const LEGACY_HTML = JSON.stringify({ content: "<script>fetch('//evil')</script>"
 
 console.log("\n=== a deployment whose honeypots table predates the column ===");
 // Recreate the OLD table shape exactly, with a tenant-authored HTML decoy in it.
+requireDisposableDatabase("deception-active-content-migration", "honeypots");
 await db.execute(sql`DROP TABLE IF EXISTS honeypots CASCADE`);
 await db.execute(sql`
   CREATE TABLE honeypots (

@@ -39,6 +39,7 @@
  * Usage: npx tsx tests/darkweb-shared-throttle.test.ts
  */
 import { sql } from "drizzle-orm";
+import { requireDisposableDatabase } from "./_destructive-guard";
 
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || "K7x2mNp9vRt4wZs6yBc8dFg1hJl3nQ5aE0uY";
 
@@ -100,6 +101,7 @@ console.log("\n=== the shared state exists ===");
 {
   // Tear the schema down so `ensureDarkWebStateTable` is the thing that puts it
   // back — otherwise a revert would pass this section on a table the test built.
+  requireDisposableDatabase("darkweb-shared-throttle", "darkweb_provider_state");
   await db.execute(sql`DROP TABLE IF EXISTS darkweb_provider_state`);
   await db.execute(sql`ALTER TABLE credential_monitoring_domains DROP COLUMN IF EXISTS last_manual_scan_at`);
 

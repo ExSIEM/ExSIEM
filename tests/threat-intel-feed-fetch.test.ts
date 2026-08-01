@@ -37,6 +37,7 @@ import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import { createServer, type Server } from "http";
 import type { AddressInfo } from "net";
+import { requireDisposableDatabase } from "./_destructive-guard";
 
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || "K7x2mNp9vRt4wZs6yBc8dFg1hJl3nQ5aE0uY";
 process.env.FIELD_ENCRYPTION_KEY = process.env.FIELD_ENCRYPTION_KEY || "c".repeat(64);
@@ -144,6 +145,7 @@ const liveFetch = async (f: any): Promise<string> => {
 };
 const DEPS = { fetchBody: liveFetch };
 
+requireDisposableDatabase("threat-intel-feed-fetch", "threat_intel_feeds, ioc_entries");
 await db.execute(sql`DROP TABLE IF EXISTS threat_intel_feeds, ioc_entries CASCADE`);
 await db.execute(sql`CREATE TABLE ioc_entries (
   id varchar PRIMARY KEY DEFAULT gen_random_uuid()::text,

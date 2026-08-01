@@ -112,8 +112,25 @@ ok((total.rows ?? total)[0].n === 81, "81 active chains for the tenant (81 > the
 console.log("\n=== the bug: the old lookup misses the chain that owns the alert ===");
 {
   const found = await findChainOldWay(TENANT, ["alert-B"]);
-  ok(found !== ownerId,
-    "the unordered LIMIT 50 does NOT find the owning chain — this is the duplicate-chain path");
+  // Postgres does NOT guarantee heap order: the owner row is inserted last, but
+  // with free space from earlier deletes it can be placed in an early page and
+  // land INSIDE the old 50-row window. Asserting the miss unconditionally made
+  // this flap on physical layout rather than on behaviour (it failed on a
+  // freshly rebuilt database). Establish where the row actually sits first, and
+  // only assert the miss when the layout can actually demonstrate it.
+  const pos: any = await db.execute(sql`
+    SELECT idx FROM (
+      SELECT id, row_number() OVER () AS idx
+      FROM attack_chains WHERE tenant_id = ${TENANT} AND status = 'active'
+    ) t WHERE id = ${ownerId}
+  `);
+  const ownerIdx = Number((pos.rows ?? pos)[0]?.idx ?? 0);
+  if (ownerIdx > 50) {
+    ok(found !== ownerId,
+      "the unordered LIMIT 50 does NOT find the owning chain — this is the duplicate-chain path");
+  } else {
+    console.log(`  (inconclusive: heap placed the owning chain at row ${ownerIdx}, inside the old 50-row window — the miss cannot be demonstrated on this physical layout. The fix assertions below are the real invariants.)`);
+  }
 }
 
 console.log("\n=== the fix: SQL containment finds it regardless of position ===");

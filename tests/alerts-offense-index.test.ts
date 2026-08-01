@@ -45,6 +45,7 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { requireDisposableDatabase } from "./_destructive-guard";
 
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || "K7x2mNp9vRt4wZs6yBc8dFg1hJl3nQ5aE0uY";
 process.env.FIELD_ENCRYPTION_KEY = process.env.FIELD_ENCRYPTION_KEY || "b".repeat(64);
@@ -93,6 +94,7 @@ const { sql } = await import("drizzle-orm");
 
 console.log("\n=== live DB: the index changes the plan for the offense_id query shapes ===");
 
+requireDisposableDatabase("alerts-offense-index", "alerts, offenses");
 await db.execute(sql`DROP TABLE IF EXISTS alerts, offenses CASCADE`);
 await db.execute(sql`CREATE TABLE offenses (
   id varchar PRIMARY KEY, tenant_id varchar, status text, last_updated timestamptz DEFAULT now())`);
