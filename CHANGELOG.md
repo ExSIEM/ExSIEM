@@ -3,6 +3,24 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.722.0] - 2026-08-01
+
+### Fixed — losing the leader could strand the leadership lock in the connection pool, leaving the whole cluster permanently leaderless (`server/leaderElection.ts`)
+
+Leader election pins a pooled Postgres connection and holds a **session** advisory lock on it for the leader's lifetime. On every poll the leader probes the pinned session with `SELECT 1`; on failure it demoted itself and called `_client.release()` — returning the connection to the pool.
+
+A failed `SELECT 1` does not prove the session is dead. A statement timeout, a cancelled query, or a transient network blip leaves the TCP session alive — and a live session returned to the pool **keeps its advisory locks**. From that moment this process polls `pg_try_advisory_lock` and gets `false` (its own stranded session holds the lock); every peer on every node gets `false`; and the pool reuses the stranded session for ordinary queries — it is the COPY pool, so ingest traffic keeps it warm and the idle reaper never ends it.
+
+The cluster is permanently **leaderless, silently**: retention enforcement, UEBA, storage tiering, alert stitching and the SOAR schedulers stop on every node at once, and nothing logs an error — each process simply believes a peer is leading. The quiet twin of split-brain: instead of two leaders, none.
+
+**Witnessed against real Postgres before fixing:** after a plain `release()` of a lock-holding pooled client, no other connection could acquire the lock, and pool reuse kept the stranded session alive indefinitely; after `release(true)`, a peer acquired immediately.
+
+**Fix:** `release(true)` — destroy, never pool — on all three paths that can hold or half-hold the lock: the liveness-failure demotion, the acquisition error path (an error striking between the server granting the lock and the result arriving strands it identically), and shutdown (where a failed explicit unlock would otherwise do the same). Ending the session makes Postgres free the lock deterministically whether or not the session was really dead. The clean not-the-leader path still returns its lock-free connection to the pool.
+
+### Testing
+
+`tests/leader-lock-stranding.test.ts`: source pins on all three sites (run everywhere), plus the **real-Postgres witness** of both the stranding and the fix (runs when `DATABASE_URL` is set — the DB-backed CI jobs). Reverting degrades into 4 named failures rather than crashing. New invariant **#653**; gate **1577/0**; tsc clean.
+
 ## [2.721.0] - 2026-08-01
 
 ### Testing — the cluster work is now verified in a REAL multi-worker cluster (`tests/cluster-rate-live.mjs` NEW)
