@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.726.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.727.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.727.0) — every Go parser audited function-by-function against the Node reference.** All 19 parsers in the firehose lane, verified empirically by diffing adversarial lines through both pipelines. The Cisco generic branch — IOS ACL, AAA, WebVPN, config events — extracted the **first IP and nothing else**, while Node pulls the destination IP, the service port via a four-shape preference chain (`SrcPort:` deliberately last, so an ephemeral client port never beats the port detections pivot on), and the protocol: an IOS `denied tcp … (445)` line had its port/proto/dest on the Node lane and nothing on the firehose. Cisco user regexes were **case-sensitive** (Node's are `/i`) and missed the `by <admin> on vty` shape; the action tiers lacked `failed`. The hottest auth parser **compiled a regex per log line** — hoisted. Palo Alto's action lost its `|| subType` fallback. Everything else audited clean, including one **joint limitation documented rather than half-fixed**: CEF's `\|` header escapes are ignored identically in both lanes, and fixing one lane alone would create the exact divergence the parity contract prevents. `go test` +8, parity **377 claims / 0 mis-claims** (+5 adversarial corpus lines). Full gate green; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.726.0) — Go parser lane: December logs no longer land a year in the future, and Zeek lines keep their port and protocol.** Sweep of the Go firehose parsers and both ClickHouse surfaces (the TS client is fully parameterized and came through clean). RFC-3164 timestamps carry no year and the Go port stamped the **current** year unconditionally — Node has rolled December-in-January back since `_parseRfc3164Utc`, and the window where the difference bites is precisely the durable spool replaying a New-Year's-Eve backlog on Jan 1: every 3164 line in it dated **~a year ahead**, atop every time-ordered view and outside every retention window. The Go lane also ignored `SYSLOG_TZ_OFFSET_MINUTES`, stamping the same raw line hours apart from Node on local-wall-clock fleets. And `parseZeek` dropped **port and protocol entirely** — the two most common predicates in network rules — so `port=4444 proto=tcp` hit on the Node lane and silently missed on the Go firehose for identical input; now mirrored including the syslog-forwarded column shift, http.log disambiguation, and ssl.log's TLS-version-is-not-a-protocol rule, with the claim gate tightened to Node's ≥8-field minimum. Verified: `go test` green (+7 tests), parity harness **372 claims / 0 mis-claims** (+2 new corpus shapes). Full gate green; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 

@@ -3,6 +3,26 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.727.0] - 2026-08-01
+
+### Fixed — full logic audit of all 19 Go parsers, function by function against the Node reference (`go-processor/internal/parser/`)
+
+Every parser in the Go firehose lane audited line-by-line and verified empirically by diffing adversarial inputs through both lanes with the parity harness. Four fixes:
+
+**The Cisco generic branch extracted almost nothing.** Everything that is not an ASA `for/to` connection line or an FTD structured line — IOS ACL logs, AAA, WebVPN, config events — got the first IP on the line and nothing else, while Node extracts the destination IP, the port via a four-shape preference chain (`IP/port`, IOS-ACL `IP(port)`, `DstPort:`, then `SrcPort:` **last**, so the ephemeral client port never beats the service port), and the protocol. An IOS `denied tcp … 10.0.0.22(445)` line had its service port, protocol and dest IP on the Node lane and **nothing on the firehose**. All mirrored.
+
+**Cisco user matching was case-sensitive and missed a shape.** Node's user regexes are `/i`-flagged; the Go port matched `User <x>` but not `user <x>` or `USER = bob`, and lacked the `Configured … by netadmin on vty0` shape entirely. Action tiers rewritten to Node's exact case-insensitive order, including the missing `failed` tier.
+
+**A regex was compiled per line on the hottest auth path.** `parseAuthLogLine` — the parser that claims every sshd/sudo/su/cron line — ran `regexp.MustCompile` inside the function body, paying a full compile per log line. Hoisted.
+
+**Palo Alto action lost its fallback.** Node uses `fields[30] || subType`; the Go port emitted an empty action whenever f[30] was blank.
+
+**Audited clean (no change needed):** CEF/LEEF including hex delimiters and string severities, RFC 5424/3164 including all four delegation paths, weblog (Node's hardcoded `port: 80` deliberately **not** copied — extract-less beats inventing a value), auditd, iptables/UFW verdicts, Suricata EVE and CloudTrail corroboration gates, generic-JSON numeric levels, Windows event tiers, Zeek (fixed last release), FortiGate severity chain and category map, SonicWall pri/vpn, Juniper RT_FLOW/UI, Meraki ids, and every helper. **One known joint limitation documented, not changed:** CEF headers split on raw `|` without honoring `\|` escapes — identically in both lanes, so parity holds; fixing one lane alone would create the divergence the contract exists to prevent.
+
+### Testing
+
+`go vet` + `go test` green with **8 new tests**; parity harness **377 claims / 0 mis-claims** over a corpus grown by 5 adversarial lines (IOS ACL port-paren, lowercase WebVPN user, AAA rejected, config-by-vty user, PA empty-action THREAT). Full TS gate green; tsc clean.
+
 ## [2.726.0] - 2026-08-01
 
 ### Fixed — Go parser lane: RFC-3164 year rollover, syslog timezone offset, and Zeek port/protocol fidelity (`go-processor/internal/parser/`)
