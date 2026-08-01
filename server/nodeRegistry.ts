@@ -3,6 +3,7 @@ import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { securityLogs } from "@shared/schema";
 import { isAuthenticated } from "./auth";
+import { requireAdmin } from "./rbac";
 import { apiLimiter, auditLog, SecurityEvents } from "./security";
 import { enforceClusterTransport } from "./lib/clusterTls";
 import { createChildLogger } from "./logger";
@@ -461,7 +462,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
   // BEFORE registerRoutes (so unauth heartbeat endpoints aren't shadowed),
   // which means the rewriter sits AFTER us in the Express stack and never
   // catches requests destined for our handlers.
-  app.get(["/api/cluster/status", "/api/system/cluster-status"], isAuthenticated, async (_req: any, res) => {
+  app.get(["/api/cluster/status", "/api/system/cluster-status"], isAuthenticated, requireAdmin, async (_req: any, res) => {
     try {
       const result = await db.execute(sql`
         SELECT

@@ -695,8 +695,24 @@ let flushTimer: NodeJS.Timeout | null = null;
 
 const MAX_FLUSH_BUFFER = 5000;
 
+// Only ONE insert may be outstanding at a time. persistFlow calls scheduledFlush
+// synchronously every 200 rows and never awaits it, and the UDP socket is
+// unauthenticated with no source allowlist — so a single sender can otherwise
+// spawn thousands of concurrent db.insert() calls against the SHARED main pool
+// (a handful of connections per worker). That saturates the pool used by auth,
+// correlation and dashboards, turning an unauthenticated UDP flood into a
+// whole-node outage. Serializing costs nothing here: the 500ms timer re-fires,
+// and the buffer cap below bounds memory while an insert is in flight.
+let flushInFlight = false;
+
 function scheduledFlush(): Promise<void> {
   if (flushBuffer.length === 0) return Promise.resolve();
+  if (flushInFlight) {
+    // An insert is already running — let the debounce timer pick these up.
+    if (!flushTimer) flushTimer = setTimeout(() => { flushTimer = null; scheduledFlush(); }, 500);
+    return Promise.resolve();
+  }
+  flushInFlight = true;
   const rows = flushBuffer.splice(0, flushBuffer.length);
   return db.insert(networkFlows)
     .values(rows)
@@ -711,7 +727,8 @@ function scheduledFlush(): Promise<void> {
       if (flushBuffer.length > MAX_FLUSH_BUFFER) {
         flushBuffer.splice(0, flushBuffer.length - MAX_FLUSH_BUFFER);
       }
-    });
+    })
+    .finally(() => { flushInFlight = false; });
 }
 
 function persistFlow(args: PersistArgs): void {
@@ -765,6 +782,13 @@ function persistFlow(args: PersistArgs): void {
   };
 
   flushBuffer.push(row);
+  // Bound the buffer on the PUSH path too, not just in the DB-error handler.
+  // While an insert is in flight (or the DB is slow) an unauthenticated flood
+  // otherwise grows this array without limit. Drop oldest, matching the
+  // error-path bias.
+  if (flushBuffer.length > MAX_FLUSH_BUFFER) {
+    flushBuffer.splice(0, flushBuffer.length - MAX_FLUSH_BUFFER);
+  }
 
   // Flush immediately on 200 rows, otherwise schedule debounced flush
   if (flushBuffer.length >= 200) {

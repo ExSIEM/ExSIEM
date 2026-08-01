@@ -26,6 +26,7 @@ import { eq, and, desc, sql, gte, inArray, notInArray, ilike, or } from "drizzle
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
 import { isAllowedFetchUrl, encryptField, decryptField, isEncrypted } from "./security";
+import { guardedFetch } from "./lib/ssrfGuard";
 import ipaddr from "ipaddr.js";
 
 // Every canonical textual form of an IP, so an IPv6 IOC matches a log regardless of
@@ -254,7 +255,11 @@ export async function fetchFeedBody(feed: ThreatFeed): Promise<string> {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), FEED_FETCH_TIMEOUT_MS);
   try {
-    const res = await fetch(feed.url, { headers: feedAuthHeaders(feed.type, feed.apiKey), signal: ac.signal, redirect: "follow" });
+    // guardedFetch (not bare fetch): the literal-hostname check above cannot see
+    // a public name that RESOLVES to an internal/metadata address, nor a 302 that
+    // bounces to one. guardedFetch pins the connect-time IP and refuses redirects,
+    // matching the other DB-URL fetch sites (communityThreatNetwork, edrCollectors).
+    const res = await guardedFetch(feed.url, { headers: feedAuthHeaders(feed.type, feed.apiKey), signal: ac.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
     // Stream with a byte budget so a hostile/huge feed can't exhaust memory.

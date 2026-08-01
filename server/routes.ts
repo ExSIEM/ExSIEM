@@ -5,7 +5,7 @@ import { createServer as createHttpsServer } from "https";
 import { getClusterServerTlsOptions, clusterServerTlsEnabled } from "./lib/clusterTls";
 import { startPuntConsumer } from "./puntConsumer";
 import passport from "passport";
-import { storage, computeBatchRollupStatus } from "./storage";
+import { storage, computeBatchRollupStatus, escapeLike } from "./storage";
 import { safeDate } from "./lib/dates";
 import { createChildLogger } from "./logger";
 import { promoteAgentDetectionsToAlerts, AGENT_DETECTION_CATEGORIES } from "./agentDetectionAlerts";
@@ -19640,7 +19640,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // GET /api/timescaledb/status — check if TimescaleDB is active
-  app.get("/api/timescaledb/status", isAuthenticated, apiLimiter, async (_req, res) => {
+  app.get("/api/timescaledb/status", isAuthenticated, requireAdmin, apiLimiter, async (_req, res) => {
     try {
       const extResult = await db.execute(sql`
         SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'

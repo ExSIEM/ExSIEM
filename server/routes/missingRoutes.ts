@@ -16,7 +16,7 @@ import { z } from "zod";
 import { db } from "../db";
 import { isAuthenticated } from "../auth";
 import { enforceTenantIsolation, apiLimiter, aiSearchLimiter } from "../security";
-import { requireAdmin, roleAtLeast } from "../rbac";
+import { requireAdmin, requireAnalyst, roleAtLeast } from "../rbac";
 import { createChildLogger } from "../logger";
 const missingLog = createChildLogger("missing-routes");
 import { storage } from "../storage";
@@ -102,8 +102,14 @@ router.get("/roles/:id", isAuthenticated, enforceTenantIsolation, async (req: Re
     const tenantId = (req as any).tenantId;
     const role = await storage.getRole(req.params.id);
     if (!role) return res.status(404).json({ message: "Role not found" });
-    // Allow access if role belongs to tenant or is a system role (isSystemRole)
-    if (role.tenantId && role.tenantId !== tenantId) {
+    // Allow access if the role belongs to the caller's tenant, or is a genuine
+    // built-in system role. `role.tenantId &&` alone was too permissive: a row
+    // with a NULL/empty tenant stamp fell through to every caller in every
+    // tenant. Per assertTenantAccess's rule, an untenanted row is NOT public —
+    // a role that lost its stamp must not become cross-tenant readable, since
+    // it discloses the role name and its full permission set.
+    const isBuiltIn = (role as any).isSystemRole === true;
+    if (!isBuiltIn && role.tenantId !== tenantId) {
       return res.status(404).json({ message: "Role not found" });
     }
     res.json(role);
@@ -367,7 +373,7 @@ router.get("/ai-analyses", isAuthenticated, enforceTenantIsolation, async (req: 
   }
 });
 
-router.post("/ai-analyses", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/ai-analyses", aiSearchLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const parsed = aiAnalysisSchema.safeParse(req.body);

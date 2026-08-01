@@ -10,7 +10,7 @@ import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { isAuthenticated } from "./auth";
 import { apiLimiter } from "./security";
-import { roleAtLeast } from "./rbac";
+import { roleAtLeast, requireAdmin } from "./rbac";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("update-service");
@@ -529,7 +529,7 @@ export function stopUpdateChecker(): void {
 export function registerUpdateRoutes(app: Express): void {
 
   // ── GET /api/system/version ────────────────────────────────────────────────
-  app.get("/api/system/version", isAuthenticated, async (_req: any, res) => {
+  app.get("/api/system/version", isAuthenticated, requireAdmin, async (_req: any, res) => {
     try {
       const version = readCurrentVersion();
       const mode = process.env.EXSIEM_MODE ?? "standalone";
@@ -553,7 +553,7 @@ export function registerUpdateRoutes(app: Express): void {
   });
 
   // ── GET /api/system/update-status ─────────────────────────────────────────
-  app.get("/api/system/update-status", isAuthenticated, async (_req: any, res) => {
+  app.get("/api/system/update-status", isAuthenticated, requireAdmin, async (_req: any, res) => {
     try {
       const status = cachedUpdateStatus ?? (await checkForUpdates());
       return res.json(status);
@@ -569,10 +569,15 @@ export function registerUpdateRoutes(app: Express): void {
     // Auth check: cluster key OR session
     const clusterKey = process.env.CLUSTER_KEY;
     const providedKey = req.headers["x-cluster-key"] as string | undefined;
-    // Use constant-time comparison to prevent timing side-channel brute-force
-    const hasValidClusterKey = clusterKey && providedKey &&
-      providedKey.length === clusterKey.length &&
-      timingSafeEqual(Buffer.from(providedKey), Buffer.from(clusterKey));
+    // Use constant-time comparison to prevent timing side-channel brute-force.
+    // Compare BUFFER lengths, not string lengths: a multi-byte character makes
+    // the two differ (a 32-char key can be 33+ bytes), so an equal-string-length
+    // check would let mismatched buffers reach timingSafeEqual, which throws
+    // RangeError inside this async handler — an unauthenticated caller could
+    // hang the request (unhandled rejection, no response). Mirrors nodeRegistry.
+    const a = providedKey ? Buffer.from(providedKey) : null;
+    const b = clusterKey ? Buffer.from(clusterKey) : null;
+    const hasValidClusterKey = !!a && !!b && a.length === b.length && timingSafeEqual(a, b);
 
     if (!hasValidClusterKey) {
       // Fall through to session auth — require admin or superadmin role

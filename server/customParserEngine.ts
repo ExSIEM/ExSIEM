@@ -203,15 +203,35 @@ function broadUnboundedQuantifierCount(re: string): number {
 // paren nesting: a group that itself contains a quantifier or alternation and is
 // then quantified is catastrophic regardless of how deeply it's wrapped.
 export function hasNestedQuantifier(re: string): boolean {
-  // Only UNBOUNDED quantifiers (`+`, `*`, `{n,}`) or alternation create the
-  // ambiguity that makes nesting exponential — bounded `{n}` / `{n,m}` (e.g. the
-  // IPv4 `(\d{1,3}\.){3}`) are polynomial and safe.
-  const braceInfo = (j: number): { unbounded: boolean; end: number } => {
+  // Unbounded quantifiers (`+`, `*`, `{n,}`) and alternation create the ambiguity
+  // that makes nesting exponential. BOUNDED repetition is not automatically safe:
+  // the backtracking cost of `(X{a,b}){c,d}` grows like b^d, so `(.{1,50}){1,50}`
+  // is every bit as catastrophic as `(a+)+` — measured here at ~2x per 2 input
+  // chars, i.e. it never returns on a normal-length log line. Treating bounded
+  // repetition as "polynomial and safe" left the single gate that every untrusted
+  // regex path depends on (ExQL `regex`, custom parsers, gate rules, suppression,
+  // correlation rules) fully bypassable by any authenticated user.
+  //
+  // What IS safe is a bounded repetition whose total combination count stays
+  // small, which is what the legitimate cases look like — the IPv4 form
+  // `(\d{1,3}\.){3}` is 3x3 = 9. So track the repetition COUNTS and reject only
+  // when the inner x outer product exceeds NEST_PRODUCT_MAX.
+  const NEST_PRODUCT_MAX = 64;
+  // Largest bounded outer repetition still tolerated over an unbounded inner.
+  const RISKY_OUTER_MAX = 4;
+  const braceInfo = (j: number): { unbounded: boolean; max: number; end: number } => {
     let k = j + 1, body = '';
     while (k < re.length && re[k] !== '}') { body += re[k]; k++; }
-    return { unbounded: /^\d+,$/.test(body), end: k }; // {n,} is open-ended
+    const m = /^(\d*),?(\d*)$/.exec(body);
+    if (!m) return { unbounded: false, max: 1, end: k }; // not a quantifier: `{` is literal
+    const unbounded = /^\d+,$/.test(body); // {n,} is open-ended
+    // {n} -> n; {n,m} -> m; {n,} -> Infinity
+    const max = unbounded ? Infinity : (m[2] ? Number(m[2]) : (m[1] ? Number(m[1]) : 1));
+    return { unbounded, max, end: k };
   };
-  const stack: boolean[] = []; // per open group: contains an unbounded quantifier / alternation?
+  // Per open group: does it contain unbounded repetition / alternation, and what
+  // is the largest bounded repetition directly inside it?
+  const stack: { risky: boolean; innerMax: number }[] = [];
   for (let i = 0; i < re.length; i++) {
     const c = re[i];
     if (c === '\\') { i++; continue; }
@@ -222,22 +242,44 @@ export function hasNestedQuantifier(re: string): boolean {
     }
     if (c === '{') { // a quantifier on the preceding atom
       const info = braceInfo(i);
-      if (info.unbounded && stack.length) stack[stack.length - 1] = true;
+      if (stack.length) {
+        const top = stack[stack.length - 1];
+        if (info.unbounded) top.risky = true;
+        else if (info.max > top.innerMax) top.innerMax = info.max;
+      }
       i = info.end;
       continue;
     }
-    if (c === '(') { stack.push(false); continue; }
+    if (c === '(') { stack.push({ risky: false, innerMax: 1 }); continue; }
     if ((c === '|' || c === '+' || c === '*') && stack.length) {
-      stack[stack.length - 1] = true;
+      stack[stack.length - 1].risky = true;
     }
     if (c === ')') {
-      const inner = stack.pop() || false;
+      const grp = stack.pop() || { risky: false, innerMax: 1 };
       const n = re[i + 1];
-      let quantified = n === '+' || n === '*';
-      if (n === '{') quantified = braceInfo(i + 1).unbounded;
-      else if (n === '?' && (re[i + 2] === '+' || re[i + 2] === '*')) quantified = true;
-      if (inner && quantified) return true;
-      if (inner && stack.length) stack[stack.length - 1] = true; // propagate up the nesting
+      let outerMax = 1;
+      let outerUnbounded = n === '+' || n === '*';
+      if (n === '{') { const b = braceInfo(i + 1); outerUnbounded = b.unbounded; outerMax = b.max; }
+      else if (outerUnbounded) outerMax = Infinity;
+      else if (n === '?' && (re[i + 2] === '+' || re[i + 2] === '*')) { outerUnbounded = true; outerMax = Infinity; }
+
+      // Unbounded inner (or alternation) under an UNBOUNDED outer -> the classic
+      // exponential `(a+)+`. A small BOUNDED outer is only polynomial — `(a+){3}`
+      // is O(n^3), ugly but survivable — so it stays allowed, as before. A large
+      // bounded outer is not: `(a+){1,50}` splits the input into up to 50 parts,
+      // a degree-50 blowup that never returns on real input.
+      if (grp.risky && (outerUnbounded || outerMax > RISKY_OUTER_MAX)) return true;
+      // Both sides bounded: exponential in practice once the product is large.
+      if (grp.innerMax > 1 && outerMax > 1 && grp.innerMax * outerMax > NEST_PRODUCT_MAX) return true;
+
+      if (stack.length) {
+        const parent = stack[stack.length - 1];
+        if (grp.risky || outerUnbounded) parent.risky = true; // propagate up the nesting
+        else {
+          const eff = grp.innerMax * outerMax;
+          if (eff > parent.innerMax) parent.innerMax = eff;
+        }
+      }
     }
   }
   return false;

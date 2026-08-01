@@ -11,6 +11,7 @@ import { tenants, users, offenses } from "@shared/schema";
 import { createChildLogger } from "./logger";
 import { workerId } from "./cluster";
 import { requireAnalyst, requireAdmin } from "./rbac";
+import { escapeLike } from "./storage";
 
 const caseLog = createChildLogger("case-routes");
 
@@ -311,7 +312,16 @@ export function registerCaseRoutes(app: any) {
     try {
       const tenantId = getEffectiveTenantId(req);
       if (!tenantId) return res.status(400).json({ error: "tenantId required" });
-      const { status, priority, assignedTo, search } = req.query as Record<string, string>;
+      // `as Record<string,string>` is a CAST, not a guarantee: Express's qs parser
+      // turns a repeated param (?search=a&search=b or search[]=) into an ARRAY, and
+      // validateInput only sanitizes values that are already strings. Reaching
+      // esc(search).replace() with an array threw and 500'd the whole endpoint.
+      // Coerce to string per-field, matching the sibling offense/audit handlers.
+      const qstr = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
+      const status = qstr(req.query.status);
+      const priority = qstr(req.query.priority);
+      const assignedTo = qstr(req.query.assignedTo);
+      const search = qstr(req.query.search);
 
       const VALID_STATUSES = new Set(["open", "in_progress", "pending", "resolved", "closed"]);
       const VALID_PRIORITIES = new Set(["critical", "high", "medium", "low"]);
@@ -334,7 +344,10 @@ export function registerCaseRoutes(app: any) {
         // Escape LIKE wildcards so a literal % / _ in the term doesn't broaden the
         // match, and also match the case ID (the UI shows a short `#xxxxxxxx`
         // prefix, so accept a full UUID, a bare prefix, or one with a leading #).
-        const esc = (v: string) => v.replace(/[%_]/g, (m: string) => "\\" + m);
+        // Escape the backslash too — it is Postgres' default LIKE escape char, so
+        // escaping only [%_] leaves `a\%` as `a\\%`: a literal backslash followed
+        // by a still-active wildcard. Shared helper, already correct.
+        const esc = escapeLike;
         const like = `%${esc(search)}%`;
         const idLike = `%${esc(search.replace(/^#/, ""))}%`;
         conditions.push(

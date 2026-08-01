@@ -579,8 +579,16 @@ class BatchLogWriter {
     } catch (err: any) {
       const _cause = (err as any)?.cause?.message ?? '';
       writerLog.error(`[BatchWriter] Flush error (${priority}): ${err?.message ?? String(err)}${_cause ? ` | cause: ${_cause}` : ''}`, { stack: err?.stack });
-      // Re-queue failed batch (best-effort, capped to prevent memory explosion)
-      const requeued = Math.min(batch.length, lane.maxSize - lane.buffer.length);
+      // Re-queue failed batch (best-effort, capped to prevent memory explosion).
+      // Math.max(0, ...) is load-bearing: lane.buffer can EXCEED maxSize (the
+      // PG-fail-after-CH-success path prepends the whole retry batch uncapped),
+      // making the headroom negative. A negative `requeued` skipped the requeue
+      // AND turned `batch.slice(requeued)` into a "last N" slice, so the head of
+      // the batch was neither requeued nor spooled — silent event loss in exactly
+      // the DB-outage case the zero-drop design exists to cover. It also inflated
+      // `overflow` past batch.length, over-reporting totalDropped and spuriously
+      // tripping capacity->critical (readiness 503 + scale-out webhook).
+      const requeued = Math.max(0, Math.min(batch.length, lane.maxSize - lane.buffer.length));
       if (requeued > 0) {
         // concat, not unshift(...spread): lanes hold up to 800k entries and the
         // spread form throws RangeError above ~65-125k args — inside this catch
