@@ -41,7 +41,16 @@
  *     setImmediate between chunks (the same courtesy the HTTP ingest path pays),
  *     so a 2 GB append from a `cat` into a watched file cannot stall the API.
  *
- *  6. THE PATH ALLOWLIST IS A SECURITY CONTROL, NOT A CONVENIENCE. A tenant admin
+ *  6. THE OFFSET IS A WATERMARK, SO IT NEVER ADVANCES PAST AN EVENT THAT DID NOT
+ *     LAND. Reading bytes and ingesting them are separate steps: readRange()
+ *     moves the offset, flushEvents() does the ingesting, and a failure in
+ *     between (Postgres down, ingest lane saturated) would otherwise leave the
+ *     watermark past lines that were never stored — a hole that persists to disk
+ *     five seconds later and survives every restart. Every file touched since the
+ *     last successful flush keeps a FlushAnchor; a failed flush rewinds to it and
+ *     re-reads. Duplicates on retry are the acceptable half of at-least-once.
+ *
+ *  7. THE PATH ALLOWLIST IS A SECURITY CONTROL, NOT A CONVENIENCE. A tenant admin
  *     who can set `path_glob` would otherwise be able to make the SIEM read
  *     /etc/shadow, ~/.ssh/id_rsa, or the SIEM's own .env — and then read the
  *     contents back out of the log search UI. That is arbitrary file disclosure
@@ -1651,6 +1660,22 @@ async function loadEnabledSources(): Promise<FileWatchSource[]> {
   return rows(r).map(rowToSource);
 }
 
+/**
+ * A row saved before an encoding was withdrawn (or edited straight in the DB)
+ * can still name one this tailer cannot read correctly. normalizeEncoding()
+ * silently substitutes utf8, which is the safe read — but the operator asked for
+ * something else and would otherwise never learn we ignored them.
+ */
+function warnUnsupportedEncoding(src: FileWatchSource): void {
+  const raw = (src.encoding ?? "").toLowerCase();
+  if (!raw || VALID_ENCODINGS.has(raw as BufferEncoding)) return;
+  const msg =
+    `encoding '${src.encoding}' is not supported by the file tailer (lines are split on the raw 0x0A byte, ` +
+    `which is only correct for ${[...VALID_ENCODINGS].join("/")}). Reading this source as utf8 instead.`;
+  log.warn(`[FileWatch] source '${src.name}' (${src.id}): ${msg}`);
+  void recordSourceError(src, msg);
+}
+
 function compileStartRe(src: FileWatchSource): RegExp | null {
   if (!src.multilinePattern) return null;
   const err = validateMultilinePattern(src.multilinePattern);
@@ -1689,7 +1714,9 @@ async function reloadSources(): Promise<void> {
       const patternChanged = existing.cfg.multilinePattern !== cfg.multilinePattern;
       const globChanged = existing.cfg.pathGlob !== cfg.pathGlob || existing.cfg.excludeGlob !== cfg.excludeGlob;
       const intervalChanged = existing.cfg.pollIntervalMs !== cfg.pollIntervalMs;
+      const encodingChanged = existing.cfg.encoding !== cfg.encoding;
       existing.cfg = cfg;
+      if (encodingChanged) warnUnsupportedEncoding(cfg);
       if (patternChanged) existing.startRe = compileStartRe(cfg);
       if (globChanged) { existing.files = []; existing.lastDiscovery = 0; }
       if (intervalChanged) {
@@ -1699,6 +1726,7 @@ async function reloadSources(): Promise<void> {
       }
       continue;
     }
+    warnUnsupportedEncoding(cfg);
     const rt: RuntimeSource = {
       cfg,
       startRe: compileStartRe(cfg),
@@ -1844,6 +1872,10 @@ export async function stopFileTailer(): Promise<void> {
   // bytes, so on restart they are read from the file again AND still sitting in
   // the remainder buffer, producing a line with its prefix duplicated.
   _live.clear();
+  // Anchors are per-cycle; any still present belong to a cycle that lost its race
+  // with shutdown. Clearing them AFTER persistRegistry (which used them as the
+  // floor) keeps a stale one from pinning a file's offset across a restart.
+  _inFlightAnchors.clear();
   log.info("[FileWatch] file tailer stopped (offsets persisted)");
 }
 
@@ -1866,5 +1898,6 @@ export function _extractLinesForTest(
 export function _resetRegistryForTest(): void {
   _registry.clear();
   _live.clear();
+  _inFlightAnchors.clear();
   _registryDirty = false;
 }
