@@ -2441,6 +2441,30 @@ function parseVPCFlowLog(line: string): NormalizedLog | null {
 // 22. Azure Activity / Diagnostic Logs
 // ══════════════════════════════════════════════════════════════════════════════
 
+// Azure Monitor diagnostic categories that carry a SIGN-IN record. Each has its
+// own shape but all are handled by parseAzureADSignIn.
+function _azureFailed(obj: any): boolean {
+  const rt = obj?.resultType;
+  if (typeof rt === "number") return rt !== 0;
+  if (typeof rt === "string") {
+    const t = rt.trim();
+    if (/^\d+$/.test(t)) return t !== "0";
+    if (/^(?:fail|failure|error|denied)/i.test(t)) return true;
+  }
+  const ec = obj?.properties?.status?.errorCode;
+  if (typeof ec === "number") return ec !== 0;
+  if (typeof ec === "string" && /^\d+$/.test(ec)) return ec !== "0";
+  return String(obj?.properties?.result ?? "").toLowerCase() === "failure";
+}
+
+const _AAD_SIGNIN_CATEGORIES = new Set([
+  "SignInLogs",
+  "NonInteractiveUserSignInLogs",
+  "ServicePrincipalSignInLogs",
+  "ManagedIdentitySignInLogs",
+  "ADFSSignInLogs",
+]);
+
 function parseAzureLog(obj: any): NormalizedLog | null {
   // resourceId / tenantId alone are too generic (every IaaS tool uses
   // them). Require an Azure-distinctive shape: the '/subscriptions/'
@@ -2471,6 +2495,20 @@ function parseAzureLog(obj: any): NormalizedLog | null {
     ? claims.name ?? claims.upn
       ?? (Object.entries(claims).find(([k]) => /\/(?:upn|name|email)$/i.test(k))?.[1] as string | undefined)
     : undefined;
+
+  // Sign-in diagnostics have a dedicated parser that reads the sign-in semantics
+  // properly — but it is defined LATER in the file, and parseJSON dispatches in
+  // source order, so this parser claimed every SignInLogs record first and the
+  // specialist never ran. The cost was severe and silent: a FAILED Azure AD
+  // sign-in came out `info`/`SignInLogs` with action "Sign-in activity" — byte
+  // for byte the same shape as a SUCCESS — so password-spray and brute-force
+  // content had nothing to key on. Hand sign-in categories over; fall through if
+  // the specialist declines.
+  if (_AAD_SIGNIN_CATEGORIES.has(String(obj.category ?? ""))) {
+    const signIn = parseAzureADSignIn(obj);
+    if (signIn) return signIn;
+  }
+
   return {
     timestamp: obj.time ? new Date(obj.time) : new Date(),
     // `source` is a low-cardinality origin label and a groupBy dimension on the
@@ -2492,7 +2530,13 @@ function parseAzureLog(obj: any): NormalizedLog | null {
     // benign Informational events were inflated. Pass obj.level INTO normalizeLevel,
     // with the result-based value only as a fallback when level is absent (some
     // diagnostic exports omit it).
-    level: normalizeLevel(obj.level || (obj.resultType === "Failure" || obj.properties?.result === "failure" ? "warn" : "info")),
+    // resultType is NOT always the word "Failure": Azure writes a numeric error
+    // code string for sign-in-shaped records ("0" success, "50126" bad password)
+    // and a word for Activity records. Comparing only against "Failure" meant
+    // every numeric failure read as a success. `properties.status.errorCode` is
+    // the same trap in numeric form — and 0 being falsy makes a naive truthiness
+    // check call a SUCCESS a failure, so it is compared explicitly.
+    level: normalizeLevel(obj.level || (_azureFailed(obj) ? "warn" : "info")),
     category: obj.category || "cloud",
     // Surface AAD audit `modifiedProperties` (the changed values — consent scopes,
     // conditional-access state, role names, etc.) into the message. They carry the
@@ -3354,11 +3398,35 @@ function parseOkta(obj: any): NormalizedLog | null {
     ? obj.target.find((t: any) => t?.type === "AppInstance")?.displayName
        ?? obj.target[0]?.displayName
     : undefined;
+  // target[] was read ONLY for an AppInstance displayName, so the target USER was
+  // discarded. That is the whole signal for the admin-acting-on-someone-else
+  // events: `user.mfa.factor.deactivate` naming a victim is MFA removal,
+  // `user.account.update_password` / `user.lifecycle.*` naming another account is
+  // account takeover prep. Those records came out carrying only the ACTOR, so a
+  // rule could not tell whose MFA was stripped — or that anyone else was involved.
+  const targetUsers = Array.isArray(obj.target)
+    ? obj.target
+        .filter((t: any) => t && (t.type === "User" || t.type === "AppUser"))
+        .map((t: any) => t.alternateId || t.displayName)
+        .filter((v: any): v is string => typeof v === "string" && !!v)
+        .slice(0, 5)
+    : [];
+  const actorId = obj.actor?.alternateId || obj.actor?.displayName;
+  // Only note the target when it is someone OTHER than the actor — a self-service
+  // password change names the same principal twice and is not the interesting case.
+  const otherTargets = targetUsers.filter((t: string) => t !== actorId);
+  const detail = [
+    obj.outcome?.reason || obj.displayMessage || "",
+    otherTargets.length ? `target=${otherTargets.join(",")}` : "",
+    targetApp ? `app=${targetApp}` : "",
+    obj.client?.geographicalContext?.country ? `country=${obj.client.geographicalContext.country}` : "",
+    obj.securityContext?.isProxy === true ? "proxy=true" : "",
+  ].filter(Boolean).join(" ");
   return {
     timestamp: obj.published ? new Date(obj.published) : new Date(),
     source: "okta", level: isFailure ? "warn" : "info",
     category: "authentication",
-    message: `${obj.eventType || ""} ${obj.outcome?.reason || obj.displayMessage || ""}`,
+    message: `${obj.eventType || "okta event"}${detail ? " " + detail : ""}`,
     sourceIp: safeIp(obj.client?.ipAddress),
     user: safeUser(obj.actor?.alternateId || obj.actor?.displayName),
     // Okta eventType is the canonical action — user.session.start /
@@ -4690,17 +4758,28 @@ function parseCyberArk(line: string): NormalizedLog | null {
 
 function parseOneLogin(obj: any): NormalizedLog | null {
   if (!obj.event_type_id && !obj.actor_user_name) return null;
+  // The Events API exposes a NUMERIC event_type_id and puts the human-readable
+  // description in `notes`; it does not send an `event_type` string. The message
+  // was built from that missing field plus actor_user_name, so a real record
+  // rendered as literally " by unknown" — no event, no principal, and `notes`
+  // ("Failed authentication", "MFA denied", …) discarded. Resolve the code first
+  // and fall back through the fields the API actually populates.
+  const oneLoginAction: string | undefined = obj.event_type
+    || ({ "5": "login_success", "6": "login_failed", "8": "logout" } as Record<string, string>)[String(obj.event_type_id)]
+    || (obj.event_type_id != null ? `event_${obj.event_type_id}` : undefined);
+  const oneLoginUser = obj.actor_user_name || obj.user_name;
   return {
-    timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
-    source: "onelogin", level: (Number(obj.event_type_id) === 6 || /fail|denied|locked|mfa_denied/i.test(obj.event_type || "")) ? "warn" : "info",
+    timestamp: obj.created_at || obj.event_timestamp ? new Date(obj.created_at || obj.event_timestamp) : new Date(),
+    source: "onelogin",
+    level: (Number(obj.event_type_id) === 6
+            || /fail|denied|locked|mfa_denied/i.test(String(obj.event_type ?? ""))
+            || /fail|denied|locked|invalid|suspicious/i.test(String(obj.notes ?? ""))) ? "warn" : "info",
     category: "authentication",
-    message: `${obj.event_type || ""} by ${obj.actor_user_name || "unknown"}`,
-    sourceIp: safeIp(obj.ipaddr), user: safeUser(obj.actor_user_name || obj.user_name),
-    // The API exposes only a numeric event_type_id; normalize the common
-    // authentication codes and keep the raw id for the rest.
-    action: obj.event_type
-      || ({ "5": "login_success", "6": "login_failed", "8": "logout" } as Record<string, string>)[String(obj.event_type_id)]
-      || (obj.event_type_id != null ? `event_${obj.event_type_id}` : undefined),
+    message: [oneLoginAction ?? "onelogin event", obj.notes || "",
+              oneLoginUser ? `by ${oneLoginUser}` : "",
+              obj.app_name ? `app=${obj.app_name}` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(obj.ipaddr || obj.ip_address), user: safeUser(oneLoginUser),
+    action: oneLoginAction,
     rawLine: JSON.stringify(obj), parserUsed: "onelogin",
   };
 }

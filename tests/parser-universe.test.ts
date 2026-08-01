@@ -347,6 +347,65 @@ const covered = new Set<string>();
     `numeric IANA protocols resolve to their name${wrong.length ? " — " + wrong.join("; ") : ""}`);
 }
 
+// ── 2g. Identity providers: a FAILED auth must not look like a success ───────
+{
+  console.log("\n=== identity: failures are distinguishable; the other party survives ===");
+  // Azure AD writes resultType as a NUMERIC error-code string ("0" success,
+  // "50126" bad password) and the failure detail under properties.status. The
+  // parser compared resultType against the literal "Failure", so it never matched
+  // and EVERY sign-in — success and failure alike — came out info/SignInLogs with
+  // action "Sign-in activity". Password-spray and brute-force content had nothing
+  // to key on. Okta's target[] was read only for an AppInstance displayName, so
+  // the target USER was discarded — which is the whole signal for
+  // user.mfa.factor.deactivate naming a victim (MFA removal).
+  const fails: string[] = [];
+  const P = (o: any) => { try { return parseLogLine(JSON.stringify(o)) as any; } catch { return null; } };
+
+  const aadFail = P({ time: "2026-07-30T10:02:00Z", category: "SignInLogs", operationName: "Sign-in activity",
+    resultType: "50126", properties: { userPrincipalName: "jdoe@corp.com", ipAddress: "203.0.113.9",
+      status: { errorCode: 50126, failureReason: "Invalid username or password" } } });
+  const aadOk = P({ time: "2026-07-30T10:00:00Z", category: "SignInLogs", operationName: "Sign-in activity",
+    resultType: "0", properties: { userPrincipalName: "jdoe@corp.com", ipAddress: "203.0.113.9",
+      status: { errorCode: 0 }, appDisplayName: "Office365" } });
+  if (!aadFail || !aadOk) fails.push("azure sign-in not claimed");
+  else {
+    // The whole point: the two must not be indistinguishable.
+    if (aadFail.level === aadOk.level && aadFail.action === aadOk.action) {
+      fails.push(`azure: failure and success identical (level=${aadFail.level} action=${aadFail.action})`);
+    }
+    if (!/fail/i.test(String(aadFail.message))) fails.push(`azure: failure not evident in message — ${String(aadFail.message).slice(0, 70)}`);
+    if (aadFail.level === "info") fails.push("azure: a failed sign-in is still info");
+    if (aadFail.category !== "authentication") fails.push(`azure: category=${aadFail.category}, want authentication`);
+  }
+
+  const okta = P({ eventType: "user.mfa.factor.deactivate", outcome: { result: "SUCCESS" },
+    actor: { alternateId: "admin@corp.com" }, target: [{ alternateId: "victim@corp.com", type: "User" }],
+    client: { ipAddress: "203.0.113.9" }, published: "2026-07-30T10:01:00.000Z" });
+  if (!okta) fails.push("okta not claimed");
+  else if (!String(okta.message).includes("victim@corp.com")) {
+    fails.push(`okta: target user dropped — ${String(okta.message).slice(0, 70)}`);
+  }
+  // A self-service action names the same principal twice; that is not a target.
+  const oktaSelf = P({ eventType: "user.account.update_password", outcome: { result: "SUCCESS" },
+    actor: { alternateId: "jdoe@corp.com" }, target: [{ alternateId: "jdoe@corp.com", type: "User" }],
+    client: { ipAddress: "10.0.0.5" }, published: "2026-07-30T10:01:00.000Z" });
+  if (oktaSelf && /target=/.test(String(oktaSelf.message))) {
+    fails.push("okta: self-service action reported a target");
+  }
+
+  const ol = P({ event_type_id: 6, actor_user_name: "jdoe@corp.com", ipaddr: "203.0.113.9",
+    notes: "Failed authentication", created_at: "2026-07-30T10:00:00Z" });
+  if (!ol) fails.push("onelogin not claimed");
+  else {
+    if (!String(ol.message).includes("Failed authentication")) fails.push(`onelogin: notes dropped — ${JSON.stringify(String(ol.message))}`);
+    if (ol.level !== "warn") fails.push(`onelogin: failed auth level=${ol.level}, want warn`);
+  }
+
+  ok(fails.length === 0,
+    `identity providers distinguish failure from success and keep the other party${fails.length ? " — " + fails.join("; ") : ""}`);
+  if (fails.length === 0) console.log("  ✓ azure-ad / okta / onelogin: failures evident, target identity preserved");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");
