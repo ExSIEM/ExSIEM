@@ -30,6 +30,7 @@ import { COMPREHENSIVE_THREAT_PROMPT, matchMitrePatterns, extractIOCs } from "./
 import { storage } from "./storage";
 import { scanLogForHoneyTokens, startHoneyTokenScanner } from "./deceptionEngine";
 import { createHash } from "crypto";
+import { LiteralPrefilter, extractRequiredSet } from "./lib/literalPrefilter";
 import { wsManager } from "./websocket";
 import { isOtlpExportActive, exportAlert } from "./otlpExporter";
 import { checkPlaybookTriggers } from "./soarEngine";
@@ -85,6 +86,19 @@ export interface CompiledRule {
 // refresh alongside compiledRules.
 let rulesBySource: Map<string, CompiledRule[]> = new Map();
 let rulesWithoutSource: CompiledRule[] = [];
+
+// ── Literal prefilter for the batch correlator ───────────────────────────────
+// The fields that buildLowerCache pre-lowers ARE exactly the fields the
+// prefilter haystack is built from (see processFlushBatch). A rule literal is
+// only eligible if its condition tests one of these — otherwise its absence from
+// the haystack proves nothing and the rule stays in `rulesAlwaysEvaluate`.
+const PREFILTER_COVERED_FIELDS = new Set([
+  "source", "level", "category", "sourceIp", "destinationIp",
+  "user", "action", "protocol", "message",
+]);
+let rulePrefilter: LiteralPrefilter<CompiledRule> | null = null;
+let rulesAlwaysEvaluate: CompiledRule[] = []; // no sound required literal
+let prefilterEnabled = !/^(off|0|false)$/i.test(process.env.RULE_PREFILTER ?? "");
 
 /**
  * Compile a rule's conditions into a single boolean closure.
@@ -194,6 +208,59 @@ export function parseAnyList(value: string): string[] {
     try { const a = JSON.parse(v); if (Array.isArray(a)) return a.map((x) => String(x).toLowerCase()).filter(Boolean); } catch { /* fall through */ }
   }
   return v.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+}
+
+// Reusable haystack buffer to avoid per-log array allocation in the hot path.
+const _prefilterVals: string[] = [];
+
+/**
+ * Rules to evaluate for one log in the batch correlator. With the prefilter on
+ * (default), that's the rules whose required literal occurs in the log's covered
+ * fields, unioned with the always-evaluate rules. With it off — or before the
+ * index is built — it's every compiled rule (the original full scan). The
+ * prefilter result is provably a superset of the full-scan MATCHES, so
+ * rule.match() downstream yields identical detections either way.
+ */
+function getBatchRuleCandidates(log: BatchLogEntry, lc: Record<string, string>): Iterable<CompiledRule> {
+  if (!prefilterEnabled || !rulePrefilter) return compiledRules;
+  // Haystack = the covered fields, lowercased (lc already holds these), joined
+  // with a separator so a literal can't span two adjacent fields.
+  _prefilterVals.length = 0;
+  for (const k in lc) _prefilterVals.push(lc[k]);
+  const haystack = _prefilterVals.join("\n");
+  const set = new Set<CompiledRule>();
+  rulePrefilter.collect(haystack, set);
+  for (const r of rulesAlwaysEvaluate) set.add(r);
+  return set;
+}
+
+/** Test/diagnostic hook: candidate rule ids for a log (for the shadow-audit
+ *  harness that proves prefilter == full-scan over the seeded rule set). */
+export function _prefilterCandidateIds(log: BatchLogEntry): Set<string> {
+  const lc = buildLowerCache(log);
+  const ids = new Set<string>();
+  for (const r of getBatchRuleCandidates(log, lc)) ids.add(r.id);
+  return ids;
+}
+
+/** Test/diagnostic hook: full-scan match ids for a log, bypassing the prefilter. */
+export function _fullScanMatchIds(log: BatchLogEntry): Set<string> {
+  const lc = buildLowerCache(log);
+  const ids = new Set<string>();
+  for (const rule of compiledRules) {
+    if (rule.match ? rule.match(log, lc) : evaluateRule(log, rule)) ids.add(rule.id);
+  }
+  return ids;
+}
+
+/** Test/diagnostic hook: prefilter-path match ids for a log. */
+export function _prefilterMatchIds(log: BatchLogEntry): Set<string> {
+  const lc = buildLowerCache(log);
+  const ids = new Set<string>();
+  for (const rule of getBatchRuleCandidates(log, lc)) {
+    if (rule.match ? rule.match(log, lc) : evaluateRule(log, rule)) ids.add(rule.id);
+  }
+  return ids;
 }
 
 export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<string, string>) => boolean {
@@ -743,9 +810,28 @@ async function refreshCorrelationRules(): Promise<void> {
         nextWithoutSource.push(r);
       }
     }
+    // Build the literal prefilter index in lockstep with the rule set. Each
+    // rule contributes its most-selective required literal (if any); rules with
+    // none are collected for unconditional evaluation. Extraction is sound only
+    // for the fields the haystack covers — see PREFILTER_COVERED_FIELDS.
+    const nextPrefilter = new LiteralPrefilter<CompiledRule>();
+    const nextAlways: CompiledRule[] = [];
+    for (const r of nextRules) {
+      // A rule's required SET is an OR-group of literals of which at least one
+      // must be present. Index the rule under each member; it becomes a
+      // candidate when any member is found. Rules with no sound set (negation-
+      // only, `in`, numeric, literals on uncovered fields) always evaluate.
+      const set = extractRequiredSet(r.conditions, PREFILTER_COVERED_FIELDS);
+      if (set) for (const lit of set) nextPrefilter.add(lit, r);
+      else nextAlways.push(r);
+    }
+    nextPrefilter.build();
+
     compiledRules = nextRules;
     rulesBySource = nextBySource;
     rulesWithoutSource = nextWithoutSource;
+    rulePrefilter = nextPrefilter;
+    rulesAlwaysEvaluate = nextAlways;
     rulesLastRefreshed = Date.now();
     // F-001: mark the node ready for detection once at least one rule is loaded.
     // Latches true — a later transient empty load won't un-ready a live node.
@@ -1778,17 +1864,17 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
       // 10-tenant install one 250k-entry flush ran ~4.5B synchronous iterations
       // on the event loop before a single threshold check. The file header's
       // "rules are few (<100)" assumption does not hold for what ships.
-      const srcVal = (log as any).source as string | undefined;
-      const srcBucket = srcVal ? rulesBySource.get(srcVal) : undefined;
-      const lists: CompiledRule[][] = srcBucket ? [srcBucket, rulesWithoutSource] : [rulesWithoutSource];
-      for (let li = 0; li < lists.length; li++) {
-        const list = lists[li];
-        for (let ri = 0; ri < list.length; ri++) {
-          const rule = list[ri];
-          if ((rule.tenantId || "") !== (log.tenantId || "")) continue; // strict: empty-tenant rule ≠ all tenants
-          if (rule.match ? rule.match(log, lcBatch) : evaluateRule(log, rule)) {
-            ruleMatches.push({ rule, log });
-          }
+      // Literal prefilter: gather only the rules whose required literal actually
+      // occurs in this log (one linear Aho-Corasick pass over the log's covered
+      // fields), plus rules with no extractable literal. This is a strict
+      // SUPERSET of the rules that can match — rule.match() below still decides —
+      // so results are identical to a full scan, but per-log work stops scaling
+      // with rule count. Falls back to a full scan if disabled or not yet built.
+      const candidates = getBatchRuleCandidates(log, lcBatch);
+      for (const rule of candidates) {
+        if ((rule.tenantId || "") !== (log.tenantId || "")) continue; // strict: empty-tenant rule ≠ all tenants
+        if (rule.match ? rule.match(log, lcBatch) : evaluateRule(log, rule)) {
+          ruleMatches.push({ rule, log });
         }
       }
     }
