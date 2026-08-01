@@ -522,6 +522,109 @@ export async function decryptBackup(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// BACKUP RESTORE (decrypt + insert into the DB)
+// ─────────────────────────────────────────────────────────────────────────────
+
+// The exact table set backup writes, keyed by the name stored in the file, so
+// restore reads the same objects createSecureBackup wrote. A name absent here is
+// refused rather than guessed — restore never inserts into an unmapped table.
+const RESTORE_TABLE_MAP: Record<string, any> = {
+  users, tenants, roles, apiKeys, integrationConnectors,
+  offenses, alerts, correlationRules, iocEntries, soarPlaybooks,
+  complianceReports, loginEvents, securityAuditEvents, ipAccessRules,
+};
+
+export interface RestoreResult {
+  ok: boolean;
+  mode: "merge" | "replace";
+  restored: Record<string, number>;
+  skipped: Record<string, number>;
+  errors: string[];
+  totalRestored: number;
+}
+
+/**
+ * Restore an encrypted backup INTO the database.
+ *
+ * Safety posture (a restore is destructive and cross-tenant-injection-prone, so
+ * the defaults are the safe ones):
+ *   - Passphrase is verified (decryptBackup throws on mismatch) before any write.
+ *   - EVERY restored row is forced into `tenantId` — the caller's tenant — so a
+ *     backup file (even a tampered one) can never inject rows into another tenant.
+ *     The `tenants` entity row is skipped entirely; restore never recreates the
+ *     tenant record itself.
+ *   - mode "merge" (default): INSERT … ON CONFLICT (id) DO NOTHING — existing
+ *     rows are left untouched, only missing rows are re-created. Non-destructive.
+ *   - mode "replace": ON CONFLICT (id) DO UPDATE — overwrites existing rows with
+ *     the backup's version. Destructive; the caller must opt in explicitly.
+ *
+ * Rows are inserted in FK-safe order (tenancy/roles/users before the data that
+ * references them). Per-table failures are collected, not fatal, so one bad
+ * table doesn't abort the whole restore.
+ */
+export async function restoreSecureBackup(
+  backupPath: string,
+  passphrase: string,
+  tenantId: string,
+  opts: { mode?: "merge" | "replace" } = {},
+): Promise<RestoreResult> {
+  const mode = opts.mode === "replace" ? "replace" : "merge";
+  const result: RestoreResult = { ok: false, mode, restored: {}, skipped: {}, errors: [], totalRestored: 0 };
+
+  const decrypted = await decryptBackup(backupPath, passphrase);
+  if (!decrypted) {
+    result.errors.push("decryption failed (wrong passphrase or corrupt file)");
+    return result;
+  }
+
+  // FK-safe order: parents (tenancy, roles, users) before children.
+  const order = [
+    "roles", "users", "apiKeys", "integrationConnectors",
+    "correlationRules", "iocEntries", "soarPlaybooks", "ipAccessRules",
+    "offenses", "alerts", "complianceReports", "loginEvents", "securityAuditEvents",
+  ];
+
+  for (const name of order) {
+    const rows = decrypted.tables[name];
+    if (!Array.isArray(rows) || rows.length === 0) continue;
+    const table = RESTORE_TABLE_MAP[name];
+    if (!table) { result.skipped[name] = rows.length; continue; }
+
+    // Force every row into the caller's tenant. A row without a tenantId column
+    // (none here except tenants, which we don't restore) is inserted as-is.
+    const hasTenantCol = (table as any).tenantId !== undefined;
+    const scoped = rows.map((r: any) => hasTenantCol ? { ...r, tenantId } : r);
+
+    let restored = 0;
+    // Insert one row at a time so a single malformed row can't fail the batch;
+    // volume here is bounded by the 100k per-table backup cap.
+    for (const row of scoped) {
+      try {
+        const stmt = db.insert(table).values(row);
+        if (mode === "replace" && (table as any).id !== undefined) {
+          await stmt.onConflictDoUpdate({ target: (table as any).id, set: row });
+        } else {
+          await stmt.onConflictDoNothing();
+        }
+        restored++;
+      } catch (e: any) {
+        // Collect the first couple of per-row errors per table for diagnosis;
+        // don't spam the array with thousands of identical FK failures.
+        if ((result.errors.filter(x => x.startsWith(name)).length) < 2) {
+          result.errors.push(`${name}: ${e?.message ?? String(e)}`);
+        }
+      }
+    }
+    result.restored[name] = restored;
+    if (restored < scoped.length) result.skipped[name] = scoped.length - restored;
+    result.totalRestored += restored;
+  }
+
+  result.ok = result.totalRestored > 0 || Object.keys(decrypted.tables).length === 0;
+  return result;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // HISTORY & UTILITIES
 // ─────────────────────────────────────────────────────────────────────────────
 

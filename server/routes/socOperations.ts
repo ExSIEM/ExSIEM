@@ -1231,6 +1231,48 @@ router.post("/backups/secure/verify", isAuthenticated, enforceTenantIsolation, a
   }
 });
 
+router.post("/backups/secure/:id/restore", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const user: any = req.user;
+    // Restore writes over live data — hold it to the highest bar (superadmin),
+    // above create/verify/delete (admin). A wrong-tenant or replace-mode restore
+    // is the most consequential action in this router.
+    if (!roleAtLeast(user?.role, "superadmin")) {
+      return res.status(403).json({ error: "Superadmin role required to restore a backup" });
+    }
+
+    const { passphrase, mode } = req.body;
+    if (!passphrase || typeof passphrase !== "string") {
+      return res.status(400).json({ error: "passphrase required" });
+    }
+    if (mode !== undefined && mode !== "merge" && mode !== "replace") {
+      return res.status(400).json({ error: "mode must be 'merge' (default) or 'replace'" });
+    }
+
+    const tenantId = (req as any).tenantId;
+    const { getSecureBackupHistory, restoreSecureBackup } = await import("../secureBackupService");
+    // Ownership: only a backup belonging to the caller's tenant is resolvable.
+    const history = await getSecureBackupHistory(tenantId);
+    const backup = history.find((b: any) => b.id === req.params.id);
+    if (!backup || !backup.storagePath) {
+      return res.status(404).json({ error: "Backup not found" });
+    }
+
+    const result = await restoreSecureBackup(backup.storagePath, passphrase, tenantId, { mode });
+    if (!result.ok && result.errors.some(e => e.includes("decryption failed"))) {
+      // Wrong passphrase / corrupt file — nothing was written.
+      return res.status(400).json({ error: "Restore failed: incorrect passphrase or corrupt backup", detail: result.errors });
+    }
+    // Restoring rewrites live tenant data (users, roles, offenses, audit trail).
+    // This is one of the most sensitive privileged operations — record it.
+    auditLog(SecurityEvents.DATA_EXPORT, { action: "secure_backup_restored", backupId: req.params.id, mode: result.mode, totalRestored: result.totalRestored, tenantId }, req);
+    res.json(result);
+  } catch (error: any) {
+    log.error(`Secure backup restore failed: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
+    res.status(500).json({ error: "Restore failed" });
+  }
+});
+
 router.delete("/backups/secure/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const user: any = req.user;
