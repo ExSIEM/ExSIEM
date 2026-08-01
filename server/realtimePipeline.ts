@@ -806,14 +806,33 @@ export const REDOS_PROBE_BUDGET_MS = Math.max(
 // mixes. Homogeneous input maximises backtracking for greedy runs, and the absence of
 // the pattern's literal anchors forces the full failing search — the shape that made the
 // 22 s rule pathological.
-const REDOS_PROBE_INPUTS: string[] = [
-  "0".repeat(REDOS_PROBE_LEN),
-  "a".repeat(REDOS_PROBE_LEN),
-  " ".repeat(REDOS_PROBE_LEN),
-  "/".repeat(REDOS_PROBE_LEN),
-  ("0a. /".repeat(REDOS_PROBE_LEN)).slice(0, REDOS_PROBE_LEN),
-  ("A1_-".repeat(REDOS_PROBE_LEN)).slice(0, REDOS_PROBE_LEN),
+const REDOS_PROBE_FILLS: Array<(n: number) => string> = [
+  (n) => "0".repeat(n),
+  (n) => "a".repeat(n),
+  (n) => " ".repeat(n),
+  (n) => "/".repeat(n),
+  (n) => ("0a. /".repeat(n)).slice(0, n),
+  (n) => ("A1_-".repeat(n)).slice(0, n),
 ];
+// Escalating input lengths, SHORT FIRST. The probe measures cost by running the
+// regex to completion and checking the budget afterwards, so it can only reject a
+// pattern that FINISHES — a genuinely exponential one never returns and hangs the
+// worker permanently (the rule is persisted, so the node then fails to boot on
+// every restart: a stored, self-reinfecting DoS). The file's own note above
+// concedes this and leans on the static shape gate to catch exponential patterns
+// first — but that gate was provably incomplete (it accepted `(.{1,50}){1,50}`,
+// measured at 4 s for 28 chars and effectively infinite at 512).
+//
+// Ordering length-major fixes the failure mode without a worker thread: a pattern
+// whose cost explodes with input length blows the budget while the input is still
+// tiny, so the probe's worst case is bounded by the first length that trips it
+// rather than by the 512-char run. Benign patterns measure ~0 ms at every length,
+// and the added lengths form a geometric series (<50% more work) on a path that
+// runs at rule-compile time and is cached per pattern.
+const REDOS_PROBE_LENGTHS: number[] = [16, 24, 32, 48, 64, 128, 256, REDOS_PROBE_LEN];
+const REDOS_PROBE_INPUTS: string[] = REDOS_PROBE_LENGTHS.flatMap((n) =>
+  REDOS_PROBE_FILLS.map((f) => f(n)),
+);
 const redosProbeCache = new Map<string, boolean>();
 const REDOS_PROBE_CACHE_MAX = 20_000;
 // Max number of full-battery passes before condemning a pattern. A genuinely
