@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.730.0] - 2026-08-01
+
+### Testing — JSON-gate synthesis: parser coverage 921 → 1,017 (26.5%) (`tests/fixtures/parser-corpus/coverage_synth_gates.json`)
+
+Second tranche of gate-derived corpus growth, for the JSON-object parsers the text generator could not reach. Their gates are chains of object-shape requirements (`if (!obj?.field) return null` / prefix tests that dictate a field's value), which are just as machine-readable as text gates: the generator satisfies each required field with typed heuristics, serializes the object, and **verifies the line through the real `parseLogLine` chain**, keeping only lines claimed by a still-uncovered parser through the full dispatch order.
+
+**96 JSON parsers** gained a verified line — 98 synthesized, minus two lessons worth recording: the relaxed acceptance briefly admitted a line claimed by the `raw` **fallback** itself (technically "uncovered", because the curated corpus never falls through), and generic identities (raw/json/kv) are now excluded from synthesis wins on principle — *a fallback firing is not a parser being tested*.
+
+Totals: **714 synthetic lines**, corpus **1,408**, coverage **1,017 / 3,838 (26.5%)**, ratchet floor raised **921 → 1,017**. All corpus results shape-valid; **4,255 adversarial inputs, 0 throws, worst 45 ms**; Go↔Node parity **476 claims / 0 mis-claims** — the Go lane's own JSON parsers claim some of the new lines, every one agreeing with Node. Remaining backlog: **2,821** identities, mostly gated on shapes the generators cannot mechanically satisfy — those need curated lines. Gate green; tsc clean.
+
 ## [2.729.0] - 2026-08-01
 
 ### Testing — parser coverage 303 → 921 (7.9% → 24.0%) in one pass, by synthesizing lines from the parsers' own gates (`tests/fixtures/parser-corpus/coverage_synth_gates.json` NEW)

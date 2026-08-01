@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.729.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.730.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.730.0) — parser coverage climbs again: 1,017 of 3,838 (26.5%), now including the JSON-object families.** The second synthesis tranche reads the JSON parsers' own object-shape gates (`if (!obj?.field) return null`, prefix tests that dictate field values), builds a satisfying object, and — as always — keeps only lines **verified through the real dispatch chain**. 96 more parsers gained a chain-verified line, with two honest exclusions: a line claimed by the `raw` fallback was rejected (*a fallback firing is not a parser being tested*), and generic identities are barred from counting as wins. 714 synthetic lines total, all shape-valid, 4,255 adversarial inputs with 0 throws, ratchet floor **raised to 1,017**, parity **476/0**. The 2,821-entry remainder is the curated-line backlog. Gate green; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.729.0) — parser test coverage tripled in one pass: 303 → 921 of 3,838 (24.0%).** The ratchet from 2.728.0 turns every covered parser into permanent progress, and this release feeds it mechanically: each uncovered parser's own acceptance gate is machine-readable, so a generator synthesizes a candidate line from the gate's literal alternatives and — the load-bearing step — **verifies it through the real `parseLogLine` chain**, keeping only lines actually claimed by their target through the full dispatch order. 618 parsers gained a verified line; all 1,310 corpus lines are shape-valid; 3,961 adversarial inputs produce 0 throws (worst 43 ms); the floor is **raised to 921**; and the synthetic lines live in their own `gen-`-labelled file so they are never mistaken for authentic vendor captures — the 2,917-entry gap list remains the honest backlog for curated fidelity work. Go↔Node parity **378/0** with the synthetic long-tail correctly punted. Gate green; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
