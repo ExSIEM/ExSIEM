@@ -1936,12 +1936,26 @@ router.get("/alerts/sla/breaches", isAuthenticated, enforceTenantIsolation, asyn
       .where(eq(slaConfigurations.tenantId, tenantId))
       .limit(200);
 
-    // Get open alerts (not resolved/closed)
-    const openAlerts = await db.select().from(alerts)
+    // Get open alerts (not resolved/closed). Only the columns the SLA math
+    // reads — the full row carries jsonb (iocs, metadata, sourceLogIds) that made
+    // this a multi-megabyte scan at the cap. Oldest-first so when the cap DOES
+    // bind, the rows kept are the most overdue ones: the cap can then only
+    // under-report warnings, never hide the worst breaches.
+    const openAlerts = await db.select({
+        id: alerts.id,
+        alertNumber: alerts.alertNumber,
+        title: alerts.title,
+        severity: alerts.severity,
+        status: alerts.status,
+        createdAt: alerts.createdAt,
+        acknowledgedAt: alerts.acknowledgedAt,
+        resolvedAt: alerts.resolvedAt,
+      }).from(alerts)
       .where(and(
         eq(alerts.tenantId, tenantId),
         sql`${alerts.status} NOT IN ('resolved', 'closed', 'false_positive')`
       ))
+      .orderBy(alerts.createdAt)
       .limit(10000);
 
     const now = new Date();

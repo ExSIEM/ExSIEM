@@ -3,6 +3,27 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.720.0] - 2026-08-01
+
+### Fixed — the last unbounded list endpoints, and the API sweep is green
+
+A targeted scan of every GET route against tables that grow without bound in a running SIEM found the stragglers the pagination waves missed:
+
+- **`GET /api/breach-assessments`** was a bare `SELECT * … ORDER BY` with **no LIMIT**, and each row carries several jsonb blobs (per-regulation exposure, notification deadlines, an AI narrative). A tenant that runs assessments routinely would eventually ship megabytes per page view. Capped newest-first (default 200, max 1,000).
+- **`GET /api/playbooks/:id/executions`** was unbounded in **both** storage implementations — and `playbook_executions` is one row per automation run, the fastest-growing table behind any GET route. Capped newest-first (default 500, max 2,000, `?limit` supported).
+- **`GET /api/siem/alerts/sla/breaches`** pulled up to **10,000 full alert rows** — 33 columns including jsonb `iocs`/`metadata` — to read seven scalar fields, in arbitrary order, so when the cap bound, *which* overdue alerts got reported was arbitrary too. It now projects only the fields the SLA math reads and scans **oldest-first**, so the cap can only under-report warnings, never hide the worst breaches.
+- **Render caps** where a 1–2k-row payload was mapped straight into the DOM: `artifacts.tsx` (2,000 artifact cards froze the tab; now first 100 + "showing N of M") and `dark-web-monitoring.tsx` (up to 1,000 cards *per tab*; same treatment on both tabs). Filters still search the full payload.
+
+### Fixed — `api-coverage` (the serial suite's last red test) now passes
+
+The full boots-the-real-server sweep ran green against a live database: **353 param-free GET endpoints — 0 × 5xx, 0 unexpected 404s — and 28/28 CRUD smoke checks.** This was the one serial-suite test still failing as of 2.717.0 (it needed either a pristine DB or explicit credentials; run with `EXSIEM_TEST_EMAIL`/`EXSIEM_TEST_PASSWORD` against an existing admin).
+
+### Gate
+
+New invariant **#651** pins every cap above: assessments/executions bounded in all implementations, the SLA scan's narrow projection + oldest-first ordering, and the two render caps.
+
+**Verified:** `tsc` clean · gate **1571/1571** · smoke **13,938/13,938** · production build clean · `api-coverage` **28/28** with a 353-endpoint sweep.
+
 ## [2.719.0] - 2026-08-01
 
 ### Fixed — self-audit: three cadence defects made parts of the 2.713.0 cluster rate limiter inert (`server/clusterRateLimiter.ts`, `server/cluster.ts`, `server/aiAnalysisSampler.ts`)

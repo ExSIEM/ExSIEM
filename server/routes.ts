@@ -15805,7 +15805,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
       if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
-      const executions = await (storage as any).getPlaybookExecutions(req.params.id);
+      const execLimit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 500, 1), 2000);
+      const executions = await (storage as any).getPlaybookExecutions(req.params.id, execLimit);
       res.json(executions);
     } catch (error: any) {
       routeLog.error(`Error fetching playbook executions: ${error?.message ?? String(error)}`, { stack: error?.stack });

@@ -171,6 +171,12 @@ export default function ArtifactsPage() {
     return matchesSearch && matchesType && matchesMalicious;
   });
 
+  // Cap what reaches the DOM. /api/offense-artifacts returns up to 2,000 rows and
+  // each renders as a card with badges and action buttons — mapping all of them at
+  // once froze the tab on artifact-heavy tenants. Filters still search everything.
+  const MAX_RENDERED_ARTIFACTS = 100;
+  const visibleArtifacts = filteredArtifacts.slice(0, MAX_RENDERED_ARTIFACTS);
+
   // Closed/resolved offenses that have moved from active to artifacts for AI learning
   const closedStatuses = ["resolved", "closed", "false_positive"];
   const closedOffenses = Array.isArray(offenses) 
@@ -435,7 +441,7 @@ export default function ArtifactsPage() {
                     </p>
                   </div>
                 ) : (
-                  filteredArtifacts.map((artifact: OffenseArtifact) => {
+                  visibleArtifacts.map((artifact: OffenseArtifact) => {
                     const typeInfo = getArtifactTypeInfo(artifact.artifactType);
                     const IconComponent = typeInfo.icon;
                     const daysUntilExpiry = getDaysUntilExpiry(artifact.expiresAt);
@@ -533,6 +539,11 @@ export default function ArtifactsPage() {
                       </div>
                     );
                   })
+                )}
+                {filteredArtifacts.length > visibleArtifacts.length && (
+                  <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">
+                    Showing the first {visibleArtifacts.length} of {filteredArtifacts.length} artifacts. Use search or the type / status filters to narrow the list.
+                  </div>
                 )}
               </div>
             </CardContent>

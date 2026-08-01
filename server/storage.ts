@@ -5390,12 +5390,15 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async getPlaybookExecutions(playbookId: string): Promise<PlaybookExecution[]> {
+  async getPlaybookExecutions(playbookId: string, limit = 500): Promise<PlaybookExecution[]> {
+    // One row per automation run — the fastest-growing table behind any GET route.
+    // Newest-first cap; a busy playbook accumulates unbounded history otherwise.
     return await db
       .select()
       .from(playbookExecutions)
       .where(eq(playbookExecutions.playbookId, playbookId))
-      .orderBy(desc(playbookExecutions.createdAt));
+      .orderBy(desc(playbookExecutions.createdAt))
+      .limit(Math.min(Math.max(limit, 1), 2000));
   }
 
 }
@@ -6736,12 +6739,15 @@ export class MemStorage implements IStorage {
     return result;
   }
 
-  async getPlaybookExecutions(playbookId: string): Promise<PlaybookExecution[]> {
+  async getPlaybookExecutions(playbookId: string, limit = 500): Promise<PlaybookExecution[]> {
+    // One row per automation run — the fastest-growing table behind any GET route.
+    // Newest-first cap; a busy playbook accumulates unbounded history otherwise.
     return await db
       .select()
       .from(playbookExecutions)
       .where(eq(playbookExecutions.playbookId, playbookId))
-      .orderBy(desc(playbookExecutions.createdAt));
+      .orderBy(desc(playbookExecutions.createdAt))
+      .limit(Math.min(Math.max(limit, 1), 2000));
   }
 
   // Integration Webhook operations

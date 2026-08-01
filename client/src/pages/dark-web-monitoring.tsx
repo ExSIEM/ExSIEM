@@ -99,6 +99,12 @@ export default function DarkWebMonitoringPage() {
   });
   const mentions = Array.isArray(mentionsData) ? mentionsData : [];
 
+  // Both endpoints return up to 1,000 rows; a card per row (with nested badge
+  // maps) for two tabs at once is 2,000 heavy DOM subtrees. Cap the render.
+  const MAX_RENDERED = 100;
+  const visibleBreaches = breaches.slice(0, MAX_RENDERED);
+  const visibleMentions = mentions.slice(0, MAX_RENDERED);
+
   const addDomainMutation = useMutation({
     mutationFn: async (domain: string) => apiJson("/api/credential-monitoring/domains", "POST", { domain }),
     onSuccess: () => {
@@ -388,7 +394,7 @@ export default function DarkWebMonitoringPage() {
                 </Card>
               ) : (
                 <div className="space-y-4">
-                  {breaches.map((breach) => (
+                  {visibleBreaches.map((breach) => (
                     <Card key={breach.id}>
                       <CardContent className="p-6">
                         <div className="flex items-start justify-between">
@@ -412,6 +418,11 @@ export default function DarkWebMonitoringPage() {
                                     {type}
                                   </Badge>
                                 ))}
+                  {breaches.length > visibleBreaches.length && (
+                    <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">
+                      Showing the first {visibleBreaches.length} of {breaches.length} breaches.
+                    </div>
+                  )}
                                 {breach.passwordIncluded && (
                                   <Badge variant="destructive" className="text-xs">
                                     Password Exposed
@@ -474,7 +485,7 @@ export default function DarkWebMonitoringPage() {
                 </Card>
               ) : (
                 <div className="space-y-4">
-                  {mentions.map((mention) => (
+                  {visibleMentions.map((mention) => (
                     <Card key={mention.id}>
                       <CardContent className="p-6">
                         <div className="flex items-start justify-between">
@@ -497,6 +508,11 @@ export default function DarkWebMonitoringPage() {
                                     {keyword}
                                   </Badge>
                                 ))}
+                  {mentions.length > visibleMentions.length && (
+                    <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">
+                      Showing the first {visibleMentions.length} of {mentions.length} mentions.
+                    </div>
+                  )}
                               </div>
                             )}
                           </div>

@@ -9917,6 +9917,42 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and applyClusterState carries recent peer counts across the empty first fold of a new window");
 }
 
+// ── 651. List endpoints on growing tables stay bounded ──
+{
+  console.log("\n[651] No GET route ships an unbounded (or full-row 10k) result set");
+
+  // breach_assessments rows carry several jsonb blobs; the getter was a bare
+  // SELECT * ... ORDER BY with no LIMIT, growing without bound per assessment run.
+  const bc = stripComments(read("server/breachCalculator.ts"));
+  ok(/getBreachAssessments\(tenantId: string, limit = 200\)/.test(bc) && /\.limit\(Math\.min\(Math\.max\(limit, 1\), 1000\)\)/.test(bc),
+    "breachCalculator: assessments are capped newest-first");
+
+  // playbook_executions is one row per automation run — the fastest-growing table
+  // behind any GET route, and BOTH storage impls were unbounded.
+  const st = stripComments(read("server/storage.ts"));
+  const execImpls = st.match(/async getPlaybookExecutions\(playbookId: string, limit = 500\)/g) || [];
+  ok(execImpls.length >= 2 && /from\(playbookExecutions\)[\s\S]{0,200}?\.limit\(Math\.min\(Math\.max\(limit, 1\), 2000\)\)/.test(st),
+    "storage: playbook executions are capped in every implementation");
+
+  // The SLA-breach scan pulled 10k FULL alert rows (jsonb iocs/metadata included)
+  // to read seven scalar fields, in arbitrary order — so when the cap bound, WHICH
+  // overdue alerts got reported was arbitrary too. Narrow projection, oldest-first:
+  // the cap can then only under-report warnings, never hide the worst breaches.
+  const ps = stripComments(read("server/routes/productionSiem.ts"));
+  ok(/const openAlerts = await db\.select\(\{\s*id: alerts\.id,/.test(ps) &&
+     /acknowledgedAt: alerts\.acknowledgedAt,[\s\S]{0,600}?\.orderBy\(alerts\.createdAt\)\s*\.limit\(10000\)/.test(ps),
+    "SLA breach scan projects only the fields it reads, oldest-first");
+
+  // Pages that receive a 1-2k row payload must not map every row into the DOM.
+  const art = stripComments(read("client/src/pages/artifacts.tsx"));
+  ok(/MAX_RENDERED_ARTIFACTS = 100/.test(art) && /visibleArtifacts\.map\(/.test(art) && !/\{filteredArtifacts\.map\(/.test(art),
+    "artifacts.tsx renders a capped slice with a 'showing N of M' note");
+  const dwm = stripComments(read("client/src/pages/dark-web-monitoring.tsx"));
+  ok(/visibleBreaches\.map\(/.test(dwm) && /visibleMentions\.map\(/.test(dwm) &&
+     !/\{breaches\.map\(/.test(dwm) && !/\{mentions\.map\(/.test(dwm),
+    "dark-web-monitoring.tsx renders capped slices on both tabs");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

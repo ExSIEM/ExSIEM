@@ -855,12 +855,16 @@ export async function createBreachAssessment(offenseId: string, tenantId: string
   return dbRowToAssessment(created);
 }
 
-export async function getBreachAssessments(tenantId: string): Promise<BreachAssessment[]> {
+export async function getBreachAssessments(tenantId: string, limit = 200): Promise<BreachAssessment[]> {
+  // Each row carries several jsonb blobs (regulatory exposure per regulation, an
+  // AI narrative, notification deadlines), so an unbounded select ships megabytes
+  // once a tenant has been running assessments for a while. Newest-first cap.
   const rows = await db
     .select()
     .from(breachAssessments)
     .where(eq(breachAssessments.tenantId, tenantId))
-    .orderBy(desc(breachAssessments.createdAt));
+    .orderBy(desc(breachAssessments.createdAt))
+    .limit(Math.min(Math.max(limit, 1), 1000));
   return rows.map(dbRowToAssessment);
 }
 
