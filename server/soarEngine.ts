@@ -405,6 +405,10 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         // was silently sent with the alert's original (e.g. "low") values.
         // Each explicit field still falls back to the entity value, then a
         // generic default, when the operator left it unset.
+        // A template value is prose (usable as a body) only if it contains whitespace;
+        // a bare token is a template identifier the pack uses to name a canned message.
+        const rawTemplate = typeof config.template === "string" ? config.template.trim() : "";
+        const templateBody = /\s/.test(rawTemplate) ? rawTemplate : undefined;
         const payload = {
           ...context.triggerData,
           // `subject`/`template` are the aliases the out-of-box playbooks use for
@@ -416,7 +420,18 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
           // don't have (they carry `description`) — and Slack/Discord/Teams rendered the
           // literal string "undefined" as the body while the operator's config.message
           // was dropped. Use the contract's field names.
-          message: config.message || config.template || context.triggerData?.description || context.triggerData?.message || `Playbook "${context.playbookName}" triggered.`,
+          // `config.template` is only a BODY when it actually contains prose. Ten of the
+          // shipped playbook steps set it to a bare snake_case template IDENTIFIER
+          // ("ransomware_emergency", "brute_force_blocked", "phishing_user_notice", …),
+          // and because it sat ahead of triggerData.description in this chain the
+          // operator's page body was the literal string `ransomware_emergency` instead of
+          // the alert description — a useless P0 body, and it also shadowed the real
+          // description that the chain was rewritten to surface. Treat a whitespace-free
+          // token as a template NAME (not a message) and fall through to the description;
+          // a template carrying real prose is still honoured, and an explicit
+          // config.message still wins, so the earlier "config.message was dropped /
+          // body rendered undefined" fix is preserved intact.
+          message: config.message || templateBody || context.triggerData?.description || context.triggerData?.message || `Playbook "${context.playbookName}" triggered.`,
           source: config.source || context.triggerData?.source || `SOAR: ${context.playbookName}`,
           severity: config.severity || urgencySeverity || context.triggerData?.severity || "high",
           timestamp: new Date().toISOString(),

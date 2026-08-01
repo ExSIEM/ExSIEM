@@ -3,6 +3,19 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.725.0] - 2026-08-01
+
+### Fixed
+- **A SOAR notification's body was the literal template identifier** (`server/soarEngine.ts`). The `send_notification` body resolved as `config.message || config.template || triggerData.description || …`, with `config.template` **ahead of** the trigger description. Ten of the shipped out-of-box playbook steps set `template` to a bare snake_case identifier naming a canned message — `ransomware_emergency`, `brute_force_blocked`, `phishing_user_notice`, `data_exfiltration_alert`, … — not to prose. So the page that reached the on-call had a body of literally `ransomware_emergency`, and it also **shadowed** the real alert description that this same chain had previously been rewritten to surface. A template value is now treated as a body only when it contains whitespace (i.e. actual prose); a bare token is recognised as a template *name* and falls through to the description. A prose template is still honoured and an explicit `config.message` still wins, so the earlier "config.message was dropped / body rendered `undefined`" fix is preserved intact.
+
+### Verified, not changed
+- The `Math.max(0, Math.min(…))` clamp on the flush requeue path — flagged during the previous round as a possible negative-slice hazard — is **already present** in `batchLogWriter.ts`. No change needed.
+
+### Test
+- `tests/soar-notify-template-identifier-not-body.test.ts` — 12 assertions; pins the shipped pack's actual authoring style, the engine's discrimination between prose and identifier, and each outcome of the body chain. Reverting the fix fails 4 of them.
+
+`tsc --noEmit` clean; security-regression gate 1577 passed / 0 failed; the sibling `soar-notify-blocked-url-silent-success` suite still 25/25.
+
 ## [2.724.0] - 2026-08-01
 
 ### Fixed — `api-coverage` runs green inside the serial suite
