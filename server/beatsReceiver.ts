@@ -193,13 +193,46 @@ interface PendingEvent {
   doc: Record<string, unknown>;
 }
 
-interface ParseCtx {
+/**
+ * Events belonging to ONE announced window.
+ *
+ * Batch identity is not bookkeeping — it is an ACK correctness requirement.
+ * Sequence numbers restart at 1 for every window, and libbeat's async
+ * (`pipelining`) client keeps several windows outstanding at once, matching each
+ * ACK it reads to the OLDEST outstanding batch. If two windows arrive in one TCP
+ * read and we collapse them into a single ack, the second window is never
+ * acknowledged: the shipper blocks until its client timeout, tears down the
+ * connection and resends — permanent duplicates plus a stalled pipeline that
+ * looks like a network problem. So a 'W' frame always starts a new batch, and
+ * every batch gets its own ACK.
+ */
+interface ParsedBatch {
   events: PendingEvent[];
+  /** Announced window size (0 when the peer sent data without a 'W' frame). */
+  window: number;
+  /** Version byte to echo on this batch's ACK. */
+  version: number;
+}
+
+interface ParseCtx {
+  batches: ParsedBatch[];
+  current: ParsedBatch | null;
+  totalEvents: number;
   /** Version byte of the most recent frame — echoed back on the ACK so a v1
    *  client isn't handed a v2 ack it will not recognize. */
   version: number;
-  windowSize: number;
   depth: number;
+}
+
+/** Append to the open batch, opening an implicit one for peers that send data
+ *  frames without a preceding window frame (legacy v1 shippers do this). */
+function pushEvent(ctx: ParseCtx, ev: PendingEvent): void {
+  if (!ctx.current) {
+    ctx.current = { events: [], window: 0, version: ctx.version };
+    ctx.batches.push(ctx.current);
+  }
+  ctx.current.events.push(ev);
+  ctx.totalEvents++;
 }
 
 /**
@@ -290,11 +323,13 @@ function parseFrames(buf: Buffer, ctx: ParseCtx, nested: boolean): number {
         if (w > MAX_WINDOW_SIZE) {
           throw new BeatsProtocolError(`window size ${w} exceeds cap ${MAX_WINDOW_SIZE}`);
         }
-        // Informational: we ack per delivered batch rather than waiting for the
-        // full window, which is legal (Logstash sends partial acks for exactly
-        // this reason) and keeps a slow pipeline from tripping the client's
-        // ack timeout.
-        ctx.windowSize = w;
+        // A window frame delimits a batch. Everything that follows belongs to a
+        // NEW ack unit (see ParsedBatch). We may still ack it in pieces — a
+        // partial ack is legal and is exactly how Logstash keeps a slow pipeline
+        // from tripping the client's ack timeout — but we never merge it with the
+        // previous window.
+        ctx.current = { events: [], window: w, version: ver };
+        ctx.batches.push(ctx.current);
         beatsStats.framesParsed++;
         off = body + 4;
         break;
@@ -355,7 +390,7 @@ function parseFrames(buf: Buffer, ctx: ParseCtx, nested: boolean): number {
           break frames;
         }
         const raw = buf.toString("utf8", body + 8, body + 8 + jlen);
-        ctx.events.push({ seq, doc: jsonToDoc(raw) });
+        pushEvent(ctx, { seq, doc: jsonToDoc(raw) });
         beatsStats.framesParsed++;
         off = body + 8 + jlen;
         break;
@@ -367,7 +402,7 @@ function parseFrames(buf: Buffer, ctx: ParseCtx, nested: boolean): number {
           if (nested) throw new BeatsProtocolError("truncated 'D' frame inside a compressed payload");
           break frames;
         }
-        ctx.events.push({ seq: parsed.seq, doc: parsed.doc });
+        pushEvent(ctx, { seq: parsed.seq, doc: parsed.doc });
         beatsStats.framesParsed++;
         off = parsed.end;
         break;
@@ -391,7 +426,7 @@ function parseFrames(buf: Buffer, ctx: ParseCtx, nested: boolean): number {
         );
     }
 
-    if (ctx.events.length > MAX_EVENTS_PER_PARSE) {
+    if (ctx.totalEvents > MAX_EVENTS_PER_PARSE) {
       throw new BeatsProtocolError(
         `frame stream produced more than ${MAX_EVENTS_PER_PARSE} events in one parse round`,
       );
@@ -761,8 +796,11 @@ export function beatsDocToLog(doc: Record<string, unknown>, peerIp: string): Ing
 interface ConnState {
   peerIp: string;
   buf: Buffer;
-  pending: PendingEvent[];
+  /** FIFO of window-delimited batches awaiting delivery; each gets its own ACK. */
+  queue: ParsedBatch[];
   version: number;
+  /** Last window size the peer announced — diagnostics only; the authoritative
+   *  ack unit is ParsedBatch, not this. */
   windowSize: number;
   flushing: boolean;
   closed: boolean;
@@ -802,11 +840,12 @@ function releaseIpSlot(ip: string): void {
  * DB outage into permanent, invisible data loss, because Filebeat's registry has
  * already moved past the file offset by then.
  */
-async function deliverBatch(st: ConnState, socket: net.Socket, batch: PendingEvent[]): Promise<void> {
-  if (batch.length === 0) return;
+async function deliverBatch(st: ConnState, socket: net.Socket, batch: ParsedBatch): Promise<void> {
+  const events = batch.events;
+  if (events.length === 0) return;
 
   if (!st.tenantId) {
-    const id = await resolveIdentity(st.peerIp, batch[0].doc);
+    const id = await resolveIdentity(st.peerIp, events[0].doc);
     if (!id) {
       beatsStats.authFailures++;
       st.closed = true;
@@ -819,9 +858,9 @@ async function deliverBatch(st: ConnState, socket: net.Socket, batch: PendingEve
   }
 
   let maxSeq = 0;
-  const logs: IngestableLog[] = new Array(batch.length);
-  for (let i = 0; i < batch.length; i++) {
-    const e = batch[i];
+  const logs: IngestableLog[] = new Array(events.length);
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i];
     if (e.seq > maxSeq) maxSeq = e.seq;
     logs[i] = beatsDocToLog(e.doc, st.peerIp);
   }
@@ -841,7 +880,9 @@ async function deliverBatch(st: ConnState, socket: net.Socket, batch: PendingEve
   beatsStats.lastEventAt = new Date().toISOString();
   // Everything above resolved: the batch is in the pipeline (gated, enqueued to
   // the batch writer or the durable ingest queue). NOW the shipper may advance.
-  writeAck(socket, st.version, maxSeq);
+  // The ack carries THIS window's highest sequence and this window's version
+  // byte — never a value merged across windows.
+  writeAck(socket, batch.version, maxSeq);
 }
 
 /**
@@ -854,14 +895,16 @@ async function deliverBatch(st: ConnState, socket: net.Socket, batch: PendingEve
  * protocol is designed to let us do.
  */
 function scheduleFlush(st: ConnState, socket: net.Socket): void {
-  if (st.flushing || st.closed || st.pending.length === 0) return;
+  if (st.flushing || st.closed || st.queue.length === 0) return;
   st.flushing = true;
   socket.pause();
   void (async () => {
     try {
-      while (st.pending.length > 0 && !st.closed) {
-        const batch = st.pending;
-        st.pending = [];
+      // Strictly one batch at a time, in arrival order: the client matches ACKs
+      // to outstanding windows positionally, so delivering (and acking) out of
+      // order would credit the wrong batch.
+      while (st.queue.length > 0 && !st.closed) {
+        const batch = st.queue.shift()!;
         await deliverBatch(st, socket, batch);
       }
     } catch (err: any) {
@@ -872,7 +915,7 @@ function scheduleFlush(st: ConnState, socket: net.Socket): void {
         { stack: err?.stack },
       );
       st.closed = true;
-      st.pending = [];
+      st.queue = [];
       socket.destroy();
     } finally {
       st.flushing = false;
@@ -898,7 +941,7 @@ function handleConnection(socket: net.Socket): void {
   const st: ConnState = {
     peerIp,
     buf: EMPTY_BUFFER,
-    pending: [],
+    queue: [],
     version: VER_2,
     windowSize: 0,
     flushing: false,
@@ -911,7 +954,10 @@ function handleConnection(socket: net.Socket): void {
   socket.setNoDelay(true);
   socket.setKeepAlive(true, 30_000);
   socket.setTimeout(IDLE_TIMEOUT_MS, () => {
-    log.debug(`[Beats] idle timeout for ${peerIp} — closing (shipper will reconnect)`);
+    log.debug(
+      `[Beats] idle timeout for ${peerIp} after ${IDLE_TIMEOUT_MS}ms (last window ${st.windowSize}) — ` +
+        `closing; the shipper will reconnect`,
+    );
     st.closed = true;
     socket.destroy();
   });
@@ -935,12 +981,18 @@ function handleConnection(socket: net.Socket): void {
       return;
     }
 
-    // Parse into a FRESH array rather than straight into st.pending: the flusher
-    // swaps st.pending out from under us on every batch, and the per-round event
-    // cap (MAX_EVENTS_PER_PARSE) is only meaningful against what THIS round
-    // produced. On a protocol error the round's events are discarded unacked —
-    // no loss, the shipper still owns them.
-    const ctx: ParseCtx = { events: [], version: st.version, windowSize: st.windowSize, depth: 0 };
+    // Parse into a FRESH context rather than straight into the delivery queue:
+    // the flusher shifts batches out from under us, and the per-round event cap
+    // (MAX_EVENTS_PER_PARSE) is only meaningful against what THIS round produced.
+    // On a protocol error the round's events are discarded unacked — no loss, the
+    // shipper still owns them.
+    //
+    // A window split across two TCP reads yields two batches here. That is
+    // correct: the first is acked with the highest seq we actually processed (a
+    // partial ack, which every lumberjack client handles), the second with the
+    // rest. What must never happen is the reverse — two windows collapsed into
+    // one ack — which is why 'W' always opens a new batch.
+    const ctx: ParseCtx = { batches: [], current: null, totalEvents: 0, version: st.version, depth: 0 };
     let consumed = 0;
     try {
       consumed = parseFrames(st.buf, ctx, false);
@@ -952,7 +1004,7 @@ function handleConnection(socket: net.Socket): void {
       return;
     }
     st.version = ctx.version;
-    st.windowSize = ctx.windowSize;
+    if (ctx.current) st.windowSize = ctx.current.window;
 
     // COPY the unconsumed tail instead of holding a subarray view: a view keeps
     // the entire (up to 24 MB) assembly buffer alive for the sake of a few
@@ -961,11 +1013,12 @@ function handleConnection(socket: net.Socket): void {
     if (consumed >= st.buf.length) st.buf = EMPTY_BUFFER;
     else if (consumed > 0) st.buf = Buffer.from(st.buf.subarray(consumed));
 
-    if (ctx.events.length > 0) {
-      beatsStats.eventsReceived += ctx.events.length;
-      st.eventsIn += ctx.events.length;
-      if (st.pending.length === 0) st.pending = ctx.events;
-      else for (const e of ctx.events) st.pending.push(e);
+    if (ctx.totalEvents > 0) {
+      beatsStats.eventsReceived += ctx.totalEvents;
+      st.eventsIn += ctx.totalEvents;
+      for (const b of ctx.batches) {
+        if (b.events.length > 0) st.queue.push(b);
+      }
     }
 
     scheduleFlush(st, socket);
@@ -980,10 +1033,12 @@ function handleConnection(socket: net.Socket): void {
 
   socket.on("close", () => {
     st.closed = true;
-    // Anything still pending was never acked, so the shipper still owns it.
-    if (st.pending.length > 0) {
-      log.debug(`[Beats] ${peerIp} disconnected with ${st.pending.length} unacked event(s) — shipper will replay them`);
-      st.pending = [];
+    // Anything still queued was never acked, so the shipper still owns it and
+    // will replay it on reconnect. Dropping it here loses nothing.
+    if (st.queue.length > 0) {
+      const unacked = st.queue.reduce((n, b) => n + b.events.length, 0);
+      log.debug(`[Beats] ${peerIp} disconnected with ${unacked} unacked event(s) — shipper will replay them`);
+      st.queue = [];
     }
     _sockets.delete(socket);
     releaseIpSlot(peerIp);
@@ -1134,10 +1189,17 @@ export async function stopBeatsReceiver(): Promise<void> {
 /** Parse a raw frame buffer the way a connection would. Exported for tests and
  *  for the /api/beats/decode diagnostic an operator can use to prove a shipper's
  *  frames are well-formed without standing up a listener. */
-export function _parseFramesForTest(buf: Buffer): { events: PendingEvent[]; consumed: number; version: number; windowSize: number } {
-  const ctx: ParseCtx = { events: [], version: VER_2, windowSize: 0, depth: 0 };
+export function _parseFramesForTest(buf: Buffer): {
+  events: PendingEvent[];
+  batches: ParsedBatch[];
+  consumed: number;
+  version: number;
+  windowSize: number;
+} {
+  const ctx: ParseCtx = { batches: [], current: null, totalEvents: 0, version: VER_2, depth: 0 };
   const consumed = parseFrames(buf, ctx, false);
-  return { events: ctx.events, consumed, version: ctx.version, windowSize: ctx.windowSize };
+  const events = ctx.batches.flatMap((b) => b.events);
+  return { events, batches: ctx.batches, consumed, version: ctx.version, windowSize: ctx.current?.window ?? 0 };
 }
 
 /** Build the 6-byte ack frame (test helper — the exact bytes libbeat expects). */

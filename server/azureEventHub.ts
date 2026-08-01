@@ -53,6 +53,7 @@ import { db, pool } from "./db";
 import { createChildLogger } from "./logger";
 import { encryptField, decryptField, isEncrypted } from "./security";
 import { guardedFetch, isPublicFetchUrlSafe } from "./lib/ssrfGuard";
+import { batchLogWriter } from "./batchLogWriter";
 import { processIngestedLogs, type IngestableLog } from "./routes";
 
 const log = createChildLogger("azure-ingest");
@@ -600,13 +601,19 @@ export async function updateAzureCollector(
 
 export async function deleteAzureCollector(id: string, tenantId?: string): Promise<boolean> {
   await ensureAzureSchema();
-  await stopOne(id);
+  // Delete FIRST, stop only on a row that was actually ours. Stopping before the
+  // tenant-scoped DELETE made the id alone sufficient to halt ingestion: an admin of
+  // tenant A calling DELETE with tenant B's collector id got an honest 404 back while
+  // B's Event Hub consumer / blob poller was already torn down in-process — a
+  // cross-tenant ingest kill that no audit log would attribute to A.
   const rows = await db.execute(
     tenantId
       ? sql`DELETE FROM azure_collectors WHERE id = ${id} AND tenant_id = ${tenantId} RETURNING id`
       : sql`DELETE FROM azure_collectors WHERE id = ${id} RETURNING id`,
   );
-  return rowsOf(rows).length > 0;
+  if (rowsOf(rows).length === 0) return false;
+  await stopOne(id);
+  return true;
 }
 
 // ── Stats / error persistence ─────────────────────────────────────────────────
@@ -727,11 +734,16 @@ function coerceIp(v: unknown): string | undefined {
   if (typeof v !== "string") return undefined;
   let s = v.trim();
   if (!s) return undefined;
+  // Bound the input before any pattern work — callerIpAddress is producer-supplied.
+  if (s.length > 256) return undefined;
+  // Multi-value forwarded chains ("1.2.3.4, 5.6.7.8") — take the client. This runs
+  // BEFORE the port strip: Front Door/App Gateway emit "1.2.3.4:52341, 5.6.7.8", and
+  // stripping the port first fails to match (the regex is anchored to end-of-string),
+  // so the whole chain fell through and the event was stored with NO source IP.
+  if (s.includes(",")) s = s.split(",")[0].trim();
   // callerIpAddress on some categories (Key Vault, Front Door) is "1.2.3.4:52341".
   const m = /^((?:\d{1,3}\.){3}\d{1,3}):\d{1,5}$/.exec(s);
   if (m) s = m[1];
-  // Multi-value forwarded chains ("1.2.3.4, 5.6.7.8") — take the client.
-  if (s.includes(",")) s = s.split(",")[0].trim();
   if (s.length > 45) return undefined;
   if (IPV4_RE.test(s)) return s.split(".").every((o) => Number(o) <= 255) ? s : undefined;
   if (s.includes(":") && IPV6_RE.test(s)) return s;
@@ -898,57 +910,83 @@ export function azureRecordToLog(
  * it lands in the SIEM as a log rather than vanishing. Silently dropping data an
  * operator believes is being ingested is the failure mode this project refuses.
  */
-export function decodeAzurePayload(text: string): Array<Record<string, any> | { __raw: string }> {
+export type AzureDecoded =
+  | { kind: "record"; rec: Record<string, any> }
+  | { kind: "raw"; text: string };
+
+/**
+ * Nesting budget for the envelope/array unwrap. Azure's real shape is at most
+ * `{"records":[…]}` (depth 2), but the payload is producer-controlled — anyone with
+ * send rights on the hub can post `[[[[…]]]]` or a self-similar `{"records":[{"records":…`.
+ * An unbounded recursive unwrap on that overflows the call stack, and the resulting
+ * RangeError escapes `decodeAzurePayload` — which in blob mode is called outside the
+ * per-record try, so one hostile blob would fail its poll on every cycle forever.
+ */
+const MAX_DECODE_DEPTH = 32;
+
+export function decodeAzurePayload(text: string): AzureDecoded[] {
   const s = text.trim();
   if (!s) return [];
-  const out: Array<Record<string, any> | { __raw: string }> = [];
+  const out: AzureDecoded[] = [];
 
-  const push = (v: any) => {
+  const push = (v: any, depth: number) => {
     if (v == null) return;
-    if (Array.isArray(v)) { for (const item of v) push(item); return; }
-    if (typeof v === "object") {
-      // The Azure Monitor envelope. `records` is always an array when present.
-      if (Array.isArray((v as any).records)) { for (const r of (v as any).records) push(r); return; }
-      out.push(v as Record<string, any>);
+    if (depth > MAX_DECODE_DEPTH) {
+      // Keep the data rather than dropping it: stringify what is left and store it
+      // as a raw line so the operator can still see (and alert on) the payload.
+      let t: string;
+      try { t = JSON.stringify(v); } catch { t = String(v); }
+      out.push({ kind: "raw", text: t.slice(0, MAX_JSON_MESSAGE_CHARS) });
       return;
     }
-    out.push({ __raw: String(v) });
+    if (Array.isArray(v)) { for (const item of v) push(item, depth + 1); return; }
+    if (typeof v === "object") {
+      // The Azure Monitor envelope. `records` is always an array when present.
+      if (Array.isArray((v as any).records)) { for (const r of (v as any).records) push(r, depth + 1); return; }
+      out.push({ kind: "record", rec: v as Record<string, any> });
+      return;
+    }
+    out.push({ kind: "raw", text: String(v) });
   };
 
   try {
-    push(JSON.parse(s));
+    push(JSON.parse(s), 0);
     return out;
   } catch { /* not one JSON document — fall through to NDJSON */ }
 
   for (const line of s.split(/\r?\n/)) {
     const t = line.trim();
     if (!t) continue;
-    try { push(JSON.parse(t)); }
-    catch { out.push({ __raw: t }); }
+    try { push(JSON.parse(t), 0); }
+    catch { out.push({ kind: "raw", text: t }); }
   }
   return out;
 }
 
 function recordsToLogs(
-  records: Array<Record<string, any> | { __raw: string }>,
+  records: AzureDecoded[],
   sourceToken: string,
 ): IngestableLog[] {
   const logs: IngestableLog[] = [];
-  for (const rec of records) {
+  for (const item of records) {
     try {
-      if (rec && typeof rec === "object" && typeof (rec as any).__raw === "string") {
-        const raw = (rec as any).__raw as string;
+      // The raw/record distinction is carried by an OUT-OF-BAND wrapper, never by a
+      // key on the parsed object. An earlier shape tagged raw lines with an in-band
+      // `__raw` property, which any producer with send rights on the hub could set:
+      // posting {"__raw":"<forged line>"} made the module discard the real record and
+      // ingest attacker-chosen text as an unstructured event.
+      if (item.kind === "raw") {
         logs.push({
           timestamp: new Date(),
           source: sourceToken,
           level: "info",
           category: "AzureRaw",
-          message: raw.slice(0, MAX_JSON_MESSAGE_CHARS),
-          rawPayload: { raw },
+          message: item.text.slice(0, MAX_JSON_MESSAGE_CHARS),
+          rawPayload: { raw: item.text },
         });
         continue;
       }
-      logs.push(azureRecordToLog(rec as Record<string, any>, sourceToken));
+      logs.push(azureRecordToLog(item.rec, sourceToken));
     } catch (err: any) {
       // A single hostile/odd record must never abort the surrounding batch —
       // that would wedge an Event Hub partition or a blob offset forever.
@@ -956,6 +994,54 @@ function recordsToLogs(
     }
   }
   return logs;
+}
+
+// ── Ingest hand-off ───────────────────────────────────────────────────────────
+
+/**
+ * Push one chunk into the pipeline and report WHY anything was not stored.
+ *
+ * This exists because `processIngestedLogs().dropped` conflates two outcomes that
+ * demand OPPOSITE cursor decisions, and getting that wrong is not a cosmetic bug —
+ * it permanently wedges ingestion:
+ *
+ *   • **policy-filtered** — logGate returned `action:'drop'` (noise-pattern,
+ *     tenant drop rule, low security score, dedup window, per-source rate limit).
+ *     The event was consumed and DELIBERATELY discarded. It will be discarded
+ *     identically on every future delivery, forever.
+ *   • **writer-shed** — the gate said store, but batchLogWriter's lane was full and
+ *     the durable spool was off/full, so the row was lost. This is transient
+ *     backpressure and the cursor MUST be held so the event is re-delivered.
+ *
+ * Treating the first case as backpressure (which is what a bare `dropped > 0` test
+ * does) is catastrophic here, because unlike a time-window poller this module holds
+ * *positional* cursors: a Kafka offset and a per-blob byte offset. Azure Monitor
+ * archives are dominated by low-score/duplicate records, so essentially every batch
+ * contains at least one gate drop — the offset would never resolve, kafkajs would
+ * re-fetch the identical window forever, and the ACCEPTED events in it would be
+ * re-inserted on every pass. That is a permanent ingest stall plus an unbounded
+ * duplicate storm, presented to the operator as a healthy, running collector.
+ *
+ * batchLogWriter.getStats().totalDropped is incremented ONLY on a real capacity
+ * drop (enqueue() with no spool, or a flush overflow that could not spill), so the
+ * delta across the call is a sound writer-shed signal. It is a process-wide counter
+ * shared with the other ingest surfaces, so a concurrent syslog/HEC shed can be
+ * misattributed to us — that direction is safe (we hold and re-read, producing
+ * duplicates), and the reverse can never happen: if OUR rows were shed the counter
+ * definitely moved. Clamping to `r.dropped` keeps another surface's burst from
+ * inflating our shed count past the events we actually submitted.
+ */
+async function ingestChunk(
+  logs: IngestableLog[],
+  tenantId: string,
+  ingestSource: string,
+): Promise<{ accepted: number; filtered: number; shed: number }> {
+  if (logs.length === 0) return { accepted: 0, filtered: 0, shed: 0 };
+  const before = batchLogWriter.getStats().totalDropped;
+  const r = await processIngestedLogs(logs, tenantId, randomUUID(), ingestSource);
+  const after = batchLogWriter.getStats().totalDropped;
+  const shed = Math.max(0, Math.min(r.dropped, after - before));
+  return { accepted: r.accepted, filtered: r.dropped - shed, shed };
 }
 
 // ── Mode A: Event Hub over the Kafka endpoint ─────────────────────────────────
@@ -971,7 +1057,20 @@ const _consumers = new Map<string, EventHubRuntime>();
 const _blobTimers = new Map<string, NodeJS.Timeout>();
 const _failureCounts = new Map<string, number>();
 const _inFlight = new Set<string>();
+/** True between startAzureCollectors() and stopAzureCollectors() — gates SCHEDULING. */
 let _running = false;
+/**
+ * True only while a graceful shutdown is draining. Kept separate from `_running`
+ * because the two answer different questions and conflating them produced a false
+ * success: pollAzureBlobCollector's per-blob loop used to break on `!_running`, so a
+ * manual `POST /api/azure-collectors/:id/poll` issued while the background engine was
+ * not started (the routes registered but startAzureCollectors() not yet wired in, or
+ * simply not reached yet at boot) skipped EVERY blob and returned
+ * `{ok:true, ingested:0, "Read 0 blob(s)"}` — telling the operator the container was
+ * empty when it had never been looked at. An operator-requested poll must run on its
+ * own merits; only an actual shutdown may cut it short.
+ */
+let _shuttingDown = false;
 
 function backoffFor(id: string): number {
   const failures = (_failureCounts.get(id) ?? 0) + 1;
@@ -1100,18 +1199,29 @@ async function startEventHubConsumer(c: AzureCollector): Promise<void> {
           if (buf.length === 0) return true;
           const chunk = buf;
           buf = [];
-          const result = await processIngestedLogs(chunk, c.tenantId, randomUUID(), "azure_eventhub");
+          const result = await ingestChunk(chunk, c.tenantId, "azure_eventhub");
           bumpEvents(c.id, result.accepted);
-          if (result.dropped > 0) {
-            // Backpressure shed part of this chunk. Do NOT resolve — leaving the offsets
-            // unresolved means kafkajs re-fetches from the last resolved offset, so the
-            // shed events are re-delivered instead of silently lost. Duplicates on
-            // re-delivery are always preferable to losing a real security event.
+          if (result.shed > 0) {
+            // Real backpressure. Do NOT resolve — leaving the offsets unresolved means
+            // kafkajs re-fetches from the last resolved offset, so the shed events are
+            // re-delivered instead of silently lost. Duplicates on re-delivery are
+            // always preferable to losing a real security event.
             log.warn(
-              `[azure] ${c.name}: ${result.dropped}/${chunk.length} events shed by ingest backpressure — `
+              `[azure] ${c.name}: ${result.shed}/${chunk.length} events shed by ingest backpressure — `
               + `holding Kafka offsets for re-delivery (no data loss)`,
             );
             return false;
+          }
+          if (result.filtered > 0) {
+            // The gate deliberately discarded these (noise/dedup/low-score/rate/tenant
+            // rule). They were consumed, not lost, and re-delivering them would produce
+            // the identical verdict — so the offset MUST advance. Holding here would
+            // wedge the partition permanently; debug, not warn, because this is the
+            // normal steady state for Azure Monitor traffic.
+            log.debug(
+              `[azure] ${c.name}: ${result.filtered}/${chunk.length} events filtered by the log gate `
+              + `(policy drop, not backpressure) — offsets advance`,
+            );
           }
           return true;
         };
@@ -1198,18 +1308,53 @@ interface BlobCursorState {
   blobs: Record<string, BlobWatermark>;
 }
 
+/**
+ * The watermark map is keyed by BLOB NAME, which is attacker-/operator-supplied text
+ * from the container listing — so it must never be a normal `{}`. Two concrete
+ * failures on a prototype-bearing object, both silent:
+ *   • a blob named `toString` (or `constructor`, `valueOf`, …) makes the
+ *     `state.blobs[name]` lookup return an inherited FUNCTION, which reads as "already
+ *     watermarked at offset undefined" — the candidate filter's `contentLength >
+ *     known.offset` is then NaN-false and that blob is never ingested at all;
+ *   • a blob named `__proto__` turns `state.blobs[name] = watermark` into a
+ *     setPrototypeOf call, so the watermark is not stored (and vanishes from
+ *     JSON.stringify), re-reading that blob from byte 0 on every poll forever.
+ * A null-prototype map has neither behavior.
+ */
+function emptyBlobMap(): Record<string, BlobWatermark> {
+  return Object.create(null) as Record<string, BlobWatermark>;
+}
+
 function parseBlobCursor(raw: string | null): BlobCursorState {
-  if (!raw) return { v: 1, blobs: {} };
+  if (!raw) return { v: 1, blobs: emptyBlobMap() };
   try {
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === "object" && parsed.blobs && typeof parsed.blobs === "object") {
-      return { v: 1, blobs: parsed.blobs as Record<string, BlobWatermark> };
+      // Coerce every field rather than trusting the round-tripped JSON. A watermark
+      // whose `offset` came back as a string/null/NaN (a hand-edited column, a
+      // truncated TEXT write, an older build's shape) propagates straight into
+      // `x-ms-range: bytes=NaN-NaN`, which Azure answers with 400 — and the per-blob
+      // catch in pollAzureBlobCollector then retries that same blob on every poll,
+      // forever, while the operator sees only a repeating warn line.
+      const clean = emptyBlobMap();
+      for (const [name, w] of Object.entries(parsed.blobs as Record<string, any>)) {
+        if (!name || !w || typeof w !== "object") continue;
+        const offset = Number((w as any).offset);
+        if (!Number.isFinite(offset) || offset < 0) continue;
+        clean[name] = {
+          offset: Math.floor(offset),
+          etag: typeof (w as any).etag === "string" ? (w as any).etag : "",
+          lastModified: typeof (w as any).lastModified === "string" ? (w as any).lastModified : "",
+          seenAt: typeof (w as any).seenAt === "string" ? (w as any).seenAt : new Date().toISOString(),
+        };
+      }
+      return { v: 1, blobs: clean };
     }
   } catch { /* fall through */ }
   // Do not fail silently: a corrupted cursor means the next poll re-reads blobs from
   // byte 0 (duplicates), which the operator needs to know about.
   log.warn("[azure] blob cursor was unreadable — restarting watermarks from the start of each in-window blob");
-  return { v: 1, blobs: {} };
+  return { v: 1, blobs: emptyBlobMap() };
 }
 
 /**
@@ -1221,7 +1366,9 @@ function pruneBlobCursor(state: BlobCursorState): BlobCursorState {
   const entries = Object.entries(state.blobs);
   if (entries.length <= MAX_TRACKED_BLOBS) return state;
   entries.sort((a, b) => Date.parse(b[1].seenAt ?? "") - Date.parse(a[1].seenAt ?? ""));
-  return { v: 1, blobs: Object.fromEntries(entries.slice(0, MAX_TRACKED_BLOBS)) };
+  const kept = emptyBlobMap();
+  for (const [name, w] of entries.slice(0, MAX_TRACKED_BLOBS)) kept[name] = w;
+  return { v: 1, blobs: kept };
 }
 
 interface BlobListEntry {
@@ -1233,8 +1380,15 @@ interface BlobListEntry {
 
 function xmlDecode(s: string): string {
   return s.replace(/&(?:amp|lt|gt|quot|apos|#(\d+)|#x([0-9a-fA-F]+));/g, (m, dec, hex) => {
-    if (dec) return String.fromCodePoint(Number(dec));
-    if (hex) return String.fromCodePoint(parseInt(hex, 16));
+    // String.fromCodePoint THROWS RangeError on anything outside 0..0x10FFFF (and on
+    // a surrogate half), so an entity like `&#99999999;` in a blob name would abort
+    // parseBlobListXml, which aborts listContainerBlobs, which fails the ENTIRE poll —
+    // one malformed name would stop every blob in the container from being ingested.
+    // Leave an out-of-range entity as literal text instead.
+    const cp = dec ? Number(dec) : hex ? parseInt(hex, 16) : NaN;
+    if (Number.isFinite(cp)) {
+      return cp >= 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(cp) : m;
+    }
     return { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&apos;": "'" }[m] ?? m;
   });
 }
@@ -1479,6 +1633,29 @@ async function ingestBlobTail(
     const body = (await res.text().catch(() => "")).slice(0, 300);
     throw new Error(`Get Blob ${entry.name} failed: HTTP ${res.status} ${res.statusText} ${body}`);
   }
+
+  // The whole watermark scheme assumes the body we just received starts at exactly
+  // `start`. If the service (or an interposed proxy/CDN) ignores x-ms-range and
+  // answers 200 with the WHOLE blob, the bytes are silently misattributed: we would
+  // store the blob's head again and then advance the watermark to `start + wholeLen`,
+  // skipping everything past it. That is simultaneous duplication AND permanent loss,
+  // and it is invisible — so verify the framing instead of assuming it.
+  if (start > 0) {
+    if (res.status !== 206) {
+      throw new Error(
+        `Get Blob ${entry.name}: asked for bytes ${start}-${end} but the service answered HTTP ${res.status} `
+        + `(expected 206 Partial Content) — refusing to attribute a full-blob body to byte ${start}`,
+      );
+    }
+    // `Content-Range: bytes <first>-<last>/<total>` — the first byte MUST be our start.
+    const cr = res.headers.get("content-range") ?? "";
+    const m = /bytes\s+(\d+)-(\d+)\//i.exec(cr);
+    if (!m) throw new Error(`Get Blob ${entry.name}: 206 without a parseable Content-Range ("${cr.slice(0, 80)}")`);
+    if (Number(m[1]) !== start) {
+      throw new Error(`Get Blob ${entry.name}: Content-Range starts at ${m[1]}, expected ${start} — offset would desynchronize`);
+    }
+  }
+
   const buf = Buffer.from(await res.arrayBuffer());
   if (buf.length === 0) return null;
 
@@ -1486,7 +1663,11 @@ async function ingestBlobTail(
   // the content is UTF-8, so advancing by string length would desynchronize on any
   // non-ASCII record (Azure resource names and user principals routinely are).
   const lastNewline = buf.lastIndexOf(0x0a);
-  const isLastChunk = end + 1 >= entry.contentLength;
+  // Derived from the bytes ACTUALLY received, not from the range we requested: a
+  // short read (connection reset mid-body, a proxy truncating) would otherwise look
+  // like "we hold the blob's final byte" and let the settled-blob branch below treat
+  // a half-written record as a complete one.
+  const isLastChunk = start + buf.length >= entry.contentLength;
   const settled = entry.lastModified
     ? Date.now() - Date.parse(entry.lastModified) > BLOB_SETTLED_MS
     : false;
@@ -1515,16 +1696,22 @@ async function ingestBlobTail(
 
   const logs = recordsToLogs(decodeAzurePayload(text), "azure_monitor");
   let ingested = 0;
+  let filtered = 0;
   let acceptedBytes = 0;
   for (let i = 0; i < logs.length; i += MAX_LOGS_PER_FLUSH) {
     const chunk = logs.slice(i, i + MAX_LOGS_PER_FLUSH);
-    const result = await processIngestedLogs(chunk, c.tenantId, randomUUID(), "azure_blob");
+    const result = await ingestChunk(chunk, c.tenantId, "azure_blob");
     ingested += result.accepted;
-    if (result.dropped > 0) {
+    filtered += result.filtered;
+    if (result.shed > 0) {
       // Hold the offset at the last fully-accepted position. Re-reading the tail next
       // cycle re-delivers some already-stored events; losing them does not come back.
+      // NOTE this tests `shed`, not the raw dropped count: a gate policy drop is a
+      // permanent, deterministic verdict, so holding the byte offset for one would
+      // re-read the same tail on EVERY poll forever — the blob would never advance
+      // and its accepted records would be re-inserted each cycle (see ingestChunk).
       log.warn(
-        `[azure] ${c.name}: ${result.dropped} events shed by ingest backpressure while reading ${entry.name} — `
+        `[azure] ${c.name}: ${result.shed} events shed by ingest backpressure while reading ${entry.name} — `
         + `holding the blob offset for re-read (no data loss)`,
       );
       acceptedBytes = 0; // conservative: re-read the whole chunk window next cycle
@@ -1533,6 +1720,9 @@ async function ingestBlobTail(
     acceptedBytes = consumableBytes;
   }
   if (logs.length === 0) acceptedBytes = consumableBytes; // whitespace-only tail
+  if (filtered > 0) {
+    log.debug(`[azure] ${c.name}: ${filtered} record(s) in ${entry.name} filtered by the log gate — offset advances`);
+  }
 
   if (acceptedBytes === 0) return null;
 
@@ -1578,8 +1768,13 @@ export async function pollAzureBlobCollector(c: AzureCollector): Promise<{ inges
 
   let ingested = 0;
   let blobsRead = 0;
+  let aborted = false;
   for (const entry of candidates) {
-    if (!_running) break;
+    // Cooperate with a graceful shutdown ONLY. Gating this on the engine's running
+    // flag silently zeroed every operator-triggered poll whenever the background
+    // engine was not up (see _shuttingDown) — a poll that examined nothing reported
+    // itself as a successful poll that found nothing.
+    if (_shuttingDown) { aborted = true; break; }
     try {
       const res = await ingestBlobTail(c, ctx, entry, state.blobs[entry.name]);
       if (res) {
