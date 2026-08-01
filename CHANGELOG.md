@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.744.0] - 2026-08-01
+
+Identity-provider round. Three defects of the same kind: the field that distinguishes a failure from a success, or names the other party in the event, was being dropped.
+
+### Fixed
+
+- **A failed Azure AD sign-in was indistinguishable from a successful one** (`server/logParsers.ts`). `resultType` is a NUMERIC error-code string for sign-in records — `"0"` is success, `"50126"` is a bad password — but the parser compared it against the literal word `"Failure"`, which never matches. Every sign-in came out `info` / category `SignInLogs` / action `"Sign-in activity"`, so password-spray and brute-force content had nothing to key on. `properties.status.errorCode` is the same trap in numeric form, with the extra edge that `0` is falsy — a naive truthiness check calls a SUCCESS a failure — so it is now compared explicitly.
+
+- **The dedicated Azure sign-in parser never ran** (`server/logParsers.ts`). `parseAzureADSignIn` reads the sign-in semantics properly (FAILED/OK verb, failure reason, risk level), but it is defined later in the file and `parseJSON` dispatches in source order, so `parseAzureLog` claimed every `SignInLogs` record first — the same shadowing class as the Windows round. Sign-in categories are now handed over, falling through if the specialist declines. A failed sign-in goes from `info` / `"Sign-in activity"` to `error` / `authentication` / `"FAILED sign-in: … (Invalid username or password) risk=high"`.
+
+- **Okta discarded the target user** (`server/logParsers.ts`). `target[]` was read only for an `AppInstance` displayName, so the target USER was thrown away — the entire signal for the admin-acting-on-someone-else events. A `user.mfa.factor.deactivate` naming a victim is MFA removal, and the record arrived carrying only the actor, so a rule could not tell whose MFA was stripped or that a second party existed. Target users are now surfaced and only when they differ from the actor, so a self-service password change does not report itself as a target. The client geo country and the `isProxy` flag are surfaced too — both present in the record, both dropped, both inputs to impossible-travel and anonymiser detection.
+
+- **OneLogin rendered a real record as `" by unknown"`** (`server/logParsers.ts`). The Events API sends a numeric `event_type_id` and puts the human-readable description in `notes`; it does not send an `event_type` string. The message was built from that missing field, so it carried no event and no principal, with `notes` ("Failed authentication") discarded. The message now resolves the code first and falls back through the fields the API actually populates, and `notes` also feeds the warn/info decision.
+
+### Caught before shipping
+
+The first OneLogin fix also widened its gate to accept `user_name` — not a OneLogin-distinctive field; Auth0 carries it too — and OneLogin promptly started claiming Auth0 records. The escaped-key routing block and the coverage ratchet both caught it (auth0 → onelogin, ratchet 2282 → 2281). The gate is unchanged from before; only the message is fixed. Recorded because it is exactly the failure mode a looser gate produces, and the harness earned its keep.
+
+### Testing
+
+- New parser-universe block asserts a failed and a successful Azure sign-in are not identical in level and action, that Okta keeps the target user but does NOT report a self-target, and that OneLogin's `notes` and warn level survive.
+- New invariant **#664**. Two existing invariants moved with the code and assert the new form: the Azure level expression (the guarantee that `obj.level` is passed INTO `normalizeLevel` is unchanged) and the OneLogin `event_type_id` 6 → warn mapping.
+- Gate 1,630 passed / 0 failed; parity 980 claims / 0 mis-claims; ratchet 2,283; `tsc --noEmit` clean.
+
 ## [2.743.0] - 2026-08-01
 
 Two parser rounds on one theme: the field a detection actually keys on was being dropped, or spelled so inconsistently that no rule could match it.
