@@ -367,6 +367,8 @@ interface WorkerStats {
   totalSpooled: number;
   spoolDroppedDiskFull: number;
   spoolBytes: number;
+  /** Non-critical notifications suppressed by the per-tenant fan-out cap. */
+  notifySuppressed: number;
   // Gate stats per worker
   gateTotal: number;
   gateStored: number;
@@ -392,6 +394,7 @@ export interface FleetIngestTotals {
   totalDropped: number;
   totalSpooled: number;
   spoolDroppedDiskFull: number;
+  notifySuppressed: number;
   /** Gauges — summed over FRESH workers only; a silent worker's throughput is not current. */
   eventsPerSecond: number;
   peakEps: number;
@@ -427,7 +430,7 @@ export function aggregateFleetIngest(
     return {
       available: false, workers: 0,
       totalEnqueued: 0, totalWritten: 0, totalDropped: 0,
-      totalSpooled: 0, spoolDroppedDiskFull: 0,
+      totalSpooled: 0, spoolDroppedDiskFull: 0, notifySuppressed: 0,
       eventsPerSecond: 0, peakEps: 0, spoolBytes: 0,
     };
   }
@@ -442,6 +445,7 @@ export function aggregateFleetIngest(
     totalDropped:         sumAll("totalDropped"),
     totalSpooled:         sumAll("totalSpooled"),
     spoolDroppedDiskFull: sumAll("spoolDroppedDiskFull"),
+    notifySuppressed:     sumAll("notifySuppressed"),
     eventsPerSecond:      sumFresh("eps"),
     peakEps:              sumFresh("peakEps"),
     spoolBytes:           sumFresh("spoolBytes"),
@@ -643,6 +647,7 @@ function setupPrimaryMetrics(): void {
         totalSpooled: Number(msg.totalSpooled) || 0,
         spoolDroppedDiskFull: Number(msg.spoolDroppedDiskFull) || 0,
         spoolBytes: Number(msg.spoolBytes) || 0,
+        notifySuppressed: Number(msg.notifySuppressed) || 0,
         memoryMB: msg.memoryMB,
         uptime: msg.uptime,
         lastSeen: Date.now(),
@@ -741,6 +746,7 @@ export function reportWorkerStats(stats: {
   // be assembled from one message. Optional: an older worker in a rolling
   // restart simply contributes 0 rather than making the aggregate undefined.
   totalSpooled?: number; spoolDroppedDiskFull?: number; spoolBytes?: number;
+  notifySuppressed?: number;
 }): void {
   if (!cluster.worker) return; // single-process mode: no IPC needed
   ensureWorkerStatsReceiver(); // start caching the primary's broadcast snapshot

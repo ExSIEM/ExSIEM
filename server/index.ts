@@ -15,7 +15,7 @@ import passport from "passport";
 import { startSyslogServer } from "./syslogServer";
 import { batchLogWriter } from "./batchLogWriter";
 import { aiResourceManager } from "./aiResourceManager";
-import { startRealtimePipeline, ensureRulesLoaded } from "./realtimePipeline";
+import { startRealtimePipeline, ensureRulesLoaded, getNotificationsSuppressed } from "./realtimePipeline";
 import { seedOutOfBoxRules } from "./outOfBoxRules";
 import { seedDefaultGateRules } from "./defaultGateRules";
 import { seedOutOfBoxAgentDetectionRules } from "./outOfBoxAgentRules";
@@ -973,6 +973,7 @@ async function startServer(): Promise<void> {
           totalSpooled:         s.totalSpooled,
           spoolDroppedDiskFull: s.spoolDroppedDiskFull,
           spoolBytes:           s.spoolBytes,
+          notifySuppressed:     getNotificationsSuppressed(),
         });
       } catch {
         // IPC channel closed during teardown — drop this frame (never fatal).

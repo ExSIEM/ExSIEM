@@ -145,6 +145,8 @@ jobs:
         run: npx tsx tests/metrics-fleet-aggregation.test.ts
       - name: 'Cluster-wide rate limiting (a configured limit is not multiplied by the worker count; a client pinned to one worker keeps its full rate; peers are measured not assumed)'
         run: npx tsx tests/cluster-rate-limit.test.ts
+      - name: 'Notification fan-out cap (fleet-wide budget, suppression reported by a timer so a storm that ends is not silent, counter on /metrics)'
+        run: npx tsx tests/notification-cap.test.ts
       - name: Regex prefilter ReDoS (required-literal prefilter is sound + defuses O(n^3) rule-engine backtracking)
         run: npx tsx tests/regex-prefilter-redos.test.ts
       - name: Numeric limit NaN/negative guard (backtest days + list limits clamp before the DB)

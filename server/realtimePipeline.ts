@@ -37,6 +37,7 @@ import { db, pool } from "./db";
 import { correlationRules, alerts, offenses, iocEntries, aiInsights as aiInsightsTable } from "@shared/schema";
 import { eq, and, desc, sql, inArray, or, isNotNull, ne } from "drizzle-orm";
 import { createChildLogger } from "./logger";
+import { ClusterRateLimiter } from "./clusterRateLimiter";
 import { getSuppressionRules, shouldSuppress, recordSuppressionHit } from "./suppressionEngine";
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
 import { recordOffenseLogMappings, drainPendingOffenseMappings } from "./offenseEvidence";
@@ -2541,23 +2542,51 @@ export function startRealtimePipeline(): void {
 // per-tenant/minute budget are suppressed (counted + surfaced once per window).
 // CRITICAL severity ALWAYS bypasses the cap so a real page is never dropped.
 // Default 0 = disabled → byte-for-byte current behavior.
-const _notifyRateWindow = new Map<string, { windowStart: number; count: number; suppressed: number }>();
+// Counting is CLUSTER-WIDE. It used to be a module-level Map, so each of up to
+// CLUSTER_WORKERS workers enforced its own copy of the budget and an operator
+// who capped notifications at 60/min could still be billed for up to 60 x 8 —
+// on the one control whose entire purpose is bounding third-party spend.
+const _notifyLimiter = new ClusterRateLimiter("notify", 60_000);
+
+// Suppression pending a report, and the lifetime total. Both exist because the
+// old code only logged suppressions when the NEXT notification arrived in a
+// LATER window:
+//
+//     if (!w || now - w.windowStart >= 60_000) { if (w.suppressed > 0) warn(...) }
+//
+// So a burst that suppressed 500 messages and then stopped — which is the
+// normal shape of a spray, and precisely the case the cap exists for — was
+// never reported at all. The operator's pages were dropped in silence, and the
+// only record of it was waiting for a notification that never came.
+const _pendingSuppression = new Map<string, number>();
+let _notifySuppressedTotal = 0;
+
+/**
+ * Report and clear pending suppressions. Driven by a TIMER, not by the next
+ * notification, so a storm that ends is still reported. Exported so tests can
+ * drive it without waiting a minute.
+ */
+export function flushNotificationSuppression(): void {
+  if (_pendingSuppression.size === 0) return;
+  const limit = process.env.NOTIFICATION_RATE_LIMIT_PER_MIN || "0";
+  for (const [tenantId, n] of _pendingSuppression) {
+    plog.warn(`Tenant ${tenantId}: ${n} non-critical notification(s) suppressed by NOTIFICATION_RATE_LIMIT_PER_MIN=${limit}`);
+  }
+  _pendingSuppression.clear();
+}
+export const _notifySuppressionTimer = setInterval(flushNotificationSuppression, 60_000).unref();
+
+/** Lifetime suppressed count for this worker (fleet-summed on /metrics). */
+export function getNotificationsSuppressed(): number { return _notifySuppressedTotal; }
+
 function notificationRateExceeded(tenantId: string, severity: string): boolean {
   const limit = parseInt(process.env.NOTIFICATION_RATE_LIMIT_PER_MIN || "0", 10);
   if (!Number.isFinite(limit) || limit <= 0) return false; // disabled (default)
   if (String(severity).toLowerCase() === "critical") return false; // never cap criticals
-  const now = Date.now();
-  const w = _notifyRateWindow.get(tenantId);
-  if (!w || now - w.windowStart >= 60_000) {
-    if (w && w.suppressed > 0) {
-      plog.warn(`Tenant ${tenantId}: ${w.suppressed} non-critical notification(s) suppressed by NOTIFICATION_RATE_LIMIT_PER_MIN=${limit} in the last minute`);
-    }
-    _notifyRateWindow.set(tenantId, { windowStart: now, count: 1, suppressed: 0 });
-    return false;
-  }
-  if (w.count >= limit) { w.suppressed++; return true; }
-  w.count++;
-  return false;
+  if (_notifyLimiter.tryConsume(tenantId, limit, Date.now())) return false;
+  _notifySuppressedTotal++;
+  _pendingSuppression.set(tenantId, (_pendingSuppression.get(tenantId) ?? 0) + 1);
+  return true;
 }
 
 export async function dispatchAlertNotifications(alert: any, tenantId: string): Promise<void> {

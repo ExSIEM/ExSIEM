@@ -24,6 +24,7 @@ import { getDurableAuditWriteFailures } from "../security";
 import { getWorkerRecycles, getFleetIngestTotals } from "../cluster";
 import { trippedBreakerCount } from "../lib/circuitBreaker";
 import { getOtlpExportStats } from "../otlpExporter";
+import { getNotificationsSuppressed } from "../realtimePipeline";
 
 export function metricsEnabled(): boolean {
   return process.env.METRICS_ENABLED === "true";
@@ -115,6 +116,14 @@ export function renderPrometheus(): string {
   out += `exsiem_worker_recycles_total{reason="crash"} ${rc.crash}\n`;
   out += `exsiem_worker_recycles_total{reason="heap_recycle"} ${rc.heapRecycle}\n`;
   out += `exsiem_worker_recycles_total{reason="hang"} ${rc.hangKill}\n`;
+
+  // ── Notification fan-out cap (opt-in, NOTIFICATION_RATE_LIMIT_PER_MIN) ──────
+  // Suppressed notifications used to be visible ONLY as a log line emitted when
+  // the next notification arrived in a later window — so a burst that stopped
+  // was never reported at all. This counter is the durable record.
+  out += line("exsiem_notifications_suppressed_total",
+    "Non-critical notifications suppressed by the per-tenant fan-out cap, node-wide. Non-zero means pages/SMS were withheld.",
+    "counter", fleet.available ? fleet.notifySuppressed : getNotificationsSuppressed());
 
   // ── Outbound circuit breakers (opt-in, OUTBOUND_BREAKER_ENABLED) ─────────────
   // How many per-destination breakers are actively short-circuiting a failing

@@ -9314,7 +9314,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     const s = stripComments(read("server/index.ts"));
     ok(/try \{\s*fn\(\);\s*\} catch/.test(s),
       "index.ts: a leader singleton start that throws synchronously is caught (does not kill the leader worker)");
-    ok(/try \{[\s\S]{0,120}batchLogWriter\.getStats\(\)[\s\S]{0,400}reportWorkerStats\([\s\S]{0,400}\} catch/.test(s),
+    // Bound widened from 400: the reported payload grew (spool counters, the
+    // notification-suppression counter). The STRUCTURE is what matters here —
+    // the call sits inside a try/catch — not how many fields it sends.
+    ok(/try \{[\s\S]{0,120}batchLogWriter\.getStats\(\)[\s\S]{0,400}reportWorkerStats\([\s\S]{0,900}\} catch/.test(s),
       "index.ts: the worker-stats IPC report is guarded (ERR_IPC_CHANNEL_CLOSED can't kill the worker)");
   }
 }
@@ -9741,6 +9744,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const audit = stripComments(read("client/src/pages/security-audit-logs.tsx"));
   ok(/eventsParams\.set\("offset"/.test(audit) && /debouncedSearch/.test(audit) && !/filteredEvents/.test(audit),
     "security-audit-logs.tsx: filtering/searching/paging are server-side (no client-side slice of a capped fetch)");
+}
+
+// ── 644. The notification fan-out cap bounds real spend and never hides ──
+{
+  console.log("\n[644] Notification cap — fleet-wide budget, and suppression is never silent");
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+
+  // Counted per worker, so a 60/min cap on PagerDuty pages / billed SMS was
+  // really up to 60 x CLUSTER_WORKERS.
+  ok(/new ClusterRateLimiter\("notify", 60_000\)/.test(rp) && !/_notifyRateWindow/.test(rp),
+    "realtimePipeline: the notification budget is shared across the fleet, not per worker");
+
+  // The old report only fired when the NEXT notification arrived in a LATER
+  // window, so a burst that suppressed and then stopped was never reported.
+  ok(/setInterval\(flushNotificationSuppression, 60_000\)/.test(rp),
+    "…suppression is reported on a timer, so a storm that ENDS is still reported");
+  ok(!/if \(w && w\.suppressed > 0\)/.test(rp),
+    "…and the report-only-if-it-happens-again branch is gone");
+
+  // A control that withholds pages must be a number, not only a log line.
+  const met = read("server/routes/metrics.ts");
+  ok(/exsiem_notifications_suppressed_total/.test(met) && /fleet\.available \? fleet\.notifySuppressed/.test(met),
+    "/metrics: withheld notifications are a node-wide counter");
+
+  // Both safety properties survive the rewrite.
+  ok(/=== "critical"\) return false/.test(rp),
+    "…CRITICAL still bypasses the cap, so a real page is never withheld for budget");
+  ok(/limit <= 0\) return false/.test(rp),
+    "…and the cap is still default-off");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
