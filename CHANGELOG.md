@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.721.0] - 2026-08-01
+
+### Testing — the cluster work is now verified in a REAL multi-worker cluster (`tests/cluster-rate-live.mjs` NEW)
+
+Everything shipped in 2.710.0–2.719.0 — fleet-aggregated `/metrics`, cluster-wide rate limits, the cadence fixes — was proven against pure models and source-text invariants. None of it had ever executed a real `cluster.fork()` IPC chain, where a wiring mistake (an unstarted timer, a message type the primary never registered, a worker that never reports) would silently restore per-worker behaviour while all 1,500+ static assertions stayed green.
+
+`tests/cluster-rate-live.mjs` runs against a booted production-mode multi-worker server, over fresh kernel-spread connections (`Connection: close` — keep-alive would pin everything to one worker and prove nothing):
+
+- **`/metrics` answers node-wide from every worker**: six consecutive scrapes agree on `exsiem_cluster_workers`, none renders `NaN`.
+- **A per-key API limit is enforced by the fleet**: a fresh key's first burst is bounded by workers × limit (the documented cold-start), and after one sync round-trip the fleet total gates every worker — the second burst must be almost entirely 429s, where per-worker enforcement would admit up to another `limit` on each worker.
+- **A key with no limit is never throttled by accident.**
+
+**Executed against a 3-worker `NODE_ENV=production` cluster on the built `dist`: 9/9.** Phase 1 admitted 60/60 (cold start, bound 90); after 3.5 s of sync, phase 2 admitted **0/60** with 60 explicit 429s — under the pre-2.713.0 per-worker behaviour phase 2 would have admitted ~30 more. The unlimited-key control saw zero 429s across 80 rapid requests.
+
+Not part of the unit CI job (it needs a booted cluster and a database); usage is documented in the file header. Invariant **#652** pins the harness's existence so it cannot be silently deleted. Gate **1573/0**; tsc clean.
+
 ## [2.720.0] - 2026-08-01
 
 ### Fixed — the last unbounded list endpoints, and the API sweep is green

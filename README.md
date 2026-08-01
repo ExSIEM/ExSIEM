@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.720.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.721.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.721.0) — the cluster work now has a live proof, not just a modelled one.** Fleet-aggregated `/metrics`, cluster-wide rate limits and the cadence fixes were all verified by models and source invariants — none had ever executed a real `cluster.fork()` IPC chain, where a single wiring mistake (an unstarted timer, an unregistered message type, a worker that never reports) silently restores per-worker behaviour while 1,500+ static assertions stay green. `tests/cluster-rate-live.mjs` boots nothing and fakes nothing: run against a real production-mode **3-worker** cluster on the built `dist`, over fresh kernel-spread connections, it verified **9/9** — every scrape agrees on `exsiem_cluster_workers 3` with zero NaN; a fresh key's burst stayed inside the documented cold-start bound (60/60, bound 90); after one sync round-trip the fleet total gated every worker (**0/60 admitted, 60 explicit 429s** — per-worker enforcement would have admitted ~30 more); and an unlimited key took 80 rapid requests with zero 429s. Invariant **#652** pins the harness so it can't be silently deleted. Gate **1573/0**; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.719.0) — self-audit: the cluster rate limiter depended on timing its own test never exercised.** The 2.713.0 fix made rate limits fleet-wide, but its test coupled the worker's 1s report timer and the primary's broadcast timer into one atomic step — production decouples them, and three defects hid in the gap. Reports **re-armed the grant** against totals that refreshed only every 10s (share × workers × 10 ≈ 960 admitted per window at limit 100 — nearly the original bug, reintroduced *by* its fix); the broadcast rode the 10s stats timer, so the 1s AI-spend window **never saw a live snapshot** and silently fell back to per-worker counting — the exact bug being fixed, wearing the fix as a disguise; and every window **opened with a hole** where a burst timed into the first sync period got workers × limit through. Now the grant renews only with the snapshot, snapshots ship at report cadence on their own timer, the AI cap uses a sync-servable 10s window (same sustained spend), and a previous window's **measured peer count** splits the fresh headroom at every boundary — totals are never carried across a reset, and a pinned single-worker client keeps its full rate. Measured under the real cadences: 96 admitted at limit 100, where the holes gave 800–960. 52 assertions. New invariant **#650**; gate **1566/0**; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
