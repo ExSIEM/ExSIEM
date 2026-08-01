@@ -1231,7 +1231,10 @@ function numericExtra(c: CloudTrailCollector, key: string, dflt: number, min: nu
 
 interface Sink {
   accepted: number;
+  /** Everything not stored: gate-policy drops PLUS backpressure. Reporting only. */
   dropped: number;
+  /** Backpressure ONLY — the subset that must hold the cursor. */
+  shed: number;
   events: number;
   push(logs: IngestableLog[]): Promise<void>;
 }
@@ -1240,6 +1243,7 @@ function makeSink(c: CloudTrailCollector, batchId: string): Sink {
   const sink: Sink = {
     accepted: 0,
     dropped: 0,
+    shed: 0,
     events: 0,
     async push(logs: IngestableLog[]) {
       for (let i = 0; i < logs.length; i += INGEST_CHUNK) {
@@ -1247,6 +1251,10 @@ function makeSink(c: CloudTrailCollector, batchId: string): Sink {
         const r = await processIngestedLogs(chunk, c.tenantId, batchId, INGEST_SOURCE);
         sink.accepted += r.accepted;
         sink.dropped += r.dropped;
+        // ONLY backpressure counts against the cursor. A gate POLICY drop means
+        // the event was evaluated and judged not worth storing — nothing was
+        // lost, so re-reading the window recovers nothing and costs everything.
+        sink.shed += r.backpressureDropped;
         sink.events += chunk.length;
       }
     },
@@ -1966,20 +1974,30 @@ export async function runCloudTrailPoll(c: CloudTrailCollector): Promise<CloudTr
   // signature or a token cannot leave the process through the API either.
   result.failures = result.failures.map(sanitizeError);
 
-  // Zero-loss cursor gate (identical stance to cloudApiPoller/edrCollectors): if
-  // ingest backpressure shed even one event, hold the ENTIRE cursor and re-read
-  // the same window next cycle. CloudTrail events have no natural idempotency key
-  // downstream, so a re-read produces duplicate rows — always preferable to
-  // permanently losing an audit event that may be the only record of an intrusion.
-  if (sink.dropped > 0) {
+  // Zero-loss cursor gate. cloudApiPoller/edrCollectors pass batchLogWriter's
+  // enqueueMany() drop count here, which is backpressure ONLY — but this poller
+  // goes through processIngestedLogs, whose `dropped` ALSO counts events the gate
+  // deliberately filtered. Passing that conflated number would be a live wedge,
+  // not a conservative choice: CloudTrail is full of routine read-only Describe*/
+  // List* calls that a noise gate is meant to discard, so a single policy drop
+  // would hold the cursor forever, re-reading the same window every cycle and
+  // re-duplicating everything it DID accept, without ever advancing. Gate on the
+  // backpressure subset only — those events were genuinely not stored and a
+  // re-read is the only way back.
+  if (sink.shed > 0) {
     log.warn(
-      `[CloudTrail] Collector "${c.name}" (${c.id}): ${sink.dropped}/${sink.events} events shed by ingest ` +
+      `[CloudTrail] Collector "${c.name}" (${c.id}): ${sink.shed}/${sink.events} events shed by ingest ` +
       `backpressure — holding cursor to re-read next cycle (no data loss, duplicates possible)`,
       { tenantId: c.tenantId },
     );
-    result.notes.push(`${sink.dropped} event(s) shed by ingest backpressure — cursor held, window will be re-read`);
+    result.notes.push(`${sink.shed} event(s) shed by ingest backpressure — cursor held, window will be re-read`);
   }
-  const gated = nextPollCursor(sink.dropped, newCursor, c.lastCursor);
+  const policyFiltered = sink.dropped - sink.shed;
+  if (policyFiltered > 0) {
+    // Reported, never acted on: this is the gate doing its job.
+    result.notes.push(`${policyFiltered} event(s) filtered by the ingest gate (policy) — cursor advances normally`);
+  }
+  const gated = nextPollCursor(sink.shed, newCursor, c.lastCursor);
   result.cursor = gated;
 
   await db.execute(sql`

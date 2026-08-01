@@ -1817,7 +1817,20 @@ export interface IngestableLog {
 export async function processIngestedLogs(
   logs: IngestableLog[], tenantId: string, batchId: string, ingestSource: string,
   sourceAgentId?: string,
-): Promise<{ accepted: number; dropped: number; forwarded?: number; total: number }> {
+): Promise<{
+  accepted: number;
+  dropped: number;
+  /** Events the GATE deliberately discarded (noise filter / suppression). The
+   *  event was evaluated and judged not worth storing — it is NOT lost work, and
+   *  a poller must NOT hold its cursor over these or it re-reads the same window
+   *  forever, duplicating everything it did accept. */
+  policyDropped: number;
+  /** Events the writer could NOT hold (lane saturated, durable spool off). These
+   *  ARE lost unless re-read, so a poller MUST hold its cursor over them. */
+  backpressureDropped: number;
+  forwarded?: number;
+  total: number;
+}> {
   // INGEST_QUEUE_MODE=pg replaces the single-manager HTTP forward with a durable
   // Postgres queue drained by any node (sub-phase 2). When it's on, we still gate
   // locally (same rules, same UUID, same kafka/AI enrichment) but land the finished
@@ -1826,14 +1839,14 @@ export async function processIngestedLogs(
   const useQueue = ingestQueueEnabled();
   if (shouldForwardLogs() && !useQueue) {
     const result = await forwardLogsToManager(logs as any, tenantId);
-    return { accepted: result.forwarded, dropped: 0, forwarded: result.forwarded, total: logs.length };
+    return { accepted: result.forwarded, dropped: 0, policyDropped: 0, backpressureDropped: 0, forwarded: result.forwarded, total: logs.length };
   }
-  let accepted = 0, dropped = 0;
+  let accepted = 0, dropped = 0, policyDropped = 0, backpressureDropped = 0;
   const kafkaBatch: import('./kafkaClient').RawLogMessage[] = [];
   const queueRows: any[] = [];
   await Promise.all(logs.map(async (log) => {
     const gate = await gateLog(log.message, log.source, log.level, log.category, tenantId);
-    if (gate.action === 'drop') { dropped++; return; }
+    if (gate.action === 'drop') { dropped++; policyDropped++; return; }
     accepted++;
     // F-003: for an agent-relayed syslog line, prefer the canonical syslog parse
     // (computed from the PRI-intact raw line, matching the direct listener) over
@@ -1890,7 +1903,7 @@ export async function processIngestedLogs(
       // signal backpressure and the source retries instead of being told the
       // batch fully succeeded. The write path is idempotent by id (ON CONFLICT),
       // so a retry re-delivers without duplicating.
-      accepted--; dropped++;
+      accepted--; dropped++; backpressureDropped++;
       return;
     }
     kafkaBatch.push({ tenantId, line: gate.message, receivedAt: log.timestamp.toISOString(), ingestSource });
@@ -1903,7 +1916,7 @@ export async function processIngestedLogs(
   // backpressures its source (HTTP 503 / syslog pause) rather than dropping.
   if (useQueue && queueRows.length > 0) await enqueueToIngestQueue(queueRows);
   if (kafkaBatch.length > 0) kafka.publishRawLogBatch(kafkaBatch).catch((e) => reportKafkaPublishDrop(e, kafkaBatch.length));
-  return { accepted, dropped, total: logs.length };
+  return { accepted, dropped, policyDropped, backpressureDropped, total: logs.length };
 }
 
 export async function registerRoutes(app: Express): Promise<Server> {
@@ -2495,7 +2508,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // ingest endpoint authenticated by token).
   registerCloudTrailRoutes(app);                        // /api/cloudtrail-collectors
   registerIngestAdminRoutes(app);                       // azure / firewall / file-watch
-  app.use("/api/sso-configs", apiLimiter, createSsoConfigRouter({
+  // apiLimiter is passed in deps ONLY — the router applies it inside its own
+  // guard chain (ssoConfig.ts: `const guard = [limiter, isAuthenticated, ...]`).
+  // Wrapping the mount with it as well charged every request TWO rate-limit and
+  // per-tenant-quota hits, so an operator editing SSO config burned their budget
+  // at double rate and hit 429 at half the configured ceiling.
+  app.use("/api/sso-configs", createSsoConfigRouter({
     isAuthenticated, enforceTenantIsolation, requireAdmin, apiLimiter,
   }));
   // Mounted at /api, NOT /api/detection-coverage: this router's own paths already

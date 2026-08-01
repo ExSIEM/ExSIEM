@@ -348,7 +348,7 @@ export interface TelemetryInventory {
   tenantId: string;
   windowDays: number;
   /** How the distinct-source set was obtained — see getIngestingTelemetry(). */
-  method: "rollup" | "skip_scan" | "configured_only" | "none";
+  method: "rollup" | "rollup+skip_scan" | "skip_scan" | "configured_only" | "none";
   sources: IngestingSource[];
   /** Configured (log_ingestion_sources) entries seen recently — authoritative, tiny. */
   configuredSources: Array<{ name: string; sourceType: string; lastEventAt: string | null; classes: TelemetryClass[] }>;
@@ -362,6 +362,33 @@ export interface TelemetryInventory {
   /** True when at least one source could not be classified. */
   degraded: boolean;
   truncated: boolean;
+  /**
+   * Verbatim enumeration failures. NON-EMPTY MEANS THIS INVENTORY IS INCOMPLETE,
+   * NOT EMPTY. Every query below is individually best-effort (three tiers exist
+   * precisely so one failing does not kill the report), but a swallowed failure
+   * that leaves `sources: []` is indistinguishable from a genuinely silent tenant
+   * — and downstream that difference is the difference between "your CrowdStrike
+   * rules provably cannot fire" and "we could not read the table". The array is
+   * the record that lets computeDataSourceCoverage refuse to make the first claim.
+   */
+  errors: string[];
+  /**
+   * False when the source set may be MISSING entries: a failed query, a scan
+   * truncated at MAX_SOURCES, or a rollup that is demonstrably behind the raw
+   * table. While this is false, NO blind verdict may be reported as `confirmed`
+   * — "source X sent nothing" is only provable from a complete source list.
+   */
+  reliable: boolean;
+  /**
+   * True when tier 1's newest rollup bucket lags the tenant's newest security_logs
+   * row by more than ROLLUP_LAG_TOLERANCE_MS. See getIngestingTelemetry() — a
+   * stopped refresher leaves the rollup non-empty but FROZEN, which would
+   * otherwise skip tier 2 and report every source onboarded since the freeze as
+   * "not ingesting".
+   */
+  stale: boolean;
+  /** Newest event time observed anywhere in the inventory, ISO-8601. */
+  newestSeenAt: string | null;
   computedAt: string;
 }
 
@@ -369,6 +396,38 @@ export interface TelemetryInventory {
 const MAX_SOURCES = 2000;
 const AGENT_TYPE_SAMPLE_ROWS = 20_000;
 const MAX_RULES_SCANNED = 20_000;
+
+/**
+ * How far log_rollup_hourly is allowed to lag the raw table before tier 1 is
+ * treated as untrustworthy.
+ *
+ * server/rollupRefresher.ts re-aggregates the trailing ROLLUP_REAGG_HOURS
+ * (default 2 h) every ROLLUP_REFRESH_MS (default 60 s), so on a healthy install
+ * the newest bucket is always within the current hour. If the refresher dies or
+ * is switched off AFTER rows already exist, tier 1 keeps returning rows — a
+ * FROZEN picture of the source inventory — and because `bySource.size > 0` the
+ * tier-2 fallback never runs. Every log source onboarded since the freeze is
+ * then invisible, and this report would call its detections BLIND. Three hours
+ * is one full re-aggregation window plus an hour of slack.
+ */
+const ROLLUP_LAG_TOLERANCE_MS = 3 * 60 * 60 * 1000;
+
+/**
+ * Turn a driver error into something safe to put in an API response.
+ *
+ * TelemetryInventory.errors is returned to the client (it becomes a caveat, and
+ * that visibility is the whole point). drizzle/pg errors carry the FULL failed
+ * query text and its bound parameters, so echoing `err.message` would publish the
+ * module's SQL and this tenant's identifiers to any analyst-role caller. Callers
+ * need to know WHICH read failed — that is the actionable part; the driver detail
+ * belongs in the server log, where each site also writes it.
+ */
+function safeErrorLabel(what: string, err: any): string {
+  const first = String(err?.message ?? err ?? "").split("\n")[0].trim();
+  // Only the error's own leading clause, never a query dump, and never unbounded.
+  const clause = first.split(":")[0].slice(0, 80);
+  return clause ? `${what} (${clause}) — see server logs for the full error` : `${what} — see server logs`;
+}
 
 /**
  * Distinct log sources ingesting for a tenant over a window.
@@ -410,6 +469,14 @@ export async function getIngestingTelemetry(tenantId: string, windowDays = 7): P
   const bySource = new Map<string, { categories: Set<string>; events: number; lastSeen: number | null }>();
   let method: TelemetryInventory["method"] = "none";
   let truncated = false;
+  // Every swallowed query failure lands here. See TelemetryInventory.errors: a
+  // caught-and-logged error that leaves the map empty must NOT read downstream as
+  // "this tenant ships nothing".
+  const errors: string[] = [];
+  let tier1Failed = false;
+  let tier2Failed = false;
+  let stale = false;
+  let newestRollupMs: number | null = null;
 
   // ── Tier 1: hourly rollup ──────────────────────────────────────────────────
   try {
@@ -432,17 +499,56 @@ export async function getIngestingTelemetry(tenantId: string, windowDays = 7): P
       cur.events += Number(r.events) || 0;
       const ls = r.last_seen ? new Date(r.last_seen).getTime() : null;
       if (ls && (!cur.lastSeen || ls > cur.lastSeen)) cur.lastSeen = ls;
+      if (ls && (newestRollupMs === null || ls > newestRollupMs)) newestRollupMs = ls;
       bySource.set(key, cur);
     }
     if (rows.length >= MAX_SOURCES) truncated = true;
     if (bySource.size > 0) method = "rollup";
   } catch (err: any) {
     // Table absent on a very old install — fall through to the skip scan.
+    tier1Failed = true;
+    errors.push(safeErrorLabel("the hourly-rollup source read failed", err));
     log.warn(`rollup source read failed, falling back: ${err?.message ?? String(err)}`);
   }
 
+  // ── Is tier 1 actually current? ────────────────────────────────────────────
+  // One index-backed single-row probe (idx_security_logs_tenant_timestamp). It is
+  // the only way to tell "the rollup says these are all the sources" from "the
+  // rollup stopped being maintained and is showing you last Tuesday". Cheap enough
+  // to always run, and load-bearing: without it a stopped ROLLUP_REFRESHER turns
+  // every newly-onboarded source into a fabricated blind spot, which is precisely
+  // the false alarm this module claims not to raise.
+  if (bySource.size > 0 && method === "rollup") {
+    try {
+      const res: any = await readQuery((d) => d.execute(sql`
+        SELECT timestamp FROM security_logs
+         WHERE tenant_id = ${tenantId} AND timestamp >= ${since}
+         ORDER BY timestamp DESC
+         LIMIT 1
+      `));
+      const rows = (res?.rows ?? res ?? []) as Array<{ timestamp: any }>;
+      const newestRawMs = rows[0]?.timestamp ? new Date(rows[0].timestamp).getTime() : null;
+      if (newestRawMs && (newestRollupMs === null || newestRawMs - newestRollupMs > ROLLUP_LAG_TOLERANCE_MS)) {
+        stale = true;
+        errors.push(
+          `log_rollup_hourly is behind security_logs by ` +
+          `${newestRollupMs === null ? "an unknown amount" : `${Math.round((newestRawMs - newestRollupMs) / 3_600_000)}h`}` +
+          ` — the rollup refresher looks stopped, so the rollup's source list is frozen`,
+        );
+      }
+    } catch (err: any) {
+      // Not knowing whether the rollup is current is itself a reason to distrust it.
+      stale = true;
+      errors.push(safeErrorLabel("the rollup freshness probe failed", err));
+      log.warn(`rollup freshness probe failed: ${err?.message ?? String(err)}`);
+    }
+  }
+
   // ── Tier 2: loose index scan over security_logs ────────────────────────────
-  if (bySource.size === 0) {
+  // Runs when tier 1 produced nothing AND when tier 1 produced a stale answer —
+  // in the stale case it is purely ADDITIVE (only sources the rollup missed are
+  // inserted), so it can only remove blind verdicts, never create one.
+  if (bySource.size === 0 || stale) {
     try {
       // The canonical PostgreSQL "loose indexscan" idiom: seek the smallest
       // source, then repeatedly seek the smallest source strictly greater than
@@ -477,14 +583,20 @@ export async function getIngestingTelemetry(tenantId: string, windowDays = 7): P
       const rows = (res?.rows ?? res ?? []) as Array<{ source: string }>;
       for (const r of rows) {
         if (!r?.source) continue;
+        const name = String(r.source);
+        // Additive only: never overwrite a rollup entry (which carries real
+        // categories and a real event count) with the count-less skip-scan entry.
+        if (bySource.has(name)) continue;
         // events = -1 is the honest encoding of "this path does not count rows".
         // Reporting 0 would read as "source present but silent", which is a
         // different and materially misleading claim.
-        bySource.set(String(r.source), { categories: new Set<string>(), events: -1, lastSeen: null });
+        bySource.set(name, { categories: new Set<string>(), events: -1, lastSeen: null });
       }
       if (rows.length >= MAX_SOURCES) truncated = true;
-      if (bySource.size > 0) method = "skip_scan";
+      if (bySource.size > 0) method = method === "rollup" ? "rollup+skip_scan" : "skip_scan";
     } catch (err: any) {
+      tier2Failed = true;
+      errors.push(safeErrorLabel("the security_logs skip-scan source enumeration failed", err));
       log.warn(`skip-scan source enumeration failed: ${err?.message ?? String(err)}`);
     }
   }
@@ -529,6 +641,7 @@ export async function getIngestingTelemetry(tenantId: string, windowDays = 7): P
     }
     if (method === "none" && bySource.size > 0) method = "configured_only";
   } catch (err: any) {
+    errors.push(safeErrorLabel("the configured log-source read failed", err));
     log.warn(`configured source read failed: ${err?.message ?? String(err)}`);
   }
 
@@ -553,6 +666,9 @@ export async function getIngestingTelemetry(tenantId: string, windowDays = 7): P
     agentTypes = rows.map((r) => String(r.source_agent_type)).filter(Boolean);
     agentTypesSampled = true;
   } catch (err: any) {
+    // Recorded, not just logged: an empty `agentTypes` with no explanation reads
+    // as "this tenant ships no agents", which is a claim we did not establish.
+    errors.push(safeErrorLabel("the source_agent_type sample failed", err));
     log.warn(`agent-type sample failed: ${err?.message ?? String(err)}`);
   }
 
@@ -586,6 +702,26 @@ export async function getIngestingTelemetry(tenantId: string, windowDays = 7): P
 
   sources.sort((a, b) => b.events - a.events || a.source.localeCompare(b.source));
 
+  let newestSeenMs: number | null = null;
+  for (const s of sources) {
+    const t = s.lastSeen ? new Date(s.lastSeen).getTime() : null;
+    if (t && (newestSeenMs === null || t > newestSeenMs)) newestSeenMs = t;
+  }
+
+  // `reliable` gates the ONE claim in this module that is stated as proof rather
+  // than inference — "this rule is pinned to a source that sent nothing, so it
+  // CANNOT fire". That is a statement about a COMPLETE source list. A list that
+  // was truncated, or assembled from a query that errored, or read off a frozen
+  // rollup, cannot support it. It is deliberately not softened to a warning:
+  // downgrading the verdict is the whole point.
+  //
+  // Note the asymmetry with `degraded` (unclassifiable source NAMES). Both
+  // downgrade confidence, but for different reasons: `degraded` means we saw the
+  // source and could not name its telemetry; `!reliable` means we may not have
+  // seen the source at all.
+  const enumerationFailed = bySource.size === 0 && (tier1Failed || tier2Failed);
+  const reliable = !enumerationFailed && !truncated && !stale;
+
   return {
     tenantId,
     windowDays: days,
@@ -598,6 +734,10 @@ export async function getIngestingTelemetry(tenantId: string, windowDays = 7): P
     unclassifiedSources: unclassified.sort(),
     degraded: unclassified.length > 0,
     truncated,
+    errors,
+    reliable,
+    stale,
+    newestSeenAt: newestSeenMs ? new Date(newestSeenMs).toISOString() : null,
     computedAt: new Date().toISOString(),
   };
 }
@@ -1020,6 +1160,29 @@ export async function computeDataSourceCoverage(
 ): Promise<DataSourceCoverageReport> {
   const windowDays = Math.max(1, Math.min(Math.floor(opts.windowDays ?? 7) || 7, 90));
   const telemetry = await getIngestingTelemetry(tenantId, windowDays);
+
+  // Refuse to publish a report built on nothing.
+  //
+  // getIngestingTelemetry is best-effort by construction (three tiers exist so
+  // one failing does not kill the report), but when every tier ERRORED the
+  // resulting empty inventory is indistinguishable from a genuinely silent
+  // tenant — and the report that follows would say "0% real coverage, 272
+  // techniques UNMONITORED, your source-pinned rules CANNOT fire". That is a
+  // fabricated finding built out of a database outage, and it is exactly the
+  // failure mode this module was written to eliminate in someone else's report.
+  // Fail loudly instead; the caller turns this into a 503.
+  if (telemetry.errors.length > 0 && telemetry.method === "none") {
+    log.error(
+      `coverage refused for tenant ${tenantId}: telemetry inventory unreadable — ${telemetry.errors.join("; ")}`,
+    );
+    throw Object.assign(
+      new Error(
+        `Telemetry inventory could not be read for this tenant, so no coverage verdict can be given: ${telemetry.errors.join("; ")}`,
+      ),
+      { code: "TELEMETRY_UNAVAILABLE", telemetryErrors: telemetry.errors },
+    );
+  }
+
   const present = new Set(telemetry.presentClasses);
   const liveSourceNames = telemetry.sources.map((s) => s.source);
 
@@ -1121,11 +1284,23 @@ export async function computeDataSourceCoverage(
       // heuristic, so it is `probable` even when every source classified cleanly.
       // Overstating this to `confirmed` would make the report exactly as
       // untrustworthy as the green-cell heatmap it replaces, in the other direction.
-      confidence = confirmedBlind === bucket.enabled.length ? "confirmed" : "probable";
-      reason = confirmedBlind === bucket.enabled.length
+      //
+      // AND `confirmed` additionally requires telemetry.reliable. "Source X sent
+      // nothing" is a claim about a COMPLETE source list; a list that was
+      // truncated at MAX_SOURCES, assembled after a failed query, or read off a
+      // frozen rollup does not contain the evidence for it. Without this guard a
+      // database hiccup or a stopped rollup refresher printed "These rules CANNOT
+      // fire" — an unfalsifiable-sounding statement manufactured out of a missing
+      // row. Downgrading to `probable` keeps the finding visible without
+      // over-claiming it.
+      const provable = confirmedBlind === bucket.enabled.length && telemetry.reliable;
+      confidence = provable ? "confirmed" : "probable";
+      reason = provable
         ? `${bucket.enabled.length} enabled rule(s) are pinned to log source(s) that have sent nothing in ${windowDays}d (${bucket.enabled.flatMap((p) => p.pinnedSources).slice(0, 5).join(", ")}). These rules CANNOT fire. The classic heatmap shows this technique as covered.`
-        : `${bucket.enabled.length} enabled rule(s) exist but the telemetry they need (${missing.join(", ")}) is not arriving. The classic heatmap shows this technique as covered; it is not.`
-          + (telemetry.degraded ? ` Confidence is reduced: ${telemetry.unclassifiedSources.length} ingesting source(s) could not be classified and may be carrying this telemetry.` : "");
+        : confirmedBlind === bucket.enabled.length
+          ? `${bucket.enabled.length} enabled rule(s) are pinned to log source(s) not seen in ${windowDays}d (${bucket.enabled.flatMap((p) => p.pinnedSources).slice(0, 5).join(", ")}), but the source inventory itself is incomplete (${telemetry.truncated ? "truncated" : telemetry.stale ? "stale rollup" : "enumeration error"}), so this is NOT proof the rules are dead — see caveats.`
+          : `${bucket.enabled.length} enabled rule(s) exist but the telemetry they need (${missing.join(", ")}) is not arriving. The classic heatmap shows this technique as covered; it is not.`
+            + (telemetry.degraded ? ` Confidence is reduced: ${telemetry.unclassifiedSources.length} ingesting source(s) could not be classified and may be carrying this telemetry.` : "");
     }
 
     techniques.push({
@@ -1180,11 +1355,23 @@ export async function computeDataSourceCoverage(
   const naivePct = total ? Math.round(((covered + blind) / total) * 100) : 0;
 
   const caveats: string[] = [];
+  // Enumeration problems go FIRST and are quoted verbatim. A caveat that asserts a
+  // reason ("no rollup rows, no recent security_logs") when the truth is "the
+  // query threw" is itself a false statement, so the two cases are kept apart.
+  if (telemetry.errors.length > 0) {
+    caveats.push(
+      `THE TELEMETRY INVENTORY IS INCOMPLETE OR UNVERIFIED, so this report is built on a partial picture of what is arriving: ${telemetry.errors.join("; ")}. ` +
+      `No BLIND verdict below is reported as 'confirmed' while this is true, and a technique may be shown BLIND purely because its telemetry was not visible to these queries.`,
+    );
+  }
   if (telemetry.method === "none") {
-    caveats.push("No ingesting telemetry could be determined for this tenant (no rollup rows, no recent security_logs, no live configured sources). Every technique is reported UNMONITORED; that is a statement about the telemetry inventory, not about your rules.");
+    caveats.push("No ingesting telemetry was found for this tenant (the rollup, security_logs and the configured-source table were all read successfully and all came back empty for this window). Every technique is reported UNMONITORED; that is a statement about the telemetry inventory, not about your rules.");
   }
   if (telemetry.method === "skip_scan") {
     caveats.push("Source inventory came from a direct scan of security_logs because the hourly rollup is empty (ROLLUP_REFRESHER disabled, or a fresh install). Per-source event counts are unavailable on this path and are reported as -1.");
+  }
+  if (telemetry.stale) {
+    caveats.push(`log_rollup_hourly is behind security_logs, which means the rollup refresher (server/rollupRefresher.ts) is not running. The source list was topped up by a direct scan of security_logs so newly-onboarded sources are still counted, but per-source event counts from the rollup are stale. Restart the refresher (ROLLUP_REFRESHER must not be "false") before trusting the volume numbers.`);
   }
   if (telemetry.method === "configured_only") {
     caveats.push("Source inventory came only from configured log sources with a recent lastEventAt — no event rows or rollup cells were found. Treat class coverage as approximate.");
@@ -1193,7 +1380,7 @@ export async function computeDataSourceCoverage(
     caveats.push(`${telemetry.unclassifiedSources.length} ingesting source(s) could not be mapped to a telemetry class (${telemetry.unclassifiedSources.slice(0, 8).join(", ")}${telemetry.unclassifiedSources.length > 8 ? ", …" : ""}). Every BLIND verdict below is therefore 'probable' rather than 'confirmed' unless it rests on a source pin — an unclassified source may well be carrying the telemetry reported as missing.`);
   }
   if (telemetry.truncated) {
-    caveats.push(`Source inventory was truncated at ${MAX_SOURCES} distinct sources.`);
+    caveats.push(`Source inventory was truncated at the ${MAX_SOURCES}-row scan cap, so sources beyond it are missing from this report. A rule pinned to one of those sources will be shown BLIND even though its telemetry may be arriving — that is why no BLIND verdict is 'confirmed' on a truncated inventory.`);
   }
   if (telemetry.agentTypesSampled) {
     caveats.push(`source_agent_type values were derived from the newest ${AGENT_TYPE_SAMPLE_ROWS} events in the window (there is no index on that column, so an exact DISTINCT would be a full table scan). Rare agent types may be absent from the list.`);
@@ -1332,7 +1519,7 @@ export interface RuleTestSuiteResult {
   tenantId: string;
   compilation: RuleCompilationReport;
   results: RuleTestResult[];
-  summary: { total: number; passed: number; failed: number; positive: number; negative: number };
+  summary: { total: number; passed: number; failed: number; skipped: number; positive: number; negative: number };
   /** Non-fatal problems with the run itself (e.g. a corpus we could not synthesize). */
   warnings: string[];
   /** Exactly where this harness differs from the production pipeline. Read it. */
@@ -1492,7 +1679,17 @@ function prepareRule(row: RuleRow, tenantId: string): PreparedRule {
   // Per-condition matchers via the SAME factory. compileRule returns checks[0]
   // verbatim when there is exactly one condition, so each of these IS the closure
   // production runs for that condition — not a reimplementation of it.
-  const perCondition = conditions.map((c) => compileRule({ ...compiled, conditions: [c], match: undefined }));
+  //
+  // The one exception is an unrecognised operator: compileRule's default branch
+  // emits `() => false` AND a plog.warn, so routing it back through the factory
+  // would duplicate that warn line for every condition on every test run (a draft
+  // with 64 bogus operators writes 128 warnings into the pipeline log per
+  // request). `() => false` is the identical closure, so this is a fidelity no-op.
+  const perCondition = conditions.map((c) =>
+    KNOWN_OPERATORS.has(c.operator)
+      ? compileRule({ ...compiled, conditions: [c], match: undefined })
+      : () => false,
+  );
 
   // Zero conditions is its own inert case: compileRule returns () => false so the
   // rule can never fire, which is the guard against an empty-conditions rule
@@ -1532,10 +1729,24 @@ const KNOWN_OPERATORS = new Set([
   "exists", "not_exists",
 ]);
 
-/** Coerce a test event into the flat shape the production matcher reads. */
-function toTestEntry(ev: RuleTestEvent, tenantId: string, index: number): BatchLogEntry {
+/**
+ * Coerce a test event into the flat shape the production matcher reads.
+ *
+ * `notes` collects every coercion the harness had to perform on the caller's
+ * input. They are reported back in the case result rather than applied silently:
+ * substituting now() for an unparseable timestamp changes which events fall
+ * inside the threshold WINDOW, so a test can flip from no_fire to fire because of
+ * a typo'd date and the operator would never know the harness rewrote the input.
+ */
+function toTestEntry(ev: RuleTestEvent, tenantId: string, index: number, notes?: string[]): BatchLogEntry {
   const ts = ev.timestamp != null ? new Date(ev.timestamp as any) : new Date();
+  if (ev.timestamp != null && isNaN(ts.getTime())) {
+    notes?.push(`event ${index} has an unparseable timestamp (${JSON.stringify(String(ev.timestamp)).slice(0, 60)}); it was evaluated at the current time, which changes the threshold window`);
+  }
   const msg = typeof ev.message === "string" ? ev.message : "";
+  if (typeof ev.message === "string" && msg.length > MAX_TEST_MESSAGE_LEN) {
+    notes?.push(`event ${index}'s message was truncated to ${MAX_TEST_MESSAGE_LEN} bytes`);
+  }
   const entry: any = {
     ...ev,
     id: `test-${index}`,
@@ -1573,7 +1784,8 @@ function evaluateCase(
   caseIndex: number,
 ): Omit<RuleTestResult, "suppressedBy"> & { triggerEntry?: BatchLogEntry } {
   const rule = prepared.compiled;
-  const entries = testCase.events.map((ev, i) => toTestEntry(ev, tenantId, i));
+  const entryNotes: string[] = [];
+  const entries = testCase.events.map((ev, i) => toTestEntry(ev, tenantId, i, entryNotes));
 
   const matched: BatchLogEntry[] = [];
   const conditionOutcomes: RuleTestResult["conditionOutcomes"] = [];
@@ -1609,33 +1821,50 @@ function evaluateCase(
   const latest = (arr: BatchLogEntry[]): BatchLogEntry | undefined =>
     arr.length ? arr.reduce((a, b) => (tsOf(b) >= tsOf(a) ? b : a)) : undefined;
 
+  // GROUP RESOLUTION IS NOT PART OF THE COUNT GATE. fireIfThresholdMet resolves
+  // the trigger's group key and `return`s on an empty one (the F-002 fail-closed
+  // fix) BEFORE `skipCountGate` is consulted — so a grouped rule whose events
+  // carry no resolvable group value never fires in production at ANY threshold,
+  // including 1. Matched-but-ungroupable events are therefore dropped here for
+  // every threshold, not just for threshold > 1.
+  //
+  // Getting this wrong is not a rounding error: the previous code reported such a
+  // rule as FIRING, i.e. the harness certified a detection that is silently dead
+  // in production. That is precisely the class of lie this whole module exists to
+  // expose, committed by the module itself.
+  const ungroupable = gb ? matched.filter((e) => !resolveGroupKey(e, gb)).length : 0;
+  const groupable = gb ? matched.filter((e) => resolveGroupKey(e, gb)) : matched;
+
   let bestGroup: string | null = null;
   let bestCount = 0;
   let met = false;
-  let triggerEntry: BatchLogEntry | undefined = latest(matched);
+  let triggerEntry: BatchLogEntry | undefined = latest(groupable) ?? latest(matched);
 
-  if (matched.length === 0) {
+  if (groupable.length === 0) {
     met = false;
   } else if (threshold <= 1) {
-    // Production skips the count gate for threshold ≤ 1 (skipCountGate) — the
-    // in-memory match alone is the detection.
+    // Production skips the COUNT gate for threshold ≤ 1 (skipCountGate) — the
+    // in-memory match plus a resolvable group key is the detection.
     met = true;
-    bestCount = matched.length;
+    bestCount = groupable.length;
+    triggerEntry = latest(groupable);
     bestGroup = gb && triggerEntry ? resolveGroupKey(triggerEntry, gb) || null : null;
   } else {
     const groups = new Map<string, BatchLogEntry[]>();
-    for (const e of matched) {
+    for (const e of groupable) {
       const key = gb ? resolveGroupKey(e, gb) : "";
-      // Fail closed exactly as fireIfThresholdMet does: an event whose group key
-      // cannot be resolved is NOT counted tenant-wide.
-      if (gb && !key) continue;
       const arr = groups.get(key) ?? [];
       arr.push(e);
       groups.set(key, arr);
     }
     let firing: { key: string; count: number; trigger?: BatchLogEntry } | null = null;
     for (const [key, arr] of groups) {
-      const anchor = Math.max(...arr.map(tsOf));
+      // Fold, never `Math.max(...arr)`: `arr` is caller-sized (up to MAX_TEST_EVENTS,
+      // and historically up to the rule's raw threshold), and spreading a large array
+      // into a call blows the argument stack with a RangeError instead of returning
+      // an answer.
+      let anchor = -Infinity;
+      for (const e of arr) { const t = tsOf(e); if (t > anchor) anchor = t; }
       const start = anchor - rule.timeWindowMs;
       const inWindow = arr.filter((e) => { const t = tsOf(e); return t >= start && t <= anchor; });
       const count = uf
@@ -1664,14 +1893,24 @@ function evaluateCase(
   const actual: "fire" | "no_fire" = met ? "fire" : "no_fire";
   const passed = actual === testCase.expected;
 
+  // The single most confusing no-fire in practice: every condition matched, but
+  // the rule groups by a field the sample events do not carry, so production's
+  // fail-closed group resolution drops them. Say it explicitly — "threshold not
+  // reached" would send the author looking in entirely the wrong place.
+  const groupNote = ungroupable > 0
+    ? ` ${ungroupable} of the ${matched.length} matching event(s) carry NO resolvable '${gb}' value; production resolves the group key before it fires and returns when it is empty, so those events can never trigger this rule (fail-closed, F-002). Add a '${gb}' value to the sample events or drop groupBy from the rule.`
+    : "";
+
   let reason: string;
   if (passed && actual === "fire") {
     reason = `Rule fired: ${matched.length}/${entries.length} event(s) matched all conditions` +
-      (threshold > 1 ? `; best group '${bestGroup ?? "-"}' reached ${bestCount}/${threshold} within ${rule.timeWindowMs / 60000}min.` : ".");
+      (threshold > 1 ? `; best group '${bestGroup ?? "-"}' reached ${bestCount}/${threshold} within ${rule.timeWindowMs / 60000}min.` : ".") + groupNote;
   } else if (passed) {
-    reason = matched.length === 0
+    reason = (matched.length === 0
       ? "Rule did not fire: no event matched all conditions, as expected."
-      : `Rule did not fire: ${matched.length} event(s) matched conditions but the threshold of ${threshold} was not reached (best group '${bestGroup ?? "-"}' had ${bestCount}), as expected.`;
+      : groupable.length === 0
+        ? `Rule did not fire: ${matched.length} event(s) matched conditions but none carries a resolvable '${gb}' group value, as expected.`
+        : `Rule did not fire: ${matched.length} event(s) matched conditions but the threshold of ${threshold} was not reached (best group '${bestGroup ?? "-"}' had ${bestCount}), as expected.`) + groupNote;
   } else if (testCase.expected === "fire") {
     if (matched.length === 0) {
       const firstMiss = conditionOutcomes[0]?.conditions.filter((c) => !c.passed) ?? [];
@@ -1681,16 +1920,23 @@ function evaluateCase(
           ? firstMiss.map((c) => `[${c.index}] ${c.field} ${c.operator} "${c.value}"${c.inert ? ` (INERT: ${c.inertReason})` : ""}`).join("; ")
           : "none — the event matched every condition individually but not the compiled rule, which indicates a harness/pipeline drift and should be reported") +
         inertNote;
+    } else if (groupable.length === 0) {
+      reason = `Expected a detection. All ${matched.length} matching event(s) were dropped before the threshold gate because none resolves a '${gb}' group value.` + groupNote;
     } else {
       reason = `Expected a detection. ${matched.length} event(s) matched all conditions but the threshold of ${threshold} over ${rule.timeWindowMs / 60000}min was not met` +
         (gb ? ` for any single '${gb}' group (best: '${bestGroup ?? "-"}' with ${bestCount})` : ` (best count ${bestCount})`) +
-        (uf ? `, counting DISTINCT ${uf}` : "") + ".";
+        (uf ? `, counting DISTINCT ${uf}` : "") + "." + groupNote;
     }
   } else {
     reason = `FALSE POSITIVE: expected no detection but the rule fired on ${matched.length}/${entries.length} event(s)` +
       (threshold > 1 ? ` (group '${bestGroup ?? "-"}' reached ${bestCount}/${threshold})` : "") +
-      ". This corpus is benign; the rule is too broad.";
+      ". This corpus is benign; the rule is too broad." + groupNote;
   }
+
+  // Timestamp coercions are surfaced, not swallowed: substituting now() for an
+  // unparseable timestamp silently rewrites the threshold WINDOW, which is the
+  // one input a threshold test is actually measuring.
+  if (entryNotes.length) reason += ` INPUT NOTE: ${entryNotes.slice(0, 3).join("; ")}${entryNotes.length > 3 ? ` (+${entryNotes.length - 3} more)` : ""}.`;
 
   return {
     ruleId: rule.id,
@@ -1740,6 +1986,7 @@ const FIDELITY_NOTES: string[] = [
   "Condition matching uses the production compiled closure (realtimePipeline.compileRule) and the production lowercase/raw search surface (buildLowerCache) — it is the same code the ingest path runs.",
   "The threshold gate is MODELLED in memory over the supplied corpus only. Production counts matching rows in security_logs across the whole window, so a rule that needs N events can fire in production from events this corpus does not contain (and vice versa: this harness never sees your stored data).",
   "uniqueField distinct-counting uses the exported resolveGroupKey, which case-folds; production's internal resolver does not. Folding can only merge values, so the harness may under-count and report no_fire where production would fire — never the reverse.",
+  "Group-key resolution is modelled as production does it: a matching event with no resolvable groupBy value is dropped BEFORE the threshold gate at every threshold, including 1 (fireIfThresholdMet resolves the key and returns on an empty one before skipCountGate). A grouped rule tested with events that lack the group field will correctly report no_fire.",
   "Per-group re-fire cooldowns, the rule's global last_triggered gate, alert deduplication/fingerprinting, offense creation, IOC enrichment and AI analysis are NOT modelled. A passing test means 'the rule matches and clears its threshold', not 'an alert row will definitely appear'.",
   "Suppression rules ARE evaluated (read-only, no hit counters incremented) and reported per case, because a rule that always fires into a suppression rule is silent in practice.",
   "Nothing in this harness writes to the database or injects events into the pipeline. For end-to-end validation through the live pipeline use the purple-team engine instead.",
@@ -1768,19 +2015,34 @@ export function runPreparedSuite(
   if (cases.length > capped.length) warnings.push(`Only the first ${MAX_TEST_CASES} cases were run.`);
 
   const results: RuleTestResult[] = [];
-  let totalEvents = 0;
+  let usedEvents = 0;
+  let skipped = 0;
   for (let i = 0; i < capped.length; i++) {
     const tc = capped[i];
-    totalEvents += tc.events.length;
-    if (totalEvents > MAX_TEST_EVENTS) {
-      warnings.push(`Event budget of ${MAX_TEST_EVENTS} exhausted; ${capped.length - i} case(s) were not run.`);
-      break;
+    // SKIP the over-budget case, do not BREAK the suite.
+    //
+    // The old code broke out of the loop on the first case that crossed the
+    // budget, which meant one oversized case (e.g. an auto-synthesized corpus for
+    // a high-threshold rule) silently cancelled every case AFTER it — including
+    // the whole benign/false-positive half of the auto suite. The run then
+    // returned {total: 0, passed: 0, failed: 0}: zero failures, which reads as a
+    // pass in any UI, for a rule that was never evaluated at all.
+    if (usedEvents + tc.events.length > MAX_TEST_EVENTS) {
+      skipped++;
+      warnings.push(
+        `Case '${tc.id ?? `case-${i}`}' (${tc.events.length} events) was NOT RUN: only ${MAX_TEST_EVENTS - usedEvents} of the ${MAX_TEST_EVENTS}-event budget remained. Its absence from the results is not a pass.`,
+      );
+      continue;
     }
+    usedEvents += tc.events.length;
     const { triggerEntry, ...res } = evaluateCase(prepared, tc, tenantId, i);
     const out: RuleTestResult = res;
     if (res.actual === "fire" && triggerEntry && suppressionRules.length > 0) {
       // Same alertData shape createAlertFromRule builds before calling
       // shouldSuppress — a different shape would test a different question.
+      // `port` and `protocol` are part of that shape: the suppression rule builder
+      // offers both, and omitting them made the harness miss a suppression rule
+      // keyed on either, reporting a fire that production would have silenced.
       const alertData = {
         message: (triggerEntry as any).message,
         sourceIp: (triggerEntry as any).sourceIp ?? undefined,
@@ -1789,6 +2051,8 @@ export function runPreparedSuite(
         source: (triggerEntry as any).source,
         level: (triggerEntry as any).level,
         user: (triggerEntry as any).user ?? undefined,
+        port: (triggerEntry as any).port ?? undefined,
+        protocol: (triggerEntry as any).protocol ?? undefined,
         action: (triggerEntry as any).action ?? undefined,
         threatScore: (triggerEntry as any).threatScore ?? undefined,
       };
@@ -1804,6 +2068,14 @@ export function runPreparedSuite(
   }
 
   const passed = results.filter((r) => r.passed).length;
+  // "Zero failures" out of zero executed cases is not a pass, and a caller that
+  // renders `failed === 0` as green would be told a rule is healthy on the
+  // strength of nothing having been run. Say so in the loudest channel available.
+  if (results.length === 0) {
+    warnings.push(
+      "NO TEST CASE WAS EVALUATED. This suite establishes nothing about this rule — a summary of 0 failed here is the absence of evidence, not evidence of correctness.",
+    );
+  }
   return {
     ruleId: prepared.report.ruleId,
     ruleName: prepared.report.ruleName,
@@ -1814,6 +2086,8 @@ export function runPreparedSuite(
       total: results.length,
       passed,
       failed: results.length - passed,
+      /** Cases supplied but never evaluated (event budget). Never counted as passes. */
+      skipped,
       positive: results.filter((r) => r.expected === "fire").length,
       negative: results.filter((r) => r.expected === "no_fire").length,
     },
@@ -1933,6 +2207,22 @@ export function synthesizePositiveEvents(prepared: PreparedRule): SynthesisOutco
   if (!rule.conditions.length) {
     return { ok: false, events: [], reason: "rule has no conditions — nothing to synthesize from (and the rule can never fire)" };
   }
+  // The corpus size is the rule's THRESHOLD, and threshold is an operator-supplied
+  // number in ruleLogic with no upper bound on a saved rule (the draft schema
+  // allows 100000). Building it unchecked allocated one event object per required
+  // event — measured at 65 MB and ~200 ms of synchronous work for threshold
+  // 100000, on a request path, for a corpus that runPreparedSuite then refuses to
+  // run because it blows MAX_TEST_EVENTS. Refuse up front and say why: a corpus
+  // that cannot be run is not a test, and pretending otherwise is the failure this
+  // synthesizer is explicitly built to avoid.
+  const wanted = Math.max(1, rule.threshold ?? 1);
+  if (wanted > MAX_TEST_EVENTS) {
+    return {
+      ok: false,
+      events: [],
+      reason: `rule requires ${wanted} events to reach its threshold, above the ${MAX_TEST_EVENTS}-event harness budget — a synthesized corpus that large could not be evaluated, so none was built. Test this rule against real sample events, or lower the threshold while iterating`,
+    };
+  }
 
   const plans = new Map<string, FieldPlan>();
   const plan = (f: string): FieldPlan => {
@@ -1997,8 +2287,9 @@ export function synthesizePositiveEvents(prepared: PreparedRule): SynthesisOutco
 
   // A grouped/threshold rule needs `threshold` events sharing the group value —
   // and DISTINCT uniqueField values when uniqueField is set (that is what the
-  // distinct count counts).
-  const need = Math.max(1, rule.threshold ?? 1);
+  // distinct count counts). `wanted` was bounded against MAX_TEST_EVENTS at the
+  // top of this function, so this loop cannot be driven to an unbounded size.
+  const need = wanted;
   const events: RuleTestEvent[] = [];
   const spacingMs = Math.max(1000, Math.floor(rule.timeWindowMs / Math.max(2, need)));
   const t0 = Date.now() - spacingMs * need;
@@ -2178,6 +2469,58 @@ function parseWindowDays(req: Request): number {
   return Number.isFinite(raw) ? raw : 7;
 }
 
+/**
+ * Cap on regex/not_regex conditions accepted from an UNSAVED draft.
+ *
+ * Compiling one goes through realtimePipeline.withinExecutionBudget, which runs
+ * an adversarial 48-input battery up to REDOS_PROBE_PASSES times, synchronously,
+ * on the event loop. That is the correct gate — but it is designed to run once
+ * per pattern at rule-refresh time, and its result cache is a shared, process-wide
+ * 20k-entry map that is cleared WHOLESALE when full. A draft-test request carrying
+ * dozens of never-seen patterns therefore (a) blocks the loop for as long as the
+ * probes take and (b) can be repeated to flush the cache, forcing every real rule's
+ * pattern to be re-probed at the next refresh. Saved rules cost nothing here
+ * because their patterns are already cached from the pipeline's own compile, so
+ * the bound applies only to the draft path. Real rules use one or two regexes.
+ */
+const MAX_DRAFT_REGEX_CONDITIONS = 8;
+
+/**
+ * The coverage report behind the 2-minute query cache.
+ *
+ * All three read endpoints go through this. Previously only /data-source was
+ * cached while /blind-spots and /export recomputed from scratch — each one a full
+ * tenant rule scan (conditions jsonb included, ~2 MB for the shipped library) plus
+ * the telemetry queries. A dashboard polling the blind-spot panel would have run
+ * that scan on every poll while the panel next to it served from cache.
+ */
+async function getCachedCoverage(tenantId: string, windowDays: number): Promise<DataSourceCoverageReport> {
+  const cache = CacheService.getInstance();
+  const key = `ds-coverage:${tenantId}:${windowDays}`;
+  const cached = cache.get<DataSourceCoverageReport>("query", key);
+  if (cached) return cached;
+  const report = await computeDataSourceCoverage(tenantId, { windowDays });
+  cache.set("query", key, report);
+  return report;
+}
+
+/**
+ * computeDataSourceCoverage throws TELEMETRY_UNAVAILABLE when it could not read
+ * the telemetry inventory at all. That is a 503, not a 500 and emphatically not a
+ * 200 with an all-UNMONITORED report: the caller must be able to tell "we could
+ * not measure" from "you have no coverage".
+ */
+function sendCoverageError(res: Response, err: any, what: string): Response {
+  if (err?.code === "TELEMETRY_UNAVAILABLE") {
+    return res.status(503).json({
+      error: "Telemetry inventory unavailable — no coverage verdict can be given for this tenant right now",
+      details: Array.isArray(err.telemetryErrors) ? err.telemetryErrors.slice(0, 5) : undefined,
+    });
+  }
+  log.error(`${what} failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+  return res.status(500).json({ error: `Failed to ${what}` });
+}
+
 const router: Router = Router();
 router.use(isAuthenticated);
 router.use(enforceTenantIsolation);
@@ -2209,21 +2552,11 @@ router.get("/detection-coverage/data-source", requireAnalyst, async (req: Reques
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
-    const windowDays = parseWindowDays(req);
-    const cache = CacheService.getInstance();
-    const key = `ds-coverage:${tenantId}:${windowDays}`;
-    const cached = cache.get<DataSourceCoverageReport>("query", key);
-    if (cached) {
-      res.set("Cache-Control", "private, max-age=120");
-      return res.json(cached);
-    }
-    const report = await computeDataSourceCoverage(tenantId, { windowDays });
-    cache.set("query", key, report);
+    const report = await getCachedCoverage(tenantId, parseWindowDays(req));
     res.set("Cache-Control", "private, max-age=120");
     return res.json(report);
   } catch (err: any) {
-    log.error(`coverage computation failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    return res.status(500).json({ error: "Failed to compute data-source coverage" });
+    return sendCoverageError(res, err, "compute data-source coverage");
   }
 });
 
@@ -2236,7 +2569,7 @@ router.get("/detection-coverage/data-source/blind-spots", requireAnalyst, async 
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     const windowDays = parseWindowDays(req);
-    const report = await computeDataSourceCoverage(tenantId, { windowDays });
+    const report = await getCachedCoverage(tenantId, windowDays);
     const blindSpots = rankBlindSpots(report);
     return res.json({
       tenantId,
@@ -2253,8 +2586,7 @@ router.get("/detection-coverage/data-source/blind-spots", requireAnalyst, async 
       computedAt: report.computedAt,
     });
   } catch (err: any) {
-    log.error(`blind-spot computation failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    return res.status(500).json({ error: "Failed to compute blind spots" });
+    return sendCoverageError(res, err, "compute blind spots");
   }
 });
 
@@ -2278,9 +2610,22 @@ function summarizeMissingTelemetry(blindSpots: TechniqueCoverage[]): Array<{ dat
     .sort((a, b) => b.blindTechniques - a.blindTechniques);
 }
 
+/**
+ * RFC-4180 quoting PLUS spreadsheet-formula neutralization.
+ *
+ * This export is explicitly "for the audit binder", which means it is opened in
+ * Excel/Sheets, and several cells carry operator-supplied text: `reason` embeds a
+ * rule's `source` pins verbatim. A cell whose first character is =, +, -, @ or a
+ * leading tab/CR is interpreted as a FORMULA by both products even inside quotes,
+ * so a rule pinned to a source named `=cmd|'/c calc'!A1` becomes code execution in
+ * the reviewer's spreadsheet. Prefixing an apostrophe forces the cell to text and
+ * is stripped by the consumer on display; it is the standard mitigation and costs
+ * nothing on the (overwhelming) majority of cells that never trip it.
+ */
 function csvCell(v: unknown): string {
   const s = v == null ? "" : String(v);
-  return `"${s.replace(/"/g, '""')}"`;
+  const neutralized = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return `"${neutralized.replace(/"/g, '""')}"`;
 }
 
 /** GET /api/detection-coverage/data-source/export — CSV for the audit binder. */
@@ -2288,7 +2633,7 @@ router.get("/detection-coverage/data-source/export", requireAnalyst, async (req:
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
-    const report = await computeDataSourceCoverage(tenantId, { windowDays: parseWindowDays(req) });
+    const report = await getCachedCoverage(tenantId, parseWindowDays(req));
     const rows: string[] = [
       "Technique ID,Technique Name,Tactics,Status,Confidence,Enabled Rules,Live Rules,Blind Rules,Disabled Rules,Required Data Sources,Present,Missing,Requirement Basis,Severity,Reason",
     ];
@@ -2305,8 +2650,7 @@ router.get("/detection-coverage/data-source/export", requireAnalyst, async (req:
     res.setHeader("Content-Disposition", `attachment; filename="attack-coverage-by-data-source-${new Date().toISOString().slice(0, 10)}.csv"`);
     return res.send(rows.join("\n"));
   } catch (err: any) {
-    log.error(`coverage export failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    return res.status(500).json({ error: "Failed to export coverage" });
+    return sendCoverageError(res, err, "export coverage");
   }
 });
 
@@ -2375,6 +2719,16 @@ router.post("/detection-coverage/rules/test-draft", requireContentDev, async (re
       return res.status(400).json({ error: "Invalid draft test request", details: parsed.error.issues.slice(0, 10) });
     }
     const definition = parsed.data.rule as RuleDefinition;
+    // See MAX_DRAFT_REGEX_CONDITIONS: each of these pays the synchronous ReDoS
+    // budget probe and writes into a process-wide cache the real rules share.
+    const regexConditions = (definition.conditions ?? []).filter(
+      (c) => c?.operator === "regex" || c?.operator === "not_regex",
+    ).length;
+    if (regexConditions > MAX_DRAFT_REGEX_CONDITIONS) {
+      return res.status(400).json({
+        error: `A draft may carry at most ${MAX_DRAFT_REGEX_CONDITIONS} regex conditions (this one has ${regexConditions}). Each unseen pattern is measured against an adversarial ReDoS battery synchronously before it can be tested; save the rule and test it by id if it genuinely needs more.`,
+      });
+    }
     if (parsed.data.cases) {
       const totalEvents = parsed.data.cases.reduce((n, c) => n + c.events.length, 0);
       if (totalEvents > MAX_TEST_EVENTS) {

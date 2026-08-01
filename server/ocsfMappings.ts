@@ -153,6 +153,36 @@ const SEVERITY_NAMES: Record<number, string> = {
 };
 
 /**
+ * Build a lookup table with a NULL PROTOTYPE.
+ *
+ * Every table below is indexed by a string that came out of a log record — a
+ * `level`, a `category`, an HTTP method, a protocol name, a DNS rcode. On an
+ * ordinary object literal those lookups also resolve the Object PROTOTYPE chain,
+ * so a record carrying `level: "constructor"` or an HTTP request line of
+ * `constructor / HTTP/1.1` does not miss the table: it returns a FUNCTION.
+ *
+ * That is not a theoretical nit. Measured against the previous version of this
+ * file:
+ *   - `level: "constructor"` produced `severity_id: [Function: Object]`, which
+ *     JSON.stringify drops entirely — the exported event silently lost a REQUIRED
+ *     OCSF attribute.
+ *   - an HTTP method of `constructor` produced
+ *     `type_uid: "400200function Object() { [native code] }"` — attacker-chosen
+ *     text injected into the single field Security Lake partitions and Panther
+ *     rules match on.
+ *   - a DNS `response_code` of `constructor` resolved truthy and stamped the
+ *     event `status_id: 2 (Failure)` for a lookup that never failed.
+ *
+ * A null-prototype table has no inherited keys, so an unknown key is simply
+ * `undefined` and every `?? fallback` below behaves as its author intended. It is
+ * applied at the table rather than at each call site on purpose: the next lookup
+ * someone adds is then safe by construction.
+ */
+function strDict<T>(entries: Record<string, T>): Record<string, T> {
+  return Object.assign(Object.create(null) as Record<string, T>, entries);
+}
+
+/**
  * ExSIEM `level` → OCSF severity_id.
  *
  * "warning" is the CANONICAL level normalizeLevel() writes to security_logs; the
@@ -161,18 +191,18 @@ const SEVERITY_NAMES: Record<number, string> = {
  * The extra keys (critical/fatal/…) exist because HEC, syslog and EDR pollers can
  * carry vendor level strings that never pass through normalizeLevel().
  */
-const LEVEL_SEVERITY: Record<string, number> = {
+const LEVEL_SEVERITY: Record<string, number> = strDict({
   trace: 1, debug: 1, info: 1, informational: 1, notice: 2, low: 2,
   warn: 3, warning: 3, medium: 3,
   error: 4, err: 4, high: 4,
   critical: 5, crit: 5, alert: 5, severe: 5,
   fatal: 6, emergency: 6, emerg: 6,
-};
+});
 
 /** Alert/finding `severity` word → OCSF severity_id (alerts have no `level`). */
-const ALERT_SEVERITY: Record<string, number> = {
+const ALERT_SEVERITY: Record<string, number> = strDict({
   informational: 1, info: 1, low: 2, medium: 3, moderate: 3, high: 4, critical: 5, fatal: 6,
-};
+});
 
 /**
  * OCSF severity_id → ExSIEM level. Lossy by construction (6 → 4 buckets), which
@@ -230,10 +260,10 @@ const OS_TYPE_IDS: Array<[RegExp, number, string]> = [
 ];
 
 /** IANA protocol numbers for connection_info.protocol_num. */
-const PROTOCOL_NUMS: Record<string, number> = {
+const PROTOCOL_NUMS: Record<string, number> = strDict({
   icmp: 1, igmp: 2, ipv4: 4, tcp: 6, egp: 8, udp: 17, ipv6: 41, rsvp: 46, gre: 47,
   esp: 50, ah: 51, icmpv6: 58, "ipv6-icmp": 58, eigrp: 88, ospf: 89, sctp: 132,
-};
+});
 const PROTOCOL_BY_NUM: Record<number, string> = (() => {
   const out: Record<number, string> = {};
   for (const [name, num] of Object.entries(PROTOCOL_NUMS)) if (out[num] === undefined) out[num] = name;
@@ -245,7 +275,7 @@ const PROTOCOL_BY_NUM: Record<number, string> = (() => {
  * classifyOcsf (a free-text column beats nothing, but loses to actual evidence),
  * kept because it is the only signal a bare log row from a legacy ingest path has.
  */
-const CATEGORY_CLASS: Record<string, number> = {
+const CATEGORY_CLASS: Record<string, number> = strDict({
   authentication: CLASS_AUTHENTICATION, auth: CLASS_AUTHENTICATION, login: CLASS_AUTHENTICATION,
   logon: CLASS_AUTHENTICATION, signin: CLASS_AUTHENTICATION, "sign-in": CLASS_AUTHENTICATION,
   ssh: CLASS_AUTHENTICATION, sshd: CLASS_AUTHENTICATION, "credential-access": CLASS_AUTHENTICATION,
@@ -269,7 +299,7 @@ const CATEGORY_CLASS: Record<string, number> = {
   ips: CLASS_DETECTION_FINDING, alert: CLASS_DETECTION_FINDING, offense: CLASS_DETECTION_FINDING,
   data_exfil: CLASS_DETECTION_FINDING, reconnaissance: CLASS_DETECTION_FINDING, dos: CLASS_DETECTION_FINDING,
   policy_violation: CLASS_DETECTION_FINDING,
-};
+});
 
 /**
  * class_uid → an ExSIEM category, for import. Only classes we can name sensibly
@@ -393,12 +423,30 @@ export function toEpochMs(t: unknown): number | undefined {
   return undefined;
 }
 
+/**
+ * The largest magnitude a JS Date can represent: ±8.64e15 ms (±273,790 years).
+ *
+ * Anything beyond it produces an Invalid Date, and an Invalid Date is not an
+ * inert value here — it is a live grenade. `fromOcsfEvent` hands its `timestamp`
+ * straight to the ingest pipeline, where `.toISOString()` throws "Invalid time
+ * value" and a parameterised insert rejects the row; an imported OCSF document
+ * with `"time": 1e300` therefore took down the whole import BATCH, not just its
+ * own event. A timestamp we cannot represent is a timestamp we do not have, so
+ * it is reported as absent (the validator then flags the missing `time`) instead
+ * of being passed on to explode somewhere with no context.
+ */
+const MAX_EPOCH_MS = 8.64e15;
+
 function normalizeEpochScale(v: number): number | undefined {
-  if (!Number.isFinite(v) || v <= 0) return Number.isFinite(v) ? Math.trunc(v) : undefined;
-  if (v >= 1e17) return Math.trunc(v / 1e6); // nanoseconds
-  if (v >= 1e14) return Math.trunc(v / 1e3); // microseconds
-  if (v < 1e11) return Math.trunc(v * 1000); // seconds
-  return Math.trunc(v);
+  if (!Number.isFinite(v)) return undefined;
+  let ms: number;
+  if (v <= 0) ms = v;
+  else if (v >= 1e17) ms = v / 1e6;      // nanoseconds
+  else if (v >= 1e14) ms = v / 1e3;      // microseconds
+  else if (v < 1e11) ms = v * 1000;      // seconds
+  else ms = v;
+  if (!Number.isFinite(ms) || Math.abs(ms) > MAX_EPOCH_MS) return undefined;
+  return Math.trunc(ms);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -468,6 +516,16 @@ interface CloudAuditView {
   userAgent?: string;
   errorCode?: string;
   errorMessage?: string;
+  /**
+   * True only when the record's own schema lets "no error" MEAN success.
+   * CloudTrail and GCP audit logs always stamp a failure (errorCode /
+   * protoPayload.status.code), so their silence is a positive success signal.
+   * Azure does not: plenty of activity/diagnostic records carry no resultType at
+   * all, and treating those as successes reports an outcome the record never
+   * stated — the difference between "the deletion succeeded" and "we do not know
+   * whether the deletion succeeded".
+   */
+  successAsserted?: boolean;
   requestUid?: string;
   resources: Json[];
   readOnly?: boolean;
@@ -627,16 +685,25 @@ function probeCloudAudit(raw: Json, np: NormalizedPayload): CloudAuditView | und
       userAgent: s(raw.userAgent),
       errorCode: s(raw.errorCode),
       errorMessage: s(raw.errorMessage),
+      successAsserted: !s(raw.errorCode),
       requestUid: s(raw.requestID) ?? s(raw.eventID),
       readOnly: typeof raw.readOnly === "boolean" ? raw.readOnly : undefined,
       targetPrincipal: s(at(raw, "requestParameters.userName"))
         ?? s(at(raw, "requestParameters.roleName"))
         ?? s(at(raw, "requestParameters.groupName"))
         ?? s(at(raw, "responseElements.user.userName")),
+      // OCSF `cloud_partition` is the AWS PARTITION ("aws", "aws-cn",
+      // "aws-us-gov"), not an account id — putting CloudTrail's
+      // resources[].accountId there published a 12-digit number in a field
+      // consumers filter with the string "aws", so every partition-scoped query
+      // over the export returned nothing and any grouping by it was noise. Resource
+      // Details has no attribute for the owning account, and a wrong value in a
+      // real field is worse than an absent one, so it is dropped here; the
+      // account is still carried on `cloud.account.uid` and the untouched
+      // CloudTrail record stays in the row's rawPayload.
       resources: arr(raw.resources).slice(0, 32).map((r: any) => prune({
         uid: s(r?.ARN) ?? s(r?.arn) ?? s(r?.resourceName),
         type: s(r?.type) ?? s(r?.resourceType),
-        cloud_partition: s(r?.accountId),
       })).filter((r) => Object.keys(r).length > 0),
     };
   }
@@ -658,6 +725,8 @@ function probeCloudAudit(raw: Json, np: NormalizedPayload): CloudAuditView | und
       srcIp: s(raw.callerIpAddress),
       errorCode: lc(s(raw.resultType)) && lc(s(raw.resultType)) !== "success" ? s(raw.resultType) : undefined,
       errorMessage: s(raw.resultDescription),
+      // Only an explicit "Success" resultType asserts success — see successAsserted.
+      successAsserted: lc(s(raw.resultType)) === "success",
       requestUid: s(raw.correlationId),
       resources: resourceId ? [{ uid: resourceId, name: resourceId.split("/").pop() }] : [],
       targetPrincipal: s(at(raw, "properties.targetResources.0.userPrincipalName")) ?? s(at(raw, "properties.targetUser")),
@@ -682,8 +751,11 @@ function probeCloudAudit(raw: Json, np: NormalizedPayload): CloudAuditView | und
       actorUid: s(at(pp, "authenticationInfo.principalSubject")),
       srcIp: s(at(pp, "requestMetadata.callerIp")),
       userAgent: s(at(pp, "requestMetadata.callerSuppliedUserAgent")),
+      // protoPayload.status.code is an rpc Code: absent or 0 is OK, non-zero is
+      // the failure — so GCP, like CloudTrail, does assert success by silence.
       errorCode: int(at(pp, "status.code")) ? String(int(at(pp, "status.code"))) : undefined,
       errorMessage: s(at(pp, "status.message")),
+      successAsserted: !int(at(pp, "status.code")),
       requestUid: s(raw.insertId),
       resources: s(pp.resourceName) ? [{ uid: s(pp.resourceName), name: s(pp.resourceName)!.split("/").pop(), type: s(res.type) }] : [],
       // GCP names the affected principal only inside the resource path
@@ -748,6 +820,44 @@ export interface OcsfClassification {
 
 interface ClassPick { classUid: number; rule: string; precedence: number; confident: boolean; }
 
+/**
+ * OCSF class_uid space: <category><3-digit class>, so 1001-7999 in 1.1 plus room
+ * for extension classes. Anything outside this cannot be a class_uid at all.
+ */
+const MIN_CLASS_UID = 1000;
+const MAX_CLASS_UID = 999999;
+
+/**
+ * Resolve a class_uid to a definition, INCLUDING classes this module carries no
+ * mapper for.
+ *
+ * OCSF 1.1 has ~40 classes; we map 14 of them. The other 26 still arrive here —
+ * an operator who imports Security Lake data into ExSIEM and exports it back
+ * round-trips events of classes we never emit. Rejecting an unrecognised class
+ * (the previous behaviour) meant P0 fell through to the heuristics and a
+ * Device Inventory Info (5001) event came back out of ExSIEM as a 2004 Detection
+ * Finding: silently reclassifying someone else's data, which is precisely the
+ * failure P0 exists to prevent, and worse than the old shim because the rewrite
+ * looks deliberate.
+ *
+ * category_uid is class_uid/1000 by construction, so the envelope stays
+ * arithmetically valid even for a class whose caption we do not know; the caption
+ * is taken from the imported document when it supplied one.
+ */
+function resolveClassDef(classUid: number | undefined, importedName?: string): OcsfClassDef | undefined {
+  if (classUid === undefined || !Number.isInteger(classUid)) return undefined;
+  const known = OCSF_CLASSES[classUid];
+  if (known) return known;
+  if (classUid < MIN_CLASS_UID || classUid > MAX_CLASS_UID) return undefined;
+  const categoryUid = Math.floor(classUid / 1000);
+  return {
+    classUid,
+    className: importedName?.slice(0, 128) ?? `Class ${classUid}`,
+    categoryUid,
+    categoryName: OCSF_CATEGORY_NAMES[categoryUid] ?? "Other",
+  };
+}
+
 /** Account Change activity_id for a cloud operation, or undefined if it is not one. */
 function cloudAccountActivity(operation: string): number | undefined {
   for (const candidate of operationVerbCandidates(operation)) {
@@ -792,9 +902,29 @@ function cloudAccountActivity(operation: string): number | undefined {
 export function classifyOcsf(row: OcsfSourceRow, viewIn?: RowView): OcsfClassification {
   const view = viewIn ?? buildView(row);
   const pick = pickClass(view);
-  const def = OCSF_CLASSES[pick.classUid] ?? OCSF_CLASSES[CLASS_DETECTION_FINDING];
-  const activityId = pickActivity(view, def.classUid);
-  const activityName = OCSF_ACTIVITIES[def.classUid]?.[activityId] ?? "Unknown";
+  const def = resolveClassDef(pick.classUid, s(view.importedOcsf?.class_name)) ?? OCSF_CLASSES[CLASS_DETECTION_FINDING];
+  const activities = OCSF_ACTIVITIES[def.classUid];
+  let activityId = pickActivity(view, def.classUid);
+  let activityName = activities?.[activityId] ?? "Unknown";
+
+  // Round-trip fidelity for an IMPORTED event (P0). Our own derivation reads the
+  // ExSIEM columns, which for a foreign event were themselves reconstructed from
+  // this same OCSF document — so when it comes back "Unknown" the original
+  // activity_id is strictly better information than a zero we just invented. It is
+  // only adopted when it is a real member of the class's enum (or the class is one
+  // we carry no enum for), so a foreign producer's bad value is still rejected.
+  if (pick.precedence === 0 && (activityId === 0 || activities === undefined)) {
+    const imported = int(view.importedOcsf?.activity_id);
+    const importedIsValid = imported !== undefined && imported >= 0 && imported <= 99999
+      && (activities ? activities[imported] !== undefined : true);
+    if (importedIsValid) {
+      activityId = imported!;
+      // Length-capped like className: the caption is free text from a foreign
+      // document and it is echoed into `type_name` as well.
+      activityName = activities?.[activityId] ?? s(view.importedOcsf?.activity_name)?.slice(0, 128) ?? "Unknown";
+    }
+  }
+
   return {
     classUid: def.classUid,
     className: def.className,
@@ -813,10 +943,12 @@ export function classifyOcsf(row: OcsfSourceRow, viewIn?: RowView): OcsfClassifi
 function pickClass(v: RowView): ClassPick {
   // P0 — round-trip fidelity. An event imported from a foreign OCSF producer and
   // re-exported must keep the class it arrived with; re-deriving it from our own
-  // heuristics would quietly rewrite someone else's data.
-  const importedClass = int(v.importedOcsf?.class_uid);
-  if (importedClass !== undefined && OCSF_CLASSES[importedClass]) {
-    return { classUid: importedClass, rule: "P0.imported-class", precedence: 0, confident: true };
+  // heuristics would quietly rewrite someone else's data. This holds for classes
+  // we have no mapper for too (see resolveClassDef) — those are exactly the ones
+  // our heuristics would get most wrong.
+  const importedDef = resolveClassDef(int(v.importedOcsf?.class_uid), s(v.importedOcsf?.class_name));
+  if (importedDef) {
+    return { classUid: importedDef.classUid, rule: "P0.imported-class", precedence: 0, confident: true };
   }
 
   // P1 — a CVE is unambiguous, regardless of what else the row carries.
@@ -1039,11 +1171,17 @@ function accountActivity(v: RowView): number {
   if (/(password.?reset|reset.?password|force.?change)/.test(t)) return 4;
   if (/(password.?chang|chang.?password)/.test(t)) return 3;
   if (/(unlock)/.test(t)) return 12;
-  if (/(lock)/.test(t)) return 9;
+  // "lock" and "add" need word boundaries. Unbounded, `lock` matched "blocked" —
+  // so a DENIED account operation ("block-user", "user-account-blocked") exported
+  // as activity 9 "Lock", asserting a lockout that never happened — and `add`
+  // matched "address", so "update-address" exported as "Create". Both are false
+  // statements about what happened to an account, which is the one thing this
+  // class exists to record.
+  if (boundedWord("lock", "locked", "locks", "lockout", "lockedout").test(t)) return 9;
   if (/(disable|deactivat|suspend)/.test(t)) return 5;
   if (/(enable|activat|reinstat)/.test(t)) return 2;
   if (/(delete|deprovision|remov)/.test(t)) return 6;
-  if (/(creat|provision|add)/.test(t)) return 1;
+  if (/(creat|provision)/.test(t) || boundedWord("add", "added", "adds").test(t)) return 1;
   if (/(attach|grant).*(policy|permission|role)/.test(t)) return 7;
   if (/(detach|revoke).*(policy|permission|role)/.test(t)) return 8;
   if (/(modif|updat|chang)/.test(t)) return 99;
@@ -1057,7 +1195,18 @@ function authActivity(v: RowView): number {
   if (/(logon|login|log.?in|sign.?in|authenticat|session opened)/.test(t)) return 1;
   if (/(logoff|logout|sign.?out|session closed for user)/.test(v.probe)) return 2;
   if (SSH_AUTH_RE.test(v.probe)) return 1;
-  if (v.cloud?.operation && CLOUD_AUTH_OPERATIONS.has(v.cloud.operation.toLowerCase())) return 1;
+  // Match the SAME way P3 matched when it chose this class: against the trailing
+  // path/dotted segment as well as the whole string. Testing only the raw string
+  // here meant an Azure sign-in ("Microsoft.aadiam/signin/Sign-in activity") was
+  // classified as Authentication by P3 and then emitted with activity_id 0
+  // "Unknown" — type_uid 300200, which no consumer's logon detection matches.
+  if (v.cloud?.operation) {
+    const candidates = operationVerbCandidates(v.cloud.operation).map((c) => c.toLowerCase());
+    if (candidates.some((c) => CLOUD_AUTH_OPERATIONS.has(c))) {
+      // A vendor "sign-out"/"logout" operation is a Logoff, not a Logon.
+      return candidates.some((c) => /(sign.?out|log.?out|logoff)/.test(c)) ? 2 : 1;
+    }
+  }
   // We know it is an Authentication event but not which activity. 0 (Unknown) is
   // the schema's own answer for that, and is more useful downstream than guessing
   // "Logon" and being wrong about a logoff.
@@ -1077,9 +1226,9 @@ function networkActivity(v: RowView): number {
   return 0;
 }
 
-const HTTP_METHOD_ACTIVITY: Record<string, number> = {
+const HTTP_METHOD_ACTIVITY: Record<string, number> = strDict({
   connect: 1, delete: 2, get: 3, head: 4, options: 5, post: 6, put: 7, trace: 8, patch: 9,
-};
+});
 
 function httpActivity(v: RowView): number {
   const m = lc(s(v.np.http?.request?.method) ?? "");
@@ -1212,9 +1361,23 @@ function buildFile(np: NormalizedPayload): Json | undefined {
   });
 }
 
+/**
+ * Ancestry cap for buildProcess.
+ *
+ * `process.parent.parent…` is walked out of `normalizedPayload`, which is stored
+ * JSON from an ingest surface — its nesting depth is whatever a shipper sent, not
+ * whatever a real process tree looks like (a real one is a handful deep; 8 is
+ * already generous). Without a cap a shipper that sends a self-similar parent
+ * chain overflows the stack, and because toOcsfEvent catches everything that
+ * throws, the RESULT is not a crash but something worse: the whole record
+ * collapses to the "mapping failed" envelope and every mapped field is lost. A
+ * truncated ancestry is a far better answer than a discarded event.
+ */
+const PROCESS_ANCESTRY_MAX = 8;
+
 /** OCSF Process object from the ECS process tree (or its `parent` sub-tree). */
-function buildProcess(p: unknown, np?: NormalizedPayload): Json | undefined {
-  if (!isObj(p)) return undefined;
+function buildProcess(p: unknown, np?: NormalizedPayload, depth = 0): Json | undefined {
+  if (!isObj(p) || depth > PROCESS_ANCESTRY_MAX) return undefined;
   const name = s(p.name) ?? (s(p.executable) ? String(s(p.executable)).split(/[\\/]/).pop() : undefined);
   const pid = int(p.pid);
   const cmd = s(p.command_line);
@@ -1230,7 +1393,7 @@ function buildProcess(p: unknown, np?: NormalizedPayload): Json | undefined {
     created_time: toEpochMs(p.start),
     file: exe || hashes.length ? prune({ name, path: exe, type_id: 1, type: "Regular File", hashes }) : undefined,
     user: np && s(np.user?.name) ? prune({ name: s(np.user?.name), domain: s(np.user?.domain) }) : undefined,
-    parent_process: isObj(p.parent) ? buildProcess(p.parent) : undefined,
+    parent_process: isObj(p.parent) ? buildProcess(p.parent, undefined, depth + 1) : undefined,
   });
 }
 
@@ -1341,11 +1504,11 @@ function buildDstEndpoint(v: RowView): Json | undefined {
   return Object.keys(ep).length ? ep : undefined;
 }
 
-const DIRECTION_IDS: Record<string, { id: number; name: string }> = {
+const DIRECTION_IDS: Record<string, { id: number; name: string }> = strDict({
   inbound: { id: 1, name: "Inbound" }, ingress: { id: 1, name: "Inbound" }, in: { id: 1, name: "Inbound" },
   outbound: { id: 2, name: "Outbound" }, egress: { id: 2, name: "Outbound" }, out: { id: 2, name: "Outbound" },
   internal: { id: 3, name: "Lateral" }, lateral: { id: 3, name: "Lateral" }, east_west: { id: 3, name: "Lateral" },
-};
+});
 
 function buildConnectionInfo(v: RowView): Json | undefined {
   const proto = lc(v.protocol);
@@ -1457,7 +1620,10 @@ function deriveStatus(v: RowView): StatusPick | undefined {
 
   if (v.cloud) {
     if (v.cloud.errorCode) return { status_id: 2, status: "Failure", status_code: v.cloud.errorCode, status_detail: v.cloud.errorMessage };
-    if (v.cloud.operation) return { status_id: 1, status: "Success" }; // an audit record with no error IS the success record
+    // Only when the provider's own schema makes silence mean success (CloudTrail,
+    // GCP audit). For a provider that does not, we fall through and leave the
+    // status off rather than claiming an outcome the record never carried.
+    if (v.cloud.operation && v.cloud.successAsserted) return { status_id: 1, status: "Success" };
   }
 
   const t = `${v.action ?? ""} ${lc(s(v.np.event?.action) ?? "")}`.trim();
@@ -1650,20 +1816,40 @@ export function toOcsfEvent(row: OcsfSourceRow, opts: ToOcsfOptions = {}): Json 
     // envelope with what we can read without touching the tree, so the record is
     // still accounted for downstream rather than vanishing.
     const cls = OCSF_CLASSES[CLASS_DETECTION_FINDING];
-    const timeMs = toEpochMs((row as Json)?.timestamp);
+    const r = (row ?? {}) as Json;
+    const timeMs = toEpochMs(r.timestamp ?? r.detectedAt ?? r.createdAt);
+    // severity_id is a required attribute and a plain table lookup on a column we
+    // have already read cannot be what threw, so read it here rather than
+    // publishing "Unknown" for a record whose severity we do know. A degraded
+    // record that still triages correctly is worth a great deal more than one
+    // that lands at the bottom of every severity-ordered queue.
+    const sevId = LEVEL_SEVERITY[lc(s(r.level))] ?? ALERT_SEVERITY[lc(s(r.severity))] ?? 0;
     return prune({
       class_uid: cls.classUid, class_name: cls.className,
       category_uid: cls.categoryUid, category_name: cls.categoryName,
       activity_id: 0, activity_name: "Unknown",
       type_uid: cls.classUid * 100, type_name: `${cls.className}: Unknown`,
-      severity_id: 0, severity: "Unknown",
+      severity_id: sevId, severity: SEVERITY_NAMES[sevId] ?? "Unknown",
       status_id: 99, status: "Other",
       status_detail: "ExSIEM OCSF mapping failed for this record; fields other than the envelope are unavailable.",
       time: timeMs,
-      message: s((row as Json)?.message) ?? "",
-      metadata: { version: OCSF_SCHEMA_VERSION, product: { name: BRAND_PRODUCT, vendor_name: BRAND_VENDOR }, uid: s((row as Json)?.id) },
+      message: s(r.message) ?? "",
+      metadata: { version: OCSF_SCHEMA_VERSION, product: { name: BRAND_PRODUCT, vendor_name: BRAND_VENDOR }, uid: s(r.id) },
       observables: [],
-      finding_info: { uid: s((row as Json)?.id), title: s((row as Json)?.message)?.slice(0, 256) ?? "Unmapped ExSIEM record" },
+      finding_info: { uid: s(r.id), title: s(r.message)?.slice(0, 256) ?? "Unmapped ExSIEM record" },
+      // Without this the degraded record ALSO loses its ExSIEM identity: re-import
+      // would file it under "detection" at severity Unknown and the operator would
+      // have no way to find the rows that hit this path. `unmapped` is read
+      // straight back by fromOcsfEvent, and the classification string is the
+      // marker to search the lake for ("exsiem_classification":"P99.mapping-error").
+      unmapped: prune({
+        exsiem_category: s(r.category),
+        exsiem_level: s(r.level),
+        exsiem_classification: "P99.mapping-error",
+        threat_score: num(r.threatScore),
+        protocol: s(r.protocol),
+        action: s(r.action),
+      }),
     });
   }
 }
@@ -1707,7 +1893,15 @@ function buildEvent(row: OcsfSourceRow, opts: ToOcsfOptions): Json {
     case CLASS_DNS_ACTIVITY: mapDnsActivity(ev, v, obs, profiles); break;
     case CLASS_API_ACTIVITY: mapApiActivity(ev, v, obs, profiles); break;
     case CLASS_VULNERABILITY_FINDING: mapVulnerabilityFinding(ev, v, obs, profiles); break;
-    default: mapDetectionFinding(ev, v, obs, profiles); break;
+    default:
+      // Category 2 is Findings — 2001/2003/2005 share Detection Finding's shape.
+      // Anything else here is a class we preserved from an import (P0) and have no
+      // mapper for; it must NOT be given finding_info, because inventing a finding
+      // around someone else's Device Inventory or Discovery event is the same lie
+      // as reclassifying it.
+      if (cls.categoryUid === 2) mapDetectionFinding(ev, v, obs, profiles);
+      else mapGenericActivity(ev, v, obs, profiles);
+      break;
   }
 
   // ── Cross-class enrichment ────────────────────────────────────────────────
@@ -1878,19 +2072,55 @@ const mapKernelActivity: Mapper = (ev, v, obs, profiles) => {
   addSecurityControl(ev, v, obs, profiles);
 };
 
+/** Windows Security event ids whose TargetUserName is a GROUP, not an account. */
+const WINLOG_GROUP_MEMBERSHIP_IDS = [4732, 4733, 4728, 4729, 4756, 4757];
+
+/**
+ * The account named by a Windows group-membership record.
+ *
+ * On 4732/4728 (and friends) Windows inverts its usual convention: TargetUserName
+ * is the GROUP and MemberName is the account that was added or removed —
+ * typically as a distinguished name, "CN=jdoe,CN=Users,DC=corp,DC=local".
+ *
+ * The previous mapping read MemberName only as a boolean gate and then emitted
+ * the GROUP as `user.name` AND as `user.groups[0].name`, so the exported event
+ * said "the group Domain Admins was changed, and it is a member of itself" and
+ * the account that was actually added to Domain Admins — the only fact anyone
+ * exports this event for — was dropped on the floor.
+ */
+function winlogGroupMember(v: RowView): { name?: string; dn?: string; uid?: string } | undefined {
+  if (v.eventId === undefined || !WINLOG_GROUP_MEMBERSHIP_IDS.includes(v.eventId)) return undefined;
+  const raw = s(v.np.winlog?.event_data?.MemberName);
+  const uid = s(v.np.winlog?.event_data?.MemberSid);
+  if (!raw && !uid) return undefined;
+  // "CN=jdoe,CN=Users,DC=…" → "jdoe". A DN is not a user name, and joining a lake
+  // table on the DN form never matches the same account seen through any other
+  // record, so keep the DN too (User.ldap_person.ldap_dn) rather than discarding it.
+  const cn = raw && /^cn=/i.test(raw) ? raw.split(",")[0].slice(3).trim() : undefined;
+  return { name: cn || raw, dn: cn ? raw : undefined, uid };
+}
+
 const mapAccountChange: Mapper = (ev, v, obs, _profiles) => {
   // `user` is the account being CHANGED (Windows TargetUserName), `actor.user` is
   // who changed it (SubjectUserName). Inverting these breaks every "who created
   // this account" query, and it is the single most common OCSF mapping error.
-  const targetName = v.targetUser ?? v.cloud?.targetPrincipal ?? v.cloud?.resources?.[0]?.name ?? s(v.row.user);
-  const group = s(v.np.winlog?.event_data?.TargetUserName) && [4732, 4733, 4728, 4729].includes(v.eventId ?? -1)
-    ? s(v.np.winlog?.event_data?.MemberName)
-    : undefined;
+  const member = winlogGroupMember(v);
+  const groupName = member ? s(v.np.winlog?.event_data?.TargetUserName) ?? v.targetUser : undefined;
+  // On a group-membership record `v.targetUser` is the GROUP (it comes from
+  // TargetUserName), so it must NOT be the fallback when the member could not be
+  // named — a member we only have a SID for is recorded by SID, not by silently
+  // substituting the group and re-creating the inversion this branch fixes.
+  const targetName = member
+    ? member.name
+    : (v.targetUser ?? v.cloud?.targetPrincipal ?? v.cloud?.resources?.[0]?.name ?? s(v.row.user));
+  const extra: Json = {};
+  if (groupName) extra.groups = [prune({ name: groupName })];
+  if (member?.dn) extra.ldap_person = { ldap_dn: member.dn };
   ev.user = buildUser(
     targetName,
-    v.targetDomain,
-    s(v.np.user?.target?.id),
-    group ? { groups: [prune({ name: s(v.np.winlog?.event_data?.TargetUserName) })] } : undefined,
+    member ? undefined : v.targetDomain,
+    member?.uid ?? s(v.np.user?.target?.id),
+    Object.keys(extra).length ? extra : undefined,
   );
   ev.actor = buildActor(v, { includeProcess: false });
   ev.device = buildDevice(v);
@@ -1999,7 +2229,7 @@ const mapHttpActivity = (ev: Json, v: RowView, obs: Observables, profiles: Set<s
 
 // DNS RCODEs. OCSF spells some of them differently from the RFC mnemonics
 // (SERVFAIL → ServError, FORMERR → FormError), so accept both spellings.
-const DNS_RCODES: Record<string, { id: number; name: string }> = {
+const DNS_RCODES: Record<string, { id: number; name: string }> = strDict({
   noerror: { id: 0, name: "NoError" }, "0": { id: 0, name: "NoError" },
   formerr: { id: 1, name: "FormError" }, formerror: { id: 1, name: "FormError" }, "1": { id: 1, name: "FormError" },
   servfail: { id: 2, name: "ServError" }, serverror: { id: 2, name: "ServError" }, "2": { id: 2, name: "ServError" },
@@ -2011,7 +2241,7 @@ const DNS_RCODES: Record<string, { id: number; name: string }> = {
   nxrrset: { id: 8, name: "NXRRSet" }, "8": { id: 8, name: "NXRRSet" },
   notauth: { id: 9, name: "NotAuth" }, "9": { id: 9, name: "NotAuth" },
   notzone: { id: 10, name: "NotZone" }, "10": { id: 10, name: "NotZone" },
-};
+});
 
 const mapDnsActivity: Mapper = (ev, v, obs, profiles) => {
   const q = v.np.dns?.question;
@@ -2187,6 +2417,32 @@ const mapDetectionFinding: Mapper = (ev, v, obs, _profiles) => {
   obs.add("finding_info.title", ev.finding_info?.title, OBS.OTHER);
 };
 
+/**
+ * Fallback for a class we preserved from an import but carry no mapper for.
+ *
+ * Projects only the entities every OCSF class shares, and invents nothing. The
+ * class-specific attributes of the original document (5001's `devices[]`, say)
+ * are NOT reconstructed — ExSIEM's columns never stored them — so this is a
+ * lossy re-export, but it is lossy in a way an operator can see (the class and
+ * activity are intact and `unmapped.exsiem_classification` says P0.imported-class)
+ * rather than one that rewrites the event into something it is not.
+ */
+const mapGenericActivity: Mapper = (ev, v, obs, profiles) => {
+  const src = buildSrcEndpoint(v);
+  if (src) { ev.src_endpoint = src; obs.add("src_endpoint.ip", src.ip, OBS.IP); }
+  const dst = buildDstEndpoint(v);
+  if (dst) { ev.dst_endpoint = dst; obs.add("dst_endpoint.ip", dst.ip, OBS.IP); }
+  const actor = buildActor(v);
+  if (actor) ev.actor = actor;
+  const proc = buildProcess(v.np.process, v.np);
+  if (proc) { ev.process = proc; obs.add("process.name", proc.name, OBS.PROCESS_NAME); }
+  const file = buildFile(v.np);
+  if (file) { ev.file = file; obs.add("file.name", file.name, OBS.FILE_NAME); }
+  const device = buildDevice(v);
+  if (device) ev.device = device;
+  addSecurityControl(ev, v, obs, profiles);
+};
+
 const mapVulnerabilityFinding: Mapper = (ev, v, obs, _profiles) => {
   ev.finding_info = buildFindingInfo(v, "Vulnerability finding");
   const vuln = v.np.vulnerability;
@@ -2259,17 +2515,34 @@ export function fromOcsfEvent(input: unknown): ExsiemFromOcsf {
 
   // Prefer the exact ExSIEM level we stashed on export (6 severity ids collapse
   // into 4 levels, so severity alone cannot round-trip warn vs. info reliably).
+  // A stored level that is not one of the four canonical words is still real
+  // information — "warning" (what normalizeLevel actually writes), "critical",
+  // "emerg" — so it is bucketed through the same table the exporter used before
+  // we fall back to severity_id. Without that step an event whose severity_id is
+  // absent or 0 (the mapping-failure envelope, or a producer that omitted it)
+  // imported as "info" while its own unmapped block said "warning": a silent
+  // severity downgrade on exactly the records that already went wrong once.
   const storedLevel = lc(s(unmapped.exsiem_level));
   const sevId = int(o.severity_id);
-  const level = EXSIEM_LEVELS.has(storedLevel)
+  const storedSeverity = LEVEL_SEVERITY[storedLevel];
+  const level: "error" | "warn" | "info" | "debug" = EXSIEM_LEVELS.has(storedLevel)
     ? (storedLevel as "error" | "warn" | "info" | "debug")
-    : (SEVERITY_LEVEL[sevId !== undefined && sevId >= 0 && sevId <= 6 ? sevId : 0] ?? "info");
+    : storedSeverity !== undefined
+      ? SEVERITY_LEVEL[storedSeverity]
+      : (SEVERITY_LEVEL[sevId !== undefined && sevId >= 0 && sevId <= 6 ? sevId : 0] ?? "info");
 
   const timeMs = toEpochMs(o.time) ?? toEpochMs(at(o, "metadata.logged_time"));
 
   const srcIp = s(at(o, "src_endpoint.ip"));
   const dstIp = s(at(o, "dst_endpoint.ip"));
-  const port = int(at(o, "src_endpoint.port")) ?? int(at(o, "dst_endpoint.port"));
+  // The flat `port` column means `dstPort ?? srcPort` everywhere else in ExSIEM
+  // (logNormalizer:648) — it is the DESTINATION port whenever one is known, which
+  // is why the exporter attaches it to dst_endpoint. Reading src first inverted
+  // that on the way back in: import an event with both ports and the ephemeral
+  // client port landed in the column every "traffic to port N" query reads, and a
+  // re-export then moved it onto the destination endpoint. Same order as native
+  // ingest, so an imported row is indistinguishable from a shipped one.
+  const port = int(at(o, "dst_endpoint.port")) ?? int(at(o, "src_endpoint.port"));
 
   const user = s(at(o, "actor.user.name")) ?? s(at(o, "user.name")) ?? s(at(o, "actor.user.email_addr"));
 
@@ -2288,8 +2561,13 @@ export function fromOcsfEvent(input: unknown): ExsiemFromOcsf {
 
   const ts = num(unmapped.threat_score) ?? num(o.risk_score);
 
+  // Belt and braces on top of toEpochMs's range guard: an Invalid Date must never
+  // leave this function, because every caller treats `timestamp instanceof Date`
+  // as proof it is usable and only finds out otherwise at the INSERT.
+  const parsedTime = timeMs !== undefined && timeMs > 0 ? new Date(timeMs) : undefined;
+
   return {
-    timestamp: timeMs !== undefined && timeMs > 0 ? new Date(timeMs) : new Date(),
+    timestamp: parsedTime && Number.isFinite(parsedTime.getTime()) ? parsedTime : new Date(),
     source: s(at(o, "metadata.log_name")) ?? s(at(o, "metadata.product.name")) ?? "ocsf",
     level,
     category,
@@ -2310,24 +2588,46 @@ export function fromOcsfEvent(input: unknown): ExsiemFromOcsf {
   };
 }
 
-const IOC_OBSERVABLE_TYPES = new Set<number>([OBS.IP.id, OBS.HOSTNAME.id, OBS.FILE_HASH.id, OBS.URL.id]);
+/**
+ * An observable is an EXTRACTED ENTITY, not an indicator of compromise.
+ *
+ * The previous version fell back to "every observable whose type_id is an IP,
+ * hostname, hash or URL is an IOC" when the producer used no `ioc` naming
+ * convention. Every OCSF event carries those: exporting an ordinary internal
+ * connection and importing it straight back produced
+ * `iocs: ["10.0.0.1","10.0.0.2","web01"]` — the source host, the destination host
+ * and the device's own name, all now indicators. In ExSIEM `iocs` is not a
+ * descriptive column: it feeds threat scoring, IOC correlation and the threat-
+ * intel views, so that fallback MANUFACTURES threat intelligence from benign
+ * telemetry, and the analyst has no way to tell the invented indicators from the
+ * real ones. An imported event with no indicators must import with no indicators.
+ *
+ * We therefore accept only values the producer EXPLICITLY marked as indicators:
+ * our own `ioc` observable name, an equivalent name from another producer, or an
+ * observable whose Reputation says it is malicious/suspicious (OCSF
+ * reputation.score_id ≥ 5 is "Suspicious"; 1-4 are benign-to-neutral).
+ */
+const IOC_OBSERVABLE_NAME_RE = /(^|[._])(ioc|iocs|indicator|indicators|threat_indicator)([._]|$)/i;
+const REPUTATION_SUSPICIOUS_MIN = 5;
+
+function isIndicatorObservable(x: any): boolean {
+  if (!isObj(x)) return false;
+  const name = s(x.name);
+  if (name && IOC_OBSERVABLE_NAME_RE.test(name)) return true;
+  const score = int(at(x, "reputation.score_id"));
+  return score !== undefined && score >= REPUTATION_SUSPICIOUS_MIN && score !== 99;
+}
 
 function recoverIocs(o: Json, unmapped: Json): string[] | undefined {
   if (Array.isArray(unmapped.iocs)) {
     const out = unmapped.iocs.map((x: unknown) => s(x)).filter((x): x is string => !!x);
-    if (out.length) return out;
+    if (out.length) return [...new Set(out)];
   }
-  const observables = arr(o.observables);
-  const named = observables.filter((x: any) => x?.name === "ioc").map((x: any) => s(x?.value)).filter((x): x is string => !!x);
-  if (named.length) return named;
-  // A foreign producer has no "ioc" convention, so fall back to the observable
-  // types that ARE indicators. Better than importing an event with no IOCs at all
-  // when the producer clearly told us which values matter.
-  const typed = observables
-    .filter((x: any) => IOC_OBSERVABLE_TYPES.has(int(x?.type_id) ?? -1))
+  const marked = arr(o.observables)
+    .filter(isIndicatorObservable)
     .map((x: any) => s(x?.value))
     .filter((x): x is string => !!x);
-  return typed.length ? [...new Set(typed)] : undefined;
+  return marked.length ? [...new Set(marked)] : undefined;
 }
 
 /** Rebuild as much of the ECS tree as the OCSF event actually carries. */
