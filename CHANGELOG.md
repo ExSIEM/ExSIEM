@@ -3,6 +3,19 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.712.0] - 2026-08-01
+
+Verification round: proving that logs arriving over the API/cloud-connector path are searchable, correlate, and raise offenses.
+
+### Added
+- **End-to-end proof for the API ingest path** (`tests/api-ingest-search-correlate-offense-e2e.test.ts`, 9 assertions). Logs pulled by an API connector (Microsoft 365, GuardDuty, Okta, CrowdStrike, …) take a different entry path from syslog/agent ingest, so a break there would be a silent whole-source detection blind spot — the data lands and is searchable, but nothing ever fires. This test drives the real `batchLogWriter.enqueueMany()` (the exact call `cloudApiPoller` and `edrCollectors` make), the real `startRealtimePipeline()` wiring, the real correlation-rule loader and a live Postgres, and asserts the whole chain: the entry is accepted; persisted to `security_logs`; scoped to the right tenant with `sourceIp` preserved; returned by a tenant-scoped message search; the correlation rule **fires** (alert created); the alert **escalates to an offense** under the right tenant; and the rule's `trigger_count` advances. Result: **9 passed, 0 failed** — the path is confirmed working end to end.
+
+### Fixed
+- **A destructive test was wrecking the developer's database and the rest of the suite** (`tests/artifact-retention-legalhold-gate.test.ts`). It ran `DROP TABLE IF EXISTS offense_artifacts, offenses, retention_policies, tenants CASCADE` and replaced them with 2-column stubs. Because the code under test queries those tables unqualified, the stubs must carry the real names — so this test can only run against a disposable database. Unguarded it permanently destroyed whatever `DATABASE_URL` pointed at: `tenants` was left with 2 of its 12 columns and **48 of 459** test files then failed in a serial run with `column "..." does not exist`, all downstream of that single statement. It now **skips unless `ALLOW_DESTRUCTIVE_DB_TESTS=1`** is set, with a message explaining why; the opt-in path still passes 38/38.
+
+`tsc --noEmit` clean; security-regression gate 1515 passed / 0 failed.
+
+
 ## [2.711.0] - 2026-08-01
 
 Test-tooling round. Found while trying to run the full test suite: there was no way to run it, and the schema-push command could report success after applying nothing.

@@ -106,6 +106,25 @@ const { sql } = await import("drizzle-orm");
 
 console.log("\n=== live DB: a tenant under legal hold keeps its evidence ===");
 
+// DESTRUCTIVE — opt-in only.
+//
+// This test replaces `tenants`, `offenses`, `retention_policies` and
+// `offense_artifacts` with minimal stubs. The stubs MUST carry those exact
+// names, because the code under test (artifactLifecycle) queries them
+// unqualified — so they cannot be namespaced into a private schema, and this
+// test can only run against a DISPOSABLE database.
+//
+// Unguarded, it permanently destroyed whatever database DATABASE_URL pointed
+// at: `tenants` was left with 2 of its 12 columns, every later test in the same
+// run died with `column "..." does not exist`, and the developer's own DB was
+// wrecked. (Observed: 48 of 459 files failing in a serial run, all downstream of
+// this one statement.) Require an explicit opt-in instead.
+if (process.env.ALLOW_DESTRUCTIVE_DB_TESTS !== "1") {
+  console.log("SKIP: artifact-retention-legalhold-gate is DESTRUCTIVE (it drops and replaces core tables).");
+  console.log("      Point DATABASE_URL at a disposable database and set ALLOW_DESTRUCTIVE_DB_TESTS=1 to run it.");
+  process.exit(0);
+}
+
 // Reproducible from any starting state: these are the only tables this test uses.
 await db.execute(sql`DROP TABLE IF EXISTS offense_artifacts, offenses, retention_policies, tenants CASCADE`);
 await db.execute(sql`
