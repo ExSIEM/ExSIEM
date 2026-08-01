@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.740.0] - 2026-08-01
+
+Prefilter soundness round, plus a measured negative result recorded so the experiment is not repeated.
+
+### Fixed
+
+- **A `\u`-escaped JSON key silently defeated the dispatch prefilter** (`server/logParsers.ts`). The JSON lane is the one place where the prefilter and the real gate read different text: the gates inspect the PARSED object, while the 3-gram index is built from the RAW line. JSON permits any key character to be written as a `\u` escape, and `JSON.parse` resolves it — so the gate sees `eventName` while the index, looking at `event\u004Eame`, does not, and the prefilter skips a parser that would have claimed the line.
+
+  Escaping one character of one key across every JSON line in the corpus reproduced this **225 times**. Most fell through to the generic JSON handler, losing every vendor-specific field; some routed to the **wrong parser entirely** (`cloud-custodian-json` read as `f5-silverline-json`), which is worse — a confidently mislabelled event rather than a plainly generic one.
+
+  When a line carries any `\u` escape the index now answers "maybe" to everything and the full chain runs. That costs one substring scan per JSON line and restores the prefilter's necessary-only contract exactly. The vendor text chain deliberately keeps the unguarded index: there the real gates match the same raw text the index is built from, so they fail on an escaped form too — the two agree and there is nothing to reconcile.
+
+### Measured and discarded
+
+- **Extending the prefilter to the ~420 remaining `parseJSON` call sites: built, proved sound, 9% slower, reverted.** The callee prologue guards were analysed to derive necessary literals (required object keys are literals that must appear in the raw JSON), and the result was verified two ways — zero routing change across all 2,671 corpus lines, and a shadow build that ran every *rejected* branch anyway across 12,992 inputs without once finding a parser that would have claimed a line the prefilter skipped.
+
+  It then benchmarked **9% slower** in an interleaved A/B (confirmed in both orderings, with an identical-module control reading 0.0%). The reason is structural: a JSON callee's guard is a property load on an already-parsed object, which is cheaper than the Set lookups needed to gate it, and the available needles are generic key names (`type`, `name`, `id`) present in nearly every JSON log — they cost lookups without ever skipping. Only **6 of the 420** have a guard expensive enough to be worth gating. The prefilter pays off against regex-over-text gates, which is the vendor chain, where it is already applied. The same A/B confirms the existing 195 literal-keyed JSON prefilters are worth **10.5%**, so they stay.
+
+### Testing
+
+- New permanent harness block: 28,459 escaped-key mutations must route exactly as their plain lines do (0 differ, was 225).
+- New invariant **#661**, including the assertion that the vendor chain keeps its unguarded index for the documented reason.
+- Go↔Node parity 980 claims / 0 mis-claims; gate 1,609 passed / 0 failed; `tsc --noEmit` clean.
+
 ## [2.739.0] - 2026-08-01
 
 Second field-quality round. The first pass covered IP and user fields; extending it to the remaining typed fields found 15 curated vendor lines carrying a timestamp **ahead of now**, which is the worst value a parser can emit — the event is present but unreachable.
