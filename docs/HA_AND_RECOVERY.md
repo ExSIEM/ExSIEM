@@ -176,12 +176,40 @@ DB_MAX_CONNECTIONS=<postgres max_connections>   # sized for all nodes combined
 
 ---
 
+## 9b. Multi-node cluster drill (`tools/bench-cluster.ts`)
+
+The single-node bench in §7 cannot answer the questions that actually matter for HA: does concurrent draining stay exactly-once, is there ever more than one leader, and does an **unclean** leader death actually fail over? `tools/bench-cluster.ts` answers all three by spawning N **real OS processes**, each a genuine cluster member running the shipped primitives (`leaderElection`, `ingestQueue`, `ingestQueueDrain`, `batchLogWriter`) against one shared PostgreSQL.
+
+```bash
+DATABASE_URL=postgres://…  npx tsx tools/bench-cluster.ts 3 5000      # 3 nodes × 5k events
+BENCH_SKIP_FAILOVER=1 npx tsx tools/bench-cluster.ts 4 20000          # capacity phases only
+```
+
+Separate OS processes are the point: leadership is a PostgreSQL **session** advisory lock on a pinned connection, so failover depends on PostgreSQL noticing a dead backend. The drill uses `SIGKILL`, not `SIGTERM` — `SIGTERM` would run the graceful `stopLeaderElection()` unlock, which is the easy case. The hard case is a node that dies without unlocking, and each node runs in its own **process group** so the kill reaches the real worker (killing only the launcher pid leaves an orphan holding the lock, which makes the drill silently prove nothing).
+
+**Measured — 4 vCPU / 16 GB host, PostgreSQL 16 stock, 3 nodes × 5,000 events:**
+
+| | Result |
+|---|---|
+| Leaders at boot | **1** (across 3 processes) |
+| Durable enqueue | 15,000 / 15,000 · **100,000 EPS** |
+| Persisted / distinct ids | 15,000 / **15,000** — 0 duplicates, 0 lost |
+| **Exactly-once under concurrent drain** | ✅ 3 nodes draining one queue |
+| **Failover after unclean SIGKILL of the leader** | ✅ survivor promoted in **0.97 s / 1.35 s** across two runs (1,000 ms poll — i.e. roughly one poll interval; PostgreSQL frees the lock promptly on backend death and the next poll wins it) |
+| Max concurrent leaders over the whole run | **1** (every transition replayed) |
+
+**Scale-out — read this before quoting a capacity number.** At 1 node vs 4 nodes (20,000 events each) on the same box, durable-enqueue throughput rose (64,935 → 72,398 EPS) while the **end-to-end aggregate stayed flat (~7,700 → ~7,050 EPS)**. That is not a finding about the architecture: every simulated node here shares **one host's CPU and one PostgreSQL**, so the drain→COPY path saturates the shared database exactly as expected. The useful reading is a **sizing** one — *scale the database before adding ingest nodes* — and the harness prints that caveat itself so the number is not mistaken for a scale-out result. A true horizontal figure requires one member per **host** against a database with headroom.
+
+The correctness invariants (exactly-once, single leader, promotion) **are** asserted and exit non-zero on violation, because they are properties of the code. Throughput is recorded, never asserted — it is hardware-dependent and would flake.
+
+---
+
 ## 10. Honest limitations (what this runbook does NOT claim)
 
 The following are operational-maturity milestones beyond the platform primitives above; they require validation on your hardware, not code changes:
 
-- **Sustained-load validation on production-representative hosts** and **formal multi-node capacity benchmarks** (the single-node number in §7 is a starting point, not an SLA).
-- **Automated failover drills** (kill-the-leader, kill-the-primary) as a recurring test, and **upgrade/rollback drills** on staging clones.
-- **Backup/restore RPO/RTO targets** formalized for your retention + storage tier.
+- **Sustained-load validation on production-representative hosts** and a **true horizontal capacity benchmark** — one fleet member per host against a database with headroom. §9b establishes the coordination correctness and a single-host saturation point; it does not establish a scale-out curve, and says so in its own output.
+- **Kill-the-primary (database) failover drills** and **upgrade/rollback drills** on staging clones. The kill-the-**leader** drill is now automated and repeatable (§9b); the database-failover equivalent is not.
+- **Backup/restore RPO/RTO targets** formalized for your retention + storage tier. (Restore itself is implemented — `POST /api/soc/backups/secure/:id/restore`, superadmin-only, `merge` or `replace` — but an RPO/RTO commitment is a measurement on your infrastructure.)
 
 These are the items standing between "controlled beta / SOC pilot" and "enterprise candidate." The HA primitives to build them on are all present and documented above.
