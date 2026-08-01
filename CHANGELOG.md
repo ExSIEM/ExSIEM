@@ -3,6 +3,31 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.743.0] - 2026-08-01
+
+Two parser rounds on one theme: the field a detection actually keys on was being dropped, or spelled so inconsistently that no rule could match it.
+
+### Fixed
+
+- **The same protocol was stored three different ways** (`server/logParsers.ts`, `go-processor/internal/parser/`). Every parser passed the vendor's raw token straight through, and each vendor writes it differently: across the corpus the same protocol appeared as `"tcp"` (72 lines), `"TCP"` (28) and `"Tcp"` (1). Suricata, AWS Network Firewall, Azure Firewall, Zscaler, Sophos XG, Snort3, Defender, pfSense, CEF and LEEF all emit upper case, so a rule written `protocol=tcp` silently matched none of them — a rule that looks correct, runs clean, and never fires. Numeric IANA values had the same effect on a different set: FortiGate writes `proto=6`, CEF and LEEF pass the number through, OPNsense emits IPv6 extension numbers. `safeProto` now folds all 106 emission sites (case-insensitive, IANA numbers resolved, empty/unknown-numeric dropped rather than stored as bare digits); six hardcoded upper-case `"HTTP"` literals were lowercased too. Measured on curated vendor lines: `tcp` 72→108, `udp` 9→12, `http` 21→29, 57 non-normalised values → 0.
+
+- **The Go lane had the identical defect, and parity could not see it.** Go emitted `"6"` for a CEF line where Node emits `"tcp"`. `normProto` mirrors `safeProto`. The reason this drifted unnoticed is recorded: the Go↔Node parity harness compared `sourceIp`, `destIp`, `port` and `user` but **not** `protocol`. It is now part of the enforced identity contract, so the lanes cannot diverge on it again.
+
+- **Windows specialist parsers were structurally unreachable** (`server/logParsers.ts`). Dispatch returns the first parser that claims a line, and `parseWindowsEventLog` sits near the top claiming any line with a recognizable EventID; every richer Windows parser is defined thousands of lines later. PowerShell 4103/4104/4105/4106 were not in `WIN_EVENT_MAP` at all, so every one arrived as a flat info-level "Windows Event 4104" with the **ScriptBlockText — the deobfuscated script body — discarded entirely**. 4661/4662 likewise, so a 4662 carrying `1131f6aa-9c07-11d1-f79f-00c04fc2dcd2` (DS-Replication-Get-Changes, i.e. **DCSync**) was indistinguishable from routine directory access. The generic path now hands an owned Event ID to its specialist and falls through when it declines, backfilling the envelope fields — both specialists stamped `timestamp: new Date()`, so a naive hand-off would have traded a dropped field for a wrong event time. Both also only matched the `EventID=` key-value form, never `<EventID>N</EventID>`, so the XML shape that Windows Event Forwarding actually ships missed them even once reachable.
+
+- **Windows events surfaced the ID and nothing else.** Now extracted: LogonType / LogonProcessName / AuthenticationPackageName / WorkstationName (4624/4625/4634/4648 — LogonType is the most-used predicate in Windows detection content), Status + SubStatus (4625 — `0xC000006A` bad password vs `0xC0000234` locked out, where Status alone is the generic `0xC000006D`), TicketEncryptionType + TicketOptions (4768/4769 — `0x17` is Kerberoasting), ServiceFileName/ImagePath + start type + account (4697/7045), ShareName + RelativeTargetName + AccessMask (5140/5145), ObjectName/ObjectType/AccessMask, TaskName, and target account/domain. `WIN_EVENT_MAP` 215 → 227 entries.
+
+### Testing
+
+- New parser-universe blocks: eight realistic Windows events assert the specialist is reached, the payload field survives into the message, and the event's own time is preserved; every curated line is checked for protocol casing and raw IANA numbers (169 values, 0 offenders) with the numeric mapping itself pinned for FortiGate and CEF.
+- New invariants **#662** (specialist hand-off, envelope backfill, DCSync GUIDs, the dropped fields) and **#663** (funnel, Go mirror, parity contract, no hardcoded upper-case literals).
+- One Go test asserted `protocol == "TCP"` for Suricata; it pinned the old per-vendor spelling and now asserts the canonical form.
+- Gate 1,625 passed / 0 failed; parity 980 claims / 0 mis-claims with protocol included; ratchet 2,283; `go vet`, `go test` and `tsc --noEmit` clean.
+
+### Note
+
+A 12-agent parallel audit was attempted for this round and returned nothing: every subagent tool call was rejected by the environment's permission handler (`updatedInput for Bash ... required parameter 'command' is missing`), so the agents could not read the repo or run a single probe. The findings above were produced directly instead.
+
 ## [2.742.0] - 2026-08-01
 
 ### Fixed — the serial suite is fully green, and OTLP agent/server parity is restored
