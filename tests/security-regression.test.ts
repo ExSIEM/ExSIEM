@@ -9992,6 +9992,37 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with the real-Postgres witness checked in");
 }
 
+// ── 654. The Closed Offenses tab sees closed offenses at any scale ──
+{
+  console.log("\n[654] Multi-status offense filter is validated; the artifacts tab uses it");
+
+  // /api/offenses?status=a,b,c must validate every value against the real
+  // vocabulary — an unvalidated split would let a junk value drop the predicate
+  // and silently widen the filter to ALL offenses.
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/statusParam\.includes\(","\)/.test(rt) &&
+     /OFFENSE_STATUSES\.includes\(v\)/.test(rt) &&
+     /if \(statuses\.length\) conds\.push\(inArray\(offensesTable\.status, statuses\)\)/.test(rt),
+    "routes: comma-separated status lists are validated before hitting the query");
+
+  // The artifacts page's Closed Offenses tab must ask the server for closed rows.
+  // Filtering the default newest-500-of-any-status page client-side made closed
+  // offenses vanish once a tenant carried enough open ones.
+  const art = stripComments(read("client/src/pages/artifacts.tsx"));
+  ok(/status=resolved,closed,false_positive/.test(art) &&
+     !/offenses\.filter\(\(o: Offense\) => closedStatuses\.includes/.test(art),
+    "artifacts.tsx: the closed tab queries closed statuses server-side");
+
+  // api-coverage must be able to authenticate against a POPULATED database, or
+  // the serial suite can never run it green and the 353-endpoint sweep silently
+  // stops guarding anything.
+  const cov = stripComments(read("tests/api-coverage.test.ts"));
+  ok(/async function provisionAdminUser/.test(cov) &&
+     /ON CONFLICT ON CONSTRAINT users_email_unique DO UPDATE/.test(cov) &&
+     /login\.status !== 200 && !process\.env\.EXSIEM_TEST_EMAIL/.test(cov),
+    "api-coverage self-provisions its admin when the DB already has users");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

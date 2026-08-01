@@ -356,6 +356,9 @@ export default function CaseDetailPage() {
 
   const [comment, setComment] = useState("");
   const [addEvidenceOpen, setAddEvidenceOpen] = useState(false);
+  // The timeline arrives with up to 500 activities; rendering them all at once
+  // makes a long-lived case's page jank. Newest-first, expand on demand.
+  const [activitiesShown, setActivitiesShown] = useState(50);
 
   const { data: caseData, isLoading, isError } = useQuery<CaseDetail>({
     queryKey: [`/api/cases/${caseId}`],
@@ -490,7 +493,7 @@ export default function CaseDetailPage() {
                     <p className="text-sm text-muted-foreground text-center py-6">No activity yet.</p>
                   ) : (
                     <div className="space-y-3 max-h-[480px] overflow-y-auto pr-1">
-                      {[...activities].reverse().map((a) => (
+                      {[...activities].reverse().slice(0, activitiesShown).map((a) => (
                         <div key={a.id} className="flex items-start gap-3">
                           <div className="mt-0.5 shrink-0">{activityIcon(a.activityType)}</div>
                           <div className="flex-1 min-w-0">
@@ -516,6 +519,17 @@ export default function CaseDetailPage() {
                           </div>
                         </div>
                       ))}
+                      {activities.length > activitiesShown && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="w-full"
+                          onClick={() => setActivitiesShown((n) => n + 100)}
+                          data-testid="button-show-more-activities"
+                        >
+                          Show more ({activities.length - activitiesShown} older)
+                        </Button>
+                      )}
                     </div>
                   )}
                 </CardContent>

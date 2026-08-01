@@ -3,6 +3,26 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.724.0] - 2026-08-01
+
+### Fixed — `api-coverage` runs green inside the serial suite
+
+The 353-endpoint sweep was the serial suite's one red test for a structural reason: it could only authenticate by registering the FIRST user, so on the suite's shared, populated database it failed at login and guarded nothing. It now provisions its own superadmin directly (bcrypt hash + upsert on `users_email_unique`, oldest tenant, EULA pre-accepted, lockout counters cleared) and retries login — no pristine-DB prerequisite, `EXSIEM_TEST_EMAIL`/`EXSIEM_TEST_PASSWORD` still override.
+
+### Fixed — the Closed Offenses tab lost closed offenses at scale
+
+`/api/offenses` with no filter returns the newest 500 of ANY status. The artifacts page filtered that page client-side for its Closed Offenses tab, so once a tenant carried enough open offenses, closed ones vanished from the tab entirely. The status filter now accepts a validated comma-separated list (`?status=resolved,closed,false_positive`) — every value checked against the real vocabulary so a junk entry can't silently widen the filter — and the tab queries it server-side. Offense-title lookups on artifact cards consult both lists before giving up.
+
+### Performance
+
+- **`case-detail.tsx`**: the activity timeline mapped all 500 activities (reversed) into the DOM on every render of a long-lived case. Newest 50 with "Show more (+100)".
+- **`/api/credential-breaches` / `/api/dark-web-mentions`**: now accept `?limit` (clamped 1–1000) instead of unconditionally shipping the 1,000-row default.
+
+### Gate
+
+New invariant **#654**: the multi-status filter validates its vocabulary, the artifacts tab queries closed statuses server-side, and `api-coverage` retains its self-provisioning path.
+
+**Verified:** `tsc` clean · gate (now **#654**; **1,580/1,580** after rebasing onto 2.723.0) · smoke **13,938/13,938**. `api-coverage` standalone already passed 28/28 with a 353-endpoint sweep in 2.720.0.
 ## [2.723.0] - 2026-08-01
 
 Two-lane defect hunt: silent event deletion on the ingest hot path, and silent non-delivery in SOAR notifications. Every fix is reproduced first and covered by a revert-fails test.

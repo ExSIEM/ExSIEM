@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.723.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.724.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,8 +82,6 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
-
-> **Latest (2.722.0) — losing the leader could leave the whole cluster permanently leaderless, in silence.** Leader election holds a Postgres **session** advisory lock on a pinned pooled connection. When the leader's liveness probe failed it demoted itself with a plain `release()` — but a failed `SELECT 1` doesn't prove the session is dead: a statement timeout or transient blip leaves it alive, and a live session returned to the pool **keeps its advisory locks**. From then on every `pg_try_advisory_lock` in the cluster returns false — including this process's own retries — and pool reuse keeps the stranded session warm forever (it's the COPY pool; ingest traffic feeds it). Result: retention, UEBA, storage tiering, alert stitching and the SOAR schedulers stop on **every node at once**, with no error anywhere — each process believes a peer is leading. The quiet twin of split-brain: instead of two leaders, none. **Witnessed against real Postgres**: after a plain release no peer could acquire; after `release(true)` (destroy the session) a peer acquired immediately. Fixed on all three lock-adjacent paths — demotion, acquisition error, and shutdown-with-failed-unlock. The real-PG witness is checked in and runs in the DB-backed CI jobs. New invariant **#653**; gate **1577/0**; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.721.0) — the cluster work now has a live proof, not just a modelled one.** Fleet-aggregated `/metrics`, cluster-wide rate limits and the cadence fixes were all verified by models and source invariants — none had ever executed a real `cluster.fork()` IPC chain, where a single wiring mistake (an unstarted timer, an unregistered message type, a worker that never reports) silently restores per-worker behaviour while 1,500+ static assertions stay green. `tests/cluster-rate-live.mjs` boots nothing and fakes nothing: run against a real production-mode **3-worker** cluster on the built `dist`, over fresh kernel-spread connections, it verified **9/9** — every scrape agrees on `exsiem_cluster_workers 3` with zero NaN; a fresh key's burst stayed inside the documented cold-start bound (60/60, bound 90); after one sync round-trip the fleet total gated every worker (**0/60 admitted, 60 explicit 429s** — per-worker enforcement would have admitted ~30 more); and an unlimited key took 80 rapid requests with zero 429s. Invariant **#652** pins the harness so it can't be silently deleted. Gate **1573/0**; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 

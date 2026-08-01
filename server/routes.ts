@@ -9648,6 +9648,14 @@ Be specific, actionable, and concise. Use security terminology.`;
         const conds: any[] = [];
         if (tenantId) conds.push(eq(offensesTable.tenantId, tenantId));
         if (statusParam === "active") conds.push(inArray(offensesTable.status, ["open", "investigating"]));
+        else if (statusParam.includes(",")) {
+          // Comma-separated status list (e.g. resolved,closed,false_positive for the
+          // artifacts page's closed tab), validated against the real vocabulary so a
+          // junk value can't silently widen the filter to nothing.
+          const OFFENSE_STATUSES = ["open", "investigating", "resolved", "closed", "false_positive"];
+          const statuses = statusParam.split(",").map((v: string) => v.trim()).filter((v: string) => OFFENSE_STATUSES.includes(v));
+          if (statuses.length) conds.push(inArray(offensesTable.status, statuses));
+        }
         else if (statusParam && statusParam !== "all") conds.push(eq(offensesTable.status, statusParam));
         if (severityParam && severityParam !== "all") conds.push(eq(offensesTable.severity, severityParam));
         if (searchParam) {
@@ -17613,7 +17621,8 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const status = req.query.status as string | undefined;
-      const breaches = await storage.getCredentialBreaches(tenantId, status);
+      const bLimit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 1000, 1), 1000);
+      const breaches = await storage.getCredentialBreaches(tenantId, status, bLimit);
       res.json(breaches);
     } catch (error: any) {
       routeLog.error(`Error fetching credential breaches: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -17673,7 +17682,8 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const status = req.query.status as string | undefined;
-      const mentions = await storage.getDarkWebMentions(tenantId, status);
+      const mLimit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 1000, 1), 1000);
+      const mentions = await storage.getDarkWebMentions(tenantId, status, mLimit);
       res.json(mentions);
     } catch (error: any) {
       routeLog.error(`Error fetching dark web mentions: ${error?.message ?? String(error)}`, { stack: error?.stack });

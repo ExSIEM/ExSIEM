@@ -107,6 +107,15 @@ export default function ArtifactsPage() {
     queryKey: ["/api/offenses"],
   });
 
+  // The Closed Offenses tab needs closed rows specifically. /api/offenses with no
+  // filter returns the newest 500 of ANY status, so on a tenant with hundreds of
+  // open offenses, filtering that page client-side made closed ones vanish from
+  // this tab entirely. Ask the server for the closed statuses directly.
+  const { data: closedOffensesData = [] } = useQuery<Offense[]>({
+    queryKey: ["/api/offenses", "closed-for-artifacts"],
+    queryFn: () => apiJson("/api/offenses?status=resolved,closed,false_positive&limit=200"),
+  });
+
   const updateArtifactMutation = useMutation({
     mutationFn: async ({ id, data }: { id: string; data: Partial<OffenseArtifact> }) => {
       return apiJson(`/api/offense-artifacts/${id}`, "PATCH", data);
@@ -153,7 +162,8 @@ export default function ArtifactsPage() {
   };
 
   const getOffenseTitle = (offenseId: string) => {
-    const offense = offenses.find((o: Offense) => o.id === offenseId);
+    const offense = offenses.find((o: Offense) => o.id === offenseId)
+      ?? closedOffenses.find((o: Offense) => o.id === offenseId);
     return offense?.title || "Unknown Offense";
   };
 
@@ -178,10 +188,7 @@ export default function ArtifactsPage() {
   const visibleArtifacts = filteredArtifacts.slice(0, MAX_RENDERED_ARTIFACTS);
 
   // Closed/resolved offenses that have moved from active to artifacts for AI learning
-  const closedStatuses = ["resolved", "closed", "false_positive"];
-  const closedOffenses = Array.isArray(offenses) 
-    ? offenses.filter((o: Offense) => closedStatuses.includes(o.status))
-    : [];
+  const closedOffenses = Array.isArray(closedOffensesData) ? closedOffensesData : [];
   
   const filteredClosedOffenses = closedOffenses.filter((offense: Offense) => {
     const matchesSearch = 

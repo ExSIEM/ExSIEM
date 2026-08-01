@@ -12,14 +12,53 @@
  * This is the automated form of the manual "check all the APIs" sweep, so those
  * regressions can't come back silently.
  *
- * Prereqs (CI): DATABASE_URL → a fresh, schema'd DB with no users; `npm run build`.
- * Local: set EXSIEM_TEST_EMAIL / EXSIEM_TEST_PASSWORD to an existing admin if the
- * DB already has users (registration only bootstraps the FIRST user).
+ * Prereqs: DATABASE_URL → a schema'd DB; `npm run build`. The DB does NOT have to
+ * be pristine: on a fresh DB the test registers the first admin; on a DB that
+ * already has users it provisions its own superadmin row directly (bcrypt +
+ * upsert on users_email_unique), so it runs green inside the serial suite too.
+ * EXSIEM_TEST_EMAIL / EXSIEM_TEST_PASSWORD still override with an existing login.
  *
  * Run: npx tsx tests/api-coverage.test.ts
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
+
+/**
+ * Self-provision the sweep's admin when the DB already has users (registration
+ * only bootstraps the FIRST user, and the serial suite runs against a shared,
+ * populated DB). Mirrors what a pristine-DB registration would have created:
+ * a superadmin on the oldest tenant, EULA pre-accepted.
+ */
+async function provisionAdminUser(): Promise<boolean> {
+  if (!process.env.DATABASE_URL) return false;
+  try {
+    const [{ default: bcrypt }, { default: pg }] = await Promise.all([
+      import("bcrypt"), import("pg"),
+    ]);
+    const hash = await bcrypt.hash(ADMIN.password, 10);
+    const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await client.connect();
+    try {
+      const t = await client.query("SELECT id FROM tenants ORDER BY created_at NULLS LAST LIMIT 1");
+      const tenantId = t.rows[0]?.id ?? null;
+      await client.query(
+        `INSERT INTO users (email, first_name, password_hash, role, tenant_id, is_active, login_attempts, locked_until, eula_accepted_at, eula_version)
+         VALUES ($1, $2, $3, 'superadmin', $4, true, 0, NULL, now(), '2.0')
+         ON CONFLICT ON CONSTRAINT users_email_unique DO UPDATE
+           SET password_hash = EXCLUDED.password_hash, role = 'superadmin',
+               is_active = true, login_attempts = 0, locked_until = NULL,
+               tenant_id = COALESCE(users.tenant_id, EXCLUDED.tenant_id)`,
+        [ADMIN.email, ADMIN.firstName, hash, tenantId],
+      );
+      return true;
+    } finally {
+      await client.end();
+    }
+  } catch (e: any) {
+    console.log(`  (self-provision failed: ${e?.message ?? e})`);
+    return false;
+  }
+}
 
 const PORT = Number(process.env.EXSIEM_TEST_PORT ?? 5098);
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -122,8 +161,13 @@ async function main() {
     // ── Auth: bootstrap first admin, or log in if the DB already has users ──
     const reg = await api("/api/auth/register", { body: ADMIN });
     if (reg.status !== 200) {
-      const login = await api("/api/auth/login", { body: { email: ADMIN.email, password: ADMIN.password } });
-      check(login.status === 200, "authenticate (register or login)", `register=${reg.status} login=${login.status}`);
+      let login = await api("/api/auth/login", { body: { email: ADMIN.email, password: ADMIN.password } });
+      // Populated DB and no override creds: provision our own admin and retry.
+      if (login.status !== 200 && !process.env.EXSIEM_TEST_EMAIL) {
+        const provisioned = await provisionAdminUser();
+        if (provisioned) login = await api("/api/auth/login", { body: { email: ADMIN.email, password: ADMIN.password } });
+      }
+      check(login.status === 200, "authenticate (register, login or self-provision)", `register=${reg.status} login=${login.status}`);
     } else {
       check(true, "authenticate (registered first admin)");
     }
