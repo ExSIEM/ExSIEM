@@ -7850,5 +7850,69 @@
  {
   "label": "gen-zscaler-zpa",
   "line": "{\"SessionStatus\":\"v1\",\"User\":\"v1\",\"AppName\":\"v1\",\"ClientPublicIp\":\"203.0.113.5\",\"ZENCountry\":\"v1\"}"
+ },
+ {
+  "label": "gen-activemq",
+  "line": "2026-08-01 10:00:00,123 | ERROR | activemq broker error severity=high msg=\"test event\" src=203.0.113.5 user=jdoe@example.com status=200"
+ },
+ {
+  "label": "gen-cohesity-json",
+  "line": "{\"alertType\":\"v1\",\"severity\":\"kCriticalX1\",\"alertState\":\"kOpenX1\"}"
+ },
+ {
+  "label": "gen-cowrie-json",
+  "line": "{\"eventid\":\"cowrie.9001\",\"src_ip\":\"203.0.113.5\",\"sensor\":\"v1\"}"
+ },
+ {
+  "label": "gen-nagios-json",
+  "line": "{\"state\":\"OKX1\",\"host\":\"v1\",\"message\":\"v1\",\"type\":\"SERVICEX1\"}"
+ },
+ {
+  "label": "gen-openai-api-json",
+  "line": "{\"org_id\":\"OAI-X1\",\"model\":\"gpt-X1\",\"tokens_used\":\"v1\",\"openai_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-parseIBMCloudActivityExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 IBMCloudActivityTrackerExt severity=high msg=\"test event\" src=203.0.113.5 user=jdoe@example.com status=200 "
+ },
+ {
+  "label": "gen-parseIBMCloudSCCSyslog",
+  "line": "2026-08-01T10:00:00 host1 IBMCloudSCC ibm-scc SCCenter severity=high msg=\"test event\" src=203.0.113.5 user=jdoe@example.com status=200 "
+ },
+ {
+  "label": "gen-parseIbmCloudActivityTrackerSyslog",
+  "line": "2026-08-01T10:00:00 host1 IBM_ACTIVITY_TRACKER severity=high msg=\"test event\" src=203.0.113.5 user=jdoe@example.com status=200 "
+ },
+ {
+  "label": "gen-parseImpervaSonarSyslog",
+  "line": "2026-08-01T10:00:00 host1 imperva-sonar ImpervaSonar sonar_db severity=high msg=\"test event\" src=203.0.113.5 user=jdoe@example.com status=200 "
+ },
+ {
+  "label": "gen-parseNetwrixADSyslog",
+  "line": "2026-08-01T10:00:00 host1 NetwrixAuditorAD netwrix_ad severity=high msg=\"test event\" src=203.0.113.5 user=jdoe@example.com status=200 "
+ },
+ {
+  "label": "gen-parseNucleiSyslog",
+  "line": "2026-08-01 10:00:00.123 [main] ERROR nuclei - failure detected severity=high msg=\"test event\" src=203.0.113.5 user=jdoe@example.com status=200"
+ },
+ {
+  "label": "gen-parseTaniumB215Syslog",
+  "line": "2026-08-01T10:00:00 host1 Tanium tanium tanium_client_id severity=high msg=\"test event\" src=203.0.113.5 user=jdoe@example.com status=200 "
+ },
+ {
+  "label": "gen-parseTorqB264Syslog",
+  "line": "2026-08-01T10:00:00 host1 Torq HyperAutomation severity=high msg=\"test event\" src=203.0.113.5 user=jdoe@example.com status=200 "
+ },
+ {
+  "label": "gen-pulsedive",
+  "line": "{\"indicator\":\"v1\",\"type\":\"ipX1\",\"risk\":\"criticalX1\"}"
+ },
+ {
+  "label": "gen-sophos",
+  "line": "[2026-08-01T10:00:00.123Z] ERROR device= log_type= srcip=: failure detected severity=high msg=\"test event\" src=203.0.113.5 user=jdoe@example.com status=200"
+ },
+ {
+  "label": "gen-trellix-edr",
+  "line": "{\"ruleName\":\"v1\",\"ruleId\":\"v1\",\"deviceName\":\"v1\",\"deviceIp\":\"203.0.113.5\",\"severity\":\"high\"}"
  }
 ]

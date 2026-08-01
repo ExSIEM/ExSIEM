@@ -10058,6 +10058,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with the uncovered-parser backlog checked in as a trackable artifact");
 }
 
+// ── 656. No parser emits a NaN or out-of-range port (systemic safePort) ──
+{
+  console.log("\n[656] Parser port fields are NaN/range-safe across the universe");
+  const lp = read("server/logParsers.ts");
+  // netflow-json shipped `parseInt(dst_port || 0)` — NaN on an empty or
+  // service-name port, which flow collectors emit routinely, poisoning range
+  // queries and the ClickHouse UInt16 column. The fuzz found 12 more parsers
+  // with the same class; the fix wrapped ~88 port sites in safePort().
+  // safePort is the single funnel; count its use as evidence the systemic wrap
+  // is in place (was ~46 sites, now ~134). The FUZZ below is the real proof
+  // that no bad value survives — a regex can't prove absence, a fuzz can.
+  const safeCount = (lp.match(/port: safePort\(/g) || []).length;
+  ok(safeCount >= 120,
+    `logParsers: port values funnel through safePort at ~every site (${safeCount} — was 46 before the systemic wrap)`);
+  // The universe harness fuzzes this permanently.
+  ok(/numeric-field fuzz/.test(read("tests/parser-universe.test.ts")),
+    "…and the numeric-field fuzz in parser-universe keeps it enforced");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

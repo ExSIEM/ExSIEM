@@ -1,9 +1,8 @@
 # Parser identities with NO corpus line exercising them.
-# 1577 of 3838 as of the last run of tests/parser-universe.test.ts.
+# 1561 of 3838 as of the last run of tests/parser-universe.test.ts.
 # Each entry is a parserUsed value from server/logParsers.ts. Adding a
 # realistic line to tests/fixtures/parser-corpus/ that the parser claims
 # removes it from this list and raises the ratchet.
-activemq
 aqua
 arcsight-cef
 argocd
@@ -35,12 +34,10 @@ cisco-wlc-json
 claroty
 clickhouse-json
 cloudfront
-cohesity-json
 consul
 container-scan
 cortex-xdr-json
 cortex-xsoar-syslog
-cowrie-json
 crowdstrike
 crowdstrike-falcon-json
 crowdstrike-identity-json
@@ -117,7 +114,6 @@ ms-defender-endpoint
 ms-teams
 mysql-audit-json
 nagios
-nagios-json
 nats-server-syslog
 nessus
 nessus-scan-json
@@ -129,7 +125,6 @@ nxlog-windows-event
 observeit-syslog
 onelogin-json
 opa
-openai-api-json
 opentelemetry-json
 oracle-avdf-syslog
 orca
@@ -765,9 +760,7 @@ parseHyperledgerFabricJson
 parseHyprJson
 parseIAPPPrivacyTemplatesJson
 parseIBMCloudActivityExtJson
-parseIBMCloudActivityExtSyslog
 parseIBMCloudSCCJson
-parseIBMCloudSCCSyslog
 parseIBMQRadarB202Json
 parseIBMQRadarB202Syslog
 parseIBMQRadarJson
@@ -781,7 +774,6 @@ parseIEC62443AuditorJson
 parseIRONSCALESJson
 parseISAIECConformanceJson
 parseIbmCloudActivityTrackerJson
-parseIbmCloudActivityTrackerSyslog
 parseIbmCpsDlpJson
 parseIbmGuardiumExtJson
 parseIbmSoarCloudJson
@@ -792,7 +784,6 @@ parseIllumioB232Json
 parseIllumioCoreJson
 parseImpervaDDoSJson
 parseImpervaSonarJson
-parseImpervaSonarSyslog
 parseImpervaWAFB205Json
 parseImpervaWAFB205Syslog
 parseIndegyB277Json
@@ -973,7 +964,6 @@ parseNetskopeB206Json
 parseNetskopeB206Syslog
 parseNetskopeB237Json
 parseNetwrixADJson
-parseNetwrixADSyslog
 parseNeuVectorB210Json
 parseNeuVectorB210Syslog
 parseNewRelicLogsJson
@@ -998,7 +988,6 @@ parseNozomiVantageExtJson
 parseNozomiVantageExtSyslog
 parseNozomiVantageJson
 parseNucleiJson
-parseNucleiSyslog
 parseNutanixSyslog
 parseNvdFeedJson
 parseOPAConftestJson
@@ -1295,7 +1284,6 @@ parseTRMLabsExtJson
 parseTailscaleJson
 parseTalonCyberJson
 parseTaniumB215Json
-parseTaniumB215Syslog
 parseTaniumPatchExtJson
 parseTaniumPatchExtSyslog
 parseTaniumSyslog
@@ -1333,7 +1321,6 @@ parseTippingPointB239Json
 parseTopSecretB332Json
 parseTopSecretB332Syslog
 parseTorqB264Json
-parseTorqB264Syslog
 parseToshibaQKDExtJson
 parseTqHuntJson
 parseTqHuntSyslog
@@ -1491,7 +1478,6 @@ prometheus-alert
 proofpoint-tap-json
 proofpoint-tap-syslog
 proxmox-json
-pulsedive
 purview-dlp
 qradar
 qradar-json
@@ -1516,7 +1502,6 @@ snyk
 snyk-oss-json
 sonarqube-json
 sonatype-nexus-json
-sophos
 sophos-intercept-x
 spark
 stackrox-acs-json
@@ -1541,7 +1526,6 @@ thycotic
 tines
 torq
 trellix-dlp-json
-trellix-edr
 trellix-edr-json
 trellix-epo
 trellix-epo-event
