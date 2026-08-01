@@ -658,11 +658,23 @@ const GROUPBY_FIELD_ALIASES: Record<string, string> = {
   userid: "user", user_id: "user", username: "user", user_name: "user",
   account_name: "user", admin_user: "user", account: "user",
 };
+// Own-property lookup. These maps are plain object literals indexed by a
+// RULE-SUPPLIED key, so a bare `MAP[key]` also walks Object.prototype: a rule with
+// groupBy:"constructor" (or "toString"/"valueOf") resolves to an inherited FUNCTION
+// instead of undefined. That is not SQL injection — the column map lookup then
+// misses and the clause is skipped — but `for (const p of PAYLOAD_FIELD_PATHS[k])`
+// throws "not iterable" on the ingest hot path, so the grouped threshold check dies
+// and the rule silently never fires (a detection blackout, the worst failure mode
+// for a SIEM). hasOwnProperty keeps the prototype out of reach.
+function ownGet<T>(map: Record<string, T>, key: string): T | undefined {
+  return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
+}
+
 export function normalizeGroupByField(gb: string | null | undefined): string | null {
   if (!gb) return null;
   // The alias keys are lowercase; also match a camelCase spelling (e.g. a rule
   // authored with groupBy:"userId" must still resolve to the `user` column).
-  return GROUPBY_FIELD_ALIASES[gb] ?? GROUPBY_FIELD_ALIASES[gb.toLowerCase()] ?? gb;
+  return ownGet(GROUPBY_FIELD_ALIASES, gb) ?? ownGet(GROUPBY_FIELD_ALIASES, gb.toLowerCase()) ?? gb;
 }
 
 // Whitelist: normalized field name → real security_logs column (SQL-safe literal).
@@ -1105,12 +1117,12 @@ function getByPath(obj: any, path: string): unknown {
 function resolveEntryField(entry: any, field: string): string {
   if (!entry || !field) return "";
   const mapped = normalizeGroupByField(field) ?? field;
-  if (SECURITY_LOG_COLUMN_MAP[mapped]) {
+  if (ownGet(SECURITY_LOG_COLUMN_MAP, mapped)) {
     const v = entry[mapped];
     return v != null && v !== "" ? String(v) : "";
   }
   const np = entry.normalizedPayload;
-  for (const path of (PAYLOAD_FIELD_PATHS[field] ?? PAYLOAD_FIELD_PATHS[mapped] ?? [])) {
+  for (const path of (ownGet(PAYLOAD_FIELD_PATHS, field) ?? ownGet(PAYLOAD_FIELD_PATHS, mapped) ?? [])) {
     const v = getByPath(np, path);
     if (v != null && v !== "") return String(v);
   }
@@ -1311,7 +1323,11 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
     // pure optimization; the authoritative grouping is done in memory below. Fold the
     // column with lower() so the narrow matches the case-folded groupVal (else it would
     // exclude the mixed-case rows the in-memory filter counts → undercount).
-    const col = SECURITY_LOG_COLUMN_MAP[rule.groupByField];
+    // ownGet, not a bare index: this value reaches sql.raw(). It is not currently
+    // exploitable (an inherited function stringifies to something that is not a key,
+    // so `col` comes back undefined and the clause is skipped) — but the safety of a
+    // raw-SQL identifier should not rest on that coincidence.
+    const col = ownGet(SECURITY_LOG_COLUMN_MAP, rule.groupByField);
     if (col) groupByClause = sql`AND lower(${sql.raw(col)}) = ${groupVal}`;
   }
 

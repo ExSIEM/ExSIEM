@@ -99,6 +99,14 @@ const beaconTrackers = new Map<string, BeaconTracker>();
 // a size cap RSS grows without bound → OOM. Evict oldest-first (Map preserves
 // insertion order) once the cap is reached.
 const MAX_TRACKER_ENTRIES = 200_000;
+// Per-tracker Set cap. The REAL memory bound is MAX_TRACKER_ENTRIES x 3 sets x this
+// value, and the keys come straight from spoofable, unauthenticated NetFlow records
+// whose 5-minute staleness prune never fires while a flood keeps them fresh — so a
+// 10k cap meant a theoretical ~6e9 retained Set members (~1 GB RSS reachable with a
+// few minutes of spoofed traffic). The detectors below only ever compare .size
+// against 5 and 15, so nothing above a small ceiling can change a verdict: 64 keeps
+// generous headroom and cuts the worst case by ~156x per tracker.
+const SCAN_SET_MAX = 64;
 function capInsert<V>(map: Map<string, V>, key: string, value: V): void {
   if (!map.has(key) && map.size >= MAX_TRACKER_ENTRIES) {
     const oldest = map.keys().next().value;
@@ -313,12 +321,12 @@ export function computeThreatScore(f: FlowData, now: number = Date.now()): { sco
     if (!tracker || evtAnchorMs - tracker.windowStart > SCAN_WINDOW_MS) {
       tracker = { dstPorts: new Set(), dstHosts: new Set(), intHosts: new Set(), windowStart: evtAnchorMs, lastSeen: now };
     }
-    if (tracker.dstPorts.size < 10_000) tracker.dstPorts.add(f.dstPort);
-    if (tracker.dstHosts.size < 10_000) tracker.dstHosts.add(f.dstIp);
+    if (tracker.dstPorts.size < SCAN_SET_MAX) tracker.dstPorts.add(f.dstPort);
+    if (tracker.dstHosts.size < SCAN_SET_MAX) tracker.dstHosts.add(f.dstIp);
     // Distinct INTERNAL destinations only — the horizontal-scan signal. Scoping to
     // RFC1918 keeps ordinary high-fanout browsing (a browser opening ≥15 external
     // CDN hosts on 443 while loading a page) from tripping the many-hosts branch.
-    if (isRfc1918(f.dstIp) && tracker.intHosts.size < 10_000) tracker.intHosts.add(f.dstIp);
+    if (isRfc1918(f.dstIp) && tracker.intHosts.size < SCAN_SET_MAX) tracker.intHosts.add(f.dstIp);
     tracker.lastSeen = now; // the staleness prune above is a wall-clock concept
     capInsert(lateralTrackers, f.srcIp, tracker);
     if (tracker.dstPorts.size >= 15) {

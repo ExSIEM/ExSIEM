@@ -446,7 +446,16 @@ export const setupSecurity = (app: Express) => {
       : devOrigins,   // dev: restrict to localhost only (not wildcard true)
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With']
+    // X-Selected-Tenant carries the superadmin tenant scope and x-api-key is the
+    // documented machine-auth header; omitting them meant a cross-origin SPA or API
+    // client had those headers stripped by the browser — the tenant switcher would
+    // silently act on the wrong tenant and key auth would fail. Harmless in the
+    // default same-origin deployment, load-bearing in a split-origin one.
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Selected-Tenant', 'x-api-key'],
+    // X-Total-Count is unreadable from JS unless explicitly exposed, so every
+    // server-side paginated table (cases, offenses, audit + login events,
+    // vulnerabilities) would render "0 results" / no pager cross-origin.
+    exposedHeaders: ['X-Total-Count'],
   }));
 
   // Block dangerous HTTP methods (TRACE enables XST attacks, TRACK is non-standard)

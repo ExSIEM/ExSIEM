@@ -19,6 +19,18 @@ const log = createChildLogger("security-middleware");
 // ── Security Headers ─────────────────────────────────────────────────────────
 
 export function securityHeaders(req: Request, res: Response, next: NextFunction): void {
+  // The superadmin tenant scope travels in a REQUEST HEADER (X-Selected-Tenant),
+  // not in the URL, and many /api responses are Cache-Control: private, max-age=N.
+  // Without Vary, the browser's HTTP cache keys those responses on URL alone, so
+  // after switching tenants a refetch of the SAME url is served the previous
+  // tenant's still-fresh body with no network request — the operator sees tenant
+  // A's offenses/IOC totals/audit facets under tenant B's label for up to a
+  // minute. The React Query cache is already cleared on switch; this closes the
+  // layer underneath it. Applied centrally so every current and future cacheable
+  // route is covered rather than each res.set('Cache-Control') site.
+  if (req.path.startsWith("/api")) {
+    res.setHeader("Vary", "X-Selected-Tenant");
+  }
   // Prevent clickjacking + comprehensive CSP restrictions
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader(
