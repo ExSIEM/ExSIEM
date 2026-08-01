@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.739.0] - 2026-08-01
+
+Second field-quality round. The first pass covered IP and user fields; extending it to the remaining typed fields found 15 curated vendor lines carrying a timestamp **ahead of now**, which is the worst value a parser can emit — the event is present but unreachable.
+
+### Fixed
+
+- **Year-less timestamps were stamped into the future** (`server/logParsers.ts`, `go-processor/internal/parser/parser.go`). RFC-3164 syslog carries no year, so one has to be inferred, and stamping the CURRENT year is wrong whenever the month/day is later in the year than today: an `Oct 15` line read on Aug 1 is from LAST October — this October has not happened. A future-stamped event sorts to the top of every time-ordered view, falls outside every retention window, and can never be joined by a time-windowed correlation rule. The old rule special-cased only December-arriving-in-January, so every other backdated month landed months ahead — and backdated is the normal case, not an exotic one: a durable-spool replay after an outage, a re-forwarded archive, or any device catching up all produce it.
+
+  The rule is now "the most recent occurrence of this month/day that is not meaningfully in the future", with a tolerance that comfortably exceeds device clock skew and timezone misconfiguration (`SYSLOG_TZ_OFFSET_MINUTES` itself permits |14h|) so a genuinely-current event is never pushed back a year; a symmetric forward roll that engages only within ~a day of a New Year boundary (a `Jan 01 00:05` line read at 23:59 on Dec 31 belongs to the year about to start); and a stale-archive guard so a legitimately old January backlog replayed in December is not dragged forward. The December-in-January case is subsumed, not lost.
+
+- **Five sites inferred a year independently, and two also parsed in the server's local timezone** (`server/logParsers.ts`). All five now share one helper. Two of them built the instant by string-concatenating the year — `new Date("Oct 15 14:22:31 2026")` — which V8 reads in the SERVER's local timezone, the exact off-by-offset bug `_parseRfc3164Utc` was written to prevent; one of those is the generic BSD-syslog fallback, which carries a large share of the product's year-less traffic. Snort fast-alert and klog were the other two ad-hoc sites.
+
+- **Lane parity on timestamps** — the Go lane had the identical December-only rule and is updated in step, so the same raw line is not dated differently depending on which pipeline handled it.
+
+- **The Azure parser used the ARM resource path as `source`** (`server/logParsers.ts`). `source` is a low-cardinality origin label and a groupBy dimension on the analytics endpoints (`routes.ts ?groupBy=source`), so a ~120-char per-VM/per-vault/per-tenant string meant every Azure resource became its own group: "top sources" degenerated into a list of one-event resources and the aggregate "azure produced N events" was unreachable. Azure now emits a short vendor token like every other parser, with the resource name on `hostname` and the full id still in `rawLine`.
+
+### Testing
+
+- The field-quality audit block gains timestamp-plausibility, level-enum, source-cardinality, placeholder-hostname/action and user-is-an-IP classes. 0 defects across all of them.
+- A new block walks **all twelve** RFC-3164 months, asserting each lands in the past and within one year, so the guarantee holds whatever date CI happens to run on.
+- Go boundary tests pin the year rollback, the forward roll, the stale-archive guard and the clock-skew tolerance against a fixed `now` rather than mocking the clock.
+- New invariants **#659** (one shared year-less helper, mirrored in Go, no string-concatenated years) and **#660** (`source` stays low-cardinality). Invariant #517's pattern moved to the shared helper; the guarantee it asserts is unchanged.
+- Go↔Node parity 980 claims / 0 mis-claims; gate 1,605 passed / 0 failed; `tsc --noEmit` clean.
+
 ## [2.738.0] - 2026-08-01
 
 Parser field-quality round. The existing shape tests asked whether a field was *populated*; this round asked whether the value is *plausible for its type*. Four defect classes came back from the 692 curated vendor corpus lines, and the same Zeek bug turned out to exist on both lanes.
