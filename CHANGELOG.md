@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.726.0] - 2026-08-01
+
+### Fixed — Go parser lane: RFC-3164 year rollover, syslog timezone offset, and Zeek port/protocol fidelity (`go-processor/internal/parser/`)
+
+Sweep of the Go firehose parsers and both ClickHouse surfaces. The TS ClickHouse client came through clean (fully parameterized queries; the one interpolated `MOVE PARTITION` value is server-derived from `system.parts`), and the Go ClickHouse writer carries its recent durability hardening. Three defects in the Go parser lane, all in the same-line-different-fidelity class:
+
+**RFC-3164 December-in-January rollover missing.** 3164 timestamps carry no year, and the Go port stamped the current year unconditionally. Node has handled the boundary since `_parseRfc3164Utc` (*"December events arriving in January belong to the year that just ended"*) — so the Go lane stamped those lines **~a year in the future**. The window where this fires is not exotic: the durable ingest spool replays buffered lines after an outage, so a New-Year's-Eve backlog replayed on Jan 1 mis-dated every 3164 line in it — sorted to the top of every time-ordered view and outside every retention window.
+
+**`SYSLOG_TZ_OFFSET_MINUTES` ignored.** Node corrects RFC-3164 timestamps from fleets whose devices log local wall-clock time via this env (clamped to |14 h|, else 0); the Go lane never read it, so with the env set the two lanes stamped the **same raw line** minutes-to-hours apart. Mirrored exactly — same name, same clamp.
+
+**Zeek port and protocol dropped entirely.** `parseZeek` emitted `"Zeek conn"` with the two IPs only, while Node extracts the destination port and protocol — the two most common predicates in network detection rules, so a rule like `port=4444 proto=tcp` hit on the Node lane and **silently missed on the Go firehose for identical input**. Now mirrored, including Node's edge rules: the syslog-forwarded log-type marker that shifts every column right by one, `http.log` disambiguation, `ssl.log`'s proto column holding the TLS *version* (protocol is `tcp`, never `TLSv12`), and the dns/encrypted category mapping. The claim gate tightens to Node's ≥8-field minimum — a short TSV now punts instead of being claimed with positional noise — and the IPv4 anchor stays, so IPv6-only Zeek lines still punt to the Node chain (extract-less is parity-safe; claiming with garbage is not).
+
+### Testing
+
+Verified three ways: `go vet` + `go test ./...` green including **7 new tests**; the Go↔Node parity harness over the corpus reports **372 claims / 0 mis-claims**, including **two new corpus lines** for the marker-shifted dns/ssl shapes; and one previously-claimed 5-field TSV now correctly punts (the conservative direction the contract allows). One honesty note: the first draft of the year test asserted "never in the future" — **stronger than the rule either lane implements** (a December line parsed in August stamps the current year in Node too); the shipped test pins parity with Node's exact rule rather than inventing a stricter one. Full TS gate green; tsc clean.
+
 ## [2.725.0] - 2026-08-01
 
 ### Fixed

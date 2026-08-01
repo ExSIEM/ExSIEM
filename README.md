@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.725.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.726.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.726.0) — Go parser lane: December logs no longer land a year in the future, and Zeek lines keep their port and protocol.** Sweep of the Go firehose parsers and both ClickHouse surfaces (the TS client is fully parameterized and came through clean). RFC-3164 timestamps carry no year and the Go port stamped the **current** year unconditionally — Node has rolled December-in-January back since `_parseRfc3164Utc`, and the window where the difference bites is precisely the durable spool replaying a New-Year's-Eve backlog on Jan 1: every 3164 line in it dated **~a year ahead**, atop every time-ordered view and outside every retention window. The Go lane also ignored `SYSLOG_TZ_OFFSET_MINUTES`, stamping the same raw line hours apart from Node on local-wall-clock fleets. And `parseZeek` dropped **port and protocol entirely** — the two most common predicates in network rules — so `port=4444 proto=tcp` hit on the Node lane and silently missed on the Go firehose for identical input; now mirrored including the syslog-forwarded column shift, http.log disambiguation, and ssl.log's TLS-version-is-not-a-protocol rule, with the claim gate tightened to Node's ≥8-field minimum. Verified: `go test` green (+7 tests), parity harness **372 claims / 0 mis-claims** (+2 new corpus shapes). Full gate green; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.721.0) — the cluster work now has a live proof, not just a modelled one.** Fleet-aggregated `/metrics`, cluster-wide rate limits and the cadence fixes were all verified by models and source invariants — none had ever executed a real `cluster.fork()` IPC chain, where a single wiring mistake (an unstarted timer, an unregistered message type, a worker that never reports) silently restores per-worker behaviour while 1,500+ static assertions stay green. `tests/cluster-rate-live.mjs` boots nothing and fakes nothing: run against a real production-mode **3-worker** cluster on the built `dist`, over fresh kernel-spread connections, it verified **9/9** — every scrape agrees on `exsiem_cluster_workers 3` with zero NaN; a fresh key's burst stayed inside the documented cold-start bound (60/60, bound 90); after one sync round-trip the fleet total gated every worker (**0/60 admitted, 60 explicit 429s** — per-worker enforcement would have admitted ~30 more); and an unlimited key took 80 rapid requests with zero 429s. Invariant **#652** pins the harness so it can't be silently deleted. Gate **1573/0**; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
