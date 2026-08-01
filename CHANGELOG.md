@@ -3,6 +3,74 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.748.0] - 2026-08-01
+
+EDR round, plus a funnel gap found by raising coverage rather than by reading code.
+
+### Fixed
+
+- **Cortex XDR was parsed as Sophos** (`server/logParsers.ts`). `parseSophosCentral`'s gate listed `endpoint_id` as a "Sophos-distinctive marker". It is Cortex XDR's PRIMARY field — it appears in `parseCortexXDR`'s own gate — and `parseSophosCentral` sits ~47,000 lines earlier in source order, so every Cortex telemetry record was claimed as Sophos Central: wrong vendor, the `endpoint_id` written into `hostname` in place of `host_name`, and the user, IP and command line all dropped. The message came out as `":  on "`. `location` and `group` were listed as markers too and are equally generic. The gate now requires something genuinely Sophos-only — `endpoint_type`, `customer_id`, the Sophos `Event::…` type namespace, or an explicit vendor tag. Verified both directions.
+
+- **Defender never surfaced `ProcessCommandLine`** (`server/logParsers.ts`). The advanced-hunting message was built from `InitiatingProcessFileName` — the PARENT process — and never mentioned the command line, so `"WINWORD.EXE" /q …\invoice.docm` was absent from the searchable text while "explorer.exe" was present. The message now names the process that actually ran, its command line, and the parent as context. `computerDnsName` (what the `/api/alerts` payload uses) also now feeds `hostname`.
+
+- **Carbon Black endpoint events were a raw JSON dump** (`server/logParsers.ts`). `endpoint.event.procstart` / `.netconn` / `.filemod` — the bulk of CB Cloud's volume — carry neither `reason` nor `alert_type`, so the message fell through to `JSON.stringify`. The process, its command line and its parent were all present in the record and absent from the message, and `process_username` never reached `user`.
+
+- **SentinelOne threat records had no hostname** (`server/logParsers.ts`). The v2.1 `/threats` API nests the endpoint under `agentRealtimeInfo`; the parser read only `agentDetectionInfo`, which holds detection-time state. Every threat record therefore had nothing to pivot on and nothing for asset correlation to join.
+
+- **199 identity fields bypassed the safeIp/safeUser funnels via shorthand syntax** (`server/logParsers.ts`). The funnels were applied to the `field: expression` form; JavaScript shorthand — a bare `user,` meaning `user: user` — looks nothing like that pattern. Two earlier rounds funnelled 6,113 sites and both missed these. `parseDatabricksJson` emitted a NUMERIC user (`obj.userId` is numeric in Databricks audit logs), breaking identity correlation and every string operation downstream. Shorthand is now rewritten to pass through the funnel, but only inside object literals carrying `parserUsed:` — a helper returning `{user, host}` is not a parser result and must not be touched.
+
+### Coverage as an instrument
+
+The Databricks defect was found by raising coverage, not by inspection. A reachability sweep synthesised candidate lines for never-exercised parsers; 96 of them reach their intended parser and were added as a synthetic tranche, taking coverage 2,282 → 2,378 of 3,838 (59.5% → 62.0%) and raising the ratchet floor to match. The very first run of the enlarged corpus failed on the Databricks line — the shape validator caught the numeric user immediately, after it had survived two funnel sweeps and direct reading of the file.
+
+One harvested candidate targeted the generic `json` parser itself and was dropped: a line falling through to the generic handler is exactly what `parser-corpus.test.ts` exists to flag, so keeping it would have disarmed that check.
+
+### Testing
+
+- New parser-universe blocks: five EDR vendors each keep their command line, host and user (and Sophos keeps its own records after the tightening); vendor attribution is checked in both directions.
+- New invariants **#666** (no parser result emits an identity field via un-funnelled shorthand, checked structurally per `return {` block) and **#667** (EDR command line, Sophos gate, SentinelOne nesting).
+- Gate 1,642 passed / 0 failed; ratchet floor 2,378; corpus 2,767 lines all routing correctly; `tsc --noEmit` clean.
+
+## [2.747.0] - 2026-08-01
+
+Intel/admin-page round plus interactive mutation flows. Threat-intel, vulnerabilities, MITRE coverage, compliance, log-sources, scheduled-reports and security-audit-logs all reviewed clean against the production build — the compliance report cites real per-control evidence and reads "partial" where it cannot verify, and case create/close, playbook dry-run and bulk alert acknowledge all work end-to-end with chain-of-custody activities. One security defect found and fixed.
+
+### Security
+
+- **Enterprise observability leaked every tenant's AI model registry** (`server/enterpriseRoutes.ts`). `GET /api/enterprise/observability` and `GET /api/enterprise/ai/health` were gated only by `isAuthenticated` — while the neighbouring `/queue/dead-letter` correctly required admin and the consuming page already declares `RoleGuard minimum="admin"` — and both served `aiLoadBalancer.getModelHealth()` raw. That registry is global, keyed only by model id, so any analyst of any tenant could read every tenant's model ids, latency, error rates, requests/minute and circuit state, and the aggregate health counts described the global fleet. Observed live: tenant `default`, which owns no AI models, reported "4/4 models healthy" — all four belonging to other tenants. In an MSSP deployment that is one client reading another client's AI fleet telemetry. The routes now require admin, and model data is tenant-scoped: superadmins keep the global operator view; everyone else sees only models whose `ai_models.tenant_id` matches their tenant, with counts recomputed from the filtered set. Verified live: analyst → 403; non-superadmin tenant admin of `default` → `activeModels: 0, models: []`; superadmin unchanged.
+
+### Added
+
+- `tests/enterprise-observability-tenant-scope.test.ts` — 20 assertions; 14 fail on revert.
+
+## [2.746.0] - 2026-08-01
+
+Vendor-attribution round, plus a structural finding deliberately left unacted-on because the evidence does not support acting.
+
+### Fixed
+
+- **One Identity claimed CyberArk's records** (`server/logParsers.ts`). `parseOneIdentityJson` accepted `obj.Type` as its event marker and `obj.HostName` as its asset. Both are universal field names, so the gate reduced to "any JSON carrying `Type` and `User`". A real CyberArk PAS record — `{"Type":"CyberArk","ActionType":"Retrieve password","Safe":"UnixRoot","TargetUser":"root","User":"jdoe","SourceHost":"203.0.113.9"}` — was claimed as One Identity Safeguard, with CyberArk's own fields (`Safe`, `TargetUser`, `ActionType`) dropped.
+
+  Mis-attributed telemetry is worse than unparsed telemetry: an unparsed line is visibly incomplete, whereas this one looks like real, trustworthy data about a product the customer may not even run, while a privileged password retrieval for `root` goes unrecorded as such. The gate now takes `EventType`/`event_type` only, `Asset`/`AssetName` only, and additionally requires one field genuinely distinctive of Safeguard (`Asset`, `AssetName`, `TicketNumber`, `Ticket`, `RequestingUser`, `Request`, `AccessRequestType`). Verified both directions.
+
+### Method, and its limits
+
+A reachability sweep synthesised a candidate line for each of the 1,560 never-exercised parser identities from that parser's own entry guard, ran them through real dispatch, and looked for candidates claimed by a *different* parser.
+
+The raw count — 980 "shadowing suspects" — is **not** a defect count and is not reported as one. Most are weak synthetic candidates legitimately claimed by generic parsers (`kv-generic` alone took 113, because the generator emits `k=x k=x` text, which is precisely kv-generic's format). Filtering to candidates carrying a literal that occurs exactly once in the entire file reduced it to 63, and hand-checking those produced the one defect above — confirmed with a realistic hand-written record rather than the synthetic candidate that surfaced it.
+
+### Recorded, not acted on
+
+`parseJSON` is tried first for any `{`-leading line and ends in an **unconditional** generic fallback, returning `parserUsed: "json"` for any valid JSON and null only when `JSON.parse` throws. The ~1,050 parsers that take a string, `JSON.parse` it internally, and sit *later* in the text chain can therefore only run when parseJSON declines. Given JSON candidates, 793 of 861 of them were claimed by the generic fallback instead of reaching themselves.
+
+That is not being fixed this round, because the evidence does not justify it. Zero corpus lines reach the generic fallback — and the corpus cannot settle the question either way, because it was constructed by keeping lines that already routed to a specific parser, making it survivorship-biased on exactly this point. One realistic hand-written record (Digital Shadows) did land on the fallback; that is a single data point, and rerouting a thousand parsers on it would be reckless. Written down so the next round starts from the measurement instead of repeating it.
+
+### Testing
+
+- New parser-universe block asserts CyberArk and One Identity each claim their own records and not each other's — both directions, so the tightening cannot silently cost Safeguard its own traffic.
+- New invariant **#665**.
+- Gate 1,633 passed / 0 failed; ratchet 2,283; `tsc --noEmit` clean.
+
 ## [2.745.0] - 2026-08-01
 
 Market-gap round: the product could see and detect, but much of what it claimed to *do* was not wired to anything. This closes that, and adds the ingest surfaces and enterprise controls whose absence loses evaluations outright.

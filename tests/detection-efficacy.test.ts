@@ -89,6 +89,17 @@ const SCENARIOS: Scenario[] = [
   { technique: "T1071.001", desc: "Suspicious user-agent / tooling in web traffic", line: '<14>Jul  2 12:06:00 web01 nginx: 203.0.113.7 - - [02/Jul/2026:12:06:00 +0000] "GET /admin HTTP/1.1" 403 0 "-" "sqlmap/1.7#stable (https://sqlmap.org)"' },
   { technique: "T1568.002", desc: "DGA — NXDOMAIN burst from one host", line: "<14>Jul  2 12:08:00 dns01 named: client 10.0.0.55#33221: query: qz8fnvbxlqmwrt.info IN A + (10.0.0.53) status: NXDOMAIN" },
   { technique: "T1568.002", desc: "DGA — consonant-dense domain label", line: "<14>Jul  2 12:09:00 dns01 named: client 10.0.0.55#33222: query: xzkvbrtplmnqsd.net IN A + (10.0.0.53)" },
+  // ── Batch 4: threat-actor rules, tested on ARTIFACTS not attribution ───────
+  // These rules previously hunted for the actor's NAME ("APT29.*detect",
+  // "volt.*typhoon.*TTP") — text no host or cloud log ever contains. Each
+  // scenario below is the telemetry the actor actually leaves behind.
+  { technique: "T1071.001", desc: "Cobalt Strike default named pipe", line: "<13>Jul  2 13:00:00 WIN01 Sysmon: Pipe Created: PipeName: \\\\.\\pipe\\msagent_7f Image: C:\\Windows\\Temp\\svchost.exe" },
+  { technique: "T1090", desc: "Volt Typhoon netsh port proxy (LOLBin)", line: "<13>Jul  2 13:01:00 WIN01 Sysmon: Process Create: CommandLine: netsh interface portproxy add v4tov4 listenport=9999 connectaddress=10.0.0.5 connectport=3389" },
+  { technique: "T1003.003", desc: "NTDS.dit extraction via ntdsutil IFM", line: "<13>Jul  2 13:02:00 DC01 Sysmon: Process Create: CommandLine: ntdsutil.exe \"ac i ntds\" ifm \"create full C:\\Windows\\Temp\\x\" q q" },
+  { technique: "T1195.002", desc: "SUNBURST/SolarWinds backdoor beacon", line: "<14>Jul  2 13:03:00 proxy01 squid: 10.0.0.55 TCP_MISS/200 CONNECT 3mu76044hgf7shjf.appsync-api.us-east-1.avsvmcloud.com:443 - HIER_DIRECT" },
+  { technique: "T1621", desc: "Scattered Spider MFA fatigue denial", line: '{"time":"2026-07-02T13:04:00Z","category":"SignInLogs","properties":{"userPrincipalName":"helpdesk@corp.com","resultType":"500121","resultDescription":"Authentication failed during strong authentication request"}}' },
+  { technique: "T1219", desc: "Remote-access tool dropped by intruder", line: "<13>Jul  2 13:05:00 WIN01 Sysmon: Process Create: CommandLine: C:\\Users\\Public\\AnyDesk.exe --install C:\\ProgramData\\AnyDesk --silent" },
+  { technique: "T1587.001", desc: "APT41 ShadowPad detected by EDR", line: "<13>Jul  2 13:06:00 WIN01 Defender: Threat detected: Backdoor:Win32/ShadowPad.A file: C:\\ProgramData\\log.dll action: quarantined" },
   { technique: "T1499", desc: "Application DoS / resource exhaustion", line: "<11>Jul  2 12:07:00 app01 kernel: TCP: out of memory -- consider tuning tcp_mem; possible SYN flooding on port 443. Sending cookies." },
 
   { technique: "T1556", desc: "VPN brute force / repeated auth failure", line: "<38>Jul  2 11:23:00 vpn01 openvpn: AUTH_FAILED user=contractor from 203.0.113.7:44210 reason=bad_password" },
@@ -136,7 +147,7 @@ const SCENARIOS: Scenario[] = [
 
   // Gate: this is a protection floor. Ratchet it up as coverage improves; never
   // let it fall. A SIEM that misses most of these is not protecting anyone.
-  const FLOOR = Number(process.env.EFFICACY_FLOOR ?? "60");
+  const FLOOR = Number(process.env.EFFICACY_FLOOR ?? "67");
   if (detected.length < FLOOR) {
     console.error(`\n❌ Detection efficacy ${detected.length}/${SCENARIOS.length} is below the required floor of ${FLOOR}`);
     process.exit(1);

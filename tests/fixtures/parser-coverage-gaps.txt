@@ -1,11 +1,9 @@
 # Parser identities with NO corpus line exercising them.
-# 1560 of 3838 as of the last run of tests/parser-universe.test.ts.
+# 1465 of 3838 as of the last run of tests/parser-universe.test.ts.
 # Each entry is a parserUsed value from server/logParsers.ts. Adding a
 # realistic line to tests/fixtures/parser-corpus/ that the parser claims
 # removes it from this list and raises the ratchet.
-aqua
 arcsight-cef
-argocd
 armis-json
 aws-cloudwatch-json
 aws-devops-guru-json
@@ -43,23 +41,19 @@ crowdstrike-falcon-json
 crowdstrike-identity-json
 crowdstrike-spotlight-json
 csv-header
-cyberark-json
 cyberark-pas
 datadog
 datadome-syslog
 db2
 defender-iot-json
 digitalocean
-docker
 dragos
 dtex-syslog
 dynatrace-syslog
 elastic-agent-windows-event
-elastic-security
 empty
 entra-id-protection
 error
-exabeam
 exchange-eop
 extrahop-json
 fail2ban
@@ -83,8 +77,6 @@ harfanglab-json
 humio
 iac-scan
 ibm-guardium
-ibm-resilient-json
-ibm-xforce-json
 in-toto-syslog
 ivanti-vpn
 jfrog-xray-json
@@ -97,15 +89,11 @@ klog
 kube-bench-json
 kube-score-json
 kubernetes
-kubescape-json
-lacework
 linode
-logstash-json
 logstash-syslog
 lookout
 macos-asl
 mcafee-dam-syslog
-mcafee-epo-json
 mend-json
 messagetrace-csv
 microsoft-dhcp
@@ -124,7 +112,6 @@ nozomi
 nxlog-windows-event
 observeit-syslog
 onelogin-json
-opa
 opentelemetry-json
 oracle-avdf-syslog
 orca
@@ -140,37 +127,27 @@ parseAWSAppMeshControlPlaneJson
 parseAWSAppMeshControlPlaneSyslog
 parseAWSAuditManagerJson
 parseAWSCloudTrailLakeJson
-parseAWSCloudWatchAlarmJson
-parseAWSCognitoJson
 parseAWSConfigConformancePackJson
 parseAWSDetectiveExtJson
 parseAWSDetectiveJson
 parseAWSDetectiveSyslog
 parseAWSDirectConnectLogsJson
-parseAWSEKSJson
-parseAWSElastiCacheJson
-parseAWSGlueJson
 parseAWSIdentityCenterJson
 parseAWSInspectorExtJson
 parseAWSInspectorExtSyslog
 parseAWSKMSJson
-parseAWSKinesisJson
 parseAWSNetworkFirewallB295Json
 parseAWSOrganizationsJson
 parseAWSPermissionBoundariesAuditJson
 parseAWSPermissionBoundariesAuditSyslog
-parseAWSRDSJson
 parseAWSRedshiftJson
 parseAWSRedshiftSyslog
 parseAWSS3AccessLogsJson
 parseAWSS3Json
-parseAWSSNSJson
-parseAWSSQSJson
 parseAWSSSMSyslog
 parseAWSSecretsManagerB302Json
 parseAWSSecretsManagerJson
 parseAWSShieldB322Json
-parseAWSShieldJson
 parseAWSShieldSyslog
 parseAWSTransitGatewayLogsJson
 parseAWSVPCFlowLogsJson
@@ -178,7 +155,6 @@ parseAWSVPCLatticeJson
 parseAbbAbilityJson
 parseAbbAbilitySyslog
 parseAbnormalB233Json
-parseAbsoluteSecurityJson
 parseAcronisB197Json
 parseAcronisJson
 parseAcunetixJson
@@ -229,8 +205,6 @@ parseArubaClearPassSyslog
 parseArubaClpJson
 parseArubaClpSyslog
 parseAsanaEnterpriseAuditJson
-parseAsanaJson
-parseAsteriskJson
 parseAtBayJson
 parseAtlassianCloudAuditJson
 parseAttackerKbJson
@@ -265,7 +239,6 @@ parseAwsWafB218Json
 parseAwsXRayJson
 parseAxoniusB213Json
 parseAzureADB201Json
-parseAzureADPIMJson
 parseAzureADPIMSyslog
 parseAzureAKSAuditJson
 parseAzureActivityLogsJson
@@ -279,14 +252,12 @@ parseAzureBlobStorageAuditJson
 parseAzureComplianceManagerJson
 parseAzureConditionalAccessJson
 parseAzureConfidentialVmJson
-parseAzureContainerRegistryJson
 parseAzureDDoSJson
 parseAzureDedicatedHSMJson
 parseAzureDefenderJson
 parseAzureDefenderRecommendationsJson
 parseAzureDiskEncryptionJson
 parseAzureEntraB234Json
-parseAzureEventHubJson
 parseAzureExpressRouteLogsJson
 parseAzureFirewallB295Json
 parseAzureFirewallJson
@@ -299,16 +270,13 @@ parseAzureKeyVaultB302Json
 parseAzureKeyVaultB302Syslog
 parseAzureKeyVaultB320Json
 parseAzureMonitorActivityJson
-parseAzureMonitorJson
 parseAzureNSGFlowLogsJson
 parseAzureNetworkWatcherJson
 parseAzurePimJson
 parseAzureRBACAuditJson
-parseAzureSQLAuditJson
 parseAzureSentinelExtJson
 parseAzureSentinelFusionJson
 parseAzureServiceFabricMeshJson
-parseAzureStorageJson
 parseAzureSynapseAuditJson
 parseAzureVirtualWANLogsJson
 parseAzureWorkloadIdentityJson
@@ -348,7 +316,6 @@ parseBishopFoxCosmosJson
 parseBitDiscoveryB240Json
 parseBitSightJson
 parseBitbucketCloudAuditJson
-parseBitbucketJson
 parseBitdefenderExtB195Json
 parseBitlockerAuditJson
 parseBlobAIJson
@@ -366,14 +333,12 @@ parseBurpSuiteEnterpriseSyslog
 parseCadoSecurityJson
 parseCalicoCloudJson
 parseCalypsoAIJson
-parseCarbonBlackAppControlJson
 parseCarbonBlackEDRJson
 parseCarbonBlackExtSyslog
 parseCatoNetworksB237Json
 parseCatoSyslog
 parseCensysAsmB240Json
 parseCensysJson
-parseCentreonJson
 parseCentrifyAuditTrailJson
 parseCentrifyAuditTrailSyslog
 parseCentrifyB168Syslog
@@ -383,13 +348,11 @@ parseCentrifyPrivilegeJson
 parseCentrifyPrivilegeSyslog
 parseCentrifyTAJson
 parseCentrifyTASyslog
-parseCertManagerJson
 parseChainalysisReactorExtJson
 parseChaosMonkeyJson
 parseCheckPointExtJson
 parseCheckPointInfinityJson
 parseCheckmarxCxSASTB316Json
-parseChefAuditJson
 parseChromeEnterpriseJson
 parseCiliumNetworkPolicyAuditJson
 parseCipherTraceExtJson
@@ -407,7 +370,6 @@ parseCiscoIdsB239Json
 parseCiscoKineticIotJson
 parseCiscoSecureEmailExtJson
 parseCiscoSecureEmailExtSyslog
-parseCiscoSecureEndpointJson
 parseCiscoTetrationJson
 parseCiscoThousandEyesJson
 parseCitrixGatewayB228Json
@@ -449,10 +411,7 @@ parseCommvaultAirGapSyslog
 parseCommvaultExtSyslog
 parseCommvaultHyperScaleExtJson
 parseCommvaultHyperScaleExtSyslog
-parseCommvaultJson
 parseCommvaultSyslog
-parseConfluenceJson
-parseConsulAuditJson
 parseConsulConnectB270Json
 parseConsulConnectB270Syslog
 parseCorelightB226Json
@@ -512,12 +471,10 @@ parseDarktraceDetectJson
 parseDarktraceDetectSyslog
 parseDataGrailJson
 parseDataSunriseB222Json
-parseDatabricksJson
 parseDatabricksLakehouseJson
 parseDatabricksUnityCatalogJson
 parseDatadogASMJson
 parseDatadogLogsJson
-parseDatadogSecurityJson
 parseDattoJson
 parseDattoSyslog
 parseDeepInstinctExtB195Json
@@ -530,7 +487,6 @@ parseDefenderIoTJson
 parseDefenderIoTSyslog
 parseDefenderO365ExtJson
 parseDefenderXDRTelemetryJson
-parseDelineaJson
 parseDellEMCAuditJson
 parseDellEMCPowerScaleJson
 parseDellPowerProtectExtJson
@@ -560,7 +516,6 @@ parseDuoSecurityB220Json
 parseDynamoDbAuditJson
 parseDynatraceAppSecJson
 parseDynatraceAppSecSyslog
-parseDynatraceSecurityJson
 parseEchoworxJson
 parseEclecticIqB236Json
 parseEdgeForBusinessJson
@@ -570,7 +525,6 @@ parseEgnyteAuditJson
 parseElasticApmJson
 parseElasticBeatsExtJson
 parseElasticSecExtJson
-parseElasticSecurityJson
 parseElasticStackAuditJson
 parseElasticaBroadcomJson
 parseEllipticExtJson
@@ -650,8 +604,6 @@ parseFortifyStaticCodeB316Json
 parseFortinetFortiNACIoTJson
 parseFortinetFortiNACIoTSyslog
 parseFortinetSslVpnJson
-parseFreeSWITCHJson
-parseFreshdeskJson
 parseFrontlineCloudJson
 parseGCPArtifactRegistryJson
 parseGCPBeyondCorpJson
@@ -662,17 +614,12 @@ parseGCPCloudKMSJson
 parseGCPCloudLoggingAuditJson
 parseGCPCloudRouterLogsJson
 parseGCPCloudRunJson
-parseGCPCloudSQLJson
 parseGCPCloudServiceMeshJson
 parseGCPCloudStorageAuditJson
-parseGCPDataflowJson
 parseGCPIAMConditionsAuditJson
-parseGCPIAMJson
-parseGCPPubSubJson
 parseGCPSCCComplianceJson
 parseGCPSCCJson
 parseGCPSecretManagerJson
-parseGCPSpannerJson
 parseGCPVPCFlowJson
 parseGCPVPCFlowLogsJson
 parseGCPVPCFlowLogsSyslog
@@ -714,7 +661,6 @@ parseGoogleWorkspaceAdminSyslog
 parseGoogleWorkspaceLoginJson
 parseGoogleWorkspaceTokenJson
 parseGoogleWorkspaceTokenSyslog
-parseGrafanaOnCallJson
 parseGraylogAuditJson
 parseGraylogJson
 parseGreenboneOpenVASJson
@@ -739,7 +685,6 @@ parseHPEArubaSyslog
 parseHYCUCloudNativeJson
 parseHackerOneB318Json
 parseHackerOneJson
-parseHaloITSMJson
 parseHarborJson
 parseHashiCorpVaultB302Json
 parseHashiCorpVaultJson
@@ -752,7 +697,6 @@ parseHitachiVantaraAuditSyslog
 parseHoneywellForgeB209Json
 parseHoneywellForgeB209Syslog
 parseHoneywellOneWirelessJson
-parseHubspotJson
 parseHuntersAIJson
 parseHuntersXdrJson
 parseHybridAnalysisB261Json
@@ -785,7 +729,6 @@ parseIllumioCoreJson
 parseImpervaDDoSJson
 parseImpervaSonarJson
 parseImpervaWAFB205Json
-parseImpervaWAFB205Syslog
 parseIndegyB277Json
 parseInfobloxExtJson
 parseIntSightsJson
@@ -801,11 +744,9 @@ parseIronNetB226Syslog
 parseIronscalesB233Json
 parseIslandBrowserJson
 parseIstioB270Json
-parseIstioJson
 parseIvantiAppControlJson
 parseIvantiAppControlSyslog
 parseIvantiEPMMJson
-parseIvantiITSMJson
 parseIvantiITSMSyslog
 parseIvantiNeuronsMDMJson
 parseIvantiNeuronsMDMSyslog
@@ -813,7 +754,6 @@ parseIvantiPatchJson
 parseIvantiPatchSyslog
 parseJFrogArtifactoryB294Json
 parseJFrogArtifactoryB294Syslog
-parseJFrogArtifactoryJson
 parseJaegerTracingJson
 parseJamfJson
 parseJamfProB215Json
@@ -824,7 +764,6 @@ parseJuniperMistSyslog
 parseJuniperSRXJson
 parseJuniperSrxExtJson
 parseJwtJson
-parseKICSJson
 parseKICSSyslog
 parseKamailioJson
 parseKapeJson
@@ -834,10 +773,8 @@ parseKeysightIxiaVisionJson
 parseKicsJson
 parseKnowBe4PhishERJson
 parseKongB221Json
-parseKubeArmorJson
 parseKubeArmorSyslog
 parseKubeAuditB285Json
-parseKubeAuditJson
 parseKubeBenchB194Json
 parseKubeHunterB194Json
 parseKubeauditJson
@@ -864,10 +801,8 @@ parseLitmusChaosJson
 parseLitmusChaosSyslog
 parseLogRhythmB202Json
 parseLogRhythmB202Syslog
-parseLogRhythmJson
 parseLogRhythmSyslog
 parseLogicGateB204Json
-parseLogicMonitorJson
 parseLogstashExtJson
 parseLogstashExtSyslog
 parseLogzIoJson
@@ -896,7 +831,6 @@ parseMandiantAdvantageSyslog
 parseMandiantAttackSurfaceB240Json
 parseMandiantThreatIntelExtJson
 parseMatrix42Json
-parseMattermostJson
 parseMcAfeeDamB181Syslog
 parseMcAfeeDatabaseJson
 parseMcAfeeDatabaseSyslog
@@ -965,7 +899,6 @@ parseNetskopeB206Syslog
 parseNetskopeB237Json
 parseNetwrixADJson
 parseNeuVectorB210Json
-parseNeuVectorB210Syslog
 parseNewRelicLogsJson
 parseNewRelicSecurityJson
 parseNewRelicVulnMgmtJson
@@ -993,7 +926,6 @@ parseNvdFeedJson
 parseOPAConftestJson
 parseOSSECJson
 parseOWASPThreatDragonJson
-parseOWASPZAPJson
 parseOauthTokenJson
 parseObserviumSyslog
 parseObsidianSecurityExtJson
@@ -1004,19 +936,18 @@ parseOktaWorkforceB331Json
 parseOktaWorkforceJson
 parseOmadaIdentitySuiteJson
 parseOneDriveJson
+parseOneIdentityJson
 parseOneLoginB201Json
 parseOneTrustDSARJson
 parseOneTrustPrivacyAssessmentJson
 parseOneTrustPrivacyAssessmentSyslog
 parseOortIdentityJson
-parseOpManagerJson
 parseOpaGatekeeperJson
 parseOpaGatekeeperSyslog
 parseOpenBugBountyJson
 parseOpenCtiB236Json
 parseOpenPolicyAgentContainerJson
 parseOpenSCAPJson
-parseOpenSearchSecurityJson
 parseOpenServiceMeshJson
 parseOpenShiftAuditJson
 parseOpenSourceSIEMFedJson
@@ -1062,7 +993,6 @@ parsePolarisJson
 parsePolymerDlpJson
 parsePostgresqlAuditJson
 parsePradeoMobileJson
-parsePrismaAccessJson
 parsePrismaCloudB216Json
 parsePrismaCloudB231Json
 parsePrismaCloudCNAPPJson
@@ -1085,12 +1015,10 @@ parseProtegrityJson
 parsePulsePolicySyslog
 parsePulseSecureB228Json
 parsePulseSecureB228Syslog
-parsePuppetAuditJson
 parsePureStorageAuditJson
 parsePureStorageAuditSyslog
 parsePurviewDLPJson
 parsePushSecurityJson
-parseQualysCSAMJson
 parseQualysFimJson
 parseQualysFimSyslog
 parseQualysPolicyComplianceJson
@@ -1109,7 +1037,6 @@ parseRSAArcherB204Json
 parseRSAArcherB204Syslog
 parseRadwareDefenseProB205Json
 parseRancherAuditJson
-parseRancherJson
 parseRapid7InsightIDRJson
 parseRapid7InsightOpsJson
 parseRapid7InsightVMB298Json
@@ -1125,7 +1052,6 @@ parseRecordedFutureIntelExtJson
 parseRecordedFutureIntelExtSyslog
 parseRecordedFutureJson
 parseRedHatSatelliteJson
-parseRedshiftJson
 parseRedshiftSyslog
 parseRekallJson
 parseResilienceJson
@@ -1134,7 +1060,6 @@ parseRiskIqB240Json
 parseRiskReconB192Json
 parseRiskSenseB238Json
 parseRiskonnectJson
-parseRiverbedJson
 parseRkhunter
 parseRobustIntelligenceJson
 parseRobustIntelligenceSyslog
@@ -1146,7 +1071,6 @@ parseRuckusExtSyslog
 parseSCADAfenceJson
 parseSDElementsJson
 parseSPDXJson
-parseSailPointIIQJson
 parseSailPointINowJson
 parseSailPointIdentityIQJson
 parseSailPointIdentityNowJson
@@ -1191,7 +1115,6 @@ parseServiceNowSecOpsJson
 parseServiceNowSecOpsSoarCloudJson
 parseServiceNowSecOpsSyslog
 parseServiceNowSecurityJson
-parseSevOneJson
 parseSharepointOnlineJson
 parseShodanMonitorJson
 parseShuffleSOARSyslog
@@ -1236,7 +1159,6 @@ parseSpotIoJson
 parseStackRoxB210Json
 parseStackroxJson
 parseStamusJson
-parseStamusNetworksJson
 parseSteadybitJson
 parseStreamJson
 parseStrikeGraphJson
@@ -1264,7 +1186,6 @@ parseSymantecWebJson
 parseSynackBBJson
 parseSynackJson
 parseSynackPentestJson
-parseSysAidJson
 parseSysdigB196Json
 parseSysdigB216Json
 parseSysdigCloudJson
@@ -1281,7 +1202,6 @@ parseSysdigSecureExtJson
 parseSysdigSecureExtSyslog
 parseSysmonEnhanced
 parseTRMLabsExtJson
-parseTailscaleJson
 parseTalonCyberJson
 parseTaniumB215Json
 parseTaniumPatchExtJson
@@ -1309,7 +1229,6 @@ parseTfsecJson
 parseTfsecSyslog
 parseThalesCipherTrustB320Json
 parseThalesCipherTrustB320Syslog
-parseThalesCipherTrustJson
 parseThreatConnectB236Json
 parseThreatModelerJson
 parseThreatQuotientJson
@@ -1335,7 +1254,6 @@ parseTrellixJson
 parseTrellixSyslog
 parseTrellixXDRJson
 parseTrellixXDRSyslog
-parseTrelloJson
 parseTrendMicroCloudOneWorkloadJson
 parseTrendMicroIoTJson
 parseTrendMicroWorkloadSecurityJson
@@ -1356,7 +1274,6 @@ parseTrustwaveDbSyslog
 parseTrustwaveVistaJson
 parseTrustwaveVistaSyslog
 parseTugboatLogicJson
-parseTwilioJson
 parseTwingateJson
 parseTwistlockImagePrismaJson
 parseTwistlockPrismaExtJson
@@ -1393,13 +1310,11 @@ parseVeeamExtJson
 parseVeeamExtSyslog
 parseVeeamForAwsJson
 parseVelociraptorB269Json
-parseVenafiJson
 parseVeracodeJson
 parseVeracodeSASTB316Json
 parseVeracodeSASTB316Syslog
 parseVeritasNetBackupExtJson
 parseVeritasNetBackupExtSyslog
-parseVeritasNetBackupJson
 parseVersaNetworksB237Json
 parseVerveIndustrialJson
 parseVezaAuthorizationPlatformJson
@@ -1413,7 +1328,6 @@ parseVolatilityJson
 parseVoltageJson
 parseVoltageSecureMailJson
 parseVoltageSecureMailSyslog
-parseVonageJson
 parseVormetricJson
 parseVulcanCyberB238Json
 parseVulnDbJson
@@ -1434,7 +1348,6 @@ parseWazuhFimJson
 parseWazuhManagerAuditJson
 parseWazuhManagerAuditSyslog
 parseWhaleAlertJson
-parseWhatsUpGoldJson
 parseWindowsCredentialAccess
 parseWindowsKerberosJson
 parseWindowsLateralMovement
@@ -1448,7 +1361,6 @@ parseWizB231Json
 parseWizB231Syslog
 parseWizCNAPPJson
 parseWizCNAPPSyslog
-parseWizJson
 parseWizMultiCloudJson
 parseWizMultiCloudSyslog
 parseWorkdayAuditJson
@@ -1478,9 +1390,7 @@ proofpoint-tap-json
 proofpoint-tap-syslog
 proxmox-json
 purview-dlp
-qradar
 qradar-json
-qualys-json
 rabbitmq
 radware-appwall-syslog
 raw
@@ -1489,7 +1399,6 @@ riskrecon-syslog
 ruckus-smartzone-json
 runzero-json
 secureworks
-securonix
 sekoia-io-json
 semgrep
 semgrep-syslog
@@ -1508,11 +1417,8 @@ stamus
 strongdm
 strongswan
 sublime-security-json
-sumo-cse
-sumologic
 swimlane
 symantec-dlp-syslog
-sysdig
 sysdig-enterprise-syslog
 sysdig-secure
 syslog3164
@@ -1560,6 +1466,5 @@ windows-rdp-event
 windows-scheduled-task
 windows-service-event
 winlogbeat
-zerofox-json
 zerolog
 zerto-syslog

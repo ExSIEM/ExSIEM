@@ -1,0 +1,386 @@
+[
+ {
+  "label": "gen-aqua",
+  "line": "{\"vulnerability_id\": 1, \"severity\": 1, \"image\": \"x\", \"artifact\": \"x\"}"
+ },
+ {
+  "label": "gen-argocd",
+  "line": "{\"project\": \"x\", \"dest_namespace\": \"x\", \"app\": \"x\", \"application\": \"x\", \"msg\": \"x\", \"message\": \"x\", \"argoProject\": \"x\", \"type\": \"x\", \"action\": \"x\"}"
+ },
+ {
+  "label": "gen-cyberark-json",
+  "line": "{\"Type\": \"CyberArk\", \"PAMActionID\": 1, \"Username\": \"x\", \"User\": \"x\", \"Reason\": \"x\", \"ActionType\": \"x\", \"FailureReason\": \"x\"}"
+ },
+ {
+  "label": "gen-docker",
+  "line": "{\"log\": \"x\", \"stream\": \"x\"}"
+ },
+ {
+  "label": "gen-elastic-security",
+  "line": "{\"kibana.alert.rule.name\": \"x\", \"signal.rule.name\": \"x\", \"kibana.alert.severity\": 1, \"signal.rule.severity\": 1, \"kibana.alert.status\": \"x\", \"signal.status\": \"x\", \"source.ip\": \"10.0.0.5\", \"client.ip\": \"10.0.0.5\"}"
+ },
+ {
+  "label": "gen-exabeam",
+  "line": "{\"eventType\": \"x\", \"riskScore\": 1, \"sessionId\": 1, \"user\": \"x\"}"
+ },
+ {
+  "label": "gen-ibm-resilient-json",
+  "line": "{\"id\": 1, \"name\": \"x\", \"severity_code\": 1, \"severity\": 1, \"status\": \"x\", \"phase_id\": 1, \"owner_id\": 1, \"owner\": \"x\", \"plan_status\": \"x\"}"
+ },
+ {
+  "label": "gen-ibm-xforce-json",
+  "line": "{\"type\": \"x\", \"assessment\": \"x\", \"score\": 1, \"ip\": \"10.0.0.5\", \"url\": \"x\", \"hash\": \"x\", \"malware\": \"x\", \"cats\": \"x\", \"categoryDescriptions\": \"x\"}"
+ },
+ {
+  "label": "gen-kubescape-json",
+  "line": "{\"summaryDetails\": \"x\"}"
+ },
+ {
+  "label": "gen-lacework",
+  "line": "{\"ALERT_ID\": 1, \"ALERT_TYPE\": \"x\", \"SEVERITY\": 1}"
+ },
+ {
+  "label": "gen-logstash-json",
+  "line": "{\"logstash_version\": \"x\", \"level\": \"x\", \"logstash.version\": \"x\", \"pipeline.id\": 1, \"plugin.id\": 1, \"plugin.type\": \"x\", \"log.level\": \"x\"}"
+ },
+ {
+  "label": "gen-mcafee-epo-json",
+  "line": "{\"EPOEvents\": \"x\", \"ThreatEventLog\": \"x\", \"AutoID\": 1}"
+ },
+ {
+  "label": "gen-opa",
+  "line": "{\"decision_id\": 1, \"input\": \"x\", \"result\": \"x\"}"
+ },
+ {
+  "label": "gen-parseAWSCloudWatchAlarmJson",
+  "line": "{\"AlarmName\": \"x\", \"alarm_name\": \"x\", \"NewStateValue\": \"x\", \"new_state\": \"x\", \"OldStateValue\": \"x\", \"old_state\": \"x\", \"NewStateReason\": \"x\", \"reason\": \"x\", \"Trigger\": \"x\", \"MetricName\": \"x\"}"
+ },
+ {
+  "label": "gen-parseAWSCognitoJson",
+  "line": "{\"cognito_version\": \"Failure\", \"vendor\": \"FAIL\", \"source\": \"x\", \"userPoolId\": 1, \"clientId\": 1, \"triggerSource\": \"x\", \"userPool\": \"x\", \"cognito\": \"x\", \"event\": \"x\", \"eventType\": \"x\", \"user\": \"x\", \"userName\": \"x\", \"status\": \"x\", \"challengeResponse\": \"x\"}"
+ },
+ {
+  "label": "gen-parseAWSEKSJson",
+  "line": "{\"eks_version\": \"string\", \"vendor\": \"secrets\", \"source\": \"delete\", \"cluster_arn\": \"x\", \"fargate_profile\": \"x\", \"eks_endpoint\": \"x\", \"aws_eks\": \"x\", \"cluster\": \"x\", \"objectRef\": \"x\", \"verb\": \"x\", \"requestURI\": \"x\", \"annotations\": \"x\", \"resource\": \"x\", \"user\": \"x\"}"
+ },
+ {
+  "label": "gen-parseAWSElastiCacheJson",
+  "line": "{\"elasticache_version\": \"FailoverComplete\", \"vendor\": \"NodeReplacement\", \"source\": \"x\", \"cache_cluster_id\": 1, \"snapshot_name\": \"x\", \"replication_group_id\": 1, \"aws_elasticache\": \"x\", \"cluster\": \"x\", \"CacheClusterId\": 1, \"event\": \"x\"}"
+ },
+ {
+  "label": "gen-parseAWSGlueJson",
+  "line": "{\"glue_version\": \"FAILED\", \"vendor\": \"x\", \"source\": \"x\", \"jobRunId\": 1, \"crawlerName\": \"x\", \"workflowName\": \"x\", \"aws_glue\": \"x\", \"job\": \"x\", \"jobName\": \"x\", \"state\": \"x\"}"
+ },
+ {
+  "label": "gen-parseAWSKinesisJson",
+  "line": "{\"kinesis_version\": \"x\", \"vendor\": \"x\", \"source\": \"x\", \"stream_arn\": \"x\", \"partition_key\": \"x\", \"sequence_number\": \"x\", \"aws_kinesis\": \"x\", \"stream\": \"x\", \"StreamName\": \"x\", \"shard\": \"x\", \"ShardId\": 1, \"status\": \"x\", \"Status\": \"x\"}"
+ },
+ {
+  "label": "gen-parseAWSRDSJson",
+  "line": "{\"rds_version\": \"DROP\", \"vendor\": \"DELETE\", \"source\": \"TRUNCATE\", \"db_instance_arn\": \"x\", \"db_cluster_arn\": \"x\", \"dbInstanceIdentifier\": \"x\", \"aws_rds\": \"x\", \"instance\": \"x\", \"query_type\": \"x\", \"command\": \"x\", \"user\": \"x\", \"logon\": \"x\"}"
+ },
+ {
+  "label": "gen-parseAWSSNSJson",
+  "line": "{\"sns_version\": \"Failed\", \"vendor\": \"FAILED\", \"source\": \"x\", \"topic_arn\": \"x\", \"subscription_arn\": \"x\", \"endpoint_arn\": \"x\", \"aws_sns\": \"x\", \"topic\": \"x\", \"TopicArn\": \"x\", \"status\": \"x\", \"Status\": \"x\"}"
+ },
+ {
+  "label": "gen-parseAWSSQSJson",
+  "line": "{\"sqs_version\": \"x\", \"vendor\": \"x\", \"source\": \"x\", \"queue_url\": \"x\", \"queue_arn\": \"x\", \"receipt_handle\": \"x\", \"aws_sqs\": \"x\", \"queue\": \"x\", \"QueueUrl\": \"x\", \"messages\": \"x\", \"oldest_age_s\": \"x\"}"
+ },
+ {
+  "label": "gen-parseAWSShieldJson",
+  "line": "{\"AttackId\": 1, \"attack_id\": 1, \"AttackVectors\": \"x\", \"attack_vectors\": \"x\", \"ResourceArn\": \"x\", \"resource_arn\": \"x\", \"AttackType\": \"x\", \"alert_type\": \"x\"}"
+ },
+ {
+  "label": "gen-parseAbsoluteSecurityJson",
+  "line": "{\"eventType\": \"absolute\", \"event_type\": \"x\", \"event\": \"x\", \"id\": 1, \"deviceId\": 1, \"device_id\": 1, \"freezeType\": \"x\", \"freeze_type\": \"x\", \"firmwarePersistence\": \"x\", \"vendor\": \"x\", \"source\": \"x\", \"absoluteAgent\": \"x\", \"deviceFreezeStatus\": \"x\", \"username\": \"x\"}"
+ },
+ {
+  "label": "gen-parseAsanaJson",
+  "line": "{\"asana_version\": \"object\", \"vendor\": \"task_deleted\", \"source\": \"workspace_export\", \"gid\": 1, \"resource_type\": \"x\", \"asana\": \"x\", \"task\": \"x\", \"project\": \"x\", \"workspace\": \"x\", \"user\": \"x\", \"created_by\": \"x\", \"event\": \"x\", \"type\": \"x\"}"
+ },
+ {
+  "label": "gen-parseAsteriskJson",
+  "line": "{\"asterisk_version\": \"SIP\", \"event\": \"FAILED_CALL\", \"proto\": \"INVALID_PASSWORD\", \"channel\": \"x\", \"Event\": \"x\", \"src\": \"x\", \"CallerIDNum\": 1}"
+ },
+ {
+  "label": "gen-parseAzureADPIMJson",
+  "line": "{\"category\": \"RoleManagement\", \"Category\": \"User\", \"operationName\": \"x\", \"OperationName\": \"x\", \"properties\": \"x\", \"Properties\": \"x\", \"targetResources\": \"x\", \"initiatedBy\": \"x\"}"
+ },
+ {
+  "label": "gen-parseAzureContainerRegistryJson",
+  "line": "{\"acr_version\": \"failed\", \"vendor\": \"x\", \"source\": \"x\", \"target\": \"x\", \"request_id\": 1, \"acr\": \"x\", \"registry\": \"x\", \"loginServer\": \"x\", \"action\": \"x\", \"operationName\": \"x\", \"status\": \"x\"}"
+ },
+ {
+  "label": "gen-parseAzureEventHubJson",
+  "line": "{\"eventhub_version\": \"string\", \"vendor\": \"Failed\", \"source\": \"x\", \"partition_id\": 1, \"consumer_group\": \"x\", \"azure_eventhub\": \"x\", \"namespace\": \"x\", \"NamespaceName\": \"x\", \"operation\": \"x\", \"operationName\": \"x\", \"hub\": \"x\", \"EventHubName\": \"x\", \"status\": \"x\", \"Status\": \"x\"}"
+ },
+ {
+  "label": "gen-parseAzureMonitorJson",
+  "line": "{\"monitor_version\": \"string\", \"vendor\": \"x\", \"source\": \"x\", \"alertRuleName\": \"x\", \"affectedResource\": \"x\", \"firedDateTime\": \"2026-07-30T10:00:00Z\", \"resource\": \"x\", \"alert\": \"x\", \"severity\": 1, \"Severity\": 1}"
+ },
+ {
+  "label": "gen-parseAzureSQLAuditJson",
+  "line": "{\"category\": \"x\", \"Category\": \"x\", \"action_name\": \"x\", \"ActionName\": \"x\", \"event_type\": \"x\", \"database_name\": \"x\", \"databaseName\": \"x\", \"server_principal_name\": \"x\", \"serverPrincipalName\": \"x\", \"client_app_name\": \"x\", \"client_ip\": \"10.0.0.5\", \"clientIp\": \"10.0.0.5\", \"properties\": \"x\", \"statement\": \"x\"}"
+ },
+ {
+  "label": "gen-parseAzureStorageJson",
+  "line": "{\"storage_version\": \"string\", \"vendor\": \"x\", \"source\": \"x\", \"blob_name\": \"x\", \"requestId\": 1, \"azure_storage\": \"x\", \"account\": 1, \"StorageAccountName\": \"x\", \"operation\": \"x\", \"operationName\": \"x\", \"container\": \"x\", \"properties\": \"x\", \"status\": \"x\", \"httpStatusCode\": 1}"
+ },
+ {
+  "label": "gen-parseBitbucketJson",
+  "line": "{\"event_type\": \"x\", \"eventType\": \"x\", \"event_key\": \"x\", \"actor\": \"x\", \"user\": \"x\", \"repository\": \"x\", \"repo\": \"x\", \"pullrequest\": \"x\", \"project\": \"x\", \"push\": \"x\", \"actor_ip\": \"10.0.0.5\", \"ip\": \"10.0.0.5\"}"
+ },
+ {
+  "label": "gen-parseCarbonBlackAppControlJson",
+  "line": "{\"event_type\": \"x\", \"type\": \"x\", \"eventType\": \"x\", \"fileName\": \"x\", \"file_name\": \"x\", \"path\": \"x\", \"policyName\": \"x\", \"policy_name\": \"x\", \"fileState\": \"x\", \"file_state\": \"x\", \"enforcementLevel\": \"x\", \"enforcement_level\": \"x\", \"computerName\": \"x\", \"computer_name\": \"x\"}"
+ },
+ {
+  "label": "gen-parseCentreonJson",
+  "line": "{\"centreon_version\": \"CRITICAL\", \"vendor\": \"WARNING\", \"source\": \"x\", \"service_description\": \"x\", \"host_id\": 1, \"poller\": \"x\", \"centreon\": \"x\", \"host\": \"x\", \"check_result\": \"x\"}"
+ },
+ {
+  "label": "gen-parseCertManagerJson",
+  "line": "{\"kind\": \"Certificate\", \"metadata\": \"CertificateRequest\", \"name\": \"Order\", \"namespace\": \"Ready\", \"spec\": \"x\", \"issuer\": \"x\", \"status\": \"x\", \"reason\": \"x\"}"
+ },
+ {
+  "label": "gen-parseChefAuditJson",
+  "line": "{\"chef_version\": \"failed\", \"vendor\": \"x\", \"source\": \"x\", \"run_id\": 1, \"cookbook\": \"x\", \"resource_type\": \"x\", \"recipe_name\": \"x\", \"node\": \"x\", \"hostname\": \"x\", \"run_status\": \"x\"}"
+ },
+ {
+  "label": "gen-parseCiscoSecureEndpointJson",
+  "line": "{\"connector_version\": \"Malicious\", \"connector_guid\": 1, \"group_guids\": \"x\", \"computer\": \"x\", \"amp\": \"x\", \"vendor\": \"x\", \"source\": \"x\", \"hostname\": \"x\", \"event\": \"x\", \"disposition\": \"x\"}"
+ },
+ {
+  "label": "gen-parseCommvaultJson",
+  "line": "{\"job_id\": 1, \"jobId\": 1, \"client\": \"x\", \"clientName\": \"x\", \"subclient\": \"x\", \"subClientName\": \"x\", \"operation\": \"x\", \"operationType\": \"x\", \"level\": \"x\", \"backupLevel\": \"x\", \"status\": \"x\", \"jobStatus\": \"x\", \"bytes_transferred\": \"x\", \"bytesTransferred\": \"x\"}"
+ },
+ {
+  "label": "gen-parseConfluenceJson",
+  "line": "{\"type\": \"x\", \"eventType\": \"x\", \"event\": \"x\", \"author\": \"x\", \"userId\": 1, \"spaceKey\": \"x\", \"space\": \"x\", \"page\": \"x\", \"content\": \"x\", \"remoteAddress\": \"x\", \"ip\": \"10.0.0.5\"}"
+ },
+ {
+  "label": "gen-parseConsulAuditJson",
+  "line": "{\"consul_version\": \"error\", \"event\": \"x\", \"Type\": \"x\", \"ip\": \"10.0.0.5\", \"RemoteAddr\": \"10.0.0.5\", \"status\": \"x\"}"
+ },
+ {
+  "label": "gen-parseDatabricksJson",
+  "line": "{\"workspaceId\": 1, \"workspace_id\": 1, \"serviceName\": \"x\", \"service_name\": \"x\", \"actionName\": \"x\", \"action_name\": \"x\", \"event\": \"x\", \"requestParams\": \"x\", \"userIdentity\": \"x\", \"userId\": 1, \"cluster_id\": 1, \"sourceIPAddress\": \"x\"}"
+ },
+ {
+  "label": "gen-parseDatadogSecurityJson",
+  "line": "{\"type\": \"signal\", \"attributes\": \"x\", \"rule_name\": \"x\", \"name\": \"x\", \"signal_id\": 1, \"ddsource\": \"x\", \"vendor\": \"x\", \"source\": \"x\"}"
+ },
+ {
+  "label": "gen-parseDelineaJson",
+  "line": "{\"EventType\": \"x\", \"event_type\": \"x\", \"Action\": \"x\", \"SecretId\": 1, \"secret_id\": 1, \"SecretName\": \"x\", \"UserDisplayName\": \"x\", \"FolderPath\": \"x\", \"secret_name\": \"x\", \"UserName\": \"x\", \"user\": \"x\", \"folder\": \"x\", \"IpAddress\": \"x\", \"ip\": \"10.0.0.5\"}"
+ },
+ {
+  "label": "gen-parseDynatraceSecurityJson",
+  "line": "{\"displayId\": 1, \"problemId\": 1, \"title\": \"x\", \"displayName\": \"x\", \"severityLevel\": \"x\", \"impactLevel\": \"x\", \"rootCauseEntity\": \"x\", \"status\": \"x\"}"
+ },
+ {
+  "label": "gen-parseElasticSecurityJson",
+  "line": "{\"rule\": \"x\", \"signal\": \"x\", \"severity\": 1, \"host\": \"x\", \"user\": \"x\", \"kibana.alert.rule.name\": \"x\", \"kibana.alert.severity\": 1, \"host.name\": \"x\", \"user.name\": \"x\", \"kibana.alert.rule.threat\": \"x\", \"kibana.alert.workflow_status\": \"x\"}"
+ },
+ {
+  "label": "gen-parseFreeSWITCHJson",
+  "line": "{\"freeswitch_version\": \"SECURITY_EVENT\", \"event\": \"x\", \"src\": \"x\", \"Event-Name\": \"x\", \"Core-UUID\": 1, \"Network-Addr\": \"10.0.0.5\"}"
+ },
+ {
+  "label": "gen-parseFreshdeskJson",
+  "line": "{\"freshdesk_version\": \"ticket_export\", \"ticket_id\": 1, \"agent\": \"x\", \"helpdesk\": \"x\", \"action\": \"x\", \"event\": \"x\", \"user\": \"x\", \"tickets\": \"x\"}"
+ },
+ {
+  "label": "gen-parseGCPCloudSQLJson",
+  "line": "{\"cloudsql_version\": \"x\", \"instance\": \"x\", \"method\": \"x\", \"resource\": \"x\", \"methodName\": \"x\", \"user\": \"x\", \"authenticationInfo\": \"x\", \"project\": \"x\"}"
+ },
+ {
+  "label": "gen-parseGCPDataflowJson",
+  "line": "{\"dataflow_version\": \"JOB_STATE_FAILED\", \"vendor\": \"x\", \"source\": \"x\", \"job_id\": 1, \"pipeline_options\": \"x\", \"worker_pool\": \"x\", \"gcp_dataflow\": \"x\", \"job\": \"x\", \"id\": 1, \"state\": \"x\"}"
+ },
+ {
+  "label": "gen-parseGCPIAMJson",
+  "line": "{\"gcp_version\": \"SetIamPolicy\", \"method\": \"x\", \"methodName\": \"x\", \"project\": \"x\", \"resource\": \"x\", \"principal\": \"x\", \"authenticationInfo\": \"x\", \"status\": \"x\", \"httpRequest\": \"x\"}"
+ },
+ {
+  "label": "gen-parseGCPPubSubJson",
+  "line": "{\"pubsub_version\": \"nack\", \"vendor\": \"NACK\", \"source\": \"x\", \"messageId\": 1, \"publishTime\": \"2026-07-30T10:00:00Z\", \"attributes\": \"x\", \"gcp_pubsub\": \"x\", \"topic\": \"x\", \"topicName\": \"x\", \"subscription\": \"x\", \"subscriptionName\": \"x\", \"status\": \"x\"}"
+ },
+ {
+  "label": "gen-parseGCPSpannerJson",
+  "line": "{\"spanner_version\": \"string\", \"vendor\": \"x\", \"source\": \"x\", \"database_id\": 1, \"gcp_spanner\": \"x\", \"method\": \"x\", \"instance\": \"x\", \"resource\": \"x\", \"methodName\": \"x\", \"user\": \"x\", \"authenticationInfo\": \"x\"}"
+ },
+ {
+  "label": "gen-parseGrafanaOnCallJson",
+  "line": "{\"alert_uid\": 1, \"alertUid\": 1, \"title\": \"x\", \"name\": \"x\", \"state\": \"x\", \"status\": \"x\", \"message\": \"x\", \"description\": \"x\", \"link_to_upstream_details\": \"x\", \"oncall_webhook\": \"x\", \"source\": \"x\", \"grafana\": \"x\"}"
+ },
+ {
+  "label": "gen-parseHaloITSMJson",
+  "line": "{\"halo_version\": \"P1\", \"vendor\": \"P2\", \"source\": \"x\", \"halo\": \"x\", \"assets\": \"x\", \"ticket_type\": \"x\", \"action\": \"x\", \"ActionType\": \"x\", \"ticket\": \"x\", \"id\": 1, \"user\": \"x\", \"agent_name\": \"x\", \"priority\": \"x\"}"
+ },
+ {
+  "label": "gen-parseHubspotJson",
+  "line": "{\"hubspot_version\": \"contact_export\", \"vendor\": \"x\", \"source\": \"x\", \"portalId\": 1, \"objectId\": 1, \"subscriptionType\": \"x\", \"hubspot\": \"x\", \"user\": \"x\", \"userId\": 1, \"action\": \"x\", \"eventType\": \"x\", \"records\": \"x\"}"
+ },
+ {
+  "label": "gen-parseImpervaWAFB205Syslog",
+  "line": "Imperva imperva SecureSphere attack_type= violation_type="
+ },
+ {
+  "label": "gen-parseIstioJson",
+  "line": "{\"response_code\": 1, \"responseCode\": 1, \"method\": \"x\", \"request_method\": \"x\", \"destination_workload\": \"x\", \"dst_workload\": \"x\", \"upstream_cluster\": \"x\", \"path\": \"x\", \"request_url_path\": \"x\", \"source_workload\": \"x\", \"src_workload\": \"x\", \"source_address\": \"x\", \"source_ip\": \"10.0.0.5\", \"duration\": \"x\"}"
+ },
+ {
+  "label": "gen-parseIvantiITSMJson",
+  "line": "{\"ivanti_itsm_version\": \"High\", \"vendor\": \"Critical\", \"source\": \"x\", \"ivanti\": \"x\", \"business_object\": \"x\", \"change_status\": \"x\", \"action\": \"x\", \"Activity\": \"x\", \"change_id\": 1, \"RecId\": 1, \"user\": \"x\", \"LoginId\": 1, \"risk\": \"x\"}"
+ },
+ {
+  "label": "gen-parseJFrogArtifactoryJson",
+  "line": "{\"subject\": \"x\", \"action\": \"x\", \"user\": \"x\", \"address\": \"x\", \"repo\": \"x\", \"repository\": \"x\"}"
+ },
+ {
+  "label": "gen-parseKICSJson",
+  "line": "{\"queries\": \"x\", \"severity_counters\": \"x\", \"severityCounters\": \"x\"}"
+ },
+ {
+  "label": "gen-parseKubeArmorJson",
+  "line": "{\"kubearmor_version\": \"Block\", \"vendor\": \"Audit\", \"source\": \"x\", \"policy_name\": \"x\", \"severity\": 1, \"tags\": \"x\", \"kubearmor\": \"x\", \"namespace\": \"x\", \"action\": \"x\"}"
+ },
+ {
+  "label": "gen-parseKubeAuditJson",
+  "line": "{\"kind\": \"Event\", \"verb\": \"EventList\", \"objectRef\": \"x\", \"resource\": \"x\", \"namespace\": \"x\", \"name\": \"x\", \"user\": \"x\", \"userAgent\": \"x\", \"responseStatus\": \"x\", \"statusCode\": 1, \"sourceIPs\": \"x\"}"
+ },
+ {
+  "label": "gen-parseLogRhythmJson",
+  "line": "{\"alarmId\": 1, \"AlarmID\": 1, \"alarmRuleId\": 1, \"AlarmRuleID\": 1, \"riskBasedPriorityMax\": \"x\", \"alarmRuleName\": \"x\", \"AlarmRuleName\": \"x\", \"rbp\": \"x\", \"alarmStatus\": \"x\", \"Status\": \"x\", \"entityName\": \"x\", \"EntityName\": \"x\"}"
+ },
+ {
+  "label": "gen-parseLogicMonitorJson",
+  "line": "{\"logicmonitor_version\": \"Critical\", \"vendor\": \"Warning\", \"source\": \"x\", \"instance\": \"x\", \"collector\": \"x\", \"logicmonitor\": \"x\", \"alert_id\": 1, \"device\": \"x\", \"datasource\": \"x\", \"alert_type\": \"x\"}"
+ },
+ {
+  "label": "gen-parseMattermostJson",
+  "line": "{\"mattermost_version\": \"channel_deleted\", \"vendor\": \"team_member_removed\", \"source\": \"x\", \"channel_id\": 1, \"team_id\": 1, \"post_id\": 1, \"mm_event\": \"x\", \"user\": \"x\", \"user_id\": 1, \"action\": \"x\", \"event\": \"x\"}"
+ },
+ {
+  "label": "gen-parseNeuVectorB210Syslog",
+  "line": "neuvector NeuVector network_policy= dlp_sensor= neuvector_enforcer="
+ },
+ {
+  "label": "gen-parseOWASPZAPJson",
+  "line": "{\"alert\": \"x\", \"name\": \"x\", \"riskcode\": 1, \"risk_code\": 1, \"url\": \"x\", \"cweid\": 1, \"instances\": \"x\", \"param\": \"x\", \"evidence\": \"x\"}"
+ },
+ {
+  "label": "gen-parseOpManagerJson",
+  "line": "{\"opmanager_version\": \"Critical\", \"vendor\": \"Warning\", \"source\": \"x\", \"entity\": \"x\", \"opmanager\": \"x\", \"manageengine\": \"x\", \"device\": \"x\", \"alarm\": \"x\", \"severity\": 1}"
+ },
+ {
+  "label": "gen-parseOpenSearchSecurityJson",
+  "line": "{\"audit_category\": \"x\", \"auditCategory\": \"x\", \"audit_cluster_name\": \"x\", \"audit_node_name\": \"x\", \"audit_request_effective_user\": \"x\", \"audit_request_initiating_user\": \"x\", \"audit_request_remote_address\": \"x\"}"
+ },
+ {
+  "label": "gen-parsePrismaAccessJson",
+  "line": "{\"prisma_version\": \"deny\", \"tenant\": \"block\", \"app\": \"x\", \"action\": \"x\", \"src\": \"x\", \"dst\": \"x\"}"
+ },
+ {
+  "label": "gen-parsePuppetAuditJson",
+  "line": "{\"puppet_version\": \"x\", \"node\": \"x\", \"catalog_version\": \"x\", \"host\": \"x\", \"resources_changed\": \"x\", \"resources_failed\": \"x\"}"
+ },
+ {
+  "label": "gen-parseQualysCSAMJson",
+  "line": "{\"QID\": 1, \"qid\": 1, \"HostName\": \"x\", \"hostName\": \"x\", \"dnsName\": \"x\", \"Severity\": 1, \"severity\": 1, \"Title\": \"x\", \"title\": \"x\", \"vulnTitle\": \"x\", \"cvss\": \"x\", \"CVSS\": \"x\", \"cvssBase\": \"x\", \"CVEId\": 1}"
+ },
+ {
+  "label": "gen-parseRancherJson",
+  "line": "{\"rancher_version\": \"NodeNotReady\", \"vendor\": \"CrashLoopBackOff\", \"source\": \"x\", \"namespace\": \"x\", \"reason\": \"x\", \"rancher\": \"x\", \"cluster\": \"x\", \"event\": \"x\"}"
+ },
+ {
+  "label": "gen-parseRedshiftJson",
+  "line": "{\"clusterIdentifier\": \"x\", \"cluster_identifier\": \"x\", \"cluster\": \"x\", \"database\": \"x\", \"databaseName\": \"x\", \"username\": \"x\", \"query\": \"x\", \"queryType\": \"x\", \"user\": \"x\", \"query_type\": \"x\", \"eventType\": \"x\", \"tableName\": \"x\", \"table_name\": \"x\", \"remoteHost\": \"x\"}"
+ },
+ {
+  "label": "gen-parseRiverbedJson",
+  "line": "{\"riverbed_version\": \"x\", \"vendor\": \"x\", \"source\": \"x\", \"transaction_name\": \"x\", \"steelhead_id\": 1, \"appresponse\": \"x\", \"riverbed\": \"x\", \"app\": \"x\", \"response_time\": \"2026-07-30T10:00:00Z\"}"
+ },
+ {
+  "label": "gen-parseSailPointIIQJson",
+  "line": "{\"taskName\": \"x\", \"task\": \"x\", \"type\": \"x\", \"targetName\": \"x\", \"nativeIdentity\": \"x\", \"ownerName\": \"x\", \"entitlementChanges\": \"x\", \"completionStatus\": \"x\", \"policyViolations\": \"x\", \"status\": \"x\", \"requesterDisplayName\": \"x\", \"approver\": \"x\"}"
+ },
+ {
+  "label": "gen-parseSevOneJson",
+  "line": "{\"sevone_version\": \"Critical\", \"device\": \"Major\", \"indicator\": \"Warning\", \"value\": \"x\", \"severity\": 1}"
+ },
+ {
+  "label": "gen-parseStamusNetworksJson",
+  "line": "{\"stamus_version\": \"x\", \"threat_signature\": \"x\", \"kill_chain\": \"x\", \"src_ip\": \"10.0.0.5\", \"srcIp\": \"10.0.0.5\", \"proto\": \"x\", \"signature\": \"x\", \"protocol\": \"x\", \"dst_ip\": \"10.0.0.5\", \"dstIp\": \"10.0.0.5\", \"severity\": 1, \"alert\": \"x\", \"alert.signature\": \"x\"}"
+ },
+ {
+  "label": "gen-parseSysAidJson",
+  "line": "{\"sysaid_version\": \"Critical\", \"vendor\": \"High\", \"source\": \"x\", \"sr_id\": 1, \"ticket_subject\": \"x\", \"action\": \"x\", \"Activity\": \"x\", \"ticket\": \"x\", \"ServiceRecordID\": 1, \"user\": \"x\", \"UserName\": \"x\", \"priority\": \"x\"}"
+ },
+ {
+  "label": "gen-parseTailscaleJson",
+  "line": "{\"type\": \"x\", \"event\": \"x\", \"user\": \"x\", \"actor\": \"x\", \"node\": \"x\", \"node_name\": \"x\", \"tailnet\": \"x\", \"tailnetName\": \"x\"}"
+ },
+ {
+  "label": "gen-parseThalesCipherTrustJson",
+  "line": "{\"type\": \"x\", \"event_type\": \"x\", \"operation\": \"x\", \"affected_key\": \"x\", \"key_id\": 1, \"resource_id\": 1, \"client_info\": \"x\", \"client_ip\": \"10.0.0.5\", \"user\": \"x\", \"initiating_user\": \"x\", \"id\": 1, \"time\": \"2026-07-30T10:00:00Z\", \"timestamp\": \"2026-07-30T10:00:00Z\"}"
+ },
+ {
+  "label": "gen-parseTrelloJson",
+  "line": "{\"trello_version\": \"makeAdminOfBoard\", \"vendor\": \"removeMemberFromBoard\", \"source\": \"x\", \"card\": \"x\", \"list\": \"x\", \"idMember\": \"x\", \"idOrganization\": \"x\", \"user\": \"x\", \"idMemberCreator\": \"x\", \"action\": \"x\", \"type\": \"x\"}"
+ },
+ {
+  "label": "gen-parseTwilioJson",
+  "line": "{\"twilio_version\": \"x\", \"vendor\": \"x\", \"source\": \"x\", \"account_sid\": 1, \"message_sid\": 1, \"call_sid\": 1, \"sid\": 1, \"account\": 1, \"AccountSid\": 1, \"resource\": \"x\", \"Direction\": \"x\", \"status\": \"x\", \"Status\": \"x\"}"
+ },
+ {
+  "label": "gen-parseVenafiJson",
+  "line": "{\"CertificateDN\": \"x\", \"certificateDN\": \"x\", \"certificate_dn\": \"x\", \"EventName\": \"x\", \"event_name\": \"x\", \"EventType\": \"x\", \"Result\": \"x\", \"KeyAlgorithm\": \"x\", \"ValidTo\": \"x\", \"IssuingCA\": \"x\", \"result\": \"x\", \"RequestedBy\": \"x\", \"requested_by\": \"x\", \"user\": \"x\"}"
+ },
+ {
+  "label": "gen-parseVeritasNetBackupJson",
+  "line": "{\"job_id\": 1, \"jobId\": 1, \"client\": \"x\", \"hostname\": \"x\", \"policy\": \"x\", \"schedule\": \"x\", \"status\": \"x\", \"exit_code\": 1, \"exitCode\": 1}"
+ },
+ {
+  "label": "gen-parseVonageJson",
+  "line": "{\"vonage_version\": \"sms\", \"account\": 1, \"resource\": \"failed\", \"status\": \"rejected\", \"api_key\": \"x\"}"
+ },
+ {
+  "label": "gen-parseWhatsUpGoldJson",
+  "line": "{\"wug_version\": \"Down\", \"vendor\": \"Warning\", \"source\": \"x\", \"devicegroup\": \"x\", \"notification_id\": 1, \"action_policy\": \"x\", \"whatsupgold\": \"x\", \"device\": \"x\", \"state\": \"x\"}"
+ },
+ {
+  "label": "gen-parseWizJson",
+  "line": "{\"id\": 1, \"severity\": 1, \"type\": \"x\", \"sourceRules\": \"x\", \"resource\": \"x\", \"status\": \"x\", \"subscriptionId\": 1, \"project\": \"x\"}"
+ },
+ {
+  "label": "gen-qradar",
+  "line": "{\"offense_id\": 1, \"description\": \"x\", \"magnitude\": \"x\", \"severity\": 1}"
+ },
+ {
+  "label": "gen-qualys-json",
+  "line": "{\"QID\": 1, \"SEVERITY\": 1, \"IP\": \"10.0.0.5\", \"CVE_LIST\": \"x\"}"
+ },
+ {
+  "label": "gen-securonix",
+  "line": "{\"policyname\": \"x\", \"riskscore\": 1, \"resourceusername\": \"x\", \"userid\": 1}"
+ },
+ {
+  "label": "gen-sumo-cse",
+  "line": "{\"signalId\": 1, \"ruleId\": 1, \"severity\": 1, \"entities\": \"x\"}"
+ },
+ {
+  "label": "gen-sumologic",
+  "line": "{\"AlertName\": \"x\", \"ResultCount\": 1, \"AlertCondition\": \"x\", \"MonitorType\": \"x\"}"
+ },
+ {
+  "label": "gen-sysdig",
+  "line": "{\"policyName\": \"x\", \"severity\": 1, \"containerId\": 1, \"hostName\": \"x\"}"
+ },
+ {
+  "label": "gen-zerofox-json",
+  "line": "{\"alert_id\": 1, \"entity_name\": \"x\", \"entity_term\": \"x\", \"network\": \"x\", \"alert_type\": \"x\", \"type\": \"x\", \"severity\": 1, \"platform\": \"x\", \"status\": \"x\", \"assignee_status\": \"x\", \"offending_content_url\": \"x\", \"url\": \"x\"}"
+ }
+]

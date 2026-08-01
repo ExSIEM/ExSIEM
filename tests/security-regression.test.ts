@@ -10311,6 +10311,91 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block asserting failure and success are distinguishable");
 }
 
+// ── 665. Vendor gates must not key on universal field names ─────────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // `Type` and `HostName` are universal field names, not One Identity markers.
+  // Accepting them meant any JSON carrying Type + User was claimed as Safeguard —
+  // observed on a real CyberArk PAS record, which was filed under the wrong PAM
+  // product with its Safe / TargetUser / ActionType dropped. Mis-attributed
+  // telemetry is worse than unparsed telemetry: it looks trustworthy.
+  ok(!/const eventType = obj\.EventType \?\? obj\.event_type \?\? obj\.Type/.test(lp),
+    "logParsers oneIdentity: a bare `Type` must not qualify a record as One Identity Safeguard");
+  ok(/!obj\.Asset && !obj\.AssetName && !obj\.TicketNumber/.test(lp),
+    "…the gate requires a field actually distinctive of Safeguard");
+  ok(/cyberark and one-identity each claim their own records/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving neither vendor steals the other's records");
+}
+
+// ── 666. Shorthand object properties must not bypass the identity funnels ────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // The safeIp/safeUser/safePort/safeProto funnels were applied to the
+  // `field: expression` form only. JavaScript shorthand — a bare `user,` meaning
+  // `user: user` — looks nothing like that pattern, so 199 emission sites inside
+  // real parser results were never funnelled. parseDatabricksJson was one of them
+  // and emitted a NUMERIC user (obj.userId is numeric in Databricks audit logs),
+  // which breaks identity correlation and every string operation downstream. Found
+  // only once corpus coverage reached that parser — inspection had missed it twice.
+  const shorthand = (lp.match(/\n\s*(?:user|sourceIp|destinationIp|port|protocol),(?=\s*\n)/g) || [])
+    .length;
+  // A few shorthand uses remain in NON-parser helper objects, which must not be
+  // wrapped; what matters is that none survive inside a parser result.
+  const results = lp.split("return {").filter((b) => b.includes("parserUsed:"));
+  const leaked = results.filter((b) => /\n\s*(?:user|sourceIp|destinationIp|port|protocol),(?=\s*\n)/.test(b.slice(0, 2000)));
+  ok(leaked.length === 0,
+    `logParsers: no parser result emits an identity field via un-funnelled shorthand (${shorthand} shorthand uses remain outside parser results)`);
+  ok(/user: safeUser\(user\)/.test(lp),
+    "…the shorthand form is rewritten to pass through the funnel");
+}
+
+// ── 667. EDR: the process command line must reach the event ─────────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // `endpoint_id` was listed as a Sophos-distinctive marker. It is Cortex XDR's
+  // PRIMARY field, and parseSophosCentral sits ~47,000 lines ahead of
+  // parseCortexXDR, so every Cortex telemetry record was claimed as Sophos —
+  // wrong vendor, endpoint_id written into hostname, user/IP/command line dropped.
+  ok(/const sophosType = typeof obj\.type === "string" && obj\.type\.startsWith\("Event::"\)/.test(lp),
+    "logParsers sophos: the gate uses the Sophos Event:: type namespace, not the shared endpoint_id");
+  ok(!/if \(!obj\.endpoint_type && !obj\.endpoint_id && !obj\.customer_id/.test(lp),
+    "…a bare endpoint_id no longer qualifies a record as Sophos Central");
+  // The command line is what nearly every process-execution rule matches on.
+  ok(/obj\.ProcessCommandLine \|\| obj\.InitiatingProcessCommandLine/.test(lp),
+    "logParsers defender: ProcessCommandLine reaches the message");
+  ok(/obj\.process_cmdline \|\| ""/.test(lp),
+    "logParsers carbonblack: endpoint-event records build a real message, not a raw JSON dump");
+  ok(/obj\.process_username/.test(lp),
+    "…and process_username reaches the user field");
+  ok(/obj\.agentRealtimeInfo\?\.agentComputerName/.test(lp),
+    "logParsers sentinelone: the v2.1 threats API nests the endpoint under agentRealtimeInfo");
+  ok(/defender \/ cortex \/ carbonblack \/ sentinelone \/ sophos each keep their payload/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving each vendor keeps its payload and its own records");
+}
+
+// ── 668. Product gates must require a marker of THAT product ────────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // Four gates claimed on shapes that many products share, so a single
+  // BeyondTrust ProcessLaunch denial was in turn rendered as Carbon Black App
+  // Control, then Jamf, then Prisma Cloud — each time under the wrong vendor with
+  // that vendor's own fields empty. A certificate parser must require a
+  // certificate, an Apple-device parser an Apple device id, a cloud-posture parser
+  // a cloud resource.
+  ok(/!obj\.CertificateGuid && !obj\.Serial && !obj\.Thumbprint/.test(lp),
+    "logParsers venafi: requires a certificate-shaped field, not the generic EventType+Result");
+  ok(/!obj\.fileCatalogId && !obj\.installerFileName/.test(lp),
+    "logParsers cbAppControl: requires file state / enforcement level, not a bare policyName");
+  ok(/const jamfMarker = obj\.jssID/.test(lp),
+    "logParsers jamf: requires an Apple device id or Jamf marker, not a bare policyName");
+  ok(/A Prisma Cloud alert ALWAYS names a cloud resource/.test(read("server/logParsers.ts")),
+    "logParsers prismaCloud: requires a cloud resource, not policyName+status");
+  ok(/const jcUser = obj\?\.username \|\| obj\?\.initiated_by\?\.username \|\| obj\?\.initiated_by\?\.email/.test(lp),
+    "logParsers jumpcloud: Directory Insights names the principal initiated_by.email");
+  ok(/delinea \/ venafi \/ jumpcloud each claim their own records/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving each vendor keeps its own records and loses none");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

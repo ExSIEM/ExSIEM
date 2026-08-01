@@ -406,6 +406,139 @@ const covered = new Set<string>();
   if (fails.length === 0) console.log("  ✓ azure-ad / okta / onelogin: failures evident, target identity preserved");
 }
 
+// ── 2h. A parser must not claim another vendor's records ────────────────────
+{
+  console.log("\n=== vendor attribution: over-broad gates do not steal other products ===");
+  // A gate keyed on universal field names claims other vendors' logs, and the
+  // result is worse than an unparsed line: it looks like real, trustworthy
+  // telemetry filed under the wrong product, with that product's own fields
+  // dropped. parseOneIdentityJson accepted a bare `Type` + `User`, so a real
+  // CyberArk PAS record — a privileged password retrieval for root — was labelled
+  // One Identity Safeguard with its Safe / TargetUser / ActionType discarded.
+  const cases: Array<{ name: string; line: any; mustNotBe: RegExp; wantLike?: RegExp }> = [
+    { name: "CyberArk PAS retrieve-password",
+      line: { Type: "CyberArk", PAMActionID: 295, Username: "jdoe", User: "jdoe",
+              ActionType: "Retrieve password", Safe: "UnixRoot", TargetUser: "root",
+              SourceHost: "203.0.113.9", Timestamp: "2026-07-30T10:00:00Z" },
+      mustNotBe: /one-?identity/i, wantLike: /cyberark/i },
+    // …and the tightening must not cost One Identity its own records.
+    { name: "One Identity Safeguard checkout",
+      line: { EventType: "PasswordCheckout", Asset: "unix-prod-01", User: "jdoe",
+              Account: "root", TicketNumber: "INC123", Timestamp: "2026-07-30T10:00:00Z" },
+      mustNotBe: /cyberark/i, wantLike: /one-?identity/i },
+  ];
+  const bad: string[] = [];
+  for (const c of cases) {
+    let r: any; try { r = parseLogLine(JSON.stringify(c.line)); } catch (e: any) { bad.push(`${c.name}: THROW`); continue; }
+    const p = String(r?.parserUsed ?? "") + " " + String(r?.source ?? "");
+    if (c.mustNotBe.test(p)) bad.push(`${c.name}: claimed by the wrong vendor (${r?.parserUsed})`);
+    if (c.wantLike && !c.wantLike.test(p)) bad.push(`${c.name}: not attributed to its own vendor (${r?.parserUsed})`);
+  }
+  ok(bad.length === 0,
+    `vendor records are attributed to their own product${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ cyberark and one-identity each claim their own records, not each other's");
+}
+
+// ── 2i. EDR: the process command line must reach the event ──────────────────
+{
+  console.log("\n=== EDR: command line, hostname and vendor attribution ===");
+  // The command line is the single field almost every process-execution rule
+  // matches on. Four vendors lost it or lost the host it ran on:
+  //   - Cortex XDR was claimed by parseSophosCentral, which listed `endpoint_id`
+  //     as a "Sophos-distinctive" marker. It is Cortex's PRIMARY field, and Sophos
+  //     sits ~47,000 lines earlier in source order, so every Cortex telemetry
+  //     record came out as Sophos with a near-empty message.
+  //   - Defender's message named the INITIATING (parent) process and never
+  //     mentioned ProcessCommandLine at all.
+  //   - Carbon Black endpoint events carry no `reason`/`alert_type`, so the message
+  //     was a raw JSON dump and process_username never reached `user`.
+  //   - SentinelOne v2.1 nests the endpoint under agentRealtimeInfo, so threat
+  //     records had NO hostname.
+  const P = (o: any) => { try { return parseLogLine(JSON.stringify(o)) as any; } catch { return null; } };
+  const bad: string[] = [];
+  const check = (name: string, r: any, want: { parser?: RegExp; msg?: RegExp; host?: string; user?: string }) => {
+    if (!r) { bad.push(`${name}: not claimed`); return; }
+    if (want.parser && !want.parser.test(String(r.parserUsed))) bad.push(`${name}: parser=${r.parserUsed}`);
+    if (want.msg && !want.msg.test(String(r.message))) bad.push(`${name}: message missing payload — ${String(r.message).slice(0, 80)}`);
+    if (want.host && r.hostname !== want.host) bad.push(`${name}: hostname=${r.hostname}, want ${want.host}`);
+    if (want.user && r.user !== want.user) bad.push(`${name}: user=${r.user}, want ${want.user}`);
+  };
+
+  check("defender advanced-hunting", P({ Timestamp: "2026-07-30T10:00:00Z", DeviceName: "fin-ws-014",
+    AccountName: "jsmith", FileName: "WINWORD.EXE", ActionType: "ProcessCreated",
+    ProcessCommandLine: "\"WINWORD.EXE\" /q C:\\Temp\\invoice.docm", InitiatingProcessFileName: "explorer.exe" }),
+    { parser: /defender/, msg: /invoice\.docm/, host: "fin-ws-014", user: "jsmith" });
+
+  check("cortex xdr telemetry", P({ endpoint_id: "ep-1", event_type: "PROCESS",
+    actor_process_image_name: "powershell.exe", actor_process_command_line: "powershell -enc SQBFAFgA",
+    host_name: "WS01", event_timestamp: 1753869600000 }),
+    { parser: /cortex/i, msg: /SQBFAFgA/, host: "WS01" });
+
+  check("carbon black procstart", P({ type: "endpoint.event.procstart",
+    process_cmdline: "cmd.exe /c whoami", device_name: "WS01", process_username: "jdoe",
+    device_external_ip: "203.0.113.9" }),
+    { parser: /carbonblack/, msg: /whoami/, host: "WS01", user: "jdoe" });
+
+  check("sentinelone v2.1 threat", P({ threatInfo: { threatName: "invoice.exe", classification: "Malware",
+    mitigationStatus: "not_mitigated" }, agentRealtimeInfo: { agentComputerName: "FIN-WS-22", agentIp: "10.20.30.41" } }),
+    { parser: /sentinelone/, host: "FIN-WS-22" });
+
+  // …and Sophos must still claim its own records after the gate tightening.
+  check("sophos central (own record)", P({ endpoint_id: "e-1", endpoint_type: "computer",
+    customer_id: "c-1", severity: "high", type: "Event::Endpoint::Threat::Detected",
+    name: "Mal/Generic-S", threat: "Mal/Generic-S", location: "WS01" }),
+    { parser: /sophos/, host: "WS01" });
+
+  ok(bad.length === 0,
+    `EDR events keep their command line, host and vendor${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ defender / cortex / carbonblack / sentinelone / sophos each keep their payload");
+}
+
+// ── 2j. Privileged access: no vendor swallows another's audit records ───────
+{
+  console.log("\n=== PAM/vault: correct vendor, failure distinguishable ===");
+  // A gate keyed on shapes every audit record shares swallows other products.
+  // A Delinea Secret Server "SECRET - VIEW" failure was rendered as a Venafi
+  // certificate event (cn="" requester= validTo=), losing the actor, the source IP
+  // and the secret name — a failed read of a production DB root credential filed
+  // under a certificate-management product. JumpCloud's Directory Insights names
+  // the principal initiated_by.email, so every admin-console login fell to the
+  // generic parser where a FAILURE normalises identically to a SUCCESS.
+  const P = (o: any) => { try { return parseLogLine(JSON.stringify(o)) as any; } catch { return null; } };
+  const bad: string[] = [];
+
+  const delinea = P({ EventType: "SECRET - VIEW", Result: "Failure", SecretName: "prod-db-root",
+    UserName: "jdoe", IpAddress: "203.0.113.9", FolderPath: "\\Prod\\DB", ItemId: 4471 });
+  if (!delinea) bad.push("delinea: not claimed");
+  else {
+    if (/venafi/i.test(String(delinea.parserUsed))) bad.push("delinea: claimed by Venafi");
+    if (delinea.user !== "jdoe") bad.push(`delinea: user=${delinea.user}`);
+    if (delinea.sourceIp !== "203.0.113.9") bad.push(`delinea: sourceIp=${delinea.sourceIp}`);
+    if (!/prod-db-root/.test(String(delinea.message))) bad.push("delinea: secret name dropped");
+  }
+
+  // Venafi must still claim a genuine certificate event.
+  const venafi = P({ CertificateDN: "\\VED\\Policy\\Certs\\web01", EventName: "Certificate Renewal",
+    Result: "Success", ValidTo: "2027-01-01", IssuingCA: "Corp-CA", RequestedBy: "svc_pki" });
+  if (!venafi || !/venafi/i.test(String(venafi.parserUsed))) bad.push(`venafi: own record not claimed (${venafi?.parserUsed})`);
+
+  const jcFail = P({ service: "directory", event_type: "admin_login_attempt", success: false,
+    initiated_by: { email: "admin@corp.com", type: "admin" }, client_ip: "198.51.100.77" });
+  const jcOk = P({ service: "directory", event_type: "admin_login_attempt", success: true,
+    initiated_by: { email: "admin@corp.com", type: "admin" }, client_ip: "198.51.100.77" });
+  if (!jcFail || !jcOk) bad.push("jumpcloud: not claimed");
+  else {
+    if (jcFail.level === jcOk.level && jcFail.action === jcOk.action) {
+      bad.push(`jumpcloud: failure and success identical (level=${jcFail.level} action=${jcFail.action})`);
+    }
+    if (jcFail.user !== "admin@corp.com") bad.push(`jumpcloud: user=${jcFail.user} (initiated_by.email dropped)`);
+  }
+
+  ok(bad.length === 0,
+    `PAM/vault records reach their own vendor and failures stay distinguishable${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ delinea / venafi / jumpcloud each claim their own records");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");
@@ -493,7 +626,7 @@ const covered = new Set<string>();
 
   // The measured floor. Raising it requires adding corpus lines; lowering it
   // requires deleting this line in review — never silent.
-  const FLOOR = 2282;
+  const FLOOR = 2378;
   ok(exercised.length >= FLOOR,
     `coverage may only grow: ${exercised.length} exercised ≥ floor ${FLOOR} (raise the floor when you add corpus lines)`);
   if (exercised.length >= FLOOR) console.log(`  ✓ ratchet holds (floor ${FLOOR})`);
