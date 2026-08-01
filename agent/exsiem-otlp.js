@@ -544,6 +544,42 @@ const USER_KEYS = ["enduser.id", "user.name", "user.id"];
 const SOURCE_KEYS = ["service.name", "host.name", "host.hostname", "k8s.pod.name"];
 
 /** Flatten an OTLP logs payload into normalized agent log entries. */
+// Dot-free mirror of the queryable semconv resource attributes, kept in exact
+// parity with server/otlpIngest.ts otelProjection() — the agent-side and
+// server-side flatteners must emit identical entries (tests/otlp-agent-parity),
+// so an ExQL query over rp.otel.* behaves the same whichever path ingested.
+const OTEL_PROJECTION = [
+  ["service_name", ["service.name"]],
+  ["service_namespace", ["service.namespace"]],
+  ["service_version", ["service.version"]],
+  ["service_instance_id", ["service.instance.id"]],
+  ["deployment_environment", ["deployment.environment.name", "deployment.environment"]],
+  ["host_name", ["host.name", "host.hostname"]],
+  ["host_id", ["host.id"]],
+  ["os_type", ["os.type"]],
+  ["k8s_namespace", ["k8s.namespace.name"]],
+  ["k8s_pod", ["k8s.pod.name"]],
+  ["k8s_cluster", ["k8s.cluster.name"]],
+  ["k8s_node", ["k8s.node.name"]],
+  ["container_name", ["container.name"]],
+  ["cloud_provider", ["cloud.provider"]],
+  ["cloud_account_id", ["cloud.account.id"]],
+  ["cloud_region", ["cloud.region"]],
+  ["telemetry_distro", ["telemetry.distro.name"]],
+  ["telemetry_sdk", ["telemetry.sdk.name"]],
+];
+
+function otelProjection(resourceAttrs) {
+  const out = {};
+  for (const [key, sources] of OTEL_PROJECTION) {
+    for (const attr of sources) {
+      const v = resourceAttrs ? resourceAttrs[attr] : undefined;
+      if (v != null && v !== "") { out[key] = String(v).slice(0, 512); break; }
+    }
+  }
+  return out;
+}
+
 function otlpLogsToEntries(body) {
   const out = [];
   const resourceLogs = body?.resourceLogs ?? body?.resource_logs ?? [];
@@ -579,6 +615,7 @@ function otlpLogsToEntries(body) {
           rawPayload: {
             otlp: true,
             resource: resourceAttrs,
+            ...(Object.keys(otelProjection(resourceAttrs)).length ? { otel: otelProjection(resourceAttrs) } : {}),
             attributes: attrs,
             severityNumber: r?.severityNumber ?? r?.severity_number,
             severityText: r?.severityText ?? r?.severity_text,
@@ -680,6 +717,7 @@ function otlpMetricsToEntries(body) {
               ...(temporality != null ? { aggregationTemporality: temporality } : {}),
               ...(isMonotonic != null ? { isMonotonic } : {}),
               resource: resourceAttrs,
+              ...(Object.keys(otelProjection(resourceAttrs)).length ? { otel: otelProjection(resourceAttrs) } : {}),
               attributes: attrs,
               ...(scopeName ? { scope: scopeName } : {}),
             },
@@ -765,6 +803,7 @@ function otlpTracesToEntries(body) {
             ...(durationMs != null ? { durationMs } : {}),
             ...(status != null ? { status: { code: status?.code, ...(status?.message ? { message: status.message } : {}) } } : {}),
             resource: resourceAttrs,
+            ...(Object.keys(otelProjection(resourceAttrs)).length ? { otel: otelProjection(resourceAttrs) } : {}),
             attributes: attrs,
             ...(scopeName ? { scope: scopeName } : {}),
           },

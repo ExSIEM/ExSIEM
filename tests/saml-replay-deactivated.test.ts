@@ -68,4 +68,8 @@ ok(
 );
 
 console.log(`\n${passed} passed, ${failed} failed`);
-if (failed > 0) process.exit(1);
+// Explicit exit on success too: importing server/samlAuth.ts transitively pulls
+// in module-level handles (DB pool, prune timers) that keep the event loop
+// alive, so without this the process hangs after "7 passed" until the runner's
+// 300s timeout marks a fully-green test as FAILED.
+process.exit(failed > 0 ? 1 : 0);
