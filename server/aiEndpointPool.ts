@@ -11,6 +11,7 @@
 
 import type { Express } from "express";
 import { isAuthenticated } from "./auth";
+import { requireAdmin } from "./rbac";
 import { isAllowedFetchUrl } from "./security";
 import { createChildLogger } from "./logger";
 
@@ -186,7 +187,7 @@ export function getAIPoolStatus(): Array<{
 
 export function registerAIPoolRoutes(app: Express): void {
   // GET /api/cluster/ai-pool
-  app.get("/api/cluster/ai-pool", isAuthenticated, (_req: any, res) => {
+  app.get("/api/cluster/ai-pool", isAuthenticated, requireAdmin, (_req: any, res) => {
     const status = getAIPoolStatus();
     return res.json({
       endpoints: status,

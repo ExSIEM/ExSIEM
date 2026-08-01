@@ -156,7 +156,12 @@ export async function backfillRollups(window: string = "30 days"): Promise<numbe
       COUNT(*)::int                 AS count,
       NOW()                         AS last_refreshed
     FROM security_logs
-    WHERE timestamp >= NOW() - ${window}::interval
+    -- Anchor to the hour boundary, same as refresh(). A NOW()-anchored start
+    -- leaves the OLDEST in-window hour only partially covered, and the
+    -- ON CONFLICT DO UPDATE below then overwrites that hour's already-correct
+    -- count with the fragment — a silent, permanent undercount, since the bucket
+    -- sits outside the 2-hour refresh window that would otherwise repair it.
+    WHERE timestamp >= date_trunc('hour', NOW()) - ${window}::interval
       AND tenant_id IS NOT NULL
     GROUP BY tenant_id, date_trunc('hour', timestamp),
              COALESCE(source, 'unknown'),

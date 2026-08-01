@@ -291,7 +291,17 @@ class WebSocketManager {
       if (dotIndex > 2) {
         return cookieValue.substring(2, dotIndex);
       }
+      return null;
     }
+    // Anything not in the signed `s:` form is REJECTED when a secret is set.
+    // Previously this fell through to `return cookieValue`, so a raw, unsigned
+    // session id was passed straight to sessionStore.get() — making /ws strictly
+    // weaker than every HTTP route (express-session's unsign would reject it).
+    // Session ids are not secrets in this system: they are surfaced by the tenant
+    // session-admin endpoints and stored in the sessions/session_audit tables, so
+    // anyone who reads one could have opened an authenticated socket for the
+    // victim's live tenant feed without ever holding a valid signed cookie.
+    if (this.sessionSecret) return null;
     return cookieValue;
   }
 

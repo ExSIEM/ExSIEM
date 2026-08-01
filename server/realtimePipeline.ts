@@ -1688,10 +1688,27 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
       // every fieldValue and cond.value on every single rule × log combo;
       // for 50k logs × 100 rules that's 10M+ redundant toLowerCase calls.
       const lcBatch = buildLowerCache(log);
-      for (const rule of compiledRules) {
-        if ((rule.tenantId || "") !== (log.tenantId || "")) continue; // strict: empty-tenant rule ≠ all tenants
-        if (rule.match ? rule.match(log, lcBatch) : evaluateRule(log, rule)) {
-          ruleMatches.push({ rule, log });
+      // Walk the source-bucketed index, exactly as evaluateLogImmediate does,
+      // instead of scanning every rule of every tenant. The index was built in
+      // refreshCorrelationRules over ALL rules and documented as cutting 85-95%
+      // of evaluations, but it had a single call site — the streaming pre-write
+      // path, which only covers threshold===1 rules. THIS path handles every
+      // rule, and it was the linear scan: compiledRules holds all enabled rules
+      // across all tenants (~1800 shipped rules, seeded per tenant), so on a
+      // 10-tenant install one 250k-entry flush ran ~4.5B synchronous iterations
+      // on the event loop before a single threshold check. The file header's
+      // "rules are few (<100)" assumption does not hold for what ships.
+      const srcVal = (log as any).source as string | undefined;
+      const srcBucket = srcVal ? rulesBySource.get(srcVal) : undefined;
+      const lists: CompiledRule[][] = srcBucket ? [srcBucket, rulesWithoutSource] : [rulesWithoutSource];
+      for (let li = 0; li < lists.length; li++) {
+        const list = lists[li];
+        for (let ri = 0; ri < list.length; ri++) {
+          const rule = list[ri];
+          if ((rule.tenantId || "") !== (log.tenantId || "")) continue; // strict: empty-tenant rule ≠ all tenants
+          if (rule.match ? rule.match(log, lcBatch) : evaluateRule(log, rule)) {
+            ruleMatches.push({ rule, log });
+          }
         }
       }
     }

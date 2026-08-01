@@ -63,6 +63,13 @@ const KNOWN_SAFE_NESTED = new Set<string>([
   // key=multi-word-value: [^\s]+(?:\s+(?!\w+=)[^\s]+)* — repetitions separated by a
   // required \s+ that [^\s]+ cannot match → disjoint, linear.
   "(\\w+)=([^\\s]+(?:\\s+(?!\\w+=)[^\\s]+)*)",
+  // IPv6: ([0-9a-fA-F]{1,4}:)+ — bounded inner under an unbounded outer, which IS
+  // exponential in the ambiguous case (cf. /(a{1,4})+b/, measured 10.3s at 32
+  // chars). Safe HERE because every repetition is anchored by a mandatory ':'
+  // that the inner hex class cannot match, so the split points are forced and no
+  // backtracking alternative exists. Measured linear: 0ms at 60 chars of 'a', and
+  // 0ms on colon-heavy adversarial input ("1:" x 18).
+  "\\b(?:(?:[0-9a-fA-F]{1,4}:)+(?::[0-9a-fA-F]{1,4})*(?:[0-9a-fA-F]{1,4})?|::[0-9a-fA-F:]{0,39})\\b",
 ]);
 
 async function main() {

@@ -332,7 +332,7 @@ export function gateLogSync(
     // event within the TTL window). The main gateLog() path already does this;
     // this precomputed worker fast-path was dropping the arg, reintroducing the
     // cross-tenant data-loss / detection-evasion the key design guards against.
-    if (checkDedup(entry.parsedMessage, entry.score, tenantId)) {
+    if (checkDedup(entry.parsedMessage, entry.score, tenantId, entry.source)) {
       gateStats.droppedDuplicate++;
       return { action: 'drop', reason: 'duplicate', level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, parserUsed: entry.parserUsed, isDuplicate: true };
     }
@@ -375,13 +375,20 @@ setInterval(() => {
 
 const dedupLru = new Map<string, number>();
 
-function checkDedup(message: string, score: number, tenantId?: string): boolean {
+function checkDedup(message: string, score: number, tenantId?: string, source?: string): boolean {
   if (score >= DEDUP_HIGH_SCORE) return false;
   // Key MUST include the tenant: the LRU is process-global, so a tenant-agnostic
   // key lets one tenant's identical log text suppress another tenant's genuine
   // event within the TTL window (cross-tenant detection-evasion / data loss).
+  //
+  // The SOURCE belongs in the key for exactly the same reason, one level down:
+  // without it, a byte-identical line emitted by many HOSTS collapses to a single
+  // stored event for the whole TTL. That is precisely the shape of the events that
+  // matter most — worm/mass-deployment/credential-spray activity producing the same
+  // line fleet-wide — and it silently starves any "N distinct hosts" threshold rule,
+  // because the duplicates are dropped before they are ever written.
   const key = createHash('sha256')
-    .update((tenantId || '') + '\0' + message.substring(0, 500))
+    .update((tenantId || '') + '\0' + (source || '') + '\0' + message.substring(0, 500))
     .digest('base64').substring(0, 22);
   const now  = Date.now();
   if (dedupLru.size >= DEDUP_MAX) {
@@ -828,7 +835,7 @@ export async function gateLog(
     }
 
     // ── Deduplication ────────────────────────────────────────────────────
-    if (checkDedup(parsed.message, score, tenantId)) {
+    if (checkDedup(parsed.message, score, tenantId, source)) {
       gateStats.droppedDuplicate++;
       return {
         action: 'drop', reason: 'duplicate',

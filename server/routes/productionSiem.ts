@@ -2207,7 +2207,7 @@ router.get("/correlation-rules/stats", isAuthenticated, enforceTenantIsolation, 
 });
 
 // AI-powered correlation rule generation
-router.post("/correlation-rules/ai-generate", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/correlation-rules/ai-generate", aiSearchLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     if (!tenantId) {
@@ -2385,7 +2385,7 @@ router.delete("/correlation-rules/:id", isAuthenticated, requireContentDev, enfo
 });
 
 // POST /api/siem/correlation-rules/:id/backtest — run rule against historical logs
-router.post("/correlation-rules/:id/backtest", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/correlation-rules/:id/backtest", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const ruleId = req.params.id;
@@ -3975,7 +3975,7 @@ router.get("/sla-metrics", isAuthenticated, enforceTenantIsolation, async (req: 
 
 // ===== SYSTEM HEALTH (Public endpoint for monitoring) =====
 
-router.get("/system-health", isAuthenticated, async (req: Request, res: Response) => {
+router.get("/system-health", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
   try {
     // Gather real metrics
     const mem = process.memoryUsage();

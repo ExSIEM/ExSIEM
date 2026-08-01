@@ -5,7 +5,7 @@ import { createServer as createHttpsServer } from "https";
 import { getClusterServerTlsOptions, clusterServerTlsEnabled } from "./lib/clusterTls";
 import { startPuntConsumer } from "./puntConsumer";
 import passport from "passport";
-import { storage, computeBatchRollupStatus } from "./storage";
+import { storage, computeBatchRollupStatus, escapeLike } from "./storage";
 import { safeDate } from "./lib/dates";
 import { createChildLogger } from "./logger";
 import { promoteAgentDetectionsToAlerts, AGENT_DETECTION_CATEGORIES } from "./agentDetectionAlerts";
@@ -4604,6 +4604,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
         status: "success",
         metadata: { fingerprint, mode: alreadyPinned ? "rotate" : "tofu" },
       } as any);
+      // Also raise a real security-audit event. recordAgentActivity above writes to
+      // the agent activity log, which NO detection consumes — so the one moment that
+      // decides which host owns this agent identity was invisible to the SIEM itself.
+      // The TOFU tradeoff is worse than the "no worse than Bearer-only" note above
+      // implies: an attacker who lifts the key and pins FIRST doesn't merely
+      // impersonate the agent, they permanently EVICT the legitimate one (every
+      // subsequent real request fails the pin check), and only an admin unpin
+      // recovers it. Make that observable/alertable rather than silent.
+      storage.createSecurityAuditEvent({
+        eventType: "agent_cert_self_enrolled",
+        severity: alreadyPinned ? "medium" : "high",
+        source: "agent-mtls",
+        description: alreadyPinned
+          ? `Agent ${agent.name ?? agent.id} re-pinned its client certificate (self-enroll rotate)`
+          : `Agent ${agent.name ?? agent.id} pinned a client certificate on first use (TOFU) — this host now exclusively owns the agent identity`,
+        details: { agentId: agent.id, fingerprint, mode: alreadyPinned ? "rotate" : "tofu" },
+        tenantId: (agent as any).tenantId || "",
+        ipAddress: req.ip || "unknown",
+        userAgent: (req.headers["user-agent"] as string) || "unknown",
+        outcome: "success",
+      }).catch((e: any) => routeLog.warn(`cert self-enroll audit event failed: ${e?.message ?? String(e)}`));
 
       res.status(200).json({
         message: "Certificate pinned",
@@ -19640,7 +19661,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // GET /api/timescaledb/status — check if TimescaleDB is active
-  app.get("/api/timescaledb/status", isAuthenticated, apiLimiter, async (_req, res) => {
+  app.get("/api/timescaledb/status", isAuthenticated, requireAdmin, apiLimiter, async (_req, res) => {
     try {
       const extResult = await db.execute(sql`
         SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'

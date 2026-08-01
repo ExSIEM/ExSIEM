@@ -410,7 +410,11 @@ router.post('/lockouts/:userId/unlock', securityMutationLimiter, requireAdmin, a
   }
 });
 
-router.get('/dashboard-summary', isAuthenticated, async (req: any, res) => {
+// Admin-only, for the same reason /login-events and /audit-events are: the
+// payload embeds other users' auth activity (suspicious-login email, source IP,
+// user agent) and the tenant's critical security-audit events. Without this a
+// viewer could read via this summary exactly what the sibling endpoints 403 on.
+router.get('/dashboard-summary', isAuthenticated, requireAdmin, async (req: any, res) => {
   try {
     const tenantId = req.tenantId;
     const last24h = new Date(Date.now() - 24 * 60 * 60 * 1000);

@@ -2637,10 +2637,18 @@ export class DatabaseStorage implements IStorage {
     if (filters?.source) conditions.push(eq(vulnerabilityFindings.source, filters.source));
     const q = db.select().from(vulnerabilityFindings)
       .where(and(...conditions))
-      // Severity rank (critical first), then most recently seen.
+      // Severity rank (critical first), then most recently seen, then id as a
+      // UNIQUE tiebreaker. The id is required now that this query is paginated:
+      // a scan stamps one `const now` onto every still-present finding on a host,
+      // so after any re-scan an entire severity block shares a byte-identical
+      // lastSeen. With no unique key the order inside that block is whatever plan
+      // Postgres picks per query, so paging 1 -> 2 can repeat some CVEs and skip
+      // others entirely — a silent coverage gap, with the summary cards still
+      // insisting the rows exist.
       .orderBy(
         sql`CASE ${vulnerabilityFindings.severity} WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END`,
         desc(vulnerabilityFindings.lastSeen),
+        desc(vulnerabilityFindings.id),
       );
     // `limit` defaults to 1000 for the display/API path. The vuln-scan reconcile
     // (runAssetScan) passes limit:0 to read the FULL host+source-scoped active set:
@@ -3826,7 +3834,7 @@ export class DatabaseStorage implements IStorage {
 
     const query = db.select().from(loginEvents);
     const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
-    return await filtered.orderBy(desc(loginEvents.createdAt)).limit(filters?.limit || 100).offset(filters?.offset || 0);
+    return await filtered.orderBy(desc(loginEvents.createdAt), desc(loginEvents.id)).limit(filters?.limit || 100).offset(filters?.offset || 0);
   }
 
   async getLoginEventCount(tenantId?: string, filters?: { userId?: string; success?: boolean; suspicious?: boolean; since?: Date }): Promise<number> {
@@ -3936,7 +3944,11 @@ export class DatabaseStorage implements IStorage {
     if (filters?.outcome) conditions.push(eq(securityAuditEvents.outcome, filters.outcome));
     if (filters?.search) {
       // Escape LIKE wildcards so a literal % / _ in the term can't broaden the match.
-      const like = `%${filters.search.replace(/[%_]/g, (m: string) => "\\" + m)}%`;
+      // escapeLike (not a local [%_] regex): the backslash must be escaped FIRST,
+      // since it is Postgres' default LIKE escape character — otherwise input
+      // `a\%` yields `a\\%`, where `\\` is a literal backslash and the trailing
+      // `%` stays an ACTIVE wildcard, defeating the escaping entirely.
+      const like = `%${escapeLike(filters.search)}%`;
       conditions.push(or(
         ilike(securityAuditEvents.eventType, like),
         ilike(securityAuditEvents.description, like),
@@ -7418,7 +7430,7 @@ export class MemStorage implements IStorage {
 
     const query = db.select().from(loginEvents);
     const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
-    return await filtered.orderBy(desc(loginEvents.createdAt)).limit(filters?.limit || 100).offset(filters?.offset || 0);
+    return await filtered.orderBy(desc(loginEvents.createdAt), desc(loginEvents.id)).limit(filters?.limit || 100).offset(filters?.offset || 0);
   }
 
   async getLoginEventCount(tenantId?: string, filters?: { userId?: string; success?: boolean; suspicious?: boolean; since?: Date }): Promise<number> {

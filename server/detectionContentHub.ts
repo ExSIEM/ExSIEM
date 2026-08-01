@@ -38,6 +38,7 @@ import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { isAllowedFetchUrl, encryptField, decryptField, isEncrypted } from "./security";
+import { guardedFetch } from "./lib/ssrfGuard";
 import { importSigmaRules } from "./sigmaImporter";
 
 const log = createChildLogger("detection-content");
@@ -239,7 +240,11 @@ async function fetchOne(url: string, apiKey?: string | null): Promise<string> {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), SOURCE_FETCH_TIMEOUT_MS);
   try {
-    const res = await fetch(url, { headers, signal: ac.signal, redirect: "follow" });
+    // guardedFetch (not bare fetch): isAllowedFetchUrl only inspects the literal
+    // hostname, so a public name resolving to an internal/metadata IP — or a 302
+    // bouncing to one — would still be fetched. This path is especially exposed
+    // because parseGithubDirListing feeds a REMOTE-supplied download_url back in.
+    const res = await guardedFetch(url, { headers, signal: ac.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
     // Stream against a byte budget so a hostile or accidentally-huge endpoint

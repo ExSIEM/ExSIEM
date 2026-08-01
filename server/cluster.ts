@@ -264,6 +264,13 @@ export function startCluster(startServer: () => Promise<void>): void {
       // of the primary, and the dead worker's last EPS reading keeps inflating
       // the aggregate-EPS log forever.
       workerStats.delete(worker.id);
+      // Same reasoning for the fleet rate-limit reports. Stale windows are already
+      // filtered out of broadcastRateSync so correctness was fine, but the entries
+      // themselves were never freed: each dead worker leaves one per registered
+      // limiter, each holding up to RATE_SYNC_MAX_KEYS entries, retained for the
+      // life of the primary. The heap guard recycles workers by design, so this
+      // grows unbounded in the one process whose death takes the cluster with it.
+      for (const byWorker of rateReports.values()) byWorker.delete(worker.id);
       const reason = signal ?? `exit code ${code}`;
       clusterLog.warn(`[Cluster] Worker ${worker.id} (slot ${slot}, PID=${worker.process.pid}) died — ${reason}.`);
 
