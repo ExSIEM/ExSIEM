@@ -103,6 +103,22 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTechniqueIds: ["T1071"],
   },
   {
+    name: "DGA Domain Lookup - Long Random Label",
+    description: "DNS lookups for very long algorithmically-generated labels — the domain-generation-algorithm pattern malware uses to find its C2 when hardcoded domains are sinkholed. Three shipped DGA rules existed but none matched a real DGA lookup; this one is split into a DNS-context test and a label-shape test so each half is simple enough to verify.",
+    ruleType: "threshold",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(\\bdns\\b|named|\\bquery\\b|resolver|nxdomain|\\bin\\s+(a|aaaa|txt|cname)\\b)" },
+      { field: "message", operator: "regex", value: "(?i)\\b[a-z0-9]{15,}\\.(com|net|org|info|biz|ru|cn|top|xyz|cc|pw|tk|ml|ga|cf|gq|su|info)\\b" },
+    ],
+    ruleLogic: { threshold: 3, groupBy: "sourceIp" },
+    timeWindowMinutes: 10,
+    outputSeverity: "medium",
+    outputCategory: "Command and Control",
+    alertTitle: "Possible DGA Domain Lookups From One Host",
+    mitreTactics: ["TA0011"],
+    mitreTechniqueIds: ["T1568.002"],
+  },
+  {
     name: "LSASS Process Memory Accessed",
     description: "A process opened a handle to lsass.exe with memory-read rights — the core credential-dumping primitive behind Mimikatz, procdump, comsvcs.dll and most infostealers, regardless of the tool name on disk.",
     ruleType: "pattern_match",
