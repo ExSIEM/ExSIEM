@@ -16,7 +16,7 @@ import { z } from "zod";
 import { db } from "../db";
 import { isAuthenticated } from "../auth";
 import { enforceTenantIsolation, apiLimiter, aiSearchLimiter } from "../security";
-import { requireAdmin, requireAnalyst, roleAtLeast } from "../rbac";
+import { requireAdmin, requireAnalyst, roleAtLeast, invalidatePermissionCache } from "../rbac";
 import { createChildLogger } from "../logger";
 const missingLog = createChildLogger("missing-routes");
 import { storage } from "../storage";
@@ -157,6 +157,9 @@ router.patch("/roles/:id", isAuthenticated, requireAdmin, enforceTenantIsolation
     // Strip isSystemRole so a client can never set/clear the system flag via PATCH.
     const { isSystemRole: _ignoredSystemFlag, ...updateData } = parsed.data;
     const role = await storage.updateRole(req.params.id, updateData, tenantId);
+    // A role's permission set just changed — drop the requirePermission cache so
+    // the new grants take effect immediately instead of after the 30s TTL.
+    invalidatePermissionCache();
     res.json(role);
   } catch (error: any) {
     missingLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });

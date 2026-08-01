@@ -9,7 +9,7 @@ import { storage, computeBatchRollupStatus, escapeLike } from "./storage";
 import { safeDate } from "./lib/dates";
 import { createChildLogger } from "./logger";
 import { promoteAgentDetectionsToAlerts, AGENT_DETECTION_CATEGORIES } from "./agentDetectionAlerts";
-import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast } from "./rbac";
+import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission } from "./rbac";
 import { setupAuth, isAuthenticated, recordLoginEvent, invalidateAuthUserCache } from "./auth";
 
 const routeLog = createChildLogger("routes");
@@ -15800,7 +15800,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/playbooks", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/playbooks", apiLimiter, isAuthenticated, requirePermission("playbooks:create"), enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || req.user?.id;
@@ -15819,7 +15819,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/playbooks/:id/execute", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/playbooks/:id/execute", apiLimiter, isAuthenticated, requirePermission("playbooks:execute"), enforceTenantIsolation, async (req: any, res) => {
     try {
       const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
@@ -16311,7 +16311,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/soar/playbooks", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/soar/playbooks", apiLimiter, isAuthenticated, requirePermission("playbooks:create"), enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
@@ -16482,7 +16482,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/soar/playbooks/:id/steps", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/soar/playbooks/:id/steps", apiLimiter, isAuthenticated, requirePermission("playbooks:create"), enforceTenantIsolation, async (req: any, res) => {
     try {
       const playbook = await storage.getSoarPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
@@ -16701,7 +16701,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/soar/playbooks/:id/execute", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/soar/playbooks/:id/execute", apiLimiter, isAuthenticated, requirePermission("playbooks:execute"), enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       // Resolve the requester the SAME way the approval route does
@@ -17036,7 +17036,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // ── SOAR Playbook Import ─────────────────────────────────────────────────────
-  app.post("/api/soar/playbooks/import", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/soar/playbooks/import", apiLimiter, isAuthenticated, requirePermission("playbooks:create"), enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
