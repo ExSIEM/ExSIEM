@@ -78,7 +78,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Single source attempting to authenticate to multiple different accounts (password spray technique)",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)failed.{0,30}(login|auth|password)" },
+      { field: "message", operator: "regex", value: "(?i)(fail\\w*.{0,30}(log\\s?on|log\\s?in|auth\\w*|password|credential)|(log\\s?on|log\\s?in|auth\\w*)\\s+(failure|failed|denied)|invalid\\s+(credential|password|user))" },
     ],
     ruleLogic: { threshold: 10, groupBy: "sourceIp", uniqueField: "user" },
     timeWindowMinutes: 15,
@@ -125,7 +125,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "A user was added to an administrative group (admin, sudo, wheel, root, Domain Admins)",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(added|add)\\s+(to|member).{0,30}(admin|sudo|wheel|root|domain\\s+admin|enterprise\\s+admin)" },
+      { field: "message", operator: "regex", value: "(?i)((add|added|member\\s+added|was\\s+added).{0,200}(domain\\s+admin|enterprise\\s+admin|schema\\s+admin|administrators|\\badmin\\b|\\bsudo\\b|\\bwheel\\b|\\broot\\b)|(usermod\\s+-aG|gpasswd\\s+-a).{0,60}(sudo|wheel|admin))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -885,7 +885,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Excessive TGS requests for service principal names may indicate Kerberoasting",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(tgs.request|service.ticket|krb5.tgs|EventID.4769|kerberos.*spn)" },
+      { field: "message", operator: "regex", value: "(?i)(tgs.request|service.ticket|krb5.tgs|\\b4769\\b|kerberos.*spn)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user" },
     timeWindowMinutes: 10,
@@ -900,7 +900,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Administrative account created during off-hours may indicate unauthorized access",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(new.user|useradd|net user.*\\/add|EventID.4720).{0,100}(admin|root|privileged|domain.admin)" },
+      { field: "message", operator: "regex", value: "(?i)(new.user|useradd|net user.*\\/add|\\b4720\\b).{0,100}(admin|root|privileged|domain.admin)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -915,7 +915,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Rapid creation of multiple accounts may indicate automated attack tooling",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(new.user|useradd|net user.*\\/add|EventID.4720|account.created)" },
+      { field: "message", operator: "regex", value: "(?i)(new.user|useradd|net user.*\\/add|\\b4720\\b|account.created)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "sourceIp" },
     timeWindowMinutes: 10,
@@ -9023,7 +9023,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects RDP connections from internal hosts to other internal hosts indicating lateral movement.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(RDP.*internal.*to.*internal|mstsc.*lateral.*connect|Remote.*Desktop.*internal.*pivot|EventID.*4624.*Type.*10.*RDP|RDP.*logon.*new.*workstation)" },
+      { field: "message", operator: "regex", value: "(?i)(RDP.*internal.*to.*internal|mstsc.*lateral.*connect|Remote.*Desktop.*internal.*pivot|\\b4624\\b.*Type.*10.*RDP|RDP.*logon.*new.*workstation)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user", uniqueField: "dst_host" },
     timeWindowMinutes: 30,
@@ -9983,7 +9983,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects clearing of Windows Security, System, or Application event logs.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventLog.*Security.*cleared|wevtutil.*cl.*Security|wevtutil.*cl.*System|EventID.*1102.*Security.*log.*cleared|EventLog.*cleared.*forensic)" },
+      { field: "message", operator: "regex", value: "(?i)(EventLog.*Security.*cleared|wevtutil.*cl.*Security|wevtutil.*cl.*System|\\b1102\\b.*Security.*log.*cleared|EventLog.*cleared.*forensic)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -11445,7 +11445,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects Kerberoasting attacks requesting TGS tickets for service accounts.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Kerberoast.*TGS.*request|GetSPN.*service.*ticket|EventID.*4769.*RC4.*encryption|TGS.*request.*service.*account.*multiple|kerberoasting.*attempt)" },
+      { field: "message", operator: "regex", value: "(?i)(Kerberoast.*TGS.*request|GetSPN.*service.*ticket|\\b4769\\b.*RC4.*encryption|TGS.*request.*service.*account.*multiple|kerberoasting.*attempt)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 10,
@@ -11460,7 +11460,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects AS-REP roasting targeting accounts with Kerberos pre-authentication disabled.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AS-REP.*roast.*detect|GetNPUsers.*preauth.*disabled|ASREProasting.*attempt|EventID.*4768.*preauth.*not.*required|AS-REP.*crackable.*hash)" },
+      { field: "message", operator: "regex", value: "(?i)(AS-REP.*roast.*detect|GetNPUsers.*preauth.*disabled|ASREProasting.*attempt|\\b4768\\b.*preauth.*not.*required|AS-REP.*crackable.*hash)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "src_ip" },
     timeWindowMinutes: 10,
@@ -11475,7 +11475,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects DCSync attacks replicating domain credential data using directory replication APIs.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DCSync.*replication.*attack|DRS.*GetNCChanges.*unauth|mimikatz.*lsadump::dcsync|EventID.*4662.*1131f6aa.*replication|domain.*controller.*replication.*unauth)" },
+      { field: "message", operator: "regex", value: "(?i)(DCSync.*replication.*attack|DRS.*GetNCChanges.*unauth|mimikatz.*lsadump::dcsync|\\b4662\\b.*1131f6aa.*replication|domain.*controller.*replication.*unauth)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -13873,7 +13873,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects spike in EventID 4625 (failed logon) across multiple accounts from same source.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*4625|EventId.*4625|event.*id.*4625.*logon.*failure)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4625\\b|\\b4625\\b|\\b4625\\b.*logon.*failure)" },
     ],
     ruleLogic: { threshold: 20, groupBy: "src_ip", uniqueField: "target_user" },
     timeWindowMinutes: 10,
@@ -13888,7 +13888,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects creation of new user accounts (EventID 4720) outside provisioning workflows.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*4720.*new.*user|event.*4720.*account.*created|windows.*4720.*user.*create|new.*account.*create.*4720)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4720\\b.{0,160}(account|user)|(user|account) account was created|net\\s+user\\s+\\S+\\s+/add|useradd\\s|new account name)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -13903,7 +13903,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects addition of user to privileged groups (Administrators, Domain Admins).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*4728.*domain.*admin|EventID.*4732.*administrators|4728.*privileged.*group.*add|4732.*admin.*group.*member|event.*group.*membership.*privileged.*add)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b(4728|4732|4756)\\b.{0,200}(domain\\s+admin|enterprise\\s+admin|schema\\s+admin|administrators|admin\\s+group)|4728.*privileged.*group.*add|4732.*admin.*group.*member|event.*group.*membership.*privileged.*add)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -13918,7 +13918,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects installation of new Windows services which may indicate malware persistence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*7045.*new.*service|event.*7045.*service.*install|windows.*service.*install.*7045|7045.*service.*suspicious.*path|new.*service.*installed.*7045)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b7045\\b.*new.*service|event.*7045.*service.*install|windows.*service.*install.*7045|7045.*service.*suspicious.*path|new.*service.*installed.*7045)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -13933,7 +13933,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects EventID 4672 (special privileges assigned to new logon) which indicates privileged or administrative sessions.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*4672|4672.*special.*priv|special.*privileges.*assigned.*new.*logon|\\[EventID 4672\\])" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4672\\b|4672.*special.*priv|special.*privileges.*assigned.*new.*logon|\\[EventID 4672\\])" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -13993,7 +13993,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects access to sensitive files where SACL auditing is enabled (EventID 4663).",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*4663.*sensitive|event.*4663.*object.*access|4663.*file.*access.*audit|windows.*file.*access.*4663)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4663\\b.*sensitive|event.*4663.*object.*access|4663.*file.*access.*audit|windows.*file.*access.*4663)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user", uniqueField: "object_name" },
     timeWindowMinutes: 10,
@@ -20126,7 +20126,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects unusual logon types in Event ID 4624 including network clear-text (type 8) and cached interactive (type 11) logons.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*4624.*LogonType.*8|EventID.*4624.*LogonType.*11|event.*4624.*network.*cleartext|logon.*type.*8.*cleartext.*network|event.*4624.*cached.*interactive|windows.*logon.*type.*8.*anomaly)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4624\\b.*LogonType.*8|\\b4624\\b.*LogonType.*11|event.*4624.*network.*cleartext|logon.*type.*8.*cleartext.*network|event.*4624.*cached.*interactive|windows.*logon.*type.*8.*anomaly)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -20141,7 +20141,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects creation of scheduled tasks via Event ID 4698, used for persistence and lateral movement.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*4698.*scheduled.*task|event.*4698.*task.*create|scheduled.*task.*created.*4698|windows.*task.*scheduler.*new.*task.*event|4698.*task.*register)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4698\\b.*scheduled.*task|event.*4698.*task.*create|scheduled.*task.*created.*4698|windows.*task.*scheduler.*new.*task.*event|4698.*task.*register)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -20156,7 +20156,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects rapid account creation and enabling sequences via Event IDs 4720 and 4722, indicating unauthorized account creation.",
     ruleType: "sequence",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*4720.*user.*account.*created|event.*4720.*AND.*4722|user.*account.*create.*enable.*sequence|4720.*account.*create.*4722.*enable|windows.*user.*account.*created.*enabled)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4720\\b.*user.*account.*created|event.*4720.*AND.*4722|user.*account.*create.*enable.*sequence|4720.*account.*create.*4722.*enable|windows.*user.*account.*created.*enabled)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -20171,7 +20171,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects repeated user account unlocking via Event ID 4767 which may indicate credential stuffing aftermath.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*4767.*account.*unlock|event.*4767.*user.*unlocked|account.*unlocked.*4767.*anomaly|windows.*account.*unlock.*repeated|4767.*unlock.*frequency.*high)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4767\\b.*account.*unlock|event.*4767.*user.*unlocked|account.*unlocked.*4767.*anomaly|windows.*account.*unlock.*repeated|4767.*unlock.*frequency.*high)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 60,
@@ -20186,7 +20186,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects new service installations via Event ID 7045, commonly used by malware for persistence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*7045.*service.*install|event.*7045.*new.*service|service.*installed.*7045.*anomaly|windows.*new.*service.*7045|7045.*service.*name.*suspicious|system.*new.*service.*register.*7045)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b7045\\b.*service.*install|event.*7045.*new.*service|service.*installed.*7045.*anomaly|windows.*new.*service.*7045|7045.*service.*name.*suspicious|system.*new.*service.*register.*7045)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -20201,7 +20201,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects suspicious patterns in RDP session disconnect events (EventID 4779) indicating session hijacking.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*4779.*session.*disconnect|event.*4779.*RDP.*disconnect.*anomaly|terminal.*server.*session.*4779.*hijack|RDP.*session.*disconnect.*4779.*suspicious|4779.*reconnect.*different.*user)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4779\\b.*session.*disconnect|event.*4779.*RDP.*disconnect.*anomaly|terminal.*server.*session.*4779.*hijack|RDP.*session.*disconnect.*4779.*suspicious|4779.*reconnect.*different.*user)" },
     ],
     ruleLogic: { threshold: 3 },
     timeWindowMinutes: 10,
@@ -20216,7 +20216,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects mass network share access events (EventID 5145) indicating lateral movement or data collection.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*5145.*share.*access|event.*5145.*network.*share|file.*share.*access.*5145.*bulk|5145.*share.*object.*access.*anomaly|network.*share.*access.*5145.*rapid)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b5145\\b.*share.*access|event.*5145.*network.*share|file.*share.*access.*5145.*bulk|5145.*share.*object.*access.*anomaly|network.*share.*access.*5145.*rapid)" },
     ],
     ruleLogic: { threshold: 100, groupBy: "user" },
     timeWindowMinutes: 10,
@@ -27018,7 +27018,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects Kerberos pre-authentication failures (EventID 4771) indicating password spray or brute force.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*4771|EventId.*4771|4771.*Kerberos.*pre.*auth|TargetUserName.*FailureCode.*0x18|4771.*KDC_ERR_PREAUTH|EventID=4771)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4771\\b|\\b4771\\b|4771.*Kerberos.*pre.*auth|TargetUserName.*FailureCode.*0x18|4771.*KDC_ERR_PREAUTH|EventID=4771)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -27033,7 +27033,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects NTLM credential validation failures (EventID 4776) indicating pass-the-hash or brute force.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*4776|EventId.*4776|4776.*NTLM|TargetUserName.*ErrorCode.*0xC000|4776.*MICROSOFT_AUTHENTICATION|EventID=4776)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4776\\b|\\b4776\\b|4776.*NTLM|TargetUserName.*ErrorCode.*0xC000|4776.*MICROSOFT_AUTHENTICATION|EventID=4776)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -27048,7 +27048,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects explicit credential logon events (EventID 4648) used in pass-the-hash or lateral movement.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*4648|EventId.*4648|4648.*explicit.*credential|SubjectUserName.*TargetServerName.*4648|logon.*explicit.*credential|EventID=4648)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4648\\b|\\b4648\\b|4648.*explicit.*credential|SubjectUserName.*TargetServerName.*4648|logon.*explicit.*credential|EventID=4648)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -27065,7 +27065,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects Windows logon failures (EventID 4625) indicating password guessing or spray.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*4625|EventID=4625|FailureReason=Unknown user|Status=0xC000006D|TargetUserName.*4625)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4625\\b|EventID=4625|FailureReason=Unknown user|Status=0xC000006D|TargetUserName.*4625)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -27080,7 +27080,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects scheduled task creation (EventID 4698) used for persistent code execution.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*4698|EventID=4698|TaskContent.*\\.exe|TaskName.*persistence|scheduled.*task.*created)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4698\\b|EventID=4698|TaskContent.*\\.exe|TaskName.*persistence|scheduled.*task.*created)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -27095,7 +27095,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects new Windows user account creation (EventID 4720) which may be a backdoor.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*4720|EventID=4720|TargetUserName.*SamAccountName.*4720|user.*account.*created.*4720)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4720\\b|EventID=4720|TargetUserName.*SamAccountName.*4720|user.*account.*created.*4720)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -27110,7 +27110,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects users added to privileged groups (EventID 4732) such as Administrators.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*4732|EventID=4732|GroupName=Administrators|MemberName.*Administrators|added.*Administrators.*group)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4732\\b|EventID=4732|GroupName=Administrators|MemberName.*Administrators|added.*Administrators.*group)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -27125,7 +27125,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects account lockout events (EventID 4740) indicating brute force attacks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*4740|EventID=4740|CallerComputerName.*TargetUserName.*4740|account.*lockout.*4740)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4740\\b|EventID=4740|CallerComputerName.*TargetUserName.*4740|account.*lockout.*4740)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -27140,7 +27140,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects new Windows service installation (EventID 7045) which may indicate malware.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*7045|EventID=7045|ServiceFileName.*Temp|ServiceFileName.*Users.*Public|ServiceName.*7045)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b7045\\b|EventID=7045|ServiceFileName.*Temp|ServiceFileName.*Users.*Public|ServiceName.*7045)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -27155,7 +27155,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects modifications to Windows Run/RunOnce registry keys for persistence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventID.*4657|CurrentVersion\\\\Run|TargetObject.*Run|SOFTWARE.*Windows.*CurrentVersion.*Run|HKLM.*CurrentVersion.*Run|Sysmon.*Run.*registry)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4657\\b|CurrentVersion\\\\Run|TargetObject.*Run|SOFTWARE.*Windows.*CurrentVersion.*Run|HKLM.*CurrentVersion.*Run|Sysmon.*Run.*registry)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -28335,15 +28335,68 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
       // seeded tenants are completed, fully seeded tenants are a no-op.
       const tenantIds: string[] = (allTenants as Array<{ id: string; name?: string }>).map(t => t.id);
       const existing = await db
-        .select({ tenantId: correlationRules.tenantId, name: correlationRules.name })
+        .select({
+          id: correlationRules.id,
+          tenantId: correlationRules.tenantId,
+          name: correlationRules.name,
+          conditions: correlationRules.conditions,
+          createdAt: correlationRules.createdAt,
+          updatedAt: correlationRules.updatedAt,
+        })
         .from(correlationRules)
         .where(inArray(correlationRules.tenantId, tenantIds));
       const existingByTenant = new Map<string, Set<string>>();
-      for (const r of existing as Array<{ tenantId: string | null; name: string }>) {
+      type ExistingRow = { id: string; tenantId: string | null; name: string; conditions: any; createdAt: Date | null; updatedAt: Date | null };
+      const existingRows = existing as ExistingRow[];
+      for (const r of existingRows) {
         if (!r.tenantId) continue;
         let s = existingByTenant.get(r.tenantId);
         if (!s) { s = new Set<string>(); existingByTenant.set(r.tenantId, s); }
         s.add(r.name);
+      }
+
+      // ── Refresh built-in detection logic on upgrade ──────────────────────────
+      // Seeding only ever INSERTED rules the tenant was missing, so a fix to a
+      // shipped rule's logic reached new installs only — every existing customer
+      // kept the broken pattern forever (that is how ~30 Windows rules requiring
+      // a literal "EventID" prefix, and an auth-failure rule that could not match
+      // "failed to log on", stayed live in the field). Built-in rules are now
+      // brought up to the current definition on startup.
+      //
+      // User edits are never clobbered: a rule is refreshed only when it is
+      // untouched since creation (updatedAt within 2s of createdAt). Anything a
+      // customer has tuned keeps its own logic, and is reported instead.
+      const BUILTIN_BY_NAME = new Map(OUT_OF_BOX_RULES.map(r => [r.name, r]));
+      const sameConditions = (a: any, b: any) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+      let refreshed = 0, skippedUserEdited = 0;
+      for (const row of existingRows) {
+        const builtin = BUILTIN_BY_NAME.get(row.name);
+        if (!builtin) continue;                                   // user-authored rule
+        if (sameConditions(row.conditions, builtin.conditions)) continue; // already current
+        const created = row.createdAt ? new Date(row.createdAt).getTime() : 0;
+        const updated = row.updatedAt ? new Date(row.updatedAt).getTime() : created;
+        if (updated - created > 2000) { skippedUserEdited++; continue; } // customer-tuned — leave alone
+        try {
+          await db.update(correlationRules)
+            .set({
+              conditions: builtin.conditions,
+              ruleLogic: builtin.ruleLogic,
+              timeWindowMinutes: builtin.timeWindowMinutes,
+              outputSeverity: builtin.outputSeverity,
+              outputCategory: builtin.outputCategory,
+              alertTitle: builtin.alertTitle,
+              mitreTactics: builtin.mitreTactics,
+              mitreTechniqueIds: builtin.mitreTechniqueIds,
+              description: builtin.description,
+              updatedAt: row.createdAt ?? new Date(), // keep it "untouched" for the next upgrade
+            })
+            .where(eq(correlationRules.id, row.id));
+          refreshed++;
+        } catch { /* one bad row must not abort the whole seed */ }
+      }
+      if (refreshed > 0 || skippedUserEdited > 0) {
+        rulesLog.info(`[Seed] Refreshed ${refreshed} built-in rule(s) to current detection logic` +
+          (skippedUserEdited > 0 ? `; left ${skippedUserEdited} customer-modified rule(s) untouched` : ""));
       }
 
       const ruleValues = (allTenants as Array<{ id: string }>).flatMap(tenant => {

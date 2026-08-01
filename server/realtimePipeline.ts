@@ -226,7 +226,12 @@ function getBatchRuleCandidates(log: BatchLogEntry, lc: Record<string, string>):
   // Haystack = the covered fields, lowercased (lc already holds these), joined
   // with a separator so a literal can't span two adjacent fields.
   _prefilterVals.length = 0;
-  for (const k in lc) _prefilterVals.push(lc[k]);
+  for (const k in lc) {
+    // __searchable already contains `message` (plus the raw line), so scanning
+    // `message` again would just re-walk the same text.
+    if (k === "message" && lc[SEARCHABLE_KEY] !== undefined) continue;
+    _prefilterVals.push(lc[k]);
+  }
   const haystack = _prefilterVals.join("\n");
   const set = new Set<CompiledRule>();
   rulePrefilter.collect(haystack, set);
@@ -279,9 +284,17 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
     // storm). Cached fields keep the O(1) pre-lowered fast path.
     const lcVal = (log: BatchLogEntry, lc: Record<string, string>): string =>
       lc[field] ?? (((log as any)[field] == null) ? "" : String((log as any)[field]).toLowerCase());
+    // POSITIVE substring/regex tests on `message` search the message AND the
+    // original raw line (see buildLowerCache). Only positives are widened:
+    // widening a negation would let raw-line content SUPPRESS an alert, so
+    // negations keep reading the message alone and this stays monotone —
+    // detections can only be gained.
+    const isMsg = field === "message";
+    const lcSearch = (log: BatchLogEntry, lc: Record<string, string>): string =>
+      isMsg ? (lc[SEARCHABLE_KEY] ?? lcVal(log, lc)) : lcVal(log, lc);
     switch (c.operator) {
       case "contains":
-        checks.push((log, lc) => lcVal(log, lc).includes(cLower));
+        checks.push((log, lc) => lcSearch(log, lc).includes(cLower));
         break;
       case "not_contains":
         checks.push((log, lc) => !lcVal(log, lc).includes(cLower));
@@ -304,8 +317,13 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
         // would stall the synchronous ingest hot path for every tenant. The
         // interpreted fallback (evaluateCondition) already caps — this is the
         // path that actually runs, so the cap must live here too.
+        // On `message` this runs against the message+raw surface (positive op).
         const rx = c.regex;
-        checks.push((log) => { const s = String((log as any)[field] ?? ""); return regexTest(rx, s.length > 4096 ? s.slice(0, 4096) : s); });
+        checks.push((log, lc) => {
+          const s = isMsg ? (lc[SEARCHABLE_KEY] ?? String((log as any)[field] ?? ""))
+                          : String((log as any)[field] ?? "");
+          return regexTest(rx, s.length > 4096 ? s.slice(0, 4096) : s);
+        });
         break;
       }
       case "not_regex": {
@@ -415,6 +433,21 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
  * paths that use raw field access (equals, regex, exists, numeric ops)
  * don't depend on `lc`.
  */
+// Key under which the combined message+raw search surface is cached. Not a real
+// log field — rules never name it; compileRule reaches for it internally.
+export const SEARCHABLE_KEY = "__searchable";
+
+/** The original, unmodified log line if the ingest path preserved one. */
+function rawLineOf(log: BatchLogEntry): string {
+  const rp = (log as any).rawPayload;
+  if (rp && typeof rp === "object") {
+    const r = rp.raw ?? rp.rawLine ?? rp.original ?? rp.message;
+    if (typeof r === "string") return r;
+  }
+  const direct = (log as any).rawLine;
+  return typeof direct === "string" ? direct : "";
+}
+
 export function buildLowerCache(log: BatchLogEntry): Record<string, string> {
   const lc: Record<string, string> = {};
   const fields = ["source", "level", "category", "sourceIp", "destinationIp",
@@ -423,6 +456,22 @@ export function buildLowerCache(log: BatchLogEntry): Record<string, string> {
     const v = (log as any)[f];
     if (typeof v === "string") lc[f] = v.toLowerCase();
   }
+  // ── The search surface positive rules actually need ────────────────────────
+  // Rules overwhelmingly test `message`, but `message` is the PARSER'S SUMMARY,
+  // not the event. Parsers routinely drop or truncate exactly the substring a
+  // detection hunts for: an encoded-PowerShell line normalises to
+  // "powershell.exe -nop -w" (the `-enc <blob>` payload — the whole signal —
+  // is cut), and an AWS root console login normalises to "ConsoleLogin by
+  // unknown" (losing `"type":"Root"`). Every rule looking for those tokens was
+  // therefore unmatchable on real traffic no matter how it was written.
+  //
+  // So POSITIVE substring/regex conditions on `message` evaluate against the
+  // message AND the original raw line (the ingest paths keep it in
+  // rawPayload.raw). Negations are deliberately NOT widened — see compileRule —
+  // so this change can only ever ADD a detection, never suppress one.
+  const raw = rawLineOf(log);
+  const msg = lc.message ?? "";
+  lc[SEARCHABLE_KEY] = raw ? (msg ? msg + "\n" + raw.toLowerCase() : raw.toLowerCase()) : msg;
   return lc;
 }
 
@@ -2889,3 +2938,6 @@ export async function dispatchAlertNotifications(alert: any, tenantId: string): 
     plog.error(` Notification dispatch error: ${err?.message ?? String(err)}${(err as any)?.cause?.message ? ` | cause: ${(err as any).cause.message}` : ''}`, { stack: err?.stack });
   }
 }
+
+/** Test/diagnostic hook: the current compiled rule set. */
+export function _compiledRulesSnapshot(): CompiledRule[] { return compiledRules; }

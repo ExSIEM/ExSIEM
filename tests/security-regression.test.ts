@@ -1376,7 +1376,11 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // prefilter, which proves the non-match in O(n) instead of running the regex.
   ok(/import \{ regexTest \} from "\.\/lib\/regexPrefilter"/.test(rp),
     "realtimePipeline.ts: must import the required-literal prefilter");
-  ok(/checks\.push\(\(log\) => \{ const s = String\(\(log as any\)\[field\] \?\? ""\); return regexTest\(rx,/.test(rp),
+  // Pinned on the BEHAVIOUR (regexTest + the 4 KB input cap) rather than one
+  // exact spelling of the check, so the positive path may read the combined
+  // message+raw search surface — but it must still go through the prefilter and
+  // still cap the input.
+  ok(/case "regex": \{[\s\S]{0,900}?return regexTest\(rx, s\.length > 4096 \? s\.slice\(0, 4096\) : s\);/.test(rp),
     "realtimePipeline.ts: the COMPILED regex path (the one that actually runs) must use regexTest");
   ok(!/cond\.regex\?\.test\(/.test(rp) && !/rx\?\.test\(/.test(rp),
     "realtimePipeline.ts: no raw un-prefiltered .test() remains on a rule-eval path");
