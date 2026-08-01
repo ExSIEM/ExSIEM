@@ -3,6 +3,14 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.731.0] - 2026-08-01
+
+### Testing — synthesis tranche 3: parser coverage 1,017 → 1,301 (33.9%) via all-alternative retry (`tests/fixtures/parser-corpus/coverage_synth_gates.json`)
+
+Third gate-derived pass, closing shapes the first two generators could not reach. **Text parsers (+140):** instead of literalizing only the first alternative of each gate regex, enumerate up to 4 tag alternatives × 6 marker alternatives × 3 line templates — resolving character classes and inner alternations to concrete members — and stop at the first candidate the real dispatch chain routes to a still-uncovered parser. 4,431 candidates for 140 wins; the ~3% hit rate is what verification looks like when it is honest, since every kept line is proven to *route*, not merely to match its own regex in isolation. **JSON parsers (+144):** `.startsWith("X")` gates dictate field values, ||-chained regex tests are honored, and `!a && !b` alternations are retried across every branch (up to 8 combinations per parser) rather than always satisfying the first.
+
+Totals: **998 synthetic lines**, corpus **1,690**, coverage **1,301 / 3,838 (33.9%)**, ratchet floor raised **1,017 → 1,301**, gap list down to **2,537**. All corpus results shape-valid; **5,101 adversarial inputs, 0 throws, worst 43 ms**. Go↔Node parity now **618 claims / 0 mis-claims** — the Go lane claims 142 of the new lines (CEF/LEEF/JSON/kv shapes it recognizes) and agrees with Node on every one. Gate green; tsc clean.
+
 ## [2.730.0] - 2026-08-01
 
 ### Testing — JSON-gate synthesis: parser coverage 921 → 1,017 (26.5%) (`tests/fixtures/parser-corpus/coverage_synth_gates.json`)
