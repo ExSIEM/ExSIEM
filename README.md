@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.731.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.732.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.732.0) — 59% of the parser universe under verified test, and the sweep caught its first parser bug.** Tranche 4's catch-all generator harvests every literal from each gate — `.includes()` strings, equality pairs, regex first-alternatives, required fields — and assembles text and JSON candidates, keeping only what the **real dispatch chain** routes to a still-uncovered parser: 3,756 candidates, **965 wins** (1,301 → 2,266 covered). And the expanded shape sweep immediately earned its keep: `parseNetflowJson` computed `parseInt(obj.dst_port || 0)`, and an empty or service-name port — values flow collectors emit routinely — becomes **NaN**, poisoning range queries and the ClickHouse UInt16 column downstream. Fixed with `safePort()`, with the synthesized line kept as the regression witness. 2,655 corpus lines all shape-valid; 7,996 adversarial inputs, 0 throws; floor **raised to 2,266**; parity **974/0**; 1,572 identities remain. Gate green; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.731.0) — a third of the parser universe is now under verified test: 1,301 of 3,838 (33.9%).** Synthesis tranche 3 retries across **every** gate alternative instead of the first — 4 tag × 6 marker × 3 templates for text parsers, all branches of `!a && !b` alternations for JSON parsers, `.startsWith` gates dictating field values — and keeps only candidates the **real dispatch chain** routes to a still-uncovered parser: 4,431 text candidates for 140 wins, 556 objects for 144. That ~3% hit rate is what honest verification looks like. Corpus now 1,690 lines, all shape-valid; 5,101 adversarial inputs, 0 throws, worst 43 ms; ratchet floor **raised to 1,301**; Go↔Node parity **618/0** with the Go lane claiming 142 of the new lines and agreeing with Node on every one. 2,537 identities remain for curated work. Gate green; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 

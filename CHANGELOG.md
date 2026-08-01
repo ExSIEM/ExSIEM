@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.732.0] - 2026-08-01
+
+### Fixed + Testing — synthesis tranche 4: coverage 1,301 → 2,266 (59.0%), and the sweep's first parser bug (`server/logParsers.ts`, `tests/fixtures/parser-corpus/coverage_synth_gates.json`)
+
+The catch-all pass. The resistant families turned out to have gates the earlier generators never looked at: `.includes("FireEyeAX")` string gates, JSON parsers that take `(line)` and gate on **equality** (`obj.product !== "stackrox"`), and compound boolean conditions. The catch-all harvests every string literal, equality pair, regex first-literal and required field from the gate statements, assembles both text-line and JSON-object candidates, and keeps only what the real dispatch chain routes to a still-uncovered parser: **3,756 candidates for 965 verified wins**.
+
+**The bug the expanded sweep caught immediately:** `parseNetflowJson` computed `port: parseInt(obj.dst_port || 0)` — and `parseInt("")` and `parseInt("https")` are both `NaN`, values flow collectors emit routinely. A `NaN` flowed into a field typed `number`, poisoning range queries and the ClickHouse writer's UInt16 column downstream. This is precisely the defect class the shape sweep exists to find — a parser that fires and emits garbage, in the 92% of the universe nothing previously executed. Fixed with the file's own `safePort()`; the synthesized line stays in the corpus as the regression witness.
+
+Totals: **1,963 synthetic lines**, corpus **2,655**, coverage **2,266 / 3,838 (59.0%)**, ratchet floor raised **1,301 → 2,266**, gap list down to **1,572**. All corpus results shape-valid; **7,996 adversarial inputs, 0 throws, worst 40 ms**; Go↔Node parity **974 claims / 0 mis-claims**. Gate green; tsc clean.
+
 ## [2.731.0] - 2026-08-01
 
 ### Testing — synthesis tranche 3: parser coverage 1,017 → 1,301 (33.9%) via all-alternative retry (`tests/fixtures/parser-corpus/coverage_synth_gates.json`)
