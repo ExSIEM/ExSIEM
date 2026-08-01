@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "wouter";
@@ -13,7 +13,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/hooks/use-toast";
-import { apiJson } from "@/lib/queryClient";
+import { apiJson, apiRequest } from "@/lib/queryClient";
 import {
   Plus,
   Search,
@@ -432,18 +432,45 @@ export default function Cases() {
   const [bulkOpen, setBulkOpen] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
+  // Debounce the search box so typing doesn't fire a request per keystroke.
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 350);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  // Server-side pagination: a tenant with thousands of cases pages through them
+  // instead of receiving one capped slice with no way to reach the rest.
+  const CASES_PAGE_SIZE = 25;
+  const [casePage, setCasePage] = useState(0);
+  useEffect(() => { setCasePage(0); }, [debouncedSearch, statusFilter, priorityFilter]);
+
   // Build query params
   const params = new URLSearchParams();
   if (statusFilter !== "all") params.set("status", statusFilter);
   if (priorityFilter !== "all") params.set("priority", priorityFilter);
-  if (search.trim()) params.set("search", search.trim());
+  if (debouncedSearch) params.set("search", debouncedSearch);
+  params.set("limit", String(CASES_PAGE_SIZE));
+  params.set("offset", String(casePage * CASES_PAGE_SIZE));
   const queryStr = params.toString();
 
-  const { data: casesData = [] as Case[], isLoading, isError: casesError } = useQuery<Case[]>({
+  const { data: casesResult, isLoading, isError: casesError } = useQuery<{ items: Case[]; total: number }>({
     queryKey: ["/api/cases", queryStr],
-    queryFn: () => apiJson<Case[]>(`/api/cases${queryStr ? `?${queryStr}` : ""}`),
+    queryFn: async () => {
+      const res = await apiRequest(`/api/cases?${queryStr}`, "GET");
+      const items = await res.json();
+      const total = parseInt(res.headers.get("X-Total-Count") || "0", 10);
+      return {
+        items: Array.isArray(items) ? items : [],
+        total: Number.isFinite(total) ? total : (Array.isArray(items) ? items.length : 0),
+      };
+    },
     refetchInterval: 30000,
+    placeholderData: (prev) => prev, // keep the current page visible while the next loads
   });
+  const casesData = casesResult?.items ?? [];
+  const totalCases = casesResult?.total ?? 0;
+  const totalCasePages = Math.max(1, Math.ceil(totalCases / CASES_PAGE_SIZE));
 
   const { data: stats } = useQuery<CaseStats>({
     queryKey: ["/api/cases/stats/summary"],
@@ -568,7 +595,7 @@ export default function Cases() {
                 <div className="relative flex-1">
                   <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                   <Input
-                    placeholder="Search cases…"
+                    placeholder="Search by ID, title, or description…"
                     className="pl-8"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
@@ -732,6 +759,36 @@ export default function Cases() {
                       ))}
                     </TableBody>
                   </Table>
+                </div>
+              )}
+
+              {/* Server-side pagination — page through the full filtered set. */}
+              {totalCases > 0 && (
+                <div className="flex items-center justify-between border-t border-gray-200 dark:border-gray-700 pt-4 mt-4">
+                  <p className="text-sm text-muted-foreground">
+                    Showing {casePage * CASES_PAGE_SIZE + 1}–{Math.min((casePage + 1) * CASES_PAGE_SIZE, totalCases)} of {totalCases.toLocaleString()}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={casePage === 0 || isLoading}
+                      onClick={() => setCasePage((p) => Math.max(0, p - 1))}
+                    >
+                      Previous
+                    </Button>
+                    <span className="text-sm text-muted-foreground">
+                      Page {casePage + 1} of {totalCasePages.toLocaleString()}
+                    </span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={casePage + 1 >= totalCasePages || isLoading}
+                      onClick={() => setCasePage((p) => p + 1)}
+                    >
+                      Next
+                    </Button>
+                  </div>
                 </div>
               )}
             </CardContent>

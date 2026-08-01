@@ -3,6 +3,23 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.714.0] - 2026-07-31
+
+Server-side filtering, search and pagination for the remaining load-everything pages (continuing 2.708.0's offenses work): **Cases**, **Vulnerabilities** and **Security Audit Logs**.
+
+### Fixed — scale: three pages loaded one capped slice and filtered/paginated it client-side
+
+Each page fetched a capped page of rows and then filtered, searched and paginated it in the browser. Consequences on a real deployment: rows beyond the cap were **unreachable**, a search only matched whatever happened to be loaded (so it silently missed matches), and derived counts under-reported.
+
+- **Cases** (`server/caseRoutes.ts`, `client/src/pages/cases.tsx`) — `GET /api/cases` now runs the page and a **filtered `count(*)`** in parallel and returns `X-Total-Count`, ordered by `createdAt DESC, id DESC` (stable, so pages can't overlap or skip). Search additionally matches the **case ID** (full UUID, bare prefix, or a leading `#`), with `%`/`_` escaped. The page paginates 25 at a time with Prev/Next and "Showing X–Y of N", and the search box is **debounced** (350 ms) instead of firing a request per keystroke.
+- **Vulnerabilities** (`server/routes.ts`, `server/storage.ts`, `client/src/pages/vulnerabilities.tsx`) — findings now accept `limit`/`offset`, and the summary is computed by a new `getVulnerabilityFindingSummary` SQL aggregate (`count(*) FILTER (…)` per severity + `count(DISTINCT hostname)`) over the **whole filtered set**. Previously the summary was derived from the returned rows, so on an estate with more than 1,000 findings the totals and "hosts affected" silently under-reported. The page paginates 50 at a time; the summary cards stay whole-set accurate. The `limit:0 = unbounded` contract the vuln-scan reconcile depends on is preserved (and still gate-pinned).
+- **Security Audit Logs** (`server/securityRoutes.ts`, `server/storage.ts`, `client/src/pages/security-audit-logs.tsx`) — severity/eventType/**outcome**/**search** filtering plus paging are now server-side for both audit events and login events, each returning a filtered `X-Total-Count`. The list and its count share **one predicate builder** (`buildAuditEventConditions`), so a page and its total can never disagree about what "filtered" means. Filter dropdown options come from a new `/audit-events/facets` endpoint (distinct values across the whole table — deriving them from a loaded page would hide options living on other pages), and the KPI cards read the `/count` endpoints. Search is debounced and covers eventType/description/userId/ipAddress/resourceType/resourceId with wildcards escaped. The audit and login count endpoints now accept the full filter set so their numbers match the list exactly.
+
+**Live-verified** against a seeded 123-row audit table: paging returned 20/20/3 with a constant total; filtered totals were exact (severity=critical → 30, matching `/count?severity=critical`; outcome=failure → 24; eventType → 40; critical+failure → 6); and a search for a unique marker on the 4th page returned exactly 1 row — demonstrating that search now spans the whole table rather than the loaded page. Seed data removed afterwards.
+
+Security-regression **#641** pins the filtered totals, the case-ID match, the SQL vulnerability summary, the shared audit predicate builder, the facets source, and that the audit page no longer client-slices.
+
+Security-regression gate **1517/0**; `tsc` clean; smoke **13,938/0**.
 ## [2.713.0] - 2026-08-01
 
 ### Fixed — a configured rate limit was multiplied by the worker count (`server/clusterRateLimiter.ts` NEW, `apiKeyService.ts`, `tenantQuotas.ts`, `aiAnalysisSampler.ts`)

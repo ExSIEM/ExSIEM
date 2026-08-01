@@ -59,6 +59,9 @@ interface VulnSummary {
 interface VulnResponse {
   findings: VulnFinding[];
   summary: VulnSummary;
+  total?: number;
+  limit?: number;
+  offset?: number;
 }
 
 const SEVERITY_BADGE_CLASSES: Record<string, string> = {
@@ -132,21 +135,33 @@ export default function VulnerabilitiesPage() {
     return () => clearTimeout(t);
   }, [hostnameInput]);
 
+  // Server-side pagination: a large estate can hold far more findings than one
+  // page. The summary cards stay accurate because the server aggregates them in
+  // SQL over the whole filtered set, not just the returned page.
+  const VULN_PAGE_SIZE = 50;
+  const [vulnPage, setVulnPage] = useState(0);
+  useEffect(() => { setVulnPage(0); }, [severity, status, hostname, sourceFacet]);
+
   const params = new URLSearchParams();
   if (severity !== "all") params.set("severity", severity);
   params.set("status", status);
   if (hostname) params.set("hostname", hostname);
   const sourceValue = SOURCE_FACETS.find((f) => f.value === sourceFacet)?.source;
   if (sourceValue) params.set("source", sourceValue);
+  params.set("limit", String(VULN_PAGE_SIZE));
+  params.set("offset", String(vulnPage * VULN_PAGE_SIZE));
   const vulnUrl = `/api/vulnerabilities?${params.toString()}`;
 
   const { data, isLoading, isError } = useQuery<VulnResponse>({
     queryKey: [vulnUrl],
     refetchInterval: 30_000,
+    placeholderData: (prev) => prev, // keep the page visible while the next loads
   });
 
   const findings = data?.findings ?? [];
   const summary = data?.summary;
+  const totalFindings = data?.total ?? summary?.total ?? 0;
+  const totalVulnPages = Math.max(1, Math.ceil(totalFindings / VULN_PAGE_SIZE));
   const hasFilters = severity !== "all" || !!hostname || status !== "active" || sourceFacet !== "all";
 
   const summaryCards: Array<{ label: string; value: number | undefined; className: string }> = [
@@ -422,6 +437,37 @@ export default function VulnerabilitiesPage() {
                     })}
                   </TableBody>
                 </Table>
+
+                {/* Server-side pagination — the summary cards above stay accurate
+                    because the server aggregates them over the whole filtered set. */}
+                {totalFindings > 0 && (
+                  <div className="flex items-center justify-between border-t border-gray-200 dark:border-gray-700 pt-4 mt-4">
+                    <p className="text-sm text-muted-foreground">
+                      Showing {vulnPage * VULN_PAGE_SIZE + 1}–{Math.min((vulnPage + 1) * VULN_PAGE_SIZE, totalFindings)} of {totalFindings.toLocaleString()}
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={vulnPage === 0 || isLoading}
+                        onClick={() => setVulnPage((p) => Math.max(0, p - 1))}
+                      >
+                        Previous
+                      </Button>
+                      <span className="text-sm text-muted-foreground">
+                        Page {vulnPage + 1} of {totalVulnPages.toLocaleString()}
+                      </span>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={vulnPage + 1 >= totalVulnPages || isLoading}
+                        onClick={() => setVulnPage((p) => p + 1)}
+                      >
+                        Next
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </CardContent>
             </Card>
           )}

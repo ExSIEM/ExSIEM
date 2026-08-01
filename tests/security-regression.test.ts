@@ -6182,7 +6182,11 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Both reconcile reads must pass limit:0 (unbounded), and storage must honor it.
   ok((vs.match(/status: "active",\s*\n\s*source: [^\n]*,\s*\n\s*(?:\/\/[^\n]*\n\s*)*limit: 0,/g) || []).length === 2,
     "vulnScanner: both reconcile reads (osv + dep) must request the full active set via limit:0");
-  ok(/const max = filters\?\.limit \?\? 1000;\s*\n\s*return max > 0 \? await q\.limit\(max\) : await q;/.test(st),
+  // Paging (offset) was added for the vulnerabilities page in 2.710.0; the
+  // limit:0 → UNBOUNDED contract the reconcile depends on must survive it, so the
+  // `max > 0` branch caps and the fallthrough returns the query with no .limit().
+  ok(/const max = filters\?\.limit \?\? 1000;/.test(st) &&
+     /if \(max > 0\) return await \(off > 0 \? q\.limit\(max\)\.offset\(off\) : q\.limit\(max\)\);\s*\n\s*return off > 0 \? await q\.offset\(off\) : await q;/.test(st),
     "storage getVulnerabilityFindings: limit defaults to 1000 but limit:0 reads unbounded (reconcile completeness)");
 }
 
@@ -9701,6 +9705,42 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // come back, or the next reader will accept the overshoot again.
   ok(!/Worker count is small \(4 typically\)/.test(quotas) && /SO_REUSEPORT/.test(quotas),
     "tenantQuotas: the false 'sticky LB / 4 workers' rationale is replaced with the real mechanism");
+}
+
+// ── 643. Cases / vulnerabilities / audit logs paginate + filter server-side ──
+{
+  // Same class as #640: these pages fetched one capped slice and filtered or
+  // paginated it in the browser, so rows past the cap were unreachable and the
+  // totals under-reported. Each now returns a FILTERED total and pages server-side.
+  const caseRoutes = stripComments(read("server/caseRoutes.ts"));
+  ok(/X-Total-Count/.test(caseRoutes) && /count\(\*\)::int/.test(caseRoutes),
+    "caseRoutes.ts: GET /api/cases returns a filtered X-Total-Count for pagination");
+  ok(/\$\{cases\.id\}::text ILIKE/.test(caseRoutes),
+    "caseRoutes.ts: case search also matches the case ID (full UUID or short prefix)");
+  const cases = stripComments(read("client/src/pages/cases.tsx"));
+  ok(/CASES_PAGE_SIZE/.test(cases) && /setCasePage/.test(cases) && /debouncedSearch/.test(cases),
+    "cases.tsx: server-side paging with Prev/Next and a debounced search (no query per keystroke)");
+
+  const storage = stripComments(read("server/storage.ts"));
+  ok(/getVulnerabilityFindingSummary/.test(storage) && /count\(DISTINCT/.test(storage),
+    "storage.ts: the vulnerability summary is aggregated in SQL over the whole filtered set, not the returned page");
+  const vulns = stripComments(read("client/src/pages/vulnerabilities.tsx"));
+  ok(/VULN_PAGE_SIZE/.test(vulns) && /setVulnPage/.test(vulns),
+    "vulnerabilities.tsx: findings paginate server-side while the summary cards stay whole-set accurate");
+
+  // The audit list and its count must share ONE predicate builder, or a page and
+  // its total can disagree about what "filtered" means.
+  ok(/private buildAuditEventConditions\(/.test(storage) &&
+     (storage.match(/this\.buildAuditEventConditions\(/g) || []).length >= 2,
+    "storage.ts: the audit-event list and count share one predicate builder (page and total always agree)");
+  ok(/getSecurityAuditEventFacets/.test(storage),
+    "storage.ts: audit filter facets come from the whole table, not a loaded page");
+  const secRoutes = stripComments(read("server/securityRoutes.ts"));
+  ok((secRoutes.match(/X-Total-Count/g) || []).length >= 2,
+    "securityRoutes.ts: both audit-events and login-events return a filtered X-Total-Count");
+  const audit = stripComments(read("client/src/pages/security-audit-logs.tsx"));
+  ok(/eventsParams\.set\("offset"/.test(audit) && /debouncedSearch/.test(audit) && !/filteredEvents/.test(audit),
+    "security-audit-logs.tsx: filtering/searching/paging are server-side (no client-side slice of a capped fetch)");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

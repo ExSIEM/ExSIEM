@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
+import { apiRequest } from "@/lib/queryClient";
 import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -98,65 +99,88 @@ export default function SecurityAuditLogs() {
   const [eventsPage, setEventsPage] = useState(1);
   const [loginsPage, setLoginsPage] = useState(1);
 
-  const { data: auditEvents, isLoading: eventsLoading, isError: eventsError, refetch: refetchEvents, isFetching: eventsFetching } = useQuery<SecurityAuditEvent[]>({
-    queryKey: ["/api/security/audit-events"],
-    refetchInterval: 60000,
+  // Debounce the search box: it drives a server request, so firing per keystroke
+  // would hammer the API.
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(searchQuery.trim()), 350);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
+  // Any filter change returns to page 1 (an out-of-range page would render empty).
+  useEffect(() => { setEventsPage(1); }, [debouncedSearch, severityFilter, eventTypeFilter, outcomeFilter]);
+  useEffect(() => { setLoginsPage(1); }, [debouncedSearch]);
+
+  // ── Server-side filtering + pagination ──────────────────────────────────────
+  // Audit tables grow without bound; the page used to fetch a capped slice and
+  // filter/paginate it in the browser, so matches beyond the cap were invisible
+  // and the counts under-reported. Everything below is computed server-side.
+  const eventsParams = new URLSearchParams();
+  if (severityFilter !== "all") eventsParams.set("severity", severityFilter);
+  if (eventTypeFilter !== "all") eventsParams.set("eventType", eventTypeFilter);
+  if (outcomeFilter !== "all") eventsParams.set("outcome", outcomeFilter);
+  if (debouncedSearch) eventsParams.set("search", debouncedSearch);
+  eventsParams.set("limit", String(PAGE_SIZE));
+  eventsParams.set("offset", String((eventsPage - 1) * PAGE_SIZE));
+
+  const { data: eventsResult, isLoading: eventsLoading, isError: eventsError, refetch: refetchEvents, isFetching: eventsFetching } =
+    useQuery<{ items: SecurityAuditEvent[]; total: number }>({
+      queryKey: ["/api/security/audit-events", eventsParams.toString()],
+      queryFn: async () => {
+        const res = await apiRequest(`/api/security/audit-events?${eventsParams.toString()}`, "GET");
+        const items = await res.json();
+        const total = parseInt(res.headers.get("X-Total-Count") || "0", 10);
+        return { items: Array.isArray(items) ? items : [], total: Number.isFinite(total) ? total : 0 };
+      },
+      refetchInterval: 60000,
+      placeholderData: (prev) => prev,
+    });
+
+  const loginsParams = new URLSearchParams();
+  loginsParams.set("limit", String(PAGE_SIZE));
+  loginsParams.set("offset", String((loginsPage - 1) * PAGE_SIZE));
+
+  const { data: loginsResult, isLoading: loginsLoading, isError: loginsError, refetch: refetchLogins, isFetching: loginsFetching } =
+    useQuery<{ items: LoginEvent[]; total: number }>({
+      queryKey: ["/api/security/login-events", loginsParams.toString()],
+      queryFn: async () => {
+        const res = await apiRequest(`/api/security/login-events?${loginsParams.toString()}`, "GET");
+        const items = await res.json();
+        const total = parseInt(res.headers.get("X-Total-Count") || "0", 10);
+        return { items: Array.isArray(items) ? items : [], total: Number.isFinite(total) ? total : 0 };
+      },
+      refetchInterval: 60000,
+      placeholderData: (prev) => prev,
+    });
+
+  // Filter dropdown options come from the whole table, not the loaded page.
+  const { data: facets } = useQuery<{ eventTypes: string[]; outcomes: string[] }>({
+    queryKey: ["/api/security/audit-events/facets"],
+    staleTime: 60_000,
+    retry: false,
   });
 
-  const { data: loginEvents, isLoading: loginsLoading, isError: loginsError, refetch: refetchLogins, isFetching: loginsFetching } = useQuery<LoginEvent[]>({
-    queryKey: ["/api/security/login-events"],
-    refetchInterval: 60000,
-  });
+  // Stat cards: server-side counts, correct across the whole table.
+  const useCount = (path: string) =>
+    useQuery<{ count: number }>({ queryKey: [path], refetchInterval: 60000, retry: false }).data?.count ?? 0;
+  const criticalCount = useCount("/api/security/audit-events/count?severity=critical");
+  const highCount = useCount("/api/security/audit-events/count?severity=high");
+  const failedLogins = useCount("/api/security/login-events/count?success=false");
+  const suspiciousLogins = useCount("/api/security/login-events/count?suspicious=true");
 
-  const filteredEvents = (auditEvents || []).filter((event) => {
-    if (severityFilter !== "all" && event.severity !== severityFilter) return false;
-    if (eventTypeFilter !== "all" && event.eventType !== eventTypeFilter) return false;
-    if (outcomeFilter !== "all" && event.outcome !== outcomeFilter) return false;
-    if (searchQuery) {
-      const q = searchQuery.toLowerCase();
-      return (
-        event.eventType?.toLowerCase().includes(q) ||
-        event.description?.toLowerCase().includes(q) ||
-        event.source?.toLowerCase().includes(q) ||
-        event.ipAddress?.toLowerCase().includes(q) ||
-        event.userId?.toLowerCase().includes(q)
-      );
-    }
-    return true;
-  });
-
-  const eventTypes = [...new Set((auditEvents || []).map((e) => e.eventType).filter(Boolean))];
-  const outcomes = [...new Set((auditEvents || []).map((e) => e.outcome).filter(Boolean))];
-
-  const totalEventsPages = Math.max(1, Math.ceil(filteredEvents.length / PAGE_SIZE));
-  const paginatedEvents = filteredEvents.slice((eventsPage - 1) * PAGE_SIZE, eventsPage * PAGE_SIZE);
-
-  const filteredLogins = (loginEvents || []).filter((event) => {
-    if (searchQuery && activeTab === "logins") {
-      const q = searchQuery.toLowerCase();
-      return (
-        event.email?.toLowerCase().includes(q) ||
-        event.ipAddress?.toLowerCase().includes(q) ||
-        event.userId?.toLowerCase().includes(q) ||
-        event.geoLocation?.toLowerCase().includes(q)
-      );
-    }
-    return true;
-  });
-
-  const totalLoginsPages = Math.max(1, Math.ceil(filteredLogins.length / PAGE_SIZE));
-  const paginatedLogins = filteredLogins.slice((loginsPage - 1) * PAGE_SIZE, loginsPage * PAGE_SIZE);
+  const paginatedEvents = eventsResult?.items ?? [];
+  const totalEvents = eventsResult?.total ?? 0;
+  const totalEventsPages = Math.max(1, Math.ceil(totalEvents / PAGE_SIZE));
+  const paginatedLogins = loginsResult?.items ?? [];
+  const totalLogins = loginsResult?.total ?? 0;
+  const totalLoginsPages = Math.max(1, Math.ceil(totalLogins / PAGE_SIZE));
+  const eventTypes = facets?.eventTypes ?? [];
+  const outcomes = facets?.outcomes ?? [];
 
   const handleRefresh = () => {
     refetchEvents();
     refetchLogins();
     toast({ title: "Refreshing", description: "Fetching latest audit data..." });
   };
-
-  const criticalCount = (auditEvents || []).filter((e) => e.severity === "critical").length;
-  const highCount = (auditEvents || []).filter((e) => e.severity === "high").length;
-  const failedLogins = (loginEvents || []).filter((e) => !e.success).length;
-  const suspiciousLogins = (loginEvents || []).filter((e) => e.suspicious).length;
 
   if (eventsError) {
     return (
@@ -203,7 +227,7 @@ export default function SecurityAuditLogs() {
               </CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="text-4xl font-bold text-gray-900 dark:text-white">{(auditEvents || []).length}</div>
+              <div className="text-4xl font-bold text-gray-900 dark:text-white">{totalEvents.toLocaleString()}</div>
               <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Security audit events</p>
             </CardContent>
           </Card>
@@ -383,10 +407,10 @@ export default function SecurityAuditLogs() {
                   </Table>
                 </div>
 
-                {filteredEvents.length > PAGE_SIZE && (
+                {totalEvents > PAGE_SIZE && (
                   <div className="flex items-center justify-between px-4 py-3 border-t border-gray-200 dark:border-gray-800">
                     <p className="text-sm text-gray-500 dark:text-gray-400">
-                      Showing {(eventsPage - 1) * PAGE_SIZE + 1}–{Math.min(eventsPage * PAGE_SIZE, filteredEvents.length)} of {filteredEvents.length}
+                      Showing {(eventsPage - 1) * PAGE_SIZE + 1}–{Math.min(eventsPage * PAGE_SIZE, totalEvents)} of {totalEvents.toLocaleString()}
                     </p>
                     <div className="flex items-center gap-2">
                       <Button
@@ -522,10 +546,10 @@ export default function SecurityAuditLogs() {
                   </Table>
                 </div>
 
-                {filteredLogins.length > PAGE_SIZE && (
+                {totalLogins > PAGE_SIZE && (
                   <div className="flex items-center justify-between px-4 py-3 border-t border-gray-200 dark:border-gray-800">
                     <p className="text-sm text-gray-500 dark:text-gray-400">
-                      Showing {(loginsPage - 1) * PAGE_SIZE + 1}–{Math.min(loginsPage * PAGE_SIZE, filteredLogins.length)} of {filteredLogins.length}
+                      Showing {(loginsPage - 1) * PAGE_SIZE + 1}–{Math.min(loginsPage * PAGE_SIZE, totalLogins)} of {totalLogins.toLocaleString()}
                     </p>
                     <div className="flex items-center gap-2">
                       <Button

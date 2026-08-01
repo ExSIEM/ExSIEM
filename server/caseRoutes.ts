@@ -331,21 +331,32 @@ export function registerCaseRoutes(app: any) {
       if (priority) conditions.push(eq(cases.priority, priority as any));
       if (assignedTo) conditions.push(eq(cases.assignedTo, assignedTo));
       if (search) {
+        // Escape LIKE wildcards so a literal % / _ in the term doesn't broaden the
+        // match, and also match the case ID (the UI shows a short `#xxxxxxxx`
+        // prefix, so accept a full UUID, a bare prefix, or one with a leading #).
+        const esc = (v: string) => v.replace(/[%_]/g, (m: string) => "\\" + m);
+        const like = `%${esc(search)}%`;
+        const idLike = `%${esc(search.replace(/^#/, ""))}%`;
         conditions.push(
           or(
-            ilike(cases.title, `%${search}%`),
-            ilike(cases.description, `%${search}%`),
+            ilike(cases.title, like),
+            ilike(cases.description, like),
+            sql`${cases.id}::text ILIKE ${idLike}`,
           )!,
         );
       }
 
-      const rows = await db
-        .select()
-        .from(cases)
-        .where(and(...conditions))
-        .orderBy(desc(cases.createdAt))
-        .limit(limit)
-        .offset(offset);
+      const whereExpr = and(...conditions);
+      // Page + FILTERED total in parallel so the client can paginate through the
+      // whole result set (previously only a slice was returned, with no total, so
+      // the UI could never page past the first 100 cases).
+      const [rows, totalRows] = await Promise.all([
+        db.select().from(cases).where(whereExpr)
+          .orderBy(desc(cases.createdAt), desc(cases.id))
+          .limit(limit).offset(offset),
+        db.select({ n: sql<number>`count(*)::int` }).from(cases).where(whereExpr),
+      ]);
+      res.setHeader("X-Total-Count", String(Number((totalRows as any)[0]?.n ?? rows.length)));
 
       // Compute an effective SLA-breach flag for display. The stored `slaBreached`
       // is only flipped when a case is opened or edited (no background sweeper), so

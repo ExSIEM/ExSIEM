@@ -368,7 +368,8 @@ export interface IStorage {
   getAssetsBySegment(segmentId: string): Promise<NetworkAsset[]>;
 
   // Vulnerability finding operations (agent-inventory CVE correlation)
-  getVulnerabilityFindings(tenantId: string, filters?: { severity?: string; hostname?: string; status?: string; source?: string; limit?: number }): Promise<VulnerabilityFinding[]>;
+  getVulnerabilityFindings(tenantId: string, filters?: { severity?: string; hostname?: string; status?: string; source?: string; limit?: number; offset?: number }): Promise<VulnerabilityFinding[]>;
+  getVulnerabilityFindingSummary(tenantId: string, filters?: { severity?: string; hostname?: string; status?: string; source?: string }): Promise<{ total: number; critical: number; high: number; medium: number; low: number; hostsAffected: number }>;
   createVulnerabilityFinding(finding: InsertVulnerabilityFinding): Promise<VulnerabilityFinding>;
   updateVulnerabilityFinding(id: string, finding: Partial<VulnerabilityFinding>): Promise<VulnerabilityFinding>;
 
@@ -771,7 +772,7 @@ export interface IStorage {
   // Security Hardening - Login Events
   createLoginEvent(event: InsertLoginEvent): Promise<LoginEvent>;
   getLoginEvents(tenantId?: string, filters?: { userId?: string; success?: boolean; suspicious?: boolean; limit?: number; offset?: number }): Promise<LoginEvent[]>;
-  getLoginEventCount(tenantId?: string, filters?: { success?: boolean; since?: Date }): Promise<number>;
+  getLoginEventCount(tenantId?: string, filters?: { userId?: string; success?: boolean; suspicious?: boolean; since?: Date }): Promise<number>;
   getRecentLoginsByUser(userId: string, limit?: number): Promise<LoginEvent[]>;
 
   // Security Hardening - Account Lockouts
@@ -784,8 +785,9 @@ export interface IStorage {
 
   // Security Hardening - Security Audit Events (DB-backed)
   createSecurityAuditEvent(event: InsertSecurityAuditEvent): Promise<SecurityAuditEvent>;
-  getSecurityAuditEvents(tenantId?: string, filters?: { eventType?: string; severity?: string; userId?: string; limit?: number; offset?: number; startDate?: Date; endDate?: Date }): Promise<SecurityAuditEvent[]>;
-  getSecurityAuditEventCount(tenantId?: string, filters?: { eventType?: string; severity?: string; since?: Date }): Promise<number>;
+  getSecurityAuditEvents(tenantId?: string, filters?: { eventType?: string; severity?: string; userId?: string; outcome?: string; search?: string; limit?: number; offset?: number; startDate?: Date; endDate?: Date }): Promise<SecurityAuditEvent[]>;
+  getSecurityAuditEventCount(tenantId?: string, filters?: { eventType?: string; severity?: string; userId?: string; outcome?: string; search?: string; startDate?: Date; endDate?: Date; since?: Date }): Promise<number>;
+  getSecurityAuditEventFacets(tenantId?: string): Promise<{ eventTypes: string[]; outcomes: string[] }>;
   getSecurityEventSummary(tenantId?: string, since?: Date): Promise<{ eventType: string; count: number; severity: string }[]>;
 
   // Security Hardening - Session Audit
@@ -2607,7 +2609,7 @@ export class DatabaseStorage implements IStorage {
   // Vulnerability finding operations (agent-inventory CVE correlation)
   async getVulnerabilityFindings(
     tenantId: string,
-    filters?: { severity?: string; hostname?: string; status?: string; source?: string; limit?: number },
+    filters?: { severity?: string; hostname?: string; status?: string; source?: string; limit?: number; offset?: number },
   ): Promise<VulnerabilityFinding[]> {
     const conditions = [eq(vulnerabilityFindings.tenantId, tenantId)];
     if (filters?.severity) conditions.push(eq(vulnerabilityFindings.severity, filters.severity as any));
@@ -2628,7 +2630,44 @@ export class DatabaseStorage implements IStorage {
     // vulnerability_findings has no unique key on (tenant,vuln,package,source), a
     // still-present match beyond the window was re-inserted as a duplicate every scan.
     const max = filters?.limit ?? 1000;
-    return max > 0 ? await q.limit(max) : await q;
+    const off = Math.max(filters?.offset ?? 0, 0);
+    if (max > 0) return await (off > 0 ? q.limit(max).offset(off) : q.limit(max));
+    return off > 0 ? await q.offset(off) : await q;
+  }
+
+  /**
+   * Severity/host summary computed in SQL over the WHOLE filtered set.
+   *
+   * The vulnerabilities page used to derive its summary from the returned
+   * findings, which are capped (default 1000) — so on a large estate the totals
+   * and "hosts affected" silently under-reported. Aggregating in the database
+   * keeps them correct regardless of the page the UI is showing.
+   */
+  async getVulnerabilityFindingSummary(
+    tenantId: string,
+    filters?: { severity?: string; hostname?: string; status?: string; source?: string },
+  ): Promise<{ total: number; critical: number; high: number; medium: number; low: number; hostsAffected: number }> {
+    const conditions = [eq(vulnerabilityFindings.tenantId, tenantId)];
+    if (filters?.severity) conditions.push(eq(vulnerabilityFindings.severity, filters.severity as any));
+    if (filters?.hostname) conditions.push(eq(vulnerabilityFindings.hostname, filters.hostname));
+    if (filters?.status) conditions.push(eq(vulnerabilityFindings.status, filters.status as any));
+    if (filters?.source) conditions.push(eq(vulnerabilityFindings.source, filters.source));
+    const [row] = await db.select({
+      total: sql<number>`count(*)::int`,
+      critical: sql<number>`count(*) FILTER (WHERE ${vulnerabilityFindings.severity} = 'critical')::int`,
+      high: sql<number>`count(*) FILTER (WHERE ${vulnerabilityFindings.severity} = 'high')::int`,
+      medium: sql<number>`count(*) FILTER (WHERE ${vulnerabilityFindings.severity} = 'medium')::int`,
+      low: sql<number>`count(*) FILTER (WHERE ${vulnerabilityFindings.severity} = 'low')::int`,
+      hostsAffected: sql<number>`count(DISTINCT ${vulnerabilityFindings.hostname})::int`,
+    }).from(vulnerabilityFindings).where(and(...conditions));
+    return {
+      total: Number(row?.total ?? 0),
+      critical: Number(row?.critical ?? 0),
+      high: Number(row?.high ?? 0),
+      medium: Number(row?.medium ?? 0),
+      low: Number(row?.low ?? 0),
+      hostsAffected: Number(row?.hostsAffected ?? 0),
+    };
   }
 
   async createVulnerabilityFinding(finding: InsertVulnerabilityFinding): Promise<VulnerabilityFinding> {
@@ -3701,12 +3740,15 @@ export class DatabaseStorage implements IStorage {
     return await filtered.orderBy(desc(loginEvents.createdAt)).limit(filters?.limit || 100).offset(filters?.offset || 0);
   }
 
-  async getLoginEventCount(tenantId?: string, filters?: { success?: boolean; since?: Date }): Promise<number> {
+  async getLoginEventCount(tenantId?: string, filters?: { userId?: string; success?: boolean; suspicious?: boolean; since?: Date }): Promise<number> {
     const conditions: any[] = [];
     if (tenantId) conditions.push(eq(loginEvents.tenantId, tenantId));
+    // userId/suspicious mirror getLoginEvents so a paged list and its
+    // X-Total-Count are computed over exactly the same predicate.
+    if (filters?.userId) conditions.push(eq(loginEvents.userId, filters.userId));
     if (filters?.success !== undefined) conditions.push(eq(loginEvents.success, filters.success));
-    if (filters?.since) conditions.push(gte(loginEvents.createdAt, filters.since));
-
+    if (filters?.suspicious !== undefined) conditions.push(eq(loginEvents.suspicious, filters.suspicious));
+    if (filters?.since && !isNaN(filters.since.getTime())) conditions.push(gte(loginEvents.createdAt, filters.since));
     const query = db.select({ count: count() }).from(loginEvents);
     const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
     const [result] = await filtered;
@@ -3790,32 +3832,68 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async getSecurityAuditEvents(tenantId?: string, filters?: { eventType?: string; severity?: string; userId?: string; limit?: number; offset?: number; startDate?: Date; endDate?: Date }): Promise<SecurityAuditEvent[]> {
+  /**
+   * Shared predicate builder for the security-audit-event LIST and its COUNT, so
+   * a paged response and its X-Total-Count can never disagree about what
+   * "filtered" means (the audit page used to filter client-side over a capped
+   * fetch, which both under-reported and hid matches beyond the cap).
+   */
+  private buildAuditEventConditions(tenantId?: string, filters?: { eventType?: string; severity?: string; userId?: string; outcome?: string; search?: string; startDate?: Date; endDate?: Date; since?: Date }): any[] {
     const conditions: any[] = [];
     if (tenantId) conditions.push(eq(securityAuditEvents.tenantId, tenantId));
     if (filters?.eventType) conditions.push(eq(securityAuditEvents.eventType, filters.eventType));
     if (filters?.severity) conditions.push(eq(securityAuditEvents.severity, filters.severity));
     if (filters?.userId) conditions.push(eq(securityAuditEvents.userId, filters.userId));
+    if (filters?.outcome) conditions.push(eq(securityAuditEvents.outcome, filters.outcome));
+    if (filters?.search) {
+      // Escape LIKE wildcards so a literal % / _ in the term can't broaden the match.
+      const like = `%${filters.search.replace(/[%_]/g, (m: string) => "\\" + m)}%`;
+      conditions.push(or(
+        ilike(securityAuditEvents.eventType, like),
+        ilike(securityAuditEvents.description, like),
+        ilike(securityAuditEvents.userId, like),
+        ilike(securityAuditEvents.ipAddress, like),
+        ilike(securityAuditEvents.resourceType, like),
+        ilike(securityAuditEvents.resourceId, like),
+      ));
+    }
     // Ignore Invalid Date (e.g. ?startDate=not-a-date) — truthy but binds as
     // NaN and 500s the query; skip the filter instead of crashing.
+    if (filters?.since && !isNaN(filters.since.getTime())) conditions.push(gte(securityAuditEvents.createdAt, filters.since));
     if (filters?.startDate && !isNaN(filters.startDate.getTime())) conditions.push(gte(securityAuditEvents.createdAt, filters.startDate));
     if (filters?.endDate && !isNaN(filters.endDate.getTime())) conditions.push(lte(securityAuditEvents.createdAt, filters.endDate));
-
-    const query = db.select().from(securityAuditEvents);
-    const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
-    // Clamp paging so a negative limit/offset can't reach Postgres.
-    const auditLimit = Math.max(1, Math.min(filters?.limit || 100, 1000));
-    const auditOffset = Math.max(0, filters?.offset || 0);
-    return await filtered.orderBy(desc(securityAuditEvents.createdAt)).limit(auditLimit).offset(auditOffset);
+    return conditions;
   }
 
-  async getSecurityAuditEventCount(tenantId?: string, filters?: { eventType?: string; severity?: string; since?: Date }): Promise<number> {
-    const conditions: any[] = [];
-    if (tenantId) conditions.push(eq(securityAuditEvents.tenantId, tenantId));
-    if (filters?.eventType) conditions.push(eq(securityAuditEvents.eventType, filters.eventType));
-    if (filters?.severity) conditions.push(eq(securityAuditEvents.severity, filters.severity));
-    if (filters?.since) conditions.push(gte(securityAuditEvents.createdAt, filters.since));
+  async getSecurityAuditEvents(tenantId?: string, filters?: { eventType?: string; severity?: string; userId?: string; outcome?: string; search?: string; limit?: number; offset?: number; startDate?: Date; endDate?: Date }): Promise<SecurityAuditEvent[]> {
+    const conditions = this.buildAuditEventConditions(tenantId, filters);
+    const query = db.select().from(securityAuditEvents);
+    const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
+    // Clamp paging so a negative limit/offset can't reach Postgres. `id` is a
+    // tiebreaker so equal timestamps can't make pages overlap or skip rows.
+    const auditLimit = Math.max(1, Math.min(filters?.limit || 100, 1000));
+    const auditOffset = Math.max(0, filters?.offset || 0);
+    return await filtered.orderBy(desc(securityAuditEvents.createdAt), desc(securityAuditEvents.id)).limit(auditLimit).offset(auditOffset);
+  }
 
+  /**
+   * Distinct event types / outcomes across the tenant's whole audit table, for
+   * the filter dropdowns. Derived from the DB rather than from a loaded page, so
+   * server-side paging can't hide options that live on other pages.
+   */
+  async getSecurityAuditEventFacets(tenantId?: string): Promise<{ eventTypes: string[]; outcomes: string[] }> {
+    const where = tenantId ? eq(securityAuditEvents.tenantId, tenantId) : undefined;
+    const [typeRows, outcomeRows] = await Promise.all([
+      db.selectDistinct({ v: securityAuditEvents.eventType }).from(securityAuditEvents).where(where).limit(500),
+      db.selectDistinct({ v: securityAuditEvents.outcome }).from(securityAuditEvents).where(where).limit(100),
+    ]);
+    const clean = (rows: Array<{ v: string | null }>) =>
+      rows.map((r) => r.v).filter((v): v is string => !!v).sort();
+    return { eventTypes: clean(typeRows as any), outcomes: clean(outcomeRows as any) };
+  }
+
+  async getSecurityAuditEventCount(tenantId?: string, filters?: { eventType?: string; severity?: string; userId?: string; outcome?: string; search?: string; startDate?: Date; endDate?: Date; since?: Date }): Promise<number> {
+    const conditions = this.buildAuditEventConditions(tenantId, filters);
     const query = db.select({ count: count() }).from(securityAuditEvents);
     const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
     const [result] = await filtered;
@@ -7229,7 +7307,7 @@ export class MemStorage implements IStorage {
     return await filtered.orderBy(desc(loginEvents.createdAt)).limit(filters?.limit || 100).offset(filters?.offset || 0);
   }
 
-  async getLoginEventCount(tenantId?: string, filters?: { success?: boolean; since?: Date }): Promise<number> {
+  async getLoginEventCount(tenantId?: string, filters?: { userId?: string; success?: boolean; suspicious?: boolean; since?: Date }): Promise<number> {
     const conditions: any[] = [];
     if (tenantId) conditions.push(eq(loginEvents.tenantId, tenantId));
     if (filters?.success !== undefined) conditions.push(eq(loginEvents.success, filters.success));
@@ -7325,7 +7403,7 @@ export class MemStorage implements IStorage {
     return result;
   }
 
-  async getSecurityAuditEvents(tenantId?: string, filters?: { eventType?: string; severity?: string; userId?: string; limit?: number; offset?: number; startDate?: Date; endDate?: Date }): Promise<SecurityAuditEvent[]> {
+  async getSecurityAuditEvents(tenantId?: string, filters?: { eventType?: string; severity?: string; userId?: string; outcome?: string; search?: string; limit?: number; offset?: number; startDate?: Date; endDate?: Date }): Promise<SecurityAuditEvent[]> {
     const conditions: any[] = [];
     if (tenantId) conditions.push(eq(securityAuditEvents.tenantId, tenantId));
     if (filters?.eventType) conditions.push(eq(securityAuditEvents.eventType, filters.eventType));
@@ -7344,7 +7422,7 @@ export class MemStorage implements IStorage {
     return await filtered.orderBy(desc(securityAuditEvents.createdAt)).limit(auditLimit).offset(auditOffset);
   }
 
-  async getSecurityAuditEventCount(tenantId?: string, filters?: { eventType?: string; severity?: string; since?: Date }): Promise<number> {
+  async getSecurityAuditEventCount(tenantId?: string, filters?: { eventType?: string; severity?: string; userId?: string; outcome?: string; search?: string; startDate?: Date; endDate?: Date; since?: Date }): Promise<number> {
     const conditions: any[] = [];
     if (tenantId) conditions.push(eq(securityAuditEvents.tenantId, tenantId));
     if (filters?.eventType) conditions.push(eq(securityAuditEvents.eventType, filters.eventType));
@@ -7356,6 +7434,8 @@ export class MemStorage implements IStorage {
     const [result] = await filtered;
     return result?.count || 0;
   }
+
+  async getSecurityAuditEventFacets(_tenantId?: string): Promise<{ eventTypes: string[]; outcomes: string[] }> { return { eventTypes: [], outcomes: [] }; }
 
   async getSecurityEventSummary(tenantId?: string, since?: Date): Promise<{ eventType: string; count: number; severity: string }[]> {
     const conditions: any[] = [];
@@ -7571,6 +7651,7 @@ export class MemStorage implements IStorage {
   async updateNetworkAsset(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
   async deleteNetworkAsset(_id: string, _tenantId?: string): Promise<void> {}
   async getVulnerabilityFindings(_tenantId: string, _filters?: any): Promise<any[]> { return []; }
+  async getVulnerabilityFindingSummary(_tenantId: string, _filters?: any): Promise<any> { return { total: 0, critical: 0, high: 0, medium: 0, low: 0, hostsAffected: 0 }; }
   async createVulnerabilityFinding(_f: any): Promise<any> { throw new Error("Not implemented"); }
   async updateVulnerabilityFinding(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
   async createNetworkSegment(_s: any): Promise<any> { throw new Error("Not implemented"); }

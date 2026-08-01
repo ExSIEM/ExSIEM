@@ -75,14 +75,23 @@ router.get('/login-events', requireAdmin, async (req: any, res) => {
     const tenantId = req.tenantId;
     const { userId, success, suspicious, limit, offset } = req.query;
 
-    const events = await storage.getLoginEvents(tenantId, {
+    const filters = {
       userId: userId as string,
       success: success !== undefined ? success === 'true' : undefined,
       suspicious: suspicious !== undefined ? suspicious === 'true' : undefined,
-      limit: Math.min(Math.max(parseInt(limit as string) || 100, 1), 1000),
-      offset: Math.max(parseInt(offset as string) || 0, 0),
-    });
+    };
+    // Page + FILTERED total together so the client can paginate the whole set
+    // rather than client-slicing one capped fetch.
+    const [events, total] = await Promise.all([
+      storage.getLoginEvents(tenantId, {
+        ...filters,
+        limit: Math.min(Math.max(parseInt(limit as string) || 100, 1), 1000),
+        offset: Math.max(parseInt(offset as string) || 0, 0),
+      }),
+      storage.getLoginEventCount(tenantId, filters),
+    ]);
 
+    res.setHeader('X-Total-Count', String(total));
     res.json(events);
   } catch (error: any) {
     secLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -93,10 +102,12 @@ router.get('/login-events', requireAdmin, async (req: any, res) => {
 router.get('/login-events/count', requireAdmin, async (req: any, res) => {
   try {
     const tenantId = req.tenantId;
-    const { success, since } = req.query;
+    const { userId, success, suspicious, since } = req.query;
 
     const count = await storage.getLoginEventCount(tenantId, {
+      userId: userId as string,
       success: success !== undefined ? success === 'true' : undefined,
+      suspicious: suspicious !== undefined ? suspicious === 'true' : undefined,
       since: since ? new Date(since as string) : undefined,
     });
 
@@ -123,19 +134,46 @@ router.get('/login-events/my-history', isAuthenticated, async (req: any, res) =>
 router.get('/audit-events', isAuthenticated, requireAdmin, async (req: any, res) => {
   try {
     const tenantId = req.tenantId;
-    const { eventType, severity, userId, limit, offset, startDate, endDate } = req.query;
+    const { eventType, severity, userId, outcome, search, limit, offset, startDate, endDate } = req.query;
 
-    const events = await storage.getSecurityAuditEvents(tenantId, {
+    // outcome/search are applied SERVER-side so the audit table can page through
+    // the whole matching set (it used to filter a capped fetch in the browser,
+    // which hid matches beyond the cap).
+    const filters = {
       eventType: eventType as string,
       severity: severity as string,
       userId: userId as string,
-      limit: Math.min(Math.max(parseInt(limit as string) || 100, 1), 1000),
-      offset: Math.max(parseInt(offset as string) || 0, 0),
+      outcome: outcome as string,
+      search: typeof search === 'string' && search.trim() ? search.trim() : undefined,
       startDate: startDate ? new Date(startDate as string) : undefined,
       endDate: endDate ? new Date(endDate as string) : undefined,
-    });
+    };
+    const [events, total] = await Promise.all([
+      storage.getSecurityAuditEvents(tenantId, {
+        ...filters,
+        limit: Math.min(Math.max(parseInt(limit as string) || 100, 1), 1000),
+        offset: Math.max(parseInt(offset as string) || 0, 0),
+      }),
+      storage.getSecurityAuditEventCount(tenantId, filters),
+    ]);
 
+    res.setHeader('X-Total-Count', String(total));
     res.json(events);
+  } catch (error: any) {
+    secLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// Distinct facet values for the audit-log filter dropdowns. These must come from
+// the WHOLE table, not from whichever page the UI happens to have loaded — with
+// server-side paging, deriving them from the rows on screen would silently drop
+// options that exist only on other pages.
+router.get('/audit-events/facets', isAuthenticated, requireAdmin, async (req: any, res) => {
+  try {
+    const facets = await storage.getSecurityAuditEventFacets(req.tenantId);
+    res.set('Cache-Control', 'private, max-age=60');
+    res.json(facets);
   } catch (error: any) {
     secLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Internal server error" });
@@ -145,11 +183,14 @@ router.get('/audit-events', isAuthenticated, requireAdmin, async (req: any, res)
 router.get('/audit-events/count', isAuthenticated, requireAdmin, async (req: any, res) => {
   try {
     const tenantId = req.tenantId;
-    const { eventType, severity, since } = req.query;
+    const { eventType, severity, userId, outcome, search, since } = req.query;
 
     const count = await storage.getSecurityAuditEventCount(tenantId, {
       eventType: eventType as string,
       severity: severity as string,
+      userId: userId as string,
+      outcome: outcome as string,
+      search: typeof search === 'string' && search.trim() ? search.trim() : undefined,
       since: since ? new Date(since as string) : undefined,
     });
 

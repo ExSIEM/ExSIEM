@@ -9479,24 +9479,21 @@ Be specific, actionable, and concise. Use security terminology.`;
       // missing Windows updates (windows-update).
       const source = typeof req.query.source === "string" && req.query.source ? req.query.source : undefined;
 
-      const findings = await storage.getVulnerabilityFindings(tenantId, { severity, hostname, status, source });
+      // Paginate the findings page, but compute the SUMMARY in SQL over the whole
+      // filtered set. Deriving it from the returned rows (capped at 1000) made the
+      // totals and "hosts affected" silently under-report on a large estate.
+      const rawLimit = parseInt(req.query.limit as string, 10);
+      const rawOffset = parseInt(req.query.offset as string, 10);
+      const limit = Math.min(Math.max(Number.isFinite(rawLimit) ? rawLimit : 1000, 1), 1000);
+      const offset = Math.max(Number.isFinite(rawOffset) ? rawOffset : 0, 0);
 
-      const summary = {
-        total: findings.length,
-        critical: 0,
-        high: 0,
-        medium: 0,
-        low: 0,
-        hostsAffected: new Set(findings.map((f: any) => f.hostname)).size,
-      };
-      for (const f of findings) {
-        if (f.severity === "critical") summary.critical++;
-        else if (f.severity === "high") summary.high++;
-        else if (f.severity === "medium") summary.medium++;
-        else if (f.severity === "low") summary.low++;
-      }
+      const [findings, summary] = await Promise.all([
+        storage.getVulnerabilityFindings(tenantId, { severity, hostname, status, source, limit, offset }),
+        storage.getVulnerabilityFindingSummary(tenantId, { severity, hostname, status, source }),
+      ]);
 
-      res.json({ findings, summary });
+      res.setHeader("X-Total-Count", String(summary.total));
+      res.json({ findings, summary, total: summary.total, limit, offset });
     } catch (error: any) {
       routeLog.error(`Error fetching vulnerabilities: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch vulnerabilities" });
