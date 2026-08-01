@@ -440,7 +440,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Volume shadow copies deleted — common ransomware precursor",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vssadmin\\s+delete|wmic\\s+shadowcopy\\s+delete|bcdedit.{0,20}recoveryenabled\\s+no|wbadmin\\s+delete)" },
+      { field: "message", operator: "regex", value: "(?i)(vssadmin.{0,6}delete.{0,12}shadow|wmic.{0,6}shadowcopy.{0,6}delete|bcdedit.{0,24}recoveryenabled.{0,4}no|wbadmin.{0,6}delete.{0,14}(catalog|backup)|Remove-VolumeShadowCopy|Get-WmiObject.{0,20}Win32_ShadowCopy.{0,20}Delete)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -1258,7 +1258,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Kerberos ticket with unusually long validity or anomalous krbtgt usage indicating golden ticket forgery",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(golden.ticket|krbtgt.*forged|kerberos.*10.years|ticket.*lifetime.*exceed|mimikatz.*kerberos.*golden|4768.*0x1f)" },
+      { field: "message", operator: "regex", value: "(?i)(golden.?ticket|mimikatz.{0,24}kerberos|\\brubeus\\b|krbtgt.{0,60}0x(17|1f)|\\b4768\\b.{0,60}0x(17|1f)|ticket.{0,16}encryption.{0,16}0x17)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -3537,7 +3537,8 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects direct modifications to /etc/passwd or /etc/shadow which could indicate account backdooring or privilege escalation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(/etc/passwd.*modified|/etc/shadow.*modified|/etc/passwd.*write|/etc/shadow.*write)" },
+      { field: "message", operator: "regex", value: "(?i)(/etc/passwd|/etc/shadow|/etc/sudoers)" },
+      { field: "message", operator: "regex", value: "(?i)(modif|chang|written|\\bwrite\\b|\\bw\\b.{0,6}open|creat|chmod|chown|usermod|useradd|\\bvim?\\b|nano|sed\\s|tee\\s|>>|truncat)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -4809,7 +4810,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects forged Kerberos service tickets (Silver Tickets) used to access specific services without contacting the domain controller.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(silver.*ticket|forged.*service.*ticket|Rubeus.*silver|mimikatz.*kerberos.*golden|ticket.*no.*dc.*contact|service.*ticket.*anomalous.*PAC)" },
+      { field: "message", operator: "regex", value: "(?i)(silver.?ticket|\\brubeus\\b|mimikatz.{0,24}kerberos|\\b4769\\b.{0,60}0x(17|1f)|forged.{0,16}(service.)?ticket)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -6519,7 +6520,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects manipulation of SIDHistory attribute in Active Directory to grant hidden privileged access.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SIDHistory.*added|sIDHistory.*modified|SID.*history.*injection|Add-ADGroupMember.*SIDHistory|mimikatz.*misc.*addsid)" },
+      { field: "message", operator: "regex", value: "(?i)(sid.?history|\\b476[56]\\b.{0,80}sid|mimikatz.{0,20}(misc.{0,4}addsid|sid::))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -8909,7 +8910,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects Mimikatz or similar tools accessing LSASS process memory to extract credentials.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mimikatz.*sekurlsa|lsass.*memory.*dump|OpenProcess.*lsass.*PROCESS_VM_READ|procdump.*lsass|comsvcs.*MiniDump.*lsass|sekurlsa::logonpasswords)" },
+      { field: "message", operator: "regex", value: "(?i)(mimikatz|sekurlsa|procdump.{0,20}lsass|comsvcs.{0,24}minidump|lsass.{0,24}(dump|minidump)|dump.{0,16}lsass|0x1010|0x1410|nanodump|dumpert)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -10209,7 +10210,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects Golden SAML attacks forging SAML tokens using stolen ADFS signing certificates.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Golden.*SAML.*detected|ADFS.*signing.*cert.*stolen|forged.*SAML.*token|ADFS.*private.*key.*extracted|golden.*saml.*federation)" },
+      { field: "message", operator: "regex", value: "(?i)(golden.?saml|\\badfsdump\\b|aadinternals|Set-\\w*DomainAuthentication|Update-MgDomain|token.?signing.?cert|Export-\\w*Certificate)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -10457,7 +10458,8 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects unauthorized modifications to /etc/passwd for account manipulation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(/etc/passwd.*modified|passwd.*file.*edit.*unauth|useradd.*uid.*0.*root|/etc/shadow.*modified.*unauth|passwd.*backdoor.*account)" },
+      { field: "message", operator: "regex", value: "(?i)(/etc/passwd|/etc/shadow|/etc/sudoers|useradd|usermod)" },
+      { field: "message", operator: "regex", value: "(?i)(modif|chang|written|creat|chmod|chown|uid[= ]*0\\b|-u\\s*0\\b|\\bvim?\\b|nano|sed\\s|tee\\s|>>)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -14681,7 +14683,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects attempts to delete or modify immutable/WORM backup storage.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(immutable.*backup.*delete.*attempt|WORM.*storage.*modify.*fail|S3.*object.*lock.*bypass.*attempt|immutable.*storage.*override.*attempt|object.*lock.*governance.*delete)" },
+      { field: "message", operator: "regex", value: "(?i)(DeleteObjectVersion|PutObjectLockConfiguration|DeleteObjectLock|BypassGovernanceRetention|object.?lock|\\bWORM\\b|immutab\\w*.{0,24}(delete|remove|disable))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

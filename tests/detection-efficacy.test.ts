@@ -100,6 +100,15 @@ const SCENARIOS: Scenario[] = [
   { technique: "T1621", desc: "Scattered Spider MFA fatigue denial", line: '{"time":"2026-07-02T13:04:00Z","category":"SignInLogs","properties":{"userPrincipalName":"helpdesk@corp.com","resultType":"500121","resultDescription":"Authentication failed during strong authentication request"}}' },
   { technique: "T1219", desc: "Remote-access tool dropped by intruder", line: "<13>Jul  2 13:05:00 WIN01 Sysmon: Process Create: CommandLine: C:\\Users\\Public\\AnyDesk.exe --install C:\\ProgramData\\AnyDesk --silent" },
   { technique: "T1587.001", desc: "APT41 ShadowPad detected by EDR", line: "<13>Jul  2 13:06:00 WIN01 Defender: Threat detected: Backdoor:Win32/ShadowPad.A file: C:\\ProgramData\\log.dll action: quarantined" },
+  // ── Batch 5: critical rules the full-library probe audit proved cannot fire ─
+  { technique: "T1490", desc: "vssadmin.exe shadow delete (ransomware precursor)", line: "<13>Jul  2 14:00:00 FS01 Sysmon: Process Create: Image: C:\\Windows\\System32\\vssadmin.exe CommandLine: vssadmin.exe delete shadows /all /quiet" },
+  { technique: "T1003.008", desc: "/etc/shadow accessed (auditd SYSCALL)", line: '<86>Jul  2 14:01:00 srv01 audispd: type=SYSCALL msg=audit(1754062307.552:88901): arch=c000003e syscall=257 success=yes exe="/usr/bin/vim" name="/etc/shadow" nametype=NORMAL' },
+  { technique: "T1134.005", desc: "SID History added (Windows 4765)", line: "<13>Jul  2 14:02:00 DC01 Microsoft-Windows-Security-Auditing: 4765 SID History was added to an account. Target Account Name: svc_bkp Source Account Name: attacker" },
+  { technique: "T1558.001", desc: "Golden ticket — krbtgt RC4 TGT", line: "<13>Jul  2 14:03:00 DC01 Microsoft-Windows-Security-Auditing: 4768 A Kerberos authentication ticket (TGT) was requested. Account Name: krbtgt Ticket Encryption Type: 0x17" },
+  { technique: "T1003.001", desc: "procdump against lsass", line: "<13>Jul  2 14:04:00 WIN01 Sysmon: Process Create: CommandLine: procdump.exe -accepteula -ma lsass.exe C:\\Windows\\Temp\\l.dmp" },
+  { technique: "T1606.002", desc: "Golden SAML — ADFS token-signing cert export", line: "<13>Jul  2 14:05:00 ADFS01 Sysmon: Process Create: CommandLine: powershell.exe Export-PfxCertificate -Cert cert:\\LocalMachine\\My\\ADFS-TokenSigning -FilePath C:\\t.pfx" },
+  { technique: "T1490", desc: "Immutable backup / object-lock bypass", line: '{"eventVersion":"1.08","eventSource":"s3.amazonaws.com","eventName":"DeleteObjectVersion","additionalEventData":{"x-amz-bypass-governance-retention":"true"},"userIdentity":{"userName":"attacker"}}' },
+  { technique: "T1098", desc: "Linux root-UID account added", line: "<85>Jul  2 14:07:00 web01 useradd: new user: name=backdoor, UID=0, GID=0, home=/root, shell=/bin/bash" },
   { technique: "T1499", desc: "Application DoS / resource exhaustion", line: "<11>Jul  2 12:07:00 app01 kernel: TCP: out of memory -- consider tuning tcp_mem; possible SYN flooding on port 443. Sending cookies." },
 
   { technique: "T1556", desc: "VPN brute force / repeated auth failure", line: "<38>Jul  2 11:23:00 vpn01 openvpn: AUTH_FAILED user=contractor from 203.0.113.7:44210 reason=bad_password" },
@@ -147,7 +156,7 @@ const SCENARIOS: Scenario[] = [
 
   // Gate: this is a protection floor. Ratchet it up as coverage improves; never
   // let it fall. A SIEM that misses most of these is not protecting anyone.
-  const FLOOR = Number(process.env.EFFICACY_FLOOR ?? "67");
+  const FLOOR = Number(process.env.EFFICACY_FLOOR ?? "75");
   if (detected.length < FLOOR) {
     console.error(`\n❌ Detection efficacy ${detected.length}/${SCENARIOS.length} is below the required floor of ${FLOOR}`);
     process.exit(1);
