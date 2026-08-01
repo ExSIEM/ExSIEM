@@ -102,6 +102,38 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTactics: ["TA0011"],
     mitreTechniqueIds: ["T1071"],
   },
+  {
+    name: "LSASS Process Memory Accessed",
+    description: "A process opened a handle to lsass.exe with memory-read rights — the core credential-dumping primitive behind Mimikatz, procdump, comsvcs.dll and most infostealers, regardless of the tool name on disk.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)lsass" },
+      { field: "message", operator: "regex", value: "(?i)(process\\s*access|processaccess|granted\\s*access|grantedaccess|createremotethread|open\\s*process|minidump|comsvcs|procdump|task\\s*manager\\s*dump)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Credential Access",
+    alertTitle: "LSASS Memory Access - Possible Credential Dumping",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1003.001"],
+  },
+  {
+    name: "Linux Cron Persistence - Crontab Modified",
+    description: "A crontab was installed/replaced or a cron directory file was written with a downloader or shell payload — a standard Linux persistence foothold.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(crontab|cron\\.d|cron\\.daily|cron\\.hourly|/etc/cron|/var/spool/cron)" },
+      { field: "message", operator: "regex", value: "(?i)(replace|installed|written|created|modified|curl |wget |/bin/sh|/bin/bash|base64|python -c|perl -e|nc )" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "Persistence",
+    alertTitle: "Linux Cron Persistence - Crontab Modified",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1053.003"],
+  },
   // ── Credential Access ──────────────────────────────────────────────────
   {
     name: "Brute Force - 5 Failed Logins in 5 Minutes",
