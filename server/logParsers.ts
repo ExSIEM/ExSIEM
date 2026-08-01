@@ -52820,7 +52820,11 @@ function parseNetflowJson(obj: any): NormalizedLog | null {
     message: `FLOW ${obj.src_addr}:${obj.src_port || ""} -> ${obj.dst_addr}:${obj.dst_port || ""} proto=${protoName} bytes=${bytes}`,
     sourceIp: obj.src_addr,
     destinationIp: obj.dst_addr,
-    port: parseInt(obj.dst_port || 0),
+    // safePort, not parseInt: collectors emit dst_port as "" or a service name
+    // ("https") often enough, and parseInt turns both into NaN — which the
+    // universe shape sweep flags because a NaN port poisons range queries and
+    // the CH writer's UInt16 column downstream.
+    port: safePort(obj.dst_port),
     protocol: protoName,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "netflow-json",

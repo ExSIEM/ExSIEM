@@ -3990,5 +3990,3865 @@
  {
   "label": "gen-zingbox-json",
   "line": "{\"device\":\"ZBX-X1\",\"zingbox_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-appdynamics",
+  "line": "{\"eventType\":\"v1\",\"application\":\"v1\",\"severity\":\"v1\",\"tier\":\"v1\",\"node\":\"v1\",\"accountName\":\"v1\"}"
+ },
+ {
+  "label": "gen-attackiq-json",
+  "line": "{\"scenario_name\":\"v1\",\"test_name\":\"v1\",\"result\":\"v1\",\"technique_id\":\"v1\"}"
+ },
+ {
+  "label": "gen-azure-defender-cloud",
+  "line": "{\"AlertType\":\"v1\",\"AlertName\":\"v1\",\"CompromisedEntity\":\"v1\",\"Severity\":\"High\"}"
+ },
+ {
+  "label": "gen-azure-devops",
+  "line": "{\"actorDisplayName\":\"v1\",\"category\":\"v1\",\"operationType\":\"v1\",\"ipAddress\":\"203.0.113.5\",\"actorUPN\":\"v1\"}"
+ },
+ {
+  "label": "gen-azure-logic-apps",
+  "line": "{\"resourceId\":\"logicworkflow\",\"operationName\":\"v1\",\"status\":\"v1\",\"level\":\"v1\"}"
+ },
+ {
+  "label": "gen-barracuda-waf-json",
+  "line": "{\"log_type\":\"WF\",\"attack_detail\":\"v1\",\"barracuda_attack\":\"v1\",\"barracuda_waf\":\"v1\"}"
+ },
+ {
+  "label": "gen-beyondtrust-pm-json",
+  "line": "{\"policy_name\":\"v1\",\"PolicyName\":\"v1\",\"session_id\":\"v1\",\"SessionId\":\"v1\",\"status\":\"v1\",\"Status\":\"v1\"}"
+ },
+ {
+  "label": "gen-blackpoint-cyber-json",
+  "line": "{\"incident_id\":\"v1\",\"threat_type\":\"v1\",\"endpoint\":\"v1\",\"hostname\":\"v1\"}"
+ },
+ {
+  "label": "gen-brakeman-flat-json",
+  "line": "{\"warning_type\":\"v1\",\"check_name\":\"v1\",\"brakeman_version\":\"v1\",\"file\":\"v1\",\"line\":\"v1\"}"
+ },
+ {
+  "label": "gen-carbonblack-cloud",
+  "line": "{\"device_name\":\"v1\",\"type\":\"v1\",\"threat_id\":\"v1\",\"alert_id\":\"v1\",\"policy_name\":\"v1\"}"
+ },
+ {
+  "label": "gen-chainguard-enforce-json",
+  "line": "{\"cluster\":\"v1\",\"policy\":\"v1\",\"chainguard_version\":\"v1\",\"status\":\"VIOLATION\"}"
+ },
+ {
+  "label": "gen-checkpoint",
+  "line": "2026-08-01T10:00:00 host1 product= src= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-checkpoint-harmony-endpoint-json",
+  "line": "{\"blade\":\"Anti-Bot\",\"protection_name\":\"v1\"}"
+ },
+ {
+  "label": "gen-checkpoint-vpn-json",
+  "line": "{\"product\":\"VPN-1\",\"checkpoint_vpn\":\"v1\",\"vpn_method\":\"v1\",\"message\":\"ike\",\"method\":\"v1\"}"
+ },
+ {
+  "label": "gen-cisco-fmc-json",
+  "line": "{\"eventType\":\"Intrusion\",\"srcIp\":\"203.0.113.5\",\"priority\":\"v1\",\"ruleId\":\"v1\"}"
+ },
+ {
+  "label": "gen-cofense-json",
+  "line": "{\"report_id\":\"v1\",\"threat_type\":\"v1\",\"reporter\":\"v1\",\"reporter_email\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCortexXDREnrichedJson",
+  "line": "{\"alert_id\":\"v1\",\"name\":\"v1\",\"severity\":\"v1\",\"endpoint_name\":\"v1\",\"host_ip\":\"203.0.113.5\"}"
+ },
+ {
+  "label": "gen-cribl",
+  "line": "{\"channel\":\"cribl\",\"cribl_host\":\"v1\",\"message\":\"v1\",\"msg\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseOneIdentityJson",
+  "line": "{\"Type\":\"CyberArk\",\"PAMActionID\":\"v1\",\"Username\":\"v1\",\"User\":\"v1\"}"
+ },
+ {
+  "label": "gen-cybersixgill-json",
+  "line": "{\"alert_name\":\"v1\",\"threat_type\":\"v1\",\"site\":\"v1\",\"community_name\":\"v1\",\"severity\":\"v1\",\"confidence\":\"v1\"}"
+ },
+ {
+  "label": "gen-cynet-360-json",
+  "line": "{\"alert_type\":\"v1\",\"endpoint_name\":\"v1\",\"threat_name\":\"v1\",\"cynet_id\":\"v1\"}"
+ },
+ {
+  "label": "gen-deception",
+  "line": "{\"attacker_ip\":\"203.0.113.5\",\"alert_type\":\"v1\",\"severity\":\"v1\",\"confidence\":\"v1\"}"
+ },
+ {
+  "label": "gen-deep-instinct",
+  "line": "{\"threat_severity\":\"v1\",\"file_name\":\"v1\",\"device_name\":\"v1\",\"type\":\"STATIC_ANALYSIS\"}"
+ },
+ {
+  "label": "gen-druva-insync-json",
+  "line": "{\"druva_event\":\"v1\",\"device_name\":\"v1\",\"user\":\"v1\",\"extra\":\"BACKUP\"}"
+ },
+ {
+  "label": "gen-duo-security-json",
+  "line": "{\"user\":\"DUO-\",\"duo_version\":\"v1\",\"factor\":\"v1\"}"
+ },
+ {
+  "label": "gen-falco-syslog-json",
+  "line": "{\"rule\":\"FAL-\",\"falco_version\":\"v1\",\"proc_name\":\"v1\"}"
+ },
+ {
+  "label": "gen-flux-cd-json",
+  "line": "{\"kind\":\"Kustomization\",\"revision\":\"v1\",\"flux_version\":\"v1\",\"name\":\"v1\",\"namespace\":\"v1\"}"
+ },
+ {
+  "label": "gen-fortiweb-json",
+  "line": "{\"type\":\"attack\",\"main_type\":\"v1\",\"fortiweb_attack\":\"v1\",\"action\":\"v1\",\"fortiweb_action\":\"v1\",\"fortiweb_event\":\"v1\"}"
+ },
+ {
+  "label": "gen-freeradius-json",
+  "line": "{\"user\":\"FRD-\",\"freeradius_version\":\"v1\",\"auth_result\":\"v1\"}"
+ },
+ {
+  "label": "gen-gcp-scc-json",
+  "line": "{\"category\":\"v1\",\"severity\":\"v1\",\"resourceName\":\"v1\",\"createTime\":\"2026-08-01T10:00:00Z\",\"updateTime\":\"2026-08-01T10:00:00Z\",\"extra\":\"findings/\"}"
+ },
+ {
+  "label": "gen-gelf",
+  "line": "{\"version\":\"v1\",\"short_message\":\"v1\",\"host\":\"v1\"}"
+ },
+ {
+  "label": "gen-ghas-json",
+  "line": "{\"alert_type\":\"code_scanning\",\"alert_number\":\"v1\",\"state\":\"v1\",\"repo\":\"v1\"}"
+ },
+ {
+  "label": "gen-github-actions",
+  "line": "{\"action\":\"workflow_run\",\"repository\":\"v1\",\"created_at\":\"v1\"}"
+ },
+ {
+  "label": "gen-huntress",
+  "line": "{\"headline\":\"v1\",\"account_name\":\"v1\",\"severity\":\"v1\",\"status\":\"v1\",\"organization_name\":\"v1\"}"
+ },
+ {
+  "label": "gen-illumio",
+  "line": "{\"pce_fqdn\":\"v1\",\"event_type\":\"v1\"}"
+ },
+ {
+  "label": "gen-imperva",
+  "line": "{\"src\":\"v1\",\"alert\":\"v1\",\"act\":\"v1\",\"sip\":\"203.0.113.5\",\"dip\":\"203.0.113.5\"}"
+ },
+ {
+  "label": "gen-in-toto-json",
+  "line": "{\"layout\":\"v1\",\"link_name\":\"v1\",\"in_toto_version\":\"v1\",\"threshold\":\"v1\",\"status\":\"v1\"}"
+ },
+ {
+  "label": "gen-insightidr",
+  "line": "{\"title\":\"v1\",\"priority\":\"v1\",\"investigation\":\"v1\",\"alert_sources\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseJamfProB215Syslog",
+  "line": "2026-08-01T10:00:00 host1 jamf severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-jamf",
+  "line": "{\"component\":\"jamf\",\"action\":\"v1\",\"computer\":\"v1\",\"device\":\"v1\",\"username\":\"v1\"}"
+ },
+ {
+  "label": "gen-kaspersky-json",
+  "line": "{\"computer\":\"v1\",\"event\":\"v1\",\"detectionResult\":\"v1\",\"severity\":\"v1\",\"description\":\"203.0.113.5\"}"
+ },
+ {
+  "label": "gen-kyverno-syslog",
+  "line": "kyverno-io severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-m365-defender-incident",
+  "line": "{\"incidentId\":\"number\",\"alertId\":\"v1\",\"displayName\":\"v1\",\"severity\":\"v1\",\"status\":\"v1\",\"determination\":\"v1\",\"classification\":\"v1\"}"
+ },
+ {
+  "label": "gen-masscan",
+  "line": "2026-08-01T10:00:00 host1 Discovered open port masscan severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-menlo-security-json",
+  "line": "{\"isolation_mode\":\"v1\",\"menlo_version\":\"v1\",\"action\":\"v1\",\"dst_url\":\"v1\"}"
+ },
+ {
+  "label": "gen-microsoft-intune",
+  "line": "{\"auditEventType\":\"v1\",\"activityResult\":\"v1\",\"actorUserPrincipalName\":\"203.0.113.5\",\"actorUserId\":\"v1\"}"
+ },
+ {
+  "label": "gen-microsoft-nps-json",
+  "line": "{\"user\":\"NPS-\",\"nps_version\":\"v1\",\"result\":\"v1\"}"
+ },
+ {
+  "label": "gen-morphisec-json",
+  "line": "{\"alert_type\":\"v1\",\"host\":\"v1\",\"status\":\"blocked\",\"process\":\"v1\",\"technique\":\"v1\"}"
+ },
+ {
+  "label": "gen-ms-defender-xdr",
+  "line": "{\"alertType\":\"v1\",\"serviceSource\":\"microsoft\",\"title\":\"v1\",\"status\":\"v1\"}"
+ },
+ {
+  "label": "gen-mssql-extended-events-json",
+  "line": "{\"name\":\"sql_statement\",\"timestamp\":\"2026-08-01T10:00:00Z\",\"server_principal_name\":\"203.0.113.5\",\"session_server_principal_name\":\"203.0.113.5\"}"
+ },
+ {
+  "label": "gen-netflow-json",
+  "line": "{\"src_addr\":\"v1\",\"dst_addr\":\"v1\",\"proto\":\"v1\",\"bytes\":\"v1\",\"in_bytes\":\"v1\",\"packets\":\"v1\",\"src_port\":\"v1\",\"dst_port\":\"v1\",\"direction\":\"v1\"}"
+ },
+ {
+  "label": "gen-netwrix-json",
+  "line": "{\"ObjectType\":\"v1\",\"Action\":\"v1\",\"Who\":\"v1\",\"Where\":\"v1\"}"
+ },
+ {
+  "label": "gen-newrelic",
+  "line": "{\"appName\":\"v1\",\"eventType\":\"NewRelic\",\"accountId\":\"v1\",\"appId\":\"v1\"}"
+ },
+ {
+  "label": "gen-nmap-text",
+  "line": "2026-08-01T10:00:00 host1 nmap Nmap scan report severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-opencanary-json",
+  "line": "{\"logtype\":\"number\",\"node_id\":\"v1\",\"opencanary_sensor\":\"v1\",\"opencanary_logtype\":\"v1\"}"
+ },
+ {
+  "label": "gen-opencti",
+  "line": "{\"type\":\"indicator\",\"name\":\"v1\",\"created\":\"v1\"}"
+ },
+ {
+  "label": "gen-openshift-json",
+  "line": "{\"openshift_user\":\"v1\",\"openshift_cluster\":\"v1\",\"verb\":\"v1\",\"resource\":\"v1\"}"
+ },
+ {
+  "label": "gen-panther-siem",
+  "line": "{\"p_log_type\":\"v1\",\"p_severity\":\"v1\",\"p_rule_id\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseA10NetworksSyslog",
+  "line": "2026-08-01T10:00:00 host1 A10 Thunder ACOS ddos_event= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseACF2Syslog",
+  "line": "2026-08-01T10:00:00 host1 ACF2 severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAWSAuditManagerSyslog",
+  "line": "2026-08-01T10:00:00 host1 AuditManager auditmanager severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAWSCloudTrailLakeSyslog",
+  "line": "2026-08-01T10:00:00 host1 AWSCloudTrailLake severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAWSConfigConformancePackSyslog",
+  "line": "2026-08-01T10:00:00 host1 AWSConfigConformancePack severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAWSDetectiveExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 AWSDetectiveExt severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAWSDirectConnectLogsSyslog",
+  "line": "2026-08-01T10:00:00 host1 direct-connect aws-dx severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAWSKMSSyslog",
+  "line": "2026-08-01T10:00:00 host1 AWSKMSAudit aws-kms-audit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAWSNetworkFirewallB295Syslog",
+  "line": "2026-08-01T10:00:00 host1 NetworkFirewall network-firewall severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAWSIAMJson",
+  "line": "{\"eventName\":\"PutRolePermissionsBoundary\",\"permissionsBoundary\":\"v1\",\"permission_boundary\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAWSS3AccessLogsSyslog",
+  "line": "2026-08-01T10:00:00 host1 S3AccessLog s3.amazonaws severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAWSSecretsManagerB302Syslog",
+  "line": "2026-08-01T10:00:00 host1 aws-secretsmanager-ext secretsmanager-extended severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAWSShieldB322Syslog",
+  "line": "2026-08-01T10:00:00 host1 AWSShieldAdvanced ShieldAdv severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAWSTransitGatewayLogsSyslog",
+  "line": "2026-08-01T10:00:00 host1 aws-tgw transit-gateway severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAWSVPCFlowLogsSyslog",
+  "line": "2026-08-01T10:00:00 host1 VPCFlow vpc-flow-logs severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAWSVPCLatticeSyslog",
+  "line": "2026-08-01T10:00:00 host1 VPCLattice severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAbbSyslog",
+  "line": "2026-08-01T10:00:00 host1 abb.*ability ABB.*Ability abb_ability severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAbbJson",
+  "line": "{\"source\":\"abb\",\"abb\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAbnormalB233Syslog",
+  "line": "2026-08-01T10:00:00 host1 AbnormalSec abnormal_security_ext abnormalsecurity.com/ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAcronisB197Syslog",
+  "line": "2026-08-01T10:00:00 host1 acronis backup severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseActimizeJsonB149",
+  "line": "{\"vendor\":\"actimize\",\"actimize\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseActiveMqJson",
+  "line": "{\"vendor\":\"activemq\",\"source\":\"activemq\",\"activemq\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAdpWorkforceNowSyslog",
+  "line": "2026-08-01T10:00:00 host1 adp_workforce ADP_Workforce adp.*workforce severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAdversaAISyslog",
+  "line": "2026-08-01T10:00:00 host1 AdversaAI adversa-ai severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAgariExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 agari dmarc severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAkamaiJson",
+  "line": "{\"vendor\":\"akamai\",\"source\":\"akamai\",\"akamai\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAkeylessVaultSyslog",
+  "line": "2026-08-01T10:00:00 host1 Akeyless severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAlertLogicJson",
+  "line": "{\"incident\":\"ALI-\",\"alertlogic_version\":\"v1\",\"class\":\"v1\",\"severity\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAmdSevSnpSyslog",
+  "line": "2026-08-01T10:00:00 host1 AmdSevSnp AMD-SEV-SNP SEV-SNP-Audit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAnchoreContainerImageSyslog",
+  "line": "2026-08-01T10:00:00 host1 anchore-container severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAnchoreJsonB146",
+  "line": "{\"vendor\":\"anchore\",\"anchore\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAnomaliExtJson",
+  "line": "{\"source\":\"anomali\",\"anomali\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAnsibleTowerExtJson",
+  "line": "{\"source\":\"ansible-tower\",\"awx\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAnyRunB261Syslog",
+  "line": "2026-08-01T10:00:00 host1 AnyRun Any.Run severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseApigeeB221Syslog",
+  "line": "2026-08-01T10:00:00 host1 apigee Apigee severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseApigeeJson",
+  "line": "{\"vendor\":\"apigee\",\"source\":\"apigee\",\"apigee\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseApiiroSyslog",
+  "line": "2026-08-01T10:00:00 host1 Apiiro apiiro severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAppDynamicsJson",
+  "line": "{\"vendor\":\"appdynamics\",\"appdynamics\":\"v1\",\"applicationName\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAppMeshJson",
+  "line": "{\"vendor\":\"app-mesh\",\"source\":\"appmesh\",\"appmesh\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSectigoJson",
+  "line": "{\"commonName\":\"v1\",\"daysToExpiry\":\"v1\",\"workflowName\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAppViewXJsonB144",
+  "line": "{\"vendor\":\"appviewx\",\"appviewx\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAquaRuntimeSyslog",
+  "line": "aquasec severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAquaWaveJson",
+  "line": "{\"vendor\":\"aqua\",\"aqua_security\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAquaWaveB196Json",
+  "line": "{\"vendor\":\"aqua\",\"product\":\"wave\",\"aqua_wave\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAquaWorkloadSyslog",
+  "line": "2026-08-01T10:00:00 host1 aqua-workload severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseArborDDoSB205Syslog",
+  "line": "2026-08-01T10:00:00 host1 Arbor NETSCOUT APS alert_id= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseArcSightB202Syslog",
+  "line": "2026-08-01T10:00:00 host1 ArcSight arcsight deviceEventClassId= correlationId= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseArconJson",
+  "line": "{\"vendor\":\"arcon\",\"arcon\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseArgusCyberJson",
+  "line": "{\"source\":\"argus-cyber\",\"argus_cyber\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseArgusCyberSyslog",
+  "line": "2026-08-01T10:00:00 host1 argus-cyber ARGUS-CYBER severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseArmisB213Syslog",
+  "line": "2026-08-01T10:00:00 host1 Armis armis armis_device_id severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseArmisCentrixSyslog",
+  "line": "2026-08-01T10:00:00 host1 ARMIS_CENTRIX severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseArubaClearPassExtJson",
+  "line": "{\"source\":\"clearpass\",\"clearpass\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAsanaEnterpriseAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 asana_enterprise severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAtBaySyslog",
+  "line": "2026-08-01T10:00:00 host1 AtBay at-bay AtBayInsurance severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAtlassianCloudAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 AtlassianCloud atlassian severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAttackerKbSyslog",
+  "line": "2026-08-01T10:00:00 host1 attackerkb topic severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAttivoJson",
+  "line": "{\"vendor\":\"attivo\",\"attivo\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAuth0AuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 Auth0Audit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAuthentic8Json",
+  "line": "{\"vendor\":\"authentic8\",\"source\":\"authentic8\",\"authentic8\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAuthomizeSyslog",
+  "line": "2026-08-01T10:00:00 host1 AuthomizeITDR severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAutocryptJson",
+  "line": "{\"source\":\"autocrypt\",\"autocrypt\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAutocryptSyslog",
+  "line": "2026-08-01T10:00:00 host1 autocrypt v2x severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAutopsySyslog",
+  "line": "2026-08-01T10:00:00 host1 Autopsy SleuthKit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAvananEmailSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 Avanan avanan severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAviNetworksJson",
+  "line": "{\"source\":\"avi-networks\",\"avi_networks\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAwarenessTechJson",
+  "line": "{\"source\":\"awareness-tech\",\"awareness_tech\":\"v1\",\"ispy\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAwarenessTechSyslog",
+  "line": "2026-08-01T10:00:00 host1 awareness-tech ISPY severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAwsApiGatewayExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 aws-apigateway AWS_API_GW severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAwsAppMeshSyslog",
+  "line": "2026-08-01T10:00:00 host1 AppMesh aws-app-mesh severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAwsBackupSyslog",
+  "line": "2026-08-01T10:00:00 host1 AWSBackup AwsBackup aws-backup severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAwsCdkJson",
+  "line": "{\"source\":\"aws-cdk\",\"aws_cdk\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAwsCdkSyslog",
+  "line": "2026-08-01T10:00:00 host1 aws-cdk cdk stack severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAwsCloudTrailSyslog",
+  "line": "2026-08-01T10:00:00 host1 AWS_CLOUDTRAIL_EXT severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAwsIamAccessAnalyzerSyslog",
+  "line": "2026-08-01T10:00:00 host1 AccessAnalyzer severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAwsIamB234Syslog",
+  "line": "2026-08-01T10:00:00 host1 AWSIAMExt aws_iam_ext iam.amazonaws.com/ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAwsIotSyslog",
+  "line": "2026-08-01T10:00:00 host1 IoTDeviceDefender AwsIotDeviceDefender AWS IoT Defender severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAwsIotDeviceDefenderSyslog",
+  "line": "IoTDeviceDefender severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAwsIotJson",
+  "line": "{\"source\":\"iot-core\",\"iot_core\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAwsNitroEnclavesSyslog",
+  "line": "2026-08-01T10:00:00 host1 AwsNitroEnclaves AWS-Nitro-Enclaves NitroEnclaveAudit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAwsSecLakeSyslog",
+  "line": "2026-08-01T10:00:00 host1 security-lake amazon severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAwsWafB218Syslog",
+  "line": "2026-08-01T10:00:00 host1 aws_waf AWS WAF awswaf severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAwsXRaySyslog",
+  "line": "AWS X-Ray severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAxoniusB213Syslog",
+  "line": "2026-08-01T10:00:00 host1 Axonius axonius axonius_asset_id severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureADB201Syslog",
+  "line": "2026-08-01T10:00:00 host1 AzureAD azure_ad conditional_access= mfa_detail= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureActivityLogsSyslog",
+  "line": "2026-08-01T10:00:00 host1 AZURE_ACTIVITY_EXT severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureApimSyslog",
+  "line": "2026-08-01T10:00:00 host1 azure-apim AzureAPIM apim severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureAppGatewayWAFSyslog",
+  "line": "2026-08-01T10:00:00 host1 AppGatewayWAFExt severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureAppInsightsTracingSyslog",
+  "line": "2026-08-01T10:00:00 host1 AppInsightsTracing ApplicationInsights AppInsights severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureBackupSyslog",
+  "line": "2026-08-01T10:00:00 host1 AzureBackup Azure Backup RecoveryServices severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureBlobStorageAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 BlobStorage StorageBlob severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureCdnJson",
+  "line": "{\"vendor\":\"azure-cdn\",\"source\":\"azure-cdn\",\"azure_cdn\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAzureCdnSyslog",
+  "line": "2026-08-01T10:00:00 host1 azure-cdn azure cdn severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureComplianceManagerSyslog",
+  "line": "2026-08-01T10:00:00 host1 ComplianceManager AzureCompliance severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureConfidentialVmSyslog",
+  "line": "2026-08-01T10:00:00 host1 AzureConfidentialVM Azure-Confidential-VM AzCvmAudit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureDDoSSyslog",
+  "line": "2026-08-01T10:00:00 host1 AzureDDoS azure_ddos_protection severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureDedicatedHSMSyslog",
+  "line": "2026-08-01T10:00:00 host1 AzureDedicatedHSM azure-dedicated-hsm severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureDefenderSyslog",
+  "line": "2026-08-01T10:00:00 host1 AzureDefenderExt azure_defender_ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureDevOpsJson",
+  "line": "{\"vendor\":\"azure-devops\",\"source\":\"azure-devops\",\"azure_devops\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAzureDiskEncryptionSyslog",
+  "line": "2026-08-01T10:00:00 host1 AzureDiskEncryption Azure Disk Encryption severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureEntraB234Syslog",
+  "line": "2026-08-01T10:00:00 host1 AzureEntraExt azure_entra_ext entra.microsoft.com/ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureExpressRouteLogsSyslog",
+  "line": "2026-08-01T10:00:00 host1 expressroute express-route severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureFirewallB295Syslog",
+  "line": "2026-08-01T10:00:00 host1 AzureFirewall AZFW severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureFuncJson",
+  "line": "{\"vendor\":\"azure-functions\",\"source\":\"azure-functions\",\"azure_functions\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAzureIotSyslog",
+  "line": "2026-08-01T10:00:00 host1 AzureIotEdge Azure-IoT-Edge IotEdgeRuntime severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureIotJson",
+  "line": "{\"source\":\"iothub\",\"iothub\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAzureKeyVaultB320Syslog",
+  "line": "AzureKeyVaultExt severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureMonitorActivitySyslog",
+  "line": "2026-08-01T10:00:00 host1 AzureMonitorActivity severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureNSGFlowJson",
+  "line": "{\"nsgName\":\"v1\",\"nsg_name\":\"v1\",\"srcIp\":\"203.0.113.5\",\"src_ip\":\"203.0.113.5\"}"
+ },
+ {
+  "label": "gen-parseAzureNSGFlowLogsSyslog",
+  "line": "2026-08-01T10:00:00 host1 NSGFlow NetworkSecurityGroupFlow severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureNetworkWatcherSyslog",
+  "line": "2026-08-01T10:00:00 host1 NetworkWatcherThreat severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureRBACAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 azure-rbac rbac-audit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureSentinelExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 sentinel analytics severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureSentinelFusionSyslog",
+  "line": "2026-08-01T10:00:00 host1 AzureSentinelFusion severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureServiceFabricMeshSyslog",
+  "line": "2026-08-01T10:00:00 host1 AzureServiceFabricMesh Azure Service Fabric Mesh severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureSynapseAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 SYNAPSE_AUDIT severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseAzureVirtualWANLogsSyslog",
+  "line": "2026-08-01T10:00:00 host1 virtual-wan azure-vwan severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBMCAMISecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 BMCAMI severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBarracudaB233Syslog",
+  "line": "2026-08-01T10:00:00 host1 BarracudaESS barracuda_ess barracudanetworks.com/ess severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBarracudaEmailExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 BarracudaEmailGatewayExtB337 severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBetterMobileSyslog",
+  "line": "2026-08-01T10:00:00 host1 better_mobile severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBetterStackLogsSyslog",
+  "line": "2026-08-01T10:00:00 host1 BetterStack logtail severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBeyondCorpJson",
+  "line": "{\"vendor\":\"beyondcorp\",\"beyondcorp\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseBeyondIdentitySyslog",
+  "line": "2026-08-01T10:00:00 host1 beyond_identity BeyondIdentity beyondidentity severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBeyondTrustPsmJson",
+  "line": "{\"beyondtrust_psm\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseBigIDPrivacyExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 BigIDDPIA BigID DPIA severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBigIdExtJson",
+  "line": "{\"source\":\"bigid\",\"bigid\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseBigQueryExtJson",
+  "line": "{\"vendor\":\"bigquery\",\"bigquery\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseBikeHqcSyslog",
+  "line": "2026-08-01T10:00:00 host1 BikeHqc BIKE-HQC CodeBasedCrypto severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBinaryEdgeSyslog",
+  "line": "2026-08-01T10:00:00 host1 binaryedge BinaryEdge severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBioCatchJson",
+  "line": "{\"vendor\":\"biocatch\",\"biocatch\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseBishopFoxCosmosSyslog",
+  "line": "2026-08-01T10:00:00 host1 BishopFoxCosmos bishopfox-cosmos severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSplunkItsiSyslog",
+  "line": "2026-08-01T10:00:00 host1 bitsight severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBitSightSyslog",
+  "line": "2026-08-01T10:00:00 host1 bitsight rating severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBitbucketCloudAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 BitbucketCloud bitbucket severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBitbucketJsonB157",
+  "line": "{\"vendor\":\"bitbucket\",\"source\":\"bitbucket\",\"bitbucket\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseBitdefenderExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 bitdefender severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBitlockerAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 BitlockerAudit Bitlocker Audit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBlobAISyslog",
+  "line": "2026-08-01T10:00:00 host1 BlobAI blob-ai severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBlueCatSyslog",
+  "line": "2026-08-01T10:00:00 host1 bluecat dns severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBoschVideoJson",
+  "line": "{\"source\":\"bosch-video\",\"bosch_video\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseBoschVideoSyslog",
+  "line": "2026-08-01T10:00:00 host1 bosch video severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBottomlineJson",
+  "line": "{\"vendor\":\"bottomline\",\"bottomline\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseBoxEnterpriseAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 box_enterprise severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBoxGovernanceSyslog",
+  "line": "2026-08-01T10:00:00 host1 box_governance_ext box-governance-extended severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBradfordNacJson",
+  "line": "{\"source\":\"bradford\",\"bradford\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseBradfordNacSyslog",
+  "line": "2026-08-01T10:00:00 host1 bradford nac severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBraveEnterpriseSyslog",
+  "line": "2026-08-01T10:00:00 host1 brave_enterprise severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBroadcomDlpJson",
+  "line": "{\"source\":\"broadcom-dlp\",\"broadcom_dlp\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseBugcrowdSyslog",
+  "line": "2026-08-01T10:00:00 host1 BugcrowdExt bugcrowd-ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBugcrowdB318Syslog",
+  "line": "BugcrowdExt severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseBuildkiteAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 buildkite severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseC2ASecurityJson",
+  "line": "{\"source\":\"c2a-security\",\"c2a_security\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseC2ASecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 c2a-security C2A-SECURITY severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCaAcf2Json",
+  "line": "{\"source\":\"ca-acf2\",\"ca_acf2\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCaAcf2Syslog",
+  "line": "2026-08-01T10:00:00 host1 acf2 logon severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCalicoCloudSyslog",
+  "line": "2026-08-01T10:00:00 host1 CalicoCloud Calico Cloud severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCalypsoAISyslog",
+  "line": "2026-08-01T10:00:00 host1 CalypsoAI calypso-ai severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCalypsoAiJson",
+  "line": "{\"vendor\":\"calypsoai\",\"source\":\"calypsoai\",\"calypsoai\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCalypsoAiSyslog",
+  "line": "2026-08-01T10:00:00 host1 calypsoai model severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCarbonBlackExtJson",
+  "line": "{\"source\":\"carbonblack\",\"carbonblack\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCatoJsonB143",
+  "line": "{\"vendor\":\"cato-networks\",\"cato\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCentrifyJson",
+  "line": "{\"source\":\"centrify\",\"centrify\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCequenceJson",
+  "line": "{\"vendor\":\"cequence\",\"cequence\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCernerJson",
+  "line": "{\"vendor\":\"cerner\",\"cerner\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCertManagerJsonB144",
+  "line": "{\"vendor\":\"cert-manager\"}"
+ },
+ {
+  "label": "gen-parseCfAccessJson",
+  "line": "{\"vendor\":\"cloudflare-access\",\"cloudflare_access\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCfGamingJson",
+  "line": "{\"source\":\"cloudflare-gaming\",\"cf_gaming\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCfGamingSyslog",
+  "line": "2026-08-01T10:00:00 host1 cloudflare gaming severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCfWorkersJson",
+  "line": "{\"vendor\":\"cloudflare-workers\",\"source\":\"cloudflare\",\"cloudflare_workers\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseChainalysisReactorExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 chainalysis-reactor-ext chainalysis-ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseChaosMonkeySyslog",
+  "line": "ChaosMonkey severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCheckPointExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 checkpoint-ext CP-EXT checkpoint-analytics severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCheckmarxCxSASTB316Syslog",
+  "line": "CxSAST severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCheckmarxSastJson",
+  "line": "{\"checkmarx\":\"v1\",\"sastScanId\":\"v1\",\"queryId\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCheckovSyslog",
+  "line": "2026-08-01T10:00:00 host1 checkov check severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseChromeEnterpriseSyslog",
+  "line": "2026-08-01T10:00:00 host1 chrome_enterprise_ext chrome-extended severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCiliumNetworkPolicyAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 CiliumNetworkPolicyAudit Cilium NetworkPolicy Audit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCipherTraceExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 ciphertrace-ext ciphertrace-extended severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCiscoAnyConnectB228Syslog",
+  "line": "2026-08-01T10:00:00 host1 anyconnect AnyConnect ASA- severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCiscoCrossworkJson",
+  "line": "{\"crosswork_version\":\"v1\",\"device\":\"v1\",\"status\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCiscoEdgeIntelSyslog",
+  "line": "2026-08-01T10:00:00 host1 CiscoEdgeIntelligence Cisco-Edge-Intelligence CiscoEdgeIntel severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCiscoFirepowerExtSyslog",
+  "line": "firepower-ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCiscoIosXrJson",
+  "line": "{\"source\":\"ios-xr\",\"cisco_iosxr\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCiscoIosXrSyslog",
+  "line": "2026-08-01T10:00:00 host1 iosxr ios-xr alarm severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCiscoIseExtJson",
+  "line": "{\"source\":\"ise\",\"ise\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCiscoIseExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 ise radius severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCiscoKineticIotSyslog",
+  "line": "2026-08-01T10:00:00 host1 CiscoKinetic KineticIoT cisco-kinetic severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCiscoTetrationSyslog",
+  "line": "2026-08-01T10:00:00 host1 TetrationAnalytics tetration Tetration severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCiscoWlcExtJson",
+  "line": "{\"vendor\":\"cisco-wlc\",\"wlc\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCitrixAdcJson",
+  "line": "{\"source\":\"netscaler\",\"citrix_adc\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCitrixAdcSyslog",
+  "line": "2026-08-01T10:00:00 host1 citrix adc severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCitrixShareFileAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 sharefile severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseClarotyB213Syslog",
+  "line": "2026-08-01T10:00:00 host1 Claroty claroty claroty_asset_id severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCloudFrontJsonB161",
+  "line": "{\"vendor\":\"cloudfront\",\"source\":\"cloudfront\",\"cloudfront\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCloudFrontSyslog",
+  "line": "2026-08-01T10:00:00 host1 cloudfront distribution severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCloudHSMExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 CloudHSM aws-cloudhsm severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCloudabilitySyslog",
+  "line": "2026-08-01T10:00:00 host1 Cloudability Apptio severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCloudflareWafB218Syslog",
+  "line": "2026-08-01T10:00:00 host1 CFBotMgmt cloudflare_bot severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCloudflareBotSyslog",
+  "line": "CFBotMgmt severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCoalitionSyslog",
+  "line": "2026-08-01T10:00:00 host1 CoalitionInsurance coalition-insurance CoalitionCyber severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCobaltIoSyslog",
+  "line": "2026-08-01T10:00:00 host1 CobaltIo cobalt.io severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCofenseB155Json",
+  "line": "{\"vendor\":\"cofense\",\"source\":\"cofense\",\"cofense\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCofenseTriageSyslog",
+  "line": "2026-08-01T10:00:00 host1 CofenseTriage cofense_triage severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCohesityB139Json",
+  "line": "{\"vendor\":\"cohesity\",\"cohesity\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCoinfirmSyslog",
+  "line": "2026-08-01T10:00:00 host1 coinfirm severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCoinpathSyslog",
+  "line": "2026-08-01T10:00:00 host1 coinpath severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCommvaultExtJson",
+  "line": "{\"commvault\":\"v1\",\"subclientName\":\"v1\",\"mediaAgent\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseConsulConnectJsonB159",
+  "line": "{\"vendor\":\"consul\",\"source\":\"consul\",\"consul_connect\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseContrastSecJson",
+  "line": "{\"vendor\":\"contrast\",\"source\":\"contrast-security\",\"contrast\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseContrastSecSyslog",
+  "line": "2026-08-01T10:00:00 host1 contrast attack severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCorelight2Json",
+  "line": "{\"source\":\"corelight-ext\",\"corelight_ext\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCorelight2Syslog",
+  "line": "2026-08-01T10:00:00 host1 corelight sensor severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCorelightB226Syslog",
+  "line": "2026-08-01T10:00:00 host1 corelight Corelight severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCorvusSyslog",
+  "line": "2026-08-01T10:00:00 host1 CorvusInsurance corvus-insurance CorvusCyber severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCosmosDbAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 cosmosdb_audit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCounterCraftJson",
+  "line": "{\"vendor\":\"countercraft\",\"countercraft\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCowbellSyslog",
+  "line": "2026-08-01T10:00:00 host1 CowbellCyber cowbell-cyber Cowbell severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCriblJsonB147",
+  "line": "{\"vendor\":\"cribl\",\"cribl\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCrossCloudAuditAggSyslog",
+  "line": "2026-08-01T10:00:00 host1 CrossCloudAuditAgg Cross-Cloud Audit Aggregation severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCrossplaneB189Json",
+  "line": "{\"source\":\"crossplane\",\"crossplane\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCrossplaneB189Syslog",
+  "line": "2026-08-01T10:00:00 host1 crossplane managed severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCryptaLabsSyslog",
+  "line": "2026-08-01T10:00:00 host1 crypta-labs cryptalabs severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCrystalBlockchainSyslog",
+  "line": "2026-08-01T10:00:00 host1 crystal severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCrystalsKyberSyslog",
+  "line": "2026-08-01T10:00:00 host1 CrystalsKyber CRYSTALS-Kyber Kyber-KEM severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCubroSyslog",
+  "line": "2026-08-01T10:00:00 host1 Cubro severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCybehavenJson",
+  "line": "{\"vendor\":\"cyberhaven\",\"cyberhaven\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCyberArkPsmJson",
+  "line": "{\"cyberark_psm\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCyberarkPtaJson",
+  "line": "{\"vendor\":\"cyberark-pta\",\"cyberark\":\"v1\",\"pta_risk_score\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCybereasonExtJson",
+  "line": "{\"source\":\"cybereason\",\"cybereason\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCybereasonExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 cybereason malop severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCyborgHunterSyslog",
+  "line": "2026-08-01T10:00:00 host1 CyborgHUNTER Cyborg HUNTER severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCyclopsIdentityVerificationSyslog",
+  "line": "2026-08-01T10:00:00 host1 cyclops cyclops-identity severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseCylanceOPTICSJson",
+  "line": "{\"optics_version\":\"v1\",\"hostname\":\"v1\",\"threat\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCymmetriaJson",
+  "line": "{\"vendor\":\"cymmetria\",\"cymmetria\":\"v1\",\"mazeHunter\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCywareB173Json",
+  "line": "{\"source\":\"cyware\",\"cyware\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCywareB173Syslog",
+  "line": "2026-08-01T10:00:00 host1 cyware intel severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseD3SOARJson",
+  "line": "{\"incident\":\"INC-\",\"d3_version\":\"v1\",\"playbook\":\"v1\",\"stage\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseD3SecurityB171Json",
+  "line": "{\"source\":\"D3-SECURITY\",\"d3security\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseD3SecurityB171Syslog",
+  "line": "2026-08-01T10:00:00 host1 d3security severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseD3SmartSOARSyslog",
+  "line": "2026-08-01T10:00:00 host1 D3SmartSOAR D3-SmartSOAR severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDarktraceB226Syslog",
+  "line": "2026-08-01T10:00:00 host1 DarktraceAntigena Darktrace Antigena severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDataDomeJsonB141",
+  "line": "{\"vendor\":\"datadome\",\"datadome\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseDataGrailSyslog",
+  "line": "2026-08-01T10:00:00 host1 DataGrail datagrail severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDataSunriseB222Syslog",
+  "line": "2026-08-01T10:00:00 host1 datasunrise DataSunrise severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDatabricksExtJson",
+  "line": "{\"vendor\":\"databricks\",\"databricks\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseDatabricksLakehouseSyslog",
+  "line": "2026-08-01T10:00:00 host1 DATABRICKS_LAKEHOUSE severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDatabricksUnityCatalogSyslog",
+  "line": "2026-08-01T10:00:00 host1 databricks_unity_catalog_ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDatadogASMSyslog",
+  "line": "DatadogASM severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDatadogApmJson",
+  "line": "{\"vendor\":\"datadog\",\"datadog_apm\":\"v1\",\"dd_trace_id\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseDatadogAsmJson",
+  "line": "{\"vendor\":\"datadog\",\"source\":\"datadog-asm\",\"datadog\":\"v1\",\"asm\":\"v1\",\"appsec\":\"v1\",\"waf\":\"v1\",\"attack_type\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseDatadogAsmSyslog",
+  "line": "2026-08-01T10:00:00 host1 datadog asm severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDatadogLogsSyslog",
+  "line": "2026-08-01T10:00:00 host1 DatadogLogs datadog-logs severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDeepInstinctExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 deepinstinct prediction severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDefenderForIdentitySyslog",
+  "line": "2026-08-01T10:00:00 host1 DefenderForIdentityExt severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDefenderIoTExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 defender_iot_ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDefenderO365ExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 DefenderO365Ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDefenderXDRTelemetrySyslog",
+  "line": "2026-08-01T10:00:00 host1 DefenderXDR defender-xdr-telemetry severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDellEMCAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 DellEMCAudit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDellPowerProtectExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 dell-powerprotect-ext powerprotect-ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDellPowerStoreJson",
+  "line": "{\"source\":\"dell-powerstore\",\"powerstore\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseDellPowerStoreSyslog",
+  "line": "2026-08-01T10:00:00 host1 powerstore volume severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDeltaControlsJson",
+  "line": "{\"source\":\"deltacontrols\",\"delta_controls\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseDeltaControlsSyslog",
+  "line": "2026-08-01T10:00:00 host1 delta-controls deltacontrols bms severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDensifySyslog",
+  "line": "2026-08-01T10:00:00 host1 Densify severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDepTrackJson",
+  "line": "{\"vendor\":\"dependency-track\",\"source\":\"deptrack\",\"dependency_track\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseDigiCertJsonB144",
+  "line": "{\"vendor\":\"digicert\",\"digicert\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseDigitalGuardianB227Syslog",
+  "line": "2026-08-01T10:00:00 host1 digital_guardian DigitalGuardian digital guardian severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDigitalGuardianJsonB142",
+  "line": "{\"vendor\":\"digital-guardian\"}"
+ },
+ {
+  "label": "gen-parseDigitalShadowsSyslog",
+  "line": "2026-08-01T10:00:00 host1 DigitalShadows digital_shadows searchlight severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDockerContentTrustSyslog",
+  "line": "2026-08-01T10:00:00 host1 DockerContentTrust DCT docker_content_trust severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDockerHubAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 DockerHub hub.docker severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDocuSignAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 docusign severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDopplerSecretsSyslog",
+  "line": "2026-08-01T10:00:00 host1 doppler severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDragosB252Syslog",
+  "line": "2026-08-01T10:00:00 host1 DragosPlatform dragos-platform DragosICS severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDragosOtWatchSyslog",
+  "line": "2026-08-01T10:00:00 host1 DragosOTWatch Dragos OT Watch severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDropboxBusinessSyslog",
+  "line": "2026-08-01T10:00:00 host1 dropbox_business_ext dropbox-extended severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDruvaCloudRangerSyslog",
+  "line": "2026-08-01T10:00:00 host1 DruvaInviolable severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDtexJson",
+  "line": "{\"source\":\"dtex\",\"dtex\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseDuoSecurityB220Syslog",
+  "line": "2026-08-01T10:00:00 host1 duo Duo severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDynamoDbAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 dynamodb_audit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseDynatraceExtJson",
+  "line": "{\"vendor\":\"dynatrace\",\"dynatrace\":\"v1\",\"entityId\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseEchoworxSyslog",
+  "line": "2026-08-01T10:00:00 host1 Echoworx severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseEclecticIqJson",
+  "line": "{\"product\":\"eclecticiq\",\"eclecticiq\":\"v1\",\"eiq_platform\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseEclecticIqSyslog",
+  "line": "2026-08-01T10:00:00 host1 eclecticiq intel severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseEdgeForBusinessSyslog",
+  "line": "2026-08-01T10:00:00 host1 edge_for_business_ext edge-business-extended severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseEdgewiseSyslog",
+  "line": "2026-08-01T10:00:00 host1 Edgewise edgewise EDGEWISE severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseEfficientIpSyslog",
+  "line": "2026-08-01T10:00:00 host1 efficientip dns severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseEgnyteAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 egnyte severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseElasticBeatsExtSyslog",
+  "line": "elastic-beats-ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseElasticStackAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 ElasticStackAudit elastic-audit ElasticAudit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseElasticaBroadcomSyslog",
+  "line": "2026-08-01T10:00:00 host1 elastica Elastica broadcom.*casb severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseEllipticExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 elliptic-ext elliptic-extended severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseEmersonDeltaVJson",
+  "line": "{\"controller_id\":\"v1\",\"module_tag\":\"v1\",\"process_alarm\":\"v1\",\"emerson_deltav\":\"v1\",\"dcs_system\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseEmersonPlantwebSyslog",
+  "line": "2026-08-01T10:00:00 host1 Plantweb plantweb emerson_plantweb severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseEntraIdSyslog",
+  "line": "2026-08-01T10:00:00 host1 EntraID severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseEntrustPqcJson",
+  "line": "{\"vendor\":\"entrust\",\"source\":\"entrust-pqc\",\"entrust\":\"v1\",\"pqc\":\"v1\",\"quantum\":\"v1\",\"hybrid\":\"v1\",\"cert_type\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseEntrustPqcSyslog",
+  "line": "2026-08-01T10:00:00 host1 entrust pqc severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseEnvoyJson",
+  "line": "{\"vendor\":\"envoy\",\"source\":\"envoy\",\"envoy\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseEpicEhrJson",
+  "line": "{\"vendor\":\"epic\",\"application\":\"epic\",\"epic_ehr\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseEpssSyslog",
+  "line": "2026-08-01T10:00:00 host1 epss score severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseEricomJson",
+  "line": "{\"vendor\":\"ericom\",\"source\":\"ericom-shield\",\"ericom\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseEricomSyslog",
+  "line": "2026-08-01T10:00:00 host1 ericom shield severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseEricssonOssJson",
+  "line": "{\"source\":\"ericsson\",\"ericsson_oss\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseEricssonOssSyslog",
+  "line": "2026-08-01T10:00:00 host1 ericsson oss severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseEthereumEnterpriseSyslog",
+  "line": "2026-08-01T10:00:00 host1 EthereumEnterprise Ethereum-Enterprise EthEnterprise severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseExabeamB207Syslog",
+  "line": "2026-08-01T10:00:00 host1 exabeam Exabeam session_id= risk_reason= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseExterroJson",
+  "line": "{\"source\":\"exterro\",\"exterro\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseExterroSyslog",
+  "line": "2026-08-01T10:00:00 host1 exterro legal severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseExtraHopExtJson",
+  "line": "{\"source\":\"extrahop-ext\",\"extrahop_ext\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseF5BigIpExtJson",
+  "line": "{\"source\":\"f5-bigip-ext\",\"bigip_ext\":\"203.0.113.5\"}"
+ },
+ {
+  "label": "gen-parseF5DistributedCloudSyslog",
+  "line": "2026-08-01T10:00:00 host1 F5XC F5DistributedCloud severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseFalcoExtJson",
+  "line": "{\"vendor\":\"falco\",\"falco\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseFalcosidekickJson",
+  "line": "{\"product\":\"FalcoSidekick-Visualization\",\"source\":\"falcosidekick\",\"falco_sidekick_viz\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseFalconLogScaleSyslog",
+  "line": "LogScale severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseFastlyComputeJson",
+  "line": "{\"vendor\":\"fastly\",\"source\":\"fastly\",\"fastly_compute\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseFastlyWafB218Syslog",
+  "line": "2026-08-01T10:00:00 host1 fastly Fastly severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseFastlyWafJson",
+  "line": "{\"vendor\":\"fastly-waf\",\"source\":\"fastly-waf\",\"fastly\":\"v1\",\"waf\":\"v1\",\"signal\":\"v1\",\"attack\":\"v1\",\"request_type\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseFeaturespaceJsonB149",
+  "line": "{\"vendor\":\"featurespace\",\"featurespace\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseFederatedThreatIntelSyslog",
+  "line": "2026-08-01T10:00:00 host1 FederatedThreatIntel Federated Threat Intelligence Mesh severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseFileVaultAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 FileVaultAudit FileVault Audit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseFireEyeAXSyslog",
+  "line": "2026-08-01T10:00:00 host1 FireEyeAX FE-AX severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseFirefoxEnterpriseSyslog",
+  "line": "2026-08-01T10:00:00 host1 firefox_enterprise severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseFluentdExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 fluentd-ext FLUENTD-EXT td-agent-analytics severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseFluentdJsonB147",
+  "line": "{\"vendor\":\"fluentd\",\"fluentd\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseForcepointDlpJson",
+  "line": "{\"vendor\":\"forcepoint\",\"forcepoint\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseForescoutExtJson",
+  "line": "{\"source\":\"forescout\",\"forescout\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseFortiApJson",
+  "line": "{\"vendor\":\"fortinet-ap\",\"fortiap\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseFortiApSyslog",
+  "line": "2026-08-01T10:00:00 host1 fortiap fortinetfortiap severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseFortiGateExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 fortigate-ext FGT-EXT fortinet-analytics severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseFortifyStaticCodeB316Syslog",
+  "line": "2026-08-01T10:00:00 host1 FortifyStaticCode FortifySCA severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseFortinetSslVpnSyslog",
+  "line": "2026-08-01T10:00:00 host1 sslvpn ssl-vpn SSLVPN fortigate severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseFortisdwanJson",
+  "line": "{\"vendor\":\"fortiswan\",\"fortisdwan\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseFortisdwanSyslog",
+  "line": "fortiswan severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseFossaJson",
+  "line": "{\"vendor\":\"fossa\",\"source\":\"fossa\",\"fossa\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseFrontlineCloudSyslog",
+  "line": "2026-08-01T10:00:00 host1 FrontlineCloud Frontline.Cloud DigitalDefense severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGCPChronicleExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 GCPChronicleExt severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGCPCloudKMSSyslog",
+  "line": "2026-08-01T10:00:00 host1 GCPCloudKMSAudit gcp-cloudkms-audit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGCPCloudLoggingAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 GCPCloudLoggingAudit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGCPCloudRouterLogsSyslog",
+  "line": "2026-08-01T10:00:00 host1 gcp-cloud-router cloudrouter severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGCPCloudServiceMeshSyslog",
+  "line": "2026-08-01T10:00:00 host1 GCPCloudServiceMesh GCP Cloud Service Mesh severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGCPCloudStorageAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 storage.googleapis GCSAudit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGCPIAMConditionsAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 iam-conditions gcp-iam-cond severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGCPSCCComplianceSyslog",
+  "line": "2026-08-01T10:00:00 host1 SCCCompliance securitycenter SCC-Compliance severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGCPSCCSyslog",
+  "line": "2026-08-01T10:00:00 host1 GCPSCCExt gcp_scc_ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGCPSecretManagerSyslog",
+  "line": "2026-08-01T10:00:00 host1 gcp-secretmanager secretmanager.googleapis severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGCPVPCServiceControlsSyslog",
+  "line": "2026-08-01T10:00:00 host1 VPCServiceControlsExt severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGameLiftJson",
+  "line": "{\"source\":\"aws-gamelift\",\"gamelift\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseGameLiftSyslog",
+  "line": "2026-08-01T10:00:00 host1 gamelift session severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGameShieldJson",
+  "line": "{\"source\":\"akamai-game\",\"game_shield\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseGameShieldSyslog",
+  "line": "game-shield severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGarrisonJson",
+  "line": "{\"vendor\":\"garrison\",\"source\":\"garrison\",\"garrison\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseGarrisonSyslog",
+  "line": "2026-08-01T10:00:00 host1 garrison browser severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGatewatcherJson",
+  "line": "{\"gatewatcher_version\":\"v1\",\"malcore_score\":\"v1\",\"retrohunt\":\"v1\",\"engine\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseGcpBackupDrSyslog",
+  "line": "2026-08-01T10:00:00 host1 GcpBackupDr GCP Backup and DR BackupDR severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGcpChronicleSyslog",
+  "line": "2026-08-01T10:00:00 host1 chronicle udm severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGcpCloudAuditLogsSyslog",
+  "line": "2026-08-01T10:00:00 host1 GCP_AUDIT_EXT severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGcpConfidentialVmSyslog",
+  "line": "2026-08-01T10:00:00 host1 GcpConfidentialVM GCP-Confidential-VM GcpCvmAudit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGcpFuncJson",
+  "line": "{\"vendor\":\"gcp-functions\",\"source\":\"cloudfunctions\",\"cloud_functions\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseGcpIamRecommenderSyslog",
+  "line": "2026-08-01T10:00:00 host1 iam-recommender IamRecommender severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGcpIotCoreSyslog",
+  "line": "2026-08-01T10:00:00 host1 GcpIotCore CloudIoTCore GCP IoT Core severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGeDigitalApmSyslog",
+  "line": "2026-08-01T10:00:00 host1 GEDigitalAPM ge_digital_apm meridium severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGeGridJson",
+  "line": "{\"source\":\"ge-grid\",\"ge_grid\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseGeGridSyslog",
+  "line": "2026-08-01T10:00:00 host1 ge-grid emark ge severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGeProficyJson",
+  "line": "{\"vendor\":\"ge\",\"proficy\":\"v1\",\"ge_proficy\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseGemSyslog",
+  "line": "2026-08-01T10:00:00 host1 GemSecurity gem-security GemCDR severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGenetecJson",
+  "line": "{\"source\":\"genetec\",\"genetec\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseGenetecSyslog",
+  "line": "2026-08-01T10:00:00 host1 genetec access severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGerritJson",
+  "line": "{\"vendor\":\"gerrit\",\"source\":\"gerrit\",\"gerrit\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseGigamonJson",
+  "line": "{\"source\":\"gigamon\",\"gigamon\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseGitHubActionsAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 github-actions gh-actions severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGitHubContainerRegistrySyslog",
+  "line": "2026-08-01T10:00:00 host1 ghcr.io GitHubContainerRegistry severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGitHubEnterpriseAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 GitHubEnterprise github-ee severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGitLabEnterpriseAuditSyslog",
+  "line": "GitLabEnterprise severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGithubAdvSecJson",
+  "line": "{\"vendor\":\"github\",\"source\":\"github-advanced-security\",\"github_advanced_security\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseGitlabSastJson",
+  "line": "{\"vendor\":\"gitlab\",\"source\":\"gitlab-sast\",\"gitlab_sast\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseGlassnodeSyslog",
+  "line": "2026-08-01T10:00:00 host1 glassnode severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGoogleCloudDLPSyslog",
+  "line": "2026-08-01T10:00:00 host1 GoogleCloudDLP gcp.dlp severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGoogleCloudIdentityB331Syslog",
+  "line": "2026-08-01T10:00:00 host1 CloudIdentityExt severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGoogleCloudIdentitySyslog",
+  "line": "2026-08-01T10:00:00 host1 GoogleCloudIdentity cloudidentity.google google_cloud_identity severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGoogleDriveEnterpriseSyslog",
+  "line": "2026-08-01T10:00:00 host1 google_drive_enterprise_ext gdrive-extended severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGoogleEdgeCloudSyslog",
+  "line": "2026-08-01T10:00:00 host1 GoogleEdgeCloud Google-Distributed-Cloud-Edge GdceEdge severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGoogleSecOpsSyslog",
+  "line": "2026-08-01T10:00:00 host1 google-secops severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGraylogAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 GraylogAudit graylog-audit Graylog Audit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGraylogExtJson",
+  "line": "{\"vendor\":\"graylog\",\"graylog\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseGremlinSyslog",
+  "line": "2026-08-01T10:00:00 host1 Gremlin gremlin attack_id= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGreyNoiseIntelligenceSyslog",
+  "line": "2026-08-01T10:00:00 host1 greynoise GreyNoise severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGridinSoftSyslog",
+  "line": "2026-08-01T10:00:00 host1 gridinsoft threat severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGrypeAnchoreSyslog",
+  "line": "2026-08-01T10:00:00 host1 Grype Anchore severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGuardKnoxJson",
+  "line": "{\"source\":\"guardknox\",\"guardknox\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseGuardKnoxSyslog",
+  "line": "2026-08-01T10:00:00 host1 guardknox vehicle severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseGuardiumExtJson",
+  "line": "{\"source\":\"guardium-ext\",\"guardium_ext\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseGurucuB207Syslog",
+  "line": "2026-08-01T10:00:00 host1 gurucul Gurucul risk_score= behavior_id= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseHPE3PARAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 HPE3PAR severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseHYCUCloudNativeSyslog",
+  "line": "2026-08-01T10:00:00 host1 hycu-cloud-native hycu-r-cloud severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseHackerOneSyslog",
+  "line": "2026-08-01T10:00:00 host1 HackerOneExt hackerone-ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseHackerOneB318Syslog",
+  "line": "HackerOneExt severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseHarborSyslog",
+  "line": "2026-08-01T10:00:00 host1 Harbor harbor-core severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseHarfangLabJson",
+  "line": "{\"harfanglab_version\":\"v1\",\"hostname\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseHashiCorpVaultB302Syslog",
+  "line": "2026-08-01T10:00:00 host1 vault-audit hashicorp-vault severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseHashiCorpVaultTransitSyslog",
+  "line": "2026-08-01T10:00:00 host1 VaultTransit vault-transit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseHederaHashgraphSyslog",
+  "line": "2026-08-01T10:00:00 host1 HederaHashgraph Hedera-Hashgraph HCS-Audit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseHiddenLayerB246Syslog",
+  "line": "2026-08-01T10:00:00 host1 hiddenlayer-b246 hl-mlsec severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseHiddenLayerJson",
+  "line": "{\"vendor\":\"hiddenlayer\",\"source\":\"hiddenlayer\",\"hiddenlayer\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseHiddenLayerSyslog",
+  "line": "2026-08-01T10:00:00 host1 hiddenlayer model severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseHoneywellBmsJson",
+  "line": "{\"source\":\"honeywell-bms\",\"honeywell_bms\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseHoneywellBmsSyslog",
+  "line": "2026-08-01T10:00:00 host1 honeywell bms severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseHoneywellEnergyJson",
+  "line": "{\"source\":\"honeywell-energy\",\"honeywell_energy\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseHoneywellEnergySyslog",
+  "line": "2026-08-01T10:00:00 host1 honeywell forge severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseHoneywellExperionJson",
+  "line": "{\"vendor\":\"honeywell\",\"experion\":\"v1\",\"honeywell_experion\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseHoneywellOneWirelessSyslog",
+  "line": "2026-08-01T10:00:00 host1 OneWireless onewireless honeywell_ow severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseHpeNimbleJson",
+  "line": "{\"source\":\"hpe-nimble\",\"nimble\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseHpeNimbleSyslog",
+  "line": "2026-08-01T10:00:00 host1 nimble storage severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseHuaweiU2000Json",
+  "line": "{\"source\":\"u2000\",\"huawei_u2000\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseHuaweiU2000Syslog",
+  "line": "2026-08-01T10:00:00 host1 huawei u2000 severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseHumanSecurityJson",
+  "line": "{\"vendor\":\"perimeterx\"}"
+ },
+ {
+  "label": "gen-parseHuntersAISyslog",
+  "line": "2026-08-01T10:00:00 host1 HuntersAI Hunters AI severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseHybridAnalysisB261Syslog",
+  "line": "HybridAnalysis severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseHyperledgerFabricSyslog",
+  "line": "2026-08-01T10:00:00 host1 HyperledgerFabric Hyperledger-Fabric fabric-peer severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseHyprSyslog",
+  "line": "2026-08-01T10:00:00 host1 hypr HYPR severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseIAPPPrivacyTemplatesSyslog",
+  "line": "2026-08-01T10:00:00 host1 IAPPPrivacyTemplates IAPP Privacy Templates severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseIBMSecurityVerifyGovernanceSyslog",
+  "line": "2026-08-01T10:00:00 host1 ISVG Verify Governance severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseICSCERTComplianceSyslog",
+  "line": "2026-08-01T10:00:00 host1 ICS-CERT ICSCERT severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseIDQExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 idq-ext idquantique-ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseIEC62443AuditorSyslog",
+  "line": "2026-08-01T10:00:00 host1 IEC62443 IEC-62443 severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseIRONSCALESSyslog",
+  "line": "2026-08-01T10:00:00 host1 IRONSCALES ironscales severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseISAIECConformanceSyslog",
+  "line": "2026-08-01T10:00:00 host1 ISA-IEC ISAIEC severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseIbmQuantumSafeJson",
+  "line": "{\"vendor\":\"quantum-safe\",\"source\":\"ibm-pqc\",\"quantum_safe\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseIbmSoarExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 ibm-soar-ext resilient-ext IBM-SOAR-EXT severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseIbmSpectrumJson",
+  "line": "{\"source\":\"ibm-spectrum\",\"ibm_spectrum\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseIbmSpectrumSyslog",
+  "line": "2026-08-01T10:00:00 host1 spectrum protect severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseIbmWatsonIotSyslog",
+  "line": "2026-08-01T10:00:00 host1 WatsonIoT IbmWatsonIoT IBM Watson IoT severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseIllumioB232Syslog",
+  "line": "2026-08-01T10:00:00 host1 IllumioASP illumio_asp illumio.com/asp severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseIllumioJson",
+  "line": "{\"vendor\":\"illumio\",\"illumio\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseIllusiveJson",
+  "line": "{\"vendor\":\"illusive\",\"illusive\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseImpervaCdnJson",
+  "line": "{\"vendor\":\"imperva\",\"source\":\"imperva-cdn\",\"imperva\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseImpervaDDoSSyslog",
+  "line": "2026-08-01T10:00:00 host1 ImpervaDDoS incapsula_ddos severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseImpervaDamJson",
+  "line": "{\"source\":\"imperva-dam\",\"imperva_dam\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseImpervaDamSyslog",
+  "line": "2026-08-01T10:00:00 host1 imperva dam severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseImprivataJson",
+  "line": "{\"vendor\":\"imprivata\",\"imprivata\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseInTotoJsonB156",
+  "line": "{\"vendor\":\"in-toto\",\"source\":\"in-toto\",\"in_toto\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseInfobloxExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 infoblox dns severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseInfosecIqJson",
+  "line": "{\"vendor\":\"infoseciq\",\"infoseciq\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseIngenicoJson",
+  "line": "{\"source\":\"ingenico\",\"ingenico\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseIngenicoSyslog",
+  "line": "2026-08-01T10:00:00 host1 ingenico terminal severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseInmarsatJson",
+  "line": "{\"source\":\"inmarsat\",\"inmarsat\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseInmarsatSyslog",
+  "line": "2026-08-01T10:00:00 host1 inmarsat terminal severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseIntSightsSyslog",
+  "line": "2026-08-01T10:00:00 host1 IntSights intsights rapid7_drp severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseIntelSgxSyslog",
+  "line": "2026-08-01T10:00:00 host1 IntelSgx Intel-SGX SGX-Attestation severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseIntigritiSyslog",
+  "line": "2026-08-01T10:00:00 host1 intigriti severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseIridiumJson",
+  "line": "{\"source\":\"iridium\",\"iridium\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseIridiumSyslog",
+  "line": "2026-08-01T10:00:00 host1 iridium satellite severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseIriusRiskSyslog",
+  "line": "2026-08-01T10:00:00 host1 iriusrisk irius-risk severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseIronscalesB233Syslog",
+  "line": "2026-08-01T10:00:00 host1 IronscalesExt ironscales_ext ironscales.com/ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseIslandBrowserSyslog",
+  "line": "2026-08-01T10:00:00 host1 ISLAND_BROWSER severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseIstioB270Syslog",
+  "line": "2026-08-01T10:00:00 host1 istio Istio severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseIstioJsonB159",
+  "line": "{\"vendor\":\"istio\",\"source\":\"istio\",\"istio\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseJaegerTracingSyslog",
+  "line": "2026-08-01T10:00:00 host1 Jaeger jaeger-agent jaeger-collector severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseJenkinsSyslog",
+  "line": "2026-08-01T10:00:00 host1 jenkins severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseJoeSandboxSyslog",
+  "line": "2026-08-01T10:00:00 host1 JoeSandbox severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseJohnsonCtrlJson",
+  "line": "{\"source\":\"johnsoncontrols\",\"johnson_controls\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseJohnsonCtrlSyslog",
+  "line": "2026-08-01T10:00:00 host1 johnson-controls johnsoncontrols building severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseJscramblerJson",
+  "line": "{\"vendor\":\"jscrambler\",\"source\":\"jscrambler\",\"jscrambler\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseJscramblerSyslog",
+  "line": "2026-08-01T10:00:00 host1 jscrambler threat severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseJumpCloudB234Syslog",
+  "line": "2026-08-01T10:00:00 host1 JumpCloudExt jumpcloud_ext jumpcloud.com/ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseJuniperMistExtJson",
+  "line": "{\"vendor\":\"juniper-mist\",\"mist\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseJuniperSrxExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 juniper-srx-ext JSRX-EXT srx-analytics severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseJunosExtJson",
+  "line": "{\"source\":\"junos\",\"junos_ext\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseJunosExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 junos alarm severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseJwtSyslog",
+  "line": "2026-08-01T10:00:00 host1 jwt_audit_ext jwt-extended severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseKafkaJson",
+  "line": "{\"vendor\":\"kafka\",\"source\":\"kafka\",\"kafka\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseKapeSyslog",
+  "line": "2026-08-01T10:00:00 host1 KAPE KrollArtifact severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseKerberosSyslog",
+  "line": "2026-08-01T10:00:00 host1 kerberos_audit_ext kerberos-extended severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseKeysightIxiaVisionSyslog",
+  "line": "2026-08-01T10:00:00 host1 IxiaVision Keysight Vision severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseKmsPqcJson",
+  "line": "{\"vendor\":\"aws-kms\",\"source\":\"kms-pqc\",\"kms\":\"v1\",\"pqc\":\"v1\",\"quantum\":\"v1\",\"ml_kem\":\"v1\",\"hybrid_key\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseKmsPqcSyslog",
+  "line": "2026-08-01T10:00:00 host1 kms pqc severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseKnowBe4JsonB155",
+  "line": "{\"vendor\":\"knowbe4\",\"source\":\"knowbe4\",\"knowbe4\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseKnowBe4PhishERSyslog",
+  "line": "PhishER severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseKongB221Syslog",
+  "line": "2026-08-01T10:00:00 host1 kong severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseKountJson",
+  "line": "{\"vendor\":\"kount\",\"kount\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseKubeArmorExtJson",
+  "line": "{\"source\":\"kubearmor-ext\",\"kubearmor_ext\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseKubeBenchSyslog",
+  "line": "2026-08-01T10:00:00 host1 kube-bench severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseLUKSAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 LUKSAudit LUKS Audit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseLaceworkB196Syslog",
+  "line": "2026-08-01T10:00:00 host1 lacework workload severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseLaceworkExtJson",
+  "line": "{\"vendor\":\"lacework\",\"lacework\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseLakeraSyslog",
+  "line": "2026-08-01T10:00:00 host1 lakera severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseLambdaJson",
+  "line": "{\"vendor\":\"aws-lambda\",\"source\":\"lambda\",\"lambda\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseLambdaSyslog",
+  "line": "2026-08-01T10:00:00 host1 lambda function severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseLassoSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 lasso-security lassosec severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseLastlineB261Syslog",
+  "line": "Lastline severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseLayerXSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 LAYERX_SEC severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseLenelJson",
+  "line": "{\"source\":\"lenel\",\"lenel\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseLenelSyslog",
+  "line": "2026-08-01T10:00:00 host1 lenel access severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseLightstepSyslog",
+  "line": "Lightstep severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseLinearAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 LinearAudit linear.app severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseLinkerdB270Syslog",
+  "line": "2026-08-01T10:00:00 host1 linkerd Linkerd severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseLinkerdJsonB159",
+  "line": "{\"vendor\":\"linkerd\",\"source\":\"linkerd\",\"linkerd\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseLogPointJson",
+  "line": "{\"event_id\":\"LPT-\",\"logpoint_version\":\"v1\",\"norm_id\":\"v1\",\"repo\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseLogicGateB204Syslog",
+  "line": "2026-08-01T10:00:00 host1 LogicGate logicgate workflow_id= form_id= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseLogstashJsonB147",
+  "line": "{\"vendor\":\"logstash\",\"logstash\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseLogzIoSyslog",
+  "line": "2026-08-01T10:00:00 host1 Logz.io logzio severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseLookoutMTDExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 lookout_mtd_ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseLookoutMobileSyslog",
+  "line": "2026-08-01T10:00:00 host1 Lookout lookout device_guid= protection_enabled= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseLunaHSMSyslog",
+  "line": "2026-08-01T10:00:00 host1 LunaHSM luna-hsm severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMLSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 MLSecurity ml-security-inc MLSecInc severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMalwarebytesExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 malwarebytes severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMandiantAdvJson",
+  "line": "{\"source\":\"mandiant-advantage\",\"mandiant\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseMandiantThreatIntelExtSyslog",
+  "line": "Mandiant severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMcAfeeDamB181Json",
+  "line": "{\"source\":\"mcafee-dam\",\"mcafee_dam\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseMcAfeeDlpExtJson",
+  "line": "{\"source\":\"mcafee-dlp\",\"mcafee_dlp\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseMeditechJson",
+  "line": "{\"vendor\":\"meditech\",\"meditech\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseMemProComaeSyslog",
+  "line": "2026-08-01T10:00:00 host1 Comae MemProComae MagnetComae severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMemoryzeSyslog",
+  "line": "2026-08-01T10:00:00 host1 Memoryze FireEyeMemoryze memoryze severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMenAndMiceSyslog",
+  "line": "2026-08-01T10:00:00 host1 menandmice severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMenloJson",
+  "line": "{\"vendor\":\"menlo\",\"source\":\"menlo-security\",\"menlo\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseMenloSecurityB258Syslog",
+  "line": "2026-08-01T10:00:00 host1 MENLO_SEC_EXT severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMerkleScienceSyslog",
+  "line": "2026-08-01T10:00:00 host1 merkle severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMetricStreamB204Syslog",
+  "line": "2026-08-01T10:00:00 host1 MetricStream metricstream risk_id= compliance_id= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMicrosoftDefenderCloudAppsSyslog",
+  "line": "2026-08-01T10:00:00 host1 defender.*cloud mcas MCAS policy_name= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMicrosoftEntraIdGovSyslog",
+  "line": "2026-08-01T10:00:00 host1 entra Entra access_review= entitlement_mgmt= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMicrosoftGraphAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 MSGRAPH_AUDIT severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMicrosoftIntuneB215Syslog",
+  "line": "2026-08-01T10:00:00 host1 Intune intune ms_intune_device_id severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMicrosoftSentinelDetectSyslog",
+  "line": "2026-08-01T10:00:00 host1 MicrosoftSentinelDetect Microsoft Sentinel Detect severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMicrosoftSentinelXDRSyslog",
+  "line": "2026-08-01T10:00:00 host1 MicrosoftSentinelXDR severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMicrosoftThreatModelingToolSyslog",
+  "line": "2026-08-01T10:00:00 host1 ms-threat-modeling microsoft-tmt severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMilestoneXprotectJson",
+  "line": "{\"source\":\"milestone-xprotect\",\"milestone\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseMilestoneXprotectSyslog",
+  "line": "2026-08-01T10:00:00 host1 milestone xprotect severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMinIOAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 MinIO minio severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMindflowSyslog",
+  "line": "2026-08-01T10:00:00 host1 Mindflow severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMinervaLabsSyslog",
+  "line": "2026-08-01T10:00:00 host1 minerva threat severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMirantisSyslog",
+  "line": "2026-08-01T10:00:00 host1 MirantisContainerCloud mirantis_mcc severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMissionSecureSyslog",
+  "line": "2026-08-01T10:00:00 host1 MissionSecure Mission-Secure MSiPlatform severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMitigaSyslog",
+  "line": "2026-08-01T10:00:00 host1 Mitiga mitiga-cdr severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMobileIronB203Syslog",
+  "line": "2026-08-01T10:00:00 host1 MobileIron mobileiron device_space= policy_violation= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseModelScanJson",
+  "line": "{\"vendor\":\"modelscan\",\"source\":\"modelscan\",\"modelscan\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseModelScanSyslog",
+  "line": "2026-08-01T10:00:00 host1 modelscan model severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMongoDbAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 mongodb_audit_ext mongodb-extended severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMorphisecExtJson",
+  "line": "{\"source\":\"morphisec\",\"morphisec\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseMssqlAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 mssql_audit_ext sqlserver-extended severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMuleSoftB221Syslog",
+  "line": "2026-08-01T10:00:00 host1 mulesoft MuleSoft anypoint severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseMysqlEnterpriseAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 mysql_enterprise_audit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseNAKIVOBackupSyslog",
+  "line": "2026-08-01T10:00:00 host1 nakivo-backup nakivo severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseNERCCIPAuditorSyslog",
+  "line": "2026-08-01T10:00:00 host1 NERC-CIP NERCCIP severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseNIS2AuditorSyslog",
+  "line": "2026-08-01T10:00:00 host1 NIS2 NIS-2 severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseNShieldExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 nShield entrust-nshield severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseNatsJson",
+  "line": "{\"vendor\":\"nats\",\"source\":\"nats\",\"nats\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseNcrJson",
+  "line": "{\"source\":\"ncr\",\"ncr\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseNcrSyslog",
+  "line": "2026-08-01T10:00:00 host1 ncr pos severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseNetAppOntapExtJson",
+  "line": "{\"source\":\"netapp-ontap-ext\",\"ontap_ext\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseNetCrunchJson",
+  "line": "{\"netcrunch_version\":\"v1\",\"node\":\"v1\",\"state\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseNetflowB169Json",
+  "line": "{\"source\":\"netflow\",\"netflow\":\"v1\",\"flow_records\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseNetflowB169Syslog",
+  "line": "2026-08-01T10:00:00 host1 netflow flow severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseNetscoutInfiniStreamNGSyslog",
+  "line": "2026-08-01T10:00:00 host1 InfiniStreamNG ISNG severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseNetskopeB148Json",
+  "line": "{\"vendor\":\"netskope-ztna\",\"netskope_ztna\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseNetskopesDlpSyslog",
+  "line": "2026-08-01T10:00:00 host1 netskope Netskope dlp_profile= app_session_id= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseNetskopesDlpJson",
+  "line": "{\"source\":\"netskope-dlp\",\"netskope_dlp\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseNewRelicExtJson",
+  "line": "{\"vendor\":\"newrelic\",\"newrelic\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseNewRelicLogsSyslog",
+  "line": "2026-08-01T10:00:00 host1 NewRelicLogs newrelic-logs severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseNewRelicVulnMgmtSyslog",
+  "line": "2026-08-01T10:00:00 host1 NewRelicVulnMgmt New Relic Vulnerability Management severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseNiagaraNetworksSyslog",
+  "line": "2026-08-01T10:00:00 host1 Niagara severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseNiceActimizeJson",
+  "line": "{\"vendor\":\"nice-actimize\",\"nice_actimize\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseNightfallB227Syslog",
+  "line": "2026-08-01T10:00:00 host1 nightfall Nightfall severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseNightfallJsonB142",
+  "line": "{\"vendor\":\"nightfall\",\"nightfall\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseNistPqcSyslog",
+  "line": "2026-08-01T10:00:00 host1 NistPqc NIST-PQC PQC-Audit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseNokiaNetActJson",
+  "line": "{\"source\":\"nokia\",\"nokia_netact\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseNokiaNetActSyslog",
+  "line": "2026-08-01T10:00:00 host1 nokia netact severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseNonameJson",
+  "line": "{\"vendor\":\"noname\",\"noname\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseNonameSecuritySyslog",
+  "line": "NonameSecurity severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseNotaryV2Syslog",
+  "line": "2026-08-01T10:00:00 host1 NotaryV2 notary_v2 notation severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseNozomiVantageSyslog",
+  "line": "2026-08-01T10:00:00 host1 NozomiAssetIntel Nozomi Asset Intelligence severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseNuanceJson",
+  "line": "{\"vendor\":\"nuance\",\"nuance\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseNuixJson",
+  "line": "{\"source\":\"nuix\",\"nuix\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseNuixSyslog",
+  "line": "2026-08-01T10:00:00 host1 nuix case severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseNvdFeedSyslog",
+  "line": "2026-08-01T10:00:00 host1 nvd cve severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOPAConftestSyslog",
+  "line": "2026-08-01T10:00:00 host1 conftest OPAConftest severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOWASPThreatDragonSyslog",
+  "line": "2026-08-01T10:00:00 host1 threat-dragon owasp-td severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOauthTokenSyslog",
+  "line": "2026-08-01T10:00:00 host1 oauth_token_audit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseObserveItJson",
+  "line": "{\"source\":\"observe-it\",\"observeit\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseObserviumJson",
+  "line": "{\"observium_version\":\"v1\",\"device\":\"v1\",\"state\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseOidcTokenSyslog",
+  "line": "2026-08-01T10:00:00 host1 oidc_token_audit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseKnowBe4Json",
+  "line": "{\"eventType\":\"v1\",\"actor\":\"v1\",\"risk_score\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseOktaB201Syslog",
+  "line": "2026-08-01T10:00:00 host1 okta Okta policy_id= risk_score= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOktaWorkflowsSyslog",
+  "line": "2026-08-01T10:00:00 host1 OktaWorkflows okta_workflows workflows.okta.com severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOktaWorkforceB331Syslog",
+  "line": "2026-08-01T10:00:00 host1 OktaWorkforceExt severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOmadaIdentitySuiteSyslog",
+  "line": "2026-08-01T10:00:00 host1 Omada severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOneDriveSyslog",
+  "line": "2026-08-01T10:00:00 host1 onedrive_for_business_ext onedrive-extended severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOneLoginB201Syslog",
+  "line": "2026-08-01T10:00:00 host1 OneLogin onelogin risk_score= policy_id= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOneTrustDSARSyslog",
+  "line": "OneTrust severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOneTrustExtJson",
+  "line": "{\"source\":\"onetrust\",\"onetrust\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseOortIdentitySyslog",
+  "line": "2026-08-01T10:00:00 host1 OortIdentity severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOpenBugBountySyslog",
+  "line": "2026-08-01T10:00:00 host1 OpenBugBounty open-bug-bounty severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOpenPolicyAgentContainerSyslog",
+  "line": "2026-08-01T10:00:00 host1 OPA OpenPolicyAgent opa_container severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOpenServiceMeshSyslog",
+  "line": "2026-08-01T10:00:00 host1 OpenServiceMesh osm-controller severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOpenShiftAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 OpenShiftAuditExt openshift_audit_ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOpenSourceSIEMFedSyslog",
+  "line": "OpenSourceSIEMFed severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOpenTelemetryCollectorSyslog",
+  "line": "2026-08-01T10:00:00 host1 otel-collector OTEL-COLLECTOR opentelemetry severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOpswatIndustrialSyslog",
+  "line": "2026-08-01T10:00:00 host1 OpswatIndustrial OPSWAT-Industrial OpswatNeuralyzer severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOracleAuditVaultJson",
+  "line": "{\"source\":\"avdf\",\"oracle_audit_vault\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseOracleCloudActivitySyslog",
+  "line": "2026-08-01T10:00:00 host1 OracleCloudActivity severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOracleCloudAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 ORACLE_CLOUD_AUDIT severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOracleCloudComplianceSyslog",
+  "line": "2026-08-01T10:00:00 host1 OCICompliance OracleCompliance oci-compliance severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOracleCloudIamSyslog",
+  "line": "2026-08-01T10:00:00 host1 OCI IAM severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOracleDbVaultSyslog",
+  "line": "2026-08-01T10:00:00 host1 oracle_db_vault dbvault severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOracleHcmSyslog",
+  "line": "2026-08-01T10:00:00 host1 oracle_hcm OracleHCM oracle.*hcm severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOrcaB196Syslog",
+  "line": "2026-08-01T10:00:00 host1 orca cwpp severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOrcaB216Syslog",
+  "line": "orca severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOrcaExtJson",
+  "line": "{\"orca_alert_id\":\"v1\",\"orca_score\":\"v1\",\"orca_finding_type\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseOsiSoftPiJson",
+  "line": "{\"vendor\":\"osisoft\",\"osisoft\":\"v1\",\"pi_server\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseOtorioRam2Syslog",
+  "line": "2026-08-01T10:00:00 host1 OtorioRam2 Otorio-RAM2 OtorioOTSec severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseOwlCyberDefenseSyslog",
+  "line": "2026-08-01T10:00:00 host1 OwlCyberDefense Owl-Cyber-Defense OwlDataDiode severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parsePalantirJson",
+  "line": "{\"vendor\":\"palantir\",\"palantir\":\"v1\"}"
+ },
+ {
+  "label": "gen-parsePaloAltoAnalyticsSyslog",
+  "line": "2026-08-01T10:00:00 host1 paloalto-analytics PA-ANALYTICS panw-analytics severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parsePaloPqcJson",
+  "line": "{\"vendor\":\"palo-pqc\",\"source\":\"paloalto-pqc\",\"palo_pqc\":\"v1\"}"
+ },
+ {
+  "label": "gen-parsePaloPqcSyslog",
+  "line": "2026-08-01T10:00:00 host1 palo-pqc paloalto quantum severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parsePanoraysSyslog",
+  "line": "2026-08-01T10:00:00 host1 panorays vendor severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parsePenteraB317Syslog",
+  "line": "2026-08-01T10:00:00 host1 PenteraAutomated pentera-automated severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parsePermisoSyslog",
+  "line": "2026-08-01T10:00:00 host1 Permiso permiso_identity severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parsePingDaVinciSyslog",
+  "line": "2026-08-01T10:00:00 host1 DaVinci severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parsePlasoSyslog",
+  "line": "2026-08-01T10:00:00 host1 Plaso log2timeline severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parsePolarisSyslog",
+  "line": "2026-08-01T10:00:00 host1 polaris check severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parsePolymerDlpSyslog",
+  "line": "2026-08-01T10:00:00 host1 polymer Polymer polymer_dlp severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parsePostgresqlAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 pgaudit_ext postgresql_audit_extended severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parsePradeoMobileSyslog",
+  "line": "2026-08-01T10:00:00 host1 pradeo severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parsePrismaCloudB216Syslog",
+  "line": "2026-08-01T10:00:00 host1 prismacloud PrismaCloud prisma_cloud severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parsePrismaCloudB231Syslog",
+  "line": "PrismaCSPM severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parsePrismaSdwanJson",
+  "line": "{\"vendor\":\"cloudgenix\"}"
+ },
+ {
+  "label": "gen-parsePrivitarJson",
+  "line": "{\"source\":\"privitar\",\"privitar\":\"v1\"}"
+ },
+ {
+  "label": "gen-parsePrivitarSyslog",
+  "line": "2026-08-01T10:00:00 host1 privitar privacy severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parsePrivyaAISyslog",
+  "line": "2026-08-01T10:00:00 host1 Privya privya-ai severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parsePromptSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 prompt-security promptsec severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseProofpointB233Syslog",
+  "line": "2026-08-01T10:00:00 host1 ProofpointESSEG proofpoint_esseg proofpoint.com/esseg severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseProofpointEmailExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 ProofpointEmailExt severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseProofpointSaJson",
+  "line": "{\"vendor\":\"proofpoint\",\"product\":\"security_awareness\",\"proofpoint_sa\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseProsperOpsSyslog",
+  "line": "2026-08-01T10:00:00 host1 ProsperOps severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseProtectAISyslog",
+  "line": "ProtectAI severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseProtectAiJson",
+  "line": "{\"vendor\":\"protect-ai\",\"source\":\"protect-ai\",\"protect_ai\":\"v1\"}"
+ },
+ {
+  "label": "gen-parsePulsarJson",
+  "line": "{\"vendor\":\"pulsar\",\"source\":\"pulsar\",\"pulsar\":\"v1\"}"
+ },
+ {
+  "label": "gen-parsePulsePolicyJson",
+  "line": "{\"source\":\"pulse-policy-secure\",\"pulse\":\"v1\"}"
+ },
+ {
+  "label": "gen-parsePulumiJson",
+  "line": "{\"source\":\"pulumi\",\"pulumi\":\"v1\"}"
+ },
+ {
+  "label": "gen-parsePulumiSyslog",
+  "line": "2026-08-01T10:00:00 host1 pulumi stack severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parsePureStorageSyslog",
+  "line": "2026-08-01T10:00:00 host1 PureStorage severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parsePureStorageJson",
+  "line": "{\"source\":\"purestorage\",\"pure_storage\":\"v1\"}"
+ },
+ {
+  "label": "gen-parsePurviewDLPSyslog",
+  "line": "2026-08-01T10:00:00 host1 PurviewDLP MicrosoftPurview severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parsePushSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 PushSecurity push_security severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseQuestActiveRolesSyslog",
+  "line": "2026-08-01T10:00:00 host1 QuestActiveRoles ARSExt severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseQuestTPAMSyslog",
+  "line": "2026-08-01T10:00:00 host1 QuestTPAM Quest-TPAM severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseQuintessenceLabsExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 qlabs-ext quintessencelabs-ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseQuorumSyslog",
+  "line": "2026-08-01T10:00:00 host1 ConsenSysQuorum Quorum-ConsenSys GoQuorum severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseR3CordaSyslog",
+  "line": "2026-08-01T10:00:00 host1 R3Corda R3-Corda CordaNode severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseRabbitMqJson",
+  "line": "{\"vendor\":\"rabbitmq\",\"source\":\"rabbitmq\",\"rabbitmq\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseRacfExtJson",
+  "line": "{\"source\":\"racf-ext\",\"racf_ext\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseRacfExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 racf userid severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseRadwareDefenseProB205Syslog",
+  "line": "2026-08-01T10:00:00 host1 Radware radware DefensePro attack_id= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseRadwareJson",
+  "line": "{\"source\":\"radware\",\"radware\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseRancherAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 RancherAuditExt rancher_audit_ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTenableOTJson",
+  "line": "{\"vendor\":\"rapid7\",\"source\":\"rapid7-insightidr\",\"ingested_at\":\"v1\",\"rapid7\":\"v1\",\"insightidr\":\"v1\",\"user\":\"v1\",\"source_ip\":\"203.0.113.5\",\"destination_ip\":\"203.0.113.5\",\"asset\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseRapid7InsightOpsSyslog",
+  "line": "2026-08-01T10:00:00 host1 insightops InsightOps rapid7.*ops severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseRapid7KomandSyslog",
+  "line": "2026-08-01T10:00:00 host1 Rapid7Komand Komand severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseReaQtaExtJson",
+  "line": "{\"source\":\"reaqta\",\"reaqta\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseReaQtaExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 reaqta event severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseRecordedFutureDigitalSyslog",
+  "line": "2026-08-01T10:00:00 host1 RecordedFuture recorded_future rf_digital_risk severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseRecordedFutureExtJson",
+  "line": "{\"source\":\"recorded-future\",\"recorded_future\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseRedHatSatelliteSyslog",
+  "line": "2026-08-01T10:00:00 host1 redhat-satellite rhsatellite severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseRedshiftExtJson",
+  "line": "{\"vendor\":\"redshift\",\"redshift\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseRekallSyslog",
+  "line": "2026-08-01T10:00:00 host1 Rekall rekall-forensic rekall severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseRelativityJson",
+  "line": "{\"source\":\"relativity\",\"relativity\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseRelativitySyslog",
+  "line": "2026-08-01T10:00:00 host1 relativity matter severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseResilienceSyslog",
+  "line": "2026-08-01T10:00:00 host1 ResilienceInsurance resilience-insurance ResilienceCyber severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseRfHuntSyslog",
+  "line": "2026-08-01T10:00:00 host1 recorded-future hunt severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseRiskifiedJson",
+  "line": "{\"vendor\":\"riskified\",\"riskified\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseRiskonnectSyslog",
+  "line": "2026-08-01T10:00:00 host1 Riskonnect riskonnect claim_id= risk_event= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseRobustIntelJson",
+  "line": "{\"vendor\":\"robust-intelligence\",\"source\":\"robust-intel\",\"robust_intelligence\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseRubrikAirGapSyslog",
+  "line": "2026-08-01T10:00:00 host1 RubrikAirGap severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseRubrikExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 rubrik cluster severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseRubrikJson",
+  "line": "{\"vendor\":\"rubrik\",\"rubrik\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseRuckusExtJson",
+  "line": "{\"vendor\":\"ruckus\",\"ruckus\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSDElementsSyslog",
+  "line": "2026-08-01T10:00:00 host1 sd-elements sdelements security-compass severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSailPointIdentityIQSyslog",
+  "line": "2026-08-01T10:00:00 host1 IdentityIQ severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSailPointIdentityNowSyslog",
+  "line": "2026-08-01T10:00:00 host1 IdentityNow severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSalesforceShieldSyslog",
+  "line": "2026-08-01T10:00:00 host1 SFDC_SHIELD severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSaltSecurityB287Syslog",
+  "line": "2026-08-01T10:00:00 host1 SaltSecurity salt_security severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSaltSecurityJson",
+  "line": "{\"vendor\":\"salt-security\",\"salt_security\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSamlSyslog",
+  "line": "2026-08-01T10:00:00 host1 saml_audit_ext saml-extended severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSapSuccessFactorsSyslog",
+  "line": "2026-08-01T10:00:00 host1 successfactors SuccessFactors sap.*hcm severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSasFraudMgmtSyslog",
+  "line": "2026-08-01T10:00:00 host1 sas.*fraud SAS.*fraud sas_fraud severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSaviyntEICSyslog",
+  "line": "2026-08-01T10:00:00 host1 Saviynt EIC severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSaviyntPAMSyslog",
+  "line": "2026-08-01T10:00:00 host1 SaviyntPAM saviynt_pam severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSchneiderBmsJson",
+  "line": "{\"source\":\"schneider-bms\",\"schneider_bms\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSchneiderBmsSyslog",
+  "line": "2026-08-01T10:00:00 host1 schneider bms severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSchneiderElecSyslog",
+  "line": "2026-08-01T10:00:00 host1 schneider Schneider ecostruxure EcoStruxure severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSchneiderElecJson",
+  "line": "{\"source\":\"schneider-electric\",\"schneider_elec\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseScrutinizerJson",
+  "line": "{\"source\":\"scrutinizer\",\"scrutinizer\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseScrutinizerSyslog",
+  "line": "2026-08-01T10:00:00 host1 scrutinizer flow severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSecretDoubleOctopusSyslog",
+  "line": "2026-08-01T10:00:00 host1 octopus Octopus double_octopus severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSectigoJsonB144",
+  "line": "{\"vendor\":\"sectigo\",\"sectigo\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSecuritiAiJson",
+  "line": "{\"source\":\"securiti\",\"securiti\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSecuritiAiSyslog",
+  "line": "2026-08-01T10:00:00 host1 securiti consent severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSecuronixB202Syslog",
+  "line": "2026-08-01T10:00:00 host1 Securonix securonix violationname= threatname= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSecuronixUbaB207Syslog",
+  "line": "2026-08-01T10:00:00 host1 securonix Securonix spotter threatmodel= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSenhaseguaJson",
+  "line": "{\"vendor\":\"senhasegura\",\"senhasegura\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSentinelOneStorylineSyslog",
+  "line": "2026-08-01T10:00:00 host1 Storyline s1-storyline severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseServiceNowGRCB204Syslog",
+  "line": "2026-08-01T10:00:00 host1 ServiceNow servicenow control_id= audit_id= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseServiceNowSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 SNOW_SEC severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSharepointOnlineSyslog",
+  "line": "2026-08-01T10:00:00 host1 sharepoint_online_audit_ext sharepoint-extended severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseShodanAlertJson",
+  "line": "{\"vendor\":\"shodan\",\"source\":\"shodan\",\"shodan\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseShodanMonitorSyslog",
+  "line": "2026-08-01T10:00:00 host1 shodan Shodan severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseShuffleJson",
+  "line": "{\"source\":\"shuffle\",\"shuffle\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseShuffleSOARJson",
+  "line": "{\"workflow\":\"wf-\",\"shuffle_version\":\"v1\",\"execution_id\":\"v1\",\"action\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSiemensDesigoJson",
+  "line": "{\"source\":\"siemens-desigo\",\"desigo\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSiemensDesigoSyslog",
+  "line": "2026-08-01T10:00:00 host1 desigo cc severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSiemensEnergyJson",
+  "line": "{\"source\":\"siemens-energy\",\"siemens_energy\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSiemensSinecSyslog",
+  "line": "2026-08-01T10:00:00 host1 SINEC sinec siemens_nms severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSignalSciJson",
+  "line": "{\"vendor\":\"signal-sciences\",\"source\":\"sigsci\",\"sigsci\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSigstoreCosignSyslog",
+  "line": "cosign severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSigstoreJson",
+  "line": "{\"vendor\":\"sigstore\",\"source\":\"sigstore\",\"sigstore\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSilverfortB339Syslog",
+  "line": "2026-08-01T10:00:00 host1 SilverfortB339 severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSkyhighSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 skyhigh Skyhigh severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSlackEnterpriseAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 SLACK_ENT_AUDIT severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSlsaJson",
+  "line": "{\"vendor\":\"slsa\",\"source\":\"slsa\",\"slsa\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSnowflakeAccessHistorySyslog",
+  "line": "2026-08-01T10:00:00 host1 snowflake_access_history_ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSnowflakeExtJson",
+  "line": "{\"vendor\":\"snowflake\",\"snowflake\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSnowflakeSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 SNOWFLAKE_SEC severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSnykCodeB316Syslog",
+  "line": "SnykCode severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSnykContainerJson",
+  "line": "{\"product\":\"Snyk-Container-Image\",\"scanner\":\"snyk-container\",\"snyk_container\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSnykIacJson",
+  "line": "{\"snyk_iac\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSnykIacSyslog",
+  "line": "2026-08-01T10:00:00 host1 snyk iac severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseWizExtJson",
+  "line": "{\"vendor\":\"snyk\",\"snyk\":\"v1\",\"issueId\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSoftwareHouseJson",
+  "line": "{\"source\":\"ccure\",\"software_house\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSoftwareHouseSyslog",
+  "line": "2026-08-01T10:00:00 host1 software-house CCURE severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSonarQubeB316Syslog",
+  "line": "2026-08-01T10:00:00 host1 SonarQube sonarqube severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSonatypeNexusSyslog",
+  "line": "2026-08-01T10:00:00 host1 SonatypeNexus nexus-repository severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSpannerAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 spanner_audit gcp_spanner severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSperaIdentitySyslog",
+  "line": "2026-08-01T10:00:00 host1 Spera spera_identity severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSphincsPlusSyslog",
+  "line": "2026-08-01T10:00:00 host1 SphincsPlus SPHINCS+ SPHINCS-PLUS severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSplunkNotableJson",
+  "line": "{\"notable\":\"v1\",\"severity\":\"v1\",\"risk_score\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSpotIoSyslog",
+  "line": "2026-08-01T10:00:00 host1 Spot.io Spotinst severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSqreenJson",
+  "line": "{\"vendor\":\"sqreen\",\"source\":\"sqreen\",\"sqreen\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSqreenSyslog",
+  "line": "2026-08-01T10:00:00 host1 sqreen attack severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSquareJson",
+  "line": "{\"source\":\"square\",\"square\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSquareSyslog",
+  "line": "2026-08-01T10:00:00 host1 square payment severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSshBastionJson",
+  "line": "{\"source\":\"ssh-bastion\",\"ssh_bastion\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSshBastionSyslog",
+  "line": "2026-08-01T10:00:00 host1 bastion ssh severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseStackRoxB210Syslog",
+  "line": "2026-08-01T10:00:00 host1 stackrox StackRox rhacs deployment_id= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseStamusSyslog",
+  "line": "2026-08-01T10:00:00 host1 Stamus stamus-networks severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseStarlinkJson",
+  "line": "{\"source\":\"starlink\",\"starlink\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseStarlinkSyslog",
+  "line": "2026-08-01T10:00:00 host1 starlink satellite severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSteadybitSyslog",
+  "line": "2026-08-01T10:00:00 host1 Steadybit steadybit experiment_key= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSteamGuardJson",
+  "line": "{\"source\":\"steam\",\"steam_guard\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSteamGuardSyslog",
+  "line": "2026-08-01T10:00:00 host1 steam guard severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseStreamSyslog",
+  "line": "2026-08-01T10:00:00 host1 StreamSecurity stream-security StreamSec severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSumoLogicLogsExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 SumoLogicAppObs Sumo Logic Application Observability severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSurfSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 SURF_SECURITY severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSuricataIDSAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 SuricataIDS suricata-audit Suricata Audit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSweetITDRSyslog",
+  "line": "2026-08-01T10:00:00 host1 SweetITDR Sweet Security sweet_itdr severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSweetSyslog",
+  "line": "2026-08-01T10:00:00 host1 SweetSecurity sweet-security SweetSec severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSwimLaneJson",
+  "line": "{\"case\":\"SWL-\",\"swimlane_version\":\"v1\",\"playbook\":\"v1\",\"app\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSwimlaneB219Syslog",
+  "line": "2026-08-01T10:00:00 host1 swimlane Swimlane severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSwimlaneSyslogJson",
+  "line": "{\"source\":\"swimlane\",\"swimlane\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSymantecDlpExtJson",
+  "line": "{\"source\":\"symantec-dlp\",\"symantec_dlp\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSymantecRbiJson",
+  "line": "{\"vendor\":\"symantec\",\"source\":\"symantec-rbi\",\"symantec\":\"v1\",\"rbi\":\"v1\",\"isolation\":\"v1\",\"browser_isolation\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSynackSyslog",
+  "line": "2026-08-01T10:00:00 host1 SynackBB synack-bb severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSynackBBSyslog",
+  "line": "SynackBB severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSynackPentestSyslog",
+  "line": "SynackPentest severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSysdigB146Json",
+  "line": "{\"vendor\":\"sysdig\",\"sysdig\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSysdigB196Syslog",
+  "line": "2026-08-01T10:00:00 host1 sysdig falco severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSysdigB216Syslog",
+  "line": "2026-08-01T10:00:00 host1 SysdigCloudNativeExt sysdig_cn_ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSysdigSecureB167Json",
+  "line": "{\"source\":\"sysdig-secure\",\"sysdig_secure\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseTRMLabsExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 trm-labs-ext trmlabs-ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTalonCyberSyslog",
+  "line": "2026-08-01T10:00:00 host1 TALON_CYBER severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTaniumExtJson",
+  "line": "{\"source\":\"tanium\",\"tanium\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseTanzuAuditSyslog",
+  "line": "TanzuAudit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTenableCloudSecSyslog",
+  "line": "2026-08-01T10:00:00 host1 TenableCS tenable_cloud tenable.cs severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTenableLuminSyslog",
+  "line": "2026-08-01T10:00:00 host1 TenableLumin Tenable Lumin Lumin severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTenableNessusOtSyslog",
+  "line": "NessusOT severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTenableOTB252Syslog",
+  "line": "2026-08-01T10:00:00 host1 TenableOTAssetMgmt Tenable OT Asset severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTenableSCB230Syslog",
+  "line": "2026-08-01T10:00:00 host1 tenable Tenable SecurityCenter sc_ severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTeramindJson",
+  "line": "{\"source\":\"teramind\",\"teramind\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseTeramindSyslog",
+  "line": "2026-08-01T10:00:00 host1 teramind activity severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTerbiumLabsSyslog",
+  "line": "2026-08-01T10:00:00 host1 Terbium terbium matchlight severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTerraformCloudJson",
+  "line": "{\"source\":\"terraform-cloud\",\"terraform_cloud\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseTerraformCloudSyslog",
+  "line": "2026-08-01T10:00:00 host1 terraform cloud severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTerrascanSyslog",
+  "line": "2026-08-01T10:00:00 host1 terrascan violation severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTetragonB167Json",
+  "line": "{\"source\":\"tetragon\",\"tetragon\":\"v1\",\"process_exec\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseTetragonSyslog",
+  "line": "2026-08-01T10:00:00 host1 tetragon event severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseThalesPqcJson",
+  "line": "{\"vendor\":\"thales\",\"source\":\"thales-pqc\",\"thales\":\"v1\",\"pqc\":\"v1\",\"kyber\":\"v1\",\"dilithium\":\"v1\",\"quantum\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseThalesPqcSyslog",
+  "line": "2026-08-01T10:00:00 host1 thales pqc severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseThreatModelerSyslog",
+  "line": "2026-08-01T10:00:00 host1 threatmodeler threat-modeler severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseThreatQExtJson",
+  "line": "{\"source\":\"threatq\",\"threatq\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseTinesExtJson",
+  "line": "{\"product\":\"Tines\",\"vendor\":\"Tines\",\"tines\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseTinesExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 Tines severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseToastPosJson",
+  "line": "{\"source\":\"toast-pos\",\"toast_pos\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseToastPosSyslog",
+  "line": "2026-08-01T10:00:00 host1 toast pos severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTopSecretSyslog",
+  "line": "2026-08-01T10:00:00 host1 CATopSecret severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTopSecretJson",
+  "line": "{\"source\":\"topsecret\",\"top_secret\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseTorqExtJson",
+  "line": "{\"product\":\"Torq\",\"vendor\":\"Torq\",\"torq\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseToshibaQKDExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 toshiba-qkd-ext tosh-qkd-ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTraceableAISyslog",
+  "line": "2026-08-01T10:00:00 host1 TraceableAI traceable_ai Traceable severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTraceableJson",
+  "line": "{\"vendor\":\"traceable\",\"traceable\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseTraceeSyslog",
+  "line": "2026-08-01T10:00:00 host1 tracee event severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTransUnionTruValidateSyslog",
+  "line": "2026-08-01T10:00:00 host1 truvalidate TruValidate transunion severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTrapXJson",
+  "line": "{\"vendor\":\"trapx\",\"trapx\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseTrendMicroIoTSyslog",
+  "line": "2026-08-01T10:00:00 host1 TREND_IOT severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTrendVisionOneTelemetrySyslog",
+  "line": "2026-08-01T10:00:00 host1 VisionOne trend-visionone-telemetry severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTrivyVulnSyslog",
+  "line": "TrivyVuln severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTrustArcDSRSyslog",
+  "line": "2026-08-01T10:00:00 host1 TrustArcDPIA TrustArc DPIA severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTrustArcJson",
+  "line": "{\"source\":\"trustarc\",\"trustarc\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseTrustArcSyslog",
+  "line": "2026-08-01T10:00:00 host1 trustarc consent severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTrustifiSyslog",
+  "line": "2026-08-01T10:00:00 host1 Trustifi severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTrustwaveDbJson",
+  "line": "{\"source\":\"trustwave-dbprotect\",\"trustwave_db\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseTrustwaveDbProtectSyslog",
+  "line": "dbprotect severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseTxOneNetworksSyslog",
+  "line": "2026-08-01T10:00:00 host1 TXOneNetworks TXOne-Networks TXOneEdgeIPS severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseUkgProSyslog",
+  "line": "2026-08-01T10:00:00 host1 ukg_pro UKGPro ukg.*pro kronos.*workforce severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseUniversalAssetTelemetrySyslog",
+  "line": "2026-08-01T10:00:00 host1 UniversalAssetTelemetry Universal Asset Telemetry severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseUpGuardSyslog",
+  "line": "2026-08-01T10:00:00 host1 upguard risk severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseUpstreamSyslog",
+  "line": "2026-08-01T10:00:00 host1 upstream vehicle severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseUtimacoSecurityServerSyslog",
+  "line": "2026-08-01T10:00:00 host1 Utimaco SecurityServer severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseVadeSecureB286Syslog",
+  "line": "2026-08-01T10:00:00 host1 VadeSecure vade_secure severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseVanguardJson",
+  "line": "{\"source\":\"riot-vanguard\",\"vanguard\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseVanguardSyslog",
+  "line": "2026-08-01T10:00:00 host1 vanguard anti-cheat severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseVantageSyslog",
+  "line": "2026-08-01T10:00:00 host1 VantageCloudCost vantage.sh severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseVaronisB227Syslog",
+  "line": "2026-08-01T10:00:00 host1 varonis Varonis severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseVaultExtJson",
+  "line": "{\"vendor\":\"vault\",\"vault\":\"v1\",\"lease_id\":\"v1\",\"auth_token\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseVectorDatadogSyslog",
+  "line": "vector-datadog severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseVeeamBackupVerifSyslog",
+  "line": "2026-08-01T10:00:00 host1 VeeamVerif severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseVeeamForAwsSyslog",
+  "line": "2026-08-01T10:00:00 host1 VeeamForAWS Veeam for AWS VeeamAWS severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseVeeamJson",
+  "line": "{\"vendor\":\"veeam\",\"veeam\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseVeloCloudJson",
+  "line": "{\"vendor\":\"velocloud\",\"velocloud\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseVelociraptorSyslog",
+  "line": "2026-08-01T10:00:00 host1 Velociraptor severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseVenafiJsonB144",
+  "line": "{\"vendor\":\"venafi\",\"venafi\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseVeriatoJson",
+  "line": "{\"source\":\"veriato\",\"veriato\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseVeriatoSyslog",
+  "line": "2026-08-01T10:00:00 host1 veriato user severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseVerifoneJson",
+  "line": "{\"source\":\"verifone\",\"verifone\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseVerifoneSyslog",
+  "line": "2026-08-01T10:00:00 host1 verifone terminal severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseVeritasEdiscJson",
+  "line": "{\"source\":\"veritas-ediscovery\",\"veritas_edisc\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseVeritasEdiscSyslog",
+  "line": "2026-08-01T10:00:00 host1 veritas ediscovery severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseVezaAuthorizationPlatformSyslog",
+  "line": "2026-08-01T10:00:00 host1 veza severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseViptelaJson",
+  "line": "{\"vendor\":\"cisco-sdwan\",\"viptela\":\"203.0.113.5\"}"
+ },
+ {
+  "label": "gen-parseViptelaSyslog",
+  "line": "viptela severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseVirtruSyslog",
+  "line": "2026-08-01T10:00:00 host1 Virtru severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseVirusTotalEnterpriseSyslog",
+  "line": "2026-08-01T10:00:00 host1 virustotal VirusTotal severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseVivaldiEnterpriseSyslog",
+  "line": "2026-08-01T10:00:00 host1 vivaldi_enterprise severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseVolDiffSyslog",
+  "line": "2026-08-01T10:00:00 host1 VolDiff voldiff vol-diff severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseVolatilitySyslog",
+  "line": "2026-08-01T10:00:00 host1 Volatility3 volatility3 vol3 severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseVulnDbSyslog",
+  "line": "2026-08-01T10:00:00 host1 vulndb vulnerability severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseVulnersSyslog",
+  "line": "2026-08-01T10:00:00 host1 vulners cve severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseWSUSSyslog",
+  "line": "2026-08-01T10:00:00 host1 wsus WindowsUpdateServices severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseWallarmSyslog",
+  "line": "2026-08-01T10:00:00 host1 Wallarm wallarm severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseWallixSessionSyslog",
+  "line": "2026-08-01T10:00:00 host1 Wallix WAB BastionAudit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseWallixJson",
+  "line": "{\"vendor\":\"wallix\",\"wallix\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseWallixSessionJson",
+  "line": "{\"wallix_session\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseWanderaJamfSyslog",
+  "line": "2026-08-01T10:00:00 host1 Wandera wandera Jamf Protect threat_category= severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseWasabiObjectStorageAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 Wasabi wasabisys severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseWhaleAlertSyslog",
+  "line": "2026-08-01T10:00:00 host1 whale_alert severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseWizB216Syslog",
+  "line": "2026-08-01T10:00:00 host1 wiz Wiz severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseWorkdayAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 WORKDAY_AUDIT severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseWorkdaySecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 workday Workday severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseWorkspaceONEB215Syslog",
+  "line": "WorkspaceONE severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseXForceExchangeExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 XForceExchange xforce-exchange severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseYesWeHackSyslog",
+  "line": "2026-08-01T10:00:00 host1 YesWeHackExt yeswehack-ext severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseYesWeHackB318Syslog",
+  "line": "YesWeHackExt severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseYokogawaCentumSyslog",
+  "line": "CENTUM severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseYokogawaJson",
+  "line": "{\"vendor\":\"yokogawa\",\"yokogawa\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseYokogawaOpreXSyslog",
+  "line": "2026-08-01T10:00:00 host1 yokogawa Yokogawa oprex OpreX severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseZOSAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 zOSAudit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseZSecureJson",
+  "line": "{\"source\":\"z-secure\",\"zsecure\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseZSecureSyslog",
+  "line": "2026-08-01T10:00:00 host1 zsecure severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseZeekBroAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 ZeekAudit BroAudit zeek-audit severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseZeroFoxB212Syslog",
+  "line": "2026-08-01T10:00:00 host1 ZeroFox zerofox zf_alert_id severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseZertoB139Json",
+  "line": "{\"vendor\":\"zerto\",\"zerto\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseZipkinSyslog",
+  "line": "2026-08-01T10:00:00 host1 Zipkin zipkin-server zipkin severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseZixEncryptSyslog",
+  "line": "2026-08-01T10:00:00 host1 ZixEncrypt Zix Encrypt severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseZlTechJson",
+  "line": "{\"source\":\"zltech\",\"zl_tech\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseZlTechSyslog",
+  "line": "2026-08-01T10:00:00 host1 zl-tech zltech archive severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseZosJson",
+  "line": "{\"source\":\"z/os\",\"zos\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseZosSyslog",
+  "line": "2026-08-01T10:00:00 host1 z/os saf severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseZscalerDlpJson",
+  "line": "{\"source\":\"zscaler-dlp\",\"zscaler_dlp\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseZscalerZpaJson",
+  "line": "{\"vendor\":\"zscaler-zpa\",\"zscaler_zpa\":\"v1\"}"
+ },
+ {
+  "label": "gen-phishtank",
+  "line": "{\"url\":\"v1\",\"submission_time\":\"2026-08-01T10:00:00Z\",\"phish_detail_url\":\"v1\",\"urlhaus_reference\":\"v1\",\"verified\":\"v1\"}"
+ },
+ {
+  "label": "gen-postgresql-audit",
+  "line": "2026-08-01T10:00:00 host1 postgres AUDIT: SESSION AUDIT: severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-postgresql-audit-json",
+  "line": "{\"type\":\"SESSION\",\"subtype\":\"v1\",\"role\":\"v1\",\"statement\":\"v1\",\"session_line_num\":\"v1\"}"
+ },
+ {
+  "label": "gen-prisma-cloud",
+  "line": "{\"alertRuleId\":\"v1\",\"resourceType\":\"v1\",\"severity\":\"v1\",\"status\":\"v1\",\"accountId\":\"v1\"}"
+ },
+ {
+  "label": "gen-proofpoint-tap",
+  "line": "{\"GUID\":\"v1\",\"classification\":\"v1\",\"recipients\":\"203.0.113.5\",\"severity\":\"v1\",\"scoreThreshold\":\"v1\"}"
+ },
+ {
+  "label": "gen-rapid7",
+  "line": "{\"vulnerabilityId\":\"v1\",\"ipAddress\":\"203.0.113.5\"}"
+ },
+ {
+  "label": "gen-rsa-auth-manager-json",
+  "line": "{\"user\":\"RSA-\",\"rsa_version\":\"v1\",\"auth_result\":\"v1\"}"
+ },
+ {
+  "label": "gen-rubrik",
+  "line": "{\"objectType\":\"v1\",\"eventType\":\"v1\",\"status\":\"v1\",\"eventId\":\"v1\",\"jobId\":\"v1\",\"objectName\":\"v1\"}"
+ },
+ {
+  "label": "gen-safebreach-json",
+  "line": "{\"test_name\":\"v1\",\"result\":\"v1\",\"tactic\":\"v1\",\"technique\":\"v1\",\"attack_surface\":\"v1\"}"
+ },
+ {
+  "label": "gen-selinux-avc",
+  "line": "2026-08-01T10:00:00 host1 type=AVC avc: denied severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-parseSemgrepB138Json",
+  "line": "{\"check_id\":\"v1\",\"path\":\"v1\",\"extra\":\"v1\"}"
+ },
+ {
+  "label": "gen-siemplify-json",
+  "line": "{\"caseId\":\"v1\",\"case_id\":\"v1\",\"alertId\":\"v1\",\"severity\":\"v1\",\"status\":\"v1\",\"ruleName\":\"v1\",\"rule_name\":\"v1\",\"title\":\"v1\",\"displayId\":\"v1\"}"
+ },
+ {
+  "label": "gen-silverfort-json",
+  "line": "{\"resource\":\"v1\",\"risk_level\":\"v1\",\"user\":\"v1\",\"user_upn\":\"v1\",\"action\":\"v1\",\"policy_action\":\"v1\"}"
+ },
+ {
+  "label": "gen-snowflake",
+  "line": "{\"USER_NAME\":\"v1\",\"EVENT_TYPE\":\"v1\",\"IS_SUCCESS\":\"v1\",\"DIRECT_OBJECTS_ACCESSED\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSonatypeLifecycleJson",
+  "line": "{\"threatLevel\":\"number\",\"applicationId\":\"v1\",\"policyName\":\"v1\",\"stage\":\"v1\",\"componentName\":\"v1\"}"
+ },
+ {
+  "label": "gen-sophos-xg-json",
+  "line": "{\"type\":\"Event::Firewall\",\"date\":\"2026-08-01T10:00:00Z\"}"
+ },
+ {
+  "label": "gen-splunk-hec",
+  "line": "{\"event\":\"string\",\"sourcetype\":\"v1\",\"host\":\"v1\"}"
+ },
+ {
+  "label": "gen-sumo-infra",
+  "line": "{\"alertType\":\"v1\",\"name\":\"v1\",\"monitorType\":\"Metrics\"}"
+ },
+ {
+  "label": "gen-syft-json",
+  "line": "{\"sbom_format\":\"v1\",\"packages_count\":\"v1\",\"image\":\"v1\",\"syft_version\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseFalcoRuntimeJson",
+  "line": "{\"rule\":\"v1\",\"priority\":\"v1\",\"output\":\"v1\",\"hostname\":\"v1\",\"container\":\"v1\"}"
+ },
+ {
+  "label": "gen-tanium",
+  "line": "{\"computer_name\":\"v1\",\"event_type\":\"v1\",\"intel_type\":\"v1\",\"finding_type\":\"v1\",\"event_category\":\"v1\"}"
+ },
+ {
+  "label": "gen-thousandeyes",
+  "line": "{\"alertName\":\"v1\",\"severity\":\"v1\",\"type\":\"v1\",\"permalink\":\"v1\",\"agents\":\"v1\",\"testId\":\"v1\"}"
+ },
+ {
+  "label": "gen-threatlocker",
+  "line": "{\"type\":\"Blocked\",\"computer\":\"v1\",\"application\":\"v1\"}"
+ },
+ {
+  "label": "gen-threatq-json",
+  "line": "{\"score\":\"number\",\"type\":\"v1\",\"value\":\"v1\",\"status\":\"v1\",\"sources\":\"v1\",\"attributes\":\"v1\",\"related_incidents\":\"v1\"}"
+ },
+ {
+  "label": "gen-versa-networks-json",
+  "line": "{\"tenant\":\"v1\",\"site\":\"v1\",\"versa_version\":\"v1\",\"action\":\"v1\",\"src_ip\":\"203.0.113.5\",\"dst_ip\":\"203.0.113.5\"}"
+ },
+ {
+  "label": "gen-wiz",
+  "line": "{\"status\":\"IN_PROGRESS\",\"severity\":\"v1\",\"resource\":\"v1\",\"type\":\"v1\",\"control\":\"v1\"}"
+ },
+ {
+  "label": "gen-zabbix",
+  "line": "2026-08-01T10:00:00 host1 zabbix severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
+ },
+ {
+  "label": "gen-zabbix-json",
+  "line": "{\"triggerName\":\"v1\",\"hostName\":\"v1\",\"severity\":\"Disaster\"}"
+ },
+ {
+  "label": "gen-zscaler-zia",
+  "line": "{\"url\":\"v1\",\"action\":\"Allowed\",\"time\":\"2026-08-01T10:00:00Z\",\"user\":\"v1\",\"clientip\":\"203.0.113.5\",\"deviceName\":\"v1\"}"
+ },
+ {
+  "label": "gen-zscaler-zpa",
+  "line": "{\"SessionStatus\":\"v1\",\"User\":\"v1\",\"AppName\":\"v1\",\"ClientPublicIp\":\"203.0.113.5\",\"ZENCountry\":\"v1\"}"
  }
 ]
