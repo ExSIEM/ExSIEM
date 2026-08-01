@@ -1,0 +1,2474 @@
+[
+ {
+  "label": "gen-actimize-syslog",
+  "line": "2026-08-01T10:00:00 host1 actimize-server: account=ACT-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-acunetix",
+  "line": "2026-08-01T10:00:00 host1 acunetix: vulnerabilit user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-airflow-syslog",
+  "line": "2026-08-01T10:00:00 host1 airflow-scheduler: dag_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-akamai-etp-syslog",
+  "line": "2026-08-01T10:00:00 host1 akamai-etp: akamai_etp_alert=true user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-alertmanager",
+  "line": "2026-08-01T10:00:00 host1 alertmanager: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-alienvault",
+  "line": "2026-08-01T10:00:00 host1 alienvault: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-ambassador-syslog",
+  "line": "2026-08-01T10:00:00 host1 ambassador-edge: mapping=AMB-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-anyrun-syslog",
+  "line": "2026-08-01T10:00:00 host1 any-run: task_id=AR-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-apache-camel-syslog",
+  "line": "2026-08-01T10:00:00 host1 camel-route: route=CAM-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-apache-druid-syslog",
+  "line": "2026-08-01T10:00:00 host1 druid-broker: datasource=DRD-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parsePulsarSyslog",
+  "line": "2026-08-01T10:00:00 host1 pulsar-broker: topic=persistent://PPL-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-apigee-syslog",
+  "line": "2026-08-01T10:00:00 host1 apigee-edge: apiproxy=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-appgate-syslog",
+  "line": "2026-08-01T10:00:00 host1 appgate-controller: device_id=AG-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseArconSyslog",
+  "line": "2026-08-01T10:00:00 host1 arcon-pam: account=ARC-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-arctic-wolf-syslog",
+  "line": "2026-08-01T10:00:00 host1 arctic-wolf: observation_id=AW-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-argo-rollouts-syslog",
+  "line": "2026-08-01T10:00:00 host1 argo-rollouts-controller: argo_rollout_alert=true user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-armis",
+  "line": "2026-08-01T10:00:00 host1 armis: alert_title=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-artifactory",
+  "line": "2026-08-01T10:00:00 host1 ACCEPTED DOWNLOAD: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-asimily",
+  "line": "2026-08-01T10:00:00 host1 asimily: alert_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-attackiq",
+  "line": "2026-08-01T10:00:00 host1 attackiq: scenario=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-aws-api-gateway-syslog",
+  "line": "2026-08-01T10:00:00 host1 aws-apigw: requestId=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-azure-ad-syslog",
+  "line": "2026-08-01T10:00:00 host1 AzureAD: Sign-in user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-azure-apim-syslog",
+  "line": "2026-08-01T10:00:00 host1 azure-apim: subscription_key=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-azure-appgw",
+  "line": "2026-08-01T10:00:00 host1 ApplicationGateway: Firewall user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-backup-exec-syslog",
+  "line": "2026-08-01T10:00:00 host1 backup-exec: job_name=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-betterstack-syslog",
+  "line": "2026-08-01T10:00:00 host1 betterstack-ingest: source=BTK-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-betteruptime-syslog",
+  "line": "2026-08-01T10:00:00 host1 betteruptime-alert: monitor_id=BUT-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-bigfix",
+  "line": "2026-08-01T10:00:00 host1 bigfix: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-bluevoyant-syslog",
+  "line": "2026-08-01T10:00:00 host1 bluevoyant-io: incident_id=BV-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-bomgar",
+  "line": "2026-08-01T10:00:00 host1 bomgar: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-boundary",
+  "line": "2026-08-01T10:00:00 host1 boundary: event_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-brakeman-syslog",
+  "line": "2026-08-01T10:00:00 host1 brakeman-scanner: brakeman_alert=true user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-burpsuite",
+  "line": "2026-08-01T10:00:00 host1 burpsuite: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-camunda-bpm-syslog",
+  "line": "2026-08-01T10:00:00 host1 camunda-engine: process=CBP-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-chainguard-enforce-syslog",
+  "line": "2026-08-01T10:00:00 host1 chainguard-enforce: chainguard_alert=true user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-checkly-syslog",
+  "line": "2026-08-01T10:00:00 host1 checkly-runner: check_id=CHK-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCheckmarxSastSyslog",
+  "line": "2026-08-01T10:00:00 host1 checkmarx: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-chef-inspec",
+  "line": "2026-08-01T10:00:00 host1 inspec: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-cilium-syslog",
+  "line": "2026-08-01T10:00:00 host1 cilium-agent: policy=CIL-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-circleci",
+  "line": "2026-08-01T10:00:00 host1 circleci: workflow user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-cisco-aci",
+  "line": "2026-08-01T10:00:00 host1 ACI: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-cisco-dnac",
+  "line": "2026-08-01T10:00:00 host1 dnac: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-cisco-sna",
+  "line": "2026-08-01T10:00:00 host1 stealthwatch: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-cisco-umbrella-dns",
+  "line": "2026-08-01T10:00:00 host1 umbrella: verdict=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-cisco-wlc-syslog",
+  "line": "2026-08-01T10:00:00 host1 cisco-wlc: ap=CWL-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-citrix-gateway-syslog",
+  "line": "2026-08-01T10:00:00 host1 citrix-gateway: action=LOGIN_PASS user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-logrhythm",
+  "line": "2026-08-01T10:00:00 host1 clair-server: image=CLR-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-clickhouse-syslog",
+  "line": "2026-08-01T10:00:00 host1 clickhouse-server: clickhouse_alert=true user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-cloud-custodian-syslog",
+  "line": "2026-08-01T10:00:00 host1 cloud-custodian: violation=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-cloudflare-waf",
+  "line": "2026-08-01T10:00:00 host1 cloudflare: rule=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-cloudwatch",
+  "line": "2026-08-01T10:00:00 host1 CloudWatch: logStream user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-cockroachdb-syslog",
+  "line": "2026-08-01T10:00:00 host1 cockroachdb-node: node_id=CRDB-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-code42-incydr-syslog",
+  "line": "2026-08-01T10:00:00 host1 code42: event_id=C42-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-codeql-syslog",
+  "line": "2026-08-01T10:00:00 host1 codeql-runner: alert_id=CQL-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-cohere-syslog",
+  "line": "2026-08-01T10:00:00 host1 cohere-api-gateway: org_id=COH-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-cohesity",
+  "line": "2026-08-01T10:00:00 host1 cohesity: job_name=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-commvault",
+  "line": "2026-08-01T10:00:00 host1 commvault: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-conductor-syslog",
+  "line": "2026-08-01T10:00:00 host1 conductor-server: workflow=CDR-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-connectwise-siem-syslog",
+  "line": "2026-08-01T10:00:00 host1 connectwise-siem: alert_id=CW-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseConsulConnectSyslogB159",
+  "line": "2026-08-01T10:00:00 host1 consul-connect: service=CSL-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-xsoar",
+  "line": "2026-08-01T10:00:00 host1 cortex-xsoar: incident_id=XSOAR-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-cosign-syslog",
+  "line": "2026-08-01T10:00:00 host1 cosign-verify: signature_status=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-crossplane-syslog",
+  "line": "2026-08-01T10:00:00 host1 crossplane-rbac-manager: crossplane_alert=true user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-crowdstrike-falcon",
+  "line": "2026-08-01T10:00:00 host1 crowdstrike: event_simpleName=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-cybersixgill",
+  "line": "2026-08-01T10:00:00 host1 cybersixgill: alert_name=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-cyberx-syslog",
+  "line": "2026-08-01T10:00:00 host1 cyberx-server: asset=CXS-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-cymulate-syslog",
+  "line": "2026-08-01T10:00:00 host1 cymulate-bas: assessment_id=CYM-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-cyware-syslog",
+  "line": "2026-08-01T10:00:00 host1 cyware-soar: case_id=CW-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-d3-soar-syslog",
+  "line": "2026-08-01T10:00:00 host1 d3-soar: incident_id=D3-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-dagster-syslog",
+  "line": "2026-08-01T10:00:00 host1 dagster-daemon: run_id=DGS-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-datadog-agent",
+  "line": "2026-08-01T10:00:00 host1 datadog.agent: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseDataDomeSyslogB141",
+  "line": "2026-08-01T10:00:00 host1 datadome-server: endpoint=DDM-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-datasunrise-syslog",
+  "line": "2026-08-01T10:00:00 host1 datasunrise-db: session_id=DS-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-debezium-syslog",
+  "line": "2026-08-01T10:00:00 host1 debezium-engine: connector=DBZ-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-deepwatch-syslog",
+  "line": "2026-08-01T10:00:00 host1 deepwatch-io: event_id=DW-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-defender-iot-syslog",
+  "line": "2026-08-01T10:00:00 host1 defender.iot: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-denyall-waf-syslog",
+  "line": "2026-08-01T10:00:00 host1 denyall-waf: event_id=DA-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseDigitalGuardianSyslogB142",
+  "line": "2026-08-01T10:00:00 host1 digital-guardian: rule_name=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-docker-scout-syslog",
+  "line": "2026-08-01T10:00:00 host1 docker-scout: image=DST-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseDruvaSyslog",
+  "line": "2026-08-01T10:00:00 host1 druva-insync: event=BACKUP_ user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseDtexSyslog",
+  "line": "2026-08-01T10:00:00 host1 dtex-systems: event_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-duo-security-syslog",
+  "line": "2026-08-01T10:00:00 host1 duo-auth-proxy: user=DUO-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseDynatraceExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 dynatrace: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-elastic-endpoint",
+  "line": "2026-08-01T10:00:00 host1 elastic.endpoint: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-expel-syslog",
+  "line": "2026-08-01T10:00:00 host1 expel-io: investigation_id=EXP-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-f5-silverline-syslog",
+  "line": "2026-08-01T10:00:00 host1 f5-silverline: violation=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-falco-syslog",
+  "line": "2026-08-01T10:00:00 host1 falco-runtime: rule=FAL-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-featurespace-syslog",
+  "line": "2026-08-01T10:00:00 host1 featurespace-server: entity=FSP-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-flashpoint",
+  "line": "2026-08-01T10:00:00 host1 flashpoint: alert_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-vmware",
+  "line": "2026-08-01T10:00:00 host1 fleetdm-server: host_id=FDM-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-fluent-bit-syslog",
+  "line": "2026-08-01T10:00:00 host1 fluent-bit: name=output_ user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseFluentdSyslogB147",
+  "line": "2026-08-01T10:00:00 host1 fluentd: plugin_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-flux-cd-syslog",
+  "line": "2026-08-01T10:00:00 host1 flux-source-controller: flux_alert=true user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-forescout",
+  "line": "2026-08-01T10:00:00 host1 forescout: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-fortiproxy",
+  "line": "2026-08-01T10:00:00 host1 fortianalyzer: devid=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-forticlient-vpn-syslog",
+  "line": "2026-08-01T10:00:00 host1 forticlient-vpn: tunnel_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-fortiedr",
+  "line": "2026-08-01T10:00:00 host1 fortiedr: Classification=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-fortify-syslog",
+  "line": "2026-08-01T10:00:00 host1 fortify: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-fortinac",
+  "line": "2026-08-01T10:00:00 host1 fortinac: event_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-fortisandbox",
+  "line": "2026-08-01T10:00:00 host1 fortisandbox: verdict=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-fortisiem-alert",
+  "line": "2026-08-01T10:00:00 host1 fortisiem: incidentId=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-fortiweb-syslog",
+  "line": "2026-08-01T10:00:00 host1 fortiweb: main_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-freeradius-syslog",
+  "line": "2026-08-01T10:00:00 host1 freeradius-server: user=FRD-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-ftp",
+  "line": "2026-08-01T10:00:00 host1 vsftpd: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-fugue-cloud-syslog",
+  "line": "2026-08-01T10:00:00 host1 fugue-io: rule_id=FBP-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-gcp-audit-syslog",
+  "line": "2026-08-01T10:00:00 host1 protoPayload: methodName=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-ghas-syslog",
+  "line": "2026-08-01T10:00:00 host1 ghas-action: ghas_alert=true user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-gigamon-threatinsight-syslog",
+  "line": "2026-08-01T10:00:00 host1 gigamon-ti: detection_id=GIG-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-gitlab-syslog",
+  "line": "2026-08-01T10:00:00 host1 gitlab: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-glastopf-syslog",
+  "line": "2026-08-01T10:00:00 host1 glastopf: attack_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-gloo-gateway-syslog",
+  "line": "2026-08-01T10:00:00 host1 gloo-proxy: upstream=GLO-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-google-cloud-ids-syslog",
+  "line": "2026-08-01T10:00:00 host1 cloud.ids: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-gosec-syslog",
+  "line": "2026-08-01T10:00:00 host1 gosec-runner: gosec_alert=true user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-grafana",
+  "line": "2026-08-01T10:00:00 host1 grafana: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-gravwell-syslog",
+  "line": "2026-08-01T10:00:00 host1 gravwell-indexer: well=GRV-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-graylog-syslog",
+  "line": "2026-08-01T10:00:00 host1 graylog: message=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-guardduty-syslog",
+  "line": "2026-08-01T10:00:00 host1 guardduty: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-harness-cicd-syslog",
+  "line": "2026-08-01T10:00:00 host1 harness-cicd: pipeline_id=HRN-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-hexnode",
+  "line": "2026-08-01T10:00:00 host1 hexnode: action=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-horusec-syslog",
+  "line": "2026-08-01T10:00:00 host1 horusec-cli: horusec_alert=true user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-hpe-ilo",
+  "line": "2026-08-01T10:00:00 host1 ilo: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-hubble-syslog",
+  "line": "2026-08-01T10:00:00 host1 hubble-relay: flow_id=HBL-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-huggingface-syslog",
+  "line": "2026-08-01T10:00:00 host1 huggingface-inference: org_id=HF-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-hunters-ai-syslog",
+  "line": "2026-08-01T10:00:00 host1 hunters-ai: lead_id=HNT-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-hyperdx-syslog",
+  "line": "2026-08-01T10:00:00 host1 hyperdx-server: team=HDX-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseGuardiumExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 guardium: PolicyViolation user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-ibm-racf",
+  "line": "2026-08-01T10:00:00 host1 RACF: USER=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-ibm-resilient",
+  "line": "2026-08-01T10:00:00 host1 resilient: incident_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-idrac",
+  "line": "2026-08-01T10:00:00 host1 idrac: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-imperva-securesphere-syslog",
+  "line": "2026-08-01T10:00:00 host1 imperva-securesphere: sql_verb=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseInTotoSyslogB156",
+  "line": "2026-08-01T10:00:00 host1 in-toto-verify: layout=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-indegy-syslog",
+  "line": "2026-08-01T10:00:00 host1 indegy-server: device=IDG-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-insightappsec",
+  "line": "2026-08-01T10:00:00 host1 appsider: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-insightconnect",
+  "line": "2026-08-01T10:00:00 host1 insightconnect: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-instana-syslog",
+  "line": "2026-08-01T10:00:00 host1 instana-apm: error_rate=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-ironnet",
+  "line": "2026-08-01T10:00:00 host1 ironnet: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-jenkins",
+  "line": "2026-08-01T10:00:00 host1 hudson.: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-jfrog-xray",
+  "line": "2026-08-01T10:00:00 host1 jfrog: cve=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-jumio-syslog",
+  "line": "2026-08-01T10:00:00 host1 jumio-server: transaction=JUM-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-juniper-mist",
+  "line": "2026-08-01T10:00:00 host1 mist: site_name=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-kafka-connect-syslog",
+  "line": "2026-08-01T10:00:00 host1 kafka-connect: connector=KFC-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-kandji",
+  "line": "2026-08-01T10:00:00 host1 kandji: device_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseKubeHunterB194Syslog",
+  "line": "2026-08-01T10:00:00 host1 kube-hunter: vulnerability=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-kube-score-syslog",
+  "line": "2026-08-01T10:00:00 host1 kube-score: check=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-kubeflow-pipelines-syslog",
+  "line": "2026-08-01T10:00:00 host1 kubeflow-pipelines: run_id=KFP-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-kuma-syslog",
+  "line": "2026-08-01T10:00:00 host1 kuma-dp: policy=KUM-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseKyvernoB194Syslog",
+  "line": "2026-08-01T10:00:00 host1 kyverno-io: kind=ClusterPolicy user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-langsmith-syslog",
+  "line": "2026-08-01T10:00:00 host1 langsmith-server: run_id=LSM-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-librenms",
+  "line": "2026-08-01T10:00:00 host1 librenms: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseLogstashSyslogB147",
+  "line": "2026-08-01T10:00:00 host1 logstash-pipeline: pipeline.id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-lumu-networks-syslog",
+  "line": "2026-08-01T10:00:00 host1 lumu-networks: incident_id=LUMU-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-maas360-syslog",
+  "line": "2026-08-01T10:00:00 host1 maas360-server: device_id=M360-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-mandiant",
+  "line": "2026-08-01T10:00:00 host1 mandiant: alert_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-medigate-syslog",
+  "line": "2026-08-01T10:00:00 host1 medigate-server: device=MDG-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-meilisearch-syslog",
+  "line": "2026-08-01T10:00:00 host1 meilisearch-server: index=MEI-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-metasploit",
+  "line": "2026-08-01T10:00:00 host1 metasploit: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-microsoft-nps-syslog",
+  "line": "2026-08-01T10:00:00 host1 microsoft-nps: user=NPS-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-milvus-syslog",
+  "line": "2026-08-01T10:00:00 host1 milvus-server: collection=MLV-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-mimecast-syslog",
+  "line": "2026-08-01T10:00:00 host1 mimecast: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-mlflow-syslog",
+  "line": "2026-08-01T10:00:00 host1 mlflow-server: run_id=MLF-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-mobileiron-syslog",
+  "line": "2026-08-01T10:00:00 host1 mobileiron-core: device_id=MI-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-mongodb-syslog",
+  "line": "2026-08-01T10:00:00 host1 mongod: atype=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-morphisec",
+  "line": "2026-08-01T10:00:00 host1 morphisec: alert_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-mssql-extended-events",
+  "line": "2026-08-01T10:00:00 host1 sqlserver: event_name=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-mulesoft-gateway-syslog",
+  "line": "2026-08-01T10:00:00 host1 mulesoft-gw: policy=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseNatsSyslog",
+  "line": "2026-08-01T10:00:00 host1 nats-server: subject=NTS-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-netbackup",
+  "line": "2026-08-01T10:00:00 host1 netbackup: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-netbox",
+  "line": "2026-08-01T10:00:00 host1 netbox: action=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-netwrix",
+  "line": "2026-08-01T10:00:00 host1 netwrix: object_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-neuvector-syslog",
+  "line": "2026-08-01T10:00:00 host1 neuvector: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-nginx-plus-api-syslog",
+  "line": "2026-08-01T10:00:00 host1 nginx-plus-api: upstream=NPL-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-nifi-syslog",
+  "line": "2026-08-01T10:00:00 host1 apache-nifi: component.id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-nightfall-syslog",
+  "line": "2026-08-01T10:00:00 host1 nightfall-ai: finding_id=NF-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-nikto",
+  "line": "2026-08-01T10:00:00 host1 nikto: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-nomad",
+  "line": "2026-08-01T10:00:00 host1 nomad: EventType=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-notary-syslog",
+  "line": "2026-08-01T10:00:00 host1 notary-server: artifact=NTV-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-ntopng-syslog",
+  "line": "2026-08-01T10:00:00 host1 ntopng: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-nutanix",
+  "line": "2026-08-01T10:00:00 host1 nutanix: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseObserveItSyslog",
+  "line": "2026-08-01T10:00:00 host1 observeit-fortra: session_id=OIT-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-openai-api-syslog",
+  "line": "2026-08-01T10:00:00 host1 openai-api-gateway: org_id=OAI-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-opencanary-syslog",
+  "line": "2026-08-01T10:00:00 host1 opencanary: logtype=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-openobserve-syslog",
+  "line": "2026-08-01T10:00:00 host1 openobserve-server: org=OOB-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-openshift-syslog",
+  "line": "2026-08-01T10:00:00 host1 openshift-apiserver: openshift_alert=true user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-openssf-scorecard-syslog",
+  "line": "2026-08-01T10:00:00 host1 scorecard-server: repo=OSS-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-opentelemetry",
+  "line": "2026-08-01T10:00:00 host1 opentelemetry: traceId=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-openvas",
+  "line": "2026-08-01T10:00:00 host1 openvas: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-opsgenie-syslog",
+  "line": "2026-08-01T10:00:00 host1 opsgenie: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseOracleAuditVaultSyslog",
+  "line": "2026-08-01T10:00:00 host1 oracle-avdf: alert_name=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-oracle-db-audit",
+  "line": "2026-08-01T10:00:00 host1 ORACLE: AUDIT_TYPE=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-ordr-syslog",
+  "line": "2026-08-01T10:00:00 host1 ordr-server: device=ORD-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-ot-security-syslog",
+  "line": "2026-08-01T10:00:00 host1 claroty: alert user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-packer",
+  "line": "2026-08-01T10:00:00 host1 packer: Build user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-packetfence-syslog",
+  "line": "2026-08-01T10:00:00 host1 packetfence-server: mac=PFN-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseATTUSMSyslog",
+  "line": "2026-08-01T10:00:00 host1 att-usm: usm_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAWSCognitoSyslog",
+  "line": "2026-08-01T10:00:00 host1 aws-cognito: cognito_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAWSEKSSyslog",
+  "line": "2026-08-01T10:00:00 host1 aws-eks: eks_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAWSElastiCacheSyslog",
+  "line": "2026-08-01T10:00:00 host1 aws-elasticache: elasticache_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAWSGlueSyslog",
+  "line": "2026-08-01T10:00:00 host1 aws-glue: glue_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAWSIAMSyslog",
+  "line": "2026-08-01T10:00:00 host1 aws-iam: CreateAccessKey user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAWSKinesisSyslog",
+  "line": "2026-08-01T10:00:00 host1 aws-kinesis: kinesis_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAWSLambdaSyslog",
+  "line": "2026-08-01T10:00:00 host1 aws-lambda: lambda_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-trendmicro",
+  "line": "2026-08-01T10:00:00 host1 aws-rds-audit: rds_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseRedshiftExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 aws-redshift: redshift_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAWSRoute53ResolverSyslog",
+  "line": "2026-08-01T10:00:00 host1 aws.route53: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAWSS3Syslog",
+  "line": "2026-08-01T10:00:00 host1 aws-s3: bucket=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAWSSNSSyslog",
+  "line": "2026-08-01T10:00:00 host1 aws-sns: sns_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAWSSQSSyslog",
+  "line": "2026-08-01T10:00:00 host1 aws-sqs: sqs_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAWSSecretsManagerSyslog",
+  "line": "2026-08-01T10:00:00 host1 aws-secrets-manager: eventName=GetSecretValue user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAbnormalSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 abnormal-security: abnormal_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAbsoluteSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 absolute-security: DeviceFreeze user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAcronisSyslog",
+  "line": "2026-08-01T10:00:00 host1 acronis: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseActimizeSyslogB149",
+  "line": "2026-08-01T10:00:00 host1 actimize: alert user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseActiveMqSyslog",
+  "line": "2026-08-01T10:00:00 host1 activemq: broker user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAdaptiveShieldSyslog",
+  "line": "2026-08-01T10:00:00 host1 AdaptiveShield: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAgariEmailSyslog",
+  "line": "2026-08-01T10:00:00 host1 agari-email: agari_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAlertLogicSyslog",
+  "line": "2026-08-01T10:00:00 host1 alertlogic-collector: incident=ALI-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAnchoreEnterpriseExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 AnchoreEnterpriseExt: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAnchoreSyslogB146",
+  "line": "2026-08-01T10:00:00 host1 anchore: image user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAnomaliThreatStreamSyslog",
+  "line": "2026-08-01T10:00:00 host1 anomali: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseApigeeSyslog",
+  "line": "2026-08-01T10:00:00 host1 apigee: api user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAppDynamicsSyslog",
+  "line": "2026-08-01T10:00:00 host1 appdynamics: event user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAppMeshSyslog",
+  "line": "2026-08-01T10:00:00 host1 appmesh: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAppOmniSyslog",
+  "line": "2026-08-01T10:00:00 host1 AppOmni: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAppViewXSyslogB144",
+  "line": "2026-08-01T10:00:00 host1 appviewx: cert_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAquaSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 aqua-security: BlockedExec user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAquaSecuritySyslogB146",
+  "line": "2026-08-01T10:00:00 host1 aqua: container user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAquaWaveB196Syslog",
+  "line": "2026-08-01T10:00:00 host1 AquaTrivyExt: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseArcherGRCSyslog",
+  "line": "2026-08-01T10:00:00 host1 rsa-archer: archer_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseArea1EmailSyslog",
+  "line": "2026-08-01T10:00:00 host1 area1-security: area1_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseArmisPlatformSyslog",
+  "line": "2026-08-01T10:00:00 host1 armis-platform: armis_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAsanaSyslog",
+  "line": "2026-08-01T10:00:00 host1 asana-audit: asana_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAsteriskSyslog",
+  "line": "2026-08-01T10:00:00 host1 asterisk-pbx: asterisk_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAttivoSyslog",
+  "line": "2026-08-01T10:00:00 host1 attivo: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAudit2RbacSyslog",
+  "line": "2026-08-01T10:00:00 host1 audit2rbac: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAuthentic8Syslog",
+  "line": "2026-08-01T10:00:00 host1 authentic8: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAwakeSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 awake-security: awake_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAwsIamRolesAnywhereSyslog",
+  "line": "2026-08-01T10:00:00 host1 rolesanywhere: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAxoniusSyslog",
+  "line": "2026-08-01T10:00:00 host1 axonius-platform: axonius_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAzureBlobSyslog",
+  "line": "2026-08-01T10:00:00 host1 azure-blob: container=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAzureContainerRegistrySyslog",
+  "line": "2026-08-01T10:00:00 host1 azure-container-registry: acr_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAzureDevOpsSyslog",
+  "line": "2026-08-01T10:00:00 host1 azure-devops: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAzureEventHubSyslog",
+  "line": "2026-08-01T10:00:00 host1 azure-eventhub: eventhub_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAzureFuncSyslog",
+  "line": "2026-08-01T10:00:00 host1 azure-functions: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAzureMonitorSyslog",
+  "line": "2026-08-01T10:00:00 host1 azure-monitor: monitor_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAzureNSGFlowSyslog",
+  "line": "2026-08-01T10:00:00 host1 azure-nsg: resourceGroup=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAzureStorageSyslog",
+  "line": "2026-08-01T10:00:00 host1 azure-storage-audit: storage_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseAzureWorkloadIdentitySyslog",
+  "line": "2026-08-01T10:00:00 host1 azure-workload-identity: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseBMCRemedySyslog",
+  "line": "2026-08-01T10:00:00 host1 bmc-remedy: ticket_id=INC user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseBayshoreSyslog",
+  "line": "2026-08-01T10:00:00 host1 bayshore: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseBeyondCorpSyslog",
+  "line": "2026-08-01T10:00:00 host1 beyondcorp: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseBigIdExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 bigid: data user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseBigQueryExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 bigquery: query user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseBioCatchSyslog",
+  "line": "2026-08-01T10:00:00 host1 biocatch: session user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseBitDiscoveryB240Syslog",
+  "line": "2026-08-01T10:00:00 host1 bitdiscovery: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseBitbucketSyslogB157",
+  "line": "2026-08-01T10:00:00 host1 bitbucket: repo=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseBlackBerryUEMSyslog",
+  "line": "2026-08-01T10:00:00 host1 blackberry-uem: uem_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseBottomlineSyslog",
+  "line": "2026-08-01T10:00:00 host1 bottomline: payment user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseBrinqaB238Syslog",
+  "line": "2026-08-01T10:00:00 host1 brinqa: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCadoSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 CadoSecurity: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCarbonBlackAppControlSyslog",
+  "line": "2026-08-01T10:00:00 host1 cb-appcontrol: FileBlocked user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-f5-asm",
+  "line": "2026-08-01T10:00:00 host1 censys-asm: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCequenceSyslog",
+  "line": "2026-08-01T10:00:00 host1 cequence: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCernerSyslog",
+  "line": "2026-08-01T10:00:00 host1 cerner: powerchart user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCertManagerSyslogB144",
+  "line": "2026-08-01T10:00:00 host1 cert-manager: issuer=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCfAccessSyslog",
+  "line": "2026-08-01T10:00:00 host1 cloudflare: access user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCfWorkersSyslog",
+  "line": "2026-08-01T10:00:00 host1 cloudflare: worker user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCheckPointInfinitySyslog",
+  "line": "2026-08-01T10:00:00 host1 checkpoint: blade=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseChefAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 chef-client: chef_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCiscoCrossworkSyslog",
+  "line": "2026-08-01T10:00:00 host1 cisco-crosswork: crosswork_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCiscoDuoSyslog",
+  "line": "2026-08-01T10:00:00 host1 duo: result=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCiscoIdsB239Syslog",
+  "line": "2026-08-01T10:00:00 host1 cisco-ids-ext: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCiscoMerakiSyslog",
+  "line": "2026-08-01T10:00:00 host1 meraki: src=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCiscoNexusSyslog",
+  "line": "2026-08-01T10:00:00 host1 cisco-nexus: nxos_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCiscoSecureEndpointSyslog",
+  "line": "2026-08-01T10:00:00 host1 cisco-secure-endpoint: connector_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCiscoThousandEyesSyslog",
+  "line": "2026-08-01T10:00:00 host1 thousandeyes-collector: thousandeyes_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCiscoWlcExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 wlc: station user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseClarotyPlatformSyslog",
+  "line": "2026-08-01T10:00:00 host1 claroty-platform: claroty_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCofenseB155Syslog",
+  "line": "2026-08-01T10:00:00 host1 cofense: phish user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCohesitySyslog",
+  "line": "2026-08-01T10:00:00 host1 cohesity: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseComforteSyslog",
+  "line": "2026-08-01T10:00:00 host1 comforte: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseConfluenceSyslog",
+  "line": "2026-08-01T10:00:00 host1 confluence: space=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseConsulAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 consul-server: consul_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseContainerdSyslog",
+  "line": "2026-08-01T10:00:00 host1 containerd: ContainerStart user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCoralogixSyslog",
+  "line": "2026-08-01T10:00:00 host1 coralogix: applicationName=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCounterCraftSyslog",
+  "line": "2026-08-01T10:00:00 host1 countercraft: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCriblSyslogB147",
+  "line": "2026-08-01T10:00:00 host1 cribl: pipeline=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCrowdStrikeFalconCloudSyslog",
+  "line": "2026-08-01T10:00:00 host1 CrowdStrike: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseVectraB226Syslog",
+  "line": "2026-08-01T10:00:00 host1 cycognito: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCybehavenSyslog",
+  "line": "2026-08-01T10:00:00 host1 cyberhaven: data user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCyborgSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 cyborg-security: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCycloneDXSyslog",
+  "line": "2026-08-01T10:00:00 host1 cyclonedx: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseCymmetriaSyslog",
+  "line": "2026-08-01T10:00:00 host1 cymmetria: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseD3SOARSyslog",
+  "line": "2026-08-01T10:00:00 host1 d3soar-server: incident=INC-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseDatabricksExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 databricks: cluster user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseDatadogApmSyslog",
+  "line": "2026-08-01T10:00:00 host1 datadog: apm user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseDatadogSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 datadog: signal_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseDellEMCPowerScaleSyslog",
+  "line": "2026-08-01T10:00:00 host1 powerscale: audit_type=protocol user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseDepTrackSyslog",
+  "line": "2026-08-01T10:00:00 host1 dependency-track: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseDevoB219Syslog",
+  "line": "2026-08-01T10:00:00 host1 DevoPlatformExt: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseDevoSyslog",
+  "line": "2026-08-01T10:00:00 host1 devo-platform: devo_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseDigiCertSyslogB144",
+  "line": "2026-08-01T10:00:00 host1 digicert: order_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseDragosPlatformSyslog",
+  "line": "2026-08-01T10:00:00 host1 dragos-platform: dragos_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseDragosSyslog",
+  "line": "2026-08-01T10:00:00 host1 dragos: activity_group=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseDrataSyslog",
+  "line": "2026-08-01T10:00:00 host1 drata: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-solarwinds",
+  "line": "2026-08-01T10:00:00 host1 dynatrace: problem user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseEclecticIqB236Syslog",
+  "line": "2026-08-01T10:00:00 host1 eclecticiq: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseElasticApmSyslog",
+  "line": "2026-08-01T10:00:00 host1 elastic: apm user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseEmersonDeltaVSyslog",
+  "line": "2026-08-01T10:00:00 host1 deltav: dcs user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseEnCaseEDiscoverySyslog",
+  "line": "2026-08-01T10:00:00 host1 EnCaseEDiscovery: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseEnvoySyslog",
+  "line": "2026-08-01T10:00:00 host1 envoy: upstream user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseEpicEhrSyslog",
+  "line": "2026-08-01T10:00:00 host1 epic: ehr user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseExabeamSyslog",
+  "line": "2026-08-01T10:00:00 host1 exabeam-siem: exabeam_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseExtremeNetworksSyslog",
+  "line": "2026-08-01T10:00:00 host1 extreme-networks: exos_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseF5BIGIPSyslog",
+  "line": "2026-08-01T10:00:00 host1 bigip: unit_hostname=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseFOSSASyslog",
+  "line": "2026-08-01T10:00:00 host1 fossa: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseFalcoAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 falco: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseFalcoExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 falco: syscall user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseFalcoRuntimeSyslog",
+  "line": "2026-08-01T10:00:00 host1 falco: rule=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseFalconXSyslog",
+  "line": "2026-08-01T10:00:00 host1 falcon-x: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseFastlyComputeSyslog",
+  "line": "2026-08-01T10:00:00 host1 fastly: compute user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseFeaturespaceSyslogB149",
+  "line": "2026-08-01T10:00:00 host1 featurespace: aric user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseFortiGateSyslog",
+  "line": "2026-08-01T10:00:00 host1 devname=FG: srcip=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseFortiNACSyslog",
+  "line": "2026-08-01T10:00:00 host1 fortinac: mac=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseFortiSIEMSyslog",
+  "line": "2026-08-01T10:00:00 host1 fortisiem-server: fortisiem_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseFossaSyslog",
+  "line": "2026-08-01T10:00:00 host1 fossa: license user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseFreeSWITCHSyslog",
+  "line": "2026-08-01T10:00:00 host1 freeswitch-server: freeswitch_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseFreshdeskSyslog",
+  "line": "2026-08-01T10:00:00 host1 freshdesk-agent: freshdesk_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseGCPCloudSQLSyslog",
+  "line": "2026-08-01T10:00:00 host1 gcp-cloudsql-audit: cloudsql_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseGCPDataflowSyslog",
+  "line": "2026-08-01T10:00:00 host1 gcp-dataflow: dataflow_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseGCPIAMSyslog",
+  "line": "2026-08-01T10:00:00 host1 gcp-iam-audit: gcp_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseGCPPubSubSyslog",
+  "line": "2026-08-01T10:00:00 host1 gcp-pubsub: pubsub_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseGCPSpannerSyslog",
+  "line": "2026-08-01T10:00:00 host1 gcp-spanner: spanner_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseGatewatcherSyslog",
+  "line": "2026-08-01T10:00:00 host1 gatewatcher-ndr: gatewatcher_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseGeProficySyslog",
+  "line": "2026-08-01T10:00:00 host1 proficy: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseGerritSyslog",
+  "line": "2026-08-01T10:00:00 host1 gerrit: change user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseGitGuardianSyslog",
+  "line": "2026-08-01T10:00:00 host1 gitguardian: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseGithubAdvSecSyslog",
+  "line": "2026-08-01T10:00:00 host1 github: secret user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseGitlabSastSyslog",
+  "line": "2026-08-01T10:00:00 host1 gitlab: sast user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseGraylogExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 graylog: stream user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseGripSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 GripSecurity: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseGuardicoreSyslog",
+  "line": "2026-08-01T10:00:00 host1 guardicore: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseIbmGuardiumExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 guardium: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseHaloITSMSyslog",
+  "line": "2026-08-01T10:00:00 host1 haloitsm-server: halo_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseHashiCorpVaultSyslog",
+  "line": "2026-08-01T10:00:00 host1 vault: path=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseHashicorpBoundarySyslog",
+  "line": "2026-08-01T10:00:00 host1 boundary: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseHoneywellExperionSyslog",
+  "line": "2026-08-01T10:00:00 host1 experion: dcs user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseHubspotSyslog",
+  "line": "2026-08-01T10:00:00 host1 hubspot-audit: hubspot_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseHumanSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 human-security: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseHuntersXdrSyslog",
+  "line": "2026-08-01T10:00:00 host1 HuntersXDR: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-qradar-syslog",
+  "line": "2026-08-01T10:00:00 host1 qradar: offense_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseIbmQuantumSafeSyslog",
+  "line": "2026-08-01T10:00:00 host1 quantum-safe: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseIcingaSyslog",
+  "line": "2026-08-01T10:00:00 host1 icinga2: host.name=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseIllumioCoreSyslog",
+  "line": "2026-08-01T10:00:00 host1 illumio: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseIllusiveSyslog",
+  "line": "2026-08-01T10:00:00 host1 illusive: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseImpervaSyslog",
+  "line": "2026-08-01T10:00:00 host1 imperva: attack_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseImprivataSyslog",
+  "line": "2026-08-01T10:00:00 host1 imprivata: sso user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseIndegyB277Syslog",
+  "line": "2026-08-01T10:00:00 host1 indegy: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseInfosecIqSyslog",
+  "line": "2026-08-01T10:00:00 host1 infoseciq: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseInterScanSyslog",
+  "line": "2026-08-01T10:00:00 host1 interscan: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseIntercomSyslog",
+  "line": "2026-08-01T10:00:00 host1 intercom-audit: intercom_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseIstioSyslog",
+  "line": "2026-08-01T10:00:00 host1 istio: src_workload=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseIstioSyslogB159",
+  "line": "2026-08-01T10:00:00 host1 istio: policy user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseJamfProSyslog",
+  "line": "2026-08-01T10:00:00 host1 jamf-pro: jamf_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseJamfSyslog",
+  "line": "2026-08-01T10:00:00 host1 jamf: serial=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseJiraServiceManagementSyslog",
+  "line": "2026-08-01T10:00:00 host1 jira-service-management: jsm_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseJuniperEXSyslog",
+  "line": "2026-08-01T10:00:00 host1 juniper-ex: junos_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseJuniperMistExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 mist: wifi user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseJuniperSRXSyslog",
+  "line": "2026-08-01T10:00:00 host1 juniper: FIREWALL_ user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseKicsSyslog",
+  "line": "2026-08-01T10:00:00 host1 kics: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseKafkaSyslog",
+  "line": "2026-08-01T10:00:00 host1 kafka: topic user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseKamailioSyslog",
+  "line": "2026-08-01T10:00:00 host1 kamailio-proxy: kamailio_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseKennaSecurityB238Syslog",
+  "line": "2026-08-01T10:00:00 host1 kenna-security: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseKnowBe4SyslogB155",
+  "line": "2026-08-01T10:00:00 host1 knowbe4: campaign=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseKountSyslog",
+  "line": "2026-08-01T10:00:00 host1 kount: fraud user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseKubeArmorExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 kubearmor-relay-server: kubearmor_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseKubeAuditB285Syslog",
+  "line": "2026-08-01T10:00:00 host1 kubeaudit: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseKubeAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 kube-apiserver: verb=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseLaceworkExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 lacework: event user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseLastlineSyslog",
+  "line": "2026-08-01T10:00:00 host1 lastline-ndr: lastline_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseLetsEncryptSyslog",
+  "line": "2026-08-01T10:00:00 host1 letsencrypt: challenge_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseLinkerdSyslogB159",
+  "line": "2026-08-01T10:00:00 host1 linkerd: proxy user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseLogPointSyslog",
+  "line": "2026-08-01T10:00:00 host1 logpoint-server: event_id=LPT-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseLogSentinelSyslog",
+  "line": "2026-08-01T10:00:00 host1 logsentinel-siem: logsentinel_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseLogicGateSyslog",
+  "line": "2026-08-01T10:00:00 host1 logicgate-risk: logicgate_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseLogicMonitorSyslog",
+  "line": "2026-08-01T10:00:00 host1 logicmonitor-collector: logicmonitor_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseMISPSyslog",
+  "line": "2026-08-01T10:00:00 host1 misp: event_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseMSDefenderCloudAppsSyslog",
+  "line": "2026-08-01T10:00:00 host1 defender-cloud-apps: mcas_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseMSDefenderXDRSyslog",
+  "line": "2026-08-01T10:00:00 host1 m365-defender: alert_id=da user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseMSIntuneSyslog",
+  "line": "2026-08-01T10:00:00 host1 intune: device_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseMagnetAxiomCyberSyslog",
+  "line": "2026-08-01T10:00:00 host1 MagnetAxiomCyber: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseMandiantAdvSyslog",
+  "line": "2026-08-01T10:00:00 host1 mandiant-advantage: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseMandiantAttackSurfaceB240Syslog",
+  "line": "2026-08-01T10:00:00 host1 mandiant-attack-surface: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseMatrix42Syslog",
+  "line": "2026-08-01T10:00:00 host1 matrix42-server: matrix42_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseMattermostSyslog",
+  "line": "2026-08-01T10:00:00 host1 mattermost-server: mattermost_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseMedigateHealthSyslog",
+  "line": "2026-08-01T10:00:00 host1 medigate-health: medigate_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseMeditechSyslog",
+  "line": "2026-08-01T10:00:00 host1 meditech: patient user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseMetaDefenderICSSyslog",
+  "line": "2026-08-01T10:00:00 host1 metadefender-ics: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseMetricStreamSyslog",
+  "line": "2026-08-01T10:00:00 host1 metricstream-grc: metricstream_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseMicrosoftDefenderXdrCloudSyslog",
+  "line": "2026-08-01T10:00:00 host1 MicrosoftDefenderXDR: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseMicrosoftIntuneSyslog",
+  "line": "2026-08-01T10:00:00 host1 microsoft-intune: intune_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseMicrosoftTeamsSyslog",
+  "line": "2026-08-01T10:00:00 host1 microsoft-teams: teams_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseMispB236Syslog",
+  "line": "2026-08-01T10:00:00 host1 MISP-ext: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseMitreNavSyslog",
+  "line": "2026-08-01T10:00:00 host1 attack-navigator: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseNessusScanSyslog",
+  "line": "2026-08-01T10:00:00 host1 nessus: plugin_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseNetAppOntapExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 ontap: sv_type=audit user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseNetCrunchSyslog",
+  "line": "2026-08-01T10:00:00 host1 netcrunch-server: netcrunch_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseNetskopeB148Syslog",
+  "line": "2026-08-01T10:00:00 host1 netskope: ztna user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseNetskopeB237Syslog",
+  "line": "2026-08-01T10:00:00 host1 netskope-sse-ext: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseNetskopeSSESyslog",
+  "line": "2026-08-01T10:00:00 host1 netskope-cloud: netskope_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseNewRelicExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 newrelic: apm user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseNiceActimizeSyslog",
+  "line": "2026-08-01T10:00:00 host1 nice-actimize: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseNightfallSyslogB142",
+  "line": "2026-08-01T10:00:00 host1 nightfall: detection user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseNonameSyslog",
+  "line": "2026-08-01T10:00:00 host1 noname: api user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseNopSecB238Syslog",
+  "line": "2026-08-01T10:00:00 host1 nopsec: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseNotionSyslog",
+  "line": "2026-08-01T10:00:00 host1 notion-audit: notion_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseNozomiNetworksSyslog",
+  "line": "2026-08-01T10:00:00 host1 nozomi-networks: nozomi_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseNozomiSyslog",
+  "line": "2026-08-01T10:00:00 host1 nozomi: alert_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseNuanceSyslog",
+  "line": "2026-08-01T10:00:00 host1 nuance: dragon user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseOSSECSyslog",
+  "line": "2026-08-01T10:00:00 host1 ossec: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseOWASPZAPSyslog",
+  "line": "2026-08-01T10:00:00 host1 zap: alert=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseObsidianSecurityExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 ObsidianSecurityExt: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseOktaWorkforceSyslog",
+  "line": "2026-08-01T10:00:00 host1 okta: event_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseOneIdentitySyslog",
+  "line": "2026-08-01T10:00:00 host1 oneidentity: event_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseOneTrustExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 onetrust-privacy: onetrust_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseOpenCTISyslog",
+  "line": "2026-08-01T10:00:00 host1 opencti: indicator_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseOpenCtiB236Syslog",
+  "line": "2026-08-01T10:00:00 host1 opencti-ext: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseOrcaExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 orca: alert user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseOsiSoftPiSyslog",
+  "line": "2026-08-01T10:00:00 host1 osisoft: tag user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parsePacketbeatSyslog",
+  "line": "2026-08-01T10:00:00 host1 packetbeat-agent: beat_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parsePalantirSyslog",
+  "line": "2026-08-01T10:00:00 host1 palantir: foundry user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-cortex-xdr-syslog",
+  "line": "2026-08-01T10:00:00 host1 CortexXDR: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parsePaloAltoNgfwIpsB239Syslog",
+  "line": "2026-08-01T10:00:00 host1 paloalto-ngfw-ips-ext: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parsePaloAltoPanoramaSyslog",
+  "line": "2026-08-01T10:00:00 host1 panorama: type=THREAT user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parsePantherLabsSyslog",
+  "line": "2026-08-01T10:00:00 host1 PantherLabs: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parsePassiveTotalSyslog",
+  "line": "2026-08-01T10:00:00 host1 passivetotal: indicator=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parsePrismaAccessSyslog",
+  "line": "2026-08-01T10:00:00 host1 prisma-access-gateway: prisma_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parsePrismaExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 prisma: alert user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parsePrismaSaseB237Syslog",
+  "line": "2026-08-01T10:00:00 host1 prisma-sase-ext: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseProofpointSaSyslog",
+  "line": "2026-08-01T10:00:00 host1 proofpoint: awareness user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseProtectAiSyslog",
+  "line": "2026-08-01T10:00:00 host1 protect-ai: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseProtegritySyslog",
+  "line": "2026-08-01T10:00:00 host1 protegrity: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parsePuppetAuditSyslog",
+  "line": "2026-08-01T10:00:00 host1 puppet-agent: puppet_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-qualys",
+  "line": "2026-08-01T10:00:00 host1 qualys: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseRSANetWitnessSyslog",
+  "line": "2026-08-01T10:00:00 host1 netwitness: device_class=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseRabbitMqSyslog",
+  "line": "2026-08-01T10:00:00 host1 rabbitmq: queue user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseRancherSyslog",
+  "line": "2026-08-01T10:00:00 host1 rancher-server: rancher_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseRapid7InsightIDRSyslog",
+  "line": "2026-08-01T10:00:00 host1 rapid7-insightidr: event_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-insightvm",
+  "line": "2026-08-01T10:00:00 host1 rapid7-insightvm: insightvm_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseRecordedFutureSyslog",
+  "line": "2026-08-01T10:00:00 host1 recorded-future: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseRiskIqB240Syslog",
+  "line": "2026-08-01T10:00:00 host1 riskiq: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseRiskSenseB238Syslog",
+  "line": "2026-08-01T10:00:00 host1 risksense: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseRiskifiedSyslog",
+  "line": "2026-08-01T10:00:00 host1 riskified: order user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseRiverbedSyslog",
+  "line": "2026-08-01T10:00:00 host1 riverbed-appresponse: riverbed_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseRobustIntelSyslog",
+  "line": "2026-08-01T10:00:00 host1 robust-intelligence: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseRubrikSyslog",
+  "line": "2026-08-01T10:00:00 host1 rubrik: backup user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSAPSolutionManagerSyslog",
+  "line": "2026-08-01T10:00:00 host1 sap-solution-manager: solman_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseScadaFenceSyslog",
+  "line": "2026-08-01T10:00:00 host1 scadafence: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSPDXSyslog",
+  "line": "2026-08-01T10:00:00 host1 spdx: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSailPointIIQSyslog",
+  "line": "2026-08-01T10:00:00 host1 sailpoint: identity=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSailPointINowSyslog",
+  "line": "2026-08-01T10:00:00 host1 identitynow: event=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSalesforceServiceCloudSyslog",
+  "line": "2026-08-01T10:00:00 host1 salesforce-service-cloud: sfsc_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSaltSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 salt-security: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSectigoSyslogB144",
+  "line": "2026-08-01T10:00:00 host1 sectigo: CertificateIssued user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSecureWorkloadSyslog",
+  "line": "2026-08-01T10:00:00 host1 secure-workload: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSecureframeSyslog",
+  "line": "2026-08-01T10:00:00 host1 secureframe: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSecurityOnionSyslog",
+  "line": "2026-08-01T10:00:00 host1 securityonion-server: so_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSecuronixSnyprExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 SecuronixSnyprExt: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSecuronixSyslog",
+  "line": "2026-08-01T10:00:00 host1 securonix: spotter_id=SEC-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSemgrepB138Syslog",
+  "line": "2026-08-01T10:00:00 host1 semgrep: finding user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSenhaseguraB136Syslog",
+  "line": "2026-08-01T10:00:00 host1 senhasegura: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSentinelOneSingularityCloudSyslog",
+  "line": "2026-08-01T10:00:00 host1 sentinelone: deep.viz user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSentinelOneSyslog",
+  "line": "2026-08-01T10:00:00 host1 sentinelone: threat_id=S1-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseServiceNowGRCSyslog",
+  "line": "2026-08-01T10:00:00 host1 servicenow-grc: snow_grc_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseServiceNowSyslog",
+  "line": "2026-08-01T10:00:00 host1 servicenow: incident_id=INC user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSevOneSyslog",
+  "line": "2026-08-01T10:00:00 host1 sevone-nms: sevone_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseShuffleSyslog",
+  "line": "2026-08-01T10:00:00 host1 shuffle-server: workflow=wf-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSignalSciSyslog",
+  "line": "2026-08-01T10:00:00 host1 signal-sciences: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSigstoreSyslog",
+  "line": "2026-08-01T10:00:00 host1 sigstore: cosign user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSlsaSyslog",
+  "line": "2026-08-01T10:00:00 host1 slsa: provenance user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSnortB239Syslog",
+  "line": "2026-08-01T10:00:00 host1 snort-ext: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSnowflakeExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 snowflake: query user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSnowflakeSyslog",
+  "line": "2026-08-01T10:00:00 host1 snowflake: database=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSnykContainerExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 SnykContainerExt: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSnykContainerSyslog",
+  "line": "2026-08-01T10:00:00 host1 snyk: container user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSnykSastSyslog",
+  "line": "2026-08-01T10:00:00 host1 snyk: sast user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSophosInterceptXSyslog",
+  "line": "2026-08-01T10:00:00 host1 sophos: type=ransomware user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSophosWebSyslog",
+  "line": "2026-08-01T10:00:00 host1 sophos-web: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSpiffeSpireSyslog",
+  "line": "2026-08-01T10:00:00 host1 spiffe: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-splunk",
+  "line": "2026-08-01T10:00:00 host1 splunk-es: notable_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseStackroxSyslog",
+  "line": "2026-08-01T10:00:00 host1 stackrox: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseStamusNetworksSyslog",
+  "line": "2026-08-01T10:00:00 host1 stamus-networks: stamus_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseStellarCyberSyslog",
+  "line": "2026-08-01T10:00:00 host1 stellar-cyber: stellar_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseStrikeGraphSyslog",
+  "line": "2026-08-01T10:00:00 host1 strikegraph: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSumoLogicCloudSiemExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 SumoLogicCloudSiemExt: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSumoLogicCloudSiemForensicsSyslog",
+  "line": "2026-08-01T10:00:00 host1 SumoLogicCloudSiemForensics: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSumoLogicSyslog",
+  "line": "2026-08-01T10:00:00 host1 sumologic: _collector=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSuricataB239Syslog",
+  "line": "2026-08-01T10:00:00 host1 suricata-ext: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSwimlaneSyslog",
+  "line": "2026-08-01T10:00:00 host1 swimlane-server: case=SWL-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSyftB280Syslog",
+  "line": "2026-08-01T10:00:00 host1 syft: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSysAidSyslog",
+  "line": "2026-08-01T10:00:00 host1 sysaid-server: sysaid_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSysdigB146Syslog",
+  "line": "2026-08-01T10:00:00 host1 sysdig: event user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseSysdigSecureSyslog",
+  "line": "2026-08-01T10:00:00 host1 SysdigSecureExt: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseTailscaleSyslog",
+  "line": "2026-08-01T10:00:00 host1 tailscale: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseTaniumExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 tanium: finding_id=TAN-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseTenableSCSyslog",
+  "line": "2026-08-01T10:00:00 host1 tenable-sc: tsc_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseTernSyslog",
+  "line": "2026-08-01T10:00:00 host1 tern: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseTfsecB166Syslog",
+  "line": "2026-08-01T10:00:00 host1 tfsec: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseThalesLunaHSMSyslog",
+  "line": "2026-08-01T10:00:00 host1 thales-luna: hsm_serial=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseThreatConnectB236Syslog",
+  "line": "2026-08-01T10:00:00 host1 threatconnect: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseThreatQuotientSyslog",
+  "line": "2026-08-01T10:00:00 host1 threatq: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseTippingPointB239Syslog",
+  "line": "2026-08-01T10:00:00 host1 tippingpoint-ext: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseTraceableSyslog",
+  "line": "2026-08-01T10:00:00 host1 traceable: api user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseTraceeB285Syslog",
+  "line": "2026-08-01T10:00:00 host1 tracee: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseTrapXSyslog",
+  "line": "2026-08-01T10:00:00 host1 trapx: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseTrelloSyslog",
+  "line": "2026-08-01T10:00:00 host1 trello-audit: trello_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-tripwire-syslog",
+  "line": "2026-08-01T10:00:00 host1 tripwire: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseTrivySyslog",
+  "line": "2026-08-01T10:00:00 host1 trivy: vuln_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseTugboatLogicSyslog",
+  "line": "2026-08-01T10:00:00 host1 tugboat-logic: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseTwilioSyslog",
+  "line": "2026-08-01T10:00:00 host1 twilio-api: twilio_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseTwingateSyslog",
+  "line": "2026-08-01T10:00:00 host1 twingate: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parsePrismaComputeSyslog",
+  "line": "2026-08-01T10:00:00 host1 TwistlockPrismaExt: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseUmbrellaExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 umbrella: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseValenceSecuritySyslog",
+  "line": "2026-08-01T10:00:00 host1 ValenceSecurity: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseVantaSyslog",
+  "line": "2026-08-01T10:00:00 host1 vanta: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseVaultExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 vault: secret user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseVectorSyslog",
+  "line": "2026-08-01T10:00:00 host1 vector: component user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-veeam",
+  "line": "2026-08-01T10:00:00 host1 veeam: backup user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseVeloCloudSyslog",
+  "line": "2026-08-01T10:00:00 host1 velocloud: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseVenafiSyslogB144",
+  "line": "2026-08-01T10:00:00 host1 venafi: cert user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseVeracodeSyslog",
+  "line": "2026-08-01T10:00:00 host1 veracode: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseVerveIndustrialSyslog",
+  "line": "2026-08-01T10:00:00 host1 verve-industrial: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseVoltageSyslog",
+  "line": "2026-08-01T10:00:00 host1 voltage: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseVonageSyslog",
+  "line": "2026-08-01T10:00:00 host1 vonage-api: vonage_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseVormetricSyslog",
+  "line": "2026-08-01T10:00:00 host1 vormetric: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseVulcanCyberB238Syslog",
+  "line": "2026-08-01T10:00:00 host1 vulcan-cyber: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseWallixSyslog",
+  "line": "2026-08-01T10:00:00 host1 wallix: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseWazuhFimSyslog",
+  "line": "2026-08-01T10:00:00 host1 wazuh: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseWhatsUpGoldSyslog",
+  "line": "2026-08-01T10:00:00 host1 whatsupgold-server: wug_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseWizExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 wiz: issue user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseYokogawaSyslog",
+  "line": "2026-08-01T10:00:00 host1 yokogawa: centum user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseZendeskSyslog",
+  "line": "2026-08-01T10:00:00 host1 zendesk-server: zendesk_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseZertoB139Syslog",
+  "line": "2026-08-01T10:00:00 host1 zerto: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-zoom",
+  "line": "2026-08-01T10:00:00 host1 zoom: meeting_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseZscalerB237Syslog",
+  "line": "2026-08-01T10:00:00 host1 zscaler-ext: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseZscalerZpaSyslog",
+  "line": "2026-08-01T10:00:00 host1 zscaler-cloud-connector: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseZscalerZIASyslog",
+  "line": "2026-08-01T10:00:00 host1 zscaler-zia: zia_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parsecentreonSyslog",
+  "line": "2026-08-01T10:00:00 host1 centreon-engine: centreon_version=3.2.1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-pentera-syslog",
+  "line": "2026-08-01T10:00:00 host1 pentera-bas: operation_id=PNT-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-perimeter81-syslog",
+  "line": "2026-08-01T10:00:00 host1 perimeter81-gateway: tunnel_id=P81-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-pgbouncer-syslog",
+  "line": "2026-08-01T10:00:00 host1 pgbouncer-pool: pgbouncer_alert=true user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-pinecone-syslog",
+  "line": "2026-08-01T10:00:00 host1 pinecone-server: index_id=PIN-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-ping-identity",
+  "line": "2026-08-01T10:00:00 host1 pingfederate: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-pingdom-syslog",
+  "line": "2026-08-01T10:00:00 host1 pingdom-alert: check_id=PDM-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-pixie-syslog",
+  "line": "2026-08-01T10:00:00 host1 pixie-vizier: script=PXL-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-powerdns",
+  "line": "2026-08-01T10:00:00 host1 pdns_server: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-prefect-syslog",
+  "line": "2026-08-01T10:00:00 host1 prefect-server: flow_run_id=PRF-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseProofpointTapExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 proofpoint.tap: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-prowler-syslog",
+  "line": "2026-08-01T10:00:00 host1 prowler: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-proxmox",
+  "line": "2026-08-01T10:00:00 host1 proxmox: authentication user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-proxysql-syslog",
+  "line": "2026-08-01T10:00:00 host1 proxysql-admin: proxysql_alert=true user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-prtg",
+  "line": "2026-08-01T10:00:00 host1 PRTG: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-puppet-enterprise-syslog",
+  "line": "2026-08-01T10:00:00 host1 puppet-enterprise: catalog_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-qdrant-syslog",
+  "line": "2026-08-01T10:00:00 host1 qdrant-server: collection=QDR-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-qnap-syslog",
+  "line": "2026-08-01T10:00:00 host1 qnap-nas: app=FileStation user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseRadwareSyslog",
+  "line": "2026-08-01T10:00:00 host1 radware-appwall: violation_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-reblaze-syslog",
+  "line": "2026-08-01T10:00:00 host1 reblaze-io: reason=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-red-canary-syslog",
+  "line": "2026-08-01T10:00:00 host1 red-canary: detection_id=RC-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-redpanda-syslog",
+  "line": "2026-08-01T10:00:00 host1 redpanda-broker: topic=RPD-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-rekor-syslog",
+  "line": "2026-08-01T10:00:00 host1 rekor-server: log_id=REK-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseRiskReconB192Syslog",
+  "line": "2026-08-01T10:00:00 host1 riskrecon-com: finding_id=RR-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-robusta-syslog",
+  "line": "2026-08-01T10:00:00 host1 robusta-runner: fingerprint=ROB-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-rsa-archer",
+  "line": "2026-08-01T10:00:00 host1 archer: record_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-rsa-auth-manager-syslog",
+  "line": "2026-08-01T10:00:00 host1 rsa-auth-manager: user=RSA-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-safebreach",
+  "line": "2026-08-01T10:00:00 host1 safebreach: test_name=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-samba",
+  "line": "2026-08-01T10:00:00 host1 smbd: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-sccm",
+  "line": "2026-08-01T10:00:00 host1 sccm: PackageID=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-scylladb-syslog",
+  "line": "2026-08-01T10:00:00 host1 scylladb-node: node_id=SDB-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-siemplify",
+  "line": "2026-08-01T10:00:00 host1 siemplify: case_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-signoz-syslog",
+  "line": "2026-08-01T10:00:00 host1 signoz-server: service=SNZ-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-snyk-syslog",
+  "line": "2026-08-01T10:00:00 host1 snyk: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-sonatype-nexus",
+  "line": "2026-08-01T10:00:00 host1 nexus: applicationId=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-spinnaker-syslog",
+  "line": "2026-08-01T10:00:00 host1 spinnaker-cd: status=TERMINAL user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-spire-syslog",
+  "line": "2026-08-01T10:00:00 host1 spire-server: trust_domain=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-styra-das-syslog",
+  "line": "2026-08-01T10:00:00 host1 styra-das: decision_id=SDA-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-sucuri-waf-syslog",
+  "line": "2026-08-01T10:00:00 host1 sucuri-waf: attack=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-sumsub-syslog",
+  "line": "2026-08-01T10:00:00 host1 sumsub-server: applicant=SMB-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-syft-syslog",
+  "line": "2026-08-01T10:00:00 host1 syft-scanner: sbom_format=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-synology-syslog",
+  "line": "2026-08-01T10:00:00 host1 synology-nas: app=DSM user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-teamcity",
+  "line": "2026-08-01T10:00:00 host1 teamcity: buildId=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-tekton-syslog",
+  "line": "2026-08-01T10:00:00 host1 tekton-pipelines: taskrun=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-telegraf-syslog",
+  "line": "2026-08-01T10:00:00 host1 telegraf-agent: input=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-telos",
+  "line": "2026-08-01T10:00:00 host1 telos: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-temporal-syslog",
+  "line": "2026-08-01T10:00:00 host1 temporal-frontend: namespace=TMP-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-thehive-syslog",
+  "line": "2026-08-01T10:00:00 host1 thehive-io: case_id=THV-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-threatconnect-syslog",
+  "line": "2026-08-01T10:00:00 host1 threatconnect: indicator_id=TC-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseThreatQExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 threatq: event_type=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-tidb-syslog",
+  "line": "2026-08-01T10:00:00 host1 tidb-server: conn_id=TDB-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-parseTorqExtSyslog",
+  "line": "2026-08-01T10:00:00 host1 torq: workflow=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-tpot-syslog",
+  "line": "2026-08-01T10:00:00 host1 tpot: type=honeytrap user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-tripwire",
+  "line": "2026-08-01T10:00:00 host1 tripwire: integrity user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-trustwave",
+  "line": "2026-08-01T10:00:00 host1 trustwave: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-tyk-gateway-syslog",
+  "line": "2026-08-01T10:00:00 host1 tyk-gateway: api_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-typesense-syslog",
+  "line": "2026-08-01T10:00:00 host1 typesense-server: collection=TYP-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-uptimerobot-syslog",
+  "line": "2026-08-01T10:00:00 host1 uptimerobot-alert: monitor_id=UTR-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-varonis",
+  "line": "2026-08-01T10:00:00 host1 varonis: alert_name=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-venafi",
+  "line": "2026-08-01T10:00:00 host1 venafi: CertDN=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-vertex-ai-syslog",
+  "line": "2026-08-01T10:00:00 host1 vertex-ai-gateway: project_id=VAI-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-weaviate-syslog",
+  "line": "2026-08-01T10:00:00 host1 weaviate-server: weaviate_alert=true user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-win-rds",
+  "line": "2026-08-01T10:00:00 host1 RDS: SessionName=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-workspace-one-syslog",
+  "line": "2026-08-01T10:00:00 host1 workspace-one-uem: device_id=WS1-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-wsus",
+  "line": "2026-08-01T10:00:00 host1 wsus: ApprovedUpdates=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-xm-cyber-syslog",
+  "line": "2026-08-01T10:00:00 host1 xm-cyber: scenario_id=XMC-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-xmatters",
+  "line": "2026-08-01T10:00:00 host1 xmatters: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-zarf-syslog",
+  "line": "2026-08-01T10:00:00 host1 zarf-agent: package=ZRF-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-zeebe-syslog",
+  "line": "2026-08-01T10:00:00 host1 zeebe-broker: process=ZBE-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-zerotier-syslog",
+  "line": "2026-08-01T10:00:00 host1 zerotier-one: network_id=9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-zimperium",
+  "line": "2026-08-01T10:00:00 host1 zimperium: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-zingbox-syslog",
+  "line": "2026-08-01T10:00:00 host1 zingbox-server: device=ZBX-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ }
+]
