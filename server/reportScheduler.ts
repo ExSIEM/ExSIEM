@@ -25,8 +25,9 @@ async function persistReportArtifact(sched: any, periodDays: number, generatedBy
   try {
     const now = new Date();
     const start = new Date(now.getTime() - periodDays * 24 * 60 * 60 * 1000);
-    // PDF download isn't implemented (route 501s), so fall back to csv.
-    const fmt = ["csv", "json"].includes(String(sched.format || "").toLowerCase())
+    // csv/json/pdf are all served now (the /download routes render PDF via
+    // reportGenerator); default to csv for an unrecognized configured format.
+    const fmt = ["csv", "json", "pdf"].includes(String(sched.format || "").toLowerCase())
       ? String(sched.format).toLowerCase()
       : "csv";
     const report = await storage.createReport({

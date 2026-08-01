@@ -8325,16 +8325,30 @@ Be specific, actionable, and concise. Use security terminology.`;
       // with a clear message, same as the legacy /download/:filename route.
       const queryFormat = String((req.query?.format ?? "")).toLowerCase();
       const ext = (req.params.ext || "").replace(/^\./, "").toLowerCase() || queryFormat || "csv";
-      if (ext === "pdf") {
-        return res.status(501).json({
-          message: "PDF export not yet implemented. Use CSV or JSON for now.",
-          alternatives: ["csv", "json"],
-        });
-      }
 
       const all = await storage.getRecentReports(500, tenantId);
       const report = all.find((r: any) => r.id === id);
       if (!report) return res.status(404).json({ message: "Report not found" });
+
+      if (ext === "pdf") {
+        // pdfkit IS bundled (reportGenerator.generateReport → Buffer); the old
+        // 501 was stale. Render a real executive PDF for the report's period.
+        const drStr0: string = (report as any).dateRange ?? "";
+        const m0 = drStr0.match(/(\S+)\s+to\s+(\S+)/);
+        const spanDays = m0 ? Math.round((Date.parse(m0[2]) - Date.parse(m0[1])) / 86_400_000) : 30;
+        const periodDays: 7 | 30 = Number.isFinite(spanDays) && spanDays <= 14 ? 7 : 30;
+        const tenant = await storage.getTenantById(tenantId);
+        const pdf = await generateReport({
+          tenantId,
+          tenantName: (tenant as any)?.name || tenantId,
+          periodDays,
+          generatedBy: req.user?.claims?.sub ?? req.user?.id ?? "system",
+        });
+        const safeName = String((report as any).title || "report").replace(/[^\w.-]+/g, "_").slice(0, 80);
+        res.setHeader("Content-Type", "application/pdf");
+        res.setHeader("Content-Disposition", `attachment; filename="${safeName}.pdf"`);
+        return res.send(pdf);
+      }
 
       const csvCell = (val: any): string => {
         const s = String(val ?? '').replace(/"/g, '""');
@@ -8551,14 +8565,19 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
 
       if (format === "pdf") {
-        // We don't bundle a PDF renderer (pdfkit/puppeteer would inflate
-        // dist/index.js by ~30 MB and need extra system deps). Return 501
-        // with a clear message so the UI can fall back to CSV/JSON instead
-        // of silently delivering the wrong content-type.
-        return res.status(501).json({
-          message: "PDF export not yet implemented. Use CSV or JSON for now.",
-          alternatives: ["csv", "json"],
+        // pdfkit is bundled (reportGenerator.generateReport). Render a real
+        // executive PDF for the tenant instead of the old 501.
+        const tenant = await storage.getTenantById(tenantId);
+        const pdf = await generateReport({
+          tenantId,
+          tenantName: (tenant as any)?.name || tenantId,
+          periodDays: 30,
+          generatedBy: req.user?.claims?.sub ?? req.user?.id ?? "system",
         });
+        const safeName = filename.replace(/[^\w.-]+/g, "_") || "report.pdf";
+        res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
+        res.setHeader("Content-Type", "application/pdf");
+        return res.send(pdf);
       }
 
       // Generate CSV content from actual report data. The schema is
