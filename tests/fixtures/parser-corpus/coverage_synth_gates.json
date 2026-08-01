@@ -2470,5 +2470,389 @@
  {
   "label": "gen-zingbox-syslog",
   "line": "2026-08-01T10:00:00 host1 zingbox-server: device=ZBX-9001 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
+ },
+ {
+  "label": "gen-airflow-json",
+  "line": "{\"dag_id\":\"v1\",\"state\":\"v1\",\"operator\":\"v1\"}"
+ },
+ {
+  "label": "gen-apigee-json",
+  "line": "{\"apiproxy\":\"v1\",\"organization\":\"v1\"}"
+ },
+ {
+  "label": "gen-argo-rollouts-json",
+  "line": "{\"rollout\":\"v1\",\"namespace\":\"v1\",\"phase\":\"v1\"}"
+ },
+ {
+  "label": "gen-asimily-json",
+  "line": "{\"alert_type\":\"v1\",\"device\":\"v1\",\"severity\":\"high\"}"
+ },
+ {
+  "label": "gen-avast-avg-json",
+  "line": "{\"threatName\":\"v1\",\"action\":\"v1\",\"type\":\"v1\"}"
+ },
+ {
+  "label": "gen-aws-api-gateway-json",
+  "line": "{\"apiId\":\"v1\",\"requestId\":\"v1\",\"resourcePath\":\"v1\"}"
+ },
+ {
+  "label": "gen-azure-apim-json",
+  "line": "{\"service\":\"v1\",\"api\":\"v1\",\"operation\":\"v1\"}"
+ },
+ {
+  "label": "gen-bitsight-json",
+  "line": "{\"rating\":\"v1\",\"company\":\"v1\",\"rating_date\":\"2026-08-01T10:00:00Z\"}"
+ },
+ {
+  "label": "gen-bmc-helix-json",
+  "line": "{\"Incident_Number\":7,\"Priority\":\"v1\"}"
+ },
+ {
+  "label": "gen-cloud-custodian-json",
+  "line": "{\"policy\":\"v1\",\"violation\":\"v1\",\"resource\":\"v1\"}"
+ },
+ {
+  "label": "gen-cosign-json",
+  "line": "{\"signature_status\":7,\"image\":\"v1\",\"keyless\":\"v1\"}"
+ },
+ {
+  "label": "gen-crossplane-json",
+  "line": "{\"status\":7,\"compositeresource\":\"v1\",\"crossplane_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-dtex-json",
+  "line": "{\"event_type\":\"v1\",\"risk_level\":\"v1\",\"endpoint\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAWSSSMJson",
+  "line": "{\"eventType\":\"v1\",\"sessionId\":\"v1\"}"
+ },
+ {
+  "label": "gen-f5-silverline-json",
+  "line": "{\"violation\":\"v1\",\"sig_id\":\"v1\"}"
+ },
+ {
+  "label": "gen-flashpoint-json",
+  "line": "{\"alert_type\":\"v1\",\"sources\":\"v1\",\"severity\":\"high\"}"
+ },
+ {
+  "label": "gen-fluent-bit-json",
+  "line": "{\"fluent_bit_version\":\"3.2.1\",\"name\":\"v1\"}"
+ },
+ {
+  "label": "gen-fortify-ssc-json",
+  "line": "{\"kingdom\":\"v1\",\"friority\":\"v1\",\"analyzer\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseTruffleHogJson",
+  "line": "{\"detector_name\":\"v1\",\"type\":\"v1\",\"repository\":\"v1\"}"
+ },
+ {
+  "label": "gen-glastopf-json",
+  "line": "{\"attack_type\":\"v1\",\"sensor\":\"v1\"}"
+ },
+ {
+  "label": "gen-gurucul-json",
+  "line": "{\"threat_model\":\"v1\",\"risk_score\":7,\"user\":\"jdoe\"}"
+ },
+ {
+  "label": "gen-hybrid-analysis-json",
+  "line": "{\"threat_score\":7,\"verdict\":\"maliciousX1\"}"
+ },
+ {
+  "label": "gen-ibm-guardium-json",
+  "line": "{\"policyName\":\"v1\",\"dbUser\":\"jdoe\",\"serverHostname\":\"v1\"}"
+ },
+ {
+  "label": "gen-instana-json",
+  "line": "{\"service\":\"v1\",\"error_rate\":\"v1\",\"anomaly\":\"v1\"}"
+ },
+ {
+  "label": "gen-mandiant-json",
+  "line": "{\"indicator\":\"v1\",\"confidence\":\"v1\",\"id\":\"v1\"}"
+ },
+ {
+  "label": "gen-mcafee-dam-json",
+  "line": "{\"statement_risk\":\"v1\",\"db_host\":\"v1\",\"sql_verb\":\"v1\"}"
+ },
+ {
+  "label": "gen-mulesoft-gateway-json",
+  "line": "{\"policy\":\"v1\",\"app\":\"v1\",\"api_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-neuvector-json",
+  "line": "{\"category\":\"v1\",\"severity\":\"high\",\"workload_name\":\"v1\"}"
+ },
+ {
+  "label": "gen-nifi-json",
+  "line": "{\"nifiVersion\":\"3.2.1\",\"componentType\":\"v1\"}"
+ },
+ {
+  "label": "gen-ntopng-json",
+  "line": "{\"alert_type\":\"v1\",\"severity\":\"high\",\"src_ip\":\"203.0.113.5\"}"
+ },
+ {
+  "label": "gen-oracle-avdf-json",
+  "line": "{\"alert_name\":\"v1\",\"db_user\":\"jdoe\"}"
+ },
+ {
+  "label": "gen-parseATTUSMJson",
+  "line": "{\"usm_version\":\"3.2.1\",\"event_name\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseArcherGRCJson",
+  "line": "{\"archer_version\":\"3.2.1\",\"workflow_stage\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAristaEOSJson",
+  "line": "{\"eos_version\":\"3.2.1\",\"interface\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseArmisPlatformJson",
+  "line": "{\"armis_version\":\"3.2.1\",\"risk_score\":7}"
+ },
+ {
+  "label": "gen-parseAwakeSecurityJson",
+  "line": "{\"awake_version\":\"3.2.1\",\"device_id\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseAxoniusJson",
+  "line": "{\"axonius_version\":\"3.2.1\",\"enforcement_id\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseBlackBerryUEMJson",
+  "line": "{\"uem_version\":\"3.2.1\",\"container_id\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCiscoNexusJson",
+  "line": "{\"nxos_version\":\"3.2.1\",\"interface\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseClarotyPlatformJson",
+  "line": "{\"claroty_version\":\"3.2.1\",\"asset_type\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseDevoJson",
+  "line": "{\"devo_version\":\"3.2.1\",\"relay_id\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseDragosPlatformJson",
+  "line": "{\"dragos_version\":\"3.2.1\",\"asset_id\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseExabeamJson",
+  "line": "{\"exabeam_version\":\"3.2.1\",\"sequence_id\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseExtremeNetworksJson",
+  "line": "{\"exos_version\":\"3.2.1\",\"port\":443}"
+ },
+ {
+  "label": "gen-parseFortiSIEMJson",
+  "line": "{\"fortisiem_version\":\"3.2.1\",\"rule_name\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseHPEArubaJson",
+  "line": "{\"aruba_version\":\"3.2.1\",\"auth_method\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseIvantiMobileIronJson",
+  "line": "{\"mobileiron_version\":\"3.2.1\",\"space_id\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseJamfProJson",
+  "line": "{\"jamf_version\":\"3.2.1\",\"checkin_frequency\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseJiraServiceManagementJson",
+  "line": "{\"jsm_version\":\"3.2.1\",\"sla_breach\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseJuniperEXJson",
+  "line": "{\"junos_version\":\"3.2.1\",\"interface\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseLastlineJson",
+  "line": "{\"lastline_version\":\"3.2.1\",\"threat_class\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseLogSentinelJson",
+  "line": "{\"logsentinel_version\":\"3.2.1\",\"action\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseLogicGateJson",
+  "line": "{\"logicgate_version\":\"3.2.1\",\"record_id\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseMSDefenderCloudAppsJson",
+  "line": "{\"mcas_version\":\"3.2.1\",\"investigation_priority\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseManageEngineServiceDeskJson",
+  "line": "{\"sdp_version\":\"3.2.1\",\"category_id\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseMcAfeeMVISIONCloudJson",
+  "line": "{\"mvision_version\":\"3.2.1\",\"dlp_incident_id\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseMedigateHealthJson",
+  "line": "{\"medigate_version\":\"3.2.1\",\"phi_risk\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseMetricStreamJson",
+  "line": "{\"metricstream_version\":\"3.2.1\",\"risk_score\":7}"
+ },
+ {
+  "label": "gen-parseMicrosoftIntuneJson",
+  "line": "{\"intune_version\":\"3.2.1\",\"compliance_state\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseNetskopeSSEJson",
+  "line": "{\"netskope_version\":\"3.2.1\",\"traffic_type\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseNozomiNetworksJson",
+  "line": "{\"nozomi_version\":\"3.2.1\",\"ics_event\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseOneTrustJson",
+  "line": "{\"onetrust_version\":\"3.2.1\",\"consent_id\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseOpenVASJson",
+  "line": "{\"openvas_version\":\"3.2.1\",\"report_id\":443}"
+ },
+ {
+  "label": "gen-parseQualysVMDRJson",
+  "line": "{\"qualys_version\":\"3.2.1\",\"detection_status\":7}"
+ },
+ {
+  "label": "gen-parseRapid7InsightVMJson",
+  "line": "{\"insightvm_version\":\"3.2.1\",\"asset_id\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSAPSolutionManagerJson",
+  "line": "{\"solman_version\":\"3.2.1\",\"transport_id\":443}"
+ },
+ {
+  "label": "gen-parseSalesforceServiceCloudJson",
+  "line": "{\"sfsc_version\":\"3.2.1\",\"record_type\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseServiceNowGRCJson",
+  "line": "{\"snow_grc_version\":\"3.2.1\",\"assessment_id\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseStellarCyberJson",
+  "line": "{\"stellar_version\":\"3.2.1\",\"fidelity\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseSymantecCloudSOCJson",
+  "line": "{\"cloudsoc_version\":\"3.2.1\",\"audit_event\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseTenableSCJson",
+  "line": "{\"tsc_version\":\"3.2.1\",\"scan_policy\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseVMwareWorkspaceONEJson",
+  "line": "{\"airwatch_version\":\"3.2.1\",\"profile_id\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseZendeskJson",
+  "line": "{\"zendesk_version\":\"3.2.1\",\"channel\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseZscalerZIAJson",
+  "line": "{\"zia_version\":\"3.2.1\",\"policy_name\":\"v1\"}"
+ },
+ {
+  "label": "gen-pgbouncer-json",
+  "line": "{\"pool_mode\":\"v1\",\"database\":\"v1\"}"
+ },
+ {
+  "label": "gen-prowler-json",
+  "line": "{\"CheckID\":\"v1\",\"Status\":7,\"Severity\":\"high\"}"
+ },
+ {
+  "label": "gen-proxysql-json",
+  "line": "{\"query_digest\":\"v1\",\"hostgroup\":\"v1\",\"src_ip\":\"203.0.113.5\"}"
+ },
+ {
+  "label": "gen-radware-appwall-json",
+  "line": "{\"violation_type\":\"v1\",\"action\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseTraceeB167Json",
+  "line": "{\"objectType\":\"v1\",\"eventId\":\"v1\"}"
+ },
+ {
+  "label": "gen-saltstack-json",
+  "line": "{\"jid\":\"v1\",\"minion\":\"v1\",\"function\":\"v1\"}"
+ },
+ {
+  "label": "gen-saviynt-json",
+  "line": "{\"task_type\":\"v1\",\"username\":\"jdoe\",\"endpoint\":\"v1\"}"
+ },
+ {
+  "label": "gen-scoutsuite-json",
+  "line": "{\"rule\":\"v1\",\"level\":\"v1\",\"service\":\"v1\"}"
+ },
+ {
+  "label": "gen-securityscorecard-json",
+  "line": "{\"score\":7,\"grade\":\"v1\",\"domain\":\"v1\"}"
+ },
+ {
+  "label": "gen-sucuri-waf-json",
+  "line": "{\"attack\":\"v1\",\"domain\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseContainerdJson",
+  "line": "{\"policyName\":\"v1\",\"containerId\":\"v1\"}"
+ },
+ {
+  "label": "gen-telegraf-json",
+  "line": "{\"telegraf_version\":\"3.2.1\",\"metric\":\"v1\"}"
+ },
+ {
+  "label": "gen-torq-json",
+  "line": "{\"workflow_id\":\"v1\",\"trigger\":\"v1\",\"actions_taken\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseRSANetWitnessJson",
+  "line": "{\"rule_name\":\"v1\",\"src_ip\":\"203.0.113.5\"}"
+ },
+ {
+  "label": "gen-tyk-gateway-json",
+  "line": "{\"api_id\":\"v1\",\"org_id\":\"v1\"}"
+ },
+ {
+  "label": "gen-varonis-json",
+  "line": "{\"alert_name\":\"v1\",\"user_name\":\"jdoe\",\"severity\":\"high\"}"
+ },
+ {
+  "label": "gen-parseVectorJson",
+  "line": "{\"component_id\":\"v1\",\"vector_version\":\"3.2.1\"}"
+ },
+ {
+  "label": "gen-victorops-json",
+  "line": "{\"message_type\":\"v1\",\"entity_display_name\":\"v1\"}"
+ },
+ {
+  "label": "gen-weaviate-json",
+  "line": "{\"weaviate_version\":\"3.2.1\",\"class\":\"v1\",\"latency_ms\":\"v1\"}"
+ },
+ {
+  "label": "gen-webroot-json",
+  "line": "{\"detection_name\":\"v1\",\"threat\":\"v1\",\"host\":\"v1\"}"
+ },
+ {
+  "label": "gen-parseCrowdStrikeOverWatchJson",
+  "line": "{\"ThreatName\":\"v1\",\"ComputerName\":\"v1\",\"SeverityName\":\"high\"}"
+ },
+ {
+  "label": "gen-zerotier-json",
+  "line": "{\"action\":\"v1\",\"network_id\":\"v1\",\"member_id\":\"v1\"}"
  }
 ]
