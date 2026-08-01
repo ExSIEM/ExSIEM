@@ -327,17 +327,43 @@ const INDEX_SQL = [
 
 let _schemaEnsured = false;
 let _schemaEnsuring: Promise<void> | null = null;
+let _schemaFailedAt = 0;
+let _schemaFailure: string | null = null;
+
+/**
+ * How long to wait before re-attempting the DDL after a failure. Without a
+ * cooldown, an install whose DB role cannot run DDL (restricted grants, a
+ * read-only replica, a not-yet-applied migration) re-issues CREATE TABLE + 7
+ * ALTERs + 3 CREATE INDEXes on EVERY call — and getSsoConfig sits on the LOGIN
+ * path, so that is 11 failing statements plus 11 warn lines per authentication
+ * attempt. A config-table permission problem must not escalate into a database
+ * and log-volume incident.
+ */
+const SCHEMA_RETRY_COOLDOWN_MS = 60_000;
+
+/**
+ * Why the sso_configs table is unavailable, or null when it is fine. Exposed so
+ * an admin surface can SAY "the SSO configuration table could not be created"
+ * instead of showing an empty list that reads as "no configurations".
+ */
+export function ssoSchemaFailureReason(): string | null {
+  return _schemaEnsured ? null : _schemaFailure;
+}
 
 /**
  * Create the table/indexes if missing. Idempotent, lazily called by every entry
  * point, and single-flighted so a burst of concurrent logins doesn't fire N
  * concurrent CREATEs. Failures are logged and swallowed: a DDL permission
- * problem must degrade to "no DB configs, env fallback still works" rather than
- * taking down authentication.
+ * problem must degrade to "no DB configs, env fallback still works" (which
+ * getSsoConfig implements by treating a missing table as a definitive "no row")
+ * rather than taking down authentication.
  */
 export async function ensureSsoConfigSchema(): Promise<void> {
   if (_schemaEnsured) return;
   if (_schemaEnsuring) return _schemaEnsuring;
+  // Inside the post-failure cooldown, do not retry — return immediately so the
+  // caller's own query runs (and fails fast) instead of paying for the DDL again.
+  if (_schemaFailedAt && Date.now() - _schemaFailedAt < SCHEMA_RETRY_COOLDOWN_MS) return;
   _schemaEnsuring = (async () => {
     try {
       await db.execute(sql.raw(CREATE_TABLE_SQL));
@@ -355,13 +381,32 @@ export async function ensureSsoConfigSchema(): Promise<void> {
         }
       }
       _schemaEnsured = true;
+      _schemaFailedAt = 0;
+      _schemaFailure = null;
     } catch (err: any) {
-      log.warn(`sso_configs table setup warning: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      _schemaFailedAt = Date.now();
+      _schemaFailure = err?.message ?? String(err);
+      log.warn(
+        `sso_configs table setup warning (retrying in ${Math.round(SCHEMA_RETRY_COOLDOWN_MS / 1000)}s; tenants fall back to the SAML_*/OIDC_* environment configuration until it succeeds): ${_schemaFailure}`,
+        { stack: err?.stack },
+      );
     } finally {
       _schemaEnsuring = null;
     }
   })();
   return _schemaEnsuring;
+}
+
+/**
+ * True when a query error means "the sso_configs table is not there" — which is
+ * DEFINITIVE evidence that no row exists, as opposed to a transient failure
+ * where we cannot know. Mirrors the 42P01 handling used elsewhere in the
+ * codebase (routes.ts asset_risk_scores), including the drizzle `cause`
+ * wrapping of the underlying pg error.
+ */
+function isMissingTableError(err: any): boolean {
+  const code = err?.code ?? err?.cause?.code;
+  return code === "42P01" || /relation .*sso_configs.* does not exist/i.test(String(err?.message ?? ""));
 }
 
 // ── Row mapping / crypto ──────────────────────────────────────────────────────
@@ -424,7 +469,11 @@ function rowToSsoConfig(row: Record<string, unknown>): SsoConfig {
     entryPoint: (row.entry_point as string | null) ?? null,
     issuer: (row.issuer as string | null) ?? null,
     idpCert: (row.idp_cert as string | null) ?? null,
-    wantAssertionsSigned: row.want_assertions_signed === undefined ? true : Boolean(row.want_assertions_signed),
+    // ONLY an explicit false disables signature checking. Boolean(row.x) would map
+    // a SQL NULL (a column added by an out-of-band migration, or a row inserted by
+    // hand) to `false` — i.e. silently accepting UNSIGNED assertions, which is a
+    // forgeable login. Anything that is not literally false fails CLOSED to true.
+    wantAssertionsSigned: row.want_assertions_signed === false || row.want_assertions_signed === "f" ? false : true,
     signatureAlgorithm: (row.signature_algorithm as string | null) ?? "sha256",
     spPrivateKey: safeDecrypt(row.sp_private_key as string | null),
     nameIdFormat: (row.name_id_format as string | null) ?? null,
@@ -643,11 +692,30 @@ export async function getSsoConfig(tenantId: string, protocol: SsoProtocol): Pro
       cfg = envSsoConfig(tenantId, protocol);
     }
   } catch (err: any) {
-    // Query failed — we do NOT know whether a row exists. Returning the env
-    // config here could point a tenant at the WRONG IdP mid-outage, so return
-    // null (fail closed: "SSO unavailable right now") and let the caller decide.
-    log.error(`sso_configs lookup failed for tenant=${tenantId} protocol=${protocol}: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    return null;
+    if (isMissingTableError(err)) {
+      // The table is NOT THERE (the DDL never ran — restricted grants, a
+      // read-only replica, a migration not applied). That is definitive evidence
+      // that this tenant has no row, which is precisely the "no row" branch of
+      // the fallback contract, so the legacy SAML_*/OIDC_* env configuration must
+      // keep serving logins. Returning null here instead would take SSO down
+      // deployment-wide the moment this module is wired into the login path —
+      // the exact silent authentication break this file's header exists to
+      // prevent, and the one an operator can least recover from (the fix lives
+      // behind the console they can no longer sign in to).
+      cfg = envSsoConfig(tenantId, protocol);
+      log.warn(
+        `sso_configs table is unavailable (${err?.message ?? String(err)}); tenant=${tenantId} protocol=${protocol} is being served by the ${cfg ? "SAML_*/OIDC_* environment configuration" : "no configuration (env fallback is also unset)"}`,
+      );
+    } else {
+      // Any OTHER failure — connection reset, timeout, permission denied on an
+      // existing table — leaves us genuinely unable to tell whether a row exists.
+      // Returning the env config there could point a tenant at the WRONG IdP
+      // mid-outage, so return null (fail closed: "SSO unavailable right now")
+      // WITHOUT caching it, so the next attempt re-reads instead of pinning the
+      // outage for a whole TTL.
+      log.error(`sso_configs lookup failed for tenant=${tenantId} protocol=${protocol}: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      return null;
+    }
   }
 
   if (CACHE_TTL_MS > 0) _cache.set(key, { cfg, at: Date.now() });
@@ -708,6 +776,11 @@ export function defaultSsoTenantId(): string {
  *
  * Returns the enabled SAML and OIDC configs for the resolved tenant (DB or env
  * fallback), so a caller can render "Sign in with <IdP>" without a second call.
+ *
+ * DANGER: the returned configs carry PLAINTEXT credentials (they come from
+ * getActiveSsoConfig, which the auth strategies need in the clear). Never
+ * `res.json()` this result. A pre-auth login page wants getPublicSsoStatus()
+ * below, which cannot leak a secret because it never carries one.
  */
 export async function resolveSsoForRequest(hostOrTenantHint?: string | null): Promise<SsoResolution> {
   const hint = normalizeHint(hostOrTenantHint);
@@ -717,8 +790,12 @@ export async function resolveSsoForRequest(hostOrTenantHint?: string | null): Pr
   if (hint) {
     await ensureSsoConfigSchema();
     try {
+      // lower(tenant_id): normalizeHint() lower-cases its input (it has to — a
+      // hostname is case-insensitive), so comparing it against a raw tenant_id
+      // would never match a tenant whose id contains an uppercase character.
+      // Tenant ids are operator-chosen varchars, not guaranteed-lowercase UUIDs.
       const exact = rowsOf(await db.execute(sql`
-        SELECT DISTINCT tenant_id FROM sso_configs WHERE tenant_id = ${hint} LIMIT 2
+        SELECT DISTINCT tenant_id FROM sso_configs WHERE lower(tenant_id) = ${hint} LIMIT 2
       `));
       if (exact.length === 1) {
         tenantId = String(exact[0].tenant_id);
@@ -743,7 +820,7 @@ export async function resolveSsoForRequest(hostOrTenantHint?: string | null): Pr
       if (!tenantId && label) {
         const byLabel = rowsOf(await db.execute(sql`
           SELECT DISTINCT tenant_id FROM sso_configs
-          WHERE lower(host_hint) = ${label} OR tenant_id = ${label}
+          WHERE lower(host_hint) = ${label} OR lower(tenant_id) = ${label}
           LIMIT 5
         `));
         if (byLabel.length === 1) {
@@ -773,6 +850,54 @@ export async function resolveSsoForRequest(hostOrTenantHint?: string | null): Pr
     getActiveSsoConfig(tenantId, "oidc"),
   ]);
   return { tenantId, matchedBy, saml, oidc };
+}
+
+/** Non-secret description of one provider, safe for an UNAUTHENTICATED response. */
+export interface PublicSsoProvider {
+  protocol: SsoProtocol;
+  displayName: string;
+  loginUrl: string;
+  source: SsoConfigSource;
+}
+
+export interface PublicSsoStatus {
+  tenantId: string;
+  matchedBy: SsoResolution["matchedBy"];
+  providers: PublicSsoProvider[];
+}
+
+/**
+ * What a PRE-AUTH login page is allowed to know: which IdP buttons to render.
+ *
+ * This exists so no route ever has to hand-pick fields off an SsoResolution — the
+ * login page is unauthenticated by necessity, and one `res.json(resolution)` there
+ * would publish every tenant's client secret and SP private key to the internet.
+ * This function constructs the response from scratch and carries no credential,
+ * no entity id, no entry point and no certificate, so that mistake is not
+ * available to make. Display name falls back to a generic label rather than
+ * echoing the configured issuer/entry point, which can itself identify a
+ * customer's internal IdP host.
+ */
+export async function getPublicSsoStatus(hostOrTenantHint?: string | null): Promise<PublicSsoStatus> {
+  const r = await resolveSsoForRequest(hostOrTenantHint);
+  const providers: PublicSsoProvider[] = [];
+  if (r.saml) {
+    providers.push({
+      protocol: "saml",
+      displayName: r.saml.displayName || "SAML SSO",
+      loginUrl: "/api/auth/saml",
+      source: r.saml.source,
+    });
+  }
+  if (r.oidc) {
+    providers.push({
+      protocol: "oidc",
+      displayName: r.oidc.displayName || "OIDC SSO",
+      loginUrl: "/api/login",
+      source: r.oidc.source,
+    });
+  }
+  return { tenantId: r.tenantId, matchedBy: r.matchedBy, providers };
 }
 
 // ── Certificate / key helpers ─────────────────────────────────────────────────
@@ -847,10 +972,33 @@ const HOSTNAME_RE = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]
  * during an incident. Anything that is merely suspicious (an admin-granting group
  * map, a soon-to-expire cert) is a warning; anything that guarantees a broken or
  * forgeable login is an error.
+ *
+ * ONE DELIBERATE EXCEPTION: the DNS-dependent reachability checks
+ * (isPublicFetchUrlSafe) are downgraded to warnings when the config being
+ * validated is DISABLED. Turning an IdP OFF must never be blocked by the IdP
+ * being unreachable — the moment an operator most needs to disable a federation
+ * is when it is compromised, hijacked or its DNS is gone, which is exactly when
+ * a resolve-or-refuse check would lock them out of their own kill switch. The
+ * static checks (https scheme, cert parse, role clamps) still apply, and a
+ * disabled config is never used for a login, so nothing unsafe is reachable.
  */
-export async function validateSsoConfig(cfg: SsoConfigInput | SsoConfig): Promise<SsoValidationResult> {
+export async function validateSsoConfig(
+  cfg: SsoConfigInput | SsoConfig,
+  opts: { skipReachabilityChecks?: boolean } = {},
+): Promise<SsoValidationResult> {
   const errors: string[] = [];
   const warnings: string[] = [];
+
+  // A config with enabled explicitly false cannot authenticate anyone, so an
+  // unresolvable host is information, not a blocker. (enabled === undefined — a
+  // create payload that never mentioned it — is NOT treated as disabled: that
+  // path is a brand-new config and deserves the full check.)
+  const isDisabled = (cfg as any).enabled === false;
+  const reachabilityFatal = !opts.skipReachabilityChecks && !isDisabled;
+  const pushReachability = (msg: string) => {
+    if (reachabilityFatal) errors.push(msg);
+    else warnings.push(`${msg} (reported as a warning because this configuration is disabled — disabling an IdP must never be blocked by the IdP being unreachable)`);
+  };
 
   const protocol = (cfg as any).protocol;
   if (protocol !== "saml" && protocol !== "oidc") {
@@ -883,7 +1031,9 @@ export async function validateSsoConfig(cfg: SsoConfigInput | SsoConfig): Promis
         // target here turns the SIEM into an SSRF probe. (Operators who genuinely
         // run an on-prem ADFS on an internal address opt in via
         // EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS, which isPublicFetchUrlSafe honors.)
-        errors.push("entryPoint resolves to a private/loopback/metadata address, which is refused. Set EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS=true if this is an intentional on-prem IdP.");
+        // NB isPublicFetchUrlSafe also returns false for a host that does not
+        // RESOLVE, so this covers "IdP DNS is gone" as well as "IdP is internal".
+        pushReachability("entryPoint does not resolve, or resolves to a private/loopback/metadata address, which is refused. Set EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS=true if this is an intentional on-prem IdP.");
       }
     }
 
@@ -961,7 +1111,7 @@ export async function validateSsoConfig(cfg: SsoConfigInput | SsoConfig): Promis
         // derived from issuerUrl, so an attacker-supplied value pointed at
         // 169.254.169.254 / an internal service would exfiltrate through the
         // discovery response. Refuse before it can ever be fetched.
-        errors.push("issuerUrl resolves to a private/loopback/metadata address, which is refused (SSRF). Set EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS=true if this is an intentional on-prem IdP.");
+        pushReachability("issuerUrl does not resolve, or resolves to a private/loopback/metadata address, which is refused (SSRF). Set EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS=true if this is an intentional on-prem IdP.");
       }
     }
 
@@ -970,7 +1120,7 @@ export async function validateSsoConfig(cfg: SsoConfigInput | SsoConfig): Promis
       const r = isHttpsUrl(discoveryUrl);
       if (!r.ok) errors.push(`discoveryUrl ${r.reason}`);
       else if (!(await isPublicFetchUrlSafe(discoveryUrl))) {
-        errors.push("discoveryUrl resolves to a private/loopback/metadata address, which is refused (SSRF). Set EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS=true if this is an intentional on-prem IdP.");
+        pushReachability("discoveryUrl does not resolve, or resolves to a private/loopback/metadata address, which is refused (SSRF). Set EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS=true if this is an intentional on-prem IdP.");
       } else if (issuerUrl) {
         try {
           if (new URL(discoveryUrl).host !== new URL(issuerUrl).host) {
@@ -999,6 +1149,19 @@ export async function validateSsoConfig(cfg: SsoConfigInput | SsoConfig): Promis
       warnings.push("scopes does not include 'email' — user provisioning and the email-domain allowlist both depend on the email claim.");
     }
 
+  }
+
+  // ── Provisioning policy: applies to BOTH protocols ──────────────────────────
+  //
+  // jit_provisioning, allowed_email_domains, default_role and group_to_role_map
+  // are shared columns, and BOTH login paths provision users (samlAuth.ts creates
+  // an unknown email on first assertion; auth.ts upserts on first id_token). When
+  // these checks lived inside the OIDC branch, a SAML row could be saved with
+  // default_role='superadmin', a group map granting superadmin, or JIT enabled
+  // with an empty allowlist — every clamp this module advertises was simply
+  // absent for half of the configurations it stores. They are protocol-agnostic
+  // policy, so they are validated protocol-agnostically.
+  {
     const jit = (cfg as any).jitProvisioning === true;
     const domains = ((cfg as any).allowedEmailDomains as string[] | undefined) ?? [];
     if (jit && domains.length === 0) {
