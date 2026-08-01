@@ -65,8 +65,9 @@ interface DayTrend {
 
 interface ComplianceStatus {
   framework: string;
-  score: number;
-  status: "compliant" | "at_risk" | "non_compliant";
+  /** null when ExSIEM has not assessed the framework's controls. */
+  score: number | null;
+  status: "compliant" | "at_risk" | "non_compliant" | "not_assessed";
 }
 
 interface Recommendation {
@@ -83,9 +84,12 @@ interface RiskSummary {
   breachProbability30Days: number;
   estimatedBreachCost: number;
   criticalThreatsActive: number;
-  meanTimeToDetect: number;
-  meanTimeToRespond: number;
+  /** null when the window contains no measurable detect/respond time. */
+  meanTimeToDetect: number | null;
+  meanTimeToRespond: number | null;
   securityPostureGrade: "A" | "B" | "C" | "D" | "F";
+  detectionTechniquesCovered?: number;
+  detectionRulesEnabled?: number;
   topRisks: TopRisk[];
   weeklyTrend: DayTrend[];
   complianceStatus: ComplianceStatus[];
@@ -297,12 +301,34 @@ function RiskTrendChart({ data }: { data: DayTrend[] }) {
 
 // ─── Compliance Card ──────────────────────────────────────────────────────────
 
+// A null score means the framework was never assessed. The card used to render
+// an invented number (the server shipped literal bases of 88/85/82/78/80) as a
+// big coloured "/100" with a filled progress bar and a green "Compliant" label.
 function ComplianceCard({ item }: { item: ComplianceStatus }) {
-  const statusLabel = item.status.replace("_", " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  const statusLabel = item.status.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+
+  if (item.score === null) {
+    return (
+      <Card className="bg-[#0d1b2a] border-[#1e3a5f]" data-testid={`compliance-${item.framework}`}>
+        <CardContent className="pt-4 pb-4">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-sm font-semibold text-gray-200">{item.framework}</span>
+            {complianceIcon(item.status)}
+          </div>
+          <div className="flex items-end gap-1 mb-2">
+            <span className="text-2xl font-black text-gray-500">&mdash;</span>
+          </div>
+          <div className="h-2 bg-[#162030] rounded-full overflow-hidden mb-2" />
+          <span className="text-xs font-medium text-gray-400">{statusLabel}</span>
+        </CardContent>
+      </Card>
+    );
+  }
+
   const scoreColor = item.score >= 75 ? "#16a34a" : item.score >= 50 ? "#ca8a04" : "#dc2626";
 
   return (
-    <Card className="bg-[#0d1b2a] border-[#1e3a5f]">
+    <Card className="bg-[#0d1b2a] border-[#1e3a5f]" data-testid={`compliance-${item.framework}`}>
       <CardContent className="pt-4 pb-4">
         <div className="flex items-center justify-between mb-2">
           <span className="text-sm font-semibold text-gray-200">{item.framework}</span>
@@ -441,6 +467,8 @@ export default function ExecutiveDashboard() {
     meanTimeToDetect,
     meanTimeToRespond,
     securityPostureGrade,
+    detectionTechniquesCovered = 0,
+    detectionRulesEnabled = 0,
     topRisks = [],
     weeklyTrend = [], // default like its siblings — RiskTrendChart does data.map() with no guard, so a null/omitted weeklyTrend white-screened the whole page
     complianceStatus = [],
@@ -517,19 +545,23 @@ export default function ExecutiveDashboard() {
                 icon={DollarSign}
                 color={estimatedBreachCost > 1_000_000 ? "text-red-400" : estimatedBreachCost > 500_000 ? "text-yellow-400" : "text-green-400"}
               />
+              {/* An unmeasured mean time reads as unmeasured. These used to fall
+                  back to server-side constants of 4.2h and 18h and were then
+                  rendered green as "On target" on installs that had never
+                  detected or resolved a single incident. */}
               <MetricCard
                 title="Mean Time to Detect"
-                value={`${meanTimeToDetect}h`}
-                subtitle={meanTimeToDetect <= 4 ? "Excellent" : meanTimeToDetect <= 24 ? "On target" : "Needs work"}
+                value={meanTimeToDetect === null ? "—" : `${meanTimeToDetect}h`}
+                subtitle={meanTimeToDetect === null ? "Not enough resolved incidents" : meanTimeToDetect <= 4 ? "Excellent" : meanTimeToDetect <= 24 ? "On target" : "Needs work"}
                 icon={Clock}
-                color={meanTimeToDetect <= 4 ? "text-green-400" : meanTimeToDetect <= 24 ? "text-yellow-400" : "text-red-400"}
+                color={meanTimeToDetect === null ? "text-gray-500" : meanTimeToDetect <= 4 ? "text-green-400" : meanTimeToDetect <= 24 ? "text-yellow-400" : "text-red-400"}
               />
               <MetricCard
                 title="Mean Time to Respond"
-                value={`${meanTimeToRespond}h`}
-                subtitle={meanTimeToRespond <= 4 ? "Excellent" : meanTimeToRespond <= 24 ? "On target" : "Needs work"}
+                value={meanTimeToRespond === null ? "—" : `${meanTimeToRespond}h`}
+                subtitle={meanTimeToRespond === null ? "Not enough resolved incidents" : meanTimeToRespond <= 4 ? "Excellent" : meanTimeToRespond <= 24 ? "On target" : "Needs work"}
                 icon={Activity}
-                color={meanTimeToRespond <= 4 ? "text-green-400" : meanTimeToRespond <= 24 ? "text-yellow-400" : "text-red-400"}
+                color={meanTimeToRespond === null ? "text-gray-500" : meanTimeToRespond <= 4 ? "text-green-400" : meanTimeToRespond <= 24 ? "text-yellow-400" : "text-red-400"}
               />
             </div>
           </div>
@@ -543,26 +575,32 @@ export default function ExecutiveDashboard() {
               icon={AlertTriangle}
               color={criticalThreatsActive > 0 ? "text-red-400" : "text-green-400"}
             />
+            {/* These three used to be decoration: "Systems Monitored: Real-time",
+                "Analysts on Duty: Active", and a "Detection Coverage" percentage
+                computed as 100 - riskScore * 0.4 — a function of the risk score
+                that never consulted a detection rule, so a system with nothing
+                ingested advertised 100% coverage of known attack techniques.
+                All three now report counts the server actually measures. */}
             <MetricCard
-              title="Systems Monitored"
-              value="Real-time"
-              subtitle="24/7 continuous coverage"
+              title="Detection Rules"
+              value={detectionRulesEnabled.toLocaleString()}
+              subtitle={detectionRulesEnabled === 0 ? "None enabled" : "Enabled and evaluating"}
               icon={Cpu}
-              color="text-cyan-400"
+              color={detectionRulesEnabled === 0 ? "text-red-400" : "text-cyan-400"}
             />
             <MetricCard
-              title="Detection Coverage"
-              value={`${Math.max(0, 100 - Math.round(overallRiskScore * 0.4))}%`}
-              subtitle="Of known attack techniques"
+              title="ATT&CK Techniques Covered"
+              value={detectionTechniquesCovered.toLocaleString()}
+              subtitle={detectionTechniquesCovered === 0 ? "No techniques mapped" : "By enabled rules"}
               icon={Shield}
-              color="text-blue-400"
+              color={detectionTechniquesCovered === 0 ? "text-red-400" : "text-blue-400"}
             />
             <MetricCard
-              title="Analysts on Duty"
-              value="Active"
-              subtitle="SOC team monitoring"
+              title="Open Critical Offenses"
+              value={criticalThreatsActive.toLocaleString()}
+              subtitle={criticalThreatsActive === 0 ? "None open" : "Awaiting analyst action"}
               icon={Users}
-              color="text-purple-400"
+              color={criticalThreatsActive > 0 ? "text-red-400" : "text-purple-400"}
             />
           </div>
 
@@ -622,9 +660,15 @@ export default function ExecutiveDashboard() {
 
           {/* ── Row 4 — Compliance status ─────────────────────────────────────── */}
           <div>
-            <h2 className="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-3">
+            <h2 className="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-1">
               Regulatory Compliance Status
             </h2>
+            {complianceStatus.some((c) => c.score === null) && (
+              <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
+                ExSIEM does not assess control compliance for these frameworks. A framework shows a
+                score only when an assessment has been recorded.
+              </p>
+            )}
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
               {complianceStatus.map((item) => (
                 <ComplianceCard key={item.framework} item={item} />

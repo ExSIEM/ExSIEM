@@ -19,6 +19,7 @@ import {
   Clock,
   CheckCircle,
   XCircle,
+  MinusCircle,
   Cpu,
   HardDrive,
   Wifi,
@@ -59,14 +60,13 @@ interface DashboardSummary {
 interface SystemHealth {
   status: string;
   timestamp: string;
-  components: Record<string, { status: string; latency?: number; connections?: number; eventsPerSecond?: number; rulesActive?: number; queueDepth?: number; usagePercent?: number }>;
+  components: Record<string, { status: string; uptimeSeconds?: number; connections?: number; eventsPerSecond?: number; droppedEvents?: number; rulesActive?: number; queueDepth?: number; usagePercent?: number | null }>;
   metrics: {
     cpuUsage: number;
     memoryUsage: number;
-    diskUsage: number;
+    /** null when disk usage could not be measured — render as unknown, not 0%. */
+    diskUsage: number | null;
     activeConnections: number;
-    requestsPerMinute: number;
-    averageLatency: number;
   };
   uptime: number;
 }
@@ -237,9 +237,18 @@ export default function OperationsDashboard() {
               </div>
               <div className="flex items-center gap-4">
                 <div className="flex items-center gap-2">
-                  <span className={`h-3 w-3 rounded-full ${health?.status === 'healthy' ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`} />
+                  {/* The server used to hardcode status: 'healthy', so this read
+                      "All Systems Operational" even when the database probe had
+                      failed. It is now derived from the components. */}
+                  <span className={`h-3 w-3 rounded-full ${
+                    health?.status === 'healthy' ? 'bg-green-500 animate-pulse'
+                      : health?.status === 'degraded' ? 'bg-red-500'
+                      : 'bg-gray-400'
+                  }`} />
                   <span className="text-sm text-gray-500 dark:text-gray-400">
-                    {health?.status === 'healthy' ? 'All Systems Operational' : 'System Issues Detected'}
+                    {health?.status === 'healthy' ? 'All Systems Operational'
+                      : health?.status === 'degraded' ? 'System Issues Detected'
+                      : 'System Status Unknown'}
                   </span>
                 </div>
                 <Button variant="outline" onClick={() => { refetchSummary(); refetchHealth(); }}>
@@ -398,12 +407,20 @@ export default function OperationsDashboard() {
                         <div className="flex items-center gap-2">
                           {comp.status === 'healthy' ? (
                             <CheckCircle className="h-4 w-4 text-green-500" />
-                          ) : (
+                          ) : comp.status === 'degraded' ? (
                             <XCircle className="h-4 w-4 text-red-500" />
+                          ) : (
+                            <MinusCircle className="h-4 w-4 text-gray-400" />
                           )}
-                          <span className="text-sm capitalize">{name.replace('_', ' ')}</span>
+                          <span className="text-sm capitalize">{name.replace(/_/g, ' ')}</span>
                         </div>
-                        <Badge variant={comp.status === 'healthy' ? 'outline' : 'destructive'}>
+                        {/* 'inactive' (no AI models configured, no rules enabled)
+                            and 'unknown' are not failures — only 'degraded' is. */}
+                        <Badge variant={
+                          comp.status === 'healthy' ? 'outline'
+                            : comp.status === 'degraded' ? 'destructive'
+                            : 'secondary'
+                        }>
                           {comp.status}
                         </Badge>
                       </div>
@@ -438,9 +455,11 @@ export default function OperationsDashboard() {
                     <div>
                       <div className="flex justify-between text-sm mb-1">
                         <span>Disk Usage</span>
-                        <span>{health?.metrics?.diskUsage || 0}%</span>
+                        <span>
+                          {health?.metrics?.diskUsage == null ? "Unknown" : `${health.metrics.diskUsage}%`}
+                        </span>
                       </div>
-                      <Progress value={health?.metrics?.diskUsage || 0} className="h-2" />
+                      <Progress value={health?.metrics?.diskUsage ?? 0} className="h-2" />
                     </div>
                     <div className="pt-2 border-t">
                       <div className="flex items-center justify-between text-sm">
@@ -465,13 +484,21 @@ export default function OperationsDashboard() {
                       <span className="text-sm text-gray-500 dark:text-gray-400">Active Connections</span>
                       <span className="text-lg font-bold">{health?.metrics?.activeConnections || 0}</span>
                     </div>
+                    {/* "Requests/min" and "Avg Latency" were removed: the server
+                        emitted literal zeros for both, so the card displayed
+                        "0 requests/min" and "0ms latency" while actively serving
+                        this very request. Nothing counts them yet. */}
                     <div className="flex items-center justify-between">
-                      <span className="text-sm text-gray-500 dark:text-gray-400">Requests/min</span>
-                      <span className="text-lg font-bold">{health?.metrics?.requestsPerMinute || 0}</span>
+                      <span className="text-sm text-gray-500 dark:text-gray-400">Enabled Rules</span>
+                      <span className="text-lg font-bold">
+                        {(health?.components?.correlation_engine?.rulesActive ?? 0).toLocaleString()}
+                      </span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-sm text-gray-500 dark:text-gray-400">Avg Latency</span>
-                      <span className="text-lg font-bold">{health?.metrics?.averageLatency || 0}ms</span>
+                      <span className="text-sm text-gray-500 dark:text-gray-400">Dropped Events</span>
+                      <span className={`text-lg font-bold ${(health?.components?.log_ingestion?.droppedEvents ?? 0) > 0 ? "text-red-500" : ""}`}>
+                        {(health?.components?.log_ingestion?.droppedEvents ?? 0).toLocaleString()}
+                      </span>
                     </div>
                     <div className="flex items-center justify-between">
                       <span className="text-sm text-gray-500 dark:text-gray-400">Events/sec</span>

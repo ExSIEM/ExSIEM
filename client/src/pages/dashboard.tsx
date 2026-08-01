@@ -909,6 +909,24 @@ function ThreatDetailView({ threat }: { threat: ThreatEvent }) {
   );
 }
 
+/** Tones for the System Status lights. "unknown" exists so a light is never
+ *  green merely because we could not determine its state. */
+type HealthTone = "good" | "warn" | "bad" | "unknown";
+
+const HEALTH_ROW_CLASS: Record<HealthTone, string> = {
+  good: "bg-green-50 dark:bg-green-900/20",
+  warn: "bg-yellow-50 dark:bg-yellow-900/20",
+  bad: "bg-red-50 dark:bg-red-900/20",
+  unknown: "bg-gray-50 dark:bg-gray-800/40",
+};
+
+const HEALTH_DOT_CLASS: Record<HealthTone, string> = {
+  good: "bg-green-500",
+  warn: "bg-yellow-500",
+  bad: "bg-red-500",
+  unknown: "bg-gray-400 dark:bg-gray-600",
+};
+
 export default function Dashboard() {
   const { user } = useAuth();
   const [, navigate] = useLocation();
@@ -918,6 +936,21 @@ export default function Dashboard() {
 
   const { data: aiModels = [], isError: aiModelsError } = useQuery<AiModelStatus[]>({
     queryKey: ["/api/ai-models"],
+  });
+
+  // The System Status panel below used to be three <div>s with fixed colours:
+  // Cloud Storage green, AI Models green, Processing Queue yellow — regardless
+  // of what the server reported. AI Models sat green on installs with zero
+  // configured models, and no condition could ever turn any light red. These
+  // are the real counters behind those lights.
+  const { data: systemStatus, isError: systemStatusError } = useQuery<{
+    systemStatus?: string;
+    aiModelsActive?: number;
+    aiModelsTotal?: number;
+    ingestion?: { queueDepths?: Record<string, number>; totalDropped?: number; totalWritten?: number };
+  }>({
+    queryKey: ["/api/system-status"],
+    refetchInterval: 30000,
   });
 
   // Fetch real dashboard statistics
@@ -950,6 +983,46 @@ export default function Dashboard() {
     queryKey: ["/api/dashboards/distinct?dimension=source_ip&groupBy=source&windowHours=24"],
     refetchInterval: 60000,
   });
+
+  const systemHealth = useMemo<Array<{ label: string; detail: string; tone: HealthTone }>>(() => {
+    if (systemStatusError || !systemStatus) {
+      return [
+        { label: "API", detail: "Unreachable", tone: "bad" },
+        { label: "AI Models", detail: "Unknown", tone: "unknown" },
+        { label: "Ingest Queue", detail: "Unknown", tone: "unknown" },
+      ];
+    }
+
+    const online = systemStatus.systemStatus === "online";
+    const active = systemStatus.aiModelsActive ?? 0;
+    const total = systemStatus.aiModelsTotal ?? 0;
+    const ing = systemStatus.ingestion ?? {};
+    const depth = Object.values(ing.queueDepths ?? {}).reduce<number>(
+      (s, n) => s + (typeof n === "number" && Number.isFinite(n) ? n : 0),
+      0,
+    );
+    const dropped = ing.totalDropped ?? 0;
+
+    return [
+      {
+        label: "API",
+        detail: online ? "Online" : "Degraded",
+        tone: online ? "good" : "bad",
+      },
+      {
+        label: "AI Models",
+        // Zero configured models is a legitimate configuration, so it reads as
+        // "not configured" rather than a failure — but it is never green.
+        detail: total === 0 ? "Not configured" : `${active} of ${total} active`,
+        tone: total === 0 ? "unknown" : active > 0 ? "good" : "bad",
+      },
+      {
+        label: "Ingest Queue",
+        detail: dropped > 0 ? `${dropped.toLocaleString()} dropped` : depth > 0 ? `${depth.toLocaleString()} queued` : "Empty",
+        tone: dropped > 0 ? "bad" : depth > 10_000 ? "warn" : "good",
+      },
+    ];
+  }, [systemStatus, systemStatusError]);
 
   // Chart data transforms, memoized so the chart components keep a stable data
   // identity between renders and only update when the stats refetch.
@@ -1083,18 +1156,21 @@ export default function Dashboard() {
               <div>
                 <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-3">System Status</h3>
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between p-2 bg-green-50 dark:bg-green-900/20 rounded">
-                    <span className="text-sm text-gray-700 dark:text-gray-300">Cloud Storage</span>
-                    <span className="w-2 h-2 bg-green-500 rounded-full"></span>
-                  </div>
-                  <div className="flex items-center justify-between p-2 bg-green-50 dark:bg-green-900/20 rounded">
-                    <span className="text-sm text-gray-700 dark:text-gray-300">AI Models</span>
-                    <span className="w-2 h-2 bg-green-500 rounded-full"></span>
-                  </div>
-                  <div className="flex items-center justify-between p-2 bg-yellow-50 dark:bg-yellow-900/20 rounded">
-                    <span className="text-sm text-gray-700 dark:text-gray-300">Processing Queue</span>
-                    <span className="w-2 h-2 bg-yellow-500 rounded-full"></span>
-                  </div>
+                  {systemHealth.map((item) => (
+                    <div
+                      key={item.label}
+                      className={`flex items-center justify-between gap-2 p-2 rounded ${HEALTH_ROW_CLASS[item.tone]}`}
+                      data-testid={`system-status-${item.label.toLowerCase().replace(/\s+/g, "-")}`}
+                    >
+                      <span className="text-sm text-gray-700 dark:text-gray-300">{item.label}</span>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-xs text-gray-600 dark:text-gray-400 truncate" title={item.detail}>
+                          {item.detail}
+                        </span>
+                        <span className={`w-2 h-2 shrink-0 rounded-full ${HEALTH_DOT_CLASS[item.tone]}`}></span>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
 

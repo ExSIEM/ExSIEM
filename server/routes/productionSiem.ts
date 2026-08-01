@@ -63,6 +63,7 @@ function verifySourceToken(presented: string, stored: string | null | undefined)
   try { return timingSafeEqual(Buffer.from(expected), Buffer.from(stored)); } catch { return false; }
 }
 import os from "os";
+import { promises as fsp } from "fs";
 import {
   parseMultipleSigmaYaml,
   convertSigmaToCorrelationRule,
@@ -4001,24 +4002,66 @@ router.get("/system-health", isAuthenticated, requireAdmin, async (req: Request,
     const correlationRuleCount = ruleRows[0]?.count || 0;
     const aiModelsActive = aiModelRows[0]?.count || 0;
 
-    const health = {
-      status: 'healthy',
-      timestamp: new Date().toISOString(),
-      components: {
-        api_server: { status: 'healthy', latency: Math.round(process.uptime() > 0 ? 1 : 0) },
-        database: { status: dbHealthy ? 'healthy' : 'degraded', connections: poolStats?.totalCount || 0 },
-        log_ingestion: { status: 'healthy', eventsPerSecond: batchStats?.eventsPerSecond || 0 },
-        correlation_engine: { status: 'healthy', rulesActive: correlationRuleCount },
-        ai_pipeline: { status: aiModelsActive > 0 ? 'healthy' : 'inactive', queueDepth: batchStats?.queueDepths?.critical || 0 },
-        storage: { status: 'healthy', usagePercent: 0 }
+    // Real disk usage for the data directory. This used to be a hardcoded
+    // `usagePercent: 0` with `status: 'healthy'` and a `diskUsage: 0` metric
+    // carrying the comment "Would need os-level disk check" — so a host with a
+    // full disk still reported storage healthy at 0% on the operations
+    // dashboard, which is exactly when an operator needs to be told.
+    let diskUsagePercent: number | null = null;
+    try {
+      const st = await fsp.statfs(process.cwd());
+      const total = Number(st.blocks) * Number(st.bsize);
+      const free = Number(st.bavail) * Number(st.bsize);
+      if (total > 0) diskUsagePercent = Math.round(((total - free) / total) * 100);
+    } catch { /* statfs unavailable — reported as unknown below, never as 0% */ }
+
+    const memoryUsagePercent = Math.round((mem.heapUsed / mem.heapTotal) * 100);
+    const dropped = batchStats?.totalDropped || 0;
+
+    const components = {
+      api_server: { status: 'healthy', uptimeSeconds: Math.round(process.uptime()) },
+      database: { status: dbHealthy ? 'healthy' : 'degraded', connections: poolStats?.totalCount || 0 },
+      // The writer shedding events is the one ingestion condition an operator
+      // must see; this branch was previously a constant 'healthy'.
+      log_ingestion: {
+        status: dropped > 0 ? 'degraded' : 'healthy',
+        eventsPerSecond: batchStats?.eventsPerSecond || 0,
+        droppedEvents: dropped,
       },
+      correlation_engine: {
+        status: correlationRuleCount > 0 ? 'healthy' : 'inactive',
+        rulesActive: correlationRuleCount,
+      },
+      ai_pipeline: { status: aiModelsActive > 0 ? 'healthy' : 'inactive', queueDepth: batchStats?.queueDepths?.critical || 0 },
+      storage: {
+        status: diskUsagePercent === null ? 'unknown'
+          : diskUsagePercent >= 90 ? 'degraded'
+          : 'healthy',
+        usagePercent: diskUsagePercent,
+      },
+    };
+
+    // The aggregate must follow the components. It used to be the literal
+    // 'healthy', so the dashboard's headline indicator read "All Systems
+    // Operational" with a green pulse even when the database probe had failed.
+    const componentStatuses = Object.values(components).map((c) => c.status);
+    const aggregateStatus = componentStatuses.includes('degraded')
+      ? 'degraded'
+      : componentStatuses.includes('unknown')
+        ? 'unknown'
+        : 'healthy';
+
+    const health = {
+      status: aggregateStatus,
+      timestamp: new Date().toISOString(),
+      components,
       metrics: {
         cpuUsage: Math.round(cpuUsage * 100),
-        memoryUsage: Math.round((mem.heapUsed / mem.heapTotal) * 100),
-        diskUsage: 0, // Would need os-level disk check
+        memoryUsage: memoryUsagePercent,
+        // null rather than 0 when it could not be measured — a 0 here read as
+        // "plenty of headroom".
+        diskUsage: diskUsagePercent,
         activeConnections: poolStats?.totalCount || 0,
-        requestsPerMinute: 0,
-        averageLatency: 0
       },
       uptime: process.uptime()
     };
@@ -4203,11 +4246,12 @@ router.get("/metrics/performance", isAuthenticated, async (req: Request, res: Re
         nodeVersion: process.version,
         platform: process.platform
       },
+      // `activeConnections`, `requestsPerMinute` and `averageLatency` were
+      // literal zeros here too. Nothing counts them, so they are omitted rather
+      // than reported as measured zeros by an API consumer.
       estimatedMetrics: {
-        cpuUsage: Math.round(process.cpuUsage().user / 1000000),
-        activeConnections: 0,
-        requestsPerMinute: 0,
-        averageLatency: 0
+        cpuUserSeconds: Math.round(process.cpuUsage().user / 1_000_000),
+        poolConnections: (pool as any)?.totalCount ?? null
       }
     });
   } catch (error: any) {

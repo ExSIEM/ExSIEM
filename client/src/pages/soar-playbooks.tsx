@@ -54,6 +54,7 @@ import {
   Save,
   X,
   TestTube,
+  Search,
 } from "lucide-react";
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────
@@ -136,6 +137,69 @@ const triggerTypes = [
   { value: "scheduled", label: "Scheduled" },
   { value: "threshold", label: "Threshold-Based" },
 ];
+
+/**
+ * The lists above are the choices offered when AUTHORING a playbook, but the
+ * shipped pack uses ~25 categories (access_management, ransomware_response,
+ * ot_security, …). Looking a value up in the authoring list and rendering
+ * `?.label` gave an empty badge for every one of them, so most playbooks
+ * displayed a blank pill. Fall back to humanising the stored value.
+ */
+const humanizeEnum = (value: string) =>
+  (value || "")
+    .split("_")
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+
+const categoryLabel = (value: string) =>
+  playbookCategories.find((c) => c.value === value)?.label ?? humanizeEnum(value);
+
+const triggerLabel = (value: string) =>
+  triggerTypes.find((t) => t.value === value)?.label ?? humanizeEnum(value);
+
+/** Category badge palette. Every tone carries a dark-mode variant. */
+const CATEGORY_TONE_CLASS: Record<string, string> = {
+  red: "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300",
+  orange: "bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-300",
+  amber: "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300",
+  green: "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300",
+  blue: "bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300",
+  cyan: "bg-cyan-100 text-cyan-800 dark:bg-cyan-900/30 dark:text-cyan-300",
+  violet: "bg-violet-100 text-violet-800 dark:bg-violet-900/30 dark:text-violet-300",
+  purple: "bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-300",
+  slate: "bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200",
+};
+
+/** Groups the shipped pack's ~25 categories into response families. */
+const CATEGORY_TONE: Record<string, string> = {
+  incident_response: "red",
+  ransomware_response: "red",
+  endpoint_response: "red",
+  availability_threat: "red",
+  threat_containment: "orange",
+  insider_threat: "orange",
+  identity_threat: "orange",
+  supply_chain: "orange",
+  vulnerability_management: "amber",
+  vulnerability_response: "amber",
+  resource_abuse: "amber",
+  remediation: "green",
+  identity_response: "green",
+  access_management: "green",
+  investigation: "blue",
+  network_investigation: "blue",
+  threat_hunting: "blue",
+  threat_intelligence: "cyan",
+  web_security: "cyan",
+  cloud_security: "cyan",
+  ot_security: "violet",
+  phishing_response: "violet",
+  notification: "purple",
+  reporting: "purple",
+  compliance: "slate",
+  compliance_response: "slate",
+};
 
 // ─── Visual Builder Node Data Types ──────────────────────────────────────────
 
@@ -879,6 +943,11 @@ export default function SoarPlaybooksPage() {
   const [activeView, setActiveView] = useState<"list" | "visual">("list");
   const [builderPlaybook, setBuilderPlaybook] = useState<Playbook | null>(null);
   const [builderSteps, setBuilderSteps] = useState<PlaybookStep[]>([]);
+  // The shipped pack is ~50 playbooks per tenant, so an unfiltered wall of
+  // cards is unusable. These narrow the Playbooks tab.
+  const [playbookSearch, setPlaybookSearch] = useState("");
+  const [playbookCategoryFilter, setPlaybookCategoryFilter] = useState("all");
+  const [playbookStatusFilter, setPlaybookStatusFilter] = useState("all");
 
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -1082,15 +1151,14 @@ export default function SoarPlaybooksPage() {
     }
   };
 
+  // Every branch needs a dark variant. The old default was
+  // "bg-gray-100 text-gray-800 dark:text-gray-200": in dark mode the background
+  // stayed light while the text turned light too, so the badge was unreadable —
+  // and since only five categories were mapped, that hit twenty of the twenty-
+  // five categories the shipped pack actually uses.
   const getCategoryColor = (category: string) => {
-    switch (category) {
-      case "incident_response": return "bg-red-100 text-red-800";
-      case "threat_containment": return "bg-orange-100 text-orange-800";
-      case "investigation": return "bg-blue-100 text-blue-800";
-      case "remediation": return "bg-green-100 text-green-800";
-      case "notification": return "bg-purple-100 text-purple-800";
-      default: return "bg-gray-100 text-gray-800 dark:text-gray-200";
-    }
+    const tone = CATEGORY_TONE[category] ?? "slate";
+    return CATEGORY_TONE_CLASS[tone];
   };
 
   const recentExecutions = executions.slice(0, 10);
@@ -1102,6 +1170,28 @@ export default function SoarPlaybooksPage() {
           (playbooks.reduce((sum, p) => sum + (p.successCount || 0), 0) / totalExecutions) * 100,
         )
       : 0;
+
+  // Every playbook the SOAR engine can execute must be listed here. The engine
+  // does not consult isTemplate before running a playbook, so hiding template-
+  // flagged rows from this tab left armed automation (isolate_host, block_ip,
+  // disable_user) running with no way for an operator to see or disable it.
+  const visiblePlaybooks = playbooks.filter((p) => {
+    if (playbookCategoryFilter !== "all" && p.category !== playbookCategoryFilter) return false;
+    if (playbookStatusFilter === "enabled" && !p.isEnabled) return false;
+    if (playbookStatusFilter === "disabled" && p.isEnabled) return false;
+    const q = playbookSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      p.name.toLowerCase().includes(q) ||
+      (p.description || "").toLowerCase().includes(q) ||
+      p.category.toLowerCase().includes(q)
+    );
+  });
+  const templatePlaybooks = playbooks.filter((p) => p.isTemplate);
+  // Offer the categories that actually occur, not just the five authoring
+  // choices — otherwise most of the shipped pack is unfilterable.
+  const categoryOptions = Array.from(new Set(playbooks.map((p) => p.category).filter(Boolean)))
+    .sort((a, b) => categoryLabel(a).localeCompare(categoryLabel(b)));
 
   const openVisualBuilder = (playbook: Playbook) => {
     setBuilderPlaybook(playbook);
@@ -1380,7 +1470,7 @@ export default function SoarPlaybooksPage() {
                     {builderPlaybook.name}
                   </CardTitle>
                   <Badge variant="outline" className="text-xs border-gray-600 text-gray-400">
-                    {triggerTypes.find((t) => t.value === builderPlaybook.triggerType)?.label}
+                    {triggerLabel(builderPlaybook.triggerType)}
                   </Badge>
                 </div>
                 <Button
@@ -1440,22 +1530,80 @@ export default function SoarPlaybooksPage() {
                 </CardContent>
               </Card>
             ) : (
+              <>
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                  <div className="relative flex-1">
+                    <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      className="pl-9"
+                      placeholder="Search playbooks by name, description, or category…"
+                      value={playbookSearch}
+                      onChange={(e) => setPlaybookSearch(e.target.value)}
+                      data-testid="playbook-search"
+                    />
+                  </div>
+                  <Select value={playbookCategoryFilter} onValueChange={setPlaybookCategoryFilter}>
+                    <SelectTrigger className="sm:w-56"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All categories</SelectItem>
+                      {categoryOptions.map((cat) => (
+                        <SelectItem key={cat} value={cat}>{categoryLabel(cat)}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Select value={playbookStatusFilter} onValueChange={setPlaybookStatusFilter}>
+                    <SelectTrigger className="sm:w-40"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All states</SelectItem>
+                      <SelectItem value="enabled">Enabled</SelectItem>
+                      <SelectItem value="disabled">Disabled</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <p className="text-sm text-muted-foreground" data-testid="playbook-visible-count">
+                  Showing {visiblePlaybooks.length} of {playbooks.length} playbook{playbooks.length === 1 ? "" : "s"}
+                </p>
+
+                {visiblePlaybooks.length === 0 ? (
+                  <Card>
+                    <CardContent className="p-12 text-center">
+                      <Search className="h-10 w-10 mx-auto text-muted-foreground mb-4" />
+                      <h3 className="text-lg font-medium mb-2">No playbooks match these filters</h3>
+                      <p className="text-muted-foreground mb-4">
+                        {playbooks.length} playbook{playbooks.length === 1 ? " exists" : "s exist"} — clear the search or filters to see them.
+                      </p>
+                      <Button
+                        variant="outline"
+                        onClick={() => { setPlaybookSearch(""); setPlaybookCategoryFilter("all"); setPlaybookStatusFilter("all"); }}
+                      >
+                        Clear filters
+                      </Button>
+                    </CardContent>
+                  </Card>
+                ) : (
               <div className="grid gap-4">
-                {playbooks.filter((p) => !p.isTemplate).map((playbook) => (
+                {visiblePlaybooks.map((playbook) => (
                   <Card key={playbook.id} className={!playbook.isEnabled ? "opacity-60" : ""}>
                     <CardContent className="p-6">
                       <div className="flex items-start justify-between">
                         <div className="flex-1">
-                          <div className="flex items-center gap-3 mb-2">
-                            <h3 className="text-lg font-semibold">{playbook.name}</h3>
-                            <Badge className={getCategoryColor(playbook.category)}>
-                              {playbookCategories.find((c) => c.value === playbook.category)?.label}
+                          <h3 className="text-lg font-semibold mb-2">{playbook.name}</h3>
+                          {/* Badges get their own wrapping row. Sharing a row
+                              with the title let a long category name wrap
+                              mid-badge and squeeze the title onto two lines. */}
+                          <div className="flex flex-wrap items-center gap-2 mb-3">
+                            <Badge className={`${getCategoryColor(playbook.category)} whitespace-nowrap`}>
+                              {categoryLabel(playbook.category)}
                             </Badge>
-                            <Badge variant="outline">
-                              {triggerTypes.find((t) => t.value === playbook.triggerType)?.label}
+                            <Badge variant="outline" className="whitespace-nowrap">
+                              {triggerLabel(playbook.triggerType)}
                             </Badge>
                             {playbook.requiresApproval && (
-                              <Badge variant="secondary">Requires Approval</Badge>
+                              <Badge variant="secondary" className="whitespace-nowrap">Requires Approval</Badge>
+                            )}
+                            {playbook.isTemplate && (
+                              <Badge variant="outline" className="whitespace-nowrap" title="Also listed under Templates">Template</Badge>
                             )}
                           </div>
                           <p className="text-muted-foreground mb-4">{playbook.description}</p>
@@ -1480,7 +1628,7 @@ export default function SoarPlaybooksPage() {
                             )}
                           </div>
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
                           <Switch
                             checked={playbook.isEnabled}
                             onCheckedChange={(v) => toggleMutation.mutate({ id: playbook.id, isEnabled: v })}
@@ -1565,6 +1713,8 @@ export default function SoarPlaybooksPage() {
                   </Card>
                 ))}
               </div>
+                )}
+              </>
             )}
           </TabsContent>
 
@@ -1628,31 +1778,57 @@ export default function SoarPlaybooksPage() {
             </Card>
           </TabsContent>
 
+          {/* The template library is the tenant's own template-flagged playbooks.
+              It used to be a hardcoded list of six names that existed nowhere in
+              the database, so "Use Template" produced an empty playbook whose
+              steps had to be authored from scratch. */}
           <TabsContent value="templates" className="space-y-4">
-            <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {[
-                { name: "Block Malicious IP", category: "threat_containment", description: "Automatically block IP addresses identified as malicious across firewalls and security controls" },
-                { name: "Isolate Compromised Host", category: "incident_response", description: "Quarantine a potentially compromised endpoint from the network" },
-                { name: "Phishing Response", category: "incident_response", description: "Analyze reported phishing emails, extract IOCs, and notify affected users" },
-                { name: "Ransomware Containment", category: "threat_containment", description: "Rapid response playbook for ransomware detection including isolation and backup verification" },
-                { name: "User Account Lockout", category: "remediation", description: "Lock user accounts showing suspicious authentication patterns" },
-                { name: "Threat Intelligence Enrichment", category: "investigation", description: "Enrich IOCs with threat intelligence from multiple sources" },
-              ].map((template, idx) => (
-                <Card key={idx} className="hover:shadow-md transition-shadow cursor-pointer">
-                  <CardContent className="p-6">
-                    <Badge className={getCategoryColor(template.category)} variant="outline">
-                      {playbookCategories.find((c) => c.value === template.category)?.label}
-                    </Badge>
-                    <h3 className="font-semibold mt-3 mb-2">{template.name}</h3>
-                    <p className="text-sm text-muted-foreground mb-4">{template.description}</p>
-                    <Button variant="outline" size="sm" className="w-full" onClick={() => { setNewPlaybook({ name: template.name, description: template.description, category: template.category, triggerType: "manual", isEnabled: true, requiresApproval: false, priority: 5, tags: [] }); setIsCreateOpen(true); }}>
-                      <Copy className="h-4 w-4 mr-2" />
-                      Use Template
-                    </Button>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
+            {templatePlaybooks.length === 0 ? (
+              <Card>
+                <CardContent className="p-12 text-center">
+                  <Copy className="h-10 w-10 mx-auto text-muted-foreground mb-4" />
+                  <h3 className="text-lg font-medium mb-2">No Templates</h3>
+                  <p className="text-muted-foreground">
+                    Mark a playbook as a template to reuse its shape as the starting point for new playbooks.
+                  </p>
+                </CardContent>
+              </Card>
+            ) : (
+              <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {templatePlaybooks.map((template) => (
+                  <Card key={template.id} className="flex flex-col hover:shadow-md transition-shadow">
+                    <CardContent className="p-6 flex flex-col flex-1">
+                      <Badge className={getCategoryColor(template.category)} variant="outline">
+                        {categoryLabel(template.category)}
+                      </Badge>
+                      <h3 className="font-semibold mt-3 mb-2">{template.name}</h3>
+                      <p className="text-sm text-muted-foreground mb-4 flex-1">{template.description}</p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="w-full"
+                        onClick={() => {
+                          setNewPlaybook({
+                            name: `${template.name} (copy)`,
+                            description: template.description || "",
+                            category: template.category,
+                            triggerType: template.triggerType || "manual",
+                            isEnabled: false,
+                            requiresApproval: template.requiresApproval || false,
+                            priority: template.priority || 5,
+                            tags: [],
+                          });
+                          setIsCreateOpen(true);
+                        }}
+                      >
+                        <Copy className="h-4 w-4 mr-2" />
+                        Use Template
+                      </Button>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            )}
           </TabsContent>
         </Tabs>
       </div>

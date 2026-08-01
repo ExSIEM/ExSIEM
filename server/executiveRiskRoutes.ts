@@ -26,8 +26,9 @@ interface DayTrend {
 
 interface ComplianceStatus {
   framework: string;
-  score: number;
-  status: "compliant" | "at_risk" | "non_compliant";
+  /** null when ExSIEM has not assessed the framework's controls. */
+  score: number | null;
+  status: "compliant" | "at_risk" | "non_compliant" | "not_assessed";
 }
 
 interface Recommendation {
@@ -44,9 +45,13 @@ interface RiskSummary {
   breachProbability30Days: number;
   estimatedBreachCost: number;
   criticalThreatsActive: number;
-  meanTimeToDetect: number;
-  meanTimeToRespond: number;
+  /** null when no alert in the window has a measurable detect/respond time. */
+  meanTimeToDetect: number | null;
+  meanTimeToRespond: number | null;
   securityPostureGrade: "A" | "B" | "C" | "D" | "F";
+  /** Distinct MITRE ATT&CK technique IDs referenced by enabled correlation rules. */
+  detectionTechniquesCovered: number;
+  detectionRulesEnabled: number;
   topRisks: TopRisk[];
   weeklyTrend: DayTrend[];
   complianceStatus: ComplianceStatus[];
@@ -131,21 +136,28 @@ function buildTopRisks(riskScore: number, criticalCount: number, highCount: numb
   return risks.slice(0, 5);
 }
 
-function buildComplianceStatus(riskScore: number): ComplianceStatus[] {
-  const score = (base: number) => Math.max(0, Math.min(100, base - Math.round(riskScore * 0.3)));
-  const statusFor = (s: number): "compliant" | "at_risk" | "non_compliant" =>
-    s >= 75 ? "compliant" : s >= 50 ? "at_risk" : "non_compliant";
-
-  return [
-    { framework: "PCI-DSS", score: score(88), status: statusFor(score(88)) },
-    { framework: "SOC 2",   score: score(85), status: statusFor(score(85)) },
-    { framework: "HIPAA",   score: score(82), status: statusFor(score(82)) },
-    { framework: "NIST CSF",score: score(78), status: statusFor(score(78)) },
-    { framework: "ISO 27001",score: score(80), status: statusFor(score(80)) },
-  ];
+/**
+ * ExSIEM does not assess control compliance for any of these frameworks.
+ *
+ * This function used to invent the scores: literal bases of 88 / 85 / 82 / 78 /
+ * 80 shifted by the risk score, then graded through a threshold so anything
+ * above 75 came back "compliant". A brand-new install with no data therefore
+ * reported "PCI-DSS 88/100 — Compliant" to a page that carries a "Generate
+ * Board Report" button. Nothing in the product had examined a single control.
+ *
+ * The frameworks are still listed so the panel keeps its shape and the UI can
+ * point at where real evidence lives, but a score is only ever emitted from an
+ * actual assessment — and there is none, so it is null.
+ */
+function buildComplianceStatus(_riskScore: number): ComplianceStatus[] {
+  return ["PCI-DSS", "SOC 2", "HIPAA", "NIST CSF", "ISO 27001"].map((framework) => ({
+    framework,
+    score: null,
+    status: "not_assessed" as const,
+  }));
 }
 
-function buildRecommendations(riskScore: number, criticalCount: number, mttd: number): Recommendation[] {
+function buildRecommendations(riskScore: number, criticalCount: number, mttd: number | null): Recommendation[] {
   const recs: Recommendation[] = [];
   let priority = 1;
 
@@ -158,7 +170,7 @@ function buildRecommendations(riskScore: number, criticalCount: number, mttd: nu
     });
   }
 
-  if (mttd > 24) {
+  if (mttd !== null && mttd > 24) {
     recs.push({
       priority: priority++,
       title: "Reduce Detection Response Time",
@@ -228,8 +240,12 @@ async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
       let logCount = 0;
 
       // ── Mean time calculations ────────────────────────────────────────────
-      let meanTimeToDetect = 4.2;    // fallback hours
-      let meanTimeToRespond = 18.0;  // fallback hours
+      // null until measured. These used to default to 4.2h and 18.0h, which the
+      // exec dashboard then rendered as "4.2h — On target" in green on installs
+      // that had never detected or resolved anything. An unmeasured metric must
+      // read as unmeasured, not as a passing grade.
+      let meanTimeToDetect: number | null = null;
+      let meanTimeToRespond: number | null = null;
 
       try {
         // Aggregate counts + MTTD/MTTR in a single SQL query — pulling rows
@@ -291,6 +307,28 @@ async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
             )
           );
         logCount = Number(logResult[0]?.cnt ?? 0);
+      } catch (_e) { /* gracefully skip */ }
+
+      // Real detection coverage. The dashboard used to display
+      // `100 - riskScore * 0.4` as "Detection Coverage — Of known attack
+      // techniques", which reported 100% on an install that had ingested
+      // nothing: the formula is a function of the risk score and never looked
+      // at a single detection rule. These two counts are measurable.
+      let detectionTechniquesCovered = 0;
+      let detectionRulesEnabled = 0;
+      try {
+        const covRes = await db.execute(sql`
+          SELECT
+            (SELECT COUNT(*)::int FROM correlation_rules
+              WHERE tenant_id = ${tenantId} AND is_enabled) AS rules,
+            (SELECT COUNT(DISTINCT t)::int FROM correlation_rules cr, unnest(cr.mitre_technique_ids) t
+              WHERE cr.tenant_id = ${tenantId} AND cr.is_enabled) AS techniques
+        `);
+        const cov = (covRes.rows as any[])[0];
+        if (cov) {
+          detectionRulesEnabled = Number(cov.rules ?? 0);
+          detectionTechniquesCovered = Number(cov.techniques ?? 0);
+        }
       } catch (_e) { /* gracefully skip */ }
 
       const riskScore = calcRiskScore(criticalAlerts, highAlerts, mediumAlerts, logCount);
@@ -357,6 +395,8 @@ async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
         criticalThreatsActive: criticalAlerts,
         meanTimeToDetect,
         meanTimeToRespond,
+        detectionTechniquesCovered,
+        detectionRulesEnabled,
         securityPostureGrade,
         topRisks: buildTopRisks(riskScore, criticalAlerts, highAlerts),
         weeklyTrend,
@@ -395,8 +435,16 @@ export function registerExecutiveRiskRoutes(app: Express): void {
       const cost = summary.estimatedBreachCost
         ? `$${(summary.estimatedBreachCost / 1_000_000).toFixed(2)}M`
         : "$0.21M";
-      const mttd = summary.meanTimeToDetect ?? 4.2;
-      const mttr = summary.meanTimeToRespond ?? 18.0;
+      // A board briefing must never quote a number the product did not measure.
+      // These used to fall back to 4.2 / 18.0 hours and the template then graded
+      // them "EXCEEDING TARGET", so a system that had never detected anything
+      // produced a briefing claiming best-in-class detection.
+      const mttd = summary.meanTimeToDetect ?? null;
+      const mttr = summary.meanTimeToRespond ?? null;
+      const benchmark = (v: number | null, excellentBelow: number) =>
+        v === null
+          ? "Not enough resolved incidents in the reporting period to measure."
+          : `${v} hours ${v <= excellentBelow ? "(industry benchmark: <24 hours — EXCEEDING TARGET)" : v <= 24 ? "(industry benchmark: <24 hours — ON TARGET)" : "(industry benchmark: <24 hours — ACTION REQUIRED)"}`;
       const criticals = summary.criticalThreatsActive ?? 0;
       const topRec = summary.recommendations?.[0]?.title ?? "Review security posture";
       const today = new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
@@ -414,15 +462,16 @@ BREACH RISK OUTLOOK (NEXT 30 DAYS)
 The estimated probability of a security breach within the next 30 days stands at ${breachProb}%. Based on IBM's 2024 Cost of a Data Breach report ($4.88M average), the risk-adjusted financial exposure is approximately ${cost}. This figure accounts for regulatory fines, remediation costs, reputational damage, and business disruption.
 
 OPERATIONAL METRICS
-• Mean Time to Detect (MTTD): ${mttd} hours ${mttd <= 4 ? "(industry benchmark: <24 hours — EXCEEDING TARGET)" : mttd <= 24 ? "(industry benchmark: <24 hours — ON TARGET)" : "(industry benchmark: <24 hours — ACTION REQUIRED)"}
-• Mean Time to Respond (MTTR): ${mttr} hours ${mttr <= 4 ? "(industry benchmark: <4 hours — EXCEEDING TARGET)" : mttr <= 24 ? "(industry benchmark: <24 hours — ON TARGET)" : "(industry benchmark: <24 hours — ACTION REQUIRED)"}
+• Mean Time to Detect (MTTD): ${benchmark(mttd, 4)}
+• Mean Time to Respond (MTTR): ${benchmark(mttr, 4)}
 • Critical Active Threats: ${criticals} ${criticals === 0 ? "(no critical incidents — satisfactory)" : "(requires immediate executive oversight)"}
 
 KEY RECOMMENDATIONS FOR BOARD CONSIDERATION
 The security team's top priority recommendation is: "${topRec}."${(summary.recommendations ?? []).slice(1, 3).map(r => `\n  • ${r.title}: ${r.description}`).join("")}
 
 COMPLIANCE SUMMARY
-${(summary.complianceStatus ?? []).map(c => `  • ${c.framework}: ${c.score}% (${c.status.replace("_", " ").toUpperCase()})`).join("\n")}
+ExSIEM does not assess control compliance for these frameworks; no score is implied by this briefing.
+${(summary.complianceStatus ?? []).map(c => `  • ${c.framework}: ${c.score === null ? "Not assessed" : `${c.score}% (${c.status.replace(/_/g, " ").toUpperCase()})`}`).join("\n")}
 
 This report is generated automatically from live security telemetry. For detailed technical analysis, please consult the ExSIEM Security Operations Centre dashboard.
       `.trim();

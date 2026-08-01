@@ -1,7 +1,7 @@
 import {
   pgTable, text, varchar, timestamp, jsonb, integer, real, boolean, index, uniqueIndex,
 } from "drizzle-orm/pg-core";
-import { sql, eq, and, desc, asc, gte, lte, inArray, count } from "drizzle-orm";
+import { sql, eq, and, desc, asc, gte, lte, inArray, count, like } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { db } from "./db";
 import { tenants, users } from "@shared/schema";
@@ -484,66 +484,41 @@ function rowToMetrics(row: any): AnalystMetrics {
   };
 }
 
-// ─── Demo Data Seeder ─────────────────────────────────────────────────────────
+// ─── Demo Data Purge ──────────────────────────────────────────────────────────
 
-const DEMO_ANALYSTS = [
-  { name: "Alex Chen", score: 15420, alerts: 312, offenses: 87, hunts: 24, mttr: 18.4 },
-  { name: "Jordan Park", score: 12080, alerts: 278, offenses: 74, hunts: 18, mttr: 22.1 },
-  { name: "Sam Reyes", score: 9650, alerts: 245, offenses: 61, hunts: 15, mttr: 31.2 },
-  { name: "Taylor Kim", score: 7420, alerts: 198, offenses: 48, hunts: 12, mttr: 41.8 },
-  { name: "Morgan Liu", score: 5100, alerts: 156, offenses: 35, hunts: 8, mttr: 55.3 },
-  { name: "Casey Walsh", score: 3800, alerts: 132, offenses: 28, hunts: 6, mttr: 72.5 },
-  { name: "Riley Johnson", score: 2300, alerts: 98, offenses: 18, hunts: 4, mttr: 88.0 },
-  { name: "Drew Martinez", score: 1200, alerts: 67, offenses: 9, hunts: 2, mttr: 104.2 },
-  { name: "Quinn Thompson", score: 650, alerts: 43, offenses: 5, hunts: 1, mttr: 125.6 },
-  { name: "Blake Anderson", score: 210, alerts: 24, offenses: 2, hunts: 0, mttr: 180.0 },
-];
-
-async function seedDemoAnalysts(tenantId: string): Promise<void> {
-  const epoch = new Date("2020-01-01");
-  const far = new Date("2099-12-31");
-
-  // Batch dedup check: one SELECT for all demo analysts (N queries → 1)
-  const demoUserIds = DEMO_ANALYSTS.map(a => `demo_${a.name.toLowerCase().replace(/\s+/g, "_")}_${tenantId}`);
-  const existingRows = await db.select({ userId: socAnalystMetrics.userId })
-    .from(socAnalystMetrics)
-    .where(and(
-      inArray(socAnalystMetrics.userId, demoUserIds),
-      eq(socAnalystMetrics.periodType, "all_time"),
-    ));
-  const existingSet = new Set(existingRows.map((r: { userId: string }) => r.userId));
-
-  const newRows = DEMO_ANALYSTS
-    .map((analyst, i) => ({ analyst, userId: demoUserIds[i], rank: getRankForScore(analyst.score) }))
-    .filter(({ userId }) => !existingSet.has(userId))
-    .map(({ analyst, userId, rank }) => ({
-      id: randomUUID(),
-      tenantId,
-      userId,
-      periodStart: epoch,
-      periodEnd: far,
-      periodType: "all_time" as const,
-      alertsTriaged: analyst.alerts,
-      alertsCorrectlyClosed: Math.floor(analyst.alerts * 0.85),
-      falsePositives: Math.floor(analyst.alerts * 0.12),
-      falseNegatives: Math.floor(analyst.alerts * 0.03),
-      offensesCreated: Math.floor(analyst.offenses * 0.6),
-      offensesResolved: analyst.offenses,
-      playbooksExecuted: Math.floor(analyst.offenses * 1.4),
-      meanTimeToAcknowledge: analyst.mttr * 0.3,
-      meanTimeToResolve: analyst.mttr,
-      threatHuntsCompleted: analyst.hunts,
-      truePositivesFound: Math.floor(analyst.offenses * 0.7),
-      streakDays: Math.min(20, Math.floor(analyst.alerts / 10)),
-      score: analyst.score,
-      rank: rank.name,
-      badges: [],
-    }));
-
-  if (newRows.length > 0) {
-    await db.insert(socAnalystMetrics).values(newRows).onConflictDoNothing({
-      target: [socAnalystMetrics.tenantId, socAnalystMetrics.userId, socAnalystMetrics.periodType],
-    });
+/**
+ * This module used to ship a DEMO_ANALYSTS roster — "Alex Chen", "Jordan Park",
+ * "Sam Reyes" and seven more — and seedDemoAnalysts() INSERTED all ten into
+ * soc_analyst_metrics the first time anyone opened the leaderboard or the team
+ * summary for a tenant. They were written to the real table with invented
+ * scores, alert counts, offense counts, hunt counts and MTTRs, and they
+ * persisted: every subsequent read ranked ten people who do not exist above the
+ * tenant's actual analysts, and the team summary averaged their fabricated
+ * numbers into the real ones. An MSSP demoing this to a client showed a roster
+ * of that client's staff that was entirely invented.
+ *
+ * The seeder is gone. This removes rows a previous version wrote, so an install
+ * that already has them recovers on the next read rather than displaying
+ * fictional colleagues forever. It only ever matches the userId shape that
+ * seeder generated (`demo_<name>_<tenantId>`), so operator data is untouched.
+ */
+async function purgeSeededDemoAnalysts(tenantId: string): Promise<void> {
+  try {
+    const removed = await db
+      .delete(socAnalystMetrics)
+      .where(and(
+        eq(socAnalystMetrics.tenantId, tenantId),
+        like(socAnalystMetrics.userId, "demo\\_%"),
+      ))
+      .returning({ userId: socAnalystMetrics.userId });
+    if (removed.length > 0) {
+      gamLog.warn(
+        `[soc-metrics] Removed ${removed.length} synthetic demo analyst record(s) for tenant ${tenantId} ` +
+        `that an earlier version seeded into soc_analyst_metrics.`,
+      );
+    }
+  } catch (err: any) {
+    gamLog.error(`[soc-metrics] Failed to purge demo analyst rows: ${err?.message ?? String(err)}`);
   }
 }
 
@@ -565,15 +540,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
       const tenantId = (req as any).tenantId;
       if (!tenantId) return res.status(400).json({ error: "No tenant ID" });
 
-      // Seed demo data if empty
-      const existingCount = await db
-        .select({ c: count() })
-        .from(socAnalystMetrics)
-        .where(eq(socAnalystMetrics.tenantId, tenantId));
-
-      if ((existingCount[0]?.c ?? 0) === 0) {
-        await seedDemoAnalysts(tenantId);
-      }
+      await purgeSeededDemoAnalysts(tenantId);
 
       const period = (req.query.period as string) || "all_time";
       const validPeriods = ["daily", "weekly", "monthly", "all_time"];
@@ -618,11 +585,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
         const rankInfo = getRankForScore(metrics.score);
 
         let displayName: string = row.userId ?? "Unknown";
-        const demoMatch = DEMO_ANALYSTS.find(a =>
-          (row.userId ?? "").includes(a.name.toLowerCase().replace(/\s+/g, "_"))
-        );
-        if (demoMatch) displayName = demoMatch.name;
-        else if (userMap.has(row.userId)) displayName = userMap.get(row.userId)!;
+        if (userMap.has(row.userId)) displayName = userMap.get(row.userId)!;
 
         return {
           position: index + 1,
@@ -906,15 +869,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
     try {
       const tenantId = (req as any).tenantId;
 
-      // Seed if empty
-      const existingCount = await db
-        .select({ c: count() })
-        .from(socAnalystMetrics)
-        .where(eq(socAnalystMetrics.tenantId, tenantId));
-
-      if ((existingCount[0]?.c ?? 0) === 0) {
-        await seedDemoAnalysts(tenantId);
-      }
+      await purgeSeededDemoAnalysts(tenantId);
 
       const rows = await db
         .select()
@@ -965,11 +920,9 @@ export function registerSOCGamificationRoutes(app: Express): void {
       }
       const avgMttr = mttrContributors > 0 ? sumMttr / mttrContributors : 0;
       const avgFpRate = totalAlertsTriaged > 0 ? (sumFp / totalAlertsTriaged) * 100 : 0;
-      const topDemoMatch = DEMO_ANALYSTS.find(a => (top.userId ?? "").includes(a.name.toLowerCase().replace(/\s+/g, "_")));
-
       // Look up real user name for top performer
-      let topDisplayName: string = topDemoMatch?.name || top.userId || "Unknown";
-      if (!topDemoMatch && top.userId && !top.userId.startsWith("demo_")) {
+      let topDisplayName: string = top.userId || "Unknown";
+      if (top.userId) {
         const [topUser] = await db.select({ firstName: users.firstName, lastName: users.lastName, email: users.email }).from(users).where(eq(users.id, top.userId));
         if (topUser) topDisplayName = [topUser.firstName, topUser.lastName].filter(Boolean).join(" ") || topUser.email || top.userId;
       }

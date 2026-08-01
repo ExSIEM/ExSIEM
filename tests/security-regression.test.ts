@@ -7850,8 +7850,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "dark-web-monitoring: Refresh breach data refetches");
   has("client/src/pages/attack-chains.tsx", /setLocation\(`\/offenses\/\$\{chain\.offenseId\}`\)/,
     "attack-chains: View Offense navigates to the chain's offense");
-  has("client/src/pages/soar-playbooks.tsx", /onClick=\{\(\) => \{ setNewPlaybook\(\{ name: template\.name/,
-    "soar-playbooks: Use Template prefills + opens the create dialog");
+  // The Templates tab now maps over the tenant's real template-flagged playbooks
+  // instead of six hardcoded names, so the handler is multi-line and the name is
+  // suffixed "(copy)". Pin the behaviour — prefill from the template, then open
+  // the create dialog — rather than the previous single-line source shape.
+  has("client/src/pages/soar-playbooks.tsx", /setNewPlaybook\(\{[\s\S]{0,200}?name: `\$\{template\.name\} \(copy\)`/,
+    "soar-playbooks: Use Template prefills the create form from the template");
+  has("client/src/pages/soar-playbooks.tsx", /setNewPlaybook\(\{[\s\S]{0,600}?\}\);\s*setIsCreateOpen\(true\);/,
+    "soar-playbooks: Use Template opens the create dialog after prefilling");
   // AgentCard is a memoized module-level component, so the row's button calls the
   // handler prop and the page supplies openLiveQueryDialog. Both halves must hold —
   // either one alone leaves the button inert.

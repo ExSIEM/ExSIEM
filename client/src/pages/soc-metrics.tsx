@@ -329,6 +329,20 @@ function LeaderboardTab({
           <Loader2 className="w-5 h-5 animate-spin mr-2" />
           Loading leaderboard...
         </div>
+      ) : (leaderboard as LeaderboardEntry[]).length === 0 ? (
+        // An empty board is the correct state for a tenant whose analysts have
+        // not triaged anything yet. It used to be filled by the server inserting
+        // ten invented analysts into soc_analyst_metrics on first view.
+        <div
+          className="rounded-lg border border-gray-700 p-12 text-center text-gray-400"
+          data-testid="leaderboard-empty"
+        >
+          <Trophy className="w-10 h-10 mx-auto mb-3 opacity-40" />
+          <p className="font-medium text-gray-300 mb-1">No analyst activity yet</p>
+          <p className="text-sm">
+            Analysts appear here once they triage alerts, resolve offenses or complete threat hunts.
+          </p>
+        </div>
       ) : (
         <div className="rounded-lg border border-gray-700 overflow-hidden">
           <Table>

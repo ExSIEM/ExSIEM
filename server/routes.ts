@@ -17379,7 +17379,21 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       
       const offenses = await storage.getOffenses(tenantId);
-      
+
+      // Real log volume for the period. `logsProcessed` below used to be
+      // `totalOffenses * 1000` — a made-up multiplier that reported 5,000 logs
+      // processed for a tenant with five offenses, regardless of how much this
+      // tenant had actually ingested.
+      let logsProcessedCount = 0;
+      try {
+        const logCountRes = await db.execute(sql`
+          SELECT COUNT(*)::bigint AS n
+          FROM security_logs
+          WHERE tenant_id = ${tenantId} AND timestamp >= ${periodStart}
+        `);
+        logsProcessedCount = Number((logCountRes.rows as any[])[0]?.n ?? 0);
+      } catch { /* leave at 0 if the count is unavailable */ }
+
       const periodOffenses = (offenses || []).filter((o: any) => {
         const timestamp = o.createdAt || o.firstSeen;
         return timestamp && new Date(timestamp) >= periodStart;
@@ -17466,10 +17480,15 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
       }
       
-      const meanTimeToDetectMinutes = mttdCount > 0 ? 
-        Math.round((totalMttdMinutes / mttdCount) * 10) / 10 : 5.0;
-      const meanTimeToRespondMinutes = mttrCount > 0 ? 
-        Math.round((totalMttrMinutes / mttrCount) * 10) / 10 : 15.0;
+      // null when nothing in the period has a measurable time. These used to fall
+      // back to 5.0 and 15.0 minutes, which the ROI dashboard rendered next to a
+      // hardcoded "99.9% faster" badge against a 197-day industry average — so a
+      // tenant that had never detected or resolved an offense was shown as
+      // outperforming the industry by three orders of magnitude.
+      const meanTimeToDetectMinutes = mttdCount > 0 ?
+        Math.round((totalMttdMinutes / mttdCount) * 10) / 10 : null;
+      const meanTimeToRespondMinutes = mttrCount > 0 ?
+        Math.round((totalMttrMinutes / mttrCount) * 10) / 10 : null;
       
       const totalOffenses = periodOffenses.length;
       const falsePositiveCount = falsePositiveOffenses.length;
@@ -17515,7 +17534,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         complianceAuditsSupported: Math.ceil(periodMultiplier / 90),
         complianceViolationsPrevented: Math.floor(resolvedOffenses.length * 0.15),
         estimatedFinesPrevented: estimatedFinesPreventedUsd,
-        logsProcessed: totalOffenses * 1000,
+        logsProcessed: logsProcessedCount,
         alertsGenerated: totalOffenses,
         offensesInvestigated: periodOffenses.length,
         incidentsResolved: resolvedOffenses.length,

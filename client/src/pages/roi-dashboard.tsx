@@ -19,6 +19,20 @@ import {
   Zap
 } from "lucide-react";
 
+// The "99.9% faster" badges next to MTTD/MTTR used to be literal text rendered
+// unconditionally, beside server values that defaulted to 5 and 15 minutes when
+// nothing had been measured. A tenant with no activity was therefore shown as
+// beating the industry average by three orders of magnitude. The comparison is
+// now computed, and only from a measured value.
+const INDUSTRY_MTTD_MINUTES = 197 * 24 * 60; // IBM Cost of a Data Breach 2024: 197 days
+const INDUSTRY_MTTR_MINUTES = 69 * 24 * 60;  // IBM Cost of a Data Breach 2024: 69 days
+
+function fasterThan(actualMinutes: number, industryMinutes: number): string {
+  if (!(actualMinutes > 0) || actualMinutes >= industryMinutes) return "At or above industry average";
+  const pct = (1 - actualMinutes / industryMinutes) * 100;
+  return `${pct >= 99.95 ? "99.9" : pct.toFixed(1)}% faster`;
+}
+
 interface CostMetric {
   id?: string;
   periodStart: string;
@@ -31,8 +45,9 @@ interface CostMetric {
   dataBreachesPreventedEstimate: number;
   automatedResponsesCount: number;
   manualHoursSaved: number;
-  meanTimeToDetectMinutes: number;
-  meanTimeToRespondMinutes: number;
+  /** null when nothing in the period has a measurable time. */
+  meanTimeToDetectMinutes: number | null;
+  meanTimeToRespondMinutes: number | null;
   falsePositivesReduced: number;
   complianceAuditsSupported: number;
   complianceViolationsPrevented: number;
@@ -96,8 +111,8 @@ export default function RoiDashboardPage() {
     dataBreachesPreventedEstimate: 0,
     automatedResponsesCount: 0,
     manualHoursSaved: 0,
-    meanTimeToDetectMinutes: 0,
-    meanTimeToRespondMinutes: 0,
+    meanTimeToDetectMinutes: null,
+    meanTimeToRespondMinutes: null,
     falsePositivesReduced: 0,
     complianceAuditsSupported: 0,
     complianceViolationsPrevented: 0,
@@ -342,8 +357,16 @@ export default function RoiDashboardPage() {
                       <p className="text-sm text-muted-foreground">Industry avg: 197 days</p>
                     </div>
                     <div className="text-right">
-                      <p className="text-2xl font-bold text-blue-600">{latestMetric.meanTimeToDetectMinutes} min</p>
-                      <Badge variant="outline" className="text-green-600">99.9% faster</Badge>
+                      <p className="text-2xl font-bold text-blue-600">
+                        {latestMetric.meanTimeToDetectMinutes === null ? "—" : `${latestMetric.meanTimeToDetectMinutes} min`}
+                      </p>
+                      {latestMetric.meanTimeToDetectMinutes === null ? (
+                        <span className="text-xs text-muted-foreground">Not enough detections</span>
+                      ) : (
+                        <Badge variant="outline" className="text-green-600">
+                          {fasterThan(latestMetric.meanTimeToDetectMinutes, INDUSTRY_MTTD_MINUTES)}
+                        </Badge>
+                      )}
                     </div>
                   </div>
 
@@ -353,8 +376,16 @@ export default function RoiDashboardPage() {
                       <p className="text-sm text-muted-foreground">Industry avg: 69 days</p>
                     </div>
                     <div className="text-right">
-                      <p className="text-2xl font-bold text-green-600">{latestMetric.meanTimeToRespondMinutes} min</p>
-                      <Badge variant="outline" className="text-green-600">99.9% faster</Badge>
+                      <p className="text-2xl font-bold text-green-600">
+                        {latestMetric.meanTimeToRespondMinutes === null ? "—" : `${latestMetric.meanTimeToRespondMinutes} min`}
+                      </p>
+                      {latestMetric.meanTimeToRespondMinutes === null ? (
+                        <span className="text-xs text-muted-foreground">Not enough resolutions</span>
+                      ) : (
+                        <Badge variant="outline" className="text-green-600">
+                          {fasterThan(latestMetric.meanTimeToRespondMinutes, INDUSTRY_MTTR_MINUTES)}
+                        </Badge>
+                      )}
                     </div>
                   </div>
 
