@@ -234,6 +234,39 @@ class BatchLogWriter {
   // drains catch up. At 500k EPS the medium lane fills in ~3s at this limit.
   private static readonly GLOBAL_QUEUE_MAX = FAST_LANE ? 3_000_000 : 900_000;
 
+  // Recursively strip NUL (U+0000) from a nested container. Returns the value,
+  // mutating arrays/objects in place (same ownership contract as the rest of
+  // normalize()). Depth-bounded so a pathological/self-referential payload can
+  // never spin the hot path; Date/Buffer and other exotic objects enumerate to
+  // nothing and pass straight through.
+  private static stripNul(v: any, depth: number): any {
+    if (typeof v === "string") return v.includes("\u0000") ? v.replace(/\u0000/g, "") : v;
+    if (v === null || typeof v !== "object" || depth <= 0) return v;
+    if (Array.isArray(v)) {
+      for (let i = 0; i < v.length; i++) {
+        const c = v[i];
+        if (c !== null && (typeof c === "string" || typeof c === "object")) {
+          v[i] = BatchLogWriter.stripNul(c, depth - 1);
+        }
+      }
+      return v;
+    }
+    for (const k in v) {
+      const c = (v as any)[k];
+      const cleaned = (c !== null && (typeof c === "string" || typeof c === "object"))
+        ? BatchLogWriter.stripNul(c, depth - 1)
+        : c;
+      if (k.includes("\u0000")) {
+        // A NUL inside a jsonb KEY is just as fatal as one inside a value.
+        delete (v as any)[k];
+        (v as any)[k.replace(/\u0000/g, "")] = cleaned;
+      } else {
+        (v as any)[k] = cleaned;
+      }
+    }
+    return v;
+  }
+
   // Assign a stable id and coerce poison fields (timestamp/port). Run BEFORE the
   // capacity check so a spilled copy has a stable id (dedup on replay) and can't
   // sink a batch on replay.
@@ -248,9 +281,19 @@ class BatchLogWriter {
     // every top-level string field at this common sink so the data is kept and the
     // fast COPY path is preserved. The .includes() guard skips the replace for the
     // overwhelmingly-common clean line (cheap at high EPS).
+    // NESTED containers count too. rawPayload / normalizedPayload are jsonb and
+    // iocs is text[]: a NUL anywhere inside them is rejected by PostgreSQL just
+    // as hard as a top-level one (jsonb: "unsupported Unicode escape sequence"
+    // for the escape JSON.stringify emits; text[]: "invalid byte sequence
+    // for encoding UTF8"). Stripping only the TOP-LEVEL string fields therefore
+    // left the exact anti-forensics hole this guard exists to close — a crafted
+    // %00 in a parsed field that the parser stashes under rawPayload still killed
+    // COPY, then unnest, and the row was dead-lettered by the bisect isolator
+    // while totalWritten counted it as persisted. Walk containers as well.
     for (const k in entry) {
       const v = (entry as any)[k];
       if (typeof v === "string" && v.includes("\u0000")) (entry as any)[k] = v.replace(/\u0000/g, "");
+      else if (v !== null && typeof v === "object") (entry as any)[k] = BatchLogWriter.stripNul(v, 24);
     }
     // Timestamp guard. A missing timestamp defaults to now; an Invalid Date
     // (e.g. new Date("garbage") from a malformed agent/log timestamp) is truthy
@@ -595,6 +638,15 @@ class BatchLogWriter {
         // that would lose the whole batch precisely during a DB outage.
         lane.buffer = batch.slice(0, requeued).concat(lane.buffer);
       }
+      // Re-publish the depth. flush() zeroed queueDepths when it swapped the
+      // buffer out; the requeue above puts the batch BACK, so leaving the stat at
+      // 0 makes getStats() report an empty lane while it actually holds up to
+      // maxSize un-persisted events — and during a DB outage that is exactly when
+      // the lane is full, so enqueue() takes its early spill/drop return and never
+      // refreshes the stat either. The observability dashboard and the /api SSE
+      // ingest feed then show queueDepth 0 for the entire outage: the backlog that
+      // is at risk is invisible precisely when an operator needs to see it.
+      this.stats.queueDepths[priority] = lane.buffer.length;
       const overflow = batch.length - requeued;
       if (overflow > 0) {
         // Zero-drop: spill the remainder that didn't fit back into the lane to the

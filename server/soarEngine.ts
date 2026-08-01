@@ -368,11 +368,35 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         // Slack/Discord/Teams routing below can select the right helper once a URL is
         // configured (same authoring-alias-vs-read drift as the other executors).
         const channel = config.channelType || config.channel || "webhook";
-        // SSRF guard applies to ALL channel types — Slack/Discord/Teams also accept user-supplied URLs
+        // SSRF guard applies to ALL channel types — Slack/Discord/Teams also accept user-supplied URLs.
+        // This must THROW, not `break`: the early `break` exits the switch-case and therefore jumps
+        // PAST the delivery-failure check at the bottom of this case, so a rejected webhook URL —
+        // a loopback/RFC1918/metadata host, a malformed value, or a webhookUrl left as an
+        // unresolved "{{token}}" — was recorded as a SUCCESSFUL step (`{sent:false}` output, run
+        // 'completed', stepsFailed 0, playbook success_count++) while the page was never sent.
+        // That is the exact silent-non-delivery the bottom-of-case check exists to prevent, and it
+        // also means onFailure never fires for the one input class an operator is most likely to
+        // typo. Mirror the sibling executors that refuse to report success without a real effect
+        // (api_call → "API call URL is not allowed", disable_user → non-2xx).
         if (config.webhookUrl && !(await isAllowedSoarUrl(config.webhookUrl))) {
-          output = { sent: false, message: "Webhook URL is not allowed (private/loopback addresses blocked)" };
-          break;
+          throw new Error("Notification webhook URL is not allowed (private/loopback addresses blocked)");
         }
+        // `urgency` is the alias the shipped playbook pack authors for a notification's
+        // priority — 39 of the 54 seeded send_notification steps set `urgency` and NO
+        // `severity` (e.g. the "P0 EMERGENCY: ACTIVE RANSOMWARE INFECTION" page). It was
+        // never read, so those notifications went out at the TRIGGERING entity's severity
+        // (or the "high" default): PagerDuty mapped them to `error` instead of `critical`,
+        // OpsGenie to P2 instead of P1, VictorOps to WARNING instead of CRITICAL and ntfy to
+        // priority 4 instead of 5 — the operator-authored P0 page silently downgraded. Same
+        // authoring-alias-vs-read drift already reconciled for create_ticket (`priority`)
+        // and this executor's own `subject`/`template`. Only accept a value that IS a real
+        // severity, so an off-enum urgency can't yield a payload the delivery helpers can't
+        // colour/map (Discord's colour parse and the PagerDuty/OpsGenie/VictorOps maps all
+        // key on this exact set).
+        const NOTIFY_SEVERITIES = ["critical", "high", "medium", "low", "info"];
+        const urgencySeverity = NOTIFY_SEVERITIES.includes(String(config.urgency).toLowerCase())
+          ? String(config.urgency).toLowerCase()
+          : undefined;
         // Spread triggerData FIRST so the entity's fields provide context
         // (sourceIp, hostname, ...) but the operator-configured title/message/
         // severity below take precedence. Previously the spread came last and
@@ -394,7 +418,7 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
           // was dropped. Use the contract's field names.
           message: config.message || config.template || context.triggerData?.description || context.triggerData?.message || `Playbook "${context.playbookName}" triggered.`,
           source: config.source || context.triggerData?.source || `SOAR: ${context.playbookName}`,
-          severity: config.severity || context.triggerData?.severity || "high",
+          severity: config.severity || urgencySeverity || context.triggerData?.severity || "high",
           timestamp: new Date().toISOString(),
         };
 

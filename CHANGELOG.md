@@ -3,6 +3,23 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.723.0] - 2026-08-01
+
+Two-lane defect hunt: silent event deletion on the ingest hot path, and silent non-delivery in SOAR notifications. Every fix is reproduced first and covered by a revert-fails test.
+
+### Fixed
+- **A NUL byte nested inside a JSONB/array field silently deleted the event** (`server/batchLogWriter.ts`). The NUL guard in `normalize()` only stripped **top-level string** fields, but `rawPayload` / `normalizedPayload` are `jsonb` and `iocs` is `text[]` — and PostgreSQL rejects a NUL anywhere inside those just as hard (`unsupported Unicode escape sequence` for jsonb, `invalid byte sequence for encoding "UTF8": 0x00` for text[]). A batch carrying one lost the COPY path, lost the unnest path, and then had each poison row **dead-lettered** by the bisect isolator. Reproduced: of 8 enqueued logs with NULs nested in a value, a deeply-nested value, a jsonb **key**, `normalizedPayload`, or an `iocs` element, **only 3 persisted — with no error surfaced and `totalWritten` still advancing by 8**. A crafted `%00` in a username, filename, URL or user-agent that a parser stashes under `rawPayload` therefore deletes that exact event from the SIEM while ingest reports success — an anti-forensics hole, and precisely what the existing top-level guard was written to close. Fixed with a depth-bounded recursive `stripNul()` covering nested values, arrays and jsonb keys; the top-level fast path is unchanged so clean-line throughput is unaffected.
+- **`queueDepths` reported an empty queue during an outage** (`server/batchLogWriter.ts`). `flush()` zeroes the lane's depth stat when it swaps the buffer out, but the error path puts the batch **back** without refreshing it. Reproduced with the DB refusing connections: 25 enqueued critical logs, `getStats().queueDepths.critical` reports **0** while the lane really holds all 25. Because the lane is full during a real outage, `enqueue()` also takes its early spill/drop return and never refreshes it either — so the observability dashboard and the ingest SSE feed show `queueDepth 0` for the entire outage, hiding the at-risk backlog. The depth is now re-published after the requeue.
+- **A rejected notification webhook was recorded as a delivered page** (`server/soarEngine.ts`). The SSRF-guard branch in `send_notification` did `output = {sent:false…}; break;` — and that `break` exits the `case`, jumping **past** the delivery-failure check at the bottom of the same case, the check whose own comment exists so the on-call is not "silently never notified". Reproduced end-to-end through the real `executePlaybook` loop: a `webhookUrl` that is loopback/RFC1918/`169.254.169.254`, malformed, or an unresolved `{{token}}` yields step `success`, run `completed`, `stepsFailed: 0`, `success_count++` — and `onFailure` never fires — while nothing was sent. Now throws, matching the sibling executors that refuse to report success without a real effect. The benign "no webhook + no integrations → skipped" path is unchanged.
+- **The authored `urgency` was dropped, downgrading every P0 page** (`server/soarEngine.ts`). **39 of the shipped playbook pack's `send_notification` steps author `urgency`** (critical/high/medium) and set no `severity` — including the ransomware playbook's `"P0 EMERGENCY: ACTIVE RANSOMWARE INFECTION"` — but only `severity` was read. Since `payload.severity` is what every on-call transport maps its priority from, those pages went out at the triggering entity's severity (or the `"high"` default): PagerDuty `error` instead of `critical`, OpsGenie **P2** instead of P1, VictorOps `WARNING` instead of `CRITICAL`, ntfy priority 4 instead of 5. `urgency` is now accepted as a fallback, **clamped** to the real severity set so an off-enum value can't reach the transports' colour/priority maps. Explicit `severity` still wins.
+
+### Tests (revert-fails, driving the real writer / real `executePlaybook` against a live database)
+- `tests/batch-writer-nested-nul-and-requeue-depth.test.ts` — 23 assertions (reverting the NUL fix: 9 passed / 14 failed).
+- `tests/soar-notify-blocked-url-silent-success.test.ts` — 25 assertions (reverting the SOAR fixes: 8 passed / 17 failed).
+
+`tsc --noEmit` clean; security-regression gate 1566 passed / 0 failed; the API-ingest end-to-end chain still 9/9.
+
+
 ## [2.722.0] - 2026-08-01
 
 ### Fixed — losing the leader could strand the leadership lock in the connection pool, leaving the whole cluster permanently leaderless (`server/leaderElection.ts`)
