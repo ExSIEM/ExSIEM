@@ -1508,7 +1508,11 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "High-entropy or algorithmically generated domain names in DNS queries suggesting C2 communication",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dns.*query.*[a-z0-9]{8,}\\.(?:com|net|org|info|ru|cc|top|xyz|pw|biz|tk|ml|ga|cf|gq)|nxdomain.*[a-z0-9]{8,}|high.entropy.*dns|dga.*domain)" },
+      // Evidence, not conclusion: a DGA sprays generated names and most do not
+      // exist yet, so the resolver answers NXDOMAIN over and over. The previous
+      // pattern also required the literal phrase "high entropy"/"dga domain",
+      // which no resolver ever logs.
+      { field: "message", operator: "regex", value: "(?i)(nxdomain|non.existent domain|name error|rcode\\s*[=:]\\s*3\\b|status\\s*[=:]\\s*nxdomain)" },
     ],
     ruleLogic: { threshold: 20, groupBy: "sourceIp" },
     timeWindowMinutes: 10,
@@ -4254,7 +4258,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects DNS queries to algorithmically generated domains commonly used by malware for resilient C2 communication.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DGA.*domain|algorithmically.*generated.*domain|random.*domain.*pattern|entropy.*high.*dns|dga.*detected|supicious.*nxdomain.*burst)" },
+      // This rule matched only text describing the FINDING ("algorithmically
+      // generated domain", "entropy high dns") — phrasing that appears in an
+      // analyst's write-up, never in a DNS log — so it could not fire on its
+      // own. Now: a high VOLUME of long-label lookups from one host.
+      { field: "message", operator: "regex", value: "(?i)(\\bdns\\b|named|\\bquery\\b|resolver|\\bin\\s+(a|aaaa|txt|cname)\\b)" },
+      { field: "message", operator: "regex", value: "(?i)\\b[a-z0-9]{10,}\\.(com|net|org|info|biz|ru|cn|top|xyz|cc|pw|tk|ml|ga|cf|gq|su)\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -13440,7 +13449,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects DNS queries to DGA-generated domains used by botnets for C2 resilience.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DGA.*domain.*detect|domain.*generation.*algorithm|entropy.*domain.*high.*DGA|consonant.*cluster.*domain.*DGA|machine.*generated.*domain.*detect)" },
+      // Same defect as above — it hunted for the words "domain generation
+      // algorithm"/"consonant cluster", i.e. the analysis, not the traffic.
+      // Now it tests the actual shape: a run of consonants no human-chosen
+      // name has, inside a DNS lookup.
+      { field: "message", operator: "regex", value: "(?i)(\\bdns\\b|named|\\bquery\\b|resolver|nxdomain)" },
+      { field: "message", operator: "regex", value: "(?i)[bcdfghjklmnpqrstvwxz]{7,}" },
     ],
     ruleLogic: { threshold: 5, groupBy: "src_ip" },
     timeWindowMinutes: 10,

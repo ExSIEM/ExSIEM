@@ -87,6 +87,8 @@ const SCENARIOS: Scenario[] = [
   { technique: "T1568.002", desc: "DGA domain lookup", line: "<14>Jul  2 12:04:00 dns01 named: client 10.0.0.55#41234: query: kjhg7f8s9d0fjq2m4nxz.com IN A + (10.0.0.53)" },
   { technique: "T1213", desc: "PII exposed in application log", line: "<14>Jul  2 12:05:00 app01 billing: ERROR payment failed for customer ssn=123-45-6789 card=4111-1111-1111-1111 email=jsmith@corp.com" },
   { technique: "T1071.001", desc: "Suspicious user-agent / tooling in web traffic", line: '<14>Jul  2 12:06:00 web01 nginx: 203.0.113.7 - - [02/Jul/2026:12:06:00 +0000] "GET /admin HTTP/1.1" 403 0 "-" "sqlmap/1.7#stable (https://sqlmap.org)"' },
+  { technique: "T1568.002", desc: "DGA — NXDOMAIN burst from one host", line: "<14>Jul  2 12:08:00 dns01 named: client 10.0.0.55#33221: query: qz8fnvbxlqmwrt.info IN A + (10.0.0.53) status: NXDOMAIN" },
+  { technique: "T1568.002", desc: "DGA — consonant-dense domain label", line: "<14>Jul  2 12:09:00 dns01 named: client 10.0.0.55#33222: query: xzkvbrtplmnqsd.net IN A + (10.0.0.53)" },
   { technique: "T1499", desc: "Application DoS / resource exhaustion", line: "<11>Jul  2 12:07:00 app01 kernel: TCP: out of memory -- consider tuning tcp_mem; possible SYN flooding on port 443. Sending cookies." },
 
   { technique: "T1556", desc: "VPN brute force / repeated auth failure", line: "<38>Jul  2 11:23:00 vpn01 openvpn: AUTH_FAILED user=contractor from 203.0.113.7:44210 reason=bad_password" },
@@ -134,7 +136,7 @@ const SCENARIOS: Scenario[] = [
 
   // Gate: this is a protection floor. Ratchet it up as coverage improves; never
   // let it fall. A SIEM that misses most of these is not protecting anyone.
-  const FLOOR = Number(process.env.EFFICACY_FLOOR ?? "58");
+  const FLOOR = Number(process.env.EFFICACY_FLOOR ?? "60");
   if (detected.length < FLOOR) {
     console.error(`\n❌ Detection efficacy ${detected.length}/${SCENARIOS.length} is below the required floor of ${FLOOR}`);
     process.exit(1);
