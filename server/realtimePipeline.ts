@@ -1508,8 +1508,26 @@ let streamingMatchCount = 0;
 let _pendingThresholdChecks = 0;
 const MAX_PENDING_THRESHOLD_CHECKS = 20;
 
+// Adaptive burst guard for the streaming correlator. evaluateLogImmediate runs
+// SYNCHRONOUSLY on the datagram ingest path and scans the (large) no-source
+// rule set per event; during a flood that stalls the UDP drain loop long
+// enough to overflow the kernel socket buffer — events were being lost to
+// kernel drops while the correlator polished sub-5ms broadcasts for the ones
+// it kept. The immediate path is a LATENCY nicety by design (the batch path
+// re-evaluates every rule and authoritatively creates every alert — see the
+// header comment above), so under burst pressure it is safe to skip: detection
+// coverage is unchanged, alert/broadcast latency degrades from <5ms to one
+// flush interval (tens of ms). Budget: at most IMMEDIATE_EVAL_BUDGET evals per
+// 100ms window — normal small-business rates (< ~1k EPS) never hit it.
+const IMMEDIATE_EVAL_BUDGET = 100; // per 100ms window ≈ 1,000 EPS
+let _immediateWindowStart = 0;
+let _immediateWindowCount = 0;
+
 function evaluateLogImmediate(entry: BatchLogEntry): void {
   if (compiledRules.length === 0) return;
+  const _now = Date.now();
+  if (_now - _immediateWindowStart >= 100) { _immediateWindowStart = _now; _immediateWindowCount = 0; }
+  if (++_immediateWindowCount > IMMEDIATE_EVAL_BUDGET) return; // burst: defer to batch path
   const tenantId = entry.tenantId || "";
 
   // Build the per-log lowercase cache once. Reused across every candidate
@@ -1660,6 +1678,68 @@ export function getPipelineStats() {
 
 // ── Main pipeline handler ────────────────────────────────────────────────────
 
+// ── Global threshold-check scheduler ────────────────────────────────────────
+// fireIfThresholdMet opens a SELECT-FOR-UPDATE window-count transaction per
+// call. The per-batch dedup above it caps calls per flush, but flush batches
+// are dispatched via setImmediate every 25-50ms and were NOT bounded against
+// each other — during attack-heavy traffic (thousands of distinct sourceIp/user
+// groups matching brute-force-style rules) the aggregate created hundreds of
+// concurrent correlation transactions that queued ahead of the COPY write path
+// in the shared pool. Measured effect: ingest plateaued near ~450 EPS with the
+// main thread mostly idle (I/O-serialized), regardless of offered load.
+//
+// This scheduler makes the check rate independent of the flush rate:
+//  • one in-flight check per (rule|group) key, cluster-safe as before;
+//  • a check arriving for a key already in flight COALESCES into a trailing
+//    re-check anchored on the latest event timestamp — the re-check runs after
+//    the current one finishes, so every coalesced event is still inside the
+//    window it is counted against (windows are minutes; coalescing is ms) and
+//    a burst that ends during a check can never be missed;
+//  • total in-flight checks are capped globally, so correlation can never
+//    starve the writer's connections no matter how many batches are in flight.
+const THRESHOLD_GLOBAL_CONCURRENCY = 12;
+const _inFlightChecks = new Map<string, { rule: CompiledRule; log: BatchLogEntry } | null>();
+let _activeChecks = 0;
+const _checkWaiters: Array<() => void> = [];
+
+function _acquireCheckSlot(): Promise<void> {
+  if (_activeChecks < THRESHOLD_GLOBAL_CONCURRENCY) { _activeChecks++; return Promise.resolve(); }
+  return new Promise<void>((resolve) => { _checkWaiters.push(resolve); });
+}
+function _releaseCheckSlot(): void {
+  const next = _checkWaiters.shift();
+  if (next) next(); // hand the slot over without decrementing
+  else _activeChecks--;
+}
+
+function scheduleThresholdCheck(key: string, rule: CompiledRule, log: BatchLogEntry): void {
+  if (_inFlightChecks.has(key)) {
+    // Coalesce: keep the LATEST-timestamp anchor (same rationale as the
+    // per-batch dedup — the anchor is the window's upper bound).
+    const prev = _inFlightChecks.get(key);
+    const tsOf = (l: BatchLogEntry) => new Date((l as any).timestamp ?? 0).getTime() || 0;
+    if (!prev || tsOf(log) > tsOf(prev.log)) _inFlightChecks.set(key, { rule, log });
+    return;
+  }
+  _inFlightChecks.set(key, null); // in flight, nothing pending
+  void (async () => {
+    await _acquireCheckSlot();
+    try {
+      let current: { rule: CompiledRule; log: BatchLogEntry } | null = { rule, log };
+      while (current) {
+        await fireIfThresholdMet(current.rule, current.log).catch((err: any) =>
+          plog.error(` Threshold check failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack })
+        );
+        current = _inFlightChecks.get(key) ?? null; // trailing re-check if events coalesced
+        if (current) _inFlightChecks.set(key, null);
+      }
+    } finally {
+      _inFlightChecks.delete(key);
+      _releaseCheckSlot();
+    }
+  })();
+}
+
 async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority): Promise<void> {
   pipelineStats.logsProcessed += batch.length;
 
@@ -1750,16 +1830,11 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
       // Bound concurrency so even a wide fan-out of distinct groups can't open
       // more transactions than the pool can serve (each serializes internally
       // with SELECT FOR UPDATE SKIP LOCKED so cluster workers don't duplicate).
-      const checks = [...dedup.values()];
-      const CONCURRENCY = 15;
-      for (let i = 0; i < checks.length; i += CONCURRENCY) {
-        await Promise.allSettled(
-          checks.slice(i, i + CONCURRENCY).map(({ rule, log }) =>
-            fireIfThresholdMet(rule, log).catch((err: any) =>
-              plog.error(` Threshold check failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack })
-            )
-          )
-        );
+      // Hand off to the global scheduler (bounded concurrency + cross-batch
+      // coalescing) instead of awaiting a per-batch chunk loop — see
+      // scheduleThresholdCheck above for why per-batch bounding was not enough.
+      for (const [key, { rule, log }] of dedup) {
+        scheduleThresholdCheck(key, rule, log);
       }
     }
   }
