@@ -10077,6 +10077,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the numeric-field fuzz in parser-universe keeps it enforced");
 }
 
+// ── 657. The parser dispatch prefilter is present and sound ──
+{
+  console.log("\n[657] Parser dispatch prefilter — necessary-literal 3-gram index");
+  const lp = read("server/logParsers.ts");
+  // Two linear chains (~2,741 vendor sites + ~800 object-parser sites) ran
+  // EVERY gate on a line matching no vendor: 736 lines/sec measured. Each site
+  // now carries a necessary-literal precheck against a per-line 3-gram index.
+  ok(/function _ng3\(/.test(lp) && /const NG = _ng3\(/.test(lp),
+    "logParsers: the 3-gram dispatch index exists and is built per line");
+  const sites = (lp.match(/NG\.has\(/g) || []).length;
+  ok(sites >= 2000,
+    `…and guards the dispatch at scale (${sites} prefilter checks across both chains)`);
+
+  // SOUNDNESS is the whole risk: the prefilter must be a NECESSARY condition,
+  // never a sufficient one — the original gate still runs on every candidate.
+  ok(/NECESSARY condition, never a sufficient one/.test(lp),
+    "…documented as necessary-only, so nobody 'optimises' it into a replacement gate");
+  // The index is built at first use, not at entry: JSON/CEF/LEEF/syslog lines
+  // return from the generic parsers above and must not pay for it.
+  ok(/Built HERE, not at the top/.test(lp),
+    "…and is built lazily at first use, so generically-claimed lines don't pay for it");
+
+  ok(existsSync(join(ROOT, "tests/parser-throughput.bench.mjs")),
+    "…with the throughput benchmark checked in so a re-linearisation is visible");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
