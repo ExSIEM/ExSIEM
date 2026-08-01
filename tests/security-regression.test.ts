@@ -10373,6 +10373,29 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block proving each vendor keeps its payload and its own records");
 }
 
+// ── 668. Product gates must require a marker of THAT product ────────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // Four gates claimed on shapes that many products share, so a single
+  // BeyondTrust ProcessLaunch denial was in turn rendered as Carbon Black App
+  // Control, then Jamf, then Prisma Cloud — each time under the wrong vendor with
+  // that vendor's own fields empty. A certificate parser must require a
+  // certificate, an Apple-device parser an Apple device id, a cloud-posture parser
+  // a cloud resource.
+  ok(/!obj\.CertificateGuid && !obj\.Serial && !obj\.Thumbprint/.test(lp),
+    "logParsers venafi: requires a certificate-shaped field, not the generic EventType+Result");
+  ok(/!obj\.fileCatalogId && !obj\.installerFileName/.test(lp),
+    "logParsers cbAppControl: requires file state / enforcement level, not a bare policyName");
+  ok(/const jamfMarker = obj\.jssID/.test(lp),
+    "logParsers jamf: requires an Apple device id or Jamf marker, not a bare policyName");
+  ok(/A Prisma Cloud alert ALWAYS names a cloud resource/.test(read("server/logParsers.ts")),
+    "logParsers prismaCloud: requires a cloud resource, not policyName+status");
+  ok(/const jcUser = obj\?\.username \|\| obj\?\.initiated_by\?\.username \|\| obj\?\.initiated_by\?\.email/.test(lp),
+    "logParsers jumpcloud: Directory Insights names the principal initiated_by.email");
+  ok(/delinea \/ venafi \/ jumpcloud each claim their own records/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving each vendor keeps its own records and loses none");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

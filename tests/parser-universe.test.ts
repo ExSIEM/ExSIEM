@@ -494,6 +494,51 @@ const covered = new Set<string>();
   if (bad.length === 0) console.log("  ✓ defender / cortex / carbonblack / sentinelone / sophos each keep their payload");
 }
 
+// ── 2j. Privileged access: no vendor swallows another's audit records ───────
+{
+  console.log("\n=== PAM/vault: correct vendor, failure distinguishable ===");
+  // A gate keyed on shapes every audit record shares swallows other products.
+  // A Delinea Secret Server "SECRET - VIEW" failure was rendered as a Venafi
+  // certificate event (cn="" requester= validTo=), losing the actor, the source IP
+  // and the secret name — a failed read of a production DB root credential filed
+  // under a certificate-management product. JumpCloud's Directory Insights names
+  // the principal initiated_by.email, so every admin-console login fell to the
+  // generic parser where a FAILURE normalises identically to a SUCCESS.
+  const P = (o: any) => { try { return parseLogLine(JSON.stringify(o)) as any; } catch { return null; } };
+  const bad: string[] = [];
+
+  const delinea = P({ EventType: "SECRET - VIEW", Result: "Failure", SecretName: "prod-db-root",
+    UserName: "jdoe", IpAddress: "203.0.113.9", FolderPath: "\\Prod\\DB", ItemId: 4471 });
+  if (!delinea) bad.push("delinea: not claimed");
+  else {
+    if (/venafi/i.test(String(delinea.parserUsed))) bad.push("delinea: claimed by Venafi");
+    if (delinea.user !== "jdoe") bad.push(`delinea: user=${delinea.user}`);
+    if (delinea.sourceIp !== "203.0.113.9") bad.push(`delinea: sourceIp=${delinea.sourceIp}`);
+    if (!/prod-db-root/.test(String(delinea.message))) bad.push("delinea: secret name dropped");
+  }
+
+  // Venafi must still claim a genuine certificate event.
+  const venafi = P({ CertificateDN: "\\VED\\Policy\\Certs\\web01", EventName: "Certificate Renewal",
+    Result: "Success", ValidTo: "2027-01-01", IssuingCA: "Corp-CA", RequestedBy: "svc_pki" });
+  if (!venafi || !/venafi/i.test(String(venafi.parserUsed))) bad.push(`venafi: own record not claimed (${venafi?.parserUsed})`);
+
+  const jcFail = P({ service: "directory", event_type: "admin_login_attempt", success: false,
+    initiated_by: { email: "admin@corp.com", type: "admin" }, client_ip: "198.51.100.77" });
+  const jcOk = P({ service: "directory", event_type: "admin_login_attempt", success: true,
+    initiated_by: { email: "admin@corp.com", type: "admin" }, client_ip: "198.51.100.77" });
+  if (!jcFail || !jcOk) bad.push("jumpcloud: not claimed");
+  else {
+    if (jcFail.level === jcOk.level && jcFail.action === jcOk.action) {
+      bad.push(`jumpcloud: failure and success identical (level=${jcFail.level} action=${jcFail.action})`);
+    }
+    if (jcFail.user !== "admin@corp.com") bad.push(`jumpcloud: user=${jcFail.user} (initiated_by.email dropped)`);
+  }
+
+  ok(bad.length === 0,
+    `PAM/vault records reach their own vendor and failures stay distinguishable${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ delinea / venafi / jumpcloud each claim their own records");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");

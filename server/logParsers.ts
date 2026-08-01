@@ -42624,7 +42624,14 @@ function parseVenafiJson(obj: any): NormalizedLog | null {
   const certDN = obj.CertificateDN ?? obj.certificateDN ?? obj.certificate_dn ?? "";
   const eventName = obj.EventName ?? obj.event_name ?? obj.EventType ?? "";
   if (!certDN && !eventName) return null;
-  if (!obj.Result && !obj.KeyAlgorithm && !obj.ValidTo && !obj.IssuingCA) return null;
+  // `EventType` + `Result` is not a certificate event — it is the shape of every
+  // PAM/vault audit record. A Delinea (Thycotic) Secret Server "SECRET - VIEW"
+  // failure was claimed here and rendered as `Venafi … cn="" requester= validTo=`,
+  // losing the actor, the source IP and the secret name. Venafi TLS Protect always
+  // names a certificate, so require a certificate-shaped field rather than the
+  // generic Result.
+  if (!certDN && !obj.KeyAlgorithm && !obj.ValidTo && !obj.IssuingCA
+      && !obj.CertificateGuid && !obj.Serial && !obj.Thumbprint) return null;
   const result = obj.Result ?? obj.result ?? "";
   const requester = obj.RequestedBy ?? obj.requested_by ?? obj.user ?? "";
   const cn = obj.CN ?? obj.SubjectCN ?? obj.subject_cn ?? "";
@@ -42855,9 +42862,13 @@ function parseCarbonBlackAppControlJson(obj: any): NormalizedLog | null {
   // A bare computerName is generic (Tanium / Malwarebytes / MDM exports all
   // carry one) — demand an App Control-distinctive marker: policy or file
   // state / enforcement level.
-  if (!obj.policyName && !obj.policy_name
-      && !obj.fileState && !obj.file_state
-      && !obj.enforcementLevel && !obj.enforcement_level) return null;
+  // `policyName` alone is generic — BeyondTrust Privilege Management, AppLocker and
+  // most EPM products emit one. A BeyondTrust ProcessLaunch denial was claimed here
+  // and rendered with empty file/computer fields under the wrong vendor. Require a
+  // marker that is actually App Control's: file state or enforcement level.
+  if (!obj.fileState && !obj.file_state
+      && !obj.enforcementLevel && !obj.enforcement_level
+      && !obj.fileCatalogId && !obj.installerFileName) return null;
   const computer = obj.computerName ?? obj.computer_name ?? obj.hostname ?? "";
   const policy = obj.policyName ?? obj.policy_name ?? "";
   const user = obj.userName ?? obj.user_name ?? obj.user ?? "";
@@ -42909,9 +42920,13 @@ function parseJamfJson(obj: any): NormalizedLog | null {
   const eventType = obj.event_type ?? obj.eventType ?? obj.event ?? "";
   const serial = obj.serialNumber ?? obj.serial_number ?? obj.udid ?? "";
   if (!eventType && !serial) return null;
-  // Jamf-distinctive: an Apple device id (serial/udid) or a Jamf policy. A bare
-  // computerName/deviceName is generic and matched {event, deviceName}.
-  if (!serial && !obj.policyName) return null;
+  // Jamf-distinctive means an APPLE DEVICE ID. `policyName` is not — BeyondTrust
+  // Privilege Management, AppLocker and most EPM products emit one, and a
+  // BeyondTrust ProcessLaunch denial was being rendered as a Jamf event with empty
+  // computer/serial/user fields. Require the serial or udid, or an explicit Jamf
+  // marker, before claiming the record.
+  const jamfMarker = obj.jssID ?? obj.jamfProId ?? obj.jamfId ?? obj.managementId;
+  if (!serial && !jamfMarker && !/jamf/i.test(String(obj.source ?? obj.vendor ?? ""))) return null;
   const computer = obj.computerName ?? obj.computer_name ?? obj.deviceName ?? "";
   const user = obj.username ?? obj.user ?? obj.userEmailAddress ?? "";
   const policy = obj.policyName ?? obj.policy_name ?? "";
@@ -43495,6 +43510,12 @@ function parsePrismaCloudJson(obj: any): NormalizedLog | null {
   const policyName = obj.policy?.name ?? obj.policyName ?? obj.policy_name ?? "";
   const resourceId = obj.resource?.rrn ?? obj.resource?.id ?? obj.resource_id ?? "";
   if (!policyName && !resourceId) return null;
+  // A Prisma Cloud alert ALWAYS names a cloud resource. Claiming on
+  // policyName + status alone made this cloud-posture parser swallow endpoint
+  // records — a Windows ProcessLaunch denial from an EPM product has both, and
+  // came out as a Prisma Cloud alert with empty resource/account/cloud fields.
+  if (!resourceId && !obj.resource && !obj.cloudType && !obj.accountId
+      && !obj.resource_id && !obj.rrn) return null;
   if (!obj.severity && !obj.status && !obj.reason) return null;
   const severity = obj.severity ?? obj.policy?.severity ?? "medium";
   const account = obj.resource?.account ?? obj.accountId ?? "";
@@ -52111,18 +52132,25 @@ function parsePingFederate(obj: any): NormalizedLog | null {
 //    { "service": "directory", "event_type": "admin_login_attempt", "username": "...", "ip": "..." }
 // ══════════════════════════════════════════════════════════════════════════════
 function parseJumpCloud(obj: any): NormalizedLog | null {
-  if (!obj?.service || !obj?.event_type || !(obj?.username || obj?.initiated_by?.username)) return null;
-  if (!["directory", "sso", "radius", "ldap", "systems", "mdm"].includes(obj.service)) return null;
+  // Directory Insights names the acting principal `initiated_by.email` on
+  // admin-console events; requiring `.username` meant every admin login — including
+  // the FAILED ones — fell through to the generic JSON parser, where a failure and a
+  // success normalise identically. password_manager (vault item reads) was missing
+  // from the service list for the same reason.
+  const jcUser = obj?.username || obj?.initiated_by?.username || obj?.initiated_by?.email;
+  if (!obj?.service || !obj?.event_type || !jcUser) return null;
+  if (!["directory", "sso", "radius", "ldap", "systems", "mdm",
+        "password_manager", "software", "admin"].includes(obj.service)) return null;
   const isFailure = obj.success === false || /fail|deny/i.test(obj.event_type);
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "jumpcloud",
     level: isFailure ? "warn" : "info",
     category: "authentication",
-    message: `${obj.event_type} user=${obj.username || obj.initiated_by?.username || ""} service=${obj.service}`,
+    message: `${obj.event_type} user=${jcUser} service=${obj.service}${obj.success === false ? " result=failure" : ""}`,
     sourceIp: safeIp(obj.ip || obj.source_ip || obj.client_ip),
     action: isFailure ? "deny" : "allow",
-    user: safeUser(obj.username || obj.initiated_by?.username),
+    user: safeUser(jcUser),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "jumpcloud",
   };
