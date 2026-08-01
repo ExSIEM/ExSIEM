@@ -6,19 +6,32 @@
  * Panther, …). Pure, dependency-free, total (never throws) — the mapping is the
  * valuable, testable core; routes.ts wires the HTTP surface.
  *
- * Design notes:
- *   - ExSIEM's `category` drives the OCSF class_uid via CATEGORY_CLASS. Anything
- *     unmapped lands on Detection Finding (2004) — the honest catch-all for a
- *     security event whose precise OCSF class we don't know.
- *   - Fields OCSF has no first-class home for (exsiem category, threat_score,
- *     iocs, protocol, action) go into `unmapped`, per OCSF guidance, so a
- *     round-trip is loss-free.
- *   - type_uid = class_uid * 100 + activity_id (OCSF's canonical event type id).
+ * DELEGATION (this file is now a thin, stable facade):
+ *   The real mapping lives in server/ocsfMappings.ts. This module used to derive
+ *   class_uid from ExSIEM's `category` alone and drop EVERYTHING it did not
+ *   recognise onto Detection Finding (2004) with activity_id 0 — so an export
+ *   into AWS Security Lake / Snowflake / Panther arrived as a pile of generic
+ *   findings with the semantics stripped: an SSH login, a firewall deny and a DNS
+ *   query were indistinguishable once they left the product.
+ *
+ *   ocsfMappings classifies against the flat columns AND the ECS
+ *   `normalizedPayload` tree (populated on every ingest path since the hot-path
+ *   normalizer work), emitting real Authentication (3002), Network Activity
+ *   (4001), HTTP (4002), DNS (4003), Process (1007), File System (1001), Account
+ *   Change (3001) and API Activity (6003) events with correct activity_id /
+ *   type_uid / severity_id / observables — and keeps 2004 as a genuine last
+ *   resort rather than the default.
+ *
+ *   The exported signatures here are UNCHANGED so every existing caller and the
+ *   OCSF import/export routes keep working; only the fidelity of the output
+ *   improves. Fields OCSF has no first-class home for still go to `unmapped`, so
+ *   the round-trip stays loss-free.
  *
  * #StumpIndustriesLLC;)
  */
 
 import { BRAND_PRODUCT, BRAND_VENDOR } from "@shared/brand";
+import { toOcsfEvent, fromOcsfEvent } from "./ocsfMappings";
 
 export const OCSF_VERSION = "1.1.0";
 
@@ -98,8 +111,24 @@ function toEpochMs(t: any): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-/** Map one ExSIEM security log to an OCSF 1.1 event object. Never throws. */
+/**
+ * Map one ExSIEM security log to an OCSF 1.1 event object. Never throws.
+ * Delegates to ocsfMappings for real per-class fidelity (see the file header);
+ * the legacy category-only implementation is kept below as `toOcsfLegacy` for
+ * reference and as a fallback if the richer mapper ever returns nothing usable.
+ */
 export function toOcsf(log: ExsiemLogLike): Record<string, any> {
+  try {
+    const ev = toOcsfEvent(log as any);
+    // Guard the delegation rather than trusting it: a mapper that returned a
+    // classless object would silently produce non-conformant exports. Fall back
+    // to the legacy shape instead, which is always at least well-formed.
+    if (ev && typeof ev === "object" && Number.isFinite(Number((ev as any).class_uid))) return ev as Record<string, any>;
+  } catch { /* fall through to the legacy mapping */ }
+  return toOcsfLegacy(log);
+}
+
+function toOcsfLegacy(log: ExsiemLogLike): Record<string, any> {
   const cat = String(log.category ?? "").toLowerCase();
   const cls = CATEGORY_CLASS[cat] ?? DEFAULT_CLASS;
   const level = String(log.level ?? "info").toLowerCase();
@@ -202,6 +231,17 @@ export interface NormalizedFromOcsf {
 /** Parse one OCSF event into an ExSIEM-normalized log. Never throws; a malformed
  *  event still yields a usable (if sparse) record so nothing is silently lost. */
 export function fromOcsf(ev: any): NormalizedFromOcsf {
+  // Delegate: ocsfMappings additionally rebuilds the ECS normalizedPayload tree
+  // from the OCSF entities, so an IMPORTED event lands with the same shape as a
+  // natively-ingested one and the correlation/UEBA engines see it identically.
+  try {
+    const r = fromOcsfEvent(ev);
+    if (r && r.timestamp instanceof Date && typeof r.message === "string") return r as NormalizedFromOcsf;
+  } catch { /* fall through to the legacy mapping */ }
+  return fromOcsfLegacy(ev);
+}
+
+function fromOcsfLegacy(ev: any): NormalizedFromOcsf {
   const o = ev && typeof ev === "object" ? ev : {};
   const classUid = Number(o.class_uid);
   const unmapped = (o.unmapped && typeof o.unmapped === "object") ? o.unmapped : {};

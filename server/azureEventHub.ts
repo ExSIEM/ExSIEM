@@ -1737,8 +1737,27 @@ async function ingestBlobTail(
   };
 }
 
+export interface AzureBlobPollResult {
+  ingested: number;
+  blobsRead: number;
+  /** Blobs that passed the watermark filter and were attempted this poll. */
+  candidates: number;
+  /**
+   * Blobs whose read threw — a 403 from a SAS without read permission, a lease, a
+   * blob deleted mid-poll, a transient 5xx. Their watermarks did NOT advance, so
+   * they are retried; but the count has to reach the caller, because a poll where
+   * EVERY blob 403'd otherwise looks byte-for-byte identical to a poll of an empty
+   * container ("read 0 blobs, ingested 0 events") and used to also clear last_error.
+   */
+  failures: number;
+  /** First failure, already scrubbed of credentials — surfaced to the operator verbatim. */
+  firstError: string | null;
+  /** True when a graceful shutdown cut the poll short before every candidate was seen. */
+  aborted: boolean;
+}
+
 /** One blob-mode poll: list → read tails → advance watermarks. Exported for the manual-poll route. */
-export async function pollAzureBlobCollector(c: AzureCollector): Promise<{ ingested: number; blobsRead: number }> {
+export async function pollAzureBlobCollector(c: AzureCollector): Promise<AzureBlobPollResult> {
   const ctx = blobAuthContext(c);
   // The host allowlist already restricts this to a Microsoft blob endpoint; this
   // resolves it and re-checks every returned address, so a hijacked/poisoned DNS
@@ -1768,6 +1787,8 @@ export async function pollAzureBlobCollector(c: AzureCollector): Promise<{ inges
 
   let ingested = 0;
   let blobsRead = 0;
+  let failures = 0;
+  let firstError: string | null = null;
   let aborted = false;
   for (const entry of candidates) {
     // Cooperate with a graceful shutdown ONLY. Gating this on the engine's running
@@ -1787,14 +1808,26 @@ export async function pollAzureBlobCollector(c: AzureCollector): Promise<{ inges
     } catch (err: any) {
       // One unreadable blob (deleted mid-poll, a lease, a transient 500) must not
       // abort the rest of the container — the watermark for that blob is simply not
-      // advanced, so it is retried next cycle.
-      log.warn(`[azure] ${c.name}: blob ${entry.name} failed, continuing with the rest: ${scrubError(err)}`);
+      // advanced, so it is retried next cycle. It IS counted, so the caller can tell
+      // "container is empty" apart from "every blob refused us".
+      const msg = scrubError(err);
+      failures++;
+      if (!firstError) firstError = `${entry.name}: ${msg}`;
+      log.warn(`[azure] ${c.name}: blob ${entry.name} failed, continuing with the rest: ${msg}`);
     }
   }
 
   await setCursor(c.id, JSON.stringify(pruneBlobCursor(state)));
   bumpEvents(c.id, ingested);
-  return { ingested, blobsRead };
+  return { ingested, blobsRead, candidates: candidates.length, failures, firstError, aborted };
+}
+
+/** Human-readable outcome, used identically by the scheduled poll and the manual one. */
+function describeBlobPoll(r: AzureBlobPollResult): string {
+  const bits = [`Read ${r.blobsRead}/${r.candidates} blob(s), ingested ${r.ingested} event(s)`];
+  if (r.failures > 0) bits.push(`${r.failures} blob(s) failed (watermarks held, will retry) — first: ${r.firstError}`);
+  if (r.aborted) bits.push("poll cut short by shutdown — remaining blobs are re-examined on next start");
+  return bits.join("; ");
 }
 
 function scheduleBlobCollector(c: AzureCollector): void {
@@ -1826,14 +1859,27 @@ function scheduleBlobCollector(c: AzureCollector): void {
       }
 
       _inFlight.add(c.id);
+      let res: AzureBlobPollResult;
       try {
-        const { ingested, blobsRead } = await pollAzureBlobCollector(fresh);
-        log.info(`[azure] polled ${fresh.name}`, { tenantId: fresh.tenantId, ingested, blobsRead });
+        res = await pollAzureBlobCollector(fresh);
+        log.info(`[azure] polled ${fresh.name}`, {
+          tenantId: fresh.tenantId, ingested: res.ingested, blobsRead: res.blobsRead,
+          candidates: res.candidates, failures: res.failures,
+        });
       } finally {
         _inFlight.delete(c.id);
       }
+      // The container listing succeeded, so the collector itself is healthy — reset
+      // the backoff. But do NOT clear last_error when individual blobs refused us:
+      // wiping the error on a poll where every blob 403'd is precisely the "looks
+      // like it worked" report this project refuses to emit.
       _failureCounts.delete(c.id);
-      await setLastError(c.id, null);
+      await setLastError(
+        c.id,
+        res.failures > 0
+          ? `${res.failures}/${res.candidates} blob(s) unreadable this poll (watermarks held) — first: ${res.firstError}`
+          : null,
+      );
     } catch (err: any) {
       const msg = scrubError(err);
       setLastError(c.id, msg).catch(() => {});
@@ -1917,6 +1963,7 @@ async function stopOne(id: string): Promise<void> {
 export function startAzureCollectors(): void {
   if (_running) return;
   _running = true;
+  _shuttingDown = false;
 
   if (!_statsTimer) {
     _statsTimer = setInterval(() => { void flushStats(); }, 15_000);
@@ -1954,6 +2001,7 @@ export function startAzureCollectors(): void {
  */
 export async function stopAzureCollectors(): Promise<void> {
   _running = false;
+  _shuttingDown = true;
 
   for (const id of Array.from(_blobTimers.keys())) unscheduleBlob(id);
 
@@ -1961,7 +2009,7 @@ export async function stopAzureCollectors(): Promise<void> {
   await Promise.all(ids.map((id) => stopOne(id)));
 
   // Give an in-flight blob poll a bounded moment to finish its current chunk.
-  // pollAzureBlobCollector re-checks _running between blobs so it exits promptly;
+  // pollAzureBlobCollector re-checks _shuttingDown between blobs so it exits promptly;
   // waiting here means its last processIngestedLogs call has landed in the writer
   // before the shutdown path moves on to flushing that writer.
   const drainDeadline = Date.now() + 5_000;
@@ -2096,13 +2144,29 @@ export async function runAzureCollectorOnce(
   }
   _inFlight.add(c.id);
   try {
-    const { ingested, blobsRead } = await pollAzureBlobCollector(c);
+    const res = await pollAzureBlobCollector(c);
     await flushStats();
-    await setLastError(c.id, null);
+    await setLastError(
+      c.id,
+      res.failures > 0
+        ? `${res.failures}/${res.candidates} blob(s) unreadable this poll (watermarks held) — first: ${res.firstError}`
+        : null,
+    );
     // Stamp the claim lease so the scheduled timer does not immediately re-poll the
     // window this manual run just consumed.
     await db.execute(sql`UPDATE azure_collectors SET last_polled_at = NOW() WHERE id = ${c.id}`);
-    return { ok: true, mode: "blob", ingested, message: `Read ${blobsRead} blob(s), ingested ${ingested} event(s)` };
+    // `ok` means "this poll achieved something or had nothing to do" — NOT merely
+    // "no exception escaped". A poll in which every candidate blob refused us (a SAS
+    // with list-but-not-read permission is the common cause) read nothing at all, and
+    // reporting that as a success with ingested:0 would read to the operator as
+    // "the container is empty", which is the exact opposite of what happened.
+    const nothingAchieved = res.candidates > 0 && res.blobsRead === 0 && res.failures > 0;
+    return {
+      ok: !nothingAchieved && !res.aborted,
+      mode: "blob",
+      ingested: res.ingested,
+      message: describeBlobPoll(res),
+    };
   } finally {
     _inFlight.delete(c.id);
   }

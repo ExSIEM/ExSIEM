@@ -78,6 +78,10 @@ import securityRoutes from './securityRoutes';
 import { registerApiKeyRoutes } from "./apiKeyRoutes";
 import { registerBackupRoutes } from "./backupRoutes";
 import { registerHecRoutes } from "./hecReceiver";
+import { registerCloudTrailRoutes } from "./cloudTrailPoller";
+import { registerIngestAdminRoutes } from "./ingestAdminRoutes";
+import { createSsoConfigRouter } from "./ssoConfig";
+import { detectionCoverageRouter } from "./detectionCoverage";
 import { buildLogExportResponse } from "./logExportResponse";
 import { autoCreateCaseForOffense } from "./caseRoutes";
 import { registerAiHarnessRoutes } from "./aiHarnessRoutes";
@@ -2486,6 +2490,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Splunk HEC-compatible receiver — token-authenticated inside the handler (no
   // session), so it is NOT gated by isAuthenticated, mirroring /api/logs/ingest.
   registerHecRoutes(app);
+  // Round-2 connector/administration surfaces. Each is session-authenticated and
+  // tenant-scoped inside its own router (unlike HEC above, which is a machine
+  // ingest endpoint authenticated by token).
+  registerCloudTrailRoutes(app);                        // /api/cloudtrail-collectors
+  registerIngestAdminRoutes(app);                       // azure / firewall / file-watch
+  app.use("/api/sso-configs", apiLimiter, createSsoConfigRouter({
+    isAuthenticated, enforceTenantIsolation, requireAdmin, apiLimiter,
+  }));
+  app.use("/api/detection-coverage", apiLimiter, detectionCoverageRouter);
   registerAiHarnessRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter, requireAdmin);
   registerAttackChainRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerDataExportRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);

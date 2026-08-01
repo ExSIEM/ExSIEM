@@ -338,16 +338,27 @@ function at(o: unknown, path: string): unknown {
  * empty object as a real value and materialise a column for it, so emitting
  * `{"file": {}}` for an event with no file is not harmless noise — it changes the
  * inferred table schema. 0 and false are values and are preserved.
+ *
+ * Depth-capped: most input here is objects this module just built, but `unmapped`
+ * merges the `unmapped` block of an event we IMPORTED, which came off the wire.
+ * A self-referential or pathologically deep object there would otherwise recurse
+ * until the stack blew — and an ingest surface must not be crashable by its own
+ * payload. Beyond the cap the branch is dropped rather than passed through,
+ * because passing a cycle through would only move the failure to JSON.stringify
+ * inside express, where it turns into a 500 instead of a truncated field.
  */
-function prune<T>(value: T): T {
+const PRUNE_MAX_DEPTH = 24;
+
+function prune<T>(value: T, depth = 0): T {
+  if (depth > PRUNE_MAX_DEPTH) return undefined as unknown as T;
   if (Array.isArray(value)) {
-    const out = value.map((v) => prune(v)).filter((v) => v !== undefined && v !== null);
+    const out = value.map((v) => prune(v, depth + 1)).filter((v) => v !== undefined && v !== null);
     return out as unknown as T;
   }
   if (isObj(value)) {
     const out: Json = {};
     for (const [k, v] of Object.entries(value)) {
-      const pv = prune(v);
+      const pv = prune(v, depth + 1);
       if (pv === undefined || pv === null) continue;
       if (typeof pv === "string" && pv.length === 0) continue;
       if (Array.isArray(pv) && pv.length === 0) continue;
@@ -453,6 +464,13 @@ interface CloudAuditView {
   requestUid?: string;
   resources: Json[];
   readOnly?: boolean;
+  /**
+   * The principal the operation ACTS ON (CreateUser's new user, not the admin who
+   * ran it). Account Change requires `user`, and without this a cloud IAM event
+   * would export naming only the actor — which reads as "the admin changed
+   * themselves" and is exactly backwards for the investigation it exists for.
+   */
+  targetPrincipal?: string;
 }
 
 /** The merged view every mapper reads: flat columns + ECS tree + raw payload. */
@@ -604,6 +622,10 @@ function probeCloudAudit(raw: Json, np: NormalizedPayload): CloudAuditView | und
       errorMessage: s(raw.errorMessage),
       requestUid: s(raw.requestID) ?? s(raw.eventID),
       readOnly: typeof raw.readOnly === "boolean" ? raw.readOnly : undefined,
+      targetPrincipal: s(at(raw, "requestParameters.userName"))
+        ?? s(at(raw, "requestParameters.roleName"))
+        ?? s(at(raw, "requestParameters.groupName"))
+        ?? s(at(raw, "responseElements.user.userName")),
       resources: arr(raw.resources).slice(0, 32).map((r: any) => prune({
         uid: s(r?.ARN) ?? s(r?.arn) ?? s(r?.resourceName),
         type: s(r?.type) ?? s(r?.resourceType),
@@ -631,6 +653,7 @@ function probeCloudAudit(raw: Json, np: NormalizedPayload): CloudAuditView | und
       errorMessage: s(raw.resultDescription),
       requestUid: s(raw.correlationId),
       resources: resourceId ? [{ uid: resourceId, name: resourceId.split("/").pop() }] : [],
+      targetPrincipal: s(at(raw, "properties.targetResources.0.userPrincipalName")) ?? s(at(raw, "properties.targetUser")),
     };
   }
 
@@ -655,7 +678,13 @@ function probeCloudAudit(raw: Json, np: NormalizedPayload): CloudAuditView | und
       errorCode: int(at(pp, "status.code")) ? String(int(at(pp, "status.code"))) : undefined,
       errorMessage: s(at(pp, "status.message")),
       requestUid: s(raw.insertId),
-      resources: s(pp.resourceName) ? [{ uid: s(pp.resourceName), type: s(res.type) }] : [],
+      resources: s(pp.resourceName) ? [{ uid: s(pp.resourceName), name: s(pp.resourceName)!.split("/").pop(), type: s(res.type) }] : [],
+      // GCP names the affected principal only inside the resource path
+      // ("projects/p/serviceAccounts/svc@p.iam.gserviceaccount.com").
+      targetPrincipal: s(at(pp, "request.account.name"))
+        ?? (s(pp.resourceName) && /\/(serviceAccounts|users|groups)\//i.test(String(pp.resourceName))
+          ? String(pp.resourceName).split("/").pop()
+          : undefined),
     };
   }
 
@@ -711,6 +740,14 @@ export interface OcsfClassification {
 }
 
 interface ClassPick { classUid: number; rule: string; precedence: number; confident: boolean; }
+
+/** Account Change activity_id for a cloud operation, or undefined if it is not one. */
+function cloudAccountActivity(operation: string): number | undefined {
+  for (const candidate of operationVerbCandidates(operation)) {
+    for (const [re, id] of CLOUD_ACCOUNT_OPERATIONS) if (re.test(candidate)) return id;
+  }
+  return undefined;
+}
 
 /**
  * Pick the OCSF class for a row.
@@ -791,14 +828,14 @@ function pickClass(v: RowView): ClassPick {
   // P3/P4/P5 — cloud control plane.
   const cloud = v.cloud;
   if (cloud?.operation) {
-    const op = cloud.operation.toLowerCase();
-    if (CLOUD_AUTH_OPERATIONS.has(op)) {
+    // Azure and GCP path-qualify their operation names, so every check below runs
+    // against the trailing segment as well as the whole string.
+    const candidates = operationVerbCandidates(cloud.operation);
+    if (candidates.some((c) => CLOUD_AUTH_OPERATIONS.has(c.toLowerCase()))) {
       return { classUid: CLASS_AUTHENTICATION, rule: `P3.cloud-auth-op:${cloud.operation}`, precedence: 3, confident: true };
     }
-    for (const [re] of CLOUD_ACCOUNT_OPERATIONS) {
-      if (re.test(cloud.operation)) {
-        return { classUid: CLASS_ACCOUNT_CHANGE, rule: `P4.cloud-account-op:${cloud.operation}`, precedence: 4, confident: true };
-      }
+    if (cloudAccountActivity(cloud.operation) !== undefined) {
+      return { classUid: CLASS_ACCOUNT_CHANGE, rule: `P4.cloud-account-op:${cloud.operation}`, precedence: 4, confident: true };
     }
     return { classUid: CLASS_API_ACTIVITY, rule: `P5.cloud-audit:${cloud.provider}`, precedence: 5, confident: true };
   }
@@ -948,7 +985,7 @@ function fileActivity(v: RowView): number {
   const t = actionText(v);
   if (/(rename|moved|move)/.test(t)) return 5;
   if (/(delete|deletion|remov|unlink|wipe)/.test(t)) return 4;
-  if (/(creat|written|added|new)/.test(t)) return 1;
+  if (/(creat|written)/.test(t) || boundedWord("added", "add", "new").test(t)) return 1;
   if (/(chown|acl|permission|set.?security|owner)/.test(t)) return 7;
   if (/(chmod|attrib)/.test(t)) return 6;
   if (/(decrypt)/.test(t)) return 11;
@@ -970,8 +1007,8 @@ function processActivity(v: RowView): number {
   if (v.eventId === 4689) return 2;           // Windows: a process has exited
   if (v.eventId === 4688 || (isSysmon && v.eventId === 1)) return 1;
   if (/(inject)/.test(t)) return 4;
-  if (/(terminat|exit|stop|kill|end)/.test(t)) return 2;
-  if (/(launch|start|creat|spawn|exec|run)/.test(t)) return 1;
+  if (/(terminat|kill)/.test(t) || boundedWord("exit", "exited", "stop", "stopped", "end", "ended").test(t)) return 2;
+  if (/(launch|start|creat|spawn|exec)/.test(t) || boundedWord("run", "ran").test(t)) return 1;
   if (/(setuid|set.?user.?id|seteuid)/.test(t)) return 5;
   if (/(open|access)/.test(t)) return 3;
   return 0;
@@ -989,7 +1026,7 @@ function kernelActivity(v: RowView): number {
 function accountActivity(v: RowView): number {
   if (v.eventId !== undefined && WINLOG_ACCOUNT_ACTIVITY[v.eventId] !== undefined) return WINLOG_ACCOUNT_ACTIVITY[v.eventId];
   const op = v.cloud?.operation;
-  if (op) for (const [re, id] of CLOUD_ACCOUNT_OPERATIONS) if (re.test(op)) return id;
+  if (op) { const id = cloudAccountActivity(op); if (id !== undefined) return id; }
   const t = actionText(v);
   if (/mfa/.test(t)) return /(disable|deactivat|remov|delete)/.test(t) ? 11 : 10;
   if (/(password.?reset|reset.?password|force.?change)/.test(t)) return 4;
@@ -1023,9 +1060,9 @@ function authActivity(v: RowView): number {
 function networkActivity(v: RowView): number {
   const t = actionText(v);
   if (/(refus|reject)/.test(t)) return 5;
-  if (/(reset|rst)/.test(t)) return 3;
+  if (boundedWord("reset", "rst").test(t)) return 3;
   if (/(fail|timeout|unreach)/.test(t)) return 4;
-  if (/(close|teardown|disconnect|end)/.test(t)) return 2;
+  if (/(close|teardown|disconnect)/.test(t) || boundedWord("end", "ended").test(t)) return 2;
   if (/(open|connect|establish|start|initiat)/.test(t)) return 1;
   if (num(v.np.network?.bytes) !== undefined || num(v.np.network?.packets) !== undefined ||
       num(v.np.source?.bytes) !== undefined || num(v.np.destination?.bytes) !== undefined) return 6;
@@ -1050,13 +1087,37 @@ function dnsActivity(v: RowView): number {
   return 0;
 }
 
+/**
+ * The verb of a cloud operation.
+ *
+ * The three providers name operations three different ways and only AWS puts the
+ * verb first:
+ *   AWS    "DeleteBucket"
+ *   Azure  "Microsoft.Compute/virtualMachines/delete"
+ *   GCP    "google.iam.admin.v1.CreateServiceAccount"
+ * Matching the raw string against a leading-verb pattern therefore classified
+ * every Azure and GCP call as 99 "Other" — i.e. it silently threw away the
+ * create/read/update/delete signal that API Activity exists to carry. Take the
+ * last path/dotted segment first, and fall back to the whole string.
+ */
+function operationVerbCandidates(op: string): string[] {
+  const out = [op];
+  const lastSlash = op.split("/").pop();
+  if (lastSlash && lastSlash !== op) out.unshift(lastSlash);
+  const lastDot = (lastSlash ?? op).split(".").pop();
+  if (lastDot && !out.includes(lastDot)) out.unshift(lastDot);
+  return out;
+}
+
 function apiActivity(v: RowView): number {
   const op = v.cloud?.operation ?? s(v.np.event?.action) ?? "";
   if (!op) return 0;
-  if (/^(create|add|put|run|start|launch|register|import|attach|invite|generate|allocate|request)/i.test(op)) return 1;
-  if (/^(get|list|describe|head|read|lookup|query|search|select|download|batchget)/i.test(op)) return 2;
-  if (/^(update|modify|set|change|patch|enable|disable|associate|disassociate|detach|replace|tag|untag|restore|copy)/i.test(op)) return 3;
-  if (/^(delete|remove|terminate|destroy|revoke|deregister|purge|cancel|stop|release)/i.test(op)) return 4;
+  const candidates = operationVerbCandidates(op);
+  const any = (re: RegExp) => candidates.some((c) => re.test(c));
+  if (any(/^(create|add|put|run|start|launch|register|import|attach|invite|generate|allocate|request|insert|write)/i)) return 1;
+  if (any(/^(get|list|describe|head|read|lookup|query|search|select|download|batchget)/i)) return 2;
+  if (any(/^(update|modify|set|change|patch|enable|disable|associate|disassociate|detach|replace|tag|untag|restore|copy)/i)) return 3;
+  if (any(/^(delete|remove|terminate|destroy|revoke|deregister|purge|cancel|stop|release)/i)) return 4;
   return 99;
 }
 
@@ -1228,10 +1289,28 @@ function buildActor(v: RowView, opts?: { includeProcess?: boolean }): Json | und
   return Object.keys(actor).length ? actor : undefined;
 }
 
+/**
+ * Which endpoint owns the flat `security_logs.port` column?
+ *
+ * logNormalizer fills that column with `dstPort ?? srcPort` — it is the
+ * DESTINATION port whenever the source gave us one, which is nearly always. The
+ * original shim always attached it to src_endpoint, so an ssh event to port 22
+ * exported as "source port 22": a lake query for traffic TO 22 missed it and a
+ * query for traffic FROM 22 falsely matched it. Attach it to the destination
+ * when we have a destination to attach it to, and only fall back to the source
+ * endpoint when the destination is entirely unknown (then it is the only
+ * endpoint in the record, and dropping the port would lose it outright).
+ */
+function flatPortOwner(v: RowView): "src" | "dst" | null {
+  if (int(v.row.port) === undefined) return null;
+  if (v.np.destination?.port !== undefined || v.np.source?.port !== undefined) return null; // the tree already said
+  return v.dstIp ? "dst" : "src";
+}
+
 function buildSrcEndpoint(v: RowView): Json | undefined {
   const ep = prune({
     ip: v.srcIp,
-    port: v.srcPort ?? (v.dstPort === undefined ? int(v.row.port) : undefined),
+    port: v.srcPort ?? (flatPortOwner(v) === "src" ? int(v.row.port) : undefined),
     hostname: s(v.np.source?.hostname),
     domain: s(v.np.source?.domain),
     mac: s(v.np.source?.mac),
@@ -1245,7 +1324,7 @@ function buildSrcEndpoint(v: RowView): Json | undefined {
 function buildDstEndpoint(v: RowView): Json | undefined {
   const ep = prune({
     ip: v.dstIp,
-    port: v.dstPort,
+    port: int(v.np.destination?.port) ?? (flatPortOwner(v) === "dst" ? int(v.row.port) : undefined),
     hostname: s(v.np.destination?.hostname),
     domain: s(v.np.destination?.domain),
     mac: s(v.np.destination?.mac),
@@ -1289,6 +1368,20 @@ function buildTraffic(v: RowView): Json | undefined {
   return Object.keys(t).length ? t : undefined;
 }
 
+/**
+ * Short verbs need an explicit boundary or they match inside longer words, and a
+ * mis-fired disposition is a false statement about whether traffic was blocked.
+ * Real examples this prevents: "create-account" matching `count` → "Count",
+ * "login" matching `log` → "Logged", "advantage" matching `tag` → "Tagged".
+ *
+ * The boundary is [^a-z] rather than \b because vendor action strings are full of
+ * underscores and hyphens ("TCP_DENIED", "fw-action"); \b treats "_" as a word
+ * character and would fail to match the very strings we care most about.
+ */
+function boundedWord(...words: string[]): RegExp {
+  return new RegExp(`(?:^|[^a-z])(?:${words.join("|")})(?:[^a-z]|$)`);
+}
+
 // action_id: 0 Unknown, 1 Allowed, 2 Denied, 99 Other (security_control profile).
 // disposition_id is the fine-grained verdict from the same profile.
 const DISPOSITIONS: Array<[RegExp, number, string, number]> = [
@@ -1298,7 +1391,7 @@ const DISPOSITIONS: Array<[RegExp, number, string, number]> = [
   [/(delete|remov)/, 5, "Deleted", 2],
   [/(drop|discard)/, 6, "Dropped", 2],
   [/(restor)/, 9, "Restored", 1],
-  [/(reset|rst)/, 21, "Reset", 2],
+  [boundedWord("reset", "rst"), 21, "Reset", 2],
   [/(challenge|captcha)/, 23, "Challenge", 2],
   [/(revoke)/, 24, "Access Revoked", 2],
   [/(reject|refus)/, 25, "Rejected", 2],
@@ -1306,11 +1399,12 @@ const DISPOSITIONS: Array<[RegExp, number, string, number]> = [
   [/(deny|denied|block|blocked|prevent)/, 2, "Blocked", 2],
   [/(alert)/, 19, "Alert", 99],
   [/(detect)/, 15, "Detected", 99],
-  [/(tag)/, 18, "Tagged", 99],
-  [/(count)/, 20, "Count", 99],
+  [boundedWord("tag", "tagged"), 18, "Tagged", 99],
+  [boundedWord("count", "counted"), 20, "Count", 99],
   [/(no.?action|none)/, 16, "No Action", 99],
-  [/(log|audit|monitor)/, 17, "Logged", 99],
-  [/(allow|accept|permit|pass|success|granted|open)/, 1, "Allowed", 1],
+  [boundedWord("log", "logged", "logging", "audit", "audited", "monitor", "monitored"), 17, "Logged", 99],
+  [/(allow|accept|permit|success|granted)/, 1, "Allowed", 1],
+  [boundedWord("pass", "passed", "open", "opened"), 1, "Allowed", 1],
 ];
 
 const ACTION_NAMES: Record<number, string> = { 0: "Unknown", 1: "Allowed", 2: "Denied", 99: "Other" };
@@ -1329,6 +1423,8 @@ function buildDisposition(v: RowView): { disposition_id: number; disposition: st
 // ── status ───────────────────────────────────────────────────────────────────
 
 interface StatusPick { status_id: number; status: string; status_code?: string; status_detail?: string; }
+
+const STATUS_OK_WORDS = boundedWord("ok", "pass", "passed");
 
 /**
  * status_id: Success / Failure / Unknown.
@@ -1361,7 +1457,9 @@ function deriveStatus(v: RowView): StatusPick | undefined {
   const t = `${v.action ?? ""} ${lc(s(v.np.event?.action) ?? "")}`.trim();
   if (t) {
     if (/(fail|denied|deny|block|reject|refus|error|invalid|unauthoriz|forbidden|drop)/.test(t)) return { status_id: 2, status: "Failure" };
-    if (/(success|allow|accept|permit|granted|ok|pass)/.test(t)) return { status_id: 1, status: "Success" };
+    // "ok" and "pass" need boundaries: they live inside "revoked", "token" and
+    // "bypassed", and reporting a revocation as a SUCCESS status inverts it.
+    if (/(success|allow|accept|permit|granted)/.test(t) || STATUS_OK_WORDS.test(t)) return { status_id: 1, status: "Success" };
   }
 
   if (/(failed password|authentication failure|invalid user|failed to authenticate|login failed|logon failed|access denied)/.test(v.probe)) {
@@ -1388,6 +1486,15 @@ const AUTH_PROTOCOLS: Record<string, { id: number; name: string }> = {
   radius: { id: 10, name: "RADIUS" },
 };
 
+/** Word-bounded matcher per protocol key, precomputed (deriveAuthProtocol is hot). */
+const AUTH_PROTOCOL_PATTERNS: Record<string, RegExp> = (() => {
+  const out: Record<string, RegExp> = {};
+  for (const key of Object.keys(AUTH_PROTOCOLS)) {
+    out[key] = new RegExp(`(?:^|[^a-z0-9])${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:[^a-z0-9]|$)`);
+  }
+  return out;
+})();
+
 function deriveAuthProtocol(v: RowView): { auth_protocol_id: number; auth_protocol?: string } | undefined {
   const eventData = isObj(v.np.winlog?.event_data) ? (v.np.winlog!.event_data as Record<string, string>) : {};
   const pkg = lc(s(eventData.AuthenticationPackageName) ?? s(eventData.LmPackageName) ?? s(eventData.PackageName));
@@ -1398,9 +1505,13 @@ function deriveAuthProtocol(v: RowView): { auth_protocol_id: number; auth_protoc
     if ([4768, 4769, 4770, 4771].includes(v.eventId)) return { auth_protocol_id: 2, auth_protocol: "Kerberos" };
     if (v.eventId === 4776) return { auth_protocol_id: 1, auth_protocol: "NTLM" };
   }
+  // Free-text scan, LAST and word-bounded. "pap", "chap" and "eap" are three,
+  // four and three letters long and occur inside "papercut", "chapter" and
+  // "cheap"; an unbounded `includes` over a log message labelled ordinary English
+  // prose as a PAP authentication.
   const hay = `${lc(v.protocol)} ${lc(s(v.np.event?.dataset) ?? "")} ${v.probe}`;
   for (const [key, val] of Object.entries(AUTH_PROTOCOLS)) {
-    if (hay.includes(key)) return { auth_protocol_id: val.id, auth_protocol: val.name };
+    if (AUTH_PROTOCOL_PATTERNS[key].test(hay)) return { auth_protocol_id: val.id, auth_protocol: val.name };
   }
   // SSH is not in the OCSF enum. 99 "Other" WITH the free-text name is the
   // schema-sanctioned way to say so; inventing a nearby id would be a lie.
@@ -1449,6 +1560,19 @@ export function buildAttacks(techniqueIds: string[], np?: NormalizedPayload): Js
   const knownSubId = s(np?.threat?.technique?.subtechnique?.id)?.toUpperCase();
   const knownSubName = s(np?.threat?.technique?.subtechnique?.name);
 
+  // Collapse a bare parent id that is already covered by one of its own
+  // sub-techniques. ExSIEM assembles the id list from two sources (the alert's
+  // mitreTechniqueIds column and threat.technique in the ECS tree), so "T1059"
+  // and "T1059.001" routinely both appear — and since an OCSF Attack object for
+  // T1059.001 ALREADY carries technique.uid "T1059", emitting the bare one too
+  // produces a duplicate that double-counts the technique in every ATT&CK
+  // coverage rollup built on the export.
+  const coveredBases = new Set<string>();
+  for (const raw of techniqueIds) {
+    const m = TECHNIQUE_RE.exec(String(raw).trim());
+    if (m && m[2]) coveredBases.add(m[1].toUpperCase());
+  }
+
   for (const raw of techniqueIds) {
     const m = TECHNIQUE_RE.exec(String(raw).trim());
     if (!m) continue;
@@ -1456,6 +1580,7 @@ export function buildAttacks(techniqueIds: string[], np?: NormalizedPayload): Js
     const sub = m[2];
     const full = sub ? `${base}.${sub}` : base;
     if (seen.has(full)) continue;
+    if (!sub && coveredBases.has(base)) continue;
     seen.add(full);
 
     const attack: Json = {
@@ -1751,7 +1876,7 @@ const mapAccountChange: Mapper = (ev, v, obs, _profiles) => {
   // `user` is the account being CHANGED (Windows TargetUserName), `actor.user` is
   // who changed it (SubjectUserName). Inverting these breaks every "who created
   // this account" query, and it is the single most common OCSF mapping error.
-  const targetName = v.targetUser ?? v.cloud?.resources?.[0]?.name ?? s(v.row.user);
+  const targetName = v.targetUser ?? v.cloud?.targetPrincipal ?? v.cloud?.resources?.[0]?.name ?? s(v.row.user);
   const group = s(v.np.winlog?.event_data?.TargetUserName) && [4732, 4733, 4728, 4729].includes(v.eventId ?? -1)
     ? s(v.np.winlog?.event_data?.MemberName)
     : undefined;

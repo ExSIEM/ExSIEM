@@ -14,6 +14,10 @@ import { getSessionStore, getSession, isAuthenticated } from "./auth";
 import passport from "passport";
 import { startSyslogServer } from "./syslogServer";
 import { HEC_PATH_PREFIXES, hecRawBody } from "./hecReceiver";
+import { startBeatsReceiver, stopBeatsReceiver } from "./beatsReceiver";
+import { startFileTailer, stopFileTailer } from "./fileTailer";
+import { startCloudTrailPollers, stopCloudTrailPollers } from "./cloudTrailPoller";
+import { startAzureCollectors, stopAzureCollectors } from "./azureEventHub";
 import { batchLogWriter } from "./batchLogWriter";
 import { aiResourceManager } from "./aiResourceManager";
 import { startRealtimePipeline, ensureRulesLoaded, getNotificationsSuppressed } from "./realtimePipeline";
@@ -241,6 +245,8 @@ async function stopSingletonEngines(): Promise<void> {
     ["aiResourceManager",    () => aiResourceManager.stop()],
     ["savedSearchScheduler", () => savedSearch.stopSavedSearchScheduler?.()],
     ["cloudApiPoller",       () => stopCloudApiPoller()],
+    ["cloudTrailPollers",    () => stopCloudTrailPollers()],
+    ["azureCollectors",      () => stopAzureCollectors()],
     ["sourceHealthMonitor",  () => stopSourceHealthMonitor()],
     ["detectionValidation",  () => stopDetectionValidation()],
     ["threatIntelHub",       () => threatIntel.stopThreatIntelHub?.()],
@@ -809,6 +815,14 @@ async function startServer(): Promise<void> {
 
       // Start cloud API poller (pull-based ingestion for cloud_api type sources, 60s cycle)
       _stagger(() => startCloudApiPoller());
+      // CloudTrail + Azure are CLUSTER-SINGLETON, deliberately unlike the
+      // worker-gated edrCollectors below. Their poll cursor lives in a SHARED
+      // table, so running them on worker 1 of EVERY node means N nodes racing
+      // the same watermark: each advances it past objects the others have not
+      // read yet, and the losers' events are skipped for good. Leader-gating is
+      // the only safe placement for a poller with shared cursor state.
+      _stagger(() => startCloudTrailPollers());
+      _stagger(() => startAzureCollectors());
 
       // Start saved search scheduler (runs scheduled ExQL queries every minute)
       _stagger(() => startSavedSearchScheduler());
@@ -959,6 +973,19 @@ async function startServer(): Promise<void> {
     // Start syslog receiver (UDP + TCP, SO_REUSEPORT allows all workers to bind)
     startSyslogServer();
 
+    // Elastic Beats / Lumberjack listener (Filebeat, Winlogbeat, …). A network
+    // LISTENER, so every worker binds via SO_REUSEPORT exactly like syslog above
+    // — the kernel load-balances connections and more workers means more
+    // capacity. Off unless BEATS_ENABLED / a port is configured.
+    startBeatsReceiver();
+
+    // Server-side file tailer. Gated to ONE worker per NODE — not leader-gated:
+    // the files are host-local, so every node must tail its own, but two workers
+    // on the SAME host tailing one file would double-ingest every line.
+    if (wid === 0 || wid === 1) {
+      startFileTailer();
+    }
+
     // Start OTLP exporter (egress) — forwards detection alerts to an external
     // OTEL collector as OTLP logs. No-op unless ENABLE_OTLP_EXPORT=true.
     try { const { startOtlpExporter } = await import("./otlpExporter"); startOtlpExporter(); }
@@ -1040,6 +1067,8 @@ async function startServer(): Promise<void> {
         ["sourceHealthMonitor", stopSourceHealthMonitor],
         ["detectionValidation", stopDetectionValidation],
         ["cloudApiPoller",    stopCloudApiPoller],
+        ["cloudTrailPollers", stopCloudTrailPollers],
+        ["azureCollectors",   stopAzureCollectors],
         ["savedSearchScheduler", stopSavedSearchScheduler],
         ["edrCollectors",     stopEdrCollectors],
         ["aiResourceManager", () => aiResourceManager.stop()],
@@ -1065,6 +1094,12 @@ async function startServer(): Promise<void> {
         const { stopSyslogServer } = await import("./syslogServer");
         stopSyslogServer();
       } catch (e: any) { log(`syslogServer stop failed: ${e?.message}`); }
+      // Beats + file tailer are ingest PRODUCERS: stop them here, before the
+      // batch writer is flushed, so nothing new enters the lanes afterwards.
+      // The tailer persists its (inode,offset) registry on stop, which is what
+      // makes a restart resume instead of re-reading or skipping.
+      try { stopBeatsReceiver(); } catch (e: any) { log(`beatsReceiver stop failed: ${e?.message}`); }
+      try { await stopFileTailer(); } catch (e: any) { log(`fileTailer stop failed: ${e?.message}`); }
       try {
         const { stopOtlpGrpcServer } = await import("./otlpGrpc");
         stopOtlpGrpcServer();

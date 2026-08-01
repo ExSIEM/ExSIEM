@@ -14,7 +14,12 @@
  *      product's own effector and needs no third-party credentials.
  *   2. **EDR / identity connector** — CrowdStrike contain, Defender isolate,
  *      SentinelOne disconnect, Entra/Okta disable, via edrResponseActions.
- *   3. **Nothing** — no effector available. We return effected:false so the
+ *   3. **Perimeter firewall** (block_ip) — PAN-OS dynamic address groups,
+ *      FortiGate address objects, OPNsense/pfSense aliases, generic webhook, via
+ *      firewallConnectors. This tier matters more than its position suggests: a
+ *      hostile scanning/C2 address by definition has no agent on it, so the host
+ *      firewall in tier 1 cannot reach it and the perimeter is the only effector.
+ *   4. **Nothing** — no effector available. We return effected:false so the
  *      caller can FAIL LOUDLY. A containment no-op must never look successful.
  *
  * #StumpIndustriesLLC;)
@@ -23,6 +28,7 @@
 import { storage } from "./storage";
 import { computeActionSignature } from "./activeResponse";
 import { dispatchEdrResponse, type EdrResponseResult } from "./edrResponseActions";
+import { dispatchFirewallBlock } from "./firewallConnectors";
 import { createChildLogger } from "./logger";
 import { isValidIp } from "./activeResponse";
 
@@ -156,8 +162,29 @@ export async function dispatchContainment(
     return { effected: false, via: "none", detail: `no agent covers '${agentLocator || target}' and ${r.detail}` };
   }
 
-  // block_ip with no covering agent: honest miss. A perimeter-firewall connector
-  // would slot in here; none ships, so we do not pretend.
+  // ── 3. Perimeter firewall (block_ip only) ───────────────────────────────────
+  // The slot the previous round left open, now filled. Blocking at the PERIMETER
+  // is the more common SOC action anyway: the scanning/C2 address usually has no
+  // agent on it — that is precisely why it is hostile — so the host-firewall path
+  // above cannot reach it. dispatchFirewallBlock applies its own catastrophic-
+  // target guards (loopback, the SIEM's own address, gateways, 0.0.0.0/0) before
+  // touching a device, and returns effected:true only on device acknowledgement.
+  let fw: { effected: boolean; method: string; detail: string; connectorId?: string };
+  try {
+    fw = await dispatchFirewallBlock(tenantId, target, { reason: opts.reason });
+  } catch (e: any) {
+    fw = { effected: false, method: "firewall", detail: e?.message ?? String(e) };
+  }
+  if (fw.effected) {
+    return { effected: true, via: fw.method, detail: fw.detail, connectorId: fw.connectorId };
+  }
+
+  // Still nothing could enforce it. Say exactly what was tried — a containment
+  // that did not happen must never read as one that did.
   const ipNote = isValidIp(target) ? "" : " (target is not a valid IP)";
-  return { effected: false, via: "none", detail: `no live agent covers '${target}'${ipNote}; no network-firewall connector configured` };
+  return {
+    effected: false,
+    via: "none",
+    detail: `no live agent covers '${target}'${ipNote}; firewall: ${fw.detail}`,
+  };
 }
