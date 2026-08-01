@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.740.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.741.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -29,12 +29,36 @@ pricing, no license key.
 | Recent-window search | **4 ms p50** |
 
 **In the box:** 3,864 log parsers · 1,802+ detection rules mapped to MITRE ATT&CK ·
-400+ SOAR playbooks with a visual builder · UEBA/anomaly detection · agentic AI
-triage (bring your own model — local LLMs supported) · multi-tenancy with per-tenant
-isolation · Sigma import · OpenTelemetry in **and** out (OTLP receivers + egress) ·
-Splunk HEC / webhook / CEF / LEEF forwarding · compliance packs (SOC 2, ISO 27001,
-PCI, HIPAA) · AES-256-GCM encryption at rest · a 1,219-invariant security-regression
-gate run on every change.
+400+ SOAR playbooks with a visual builder · statistical UEBA (self-baseline **and**
+peer-group cohort analysis) · agentic AI triage (bring your own model — local LLMs
+supported) · multi-tenancy with per-tenant isolation and per-tenant SAML/OIDC ·
+Sigma import · AES-256-GCM encryption at rest · a 1,609-invariant
+security-regression gate run on every change.
+
+**Ingest surfaces:** syslog (UDP/TCP/TLS) · OTLP over HTTP **and** gRPC · NetFlow
+v5/v9 + IPFIX · Kafka/Redpanda · a zero-dependency endpoint agent (Windows/Linux/
+macOS/AIX, with eBPF and ETW add-ons) · **Splunk HEC receiver** · **Elastic Beats /
+Lumberjack v2** · **server-side file tailing** · 18 EDR/SaaS pull integrations
+(CrowdStrike, SentinelOne, Defender, Okta, Entra, GCP, M365, …) · **AWS CloudTrail**
+(S3 + CloudWatch Logs) · **Azure Event Hub** (via its Kafka endpoint) — and OTLP /
+HEC / webhook / CEF / LEEF **egress**, so it can run in shadow mode beside your
+current SIEM.
+
+**Response that actually responds:** SOAR containment dispatches to real effectors
+in priority order — the endpoint agent's own host firewall (HMAC-signed action
+queue), then EDR/identity write-back (CrowdStrike network-contain, Defender
+isolate, SentinelOne disconnect, Entra disable, Okta suspend), then the perimeter
+firewall (PAN-OS, FortiGate, OPNsense/pfSense). When nothing can enforce an action
+it **fails loudly** rather than recording a phantom containment.
+
+**Interop & assurance:** OCSF 1.1 export with real per-class mappings
+(Authentication 3002, Network 4001, HTTP 4002, DNS 4003, Process 1007, …, not a
+catch-all) · ECS normalization on every ingest path · compliance reporting for
+SOC 2 / ISO 27001 / PCI / HIPAA / NIST CSF **with a control→detection-rule
+coverage matrix** · data-source-aware ATT&CK coverage that separates *covered*
+from **blind** (a rule exists but its telemetry is not arriving) · a rule test
+harness with positive **and** negative corpora · a multi-node cluster benchmark
+with an automated kill-the-leader failover drill.
 
 ## Why ExSIEM exists
 
@@ -82,6 +106,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.741.0) — the product could see and detect, but much of what it claimed to DO was not wired to anything.** SOAR's `block_ip`/`isolate_host`/`disable_user` wrote an alert row and returned `{action:"ip_blocked"}` **without calling anything** — the source comment said so outright — while the one containment mechanism that genuinely worked, the HMAC-signed agent action queue (real `iptables`/`netsh`/`usermod`, with guardrails), was **unreachable from the playbook engine**: `grep agentAction server/soarEngine.ts` returned nothing. Containment now dispatches for real, in priority order — covering endpoint agent → EDR/identity write-back (CrowdStrike contain, Defender isolate, SentinelOne disconnect, Entra disable, Okta suspend) → perimeter firewall (PAN-OS, FortiGate, OPNsense/pfSense) — and when nothing can enforce an action it **fails loudly** instead of recording a phantom containment. The round also closes the ingest gaps that lose evaluations on the spot (**Splunk HEC receiver**, **AWS CloudTrail**, **Azure Event Hub** via its Kafka endpoint, **Elastic Beats/Lumberjack**, **file tailing** — `beats` and `file_watch` had been enum labels with no listener behind them), adds **per-tenant SAML/OIDC** (SSO was env-var-only, one IdP for an entire multi-tenant deployment), **backup RESTORE** (create/verify/delete existed; restore did not), **fine-grained RBAC** off the `roles.permissions` column nothing enforced, **peer-group UEBA**, a **control→rule coverage matrix**, **data-source-aware ATT&CK coverage** separating *covered* from **blind**, and **real OCSF class mappings** (an SSH login, a firewall deny and a DNS query had all exported as generic Detection Finding 2004). Two middleware bugs fixed along the way: `sanitizeBody` rebuilt any **Buffer** body as a numeric-keyed map, silently corrupting *every* `express.raw()` route; and PDF export 501'd while `pdfkit` sat bundled and working. New `tools/bench-cluster.ts` spawns N real OS processes and runs an automated **kill-the-leader failover drill** — measured: exactly-once across concurrent drainers (15,000/15,000, 0 dup, 0 lost), survivor promoted in **0.97–1.35 s** after an unclean SIGKILL, never >1 leader. Gate **1,609/0**; smoke **13,983/0**; tsc + bundle clean. HEC and Beats were verified with real clients over real sockets; the cloud/EDR/firewall connectors are wired and typechecked but **not** yet exercised against live vendor tenants. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.740.0) — one `\u` escape in a JSON key and the line went to the wrong parser.** The JSON lane is the one place where the dispatch prefilter and the real gate read **different text**: the gates inspect the *parsed object*, the 3-gram index is built from the *raw line*. JSON lets any key character be written as a `\u` escape, and `JSON.parse` resolves it — so the gate sees `eventName` while the index, looking at `event\u004Eame`, does not, and the prefilter skips a parser that would have claimed the line. Escaping one character of one key across every JSON line in the corpus reproduced this **225 times**. Most fell through to the generic JSON handler, losing every vendor-specific field; some routed to the **wrong parser entirely** (`cloud-custodian-json` read as `f5-silverline-json`) — a confidently mislabelled event, which is worse than a plainly generic one. When a line carries any `\u` escape the index now answers "maybe" to everything and the full chain runs: one substring scan per JSON line, and the prefilter's necessary-only contract holds exactly. The vendor text chain deliberately keeps the unguarded index — there the real gates match the same raw text the index is built from, so they fail on an escaped form too. **28,459 escaped-key mutations** are now a permanent harness block (0 differ, was 225); invariant **#661**; parity **980/0**; gate **1,609/0**. Also recorded so it is not repeated: extending the prefilter to the ~420 remaining `parseJSON` call sites was built and **proved sound** (zero routing change over 2,671 lines, plus a shadow build that ran every rejected branch anyway across 12,992 inputs) — then measured **9% SLOWER** and discarded. A JSON callee's guard is a property load on an already-parsed object, cheaper than the Set lookups needed to gate it, and the available needles are generic key names (`type`, `name`, `id`) present in nearly every JSON log: they cost lookups without ever skipping. Only **6 of 420** have a guard expensive enough to be worth gating. See [CHANGELOG.md](CHANGELOG.md).
 

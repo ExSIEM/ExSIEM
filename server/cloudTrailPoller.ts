@@ -1201,7 +1201,13 @@ function parseCursor(raw: string | null, mode: CloudTrailMode): S3Cursor | CwCur
       return { v: 1, mode: "s3", day: c.day, marks: (c.marks && typeof c.marks === "object") ? c.marks : {} };
     }
     if (typeof c.startTime !== "number" || !Number.isFinite(c.startTime)) return null;
-    return { v: 1, mode: "cloudwatch", startTime: c.startTime, nextToken: typeof c.nextToken === "string" ? c.nextToken : null };
+    return {
+      v: 1,
+      mode: "cloudwatch",
+      startTime: c.startTime,
+      nextToken: typeof c.nextToken === "string" ? c.nextToken : null,
+      tokenEndTime: (typeof c.tokenEndTime === "number" && Number.isFinite(c.tokenEndTime)) ? c.tokenEndTime : null,
+    };
   } catch {
     // A cursor we cannot parse (hand-edited, from an older schema) must not wedge
     // the collector — fall back to the cold-start lookback and log it upstream.
@@ -1743,16 +1749,41 @@ async function pollCloudWatchMode(
   const lagMs = numericExtra(c, "ingestionLagSeconds", 120, 0, 3600) * 1000;
 
   const startTime = prior?.startTime ?? (Date.now() - lookbackHours * 3_600_000);
-  const endTime = Date.now() - lagMs;
+  let token: string | null = prior?.nextToken ?? null;
+
+  // Resuming a token chain MUST replay the ORIGINAL window bound, not a freshly
+  // computed one — see CwCursor.tokenEndTime. A token stored by an older build
+  // (or a hand-edited cursor) has no bound to replay, so it is discarded rather
+  // than paired with a window it was never minted against: startTime has not
+  // advanced, so dropping the token re-reads the window (duplicates) instead of
+  // stepping over its unread tail (loss).
+  let windowEnd: number;
+  if (token) {
+    if (typeof prior?.tokenEndTime === "number" && Number.isFinite(prior.tokenEndTime) && prior.tokenEndTime > startTime) {
+      windowEnd = prior.tokenEndTime;
+    } else {
+      result.notes.push("stored CloudWatch continuation token had no matching window bound — restarting the window (duplicates possible, no loss)");
+      token = null;
+      windowEnd = Date.now() - lagMs;
+    }
+  } else {
+    windowEnd = Date.now() - lagMs;
+  }
+  const endTime = windowEnd;
+
   if (endTime <= startTime) {
     result.notes.push("no new CloudWatch window yet (ingestion-lag hold) — nothing polled");
-    return JSON.stringify({ v: 1, mode: "cloudwatch", startTime, nextToken: prior?.nextToken ?? null } satisfies CwCursor);
+    return JSON.stringify({
+      v: 1, mode: "cloudwatch", startTime,
+      nextToken: token, tokenEndTime: token ? endTime : null,
+    } satisfies CwCursor);
   }
 
   const logGroupName = String(c.logGroup);
-  let token: string | null = prior?.nextToken ?? null;
   let pages = 0;
   let unparsed = 0;
+  let truncatedRecords = 0;
+  let tokenRecoveryUsed = false;
 
   for (; pages < MAX_CW_PAGES; pages++) {
     const payload: Record<string, unknown> = {
@@ -1764,11 +1795,39 @@ async function pollCloudWatchMode(
     };
     if (token) payload.nextToken = token;
 
-    const data = await cloudWatchLogsApi(c, creds, "FilterLogEvents", payload);
+    let data: any;
+    try {
+      data = await cloudWatchLogsApi(c, creds, "FilterLogEvents", payload);
+    } catch (err: any) {
+      const msg = err?.message ?? String(err);
+      // CloudWatch continuation tokens expire (documented: 24h) and are rejected
+      // outright afterwards. Without this recovery a collector that stopped
+      // mid-chain and then sat idle overnight would fail on that dead token on
+      // EVERY subsequent poll, back off to the 30-minute ceiling, and never ingest
+      // another event — a wedged collector that still shows as "enabled".
+      // startTime has not advanced, so restarting the window loses nothing.
+      if (token && !tokenRecoveryUsed && !(err instanceof RetryableAwsError)
+          && /InvalidParameter|ExpiredToken|InvalidToken|nextToken|token/i.test(msg)) {
+        tokenRecoveryUsed = true;
+        token = null;
+        result.failures.push(`CloudWatch continuation token was rejected (${msg}); restarted the window from ${new Date(startTime).toISOString()}`);
+        log.warn(`[CloudTrail] Stale FilterLogEvents token for ${logGroupName}: ${msg} — restarting the window`, { tenantId: c.tenantId });
+        pages--; // this page was never read; don't spend a page-cap slot on it
+        continue;
+      }
+      throw err;
+    }
     result.pagesRead++;
     const events: any[] = Array.isArray(data?.events) ? data.events : [];
 
-    const logs: IngestableLog[] = [];
+    // Accumulate with a bounded buffer and flush as we go. The first cut broke
+    // out of this loop once `logs.length >= MAX_EVENTS_PER_POLL` and then, if
+    // that page happened to be the last one, still advanced startTime to endTime
+    // — abandoning the unread tail of the page permanently, because
+    // FilterLogEvents has no way to resume INSIDE a page. A page is now always
+    // consumed in full; the only stopping point is a page boundary, where the
+    // token can actually carry the position forward.
+    let logs: IngestableLog[] = [];
     for (const ev of events) {
       const raw = typeof ev?.message === "string" ? ev.message : "";
       if (!raw.trim()) continue;
@@ -1788,11 +1847,12 @@ async function pollCloudWatchMode(
         collectorName: c.name,
       };
       const records = Array.isArray(parsed?.Records) ? parsed.Records : [parsed];
+      if (records.length > MAX_RECORDS_PER_OBJECT) truncatedRecords += records.length - MAX_RECORDS_PER_OBJECT;
       for (const rec of records.slice(0, MAX_RECORDS_PER_OBJECT)) {
         const mapped = cloudTrailRecordToLog(rec, prov);
         if (mapped) logs.push(mapped); else unparsed++;
       }
-      if (logs.length >= MAX_EVENTS_PER_POLL) break;
+      if (logs.length >= INGEST_CHUNK) { await sink.push(logs); logs = []; }
     }
 
     if (logs.length > 0) await sink.push(logs);
@@ -1813,6 +1873,12 @@ async function pollCloudWatchMode(
       { tenantId: c.tenantId },
     );
   }
+  if (truncatedRecords > 0) {
+    result.failures.push(
+      `${truncatedRecords} record(s) beyond the ${MAX_RECORDS_PER_OBJECT}-record per-message cap were DROPPED and cannot be recovered`,
+    );
+    log.error(`[CloudTrail] Dropped ${truncatedRecords} over-cap record(s) from ${logGroupName}`, { tenantId: c.tenantId });
+  }
 
   // Only close the window when the token chain is exhausted. Advancing startTime
   // while a token is still outstanding would abandon the rest of that chain —
@@ -1820,9 +1886,10 @@ async function pollCloudWatchMode(
   // so the un-read remainder is NOT recoverable by a later timestamp query.
   if (token) {
     if (pages >= MAX_CW_PAGES) result.notes.push(`stopped at the ${MAX_CW_PAGES}-page cap; continuing from the stored token next poll`);
-    return JSON.stringify({ v: 1, mode: "cloudwatch", startTime, nextToken: token } satisfies CwCursor);
+    // endTime travels WITH the token so the resuming poll replays the identical query.
+    return JSON.stringify({ v: 1, mode: "cloudwatch", startTime, nextToken: token, tokenEndTime: endTime } satisfies CwCursor);
   }
-  return JSON.stringify({ v: 1, mode: "cloudwatch", startTime: endTime, nextToken: null } satisfies CwCursor);
+  return JSON.stringify({ v: 1, mode: "cloudwatch", startTime: endTime, nextToken: null, tokenEndTime: null } satisfies CwCursor);
 }
 
 // ── Poll runner ───────────────────────────────────────────────────────────────
@@ -1868,6 +1935,11 @@ export async function runCloudTrailPoll(c: CloudTrailCollector): Promise<CloudTr
 
   result.eventsIngested = sink.accepted;
   result.eventsDropped = sink.dropped;
+  // `failures` carries raw AWS/driver error text and is returned verbatim by the
+  // manual-poll endpoint. Run it through the same credential redaction the
+  // persisted last_error uses, so an error string that happens to echo back a
+  // signature or a token cannot leave the process through the API either.
+  result.failures = result.failures.map(sanitizeError);
 
   // Zero-loss cursor gate (identical stance to cloudApiPoller/edrCollectors): if
   // ingest backpressure shed even one event, hold the ENTIRE cursor and re-read
@@ -1932,8 +2004,15 @@ export interface CloudTrailTestConfig {
 
 export async function testCloudTrailConnectivity(config: CloudTrailTestConfig): Promise<CloudTrailTestResult> {
   const t0 = Date.now();
+  // An UNSAVED test has no collector id, and the first cut used the literal
+  // string "test" for all of them. _bucketRegionOverride / _prefixCache /
+  // _assumedRoleCache are keyed by that id, so two tenants testing two different
+  // unsaved buckets at the same time shared one cache slot — tenant A's learned
+  // bucket region would be signed into tenant B's request. Mint a throwaway id
+  // per invocation and tear its cache entries down in the finally.
+  const ephemeralId = !config.id;
   const c: CloudTrailCollector = {
-    id: config.id ?? "test",
+    id: config.id ?? `unsaved-${crypto.randomUUID()}`,
     tenantId: config.tenantId ?? "test",
     name: config.name ?? "test",
     mode: config.mode,
@@ -1960,33 +2039,66 @@ export async function testCloudTrailConnectivity(config: CloudTrailTestConfig): 
 
     if (c.mode === "s3") {
       const root = normalizePrefix(c.prefix);
-      // A single max-keys=1 LIST proves: credentials valid, bucket exists, region
-      // correct (or auto-corrected), and s3:ListBucket granted on this prefix.
-      const listing = await s3List(c, creds, [["prefix", `${root}AWSLogs/`], ["max-keys", "1"], ["delimiter", "/"]]);
+      // A delimiter LIST proves: credentials valid, bucket exists, region correct
+      // (or auto-corrected), and s3:ListBucket granted on this prefix.
+      const listing = await s3List(c, creds, [["prefix", `${root}AWSLogs/`], ["max-keys", "10"], ["delimiter", "/"]]);
       const effectiveRegion = _bucketRegionOverride.get(c.id) ?? c.region;
       const found = listing.commonPrefixes.length > 0 || listing.objects.length > 0;
+
       // Prove s3:GetObject too — ListBucket alone is a very common half-configured
       // IAM policy that reports "connected" and then never reads a single object.
+      //
+      // The first cut looked for a probe key in the DELIMITED listing above, which
+      // by construction returns only CommonPrefixes (`AWSLogs/<account>/`) and
+      // essentially never a `.json.gz` — so the GetObject probe silently never ran
+      // and "objectReadable" was always undefined while the code claimed to have
+      // proven read access. Descend one level, undelimited, to find a real object.
       let getOk: boolean | undefined;
       let getDetail: string | undefined;
-      const probeKey = listing.objects.find((o) => o.key.endsWith(".json.gz"))?.key;
+      let probeKey: string | undefined = listing.objects.find((o) => o.key.endsWith(".json.gz"))?.key;
+      if (!probeKey && listing.commonPrefixes.length > 0) {
+        try {
+          const deep = await s3List(c, creds, [["prefix", listing.commonPrefixes[0]], ["max-keys", "100"]]);
+          probeKey = deep.objects.find((o) => o.key.endsWith(".json.gz") || o.key.endsWith(".json"))?.key;
+        } catch (err: any) {
+          getDetail = `could not list ${listing.commonPrefixes[0]}: ${err?.message ?? String(err)}`;
+        }
+      }
       if (probeKey) {
         try { await s3GetObject(c, creds, probeKey); getOk = true; }
         catch (err: any) { getOk = false; getDetail = err?.message ?? String(err); }
       }
+
+      // A green tick here means "this collector will actually ingest CloudTrail".
+      // Anything less is reported as a failure: an operator who sees success for a
+      // prefix that resolves to nothing, or for credentials that can list but not
+      // read, believes they have AWS audit coverage when they have none — which is
+      // strictly worse than having no collector at all, because it stops them
+      // looking. (The first cut hard-coded success: true on every non-throwing
+      // path, including both of these.)
+      const success = found && getOk !== false;
+      let message: string;
+      if (!found) {
+        message = `Credentials valid for s3://${c.bucket}, but no AWSLogs/ prefix exists under "${root}" — nothing will be ingested until the prefix matches the trail's actual S3 layout`;
+      } else if (getOk === false) {
+        message = `s3:ListBucket works for s3://${c.bucket}/${root} but s3:GetObject was DENIED on ${probeKey} (${getDetail ?? "no detail"}) — objects cannot be read, so no events will be ingested`;
+      } else if (getOk === undefined) {
+        message = `Connected to s3://${c.bucket}/${root} — CloudTrail layout found, but no object was available to verify s3:GetObject${getDetail ? ` (${getDetail})` : ""}; read access is UNPROVEN`;
+      } else {
+        message = `Connected to s3://${c.bucket}/${root} — CloudTrail layout found and an object was read successfully`;
+      }
       return {
-        success: true,
+        success,
         mode: "s3",
         latencyMs: Date.now() - t0,
-        message: found
-          ? `Connected to s3://${c.bucket}/${root} — CloudTrail layout found${getOk === false ? " (WARNING: s3:GetObject was denied — listing works but objects cannot be read)" : ""}`
-          : `Credentials valid for s3://${c.bucket}, but no AWSLogs/ prefix was found under "${root}" — check the prefix; nothing will be ingested until it matches`,
+        message,
         details: {
           region: effectiveRegion,
           regionAutoCorrected: effectiveRegion !== c.region,
           prefixesFound: listing.commonPrefixes.slice(0, 10),
           objectReadable: getOk,
           objectReadError: getDetail,
+          probedKey: probeKey,
         },
       };
     }
@@ -2014,6 +2126,13 @@ export async function testCloudTrailConnectivity(config: CloudTrailTestConfig): 
       latencyMs: Date.now() - t0,
       message: sanitizeError(err instanceof Error ? err.message : String(err)),
     };
+  } finally {
+    // Never let a throwaway test id leave residue in the per-collector caches.
+    if (ephemeralId) {
+      _bucketRegionOverride.delete(c.id);
+      _prefixCache.delete(c.id);
+      invalidateCredCache(c.id);
+    }
   }
 }
 
