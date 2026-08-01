@@ -42,6 +42,66 @@ interface SeedRule {
 }
 
 const OUT_OF_BOX_RULES: SeedRule[] = [
+  // ── Discovery / Command & Control ──────────────────────────────────────
+  // Added after a detection-efficacy audit found NO rule fired on a firewall
+  // mass-deny or on a proxy CONNECT to a suspicious host — two of the most
+  // common early-stage signals a small business actually sees. Both are
+  // THRESHOLD rules: one denied packet or one odd domain is noise, the burst is
+  // the signal, so a single benign line cannot raise an alert.
+  {
+    name: "Port Scan - Firewall Mass Deny From One Source",
+    description: "Many denied/blocked connections from a single source IP in a short window — the classic port/host scan that precedes exploitation.",
+    ruleType: "threshold",
+    conditions: [
+      // Must be an explicit DENY verdict. An earlier draft also accepted a bare
+      // destination-port field (dpt=/dport=), which every firewall log carries —
+      // it matched ~37% of a benign corpus. Verdict tokens only.
+      { field: "message", operator: "regex", value: "(?i)(iptables-deny|ufw block|action\\s*=\\s*(deny|block|drop)|disposition\\s*=\\s*block|\\b(denied|blocked|rejected)\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(dpt=|dport=|dst_?port|destination\\s*port|proto=tcp|proto=udp|\\btcp\\b|\\budp\\b)" },
+    ],
+    ruleLogic: { threshold: 15, groupBy: "sourceIp" },
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "Reconnaissance",
+    alertTitle: "Port Scan Detected - Mass Firewall Denies From One Source",
+    mitreTactics: ["TA0007"],
+    mitreTechniqueIds: ["T1046"],
+  },
+  {
+    name: "Port Scan - Single Source Hitting Many Destination Ports",
+    description: "One source touching many distinct destination ports — a horizontal/vertical scan, counted by DISTINCT port rather than raw event volume.",
+    ruleType: "threshold",
+    conditions: [
+      // Same discipline: the DISTINCT-port count is what makes this a scan, so
+      // the condition must still require a deny verdict — not merely the
+      // presence of a destination-port field.
+      { field: "message", operator: "regex", value: "(?i)(iptables-deny|ufw block|action\\s*=\\s*(deny|block|drop)|disposition\\s*=\\s*block|\\b(denied|blocked|rejected)\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(dpt=|dport=|dst_?port|destination\\s*port|proto=tcp|proto=udp|\\btcp\\b|\\budp\\b)" },
+    ],
+    ruleLogic: { threshold: 10, groupBy: "sourceIp", uniqueField: "port" },
+    timeWindowMinutes: 10,
+    outputSeverity: "medium",
+    outputCategory: "Reconnaissance",
+    alertTitle: "Port Scan Detected - Many Distinct Ports From One Source",
+    mitreTactics: ["TA0007"],
+    mitreTechniqueIds: ["T1046"],
+  },
+  {
+    name: "C2 Beacon - Repeated Connections To Suspicious Host",
+    description: "Repeated outbound connections to a host on a high-abuse TLD or dynamic-DNS provider — beaconing to command-and-control infrastructure.",
+    ruleType: "threshold",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(connect|tcp_miss|tunnel|established|allowed)" },
+      { field: "message", operator: "regex", value: "(?i)(\\.top\\b|\\.xyz\\b|\\.tk\\b|\\.gq\\b|\\.ml\\b|\\.cf\\b|\\.ga\\b|\\.buzz\\b|\\.click\\b|duckdns\\.org|no-ip\\.|ddns\\.net|\\.onion\\b)" },
+    ],
+    ruleLogic: { threshold: 5, groupBy: "sourceIp" },
+    timeWindowMinutes: 15,
+    outputSeverity: "high",
+    outputCategory: "Command and Control",
+    alertTitle: "Possible C2 Beaconing To Suspicious Host",
+    mitreTactics: ["TA0011"],
+    mitreTechniqueIds: ["T1071"],
+  },
   // ── Credential Access ──────────────────────────────────────────────────
   {
     name: "Brute Force - 5 Failed Logins in 5 Minutes",
@@ -221,7 +281,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "System or security logs were cleared — potential evidence destruction",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wevtutil\\s+cl|Clear-EventLog|auditpol.{0,10}clear|truncat.{0,20}/var/log|event\\s+log\\s+(clear|delet|purg))" },
+      { field: "message", operator: "regex", value: "(?i)(audit log was cleared|log was cleared|\\b1102\\b|wevtutil\\s+cl|Clear-EventLog|auditpol.{0,10}clear|truncat.{0,20}/var/log|event\\s+log\\s+(clear|delet|purg))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -9983,7 +10043,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects clearing of Windows Security, System, or Application event logs.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EventLog.*Security.*cleared|wevtutil.*cl.*Security|wevtutil.*cl.*System|\\b1102\\b.*Security.*log.*cleared|EventLog.*cleared.*forensic)" },
+      { field: "message", operator: "regex", value: "(?i)(event\\s*log.*clear|audit log was cleared|log was cleared|\\b1102\\b|wevtutil.*cl.*Security|wevtutil.*cl.*System|\\b1102\\b.*Security.*log.*cleared|EventLog.*cleared.*forensic)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -25040,7 +25100,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects clearing of security logs to cover tracks after an attack.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wevtutil.*cl.*Security|Clear-EventLog.*Security|event.*log.*clear.*detect|audit.*log.*delete.*detect|log.*wipe.*detect|security.*log.*clear.*unauth|syslog.*clear.*detect|event.*log.*tamper.*detect)" },
+      { field: "message", operator: "regex", value: "(?i)(audit log was cleared|log was cleared|wevtutil.*cl.*Security|Clear-EventLog.*Security|event.*log.*clear.*detect|audit.*log.*delete.*detect|log.*wipe.*detect|security.*log.*clear.*unauth|syslog.*clear.*detect|event.*log.*tamper.*detect)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
