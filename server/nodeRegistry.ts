@@ -81,6 +81,19 @@ async function ensureEnrollmentTokensTable(): Promise<void> {
 // on success, or null if the token is missing/unknown/expired/already-used. The
 // UPDATE ... WHERE used_at IS NULL AND expires_at > NOW() is the single-use race
 // guard: two concurrent registers with the same token — only one row updates.
+// Validate + atomically consume an enrollment token. Returns the bound tenantId
+// on success, or null if the token is missing/unknown/expired/already-used. The
+// UPDATE ... WHERE used_at IS NULL AND expires_at > NOW() is the single-use race
+// guard: two concurrent registers with the same token — only one row updates.
+//
+// STRICTLY single-use, deliberately. The multi-worker/restart problem this token
+// was blamed for (EX25-001) is NOT solved by relaxing it: any relaxation keyed on
+// caller-supplied identity (host name, IP) hands a stolen token to whoever can
+// spoof that identity, which is precisely what single-use exists to prevent. It is
+// solved on the NODE side instead — all workers of a host share ONE durable node
+// identity (see ingestForwarder's node-state file), so one host consumes exactly
+// one token exactly once, and a restart reloads the credential rather than
+// re-enrolling.
 async function consumeEnrollmentToken(token: string, nodeName: string): Promise<string | null> {
   if (!token || token.trim().length === 0) return null;
   try {

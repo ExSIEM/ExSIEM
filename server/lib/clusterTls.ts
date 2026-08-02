@@ -235,6 +235,19 @@ export function getClusterServerTlsOptions(): https.ServerOptions | null {
     cert = fs.readFileSync(certPath);
     key = fs.readFileSync(keyPath);
   } catch (e: any) {
+    // Fail CLOSED when TLS is a hard requirement. Returning null here makes the
+    // caller bind a plaintext HTTP server, so a typo'd/unreadable/damaged cert path
+    // silently produced exactly the transport state EXSIEM_CLUSTER_TLS_REQUIRE=true
+    // forbids — the operator sees a "falling back" line in the log and an otherwise
+    // successful startup, and the node serves cluster traffic in the clear. Refuse
+    // to start instead: a cluster node that cannot serve TLS should not bind at all.
+    if (clusterTlsRequired()) {
+      throw new Error(
+        `EXSIEM_CLUSTER_TLS_REQUIRE=true but the serving certificate/key could not be read ` +
+        `(cert=${certPath}, key=${keyPath}): ${e?.message ?? String(e)}. ` +
+        `Refusing to start in plaintext — fix the certificate paths/permissions or unset the requirement.`,
+      );
+    }
     log.error(`Cluster TLS serving cert/key unreadable — falling back to HTTP: ${e?.message ?? String(e)}`);
     return null;
   }
@@ -257,14 +270,27 @@ export function clusterServerTlsEnabled(): boolean {
 }
 
 /**
- * Was this request received over TLS? Honors a trusted reverse proxy's
- * x-forwarded-proto (Express `trust proxy` governs whether req.secure reflects
- * it) so a deployment terminating TLS at nginx still passes.
+ * Was this request received over TLS?
+ *
+ * `req.secure` ONLY. Express already resolves this correctly for both shapes:
+ * a direct TLS socket, and a plaintext hop from a reverse proxy whose
+ * x-forwarded-proto it is willing to believe — the latter governed by the app's
+ * `trust proxy` setting (see auth.ts / TRUSTED_PROXY_HOPS).
+ *
+ * The previous implementation fell back to reading the RAW x-forwarded-proto
+ * header when req.secure was false. That is the whole bypass: `trust proxy`
+ * decides whether the header is trustworthy, and reading it directly discards
+ * that decision. Any client that could reach the port — including a plaintext
+ * one on an install with no proxy at all — satisfied a hard
+ * EXSIEM_CLUSTER_TLS_REQUIRE=true by simply sending `X-Forwarded-Proto: https`,
+ * carrying cluster credentials, updates and telemetry in the clear.
+ *
+ * A deployment terminating TLS at nginx still passes, because with `trust proxy`
+ * configured Express sets req.secure from that same header — the difference is
+ * that it is only honored from an actually-trusted peer.
  */
 function requestIsTls(req: any): boolean {
-  if (req.secure) return true;
-  const xfp = (req.headers?.["x-forwarded-proto"] as string | undefined)?.split(",")[0]?.trim();
-  return xfp === "https";
+  return req.secure === true;
 }
 
 /**
