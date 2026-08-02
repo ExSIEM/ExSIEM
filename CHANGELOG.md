@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.751.0] - 2026-08-01
+
+Ingest/upload + live-stream round. The one defect was on the dashboard's most-used feature.
+
+### Fixed
+
+- **The "Upload Security Logs" feature rejected genuine CSV files from most browsers** (`server/routes.ts`, the `upload` multer fileFilter behind `POST /api/files/upload`). The filter required both a listed extension and a MIME from `['text/csv', 'text/plain', 'application/json']`, but the MIME a browser attaches to a `.csv` is not reliably `text/csv`: Chrome/Edge on a machine with Excel installed send `application/vnd.ms-excel`, and when the OS has no mapping browsers send `application/octet-stream`. Verified live: a valid `.csv` posted as either was 400'd with "Invalid file type", while the same bytes as `text/csv` succeeded. The MIME side now accepts the real-world CSV/JSON/plain variants plus the generic octet-stream/empty fallbacks, while the extension requirement is kept (still AND, not OR) — so an `.exe` declaring `text/csv`, or a `.csv` declaring `image/png`, is still rejected. Verified live after the fix: `.csv` as `vnd.ms-excel` / `octet-stream` / `text/csv` all 200 and processed to "completed"; `evil.exe` as `text/csv` → 400; `.csv` as `image/png` → 400.
+
+### Verified, not changed
+
+- The live-log SSE stream (browser connects with heartbeat, backpressure and per-heartbeat session revalidation all present), Agents, EDR integrations, Agent Groups — all reviewed against the production build with live data.
+
+### Added
+
+- `tests/file-upload-mime-real-world-csv.test.ts` — 22 assertions; 11 fail on revert.
+
 ## [2.750.0] - 2026-08-01
 
 ### Fixed — PostgreSQL comes back on its own after a kill (dev AND production)
