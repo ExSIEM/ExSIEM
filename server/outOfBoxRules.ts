@@ -4317,6 +4317,14 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "Low-and-Slow Exfiltration Baseline Deviation",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1048"],
+    // DISABLED: this rule's selectivity lives in a ruleLogic key the flat-AND
+    // correlator does not implement (sequenceMaxGapMinutes / deviation /
+    // baselineDays), so it was evaluating ONLY its flat conditions at
+    // threshold 1 — firing a multi-stage-attack alert from a single event that
+    // matched just the first stage. Per the SeedRule contract above, rules whose
+    // narrowing logic has no reader ship disabled rather than assert a chain
+    // nobody observed. Re-enable when sequence/baseline support lands.
+    isEnabled: false,
   },
   {
     name: "User Baseline Deviation - Unusual Hours",
@@ -4332,6 +4340,14 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "User Access Outside Behavioral Baseline Hours",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1078"],
+    // DISABLED: this rule's selectivity lives in a ruleLogic key the flat-AND
+    // correlator does not implement (sequenceMaxGapMinutes / deviation /
+    // baselineDays), so it was evaluating ONLY its flat conditions at
+    // threshold 1 — firing a multi-stage-attack alert from a single event that
+    // matched just the first stage. Per the SeedRule contract above, rules whose
+    // narrowing logic has no reader ship disabled rather than assert a chain
+    // nobody observed. Re-enable when sequence/baseline support lands.
+    isEnabled: false,
   },
   {
     name: "User Baseline Deviation - New Application Access",
@@ -4632,6 +4648,14 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "Recon-to-Exploitation Attack Chain Detected",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1190"],
+    // DISABLED: this rule's selectivity lives in a ruleLogic key the flat-AND
+    // correlator does not implement (sequenceMaxGapMinutes / deviation /
+    // baselineDays), so it was evaluating ONLY its flat conditions at
+    // threshold 1 — firing a multi-stage-attack alert from a single event that
+    // matched just the first stage. Per the SeedRule contract above, rules whose
+    // narrowing logic has no reader ship disabled rather than assert a chain
+    // nobody observed. Re-enable when sequence/baseline support lands.
+    isEnabled: false,
   },
   {
     name: "Initial Compromise Followed by Lateral Movement",
@@ -4648,6 +4672,14 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "Initial Compromise Followed by Lateral Movement",
     mitreTactics: ["TA0008"],
     mitreTechniqueIds: ["T1021"],
+    // DISABLED: this rule's selectivity lives in a ruleLogic key the flat-AND
+    // correlator does not implement (sequenceMaxGapMinutes / deviation /
+    // baselineDays), so it was evaluating ONLY its flat conditions at
+    // threshold 1 — firing a multi-stage-attack alert from a single event that
+    // matched just the first stage. Per the SeedRule contract above, rules whose
+    // narrowing logic has no reader ship disabled rather than assert a chain
+    // nobody observed. Re-enable when sequence/baseline support lands.
+    isEnabled: false,
   },
   {
     name: "Credential Theft Followed by Privileged Action",
@@ -4664,6 +4696,14 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "Credential Theft to Privileged Action Attack Chain",
     mitreTactics: ["TA0008"],
     mitreTechniqueIds: ["T1550"],
+    // DISABLED: this rule's selectivity lives in a ruleLogic key the flat-AND
+    // correlator does not implement (sequenceMaxGapMinutes / deviation /
+    // baselineDays), so it was evaluating ONLY its flat conditions at
+    // threshold 1 — firing a multi-stage-attack alert from a single event that
+    // matched just the first stage. Per the SeedRule contract above, rules whose
+    // narrowing logic has no reader ship disabled rather than assert a chain
+    // nobody observed. Re-enable when sequence/baseline support lands.
+    isEnabled: false,
   },
 
   // ── macOS-Specific Threats ─────────────────────────────────────────────────
@@ -5637,6 +5677,14 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "High-Confidence LOTL Attack Chain",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1218"],
+    // DISABLED: this rule's selectivity lives in a ruleLogic key the flat-AND
+    // correlator does not implement (sequenceMaxGapMinutes / deviation /
+    // baselineDays), so it was evaluating ONLY its flat conditions at
+    // threshold 1 — firing a multi-stage-attack alert from a single event that
+    // matched just the first stage. Per the SeedRule contract above, rules whose
+    // narrowing logic has no reader ship disabled rather than assert a chain
+    // nobody observed. Re-enable when sequence/baseline support lands.
+    isEnabled: false,
   },
   {
     name: "Nation-State Actor Infrastructure Contact",
@@ -6255,6 +6303,14 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "Workstation Outbound Traffic Baseline Deviation",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1048"],
+    // DISABLED: this rule's selectivity lives in a ruleLogic key the flat-AND
+    // correlator does not implement (sequenceMaxGapMinutes / deviation /
+    // baselineDays), so it was evaluating ONLY its flat conditions at
+    // threshold 1 — firing a multi-stage-attack alert from a single event that
+    // matched just the first stage. Per the SeedRule contract above, rules whose
+    // narrowing logic has no reader ship disabled rather than assert a chain
+    // nobody observed. Re-enable when sequence/baseline support lands.
+    isEnabled: false,
   },
   {
     name: "First-Time Country Login for Organization",
@@ -7032,6 +7088,14 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "Executable Downloaded and Immediately Run",
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1204.002"],
+    // DISABLED: this rule's selectivity lives in a ruleLogic key the flat-AND
+    // correlator does not implement (sequenceMaxGapMinutes / deviation /
+    // baselineDays), so it was evaluating ONLY its flat conditions at
+    // threshold 1 — firing a multi-stage-attack alert from a single event that
+    // matched just the first stage. Per the SeedRule contract above, rules whose
+    // narrowing logic has no reader ship disabled rather than assert a chain
+    // nobody observed. Re-enable when sequence/baseline support lands.
+    isEnabled: false,
   },
   {
     name: "System Binary Replaced by Malicious Copy",
@@ -7879,6 +7943,14 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "Ghost Employee/Vendor Fraud Pattern Detected",
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1078"],
+    // DISABLED: this rule's selectivity lives in a ruleLogic key the flat-AND
+    // correlator does not implement (sequenceMaxGapMinutes / deviation /
+    // baselineDays), so it was evaluating ONLY its flat conditions at
+    // threshold 1 — firing a multi-stage-attack alert from a single event that
+    // matched just the first stage. Per the SeedRule contract above, rules whose
+    // narrowing logic has no reader ship disabled rather than assert a chain
+    // nobody observed. Re-enable when sequence/baseline support lands.
+    isEnabled: false,
   },
   {
     name: "Excessive After-Hours Financial Transactions",
@@ -8291,6 +8363,14 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "Multi-Stage ATT&CK Technique Cluster Detected",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1078"],
+    // DISABLED: this rule's selectivity lives in a ruleLogic key the flat-AND
+    // correlator does not implement (sequenceMaxGapMinutes / deviation /
+    // baselineDays), so it was evaluating ONLY its flat conditions at
+    // threshold 1 — firing a multi-stage-attack alert from a single event that
+    // matched just the first stage. Per the SeedRule contract above, rules whose
+    // narrowing logic has no reader ship disabled rather than assert a chain
+    // nobody observed. Re-enable when sequence/baseline support lands.
+    isEnabled: false,
   },
   {
     name: "Red Team Tool Execution Detected",
