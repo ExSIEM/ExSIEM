@@ -3,6 +3,26 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.750.0] - 2026-08-01
+
+### Fixed — PostgreSQL comes back on its own after a kill (dev AND production)
+
+The dev containers this repo runs in are checkpoint/restored by the platform. A restore SIGKILLs the PostgreSQL postmaster (no shutdown record in the log, stale pid file left behind) — and it equally kills any background watchdog armed inside the old container, so a babysitter process **cannot survive the exact event it exists to handle** (observed twice: a restored zombie watchdog alongside a database that stayed down for hours, once poisoning a full serial-suite run with ~90 false failures).
+
+- **New `tools/ensure-postgres.sh`** — a stateless, idempotent heal: a single `pg_isready` probe (~60ms) when healthy; on failure it restarts the cluster, waits for readiness, and reports what it did (a failed heal is reported too, never silent). Inert on machines without PostgreSQL. Wired to harness hooks (`SessionStart` + `PreToolUse` on shell commands) via a container-local `.claude/settings.json`, because hook processes are the one thing guaranteed to run fresh *after* a restore. Verified live on both paths — including healing a real kill that happened mid-round.
+
+- **`scripts/pg-tune.sh` now hardens the service, not just the config**, closing two production failure modes on systemd deployments:
+  1. **OOM-killed database that never returns**: distro units vary between `Restart=no` and `Restart=on-failure`; a SIEM whose database stays down silently drops detections. A drop-in now guarantees `Restart=always` + `RestartSec=5` (an operator's explicit `systemctl stop` is still respected — systemd never auto-restarts an explicitly stopped unit).
+  2. **Crash-loop during WAL replay**: after an unclean kill with a large WAL, startup recovery can exceed systemd's default 90s `TimeoutStartSec` — systemd then kills PostgreSQL *mid-recovery*, restarting the replay from scratch, forever. `TimeoutStartSec=600` gives recovery room to finish.
+
+- **Not changed, deliberately**: the local cluster's checkpoint pacing. The alarming-looking `write=235s` checkpoint log lines are `checkpoint_completion_target=0.9` doing its job (spreading ~20 MB over 90% of the 5-minute interval), not disk distress — tuning was not justified by the evidence.
+
+### Gate
+
+Invariant **#670** pins the heal script's contract (single-probe happy path, inert without PostgreSQL, failed heal reported) and the systemd drop-in (`Restart=always`, `RestartSec=5`, `TimeoutStartSec=600`).
+
+**Verified:** gate **1,676/1,676** · smoke **13,938/13,938** · `tsc` clean · both heal paths exercised live (healthy no-op in 63ms; deliberate stop healed with the correct report; plus one real container kill healed mid-round).
+
 ## [2.749.0] - 2026-08-01
 
 ### Fixed — the serial suite's 72-minute wedge, and the two systemic causes behind it

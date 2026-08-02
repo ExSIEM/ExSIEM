@@ -123,6 +123,32 @@ autovacuum_vacuum_cost_delay = 2ms
 PGCONF
 
 echo "Configuration written to $PG_CONF"
+
+# ── Service resilience (systemd deployments) ────────────────────────────────
+# Two production failure modes this closes:
+#  1. PostgreSQL killed by the OOM killer (or any SIGKILL) and never coming
+#     back: distro units vary between Restart=no and Restart=on-failure, and a
+#     SIEM whose database stays down is a SIEM that silently drops detections.
+#     Restart=always brings it back in 5s regardless of how it died; an
+#     operator's `systemctl stop` is still respected (systemd never auto-
+#     restarts an explicitly stopped unit).
+#  2. Crash-loop during WAL replay: after an unclean kill with a large WAL,
+#     startup recovery can exceed systemd's default 90s TimeoutStartSec — and
+#     systemd then kills PostgreSQL MID-RECOVERY, which restarts the replay
+#     from scratch, forever. TimeoutStartSec=600 gives recovery room to finish.
+if command -v systemctl &>/dev/null && systemctl is-system-running 2>/dev/null | grep -qE "running|degraded|starting"; then
+  mkdir -p /etc/systemd/system/postgresql@.service.d
+  cat > /etc/systemd/system/postgresql@.service.d/exsiem-resilience.conf <<'UNIT'
+[Service]
+Restart=always
+RestartSec=5
+TimeoutStartSec=600
+UNIT
+  systemctl daemon-reload
+  systemctl enable postgresql &>/dev/null || true
+  echo "Installed systemd resilience drop-in (Restart=always, RestartSec=5, TimeoutStartSec=600)"
+fi
+
 echo "Restarting PostgreSQL..."
 
 _pg_restart() {

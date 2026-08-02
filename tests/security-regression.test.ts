@@ -10487,6 +10487,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block that also proves a SAME-account assumption is not falsely flagged");
 }
 
+// ── 670. PostgreSQL resilience: self-heal in dev, systemd hardening in prod ──
+{
+  console.log("\n[670] PostgreSQL comes back on its own after a kill");
+
+  // Dev containers checkpoint/restore with a SIGKILL to the postmaster, and a
+  // background watchdog dies with the same event it guards against. The heal
+  // must be a stateless, idempotent script (wired to harness hooks) that no-ops
+  // fast when healthy and degrades silently where PostgreSQL is absent.
+  const ep = read("tools/ensure-postgres.sh");
+  ok(/pg_isready -q 2>\/dev\/null && exit 0/.test(ep),
+    "ensure-postgres: healthy path is a single probe, then exit");
+  ok(/command -v pg_ctlcluster >\/dev\/null 2>&1 \|\| exit 0/.test(ep),
+    "…and it is inert on machines without PostgreSQL");
+  ok(/auto-restart FAILED/.test(ep),
+    "…and a failed heal is reported, never silent");
+
+  // Production: the install path must guarantee the database restarts after an
+  // OOM-kill AND survives long WAL replay — systemd's default 90s
+  // TimeoutStartSec kills PostgreSQL mid-recovery and crash-loops it.
+  const pt = read("scripts/pg-tune.sh");
+  ok(/Restart=always/.test(pt) && /RestartSec=5/.test(pt),
+    "pg-tune: systemd drop-in guarantees restart after any kill");
+  ok(/TimeoutStartSec=600/.test(pt),
+    "…with recovery headroom so WAL replay is never killed mid-flight");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
