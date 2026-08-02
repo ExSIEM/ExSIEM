@@ -2342,6 +2342,30 @@ function cloudTrailReqMarkers(obj: any): string {
 // or is an object KEY (createVolumePermission.add), never a value. Each marker is
 // gated on the exact eventName + a precise requestParameters check, so it only
 // fires when the malicious condition is truly present (no rule over-broadening).
+// The TARGET principal of an identity mutation, and the cross-account hop of a role
+// assumption. `user` carries the ACTOR; without the target, CreateAccessKey for a
+// backdoor service account looks the same as a user rotating their own key, and a
+// cross-account AssumeRole into a DIFFERENT account — a lateral-movement primitive —
+// shows only the caller.
+function cloudTrailTargetMarkers(obj: any): string {
+  const rp = obj?.requestParameters;
+  if (!rp) return "";
+  const bits: string[] = [];
+  const actor = String(obj?.userIdentity?.userName ?? "");
+  if (typeof rp.userName === "string" && rp.userName && rp.userName !== actor) bits.push(`target=${rp.userName}`);
+  if (typeof rp.roleName === "string" && rp.roleName) bits.push(`targetRole=${rp.roleName}`);
+  if (typeof rp.policyArn === "string" && rp.policyArn) bits.push(`policy=${rp.policyArn}`);
+  if (typeof rp.roleArn === "string" && rp.roleArn) {
+    bits.push(`assumedRole=${rp.roleArn}`);
+    // arn:aws:iam::<account>:role/<name> — a different account is the hop worth seeing.
+    const target = rp.roleArn.split(":")[4];
+    const caller = obj?.userIdentity?.accountId ?? obj?.recipientAccountId;
+    if (target && caller && target !== caller) bits.push(`crossAccount=${caller}->${target}`);
+  }
+  if (typeof rp.roleSessionName === "string" && rp.roleSessionName) bits.push(`session=${rp.roleSessionName}`);
+  return bits.length ? " " + bits.join(" ") : "";
+}
+
 function cloudTrailSemanticMarkers(obj: any): string {
   const ev = obj?.eventName;
   const rp = obj?.requestParameters;
@@ -2419,8 +2443,13 @@ function parseCloudTrail(obj: any): NormalizedLog | null {
     category: isSecurity ? "authentication" : "cloud",
     // FAILED marker is decoupled from errorCode (a ConsoleLogin failure has none, and
     // this avoids "FAILED: undefined"); ` MFA:No` appended only on a successful no-MFA login.
-    message: `${obj.eventName} by ${obj.userIdentity?.arn || obj.userIdentity?.userName || "unknown"} ${isError ? `FAILED${obj.errorCode ? `: ${obj.errorCode}` : ""}` : ""}${noMfa && !consoleLoginFailed ? " MFA:No" : ""}${cloudTrailReqMarkers(obj)}${cloudTrailSemanticMarkers(obj)}`,
+    message: `${obj.eventName} by ${obj.userIdentity?.arn || obj.userIdentity?.userName || "unknown"} ${isError ? `FAILED${obj.errorCode ? `: ${obj.errorCode}` : ""}` : ""}${noMfa && !consoleLoginFailed ? " MFA:No" : ""}${cloudTrailReqMarkers(obj)}${cloudTrailSemanticMarkers(obj)}${cloudTrailTargetMarkers(obj)}`,
     sourceIp: safeIp(obj.sourceIPAddress),
+    // `user` is the ACTOR. The TARGET of an identity mutation — who the access key
+    // was created for, which role was assumed, whose policy was attached — lives in
+    // requestParameters and was dropped, so CreateAccessKey for a backdoor principal
+    // was indistinguishable from a user rotating their own key. Surfaced in the
+    // message (see targetMarkers) rather than overwriting the actor.
     user: safeUser(obj.userIdentity?.userName || obj.userIdentity?.arn),
     application: obj.eventSource,
     // The AWS API operation is the canonical detection pivot — ConsoleLogin,
@@ -4245,19 +4274,47 @@ function parseGuardDuty(obj: any): NormalizedLog | null {
   const sev = obj.severity || 0;
   const netConn = obj.service?.action?.networkConnectionAction;
   const apiCall = obj.service?.action?.awsApiCallAction;
+  // EKS/Kubernetes findings use a THIRD action shape that was never read, so a
+  // Discovery:Kubernetes/SuccessfulAnonymousAccess — system:anonymous listing
+  // secrets from a remote IP — arrived with no actor, no source IP and no cluster:
+  // only the finding type survived, which is the one part a responder already knows.
+  const k8sCall = obj.service?.action?.kubernetesApiCallAction;
+  const k8sUser = obj.resource?.kubernetesDetails?.kubernetesUserDetails;
+  const k8sCluster = obj.resource?.eksClusterDetails?.name;
+  const k8sWorkload = obj.resource?.kubernetesDetails?.kubernetesWorkloadDetails;
+  // DNS_REQUEST / PORT_PROBE name the malicious indicator in their own sub-shapes;
+  // without them the finding reported only the victim's own address.
+  const dnsReq = obj.service?.action?.dnsRequestAction;
+  const portProbe = obj.service?.action?.portProbeAction?.portProbeDetails?.[0];
   const instanceNets = obj.resource?.instanceDetails?.networkInterfaces;
   return {
     timestamp: obj.updatedAt || obj.createdAt ? new Date(obj.updatedAt || obj.createdAt) : new Date(),
     source: "guardduty", level: sev >= 7 ? "error" : sev >= 4 ? "warn" : "info", category: "cloud_threat",
-    message: `${obj.title || obj.type || ""} — ${obj.description || ""}`.substring(0, 500),
-    sourceIp: safeIp(netConn?.remoteIpDetails?.ipAddressV4 || apiCall?.remoteIpDetails?.ipAddressV4)
+    message: [obj.title || obj.type || "",
+              obj.description ? `— ${obj.description}` : "",
+              k8sUser?.username ? `k8sUser=${k8sUser.username}` : "",
+              Array.isArray(k8sUser?.groups) && k8sUser.groups.length ? `k8sGroups=${k8sUser.groups.join(",")}` : "",
+              k8sCluster ? `cluster=${k8sCluster}` : "",
+              k8sWorkload?.namespace ? `ns=${k8sWorkload.namespace}` : "",
+              k8sCall ? `${k8sCall.verb ?? ""} ${k8sCall.requestUri ?? ""} status=${k8sCall.statusCode ?? ""}`.trim() : "",
+              dnsReq?.domain ? `domain=${dnsReq.domain}` : "",
+              portProbe?.remoteIpDetails?.ipAddressV4 ? `probeFrom=${portProbe.remoteIpDetails.ipAddressV4}` : "",
+             ].filter(Boolean).join(" ").substring(0, 500),
+    // The REMOTE party is the indicator. Falling back to the instance's own
+    // addresses reported the VICTIM as the source on DNS_REQUEST / PORT_PROBE.
+    sourceIp: safeIp(netConn?.remoteIpDetails?.ipAddressV4
+              || apiCall?.remoteIpDetails?.ipAddressV4
+              || k8sCall?.remoteIpDetails?.ipAddressV4
+              || portProbe?.remoteIpDetails?.ipAddressV4)
               || instanceNets?.[0]?.privateIpAddresses?.[0]?.privateIpAddress || instanceNets?.[0]?.publicIp,
     destinationIp: safeIp(netConn?.localIpDetails?.ipAddressV4),
     port: safePort(netConn?.localPortDetails?.port ?? netConn?.remotePortDetails?.port),
     protocol: safeProto(netConn?.protocol ? netConn.protocol.toLowerCase() : undefined),
     action: normalizeAction(obj.service?.action?.actionType),
-    user: safeUser(obj.resource?.accessKeyDetails?.userName || obj.resource?.iamInstanceProfile?.arn?.split("/").pop()),
-    hostname: obj.resource?.instanceDetails?.instanceId,
+    user: safeUser(obj.resource?.accessKeyDetails?.userName
+      || k8sUser?.username
+      || obj.resource?.iamInstanceProfile?.arn?.split("/").pop()),
+    hostname: obj.resource?.instanceDetails?.instanceId || k8sCluster,
     rawLine: JSON.stringify(obj), parserUsed: "guardduty",
   };
 }

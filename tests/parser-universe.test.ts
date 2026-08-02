@@ -679,6 +679,63 @@ const covered = new Set<string>();
   if (bad.length === 0) console.log("  ✓ k8s-audit / zscaler-web / azure-nsg reach their own parser");
 }
 
+// ── 2m. Cloud audit: the OTHER party must survive ───────────────────────────
+{
+  console.log("\n=== cloud audit: target principal, cross-account hop, k8s actor ===");
+  // `user` carries the ACTOR. The TARGET of an identity mutation was dropped, so
+  // CreateAccessKey for a backdoor principal looked identical to a user rotating
+  // their own key, and a cross-account AssumeRole into a DIFFERENT account — a
+  // lateral-movement primitive — showed only the caller. GuardDuty's EKS findings
+  // use a third action shape that was never read, so an anonymous Kubernetes API
+  // call listing secrets arrived with no actor, no source IP and no cluster.
+  const P = (o: any) => { try { return parseLogLine(JSON.stringify(o)) as any; } catch { return null; } };
+  const bad: string[] = [];
+
+  const ak = P({ eventSource: "iam.amazonaws.com", eventName: "CreateAccessKey", awsRegion: "us-east-1",
+    sourceIPAddress: "203.0.113.9",
+    userIdentity: { type: "IAMUser", userName: "jdoe", arn: "arn:aws:iam::111122223333:user/jdoe", accountId: "111122223333" },
+    requestParameters: { userName: "backdoor-svc" } });
+  if (!ak) bad.push("CreateAccessKey: not claimed");
+  else {
+    if (ak.user !== "jdoe") bad.push(`CreateAccessKey: actor lost (${ak.user})`);
+    if (!/backdoor-svc/.test(String(ak.message))) bad.push("CreateAccessKey: TARGET principal dropped");
+  }
+
+  const ar = P({ eventSource: "sts.amazonaws.com", eventName: "AssumeRole", awsRegion: "us-east-1",
+    sourceIPAddress: "203.0.113.9",
+    userIdentity: { type: "AssumedRole", accountId: "111122223333", arn: "arn:aws:sts::111122223333:assumed-role/Admin/s" },
+    requestParameters: { roleArn: "arn:aws:iam::444455556666:role/CrossAccount", roleSessionName: "attacker" } });
+  if (!ar) bad.push("AssumeRole: not claimed");
+  else {
+    if (!/444455556666/.test(String(ar.message))) bad.push("AssumeRole: target role in the other account dropped");
+    if (!/crossAccount/.test(String(ar.message))) bad.push("AssumeRole: the cross-account hop is not flagged");
+  }
+  // A SAME-account assumption must NOT be flagged as cross-account.
+  const arSame = P({ eventSource: "sts.amazonaws.com", eventName: "AssumeRole", awsRegion: "us-east-1",
+    sourceIPAddress: "10.0.0.5", userIdentity: { type: "IAMUser", userName: "svc", accountId: "111122223333" },
+    requestParameters: { roleArn: "arn:aws:iam::111122223333:role/AppRole" } });
+  if (arSame && /crossAccount/.test(String(arSame.message))) bad.push("AssumeRole: same-account hop falsely flagged cross-account");
+
+  const gd = P({ schemaVersion: "2.0", id: "gd-1", type: "Discovery:Kubernetes/SuccessfulAnonymousAccess",
+    severity: 5, accountId: "111122223333",
+    resource: { resourceType: "EKSCluster", eksClusterDetails: { name: "prod-cluster" },
+      kubernetesDetails: { kubernetesUserDetails: { username: "system:anonymous", groups: ["system:unauthenticated"] },
+        kubernetesWorkloadDetails: { namespace: "kube-system" } } },
+    service: { action: { actionType: "KUBERNETES_API_CALL",
+      kubernetesApiCallAction: { remoteIpDetails: { ipAddressV4: "203.0.113.9" }, requestUri: "/api/v1/secrets", verb: "list" } } },
+    createdAt: "2026-07-30T10:00:00Z" });
+  if (!gd) bad.push("guardduty EKS: not claimed");
+  else {
+    if (gd.sourceIp !== "203.0.113.9") bad.push(`guardduty EKS: remote IP dropped (${gd.sourceIp})`);
+    if (gd.user !== "system:anonymous") bad.push(`guardduty EKS: actor dropped (${gd.user})`);
+    if (!/prod-cluster/.test(String(gd.message))) bad.push("guardduty EKS: cluster dropped");
+  }
+
+  ok(bad.length === 0,
+    `cloud audit keeps the other party${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ cloudtrail target/cross-account and guardduty EKS actor preserved");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");

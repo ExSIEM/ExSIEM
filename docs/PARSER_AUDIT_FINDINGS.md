@@ -96,14 +96,14 @@ status:"delivered" → IDENTICAL`
 - **Impact:** `kubectl --as` impersonation is the standard k8s privilege-escalation primitive (a user with `impersonate` verb assuming a system:masters ServiceAccount). The stored event attributes the action solely to the low-privilege impersonator, so a rule watching for privileged-identity activity sees nothing. Worse, fields.targetUser -- the exact field a rule would key on -- is populated with garbage rather than left empty, so a `targetUser exists` predicate matches with a meaningless value.
 - **Observed:** `parseLogLine -> {"source":"k8s-audit","level":"info","message":"list secrets/ by dev@corp.example code=200","sourceIp":"10.42.9.5","user":"dev@corp.example","action":"allow","parserUsed":"k8s-audit","fields":{"targetUser":"{"}}. The effective identity -- `system:serviceaccount:kube-system:clusterrole-aggregation-controller` carrying `system:masters` -- appears in no field. The only trace is fields`
 
-### [cloud-aws] GuardDuty EKS/Kubernetes findings lose the actor, the source IP and the cluster entirely
+### [cloud-aws] ~~GuardDuty EKS/Kubernetes findings lose the actor, the source IP and the cluster entirely~~  **[FIXED]**
 
 - **Impact:** A severity-8 "exec into a kube-system pod by an unauthenticated principal" alert lands with no actor, no source IP and no cluster identity — only prose. The command executed (/bin/sh) and the exec requestUri are also dropped. sourceIp-grouped threshold rules (e.g. cloudDetectionRules cloud-aws-019 pattern, any brute-force/aggregation rule) cannot group these events at all, UEBA gets no principal, and the affected cluster cannot be pivoted on. This affects the whole GuardDuty EKS Protection family (Execution:Kubernetes/*, Persistence:Kubernetes/*, Discovery:Kubernetes/*, CredentialAccess:Kubernetes/*).
 - **Observed:** `parser=guardduty source=guardduty level=error cat=cloud_threat
     user=undefined srcIp=undefined dstIp=undefined port=undefined action="KUBERNETES_API_CALL" host=undefined iocs=undefined
     msg="Kubernetes API exec was invoked on a pod within kube-system namespace in EKS Cluster prod-cluster. — A Kubernetes API commonly used to execute a command inside a container was invoked on a pod inside the`
 
-### [cloud-aws] Cross-account AssumeRole normalizes to "by unknown" — the calling account, the principalId and the assumed role are all dropped
+### [cloud-aws] ~~Cross-account AssumeRole normalizes to "by unknown" — the calling account, the principalId and the assumed role are all dropped~~  **[FIXED]**
 
 - **Impact:** cloudDetectionRules.ts cloud-aws-023 "AWS IAM Role Assumed by External Account" is a CRITICAL-severity rule that matches on message contains "AssumeRole" + source contains "sts.amazonaws.com" — so it fires correctly, but the resulting alert identifies neither the external account that assumed the role nor which role was assumed. The two facts the rule exists to surface are both missing from the normalized event, so triage requires manually re-reading rawLine for every hit. Entity-based correlation, UEBA baselining and watchlist matching on the calling principal are impossible.
 - **Observed:** `parser=cloudtrail source=sts.amazonaws.com level=info cat=authentication
@@ -345,7 +345,7 @@ param.user="backupsvc" -> {"parserUsed":"mongodb","source":"mongodb","level":"wa
 - **Impact:** Falco's C2 / unexpected-outbound-connection rules are the container network-detection workhorse, and threat-intel enrichment plus egress-blocklist correlation key on destinationIp. With destinationIp never populated, no IOC match, no egress rule and no destination-based hunting query can fire on a Falco alert.
 - **Observed:** `parseLogLine -> {"source":"falco","level":"warn","message":"[Unexpected outbound connection destination] 14:12:09.410221000: Warning Unexpected outbound connection destination (connection=10.42.9.5:44122->45.77.12.9:443 lport=44122 rport=443 fd_type=ipv4 fd_proto=tcp evt_type=connect user=root process=curl container_id=c1d2e3f40506 container_name=api k8","sourceIp":"10.42.9.5","user":"root","hostn`
 
-### [cloud-aws] GuardDuty DNS_REQUEST / PORT_PROBE findings drop the malicious indicator and report the VICTIM's own IP as sourceIp
+### [cloud-aws] ~~GuardDuty DNS_REQUEST / PORT_PROBE findings drop the malicious indicator and report the VICTIM's own IP as sourceIp~~  **[FIXED]**
 
 - **Impact:** For the two GuardDuty families whose entire value is the remote indicator — DNS-based C2 (Backdoor:EC2/C&CActivity.B!DNS, Trojan:EC2/DNSDataExfiltration) and crypto-mining (CryptoCurrency:EC2/BitcoinTool.B!DNS) — the alert carries zero actionable indicator: no domain in message, no iocs entry, so IOC enrichment, threat-intel matching and domain-pivot hunts all get nothing. Worse, the sourceIp that IS populated is the organisation's own EC2 public IP, so IP-based correlation, watchlists, threshold rules grouped by sourceIp, and UEBA attribute the attack to the victim asset. Same inversion on Recon PORT_PROBE findings, where the scanning host is discarded.
 - **Observed:** `parser=guardduty source=guardduty level=error cat=cloud_threat
@@ -354,7 +354,7 @@ param.user="backupsvc" -> {"parserUsed":"mongodb","source":"mongodb","level":"wa
 
 The C2 domain "c2.evil-domain.ru" is absent from message, iocs, and every field. srcIp 54.44.3`
 
-### [cloud-aws] CloudTrail drops the TARGET principal of IAM mutation events (CreateUser / CreateAccessKey / AttachUserPolicy) — parseAWSIAMJson is structurally unreachable
+### [cloud-aws] ~~CloudTrail drops the TARGET principal of IAM mutation events (CreateUser / CreateAccessKey / AttachUserPolicy) — parseAWSIAMJson is structurally unreachable~~  **[FIXED]**
 
 - **Impact:** Three shipped cloud rules fire with no indication of WHO was created/escalated/keyed: cloudDetectionRules.ts cloud-aws-002 "AWS IAM User Created", cloud-aws-003 "AWS IAM Policy Attached" (severity high), cloud-aws-016 "AWS Access Key Created". A responder sees "CreateAccessKey by <role session>" and cannot tell whether the key was minted for the caller or planted on a different, higher-privileged identity — the standard persistence detection "access key created for another user" (T1098.001) is not expressible. Same for backdoor account creation (T1136.003) and privilege escalation targets.
 - **Should be claimed by:** parseAWSIAMJson (server/logParsers.ts:36426) — carries requestParameters.userName/roleName into user and message

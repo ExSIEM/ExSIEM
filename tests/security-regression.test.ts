@@ -10468,6 +10468,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block proving each specialist runs and keeps its payload");
 }
 
+// ── 672. Cloud audit must keep the OTHER party, not just the actor ──────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // `user` is the ACTOR. Without the TARGET, CreateAccessKey for a backdoor
+  // principal is indistinguishable from a user rotating their own key, and a
+  // cross-account AssumeRole shows only the caller.
+  ok(/function cloudTrailTargetMarkers\(obj: any\): string/.test(lp),
+    "logParsers cloudtrail: the target principal of an identity mutation reaches the message");
+  ok(/crossAccount=\$\{caller\}->\$\{target\}/.test(lp),
+    "…and a role assumption into a DIFFERENT account is flagged as the hop it is");
+  // GuardDuty EKS findings use a third action shape.
+  ok(/const k8sCall = obj\.service\?\.action\?\.kubernetesApiCallAction;/.test(lp),
+    "logParsers guardduty: the Kubernetes action shape is read (actor, remote IP, cluster)");
+  ok(/const dnsReq = obj\.service\?\.action\?\.dnsRequestAction;/.test(lp),
+    "…and DNS_REQUEST / PORT_PROBE name the indicator rather than the victim's own address");
+  ok(/cloudtrail target\/cross-account and guardduty EKS actor preserved/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block that also proves a SAME-account assumption is not falsely flagged");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
