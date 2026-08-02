@@ -3961,13 +3961,29 @@ function parseOracleAudit(line: string): NormalizedLog | null {
   }
   if (!/ACTION\s*:\s*\[|SESSIONID/.test(line)) return null;
   const action = line.match(/ACTION\s*:\s*\[\d+\]\s*'([^']+)'/)?.[1];
+  // STATUS is the Oracle return code: 0 is success, anything else is the ORA error
+  // that stopped the operation (1017 = invalid username/password). It was never
+  // read, so a FAILED SYSDBA logon — the highest-privilege account in the database
+  // — was byte-identical to a successful one: same level, same action, same
+  // message. Brute-force and privileged-logon-failure content had nothing to match.
+  const oraStatus = line.match(/STATUS\s*:\s*\[\d+\]\s*'(\d+)'/)?.[1];
+  const oraFailed = !!oraStatus && oraStatus !== "0";
+  const oraPriv = line.match(/PRIVILEGE\s*:\s*\[\d+\]\s*'([^']+)'/)?.[1];
+  const oraClientUser = line.match(/CLIENT USER\s*:\s*\[\d+\]\s*'([^']+)'/)?.[1];
   const user = line.match(/DATABASE USER\s*:\s*\[\d+\]\s*'([^']+)'/)?.[1] ||
                line.match(/CLIENT USER\s*:\s*\[\d+\]\s*'([^']+)'/)?.[1];
   return {
     timestamp: new Date(), source: "oracle",
-    level: /DROP|ALTER|GRANT|REVOKE|DELETE/.test(action || "") ? "warn" : "info",
-    category: "database", message: action || line, user,
-    action: action?.toLowerCase(),
+    level: oraFailed ? "warn"
+      : /DROP|ALTER|GRANT|REVOKE|DELETE/.test(action || "") ? "warn" : "info",
+    category: "database",
+    message: [action || line,
+              oraPriv ? `privilege=${oraPriv}` : "",
+              oraClientUser ? `osUser=${oraClientUser}` : "",
+              oraStatus ? `status=${oraStatus}` : "",
+              oraFailed ? `FAILED ORA-${oraStatus!.padStart(5, "0")}` : ""].filter(Boolean).join(" "),
+    user: safeUser(user),
+    action: oraFailed ? "deny" : action?.toLowerCase(),
     sourceIp: safeIp(extractIPs(line)[0]), rawLine: line, parserUsed: "oracle",
   };
 }
@@ -4043,8 +4059,22 @@ function parseMongoDB(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.ts?.$date ? new Date(obj.ts.$date) : new Date(),
     source: "mongodb", level: obj.result !== 0 ? "warn" : "info",
-    category: "database", message: `${obj.atype || ""} on ${obj.param?.ns || ""}`,
-    sourceIp: safeIp(obj.remote?.ip || obj.local?.ip), user: safeUser(obj.users?.[0]?.user),
+    category: obj.atype === "authenticate" || obj.atype === "authCheck" ? "authentication" : "database",
+    // On a FAILED authenticate, users[] is empty — the login did not succeed, so no
+    // user was established — and the ATTEMPTED principal is in param.user. Reading
+    // only users[0] meant two different sprayed usernames produced identical events,
+    // so password-spray detection could not distinguish or count them.
+    message: [obj.atype || "",
+              obj.param?.ns ? `on ${obj.param.ns}` : "",
+              obj.param?.user ? `user=${obj.param.user}` : "",
+              obj.param?.db ? `db=${obj.param.db}` : "",
+              obj.param?.mechanism ? `mech=${obj.param.mechanism}` : "",
+              obj.result !== undefined && obj.result !== 0 ? `FAILED result=${obj.result}` : ""]
+             .filter(Boolean).join(" "),
+    sourceIp: safeIp(obj.remote?.ip || obj.local?.ip),
+    port: safePort(obj.remote?.port),
+    action: obj.result !== undefined && obj.result !== 0 ? "deny" : "allow",
+    user: safeUser(obj.users?.[0]?.user || obj.param?.user),
     rawLine: JSON.stringify(obj), parserUsed: "mongodb",
   };
 }
@@ -41617,7 +41647,77 @@ function parseMySQLAudit(line: string): NormalizedLog | null {
 // PostgreSQL audit log syslog (pgAudit extension / postgresql.log)
 //   2024-01-01 12:00:00 UTC [1234] user@db LOG: AUDIT: SESSION,1,1,DDL,CREATE TABLE,...
 //   postgres: user db host statement: SELECT ...
+// PostgreSQL csvlog is CSV, not the `SEVERITY: message` stderr format, so the
+// gate below (which requires a COLON after the severity) never matched it and every
+// csvlog line fell through to the raw parser — including the FATAL authentication
+// failures, which are the whole reason to collect the log. The columns are fixed
+// (PG 13+): 1 log_time, 2 user_name, 3 database_name, 4 pid, 5 connection_from,
+// … 12 error_severity, 13 sql_state, 14 message, … 23 application_name.
+// Values are RFC-4180 quoted with "" escaping, and the statement column routinely
+// contains commas and doubled quotes — splitting on "," corrupts it.
+function _pgCsvSplit(line: string): string[] | null {
+  const out: string[] = [];
+  let cur = "", i = 0, quoted = false, sawQuote = false;
+  while (i < line.length) {
+    const c = line[i];
+    if (quoted) {
+      if (c === '"') {
+        if (line[i + 1] === '"') { cur += '"'; i += 2; continue; }
+        quoted = false; i++; continue;
+      }
+      cur += c; i++; continue;
+    }
+    if (c === '"') { quoted = true; sawQuote = true; i++; continue; }
+    if (c === ",") { out.push(cur); cur = ""; i++; continue; }
+    cur += c; i++;
+  }
+  out.push(cur);
+  // A csvlog row has ~23 columns and at least one quoted field; anything else is
+  // not csvlog and must fall through rather than be mis-split.
+  return out.length >= 12 && sawQuote ? out : null;
+}
+
+const _PG_CSV_SEVERITY = /^(?:DEBUG[1-5]|INFO|NOTICE|WARNING|ERROR|LOG|FATAL|PANIC)$/;
+
+function parsePostgreSQLCsvlog(line: string): NormalizedLog | null {
+  if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(line)) return null;
+  const f = _pgCsvSplit(line);
+  if (!f) return null;
+  const severity = (f[11] ?? "").trim();
+  if (!_PG_CSV_SEVERITY.test(severity)) return null;
+  const user = f[1] || undefined;
+  const db = f[2] || undefined;
+  const connFrom = f[4] || "";                       // "host:port" or "[local]"
+  const ip = connFrom.includes(":") ? connFrom.slice(0, connFrom.lastIndexOf(":")) : undefined;
+  const port = connFrom.includes(":") ? connFrom.slice(connFrom.lastIndexOf(":") + 1) : undefined;
+  const sqlState = f[12] || undefined;
+  const msg = f[13] || "";
+  const stmt = f[19] || "";                          // the `query` column
+  const isFatal = severity === "FATAL" || severity === "PANIC";
+  const isError = severity === "ERROR";
+  // 28P01 invalid_password / 28000 invalid_authorization_specification are the
+  // authentication failures a brute-force rule counts.
+  const isAuthFail = sqlState === "28P01" || sqlState === "28000";
+  return {
+    timestamp: new Date(line.slice(0, 23).replace(" ", "T") + "Z"),
+    source: "postgresql",
+    level: isFatal ? "error" : isError ? "warn" : /WARNING/.test(severity) ? "warn" : "info",
+    category: isAuthFail ? "authentication" : "database",
+    message: [`[PostgreSQL] ${severity}`, msg, stmt ? `query=${stmt}` : "",
+              db ? `db=${db}` : "", sqlState ? `sqlstate=${sqlState}` : ""]
+             .filter(Boolean).join(" ").substring(0, 600),
+    sourceIp: safeIp(ip),
+    port: safePort(port),
+    user: safeUser(user),
+    action: isAuthFail ? "deny" : isFatal || isError ? "failed" : "allow",
+    rawLine: line,
+    parserUsed: "postgresql-csvlog",
+  };
+}
+
 function parsePostgreSQLAudit(line: string): NormalizedLog | null {
+  const csv = parsePostgreSQLCsvlog(line);
+  if (csv) return csv;
   if (!/postgres|PostgreSQL|psql/i.test(line) && !/AUDIT:\s+(SESSION|OBJECT|STATEMENT|RELATION)/i.test(line)) return null;
   if (!/AUDIT:|LOG:|STATEMENT:|FATAL:|ERROR:/i.test(line)) return null;
   const auditM = line.match(/AUDIT:\s+(\w+),\d+,\d+,(\w+),([^,]+)/i);
@@ -49038,14 +49138,23 @@ function parseMySQLAuditJson(obj: any): NormalizedLog | null {
   if (!obj?.account?.user && !obj?.login?.user) return null;
   const user = obj.account?.user || obj.login?.user || "";
   const host = obj.account?.host || obj.login?.ip || "";
-  const status = obj.connection?.status || obj.general?.status;
-  const isFailure = status && status !== 0;
+  // The Enterprise Audit plugin emits `connection_data.status` (and general_data
+  // for query records); reading obj.connection?.status found nothing, so `status`
+  // was always undefined, every record rendered "status=0", and a failed root login
+  // (1045 access denied) was indistinguishable from a successful one.
+  const status = obj.connection_data?.status ?? obj.connection?.status
+    ?? obj.general_data?.status ?? obj.general?.status ?? obj.status;
+  const isFailure = status !== undefined && status !== null && Number(status) !== 0;
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "mysql",
     level: isFailure ? "warn" : "info",
     category: "database",
-    message: `[MySQL Audit] class=${obj.class} event=${obj.event} user=${user}@${host} status=${status || 0}`,
+    message: `[MySQL Audit] class=${obj.class} event=${obj.event} user=${user}@${host} status=${status ?? 0}${isFailure ? " FAILED" : ""}`,
+    // The client address is present on every connection record (login.ip, or the
+    // host half of account.host) and was never read, so a brute-force source could
+    // not be identified or blocked.
+    sourceIp: safeIp(obj.login?.ip || obj.account?.host || obj.connection_data?.client_ip),
     user: safeUser(user),
     action: isFailure ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
@@ -93080,7 +93189,9 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   }
 
   // 258. PostgreSQL pgAudit / postgresql.log
-  if ((NG.has(7368563)||NG.has(7369585)) && /*lit:postgres,postgresql,psql*/ /postgres|PostgreSQL|psql/i.test(trimmed) && /AUDIT:|LOG:|STATEMENT:|FATAL:|ERROR:/i.test(trimmed)) {
+  if ((NG.has(7368563)||NG.has(7369585)) && /*lit:postgres,postgresql,psql*/ /postgres|PostgreSQL|psql/i.test(trimmed)
+      && (/AUDIT:|LOG:|STATEMENT:|FATAL:|ERROR:/i.test(trimmed)
+          || /^\d{4}-\d{2}-\d{2} [\d:.]+ \w+,/.test(trimmed))) {
     const parsed = parsePostgreSQLAudit(trimmed);
     if (parsed) return _memoHit(parsePostgreSQLAudit, parsed);
   }

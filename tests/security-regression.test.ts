@@ -10513,6 +10513,29 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with recovery headroom so WAL replay is never killed mid-flight");
 }
 
+// ── 673. Database logs must distinguish a failed logon from a successful one ─
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // Oracle's STATUS is the return code (0 success, 1017 invalid credentials).
+  ok(/const oraFailed = !!oraStatus && oraStatus !== "0";/.test(lp),
+    "logParsers oracle: STATUS decides the outcome — a failed SYSDBA logon must not look like a success");
+  // The Enterprise Audit plugin nests status under connection_data, not connection.
+  ok(/obj\.connection_data\?\.status \?\? obj\.connection\?\.status/.test(lp),
+    "logParsers mysql: status is read from connection_data (the key the plugin actually emits)");
+  ok(/obj\.login\?\.ip \|\| obj\.account\?\.host/.test(lp),
+    "…and the client address is read, so a brute-force source can be identified");
+  // users[] is EMPTY on a failed auth; the attempted principal is param.user.
+  ok(/obj\.users\?\.\[0\]\?\.user \|\| obj\.param\?\.user/.test(lp),
+    "logParsers mongodb: the ATTEMPTED principal is kept, so sprayed usernames are distinguishable");
+  // csvlog is CSV, and the statement column contains commas and doubled quotes.
+  ok(/function _pgCsvSplit\(line: string\)/.test(lp) && /function parsePostgreSQLCsvlog/.test(lp),
+    "logParsers postgres: csvlog is parsed as RFC-4180 CSV, not split on commas");
+  ok(/sqlState === "28P01" \|\| sqlState === "28000"/.test(lp),
+    "…and the authentication sqlstates are recognised as auth failures");
+  ok(/oracle \/ mysql \/ mongodb \/ postgres-csvlog keep the outcome and the principal/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block pairing each failure against its success");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
