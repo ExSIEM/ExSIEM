@@ -9086,8 +9086,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const nr2 = stripComments(read("server/nodeRegistry.ts"));
   ok((nr2.match(/enforceClusterTransport/g) || []).length >= 4,
     "nodeRegistry: register/heartbeat/forward carry the enforceClusterTransport middleware");
-  ok(/app\.post\("\/api\/system\/update"[^)]*enforceClusterTransport/.test(stripComments(read("server/updateService.ts"))),
-    "updateService: the node-side /api/system/update enforces the cluster transport");
+  // /api/system/update accepts EITHER a cluster key (node-to-node) OR an admin
+  // session (Update Center). Enforcing the full enforceClusterTransport as route
+  // middleware ran BEFORE that choice, so under the installer's default
+  // EXSIEM_CLUSTER_MTLS=true a browser — which carries no cluster client cert —
+  // was 403'd before its valid admin session was considered (2.749 review
+  // EX25-005). The policy is now split, so assert the PROPERTY rather than one
+  // middleware name: a TLS floor on the route, mTLS still required on the
+  // cluster-key branch, and a CSRF guard on the session branch that replaced it.
+  const us2 = stripComments(read("server/updateService.ts"));
+  ok(/app\.post\("\/api\/system\/update"[^)]*(enforceClusterTransport|enforceClusterTlsOnly)/.test(us2),
+    "updateService: /api/system/update carries a cluster TLS transport floor");
+  ok(/hasValidClusterKey\)\s*\{[\s\S]{0,400}?clusterMtlsSatisfied\(req\)/.test(us2),
+    "updateService: the cluster-key (node) branch still requires mTLS");
+  ok(/sec-fetch-site["']\)\s*===\s*["']cross-site/.test(us2),
+    "updateService: the browser-session branch refuses cross-site requests (CSRF)");
   // Installer provisions the PKI: cluster CA + manager server cert + node-cert helper.
   const sh = read("install.sh");
   ok(/setup_cluster_pki\(\)/.test(sh) && /CN=ExSIEM Cluster CA/.test(sh) && /issue-node-cert\.sh/.test(sh),

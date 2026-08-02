@@ -38,6 +38,7 @@
 import https from "https";
 import http from "http";
 import fs from "fs";
+import net from "net";
 import { createChildLogger } from "../logger";
 
 const log = createChildLogger("cluster-tls");
@@ -150,17 +151,29 @@ function nodeHttpsRequest(url: string, options: any): Promise<ClusterResponse> {
     if (body !== undefined && headers["Content-Length"] === undefined) {
       headers["Content-Length"] = Buffer.byteLength(body).toString();
     }
+    // WHATWG URL keeps the brackets on an IPv6 host: new URL("https://[::1]:5000").hostname
+    // is "[::1]", not "::1". Passing that straight through sent the literal string to
+    // the DNS resolver — measured ENOTFOUND, versus a real connection attempt once the
+    // brackets are stripped — so every TLS-enabled IPv6 manager/ingest node failed to
+    // register, heartbeat, forward, poll or update.
+    const socketHost = u.hostname.replace(/^\[|\]$/g, "");
+    // SNI must be a DNS name (RFC 6066 explicitly forbids a literal address), and an
+    // IP-literal servername also breaks the SAN match, since an IP belongs in the
+    // iPAddress SAN rather than dNSName. Omit it for IP literals and let verification
+    // fall back to the IP SAN; keep it for real hostnames, where SNI is required for
+    // both virtual hosting and the dNSName check.
+    const isIpLiteral = net.isIP(socketHost) !== 0;
     const req = https.request(
       {
         protocol: u.protocol,
-        hostname: u.hostname,
+        hostname: socketHost,
         port: u.port,
         path: u.pathname + u.search,
         method: options?.method ?? "GET",
         headers,
         agent: clusterHttpsAgent(),
         // servername drives SNI + the SAN check against the URL host.
-        servername: u.hostname,
+        ...(isIpLiteral ? {} : { servername: socketHost }),
       },
       (res) => {
         const chunks: Buffer[] = [];
@@ -299,6 +312,41 @@ function requestIsTls(req: any): boolean {
  *   • EXSIEM_CLUSTER_MTLS         → client cert must chain to the cluster CA.
  * When neither is set it is a no-op, preserving the plaintext default.
  */
+/**
+ * True when the caller presented a client certificate that chained to the pinned
+ * cluster CA. Exported so a route that accepts EITHER node auth (cluster key) or
+ * browser-admin auth (session) can demand mTLS for the node path only.
+ */
+export function clusterMtlsSatisfied(req: any): boolean {
+  if (!clusterMtlsRequired()) return true;
+  return req?.socket?.authorized === true;
+}
+
+/**
+ * Transport policy WITHOUT the mTLS leg: enforces TLS when it is required, but
+ * does not demand a client certificate.
+ *
+ * For dual-auth routes (POST /api/system/update accepts a cluster key OR an
+ * authenticated admin session). enforceClusterTransport runs as middleware, i.e.
+ * BEFORE the handler chooses which auth applies, so with the installer's default
+ * EXSIEM_CLUSTER_MTLS=true a normal browser — which has no cluster client cert —
+ * was rejected 403 before its perfectly valid admin session was ever considered,
+ * and the Update Center could not start an update. Such routes use this middleware
+ * for the transport floor and then require clusterMtlsSatisfied() on the
+ * cluster-key branch only, so node-to-node traffic keeps full mTLS while the
+ * browser path keeps TLS + session + role.
+ */
+export function enforceClusterTlsOnly(req: any, res: any, next: any): void {
+  if (clusterTlsRequired() && !requestIsTls(req)) {
+    log.warn(`Cluster request over plaintext refused (${req.method} ${req.path} from ${req.ip})`);
+    res.status(403).json({
+      error: "Cluster transport requires TLS (EXSIEM_CLUSTER_TLS_REQUIRE=true). Plaintext refused.",
+    });
+    return;
+  }
+  next();
+}
+
 export function enforceClusterTransport(req: any, res: any, next: any): void {
   if (clusterTlsRequired() && !requestIsTls(req)) {
     log.warn(`Cluster request over plaintext refused (${req.method} ${req.path} from ${req.ip})`);
