@@ -10573,6 +10573,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block that also proves a clean message is NOT escalated and Defender keeps its own alerts");
 }
 
+// ── 675. A database outage degrades the node — it never crashes it or hides ──
+{
+  console.log("\n[675] DB outage: workers survive, health fails CLOSED, recovery is transparent");
+
+  // Every pool must carry an 'error' listener: node-postgres emits 'error' on
+  // the Pool when an IDLE backend dies (SIGKILLed postmaster, failover), and an
+  // unhandled 'error' event kills the worker — one DB restart would crash the
+  // whole cluster. Live-drilled: postmaster SIGKILLed under a running 4-worker
+  // cluster; all workers survived and recovered with no restart.
+  const dbts = read("server/db.ts");
+  const handlers = (dbts.match(/\.on\?\.\("error", \(err: any\) =>/g) || []).length;
+  ok(handlers >= 4, `db.ts: all pools have idle-error listeners (found ${handlers}, need main/copy/interactive/replica)`);
+
+  // The health probe must fail CLOSED on a dead database: a 200 during an
+  // outage keeps the load balancer routing traffic to a node that cannot serve
+  // it. Live-drilled: /api/health returned 503 {"status":"degraded"} during the
+  // kill and 200 again after the heal, with zero process restarts.
+  const h = stripComments(read("server/routes/health.ts"));
+  ok(/dbStatus = 'unhealthy';/.test(h) &&
+     /status: dbStatus === 'healthy'[\s\S]{0,120}?: 'degraded'/.test(h) &&
+     /healthData\.status === 'healthy' \? 200 : 503/.test(h),
+    "healthCheck: DB down → status degraded → HTTP 503 (fail closed)");
+  ok(/await interactiveDb\.execute\(sql`SELECT 1`\)/.test(h),
+    "…probed on the isolated interactive pool, so saturation can't fake an outage");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

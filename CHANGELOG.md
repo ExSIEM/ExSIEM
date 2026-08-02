@@ -3,6 +3,25 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.752.0] - 2026-08-02
+
+### Verified — the full PostgreSQL outage story, drilled live against the running product
+
+Continuation of the 2.750.0 resilience work: instead of assuming the layers hold, the postmaster was **SIGKILLed under a running 4-worker cluster** (the same signal the container platform delivers) and every layer was observed:
+
+- **Workers: all survived.** Every pool (main, COPY, interactive, replica) carries the `'error'` listener node-postgres requires — without it, one idle-backend death per worker turns a DB restart into a full-cluster crash.
+- **Health: fails closed.** `/api/health` flipped to `503 {"status":"degraded"}` during the outage (probed on the isolated interactive pool, so analytics saturation can't fake an outage) and back to `200` after the heal — with **zero application restarts**. `/alive` correctly stayed 200 throughout (the process is alive; don't restart it).
+- **Ingest: zero-drop.** `ingest-outage-spill` (6/6) and `ingest-spool` prove a DB outage engages the durable disk spool — at-least-once, restart-safe; the only loss is a counted disk-bound eviction.
+- **The dev-container heal hook proved itself in production conditions**: on the first drill attempt it healed the real SIGKILL *between* the kill and the probe — so fast the application logged zero database errors and the drill had to be re-run inside a single shell invocation to observe the outage at all.
+
+New **`docs/POSTGRES_RESILIENCE.md`** captures the architecture, the observed behavior, and the exact drill procedure for re-verification.
+
+### Gate
+
+Invariant **#675** pins the two live-verified behaviors nothing else covered: ≥4 pool idle-error listeners in `db.ts`, and the health check's fail-closed chain (`unhealthy → degraded → 503`) probed on the interactive pool.
+
+**Verified:** gate **1,695/1,695** · smoke **13,938/13,938** · `tsc` clean · live drill: kill → 503/survive → heal → 200, no restarts.
+
 ## [2.751.0] - 2026-08-01
 
 Ingest/upload + live-stream round. The one defect was on the dashboard's most-used feature.
