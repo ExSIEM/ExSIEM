@@ -119,6 +119,22 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTechniqueIds: ["T1568.002"],
   },
   {
+    name: "RDP Brute Force - Repeated Failed Logons",
+    description: "Repeated failed RDP logons (Windows 4625, Logon Type 10) from one source — the single most common ransomware entry vector against small businesses. The only shipped RDP rule was 'RDP from Unusual Country', correctly DISABLED because its geoFilter has no reader in the correlator, which left RDP with no enabled detection at all.",
+    ruleType: "threshold",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(\\b4625\\b|failed to log on|logon failure|authentication failure|invalid credential)" },
+      { field: "message", operator: "regex", value: "(?i)(logon\\s*type:?\\s*(10|7)\\b|\\brdp\\b|remote.?desktop|termservice|terminal.?serv|:3389\\b|port\\s*3389)" },
+    ],
+    ruleLogic: { threshold: 8, groupBy: "sourceIp" },
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "Brute Force",
+    alertTitle: "RDP Brute Force - Repeated Failed Remote Desktop Logons",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1110.001", "T1021.001"],
+  },
+  {
     name: "LSASS Process Memory Accessed",
     description: "A process opened a handle to lsass.exe with memory-read rights — the core credential-dumping primitive behind Mimikatz, procdump, comsvcs.dll and most infostealers, regardless of the tool name on disk.",
     ruleType: "pattern_match",
@@ -393,7 +409,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "PsExec, SMBExec, WMIExec, or similar remote execution tools detected",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(psexec|smbexec|wmiexec|atexec|crackmapexec|evil-winrm)" },
+      { field: "message", operator: "regex", value: "(?i)(psexe|paexec|remcom|smbexec|wmiexec|atexec|dcomexec|crackmapexec|\\bcme\\b|evil-winrm|impacket)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -457,7 +473,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Unusually large data transfer to external destination detected",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(data\\s+(exfil|leak|loss|transfer)|large\\s+(upload|transfer|outbound).{0,30}(external|internet|cloud))" },
+      { field: "message", operator: "regex", value: "(?i)(data.{0,4}(exfil|leak)|bytes.{0,2}(sent|out|xfer).{0,3}[0-9]{9,}|sent.{0,2}bytes.{0,3}[0-9]{9,}|out.?bytes.{0,3}[0-9]{9,}|[0-9]{10,}\\s*bytes)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -472,7 +488,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Abnormal DNS patterns suggesting DNS tunneling for data exfiltration or C2",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dns\\s*(tunnel|exfil|covert)|iodine|dnscat|dns2tcp|unusually\\s+(long|large)\\s+dns)" },
+      { field: "message", operator: "regex", value: "(?i)(dns.{0,2}(tunnel|exfil|covert)|iodine|dnscat|dns2tcp|\\bqtype[= ]*(TXT|NULL)\\b|query:\\s*[a-z0-9+/=_-]{30,}\\.|IN\\s+(TXT|NULL)\\s)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -908,7 +924,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "RDP connection from geographic location not typical for the organization",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rdp|remote.desktop|terminal.serv).{0,60}(success|authenticated|connected)" },
+      { field: "message", operator: "regex", value: "(?i)(rdp|remote.?desktop|terminal.?serv|termservice|logon\\s*type:?\\s*(10|7)\\b|\\bmstsc\\b|port\\s*3389|:3389\\b)" },
     ],
     ruleLogic: { threshold: 1, geoFilter: "unusual_country" },
     timeWindowMinutes: 10,
@@ -2912,7 +2928,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects anomalous use of client certificates including expired certificates, unexpected issuers, or certificates used from new locations.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(certificate.*anomaly|cert.*unexpected.*issuer|expired.*cert.*accepted|certificate.*from.*new.*host|client.*cert.*mismatch)" },
+      { field: "message", operator: "regex", value: "(?i)(certificate.{0,20}verify.{0,10}fail|unable to get local issuer|self.?signed certificate|certificate has expired|cert.{0,16}(untrusted|not trusted|unknown ca)|SSL_ERROR_BAD_CERT|hostname mismatch)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -3876,7 +3892,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       { field: "source", operator: "regex", value: "(?i)(GitHub|GitLab|Bitbucket|git.*commit)" },
-      { field: "message", operator: "regex", value: "(?i)(secret.*committed|API_KEY.*commit|private.*key.*pushed|password.*git.*commit|connection.*string.*pushed|AWS_SECRET_ACCESS_KEY|PRIVATE KEY.*push)" },
+      { field: "message", operator: "regex", value: "(?i)(AWS_SECRET_ACCESS_KEY|BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{30,}|xox[baprs]-[0-9A-Za-z-]{10,}|api[_-]?key\\s*[=:]\\s*[A-Za-z0-9_-]{16,}|secret.{0,4}(commit|push))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -4135,7 +4151,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects FTP connections to external servers not in the approved data transfer list.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ftp.*transfer.*external|RETR.*sensitive|STOR.*bulk|ftp.*session.*large.*transfer|ftp.*unauthorized.*server)" },
+      { field: "message", operator: "regex", value: "(?i)((\\bSTOR\\b|\\bRETR\\b|OK\\s+(UPLOAD|DOWNLOAD))|ftp.{0,30}(upload|download|transfer))" },
+      // EXFILTRATION is about volume. Matching any STOR/RETR at threshold 1
+      // would alert on every routine FTP file transfer — an alert flood in any
+      // environment that still uses FTP. Require a bulk payload (>=100 MB) so
+      // ordinary transfers stay quiet.
+      { field: "message", operator: "regex", value: "(?i)([0-9]{9,}\\s*bytes|bytes.{0,3}[0-9]{9,}|[0-9]{3,}\\s*(MB|GB)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

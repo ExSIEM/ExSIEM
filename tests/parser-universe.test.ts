@@ -609,6 +609,133 @@ const covered = new Set<string>();
   if (bad.length === 0) console.log("  ✓ squid / gcp-armor / gcp-firewall / auditd / salesforce: verdict preserved");
 }
 
+// ── 2l. Structural shadowing: the specific parser must actually run ─────────
+{
+  console.log("\n=== shadowed specialists: k8s subresource, zscaler web, azure NSG ===");
+  // A broad parser defined earlier claims the line and the specific one never runs.
+  //   - k8s audit dropped objectRef.subresource, so `kubectl exec` into a production
+  //     pod (verb=create on pods/EXEC) was byte-identical to creating a pod, and
+  //     impersonatedUser was never surfaced — a call authorised as system:masters
+  //     showed only the human's name.
+  //   - Zscaler's NSS envelope branch read only the FIREWALL feed's key names and
+  //     returned unconditionally, so every WEB record lost its client IP, URL and
+  //     threat name; the message was a skeleton ("Blocked  : → : rule=").
+  //   - An NSG flow record carries resourceId + category, so parseAzureLog claimed
+  //     it and emitted an EMPTY message — no addresses, no ports, no ALLOW/DENY.
+  const P = (o: any) => { try { return parseLogLine(JSON.stringify(o)) as any; } catch { return null; } };
+  const bad: string[] = [];
+
+  const k8sExec = P({ kind: "Event", apiVersion: "audit.k8s.io/v1", verb: "create",
+    user: { username: "system:serviceaccount:prod:deployer" }, sourceIPs: ["10.0.0.9"],
+    objectRef: { resource: "pods", subresource: "exec", namespace: "prod", name: "web-0" },
+    responseStatus: { code: 201 } });
+  const k8sGet = P({ kind: "Event", apiVersion: "audit.k8s.io/v1", verb: "get",
+    user: { username: "system:serviceaccount:prod:deployer" }, sourceIPs: ["10.0.0.9"],
+    objectRef: { resource: "pods", namespace: "prod", name: "web-0" }, responseStatus: { code: 200 } });
+  if (!k8sExec || !k8sGet) bad.push("k8s: not claimed");
+  else {
+    if (!/exec/.test(String(k8sExec.message))) bad.push("k8s: subresource dropped — exec looks like a pod create");
+    if (!/ns=prod/.test(String(k8sExec.message))) bad.push("k8s: namespace dropped");
+    if (String(k8sExec.action) === String(k8sGet.action)) bad.push(`k8s: exec and get share action=${k8sExec.action}`);
+    // A service-account principal must survive intact, not be split at the colon.
+    if (k8sExec.user !== "system:serviceaccount:prod:deployer") bad.push(`k8s: SA principal mangled (${k8sExec.user})`);
+  }
+  const k8sImp = P({ kind: "Event", apiVersion: "audit.k8s.io/v1", verb: "create",
+    user: { username: "jdoe@corp.com" }, sourceIPs: ["10.0.0.9"],
+    impersonatedUser: { username: "system:admin", groups: ["system:masters"] },
+    objectRef: { resource: "secrets", namespace: "kube-system", name: "root-token" },
+    responseStatus: { code: 201 } });
+  if (!k8sImp) bad.push("k8s impersonation: not claimed");
+  else {
+    if (!/system:admin/.test(String(k8sImp.message))) bad.push("k8s: impersonatedUser invisible");
+    if (k8sImp.user !== "jdoe@corp.com") bad.push("k8s: the originating principal must stay on `user`");
+  }
+
+  const zs = P({ sourcetype: "zscalernss-web", event: { datetime: "2026-03-20 08:15:22",
+    action: "Blocked", threatname: "EICAR_Test_File", ClientIP: "203.0.113.44", serverip: "198.51.100.77",
+    status: "403", user: "jdoe@example.com", url: "evil.example.com/payload.exe?id=1" } });
+  if (!zs) bad.push("zscaler: not claimed");
+  else {
+    if (zs.sourceIp !== "203.0.113.44") bad.push(`zscaler web: client IP dropped (${zs.sourceIp})`);
+    if (!/payload\.exe/.test(String(zs.message))) bad.push("zscaler web: URL dropped");
+    if (!/EICAR/.test(String(zs.message))) bad.push("zscaler web: threat name dropped");
+  }
+
+  const nsgRec = { category: "NetworkSecurityGroupFlowEvent", time: "2026-07-30T10:00:00Z",
+    resourceId: "/SUBSCRIPTIONS/x/RESOURCEGROUPS/rg/PROVIDERS/MICROSOFT.NETWORK/NETWORKSECURITYGROUPS/NSG1",
+    properties: { Version: 2, flows: [{ rule: "UserRule-DenyAll",
+      flows: [{ mac: "00", flowTuples: ["1753869600,203.0.113.9,10.0.0.5,44321,22,T,I,D,B,,,,"] }] }] } };
+  for (const [label, doc] of [["bare", nsgRec], ["records[] envelope", { records: [nsgRec] }]] as [string, any][]) {
+    const r = P(doc);
+    if (!r) { bad.push(`nsg ${label}: not claimed`); continue; }
+    if (r.sourceIp !== "203.0.113.9" || r.destinationIp !== "10.0.0.5" || r.port !== 22) {
+      bad.push(`nsg ${label}: 5-tuple lost (${r.sourceIp} -> ${r.destinationIp}:${r.port})`);
+    }
+    if (!/block|deny/i.test(String(r.action))) bad.push(`nsg ${label}: DENY decision lost (action=${r.action})`);
+  }
+
+  ok(bad.length === 0,
+    `shadowed specialists run and keep their payload${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ k8s-audit / zscaler-web / azure-nsg reach their own parser");
+}
+
+// ── 2m. Cloud audit: the OTHER party must survive ───────────────────────────
+{
+  console.log("\n=== cloud audit: target principal, cross-account hop, k8s actor ===");
+  // `user` carries the ACTOR. The TARGET of an identity mutation was dropped, so
+  // CreateAccessKey for a backdoor principal looked identical to a user rotating
+  // their own key, and a cross-account AssumeRole into a DIFFERENT account — a
+  // lateral-movement primitive — showed only the caller. GuardDuty's EKS findings
+  // use a third action shape that was never read, so an anonymous Kubernetes API
+  // call listing secrets arrived with no actor, no source IP and no cluster.
+  const P = (o: any) => { try { return parseLogLine(JSON.stringify(o)) as any; } catch { return null; } };
+  const bad: string[] = [];
+
+  const ak = P({ eventSource: "iam.amazonaws.com", eventName: "CreateAccessKey", awsRegion: "us-east-1",
+    sourceIPAddress: "203.0.113.9",
+    userIdentity: { type: "IAMUser", userName: "jdoe", arn: "arn:aws:iam::111122223333:user/jdoe", accountId: "111122223333" },
+    requestParameters: { userName: "backdoor-svc" } });
+  if (!ak) bad.push("CreateAccessKey: not claimed");
+  else {
+    if (ak.user !== "jdoe") bad.push(`CreateAccessKey: actor lost (${ak.user})`);
+    if (!/backdoor-svc/.test(String(ak.message))) bad.push("CreateAccessKey: TARGET principal dropped");
+  }
+
+  const ar = P({ eventSource: "sts.amazonaws.com", eventName: "AssumeRole", awsRegion: "us-east-1",
+    sourceIPAddress: "203.0.113.9",
+    userIdentity: { type: "AssumedRole", accountId: "111122223333", arn: "arn:aws:sts::111122223333:assumed-role/Admin/s" },
+    requestParameters: { roleArn: "arn:aws:iam::444455556666:role/CrossAccount", roleSessionName: "attacker" } });
+  if (!ar) bad.push("AssumeRole: not claimed");
+  else {
+    if (!/444455556666/.test(String(ar.message))) bad.push("AssumeRole: target role in the other account dropped");
+    if (!/crossAccount/.test(String(ar.message))) bad.push("AssumeRole: the cross-account hop is not flagged");
+  }
+  // A SAME-account assumption must NOT be flagged as cross-account.
+  const arSame = P({ eventSource: "sts.amazonaws.com", eventName: "AssumeRole", awsRegion: "us-east-1",
+    sourceIPAddress: "10.0.0.5", userIdentity: { type: "IAMUser", userName: "svc", accountId: "111122223333" },
+    requestParameters: { roleArn: "arn:aws:iam::111122223333:role/AppRole" } });
+  if (arSame && /crossAccount/.test(String(arSame.message))) bad.push("AssumeRole: same-account hop falsely flagged cross-account");
+
+  const gd = P({ schemaVersion: "2.0", id: "gd-1", type: "Discovery:Kubernetes/SuccessfulAnonymousAccess",
+    severity: 5, accountId: "111122223333",
+    resource: { resourceType: "EKSCluster", eksClusterDetails: { name: "prod-cluster" },
+      kubernetesDetails: { kubernetesUserDetails: { username: "system:anonymous", groups: ["system:unauthenticated"] },
+        kubernetesWorkloadDetails: { namespace: "kube-system" } } },
+    service: { action: { actionType: "KUBERNETES_API_CALL",
+      kubernetesApiCallAction: { remoteIpDetails: { ipAddressV4: "203.0.113.9" }, requestUri: "/api/v1/secrets", verb: "list" } } },
+    createdAt: "2026-07-30T10:00:00Z" });
+  if (!gd) bad.push("guardduty EKS: not claimed");
+  else {
+    if (gd.sourceIp !== "203.0.113.9") bad.push(`guardduty EKS: remote IP dropped (${gd.sourceIp})`);
+    if (gd.user !== "system:anonymous") bad.push(`guardduty EKS: actor dropped (${gd.user})`);
+    if (!/prod-cluster/.test(String(gd.message))) bad.push("guardduty EKS: cluster dropped");
+  }
+
+  ok(bad.length === 0,
+    `cloud audit keeps the other party${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ cloudtrail target/cross-account and guardduty EKS actor preserved");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");

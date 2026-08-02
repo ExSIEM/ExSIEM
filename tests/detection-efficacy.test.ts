@@ -109,6 +109,14 @@ const SCENARIOS: Scenario[] = [
   { technique: "T1606.002", desc: "Golden SAML — ADFS token-signing cert export", line: "<13>Jul  2 14:05:00 ADFS01 Sysmon: Process Create: CommandLine: powershell.exe Export-PfxCertificate -Cert cert:\\LocalMachine\\My\\ADFS-TokenSigning -FilePath C:\\t.pfx" },
   { technique: "T1490", desc: "Immutable backup / object-lock bypass", line: '{"eventVersion":"1.08","eventSource":"s3.amazonaws.com","eventName":"DeleteObjectVersion","additionalEventData":{"x-amz-bypass-governance-retention":"true"},"userIdentity":{"userName":"attacker"}}' },
   { technique: "T1098", desc: "Linux root-UID account added", line: "<85>Jul  2 14:07:00 web01 useradd: new user: name=backdoor, UID=0, GID=0, home=/root, shell=/bin/bash" },
+  // ── Batch 6: lateral movement / exfiltration rules proved dead by the audit ─
+  { technique: "T1021.002", desc: "PsExec service install (PSEXESVC)", line: "<13>Jul  2 15:00:00 WIN01 Microsoft-Windows-Security-Auditing: 7045 A service was installed in the system. Service Name: PSEXESVC Service File Name: %SystemRoot%\\PSEXESVC.exe" },
+  { technique: "T1048", desc: "Multi-GB outbound transfer (firewall bytes)", line: "<134>Jul  2 15:01:00 fw01 PaloAlto: TRAFFIC end 10.0.0.55 203.0.113.7 bytes_sent=8891234567 app=ssl action=allow" },
+  { technique: "T1071.004", desc: "DNS tunneling — long encoded TXT label", line: "<14>Jul  2 15:02:00 dns01 named: client 10.0.0.55#53312: query: aGVsbG93b3JsZGV4ZmlsdHJhdGlvbmRhdGFibG9i.tunnel.evil.top IN TXT +" },
+  { technique: "T1110.001", desc: "RDP brute force (4625, Logon Type 10)", line: "<13>Jul  2 15:03:00 SRV01 Microsoft-Windows-Security-Auditing: 4625 An account failed to log on. Logon Type: 10 Account Name: administrator Source Network Address: 203.0.113.7 Failure Reason: Unknown user name or bad password" },
+  { technique: "T1553.004", desc: "TLS certificate verification failure", line: "<14>Jul  2 15:04:00 proxy01 squid: sslhandshake: peer certificate verify failed: unable to get local issuer certificate depth=1 CN=evil-ca" },
+  { technique: "T1048.003", desc: "Bulk FTP upload of database dump", line: '<14>Jul  2 15:05:00 ftp01 vsftpd: [attacker] OK UPLOAD: Client "203.0.113.7", "/backup/customers.sql.gz", 8891234567 bytes, 12.4Mbyte/sec' },
+  { technique: "T1552.001", desc: "AWS key committed to git repository", line: "<14>Jul  2 15:06:00 git01 gitlab: push to refs/heads/main by jsmith commit 8ab12f added .env containing AKIAIOSFODNN7EXAMPLE" },
   { technique: "T1499", desc: "Application DoS / resource exhaustion", line: "<11>Jul  2 12:07:00 app01 kernel: TCP: out of memory -- consider tuning tcp_mem; possible SYN flooding on port 443. Sending cookies." },
 
   { technique: "T1556", desc: "VPN brute force / repeated auth failure", line: "<38>Jul  2 11:23:00 vpn01 openvpn: AUTH_FAILED user=contractor from 203.0.113.7:44210 reason=bad_password" },
@@ -156,7 +164,7 @@ const SCENARIOS: Scenario[] = [
 
   // Gate: this is a protection floor. Ratchet it up as coverage improves; never
   // let it fall. A SIEM that misses most of these is not protecting anyone.
-  const FLOOR = Number(process.env.EFFICACY_FLOOR ?? "75");
+  const FLOOR = Number(process.env.EFFICACY_FLOOR ?? "82");
   if (detected.length < FLOOR) {
     console.error(`\n❌ Detection efficacy ${detected.length}/${SCENARIOS.length} is below the required floor of ${FLOOR}`);
     process.exit(1);

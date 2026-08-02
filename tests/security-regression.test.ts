@@ -10443,6 +10443,76 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block pairing each BLOCK against its ALLOW and requiring them to differ");
 }
 
+// ── 671. Shadowed specialists must be reachable and keep their payload ──────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // objectRef.subresource is what separates a routine API call from the dangerous
+  // one: `kubectl exec` is verb=create on pods/EXEC, a token mint is
+  // serviceaccounts/TOKEN. Dropping it made both byte-identical to a pod create.
+  ok(/const sub = obj\.objectRef\?\.subresource;/.test(lp),
+    "logParsers k8s: objectRef.subresource reaches the message and the action");
+  ok(/const imp = obj\.impersonatedUser\?\.username;/.test(lp),
+    "logParsers k8s: impersonatedUser is surfaced — a call authorised as system:masters must not show only the human");
+  // Zscaler's feeds share the envelope but NOT the key names inside it.
+  ok(/e\.ClientIP \|\| e\.clientpublicIP/.test(lp),
+    "logParsers zscaler: the NSS envelope branch reads the WEB feed's key names, not only the firewall's");
+  // NSG flow records carry resourceId + category, so parseAzureLog claimed them.
+  ok(/const nsg = parseAzureNSGFlowJson\(obj\);/.test(lp),
+    "logParsers azure: NSG flow records are handed to the flow parser, not swallowed by the generic Azure path");
+  // Azure Monitor ships diagnostics inside {"records":[…]}.
+  ok(/Array\.isArray\(obj\.records\) && obj\.records\.length === 1/.test(lp),
+    "logParsers: the single-record Azure Monitor envelope is unwrapped");
+  ok(/a multi-record blob is genuinely N/.test(read("server/logParsers.ts")),
+    "…and the multi-record case is left to the ingest path rather than silently taking records[0]");
+  ok(/k8s-audit \/ zscaler-web \/ azure-nsg reach their own parser/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving each specialist runs and keeps its payload");
+}
+
+// ── 672. Cloud audit must keep the OTHER party, not just the actor ──────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // `user` is the ACTOR. Without the TARGET, CreateAccessKey for a backdoor
+  // principal is indistinguishable from a user rotating their own key, and a
+  // cross-account AssumeRole shows only the caller.
+  ok(/function cloudTrailTargetMarkers\(obj: any\): string/.test(lp),
+    "logParsers cloudtrail: the target principal of an identity mutation reaches the message");
+  ok(/crossAccount=\$\{caller\}->\$\{target\}/.test(lp),
+    "…and a role assumption into a DIFFERENT account is flagged as the hop it is");
+  // GuardDuty EKS findings use a third action shape.
+  ok(/const k8sCall = obj\.service\?\.action\?\.kubernetesApiCallAction;/.test(lp),
+    "logParsers guardduty: the Kubernetes action shape is read (actor, remote IP, cluster)");
+  ok(/const dnsReq = obj\.service\?\.action\?\.dnsRequestAction;/.test(lp),
+    "…and DNS_REQUEST / PORT_PROBE name the indicator rather than the victim's own address");
+  ok(/cloudtrail target\/cross-account and guardduty EKS actor preserved/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block that also proves a SAME-account assumption is not falsely flagged");
+}
+
+// ── 670. PostgreSQL resilience: self-heal in dev, systemd hardening in prod ──
+{
+  console.log("\n[670] PostgreSQL comes back on its own after a kill");
+
+  // Dev containers checkpoint/restore with a SIGKILL to the postmaster, and a
+  // background watchdog dies with the same event it guards against. The heal
+  // must be a stateless, idempotent script (wired to harness hooks) that no-ops
+  // fast when healthy and degrades silently where PostgreSQL is absent.
+  const ep = read("tools/ensure-postgres.sh");
+  ok(/pg_isready -q 2>\/dev\/null && exit 0/.test(ep),
+    "ensure-postgres: healthy path is a single probe, then exit");
+  ok(/command -v pg_ctlcluster >\/dev\/null 2>&1 \|\| exit 0/.test(ep),
+    "…and it is inert on machines without PostgreSQL");
+  ok(/auto-restart FAILED/.test(ep),
+    "…and a failed heal is reported, never silent");
+
+  // Production: the install path must guarantee the database restarts after an
+  // OOM-kill AND survives long WAL replay — systemd's default 90s
+  // TimeoutStartSec kills PostgreSQL mid-recovery and crash-loops it.
+  const pt = read("scripts/pg-tune.sh");
+  ok(/Restart=always/.test(pt) && /RestartSec=5/.test(pt),
+    "pg-tune: systemd drop-in guarantees restart after any kill");
+  ok(/TimeoutStartSec=600/.test(pt),
+    "…with recovery headroom so WAL replay is never killed mid-flight");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

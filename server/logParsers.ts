@@ -2342,6 +2342,30 @@ function cloudTrailReqMarkers(obj: any): string {
 // or is an object KEY (createVolumePermission.add), never a value. Each marker is
 // gated on the exact eventName + a precise requestParameters check, so it only
 // fires when the malicious condition is truly present (no rule over-broadening).
+// The TARGET principal of an identity mutation, and the cross-account hop of a role
+// assumption. `user` carries the ACTOR; without the target, CreateAccessKey for a
+// backdoor service account looks the same as a user rotating their own key, and a
+// cross-account AssumeRole into a DIFFERENT account — a lateral-movement primitive —
+// shows only the caller.
+function cloudTrailTargetMarkers(obj: any): string {
+  const rp = obj?.requestParameters;
+  if (!rp) return "";
+  const bits: string[] = [];
+  const actor = String(obj?.userIdentity?.userName ?? "");
+  if (typeof rp.userName === "string" && rp.userName && rp.userName !== actor) bits.push(`target=${rp.userName}`);
+  if (typeof rp.roleName === "string" && rp.roleName) bits.push(`targetRole=${rp.roleName}`);
+  if (typeof rp.policyArn === "string" && rp.policyArn) bits.push(`policy=${rp.policyArn}`);
+  if (typeof rp.roleArn === "string" && rp.roleArn) {
+    bits.push(`assumedRole=${rp.roleArn}`);
+    // arn:aws:iam::<account>:role/<name> — a different account is the hop worth seeing.
+    const target = rp.roleArn.split(":")[4];
+    const caller = obj?.userIdentity?.accountId ?? obj?.recipientAccountId;
+    if (target && caller && target !== caller) bits.push(`crossAccount=${caller}->${target}`);
+  }
+  if (typeof rp.roleSessionName === "string" && rp.roleSessionName) bits.push(`session=${rp.roleSessionName}`);
+  return bits.length ? " " + bits.join(" ") : "";
+}
+
 function cloudTrailSemanticMarkers(obj: any): string {
   const ev = obj?.eventName;
   const rp = obj?.requestParameters;
@@ -2419,8 +2443,13 @@ function parseCloudTrail(obj: any): NormalizedLog | null {
     category: isSecurity ? "authentication" : "cloud",
     // FAILED marker is decoupled from errorCode (a ConsoleLogin failure has none, and
     // this avoids "FAILED: undefined"); ` MFA:No` appended only on a successful no-MFA login.
-    message: `${obj.eventName} by ${obj.userIdentity?.arn || obj.userIdentity?.userName || "unknown"} ${isError ? `FAILED${obj.errorCode ? `: ${obj.errorCode}` : ""}` : ""}${noMfa && !consoleLoginFailed ? " MFA:No" : ""}${cloudTrailReqMarkers(obj)}${cloudTrailSemanticMarkers(obj)}`,
+    message: `${obj.eventName} by ${obj.userIdentity?.arn || obj.userIdentity?.userName || "unknown"} ${isError ? `FAILED${obj.errorCode ? `: ${obj.errorCode}` : ""}` : ""}${noMfa && !consoleLoginFailed ? " MFA:No" : ""}${cloudTrailReqMarkers(obj)}${cloudTrailSemanticMarkers(obj)}${cloudTrailTargetMarkers(obj)}`,
     sourceIp: safeIp(obj.sourceIPAddress),
+    // `user` is the ACTOR. The TARGET of an identity mutation — who the access key
+    // was created for, which role was assumed, whose policy was attached — lives in
+    // requestParameters and was dropped, so CreateAccessKey for a backdoor principal
+    // was indistinguishable from a user rotating their own key. Surfaced in the
+    // message (see targetMarkers) rather than overwriting the actor.
     user: safeUser(obj.userIdentity?.userName || obj.userIdentity?.arn),
     application: obj.eventSource,
     // The AWS API operation is the canonical detection pivot — ConsoleLogin,
@@ -2532,6 +2561,14 @@ function parseAzureLog(obj: any): NormalizedLog | null {
   if (_AAD_SIGNIN_CATEGORIES.has(String(obj.category ?? ""))) {
     const signIn = parseAzureADSignIn(obj);
     if (signIn) return signIn;
+  }
+  // Same shadowing shape: an NSG flow record carries resourceId + category, so this
+  // parser claimed it and emitted an EMPTY message with no addresses, no ports and
+  // no ALLOW/DENY decision — the entire content of a flow log. parseAzureNSGFlowJson
+  // decodes the flowTuples CSV properly but sits later in the file.
+  if (String(obj.category ?? "") === "NetworkSecurityGroupFlowEvent" || obj.nsgName || obj.nsg_name) {
+    const nsg = parseAzureNSGFlowJson(obj);
+    if (nsg) return nsg;
   }
 
   return {
@@ -3575,24 +3612,39 @@ function parseDuo(obj: any): NormalizedLog | null {
 
 function parseZscaler(obj: any): NormalizedLog | null {
   // Zscaler NSS feed JSON wrapper: {"sourcetype":"zscalernss-fw","event":{...}}.
-  // The firewall (-fw) / web (-web) / dns (-dns) feeds all use this envelope
-  // with lowercase keys inside `event` (csip/cdip/csport/cdport/proto/action).
+  // The feeds share the ENVELOPE but NOT the key names inside `event`: the
+  // firewall feed uses csip/cdip/csport/cdport/nwapp/rulelabel, while the WEB feed
+  // uses ClientIP/serverip/url/threatname/urlcategory/status. This branch read only
+  // the firewall names and returned unconditionally, so every web record — the
+  // primary web-egress telemetry in most deployments — came out with no client IP,
+  // no destination, no URL and no threat name, and a message that was a skeleton of
+  // empty separators ("Blocked  : → : rule="). The flat branch below already reads
+  // the web names correctly but was unreachable for enveloped records. Read both
+  // key families here instead of guessing which feed sent the record.
   if (typeof obj.sourcetype === "string" && obj.sourcetype.startsWith("zscalernss") && obj.event && typeof obj.event === "object") {
     const e = obj.event;
-    const isBlock = /block|drop|deny/i.test(e.action || "");
+    const act = e.action || e.reqaction || e.resaction || "";
+    const isBlock = /block|drop|deny/i.test(act);
+    const src = e.csip || e.ssip || e.ClientIP || e.clientpublicIP || e.clt_sip;
+    const dst = e.cdip || e.sdip || e.serverip || e.srv_dip;
+    const target = e.url || e.hostname || e.dns_req || e.nwapp || e.nwsvc || "";
     return {
       timestamp: e.datetime ? new Date(e.datetime) : new Date(),
       source: "zscaler",
       level: isBlock ? "warn" : "info",
       category: obj.sourcetype.includes("-fw") ? "firewall"
               : obj.sourcetype.includes("-dns") ? "dns" : "proxy",
-      message: `${e.action || ""} ${e.nwapp || e.nwsvc || ""} ${e.csip || ""}:${e.csport || ""} → ${e.cdip || e.sdip || ""}:${e.cdport || e.sdport || ""} rule=${e.rulelabel || ""}`,
-      sourceIp: safeIp(e.csip || e.ssip),
-      destinationIp: safeIp(e.cdip || e.sdip),
+      message: [act, target, e.threatname || "", e.urlcategory || "",
+                src ? `${src}${e.csport ? ":" + e.csport : ""}` : "",
+                dst ? `→ ${dst}${e.cdport || e.sdport ? ":" + (e.cdport || e.sdport) : ""}` : "",
+                e.status ? `status=${e.status}` : "",
+                e.rulelabel ? `rule=${e.rulelabel}` : ""].filter(Boolean).join(" ").trim(),
+      sourceIp: safeIp(src),
+      destinationIp: safeIp(dst),
       port: safePort(e.cdport || e.sdport),
       protocol: safeProto(e.proto),
-      user: safeUser(e.user || e.login),
-      action: e.action,
+      user: safeUser(e.user || e.login || e.deviceowner),
+      action: act || undefined,
       rawLine: JSON.stringify(obj), parserUsed: "zscaler",
     };
   }
@@ -4222,19 +4274,47 @@ function parseGuardDuty(obj: any): NormalizedLog | null {
   const sev = obj.severity || 0;
   const netConn = obj.service?.action?.networkConnectionAction;
   const apiCall = obj.service?.action?.awsApiCallAction;
+  // EKS/Kubernetes findings use a THIRD action shape that was never read, so a
+  // Discovery:Kubernetes/SuccessfulAnonymousAccess — system:anonymous listing
+  // secrets from a remote IP — arrived with no actor, no source IP and no cluster:
+  // only the finding type survived, which is the one part a responder already knows.
+  const k8sCall = obj.service?.action?.kubernetesApiCallAction;
+  const k8sUser = obj.resource?.kubernetesDetails?.kubernetesUserDetails;
+  const k8sCluster = obj.resource?.eksClusterDetails?.name;
+  const k8sWorkload = obj.resource?.kubernetesDetails?.kubernetesWorkloadDetails;
+  // DNS_REQUEST / PORT_PROBE name the malicious indicator in their own sub-shapes;
+  // without them the finding reported only the victim's own address.
+  const dnsReq = obj.service?.action?.dnsRequestAction;
+  const portProbe = obj.service?.action?.portProbeAction?.portProbeDetails?.[0];
   const instanceNets = obj.resource?.instanceDetails?.networkInterfaces;
   return {
     timestamp: obj.updatedAt || obj.createdAt ? new Date(obj.updatedAt || obj.createdAt) : new Date(),
     source: "guardduty", level: sev >= 7 ? "error" : sev >= 4 ? "warn" : "info", category: "cloud_threat",
-    message: `${obj.title || obj.type || ""} — ${obj.description || ""}`.substring(0, 500),
-    sourceIp: safeIp(netConn?.remoteIpDetails?.ipAddressV4 || apiCall?.remoteIpDetails?.ipAddressV4)
+    message: [obj.title || obj.type || "",
+              obj.description ? `— ${obj.description}` : "",
+              k8sUser?.username ? `k8sUser=${k8sUser.username}` : "",
+              Array.isArray(k8sUser?.groups) && k8sUser.groups.length ? `k8sGroups=${k8sUser.groups.join(",")}` : "",
+              k8sCluster ? `cluster=${k8sCluster}` : "",
+              k8sWorkload?.namespace ? `ns=${k8sWorkload.namespace}` : "",
+              k8sCall ? `${k8sCall.verb ?? ""} ${k8sCall.requestUri ?? ""} status=${k8sCall.statusCode ?? ""}`.trim() : "",
+              dnsReq?.domain ? `domain=${dnsReq.domain}` : "",
+              portProbe?.remoteIpDetails?.ipAddressV4 ? `probeFrom=${portProbe.remoteIpDetails.ipAddressV4}` : "",
+             ].filter(Boolean).join(" ").substring(0, 500),
+    // The REMOTE party is the indicator. Falling back to the instance's own
+    // addresses reported the VICTIM as the source on DNS_REQUEST / PORT_PROBE.
+    sourceIp: safeIp(netConn?.remoteIpDetails?.ipAddressV4
+              || apiCall?.remoteIpDetails?.ipAddressV4
+              || k8sCall?.remoteIpDetails?.ipAddressV4
+              || portProbe?.remoteIpDetails?.ipAddressV4)
               || instanceNets?.[0]?.privateIpAddresses?.[0]?.privateIpAddress || instanceNets?.[0]?.publicIp,
     destinationIp: safeIp(netConn?.localIpDetails?.ipAddressV4),
     port: safePort(netConn?.localPortDetails?.port ?? netConn?.remotePortDetails?.port),
     protocol: safeProto(netConn?.protocol ? netConn.protocol.toLowerCase() : undefined),
     action: normalizeAction(obj.service?.action?.actionType),
-    user: safeUser(obj.resource?.accessKeyDetails?.userName || obj.resource?.iamInstanceProfile?.arn?.split("/").pop()),
-    hostname: obj.resource?.instanceDetails?.instanceId,
+    user: safeUser(obj.resource?.accessKeyDetails?.userName
+      || k8sUser?.username
+      || obj.resource?.iamInstanceProfile?.arn?.split("/").pop()),
+    hostname: obj.resource?.instanceDetails?.instanceId || k8sCluster,
     rawLine: JSON.stringify(obj), parserUsed: "guardduty",
   };
 }
@@ -53251,15 +53331,41 @@ function parseK8sAudit(obj: any): NormalizedLog | null {
   if (!obj?.verb || !obj?.user?.username) return null;
   const isFailure = obj.responseStatus?.code >= 400;
   const resource = obj.objectRef?.resource || "";
+  // objectRef.subresource is what separates a routine API call from the dangerous
+  // one. `kubectl exec` into a pod is verb=create on pods/EXEC, port-forward is
+  // pods/PORTFORWARD, and a ServiceAccount token mint is serviceaccounts/TOKEN —
+  // all of which came out as a plain "create pods/web-0", byte-identical to
+  // creating a pod. Dropping it makes the highest-signal Kubernetes detections
+  // (interactive shell into a production container, token theft) unwritable.
+  const sub = obj.objectRef?.subresource;
+  const ns = obj.objectRef?.namespace;
+  // Impersonation is a privilege-escalation primitive: the request is AUTHORISED as
+  // impersonatedUser, not as user. Surfacing only `user` showed jdoe@corp.com
+  // reading a kube-system secret and hid that the read was performed as
+  // system:masters. Both principals must be visible, and the event must be
+  // attributable to the human who initiated it.
+  const imp = obj.impersonatedUser?.username;
+  const impGroups = Array.isArray(obj.impersonatedUser?.groups) ? obj.impersonatedUser.groups : [];
+  // A shell into a container, a token mint, or any impersonated call is worth more
+  // than info even when it succeeds — success is exactly the interesting case.
+  const sensitive = /^(?:exec|attach|portforward|proxy|token)$/i.test(String(sub ?? ""))
+    || !!imp;
   return {
     timestamp: obj.requestReceivedTimestamp ? new Date(obj.requestReceivedTimestamp) : new Date(),
     source: "k8s-audit",
-    level: isFailure ? "warn" : "info",
+    level: isFailure ? "warn" : sensitive ? "warn" : "info",
     category: "kubernetes",
-    message: `${obj.verb} ${resource}/${obj.objectRef?.name || ""} by ${obj.user?.username} code=${obj.responseStatus?.code || ""}`,
+    message: [`${obj.verb} ${resource}${sub ? "/" + sub : ""}/${obj.objectRef?.name || ""}`,
+              ns ? `ns=${ns}` : "",
+              `by ${obj.user?.username}`,
+              imp ? `impersonating=${imp}` : "",
+              impGroups.length ? `impersonatedGroups=${impGroups.join(",")}` : "",
+              `code=${obj.responseStatus?.code || ""}`].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.sourceIPs?.[0]),
+    // Keep the ORIGINATING principal on `user` — that is who to hold accountable —
+    // with the impersonated identity in the message rather than overwriting it.
     user: safeUser(obj.user?.username),
-    action: isFailure ? "deny" : "allow",
+    action: isFailure ? "deny" : sub ? `${obj.verb}:${sub}` : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "k8s-audit",
   };
@@ -54485,7 +54591,18 @@ function parseJSON(line: string): NormalizedLog | null {
   }
   try {
     let obj = JSON.parse(candidate);
-    if (Array.isArray(obj)) {
+    // Azure Monitor diagnostic settings ship every log inside {"records":[…]}, and
+  // nothing unwrapped it, so NSG flow logs / Key Vault audit / App Gateway WAF and
+  // the rest all fell through to the generic handler with their content intact but
+  // unread. Unwrap only the SINGLE-record case: a multi-record blob is genuinely N
+  // events and taking records[0] would silently discard the rest, which is worse
+  // than leaving it to the generic path. Splitting a multi-record blob into N events
+  // needs the ingest path, not a one-line-in/one-event-out parser.
+  if (obj && !Array.isArray(obj) && Array.isArray(obj.records) && obj.records.length === 1
+      && obj.records[0] && typeof obj.records[0] === "object") {
+    obj = obj.records[0];
+  }
+  if (Array.isArray(obj)) {
       if (obj.length === 0 || typeof obj[0] !== "object") return null;
       obj = obj[0];
     }
