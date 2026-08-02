@@ -9086,8 +9086,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const nr2 = stripComments(read("server/nodeRegistry.ts"));
   ok((nr2.match(/enforceClusterTransport/g) || []).length >= 4,
     "nodeRegistry: register/heartbeat/forward carry the enforceClusterTransport middleware");
-  ok(/app\.post\("\/api\/system\/update"[^)]*enforceClusterTransport/.test(stripComments(read("server/updateService.ts"))),
-    "updateService: the node-side /api/system/update enforces the cluster transport");
+  // /api/system/update accepts EITHER a cluster key (node-to-node) OR an admin
+  // session (Update Center). Enforcing the full enforceClusterTransport as route
+  // middleware ran BEFORE that choice, so under the installer's default
+  // EXSIEM_CLUSTER_MTLS=true a browser — which carries no cluster client cert —
+  // was 403'd before its valid admin session was considered (2.749 review
+  // EX25-005). The policy is now split, so assert the PROPERTY rather than one
+  // middleware name: a TLS floor on the route, mTLS still required on the
+  // cluster-key branch, and a CSRF guard on the session branch that replaced it.
+  const us2 = stripComments(read("server/updateService.ts"));
+  ok(/app\.post\("\/api\/system\/update"[^)]*(enforceClusterTransport|enforceClusterTlsOnly)/.test(us2),
+    "updateService: /api/system/update carries a cluster TLS transport floor");
+  ok(/hasValidClusterKey\)\s*\{[\s\S]{0,400}?clusterMtlsSatisfied\(req\)/.test(us2),
+    "updateService: the cluster-key (node) branch still requires mTLS");
+  ok(/sec-fetch-site["']\)\s*===\s*["']cross-site/.test(us2),
+    "updateService: the browser-session branch refuses cross-site requests (CSRF)");
   // Installer provisions the PKI: cluster CA + manager server cert + node-cert helper.
   const sh = read("install.sh");
   ok(/setup_cluster_pki\(\)/.test(sh) && /CN=ExSIEM Cluster CA/.test(sh) && /issue-node-cert\.sh/.test(sh),
@@ -10534,6 +10547,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the authentication sqlstates are recognised as auth failures");
   ok(/oracle \/ mysql \/ mongodb \/ postgres-csvlog keep the outcome and the principal/.test(read("tests/parser-universe.test.ts")),
     "…with a behavioural block pairing each failure against its success");
+}
+
+// ── 674. Mail/DLP: the verdict, the payload and every recipient ─────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // `route` is inbound/outbound — a DIRECTION. Testing it before `status` meant a
+  // policy-HELD message was indistinguishable from a delivered one.
+  ok(/reject\|held\|bounce\|block\|quarantin\/i\.test\(String\(obj\.status \?\? ""\)\)/.test(lp),
+    "logParsers mimecast: the STATUS decides the verdict, not the inbound/outbound route");
+  // malwareScore is the reason TAP exists.
+  ok(/const ppMalware = Number\(obj\.malwareScore \?\? 0\);/.test(lp),
+    "logParsers proofpoint: malwareScore is read — a MALWARE-blocked message must not be info");
+  ok(/obj\.recipient\.slice\(0, 10\)/.test(lp),
+    "…and every recipient is surfaced, not just element 0 (the blast radius of a phishing wave)");
+  // A bare IncidentId is not a Defender marker; M365 DLP carries one too.
+  ok(/const isDlpRecord = typeof obj\.Operation === "string" && \/\^Dlp\/i\.test\(obj\.Operation\);/.test(lp),
+    "logParsers defender: a Purview/DLP record is never claimed as an EDR alert");
+  ok(/obj\.IncidentId && \(obj\.ViolatedRuleName \|\| obj\.PolicyName \|\| obj\.MachineName/.test(lp),
+    "…and a bare IncidentId no longer qualifies a record as Defender");
+  // The DLP payload is entirely inside PolicyDetails.
+  ok(/SensitiveInformationTypeName/.test(lp) && /dlpAction=/.test(lp),
+    "logParsers o365: the DLP policy, rule, enforcement action and sensitive-info type reach the message");
+  ok(/mimecast \/ proofpoint \/ m365-dlp keep verdict and payload; defender keeps its own/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block that also proves a clean message is NOT escalated and Defender keeps its own alerts");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

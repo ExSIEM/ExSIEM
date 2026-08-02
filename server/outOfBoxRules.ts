@@ -425,7 +425,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "NTLM hash relay or pass-the-hash authentication pattern detected",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(pass.the.hash|NTLM\\s+(relay|pass|forward)|pth-winexe|overpass.the.hash)" },
+      { field: "message", operator: "regex", value: "(?i)(pass.the.hash|overpass.the.hash|pth-winexe|sekurlsa::pth|invoke-thehash|\\-H\\s+[a-f0-9]{32}|\\-\\-hashes\\s|:[a-f0-9]{32}\\s|aad3b435b51404eeaad3b435b51404ee|NTLM\\s*(relay|forward))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -3073,7 +3073,8 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects ARP spoofing attacks where an attacker broadcasts fake ARP replies to associate their MAC address with legitimate IP addresses.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(arp.*spoofing|arp.*poisoning|duplicate.*arp|gratuitous.*arp.*flood|arp.*storm|mac.*address.*changed|ip.*mac.*conflict)" },
+      { field: "message", operator: "regex", value: "(?i)(\\barp\\b|neighbour|neighbor.{0,10}table|\\bmac\\b.{0,20}address)" },
+      { field: "message", operator: "regex", value: "(?i)(spoof|poison|\\bmoved from\\b|chang\\w*|conflict|duplicat|mismatch|flood|\\bstorm\\b)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "source_ip" },
     timeWindowMinutes: 5,
@@ -3103,7 +3104,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects DNS cache poisoning attempts targeting recursive resolvers to redirect users to malicious sites.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dns.*cache.*poison|dns.*spoofing|forged.*dns.*response|dns.*redirect.*attack|resolver.*poisoned|0x20.*attack)" },
+      { field: "message", operator: "regex", value: "(?i)(cache.{0,10}poison|dns.{0,10}spoof|forged.{0,10}(dns|response)|response from unexpected|unexpected source|bad referral|lame server|resolver.{0,10}poison)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -3912,7 +3913,8 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects deployment of container images that contain known critical vulnerabilities as identified by image scanning.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(image.*scan.*CRITICAL|CVE.*CRITICAL.*container.*deploy|vulnerable.*image.*pushed.*prod|docker.*deploy.*critical.*vuln)" },
+      { field: "message", operator: "regex", value: "(?i)(trivy|grype|clair|snyk|anchore|image.{0,20}(scan|vuln)|docker|container|registry|CVE-[0-9]{4}-[0-9]+)" },
+      { field: "message", operator: "regex", value: "(?i)(critical\\s*[=:]\\s*[1-9]|severity\\s*[=:]\\s*critical|\\bCRITICAL\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -4208,7 +4210,8 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects wire transfers or ACH payments approved outside normal business hours, above threshold, or to new beneficiaries.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wire.*transfer.*approved.*new.*beneficiary|ach.*payment.*after.*hours|transfer.*amount.*exceed.*threshold|payment.*unusual.*destination)" },
+      { field: "message", operator: "regex", value: "(?i)(wire.{0,10}(transfer|approve|payment)|\\bACH\\b|\\bSWIFT\\b|beneficiar|payee|\\bIBAN\\b|payment.{0,10}(approve|initiat|releas))" },
+      { field: "message", operator: "regex", value: "(?i)(\\bnew\\b|first.?time|unusual|chang\\w*|amount\\s*[=:]?\\s*[0-9]{5,}|[0-9]{6,}\\.[0-9]{2}|exceed|after.?hours|threshold)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

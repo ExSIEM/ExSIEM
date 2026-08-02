@@ -126,6 +126,12 @@ const SCENARIOS: Scenario[] = [
   { technique: "T1213", desc: "Bulk PHI query against patient records", line: "<14>Jul  2 16:04:00 db01 mysqld: Query SELECT * FROM patient_records WHERE 1=1 rows_sent=48213 user=svc_report@10.0.0.9" },
   { technique: "T1213", desc: "Bulk cardholder data export", line: "<14>Jul  2 16:05:00 db01 mysqld: Query SELECT pan, cvv FROM payments LIMIT 100000 rows_sent=100000 user=app@10.0.0.55" },
   { technique: "T1562.001", desc: "Privileged session recording terminated", line: "<14>Jul  2 16:06:00 psm01 CyberArk: PSM session recording terminated by user admin for session 88213 reason=manual_stop" },
+  // ── Batch 8: AiTM / supply-chain / fraud rules proved dead by the audit ─────
+  { technique: "T1550.002", desc: "Pass-the-Hash via crackmapexec -H", line: "<13>Jul  2 17:00:00 WIN01 Sysmon: Process Create: CommandLine: crackmapexec smb 10.0.0.0/24 -u administrator -H aad3b435b51404eeaad3b435b51404ee" },
+  { technique: "T1557.002", desc: "ARP cache poisoning (kernel neighbour)", line: "<85>Jul  2 17:01:00 web01 kernel: neighbour: arp_cache: 10.0.0.1 moved from 00:1a:2b:3c:4d:5e to de:ad:be:ef:00:01 on eth0" },
+  { technique: "T1557.003", desc: "DNS response from unexpected source", line: "<14>Jul  2 17:02:00 dns01 named[812]: client 10.0.0.5#53: query response from unexpected source 203.0.113.7#53 for corp.example.com" },
+  { technique: "T1195.002", desc: "Container image with critical CVE deployed", line: "<14>Jul  2 17:03:00 ci01 trivy: registry.corp/app:1.4.2 total=42 CRITICAL=3 HIGH=11 CVE-2021-44228 severity=CRITICAL" },
+  { technique: "T1657", desc: "Wire transfer to new beneficiary (BEC)", line: "<14>Jul  2 17:04:00 fin01 banking: WIRE_APPROVE txn=884213 amount=248000.00 currency=USD beneficiary_id=NEW-99213 approver=jsmith" },
   { technique: "T1499", desc: "Application DoS / resource exhaustion", line: "<11>Jul  2 12:07:00 app01 kernel: TCP: out of memory -- consider tuning tcp_mem; possible SYN flooding on port 443. Sending cookies." },
 
   { technique: "T1556", desc: "VPN brute force / repeated auth failure", line: "<38>Jul  2 11:23:00 vpn01 openvpn: AUTH_FAILED user=contractor from 203.0.113.7:44210 reason=bad_password" },
@@ -173,7 +179,7 @@ const SCENARIOS: Scenario[] = [
 
   // Gate: this is a protection floor. Ratchet it up as coverage improves; never
   // let it fall. A SIEM that misses most of these is not protecting anyone.
-  const FLOOR = Number(process.env.EFFICACY_FLOOR ?? "90");
+  const FLOOR = Number(process.env.EFFICACY_FLOOR ?? "95");
   if (detected.length < FLOOR) {
     console.error(`\n❌ Detection efficacy ${detected.length}/${SCENARIOS.length} is below the required floor of ${FLOOR}`);
     process.exit(1);

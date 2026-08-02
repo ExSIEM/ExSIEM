@@ -813,6 +813,68 @@ const covered = new Set<string>();
   if (bad.length === 0) console.log("  ✓ oracle / mysql / mongodb / postgres-csvlog keep the outcome and the principal");
 }
 
+// ── 2o. Mail/DLP: a blocked message must differ from a delivered one ────────
+{
+  console.log("\n=== mail/DLP: verdict, payload and every recipient ===");
+  // Mimecast tested `route` (inbound/outbound — a DIRECTION) before `status`, so
+  // with route present a policy-HELD message was byte-identical to a delivered one.
+  // Proofpoint never read malwareScore, so a message TAP blocked as MALWARE was
+  // `info` while a spammy newsletter was `warn`, and recipient[] was truncated to
+  // element 0 — hiding the blast radius of a phishing wave. A bare IncidentId let
+  // the EDR parser claim Microsoft 365 DlpRuleMatch records, discarding the policy,
+  // the rule, the sensitive-information type and the external recipient.
+  const J = (o: any) => { try { return parseLogLine(JSON.stringify(o)) as any; } catch { return null; } };
+  const bad: string[] = [];
+
+  const held = J({ route: "inbound", status: "held", senderAddress: "attacker@evil.com",
+    recipientAddress: "jdoe@corp.com", subject: "Payroll update", policy: "Attachment Protect" });
+  const deliv = J({ route: "inbound", status: "delivered", senderAddress: "news@vendor.com",
+    recipientAddress: "jdoe@corp.com", subject: "Newsletter" });
+  if (!held || !deliv) bad.push("mimecast: not claimed");
+  else if (held.level === deliv.level && held.action === deliv.action) {
+    bad.push(`mimecast: held and delivered identical (level=${held.level} action=${held.action})`);
+  }
+
+  const pp = J({ GUID: "aaaa", sender: "attacker@evil.com",
+    recipient: ["jdoe@corp.com", "asmith@corp.com"], subject: "Wire transfer",
+    malwareScore: 100, phishScore: 0, spamScore: 20,
+    threatsInfoMap: [{ threatType: "attachment", classification: "malware", threat: "EICAR" }],
+    senderIP: "203.0.113.9" });
+  if (!pp) bad.push("proofpoint: not claimed");
+  else {
+    if (pp.level === "info") bad.push("proofpoint: a MALWARE-blocked message is still info");
+    if (!/asmith@corp\.com/.test(String(pp.message))) bad.push("proofpoint: recipients truncated to element 0");
+    if (!/malware=100/.test(String(pp.message))) bad.push("proofpoint: malwareScore not surfaced");
+  }
+  // …and a benign message must NOT be escalated by the same change.
+  const ppOk = J({ GUID: "bbbb", sender: "news@vendor.com", recipient: ["jdoe@corp.com"],
+    subject: "Newsletter", malwareScore: 0, phishScore: 0, spamScore: 10, senderIP: "198.51.100.7" });
+  if (ppOk && ppOk.level !== "info") bad.push(`proofpoint: a clean message escalated to ${ppOk.level}`);
+
+  const dlp = J({ CreationTime: "2026-07-30T10:00:00", Id: "aaaa", Operation: "DlpRuleMatch",
+    Workload: "Exchange", UserId: "jdoe@corp.com", IncidentId: "12345678-aaaa",
+    PolicyDetails: [{ PolicyName: "PII - SSN", Rules: [{ RuleName: "US SSN found",
+      Actions: ["BlockAccess"], Severity: "High",
+      ConditionsMatched: { SensitiveInformation: [{ SensitiveInformationTypeName: "U.S. Social Security Number (SSN)", Count: 42 }] } }] }],
+    ExchangeMetaData: { From: "jdoe@corp.com", Subject: "Q3 customer list", To: ["outside@gmail.com"] } });
+  if (!dlp) bad.push("m365 DLP: not claimed");
+  else {
+    if (/defender/i.test(String(dlp.parserUsed))) bad.push("m365 DLP: claimed by the EDR parser on a bare IncidentId");
+    if (!/PII - SSN/.test(String(dlp.message))) bad.push("m365 DLP: policy name dropped");
+    if (!/BlockAccess/.test(String(dlp.message))) bad.push("m365 DLP: the enforcement action dropped");
+    if (!/outside@gmail\.com/.test(String(dlp.message))) bad.push("m365 DLP: the external recipient dropped");
+    if (dlp.level === "info") bad.push("m365 DLP: a BlockAccess rule match is still info");
+  }
+  // A real Defender alert must still reach the Defender parser.
+  const mde = J({ AlertId: "da637", Title: "Suspicious process", Severity: "High",
+    DeviceName: "ws01", Category: "Malware" });
+  if (mde && !/defender/i.test(String(mde.parserUsed))) bad.push(`defender: own alert lost (${mde.parserUsed})`);
+
+  ok(bad.length === 0,
+    `mail/DLP keeps the verdict, the payload and every recipient${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ mimecast / proofpoint / m365-dlp keep verdict and payload; defender keeps its own");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");
