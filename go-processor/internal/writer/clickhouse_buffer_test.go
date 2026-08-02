@@ -52,13 +52,13 @@ func (b *fakeBatch) Send() error {
 	return nil
 }
 
-func (b *fakeBatch) Rows() int                      { return int(b.appended) }
-func (b *fakeBatch) Columns() []column.Interface    { return nil }
-func (b *fakeBatch) Abort() error                   { return nil }
-func (b *fakeBatch) Flush() error                   { return nil }
-func (b *fakeBatch) IsSent() bool                   { return true }
-func (b *fakeBatch) AppendStruct(any) error         { return nil }
-func (b *fakeBatch) Column(int) driver.BatchColumn  { return nil }
+func (b *fakeBatch) Rows() int                     { return int(b.appended) }
+func (b *fakeBatch) Columns() []column.Interface   { return nil }
+func (b *fakeBatch) Abort() error                  { return nil }
+func (b *fakeBatch) Flush() error                  { return nil }
+func (b *fakeBatch) IsSent() bool                  { return true }
+func (b *fakeBatch) AppendStruct(any) error        { return nil }
+func (b *fakeBatch) Column(int) driver.BatchColumn { return nil }
 
 type fakeConn struct {
 	driver.Conn

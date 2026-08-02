@@ -1,4 +1,6 @@
 import os from "os";
+import fs from "fs";
+import path from "path";
 import { createChildLogger } from "./logger";
 import { workerId } from "./cluster";
 import { clusterFetch } from "./lib/clusterTls";
@@ -36,6 +38,61 @@ let currentNodeId: string | null = null;
 // now binds the registered node's tenantId to the forwarded logs and
 // rejects requests that don't present a matching secret (PRs #5, #10).
 let currentNodeSecret: string | null = null;
+
+// ── Durable node identity ─────────────────────────────────────────────────────
+// currentNodeId/currentNodeSecret used to live ONLY in process memory, which made
+// every restart a permanent authentication loss: the manager deliberately discloses
+// a node's secret only to a caller that can already prove ownership by presenting
+// it (so CLUSTER_KEY alone can't hijack a node), and the enrollment token that
+// would otherwise re-bind the node is single-use and already spent. The restarted
+// forwarder therefore had no secret, could not obtain one, and every forward/
+// heartbeat 403'd — its share of ingested logs buffered to 50k and then spilled
+// over the side. Persisting the pair (0600, per worker) closes that loop: the node
+// comes back, presents its secret, and the manager re-confirms it.
+const NODE_STATE_DIR = (process.env.EXSIEM_NODE_STATE_DIR ?? "").trim()
+  || path.join(process.cwd(), ".cluster-node");
+
+function nodeStateFile(nodeName: string): string {
+  // Keyed by HOST, not by worker: the `-wN` suffix is stripped so every worker of
+  // one host reads and writes the SAME credential. That is what lets a host consume
+  // exactly ONE single-use enrollment token no matter how many workers it starts —
+  // the first worker to enroll persists the identity and the rest adopt it, instead
+  // of each racing for a token that can only be spent once. Sanitized rather than
+  // trusted as a path component.
+  const hostKey = String(nodeName ?? "").replace(/-w\d+$/, "");
+  return path.join(NODE_STATE_DIR, `${hostKey.replace(/[^A-Za-z0-9._-]/g, "_")}.json`);
+}
+
+/** Load a previously-persisted (nodeId, nodeSecret) for this worker, if any. */
+function loadNodeIdentity(nodeName: string): void {
+  try {
+    const raw = fs.readFileSync(nodeStateFile(nodeName), "utf8");
+    const st = JSON.parse(raw);
+    if (typeof st?.nodeId === "string" && typeof st?.nodeSecret === "string" && st.nodeId && st.nodeSecret) {
+      currentNodeId = st.nodeId;
+      currentNodeSecret = st.nodeSecret;
+      fwdLog.info(`Restored cluster node identity for ${nodeName} from durable state`);
+    }
+  } catch {
+    // No prior state (first boot) or unreadable — fall through to enrollment.
+  }
+}
+
+/** Persist this worker's node identity 0600 so a restart can re-authenticate. */
+function saveNodeIdentity(nodeName: string): void {
+  if (!currentNodeId || !currentNodeSecret) return;
+  try {
+    fs.mkdirSync(NODE_STATE_DIR, { recursive: true, mode: 0o700 });
+    // Write-then-rename so a crash mid-write can't leave a truncated credential.
+    const file = nodeStateFile(nodeName);
+    const tmp = `${file}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ nodeId: currentNodeId, nodeSecret: currentNodeSecret, nodeName }), { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (e: any) {
+    fwdLog.warn(`Could not persist cluster node identity (restart will require re-enrollment): ${e?.message ?? String(e)}`);
+  }
+}
+
 let currentEpsCounter = 0;
 let epsForwardedCumulative = 0;
 // Wall-clock of the last EPS-counter reset, so the heartbeat can report a true
@@ -228,12 +285,28 @@ export function startHeartbeatCycle(): void {
   // so each worker registers as its own node and gets its own secret.
   const baseNodeName = process.env.EXSIEM_NODE_NAME || os.hostname();
   const nodeName = `${baseNodeName}-w${workerId()}`;
+  // Recover this worker's durable identity BEFORE the first register, so a restart
+  // presents its existing secret (the manager only re-confirms a secret to a caller
+  // that can already prove ownership) instead of enrolling from scratch against an
+  // already-spent single-use token.
+  loadNodeIdentity(nodeName);
   const ipAddress = getLocalIpAddress();
   const port = Number(process.env.PORT ?? 5000);
   const clusterKey = getClusterKey();
 
   const registerOrHeartbeat = async () => {
     try {
+      if (!currentNodeId) {
+        // Re-check the durable state before every enrollment attempt. On a cold
+        // first boot all workers start at once with no state file, so they race for
+        // the single-use token: exactly one wins and persists the identity, and the
+        // losers land here again on the next tick and ADOPT it rather than retrying
+        // a token that can never be spent twice. Without this re-read, the losing
+        // workers stayed unregistered forever, their forwards 403'd, and their share
+        // of ingest filled the 50k buffer and then spilled over the side — which is
+        // the telemetry loss EX25-001 measured.
+        loadNodeIdentity(nodeName);
+      }
       if (!currentNodeId) {
         // Register (or re-register) with the manager
         const controller = new AbortController();
@@ -283,6 +356,9 @@ export function startHeartbeatCycle(): void {
           // registration still completes so heartbeats can populate
           // the cluster_nodes table for the UI.
           if (data.nodeSecret) currentNodeSecret = data.nodeSecret;
+          // Persist immediately: this is the only moment the manager will hand
+          // this secret over, so losing it here is what made a restart terminal.
+          saveNodeIdentity(nodeName);
           fwdLog.info(`Registered with manager. nodeId=${currentNodeId} secret=${currentNodeSecret ? 'yes' : 'no'}`);
         } else {
           fwdLog.warn(`Registration failed: HTTP ${response.status}`);

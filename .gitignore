@@ -30,3 +30,11 @@ logs/*
 # local and rewritten on every poll — tracking it produces spurious diffs and
 # merge conflicts, and on a real deployment it would leak watched paths.
 .exsiem-state/
+
+# Durable cluster node identity (node id + per-node SECRET, 0600). Machine-local
+# and credential-bearing — committing it would publish a node's authentication
+# secret and let anyone forward logs as that node.
+.cluster-node/
+
+# Durable ingest spool segments (buffered raw events awaiting replay).
+.ingest-spool/

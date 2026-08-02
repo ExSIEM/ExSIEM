@@ -60,7 +60,7 @@ func TestYearlessInferenceBoundaries(t *testing.T) {
 			return now.Year() - 1
 		}
 		if now.Sub(t0) > yearlessStale {
-			if stamp(now.Year() + 1).Sub(now) <= yearlessFutureTolerance {
+			if stamp(now.Year()+1).Sub(now) <= yearlessFutureTolerance {
 				return now.Year() + 1
 			}
 		}
