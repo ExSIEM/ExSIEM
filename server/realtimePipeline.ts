@@ -248,6 +248,40 @@ export function _prefilterCandidateIds(log: BatchLogEntry): Set<string> {
   return ids;
 }
 
+/**
+ * Test/diagnostic hook: how many rules the full scan would evaluate per event.
+ * Used by tools/bench-rules.ts to express the prefilter's reduction as a
+ * fraction of the real loaded rule set rather than a hard-coded guess.
+ */
+export function _fullScanRuleCount(): number {
+  return compiledRules.length;
+}
+
+/**
+ * Test/diagnostic hook: how many rules have NO sound required literal and are
+ * therefore evaluated against every single event no matter what it contains.
+ *
+ * This is the prefilter's FLOOR — no amount of indexing can push the per-event
+ * candidate count below it. It is also the actionable number: a rule lands here
+ * because of how it is WRITTEN (a bare regex, a condition with no extractable
+ * literal), so shrinking this bucket is detection-content work, not engine work.
+ * tools/bench-rules.ts reports it next to the measured candidate count so the
+ * two are never confused.
+ */
+export function _alwaysEvaluateCount(): number {
+  return rulesAlwaysEvaluate.length;
+}
+
+/**
+ * Test/diagnostic hook: WHICH rules sit in the always-evaluate bucket, so the
+ * cost can be attributed to named detection content instead of an anonymous
+ * count. Returns id + name only — never the condition tree, which can embed
+ * tenant-authored values.
+ */
+export function _alwaysEvaluateRules(): Array<{ id: string; name: string }> {
+  return rulesAlwaysEvaluate.map((r) => ({ id: r.id, name: (r as any).name ?? "(unnamed)" }));
+}
+
 /** Test/diagnostic hook: full-scan match ids for a log, bypassing the prefilter. */
 export function _fullScanMatchIds(log: BatchLogEntry): Set<string> {
   const lc = buildLowerCache(log);
