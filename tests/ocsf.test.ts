@@ -39,7 +39,14 @@ console.log("\n=== toOcsf: class + category selection ===");
   const ev = toOcsf(baseLog);
   ok(ev.class_uid === 3002 && ev.class_name === "Authentication", "authentication → class 3002 Authentication");
   ok(ev.category_uid === 3, "→ category_uid 3 (IAM)");
-  ok(ev.type_uid === 3002 * 100 + 0, "type_uid = class_uid*100 + activity_id");
+  // activity_id 1 = Logon, not 0 = Unknown. The fixture is a FAILED SSH password
+  // auth, which is still a logon *attempt* — the outcome is carried by
+  // status_id/severity, not by pretending the activity is unrecognised. This
+  // assertion previously expected 300200 and failed against more-correct runtime
+  // behaviour, which is worse than no assertion: a permanently-red suite teaches
+  // maintainers to ignore it.
+  ok(ev.activity_id === 1, "failed password → activity_id 1 (Logon), outcome lives in status/severity");
+  ok(ev.type_uid === 3002 * 100 + 1, "type_uid = class_uid*100 + activity_id (300201)");
   ok(ev.metadata.version === OCSF_VERSION, "carries the OCSF version");
   ok(ev.metadata.product.name === "ExSIEM" && ev.metadata.uid === baseLog.id, "product + source log id in metadata");
 
@@ -62,7 +69,15 @@ console.log("\n=== toOcsf: severity mapping ===");
 console.log("\n=== toOcsf: observables + endpoints + actor ===");
 {
   const ev = toOcsf(baseLog);
-  ok(ev.src_endpoint.ip === "203.0.113.9" && ev.src_endpoint.port === 22, "src_endpoint projected");
+  // Endpoint direction matters for an INBOUND connection: 22 is the SERVICE port
+  // on the machine being connected TO, so it belongs on dst_endpoint. The source
+  // side contributes the attacker's address; its port would be an ephemeral one we
+  // don't carry. Asserting port 22 on src_endpoint encoded the wrong direction.
+  ok(ev.src_endpoint.ip === "203.0.113.9", "src_endpoint carries the originating IP");
+  ok(ev.dst_endpoint.ip === "10.0.0.5" && ev.dst_endpoint.port === 22,
+    "dst_endpoint carries the target IP and the SERVICE port (22) for an inbound auth");
+  ok(ev.src_endpoint.port === undefined,
+    "no ephemeral source port is invented on src_endpoint");
   ok(ev.dst_endpoint.ip === "10.0.0.5", "dst_endpoint projected");
   ok(ev.actor.user.name === "root", "actor.user.name projected");
   const names = ev.observables.map((o: any) => o.name);

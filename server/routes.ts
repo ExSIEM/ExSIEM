@@ -178,21 +178,43 @@ import { syslogDropStats, getSyslogFairnessStats } from './syslogServer';
 import { getStagingStats } from './stagingFlusher';
 import { generateReport } from './reportGenerator';
 
+// Browsers and operating systems disagree wildly on the MIME type for a .csv:
+// Chrome on a machine with Excel installed sends application/vnd.ms-excel,
+// many send application/octet-stream when the OS has no mapping, and text/csv
+// is only one of several correct answers. The old allowlist accepted ONLY
+// text/csv / text/plain / application/json, so the dashboard's primary
+// "Upload Security Logs" feature rejected a large share of genuine CSV uploads
+// with "Invalid file type" — verified: a .csv sent as application/vnd.ms-excel
+// or application/octet-stream was refused. The extension is still required (so
+// an .exe can't ride in under a text MIME), and the three accepted extensions
+// are all text formats parsed and normalised downstream, so broadening the MIME
+// side to the real-world variants is safe. An empty or octet-stream MIME — the
+// generic "unknown" fallbacks — is accepted only when the extension is valid.
+const SECURITY_LOG_UPLOAD_MIMES = new Set([
+  'text/csv', 'application/csv', 'application/x-csv', 'text/x-csv',
+  'text/comma-separated-values', 'application/vnd.ms-excel',
+  'text/plain', 'text/x-log',
+  'application/json', 'text/json',
+]);
+const GENERIC_UPLOAD_MIMES = new Set(['application/octet-stream', '']);
+const SECURITY_LOG_UPLOAD_EXTENSIONS = ['.csv', '.txt', '.json'];
+
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
     fileSize: 10 * 1024 * 1024, // 10MB limit
   },
   fileFilter: (req, file, cb) => {
-    const allowedTypes = ['text/csv', 'text/plain', 'application/json'];
-    const allowedExtensions = ['.csv', '.txt', '.json'];
-    
-    const hasValidMimeType = allowedTypes.includes(file.mimetype);
-    const hasValidExtension = allowedExtensions.some((ext: any) => 
+    const mime = (file.mimetype || '').toLowerCase().split(';')[0].trim();
+    const hasValidExtension = SECURITY_LOG_UPLOAD_EXTENSIONS.some((ext) =>
       file.originalname.toLowerCase().endsWith(ext)
     );
-    
-    if (hasValidMimeType && hasValidExtension) {
+    // The extension is authoritative — it selects the parse path and is always
+    // required. The MIME must be either a recognised text/CSV/JSON variant or a
+    // generic fallback; it can never be the ONLY thing on the allowlist.
+    const hasAcceptableMime = SECURITY_LOG_UPLOAD_MIMES.has(mime) || GENERIC_UPLOAD_MIMES.has(mime);
+
+    if (hasValidExtension && hasAcceptableMime) {
       cb(null, true);
     } else {
       cb(new Error('Invalid file type. Only CSV, TXT, and JSON files are allowed.'));

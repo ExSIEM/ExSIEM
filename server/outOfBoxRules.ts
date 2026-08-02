@@ -360,7 +360,8 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Antivirus, EDR, or firewall was disabled or stopped",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(antivirus|av|edr|defender|firewall|endpoint\\s+protect).{0,50}(stop|disable|kill|uninstall|tamper)" },
+      { field: "message", operator: "regex", value: "(?i)(antivirus|\\bav\\b|\\bedr\\b|defender|windefend|msmpeng|sense\\b|firewall|endpoint.{0,3}protect|sophos|crowdstrike|falcon|sentinelone|carbonblack|cylance|mcafee|symantec|\\beset\\b|bitdefender|auditd|sysmon)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bstop\\b|\\bdisabl|\\bkill\\b|uninstall|tamper|unload|\\bremove\\b|deactivat|turned?.{0,3}off|set.{0,3}off|\\bhalt\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -1242,7 +1243,8 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Cloud security group or firewall rule created allowing unrestricted inbound traffic",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(authorize.ingress|security.group.*0\\.0\\.0\\.0/0|inbound.*allow.*all|firewall.*rule.*any.source|NSG.*allow.*\\*)" },
+      { field: "message", operator: "regex", value: "(?i)(Authorize\\w{0,20}Ingress|security.?group|firewall.?rule|\\bNSG\\b|inbound|ingress)" },
+      { field: "message", operator: "regex", value: "(?i)(0\\.0\\.0\\.0/0|::/0|\\bany\\b.{0,12}(source|src)|source.{0,12}\\bany\\b|allow.{0,10}(all|any)|permit.{0,10}(all|any))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1445,7 +1447,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Directory traversal sequence detected in web request",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\.\\./\\.\\./|\\.\\.\\\\\\.\\.|%2e%2e%2f|%2e%2e/|\\.\\.%2f|%252e%252e|\\.\\.%5c).*\\.(txt|conf|passwd|shadow|ini|cfg)" },
+      { field: "message", operator: "regex", value: "(?i)(\\.\\./\\.\\./|\\.\\.\\\\\\.\\.|%2e%2e%2f|%2e%2e/|\\.\\.%2f|%252e%252e|\\.\\.%5c|/etc/(passwd|shadow)|\\bwin\\.ini\\b|boot\\.ini)" },
     ],
     ruleLogic: { threshold: 5, timeWindowSeconds: 60 },
     timeWindowMinutes: 2,
@@ -1652,7 +1654,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Host-based firewall disabled or all rules removed",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(netsh.*firewall.*set.*opmode.*disable|ufw.*disable|iptables.*-F|firewall.*stopped|firewalld.*stopped|Windows Firewall.*off)" },
+      { field: "message", operator: "regex", value: "(?i)(netsh.{0,30}firewall.{0,40}(state\\s*off|opmode.{0,10}disable|/disable)|Set-NetFirewallProfile.{0,40}(false|disabled)|ufw\\s+disable|iptables\\s+(-F|--flush)|nft\\s+flush\\s+ruleset|(stop|disabl|mask)\\w*\\s+firewalld|firewalld?\\.service.{0,30}(stop|deactivat)|Windows Firewall.{0,20}off)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -3037,7 +3039,8 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects anomalous access patterns to healthcare systems containing Protected Health Information (PHI) that may violate HIPAA regulations.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ehr.*access.*anomaly|phi.*database.*bulk.*query|patient.*record.*export|epic.*anomalous.*access|cerner.*bulk.*download|hipaa.*violation)" },
+      { field: "message", operator: "regex", value: "(?i)(patient|\\bphi\\b|\\behr\\b|\\bemr\\b|medical.?record|diagnos|\\bicd10?\\b|epic\\b|cerner|meditech)" },
+      { field: "message", operator: "regex", value: "(?i)(rows.{0,3}(sent|returned|affected).{0,3}[0-9]{4,}|limit\\s+[0-9]{4,}|\\bexport\\b|\\bdump\\b|bulk|select\\s+\\*|[0-9]{4,}\\s*(rows|records))" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user" },
     timeWindowMinutes: 30,
@@ -3052,7 +3055,8 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects unauthorized or anomalous access to systems within the PCI DSS cardholder data environment.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cde.*access.*unauthorized|cardholder.*data.*env|pan.*data.*access.*anomaly|payment.*system.*unusual.*access|pci.*scope.*violation)" },
+      { field: "message", operator: "regex", value: "(?i)(cardholder|\\bpan\\b|\\bcvv2?\\b|card.?number|credit.?card|payment.?card|\\bpci\\b|\\bcde\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(rows.{0,3}(sent|returned|affected).{0,3}[0-9]{4,}|limit\\s+[0-9]{4,}|\\bexport\\b|\\bdump\\b|bulk|select\\s+\\*|[0-9]{4,}\\s*(rows|records))" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 15,
@@ -3179,7 +3183,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       { field: "source", operator: "regex", value: "(?i)(CyberArk|BeyondTrust|Thycotic|Delinea|HashiCorp.*Vault)" },
-      { field: "message", operator: "regex", value: "(?i)(session.*recording.*disabled|audit.*recording.*stopped|PSM.*recording.*off|privileged.*session.*bypass)" },
+      { field: "message", operator: "regex", value: "(?i)((session|audit).{0,20}record\\w*.{0,20}(disabl|stop|off|terminat|paus|bypass)|record\\w*.{0,20}(disabl|stop|terminat).{0,20}session|\\bPSM\\b.{0,30}(stop|disabl|off)|privileged.{0,20}session.{0,20}bypass)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -3584,7 +3588,8 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects when the Linux audit daemon is stopped or disabled, eliminating security logging.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(auditd.*stopped|service.*auditd.*stop|systemctl.*stop.*auditd|auditctl.*-D|audit.*disabled)" },
+      { field: "message", operator: "regex", value: "(?i)(auditd|auditctl|Security Auditing Service)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bstop|disabl|deactivat|\\-D\\b|\\-e\\s*0\\b|mask\\b|kill|terminat|halt)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

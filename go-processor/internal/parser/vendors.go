@@ -33,9 +33,9 @@ var (
 	// (?i) + the "by <admin> on console/vty/tty" shape, both mirroring Node's
 	// /i-flagged regexes — the Go port was case-SENSITIVE, so "USER = bob" or
 	// "user <jsmith>" (lowercase U) extracted a user in Node but not here.
-	reCiscoUser     = regexp.MustCompile(`(?i)\bUser\s*<([^>]+)>|\[user:\s*([^\]]+)\]|\buser\s*=\s*([\w.@\\-]+)|\bby\s+([\w.@\\-]+)\s+on\s+(?:console|vty|tty)`)
-	reCiscoUsrIP    = regexp.MustCompile(`(?i)\buser\s+IP\s*=?\s*<?(\d{1,3}(?:\.\d{1,3}){3})>?|\bIP\s*<(\d{1,3}(?:\.\d{1,3}){3})>`)
-	reIPv4Find      = regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`)
+	reCiscoUser  = regexp.MustCompile(`(?i)\bUser\s*<([^>]+)>|\[user:\s*([^\]]+)\]|\buser\s*=\s*([\w.@\\-]+)|\bby\s+([\w.@\\-]+)\s+on\s+(?:console|vty|tty)`)
+	reCiscoUsrIP = regexp.MustCompile(`(?i)\buser\s+IP\s*=?\s*<?(\d{1,3}(?:\.\d{1,3}){3})>?|\bIP\s*<(\d{1,3}(?:\.\d{1,3}){3})>`)
+	reIPv4Find   = regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`)
 
 	reAuthHdr    = regexp.MustCompile(`^\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+(\S+)\s+(\S+?)(?:\[\d+\])?:\s+(.*)$`)
 	reAuthFrom   = regexp.MustCompile(`\bfrom\s+(\d{1,3}(?:\.\d{1,3}){3})`)

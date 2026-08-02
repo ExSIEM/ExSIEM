@@ -37,7 +37,7 @@ at the end. Items are struck through as they ship.
 A/B control — the SAME event re-shaped with NESTED keys (event.type -> event:{type}, user.name -> user:{name}, origin.address -> origin:{address}) parses fine:
 {"parserUsed":"elasticsearch","source":"elasticsearch","level":"info","category":"database","user":"elastic","message":"rest elasti`
 
-### [database] Oracle audit trail: STATUS / return code is never read — a failed SYSDBA logon (ORA-01017) is byte-identical to a successful one
+### [database] ~~Oracle audit trail: STATUS / return code is never read — a failed SYSDBA logon (ORA-01017) is byte-identical to a successful one~~  **[FIXED]**
 
 - **Impact:** parseOracleAudit (server/logParsers.ts:3783-3810) computes level solely from the ACTION verb (/DROP|ALTER|GRANT|REVOKE|DELETE/) and never references STATUS or RETURNCODE — grep for STATUS/RETURNCODE inside 3783-3811 returns nothing. Every failed Oracle audit record — failed SYSDBA logons, denied SELECTs on audited tables, failed GRANTs — is emitted as an info-level 'allow'. A password-spray campaign against SYS/SYSTEM is normalized to look exactly like normal successful connects, so any rule keyed on failure count, action=deny, or level>=warn sees nothing.
 - **Should be claimed by:** parseOracleAudit, reading STATUS/RETURNCODE
@@ -45,7 +45,7 @@ A/B control — the SAME event re-shaped with NESTED keys (event.type -> event:{
 STATUS=0    -> {"parserUsed":"oracle","source":"oracle","level":"info","category":"database","user":"SYS","sourceIp":"203.0.113.55","action":"allow","message":"CONNECT"}
 STATUS=1017 -> {"parserUsed":"oracle","source":"oracle","level":"info","category":"database","user":"SYS","sourceIp":"203.0.113.55","action":"allow","me`
 
-### [database] MySQL Enterprise Audit JSON: status read from the wrong key — a failed root login reports status=0/allow; query text, accessed table and client IP are all dropped
+### [database] ~~MySQL Enterprise Audit JSON: status read from the wrong key — a failed root login reports status=0/allow; query text, accessed table and client IP are all dropped~~  **[FIXED]**
 
 - **Impact:** MySQL's audit_log_format=JSON nests the outcome and payload under `connection_data`, `general_data` and `table_access_data`, but parseMySQLAuditJson (server/logParsers.ts:48817) reads `obj.connection?.status || obj.general?.status` (line 48859) and never reads any *_data.query, *_data.table or login.ip. Consequences: (a) every failed MySQL login — including root brute force from an external IP — is emitted as level=info action=allow status=0, identical to a success, so failed-login-threshold rules never fire; (b) the SQL statement is discarded from the normalized event, so data-exfil (INTO OUTFILE) and SQL-injection content rules have nothing to match; (c) the accessed schema/table is discarded; (d) no client IP is set at all, so IP-based correlation and geo/threat-intel enrichment are dead for this source. rawLine is additionally overwritten with JSON.stringify(obj).substring(0,500), truncating longer statements even for raw-text searching.
 - **Should be claimed by:** parseMySQLAuditJson, reading connection_data/general_data/table_access_data and login.ip
@@ -305,7 +305,7 @@ No user, no action, no fields.commandLine, no fields.processName. A second EXECV
 - **Should be claimed by:** parseWebAccessLog (server/logParsers.ts:1677)
 - **Observed:** `parseLogLine -> {"parserUsed":"raw","source":"unknown","level":"info","category":"raw","sourceIp":"203.0.113.44","message":"<whole line>","fields":{...}}  — no action, no user, no port, source/category are unknown/raw. Same for "GET /manager/html HTTP/1.1" 401 -. The identical line with numeric bytes parses correctly: {"parserUsed":"webaccess","source":"webserver","category":"authentication","acti`
 
-### [database] PostgreSQL csvlog: FATAL authentication failures fall through to raw; LOG rows lose the db user and client IP and the statement is spliced with trailing CSV columns
+### [database] ~~PostgreSQL csvlog: FATAL authentication failures fall through to raw; LOG rows lose the db user and client IP and the statement is spliced with trailing CSV columns~~  **[FIXED]**
 
 - **Impact:** No parser in the family CSV-splits PostgreSQL csvlog, which is the standard non-stderr log_destination and the one most managed/hardened deployments use. Failed PG logins (FATAL 28P01) land as source="unknown" category="raw" with no user — so PG brute force is invisible to any rule scoped to category=database or keyed on the account being attacked. Successful statement rows are claimed by parsePostgreSQLAudit (server/logParsers.ts:41423) via a naive /STATEMENT:\s+(.{0,200})/ grab (line 41465) that runs past the closing quote and appends the remaining CSV columns to the statement, while emitting an empty user and no client IP. Note the ordering effect: the stderr form of the same events is claimed earlier by parseDatabaseLog (line 2877, dispatch step 18), so parsePostgreSQLAudit only ever sees the shapes it handles worst.
 - **Should be claimed by:** a csvlog-aware PostgreSQL parser using parseCsvLine on the 23-column layout
@@ -315,7 +315,7 @@ No user, no action, no fields.commandLine, no fields.processName. A second EXECV
 LOG statement row (user_name="appuser", connection_from="10.0.3.14:54321"):
   -> {"parserUsed":"postgresql-audit","source":"postgresql","level":"info","category":"database","action":"allow","messa`
 
-### [database] MongoDB failed authentication drops the targeted account — two different sprayed usernames produce identical events
+### [database] ~~MongoDB failed authentication drops the targeted account — two different sprayed usernames produce identical events~~  **[FIXED]**
 
 - **Impact:** parseMongoDB's audit branch reads `obj.users?.[0]?.user` (server/logParsers.ts:3914), but on a FAILED authenticate MongoDB emits `users: []` — the attempted account is in `param.user`. So every failed Mongo auth normalizes with an empty user and the message degrades to "authenticate on " (param.ns is also absent on auth records). Password spraying against MongoDB is detectable only as an IP-level volume anomaly; per-account lockout/spray rules, and any 'which privileged account was targeted' triage, get nothing. Failure severity itself survives (result!==0 -> warn), so this is a lost-field defect rather than a missed event.
 - **Should be claimed by:** parseMongoDB, falling back to obj.param.user when obj.users is empty

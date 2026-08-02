@@ -736,6 +736,83 @@ const covered = new Set<string>();
   if (bad.length === 0) console.log("  ✓ cloudtrail target/cross-account and guardduty EKS actor preserved");
 }
 
+// ── 2n. Database: a failed logon must differ from a successful one ──────────
+{
+  console.log("\n=== database: auth failures distinguishable, statement preserved ===");
+  // Oracle's STATUS is the return code (0 = success, 1017 = invalid credentials)
+  // and was never read, so a FAILED SYSDBA logon — the highest-privilege account
+  // in the database — was byte-identical to a successful one. MySQL's audit plugin
+  // nests status under connection_data, not connection, so `status` was always
+  // undefined and every record rendered "status=0". MongoDB read users[0], which is
+  // EMPTY on a failed auth (no user was established), so two different sprayed
+  // usernames produced identical events. PostgreSQL csvlog is CSV, not the
+  // "SEVERITY: message" stderr shape, so the gate's colon requirement excluded the
+  // entire format — including every FATAL authentication failure.
+  const bad: string[] = [];
+  const P = (l: string) => { try { return parseLogLine(l) as any; } catch { return null; } };
+  const J = (o: any) => P(JSON.stringify(o));
+
+  const oraBase = "Mon Jul 30 10:00:00 2026 +00:00\nACTION :[7] 'CONNECT'\nDATABASE USER:[3] 'SYS'\n"
+    + "PRIVILEGE :[6] 'SYSDBA'\nCLIENT USER:[6] 'oracle'\n";
+  const oraFail = P(oraBase + "STATUS:[5] '1017'\nCLIENT ADDRESS:[20] '(ADDRESS=(PROTOCOL=tcp)(HOST=203.0.113.9)(PORT=51515))'");
+  const oraOk = P(oraBase + "STATUS:[1] '0'\nCLIENT ADDRESS:[20] '(ADDRESS=(PROTOCOL=tcp)(HOST=203.0.113.9)(PORT=51515))'");
+  if (!oraFail || !oraOk) bad.push("oracle: not claimed");
+  else {
+    if (oraFail.level === oraOk.level && oraFail.action === oraOk.action) bad.push("oracle: SYSDBA failure identical to success");
+    if (!/1017/.test(String(oraFail.message))) bad.push("oracle: the ORA return code is not surfaced");
+    if (!/SYSDBA/.test(String(oraFail.message))) bad.push("oracle: PRIVILEGE dropped");
+  }
+
+  const myFail = J({ timestamp: "2026-07-30 10:00:00", class: "connection", event: "connect",
+    account: { user: "root", host: "203.0.113.9" }, login: { user: "root", ip: "203.0.113.9" },
+    connection_data: { connection_type: "tcp/ip", status: 1045, db: "mysql" } });
+  const myOk = J({ timestamp: "2026-07-30 10:00:00", class: "connection", event: "connect",
+    account: { user: "root", host: "10.0.0.5" }, login: { user: "root", ip: "10.0.0.5" },
+    connection_data: { connection_type: "tcp/ip", status: 0, db: "mysql" } });
+  if (!myFail || !myOk) bad.push("mysql: not claimed");
+  else {
+    if (myFail.level === myOk.level && myFail.action === myOk.action) bad.push("mysql: failed root login identical to success");
+    if (myFail.sourceIp !== "203.0.113.9") bad.push(`mysql: client IP dropped (${myFail.sourceIp})`);
+  }
+
+  const mgA = J({ atype: "authenticate", ts: { $date: "2026-07-30T10:00:00.000Z" },
+    remote: { ip: "203.0.113.9", port: 51515 }, users: [], roles: [],
+    param: { user: "admin", db: "admin", mechanism: "SCRAM-SHA-256" }, result: 18 });
+  const mgB = J({ atype: "authenticate", ts: { $date: "2026-07-30T10:00:01.000Z" },
+    remote: { ip: "203.0.113.9", port: 51516 }, users: [], roles: [],
+    param: { user: "backup", db: "admin", mechanism: "SCRAM-SHA-256" }, result: 18 });
+  if (!mgA || !mgB) bad.push("mongodb: not claimed");
+  else {
+    if (mgA.user === mgB.user) bad.push("mongodb: two different sprayed usernames produce the same user");
+    if (mgA.user !== "admin") bad.push(`mongodb: attempted principal dropped (${mgA.user})`);
+  }
+
+  // Real csvlog: session_id and session_line_num are SEPARATE columns, and the
+  // statement column contains commas and doubled quotes.
+  const pgFatal = P('2026-07-30 10:00:00.123 UTC,"postgres","appdb",4242,"203.0.113.9:51515",65a1b2c3.1092,1,'
+    + '"authentication",2026-07-30 10:00:00 UTC,3/0,0,FATAL,28P01,'
+    + '"password authentication failed for user ""postgres""",,,,,,,,,"psql","client backend",,0');
+  if (!pgFatal) bad.push("postgres csvlog: not claimed");
+  else {
+    if (String(pgFatal.parserUsed) === "raw") bad.push("postgres csvlog: FATAL auth failure falls through to raw");
+    if (pgFatal.user !== "postgres") bad.push(`postgres csvlog: user dropped (${pgFatal.user})`);
+    if (pgFatal.sourceIp !== "203.0.113.9") bad.push(`postgres csvlog: client IP dropped (${pgFatal.sourceIp})`);
+    if (!/28P01/.test(String(pgFatal.message))) bad.push("postgres csvlog: sqlstate dropped");
+  }
+  // The statement is what data-exfil and injection rules match on, and it contains
+  // commas — splitting the row naively corrupts it.
+  const pgStmt = P('2026-07-30 10:00:05.456 UTC,"appuser","appdb",4243,"10.0.0.5:51516",65a1b2c3.1093,2,'
+    + '"idle",2026-07-30 10:00:05 UTC,4/0,0,LOG,00000,'
+    + '"statement: SELECT * FROM customers WHERE ssn = \'\'123-45-6789\'\'",,,,,,,,,"psql","client backend",,0');
+  if (pgStmt && !/SELECT \* FROM customers/.test(String(pgStmt.message))) {
+    bad.push("postgres csvlog: the statement text is lost or corrupted by CSV splitting");
+  }
+
+  ok(bad.length === 0,
+    `database auth failures differ from successes and statements survive${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ oracle / mysql / mongodb / postgres-csvlog keep the outcome and the principal");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");
