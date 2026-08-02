@@ -54,7 +54,7 @@ STATUS=1017 -> {"parserUsed":"oracle","source":"oracle","level":"info","category
 successful connect (connection_data.status=0)
   -> {"parserUsed":"mysql-audit-json",...,"user":"appuser","action":"allow","messag`
 
-### [mail-dlp] Microsoft 365 DLP rule matches (DlpRuleMatch) are hijacked by the CrowdStrike/Defender EDR parser on a bare `IncidentId` key — policy name, sender, recipients, block action and severity are all dropped
+### [mail-dlp] ~~Microsoft 365 DLP rule matches (DlpRuleMatch) are hijacked by the CrowdStrike/Defender EDR parser on a bare `IncidentId` key — policy name, sender, recipients, block action and severity are all dropped~~  **[FIXED]**
 
 - **Impact:** Every Microsoft Purview / Exchange Online DLP rule match is stored as a level-info "edr" event with no user, no action, no policy name and no recipients. Rules that key on DLP policy name, on the outbound recipient domain, or on action=BlockAccess match nothing; the insider who mailed 12 SSNs to two external mailboxes is never attributed (user is undefined, and even the fallback path attributes it to the literal string "DlpAgent", not to insider@contoso.com). The `|| obj.IncidentId` clause at server/logParsers.ts:2728 is the broad gate — parseEDRJson is 5th in the parseJSON chain (defined at :2697) so it wins over parseOffice365 (:3673) and parseMicrosoftPurview (:48016).
 - **Should be claimed by:** parseMicrosoftPurview (server/logParsers.ts:48016) — after fixing its gate to read PolicyDetails[].PolicyName
@@ -66,7 +66,7 @@ successful connect (connection_data.status=0)
 - **Should be claimed by:** parseExchange (server/logParsers.ts:5587), with column-indexed extraction of sender-address (col 20) and recipient-address (col 13, ';'-split)
 - **Observed:** `DELIVER row → {"p":"messagetrace-csv","lvl":"info","user":"<CY4PR12MB1234@namprd12.prod.outlook.com>","msg":"[DELIVER] from: <CY4PR12MB1234@namprd12.prod.outlook.com> to: partner@external-vendor.com;finance@contoso.com"}. FAIL row (same layout, event-id FAIL, sender attacker@evil.zz) → {"p":"messagetrace-csv","lvl":"error","user":"<9911@evil.zz>"}. RECEIVE row (reaches parseExchange) → {"p":"excha`
 
-### [mail-dlp] Mimecast: `status` is never read when `route` is present, so a policy-held or rejected message is byte-identical to a delivered one — and `heldReason` (the DLP policy) is dropped
+### [mail-dlp] ~~Mimecast: `status` is never read when `route` is present, so a policy-held or rejected message is byte-identical to a delivered one — and `heldReason` (the DLP policy) is dropped~~  **[FIXED]**
 
 - **Impact:** server/logParsers.ts:4845 computes level as /reject|held|bounce|block/i.test(obj.route || obj.status || "") and :4847 builds the message from `obj.route || obj.status` — because Mimecast always populates `route` (inbound/outbound), `status` is short-circuited away on every real record. An outbound message held by a Mimecast DLP content-examination policy is indexed as a level-info delivered email with no action field and no trace of the word "held" anywhere, so it sinks below the warn floor that alerting gates on and cannot be distinguished from normal mail flow by any rule. The dedicated parseMimecastJson (:53919), which does set level warn and action deny, is dispatched ~2070 entries later and is unreachable for any record parseMimecast claims.
 - **Should be claimed by:** parseMimecast, fixed to test route AND status independently
@@ -74,7 +74,7 @@ successful connect (connection_data.status=0)
 status:"rejected"  → IDENTICAL output: {"p":"mimecast","lvl":"info",...,"msg":"outbound finance@contoso.com → partner@external-vendor.com subj: ..."}
 status:"delivered" → IDENTICAL`
 
-### [mail-dlp] Proofpoint TAP: malwareScore is never read, so a message TAP blocked as MALWARE is leveled `info`; recipients[] is truncated to element 0 and the attachment filename/SHA256 and threat classification are discarded
+### [mail-dlp] ~~Proofpoint TAP: malwareScore is never read, so a message TAP blocked as MALWARE is leveled `info`; recipients[] is truncated to element 0 and the attachment filename/SHA256 and threat classification are discarded~~  **[FIXED]**
 
 - **Impact:** server/logParsers.ts:3800 sets level from `(obj.spamScore||0) > 50 || (obj.phishScore||0) > 50` — malwareScore and impostorScore are never consulted, so every malware/impostor detection whose spam and phish scores are low (spam=4, phish=46 here) is filed at level info, below the warn floor alerting keys on. :3804 does `user: safeUser(obj.recipient?.[0])`, silently discarding recipients 2..N — the other two targeted users are invisible to any per-user detection, watchlist match or blast-radius query. The attachment SHA256 (the single most pivotable IOC in a TAP record) and the MALWARE classification never leave the parser.
 - **Should be claimed by:** parseProofpoint, extended to read malwareScore/impostorScore, threatsInfoMap[].classification, messageParts[].sha256 and the full recipient[] array

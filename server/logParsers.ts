@@ -2833,10 +2833,18 @@ function parseEDRJson(obj: any): NormalizedLog | null {
   // alertProductName, IncidentId). Also accept the MDE Advanced Hunting
   // telemetry shape (DeviceName + ActionType — DeviceNetworkEvents /
   // DeviceProcessEvents / DeviceFileEvents exports all carry both).
-  if (obj.AlertId || obj.AzureTenantId || obj.MachineId || obj.DeviceId
-      || obj.alertProductName || obj.IncidentId
+  // A bare `IncidentId` is not a Defender marker — Microsoft 365 DLP
+  // (Operation=DlpRuleMatch) carries one too, and this parser sits earlier, so
+  // every DLP rule match was claimed as an EDR alert: policy name, matched rule,
+  // sensitive-information type and count, sender, recipient and subject all
+  // discarded to a raw JSON dump. Require it alongside an actual Defender field,
+  // and never claim a record that names a Purview/DLP operation.
+  const isDlpRecord = typeof obj.Operation === "string" && /^Dlp/i.test(obj.Operation);
+  if (!isDlpRecord && (obj.AlertId || obj.AzureTenantId || obj.MachineId || obj.DeviceId
+      || obj.alertProductName
+      || (obj.IncidentId && (obj.ViolatedRuleName || obj.PolicyName || obj.MachineName || obj.DeviceName || obj.Severity))
       || (obj.Category === "Malware" && (obj.MachineName || obj.DeviceName))
-      || (obj.DeviceName && obj.ActionType)) {
+      || (obj.DeviceName && obj.ActionType))) {
     // Defender/MDE Severity is the enum Informational|Low|Medium|High — NOT a syslog
     // severity. normalizeLevel only special-cases "high" (→warn) and lets Medium/Low fall
     // through to "info", so a Medium EDR alert was tagged identically to a routine info log
@@ -3807,10 +3815,45 @@ function parseOffice365(obj: any): NormalizedLog | null {
   if (!obj.Workload && !obj.Operation && !obj.UserId) return null;
   return {
     timestamp: obj.CreationTime ? new Date(obj.CreationTime) : new Date(),
-    source: `o365-${(obj.Workload || "").toLowerCase()}`, level: obj.ResultStatus === "Failed" ? "warn" : "info",
+    source: `o365-${(obj.Workload || "").toLowerCase()}`,
+    level: obj.ResultStatus === "Failed" ? "warn"
+      : (Array.isArray(obj.PolicyDetails) && obj.PolicyDetails.some((pd: any) =>
+          (Array.isArray(pd?.Rules) ? pd.Rules : []).some((r: any) =>
+            Array.isArray(r?.Actions) && r.Actions.some((a: any) => /block|remove|reject|quarantin/i.test(String(a))))))
+        ? "warn" : "info",
     category: /Exchange|SecurityCompliance/.test(obj.Workload || "") ? "email" :
               /AzureActiveDirectory|SharePoint/.test(obj.Workload || "") ? "authentication" : "cloud",
-    message: `${obj.Operation || ""} by ${obj.UserId || "unknown"}`,
+    // A DlpRuleMatch's payload is entirely inside PolicyDetails: which policy fired,
+    // which rule, what sensitive information was found and how much of it, and what
+    // the service did about it. Emitting only "DlpRuleMatch by user" discarded all
+    // of it, so a BlockAccess on 42 SSNs leaving for a personal mailbox was
+    // indistinguishable from any other audit entry. ExchangeMetaData names the
+    // external recipient — the exfiltration destination.
+    message: (() => {
+      const base = `${obj.Operation || ""} by ${obj.UserId || "unknown"}`;
+      const pol = Array.isArray(obj.PolicyDetails) ? obj.PolicyDetails : [];
+      if (!pol.length) return base;
+      const bits: string[] = [];
+      for (const pd of pol.slice(0, 3)) {
+        if (pd?.PolicyName) bits.push(`policy=${pd.PolicyName}`);
+        for (const rule of (Array.isArray(pd?.Rules) ? pd.Rules.slice(0, 3) : [])) {
+          if (rule?.RuleName) bits.push(`rule=${rule.RuleName}`);
+          if (rule?.Severity) bits.push(`sev=${rule.Severity}`);
+          if (Array.isArray(rule?.Actions) && rule.Actions.length) bits.push(`dlpAction=${rule.Actions.join(",")}`);
+          for (const si of (Array.isArray(rule?.ConditionsMatched?.SensitiveInformation)
+                              ? rule.ConditionsMatched.SensitiveInformation.slice(0, 3) : [])) {
+            if (si?.SensitiveInformationTypeName) {
+              bits.push(`sit=${si.SensitiveInformationTypeName}${si.Count != null ? `(${si.Count})` : ""}`);
+            }
+          }
+        }
+      }
+      const md = obj.ExchangeMetaData;
+      if (md?.From) bits.push(`from=${md.From}`);
+      if (Array.isArray(md?.To) && md.To.length) bits.push(`to=${md.To.slice(0, 5).join(",")}`);
+      if (md?.Subject) bits.push(`subj="${md.Subject}"`);
+      return [base, ...bits].join(" ").substring(0, 600);
+    })(),
     // EOP/Defender email records carry the connecting MTA in SenderIp.
     sourceIp: safeIp(obj.ClientIP || obj.ActorIpAddress || obj.SenderIp),
     user: safeUser(obj.UserId || obj.UserKey || obj.MailboxOwnerUPN || obj.Actor?.[0]?.ID),
@@ -3930,12 +3973,33 @@ function parseMessageTraceCSV(line: string): NormalizedLog | null {
 
 function parseProofpoint(obj: any): NormalizedLog | null {
   if (!obj.spamScore && !obj.phishScore && !obj.threatsInfoMap) return null;
-  const isThret = (obj.spamScore || 0) > 50 || (obj.phishScore || 0) > 50;
+  // malwareScore was never read, so a message TAP blocked as MALWARE (score 100)
+  // was leveled `info` — below the floor threat alerting keys on — while a spammy
+  // newsletter at spam=60 was warn. threatsInfoMap names the classification
+  // directly and was also ignored.
+  const ppMalware = Number(obj.malwareScore ?? 0);
+  const ppThreats = Array.isArray(obj.threatsInfoMap) ? obj.threatsInfoMap : [];
+  const ppClassifications = ppThreats.map((t: any) => String(t?.classification ?? "")).filter(Boolean);
+  const ppBlocked = ppMalware > 50 || ppClassifications.some((c: string) => /malware|phish|impostor/i.test(c));
+  const isThret = ppBlocked || (obj.spamScore || 0) > 50 || (obj.phishScore || 0) > 50;
   return {
     timestamp: obj.messageTime ? new Date(obj.messageTime) : new Date(),
-    source: "proofpoint", level: isThret ? "warn" : "info",
-    category: "email", message: `${obj.subject || ""} from ${obj.sender || ""} spam=${obj.spamScore} phish=${obj.phishScore}`,
-    sourceIp: safeIp(obj.senderIP), user: safeUser(obj.recipient?.[0]),
+    source: "proofpoint", level: ppBlocked ? "error" : isThret ? "warn" : "info",
+    category: "email",
+    // recipient is an ARRAY. Surfacing only element 0 hid every other addressee of
+    // a malicious message, so the blast radius of a phishing wave was invisible.
+    message: [obj.subject || "", `from ${obj.sender || ""}`,
+              Array.isArray(obj.recipient) && obj.recipient.length
+                ? `to ${obj.recipient.slice(0, 10).join(",")}${obj.recipient.length > 10 ? ` +${obj.recipient.length - 10}` : ""}`
+                : "",
+              ppClassifications.length ? `threat=${ppClassifications.join(",")}` : "",
+              ppThreats.map((t: any) => t?.threat).filter(Boolean).length
+                ? `indicator=${ppThreats.map((t: any) => t?.threat).filter(Boolean).slice(0, 3).join(",")}` : "",
+              `malware=${ppMalware}`, `spam=${obj.spamScore ?? 0}`, `phish=${obj.phishScore ?? 0}`,
+              obj.quarantineFolder ? `quarantine=${obj.quarantineFolder}` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(obj.senderIP),
+    action: ppBlocked ? "block" : undefined,
+    user: safeUser(obj.recipient?.[0]),
     rawLine: JSON.stringify(obj), parserUsed: "proofpoint",
   };
 }
@@ -5034,13 +5098,25 @@ function parseMimecast(obj: any): NormalizedLog | null {
   }
   return {
     timestamp: obj.datetime || obj.received ? new Date(obj.datetime || obj.received) : new Date(),
-    source: "mimecast", level: /reject|held|bounce|block/i.test(obj.route || obj.status || "") ? "warn" : "info",
+    // `route` is inbound/outbound — a DIRECTION, not a verdict — and it was tested
+    // FIRST, so `status` was only consulted when route was absent. With route
+    // present (always, on real records) a policy-HELD or REJECTED message was
+    // byte-identical to a delivered one: same level, no action, and the status
+    // absent from the message entirely.
+    source: "mimecast",
+    level: /reject|held|bounce|block|quarantin/i.test(String(obj.status ?? "")) ? "warn"
+      : /reject|held|bounce|block/i.test(String(obj.route ?? "")) ? "warn" : "info",
     category: "email",
-    message: `${obj.route || obj.status || ""} ${obj.senderAddress || ""} → ${obj.recipientAddress || ""} subj: "${obj.subject || ""}"`,
+    message: [obj.route || "", obj.status ? `status=${obj.status}` : "",
+              `${obj.senderAddress || ""} → ${obj.recipientAddress || ""}`,
+              `subj: "${obj.subject || ""}"`,
+              obj.policy ? `policy=${obj.policy}` : ""].filter(Boolean).join(" "),
     // SIEM-feed records use the bare "IP" key for the connecting host and
     // carry the verdict in Act (receipt logs) or Action (policy logs).
     sourceIp: safeIp(obj.senderIP || obj.sourceIP || obj.IP), user: safeUser(obj.senderAddress),
-    action: obj.Act || obj.Action || obj.action,
+    action: obj.Act || obj.Action || obj.action
+      || (/reject|held|bounce|block|quarantin/i.test(String(obj.status ?? "")) ? "block"
+          : obj.status ? "allow" : undefined),
     rawLine: JSON.stringify(obj), parserUsed: "mimecast",
   };
 }

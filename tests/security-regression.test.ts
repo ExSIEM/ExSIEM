@@ -10549,6 +10549,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block pairing each failure against its success");
 }
 
+// ── 674. Mail/DLP: the verdict, the payload and every recipient ─────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // `route` is inbound/outbound — a DIRECTION. Testing it before `status` meant a
+  // policy-HELD message was indistinguishable from a delivered one.
+  ok(/reject\|held\|bounce\|block\|quarantin\/i\.test\(String\(obj\.status \?\? ""\)\)/.test(lp),
+    "logParsers mimecast: the STATUS decides the verdict, not the inbound/outbound route");
+  // malwareScore is the reason TAP exists.
+  ok(/const ppMalware = Number\(obj\.malwareScore \?\? 0\);/.test(lp),
+    "logParsers proofpoint: malwareScore is read — a MALWARE-blocked message must not be info");
+  ok(/obj\.recipient\.slice\(0, 10\)/.test(lp),
+    "…and every recipient is surfaced, not just element 0 (the blast radius of a phishing wave)");
+  // A bare IncidentId is not a Defender marker; M365 DLP carries one too.
+  ok(/const isDlpRecord = typeof obj\.Operation === "string" && \/\^Dlp\/i\.test\(obj\.Operation\);/.test(lp),
+    "logParsers defender: a Purview/DLP record is never claimed as an EDR alert");
+  ok(/obj\.IncidentId && \(obj\.ViolatedRuleName \|\| obj\.PolicyName \|\| obj\.MachineName/.test(lp),
+    "…and a bare IncidentId no longer qualifies a record as Defender");
+  // The DLP payload is entirely inside PolicyDetails.
+  ok(/SensitiveInformationTypeName/.test(lp) && /dlpAction=/.test(lp),
+    "logParsers o365: the DLP policy, rule, enforcement action and sensitive-info type reach the message");
+  ok(/mimecast \/ proofpoint \/ m365-dlp keep verdict and payload; defender keeps its own/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block that also proves a clean message is NOT escalated and Defender keeps its own alerts");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
