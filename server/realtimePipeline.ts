@@ -1128,7 +1128,23 @@ function markGroupFired(ruleId: string, groupValue: string, evtMs: number): void
   groupLastFired.set(key, evtMs);
 }
 
-export { isGroupOnCooldown, markGroupFired };
+/**
+ * Test/diagnostic hook: drop every per-group re-fire cooldown.
+ *
+ * ONLY for harnesses that need a rule to be allowed to fire again immediately —
+ * tools/bench-detect-latency.ts, which measures how long the pipeline takes to
+ * surface an alert and would otherwise be measuring the storm control instead
+ * (the second probe of the same rule/group inside its window is suppressed by
+ * design, so a latency run would collect one sample per rule and time out on the
+ * rest). Never call this from serving code: doing so would let a single noisy
+ * entity generate one alert per event, which is exactly what the cooldown exists
+ * to prevent.
+ */
+function _clearGroupCooldowns(): void {
+  groupLastFired.clear();
+}
+
+export { isGroupOnCooldown, markGroupFired, _clearGroupCooldowns };
 
 // Map a condition field to its security_logs column, with a numeric flag.
 // Fields that aren't real columns (e.g. bytesOut lives in JSONB) return undefined
