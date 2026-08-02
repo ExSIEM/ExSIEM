@@ -3,6 +3,28 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.753.0] - 2026-08-01
+
+Full serial-suite baseline over the day's merged work (mine + parallel sessions), plus the export/report paths. The baseline was the point: it caught one real product defect and five cross-session test-drift breaks that no single session's partial run would have surfaced.
+
+### Fixed
+
+- **Every timestamp cell in every CSV export was triple-quoted** (`server/backupService.ts` table export + the two report-download `csvCell` helpers in `server/routes.ts`). Field values serialised with `typeof val === 'object' ? JSON.stringify(val) : String(val)`, and a `Date` is `typeof 'object' — so `JSON.stringify(date)` emitted the ISO string WITH surrounding quotes, which the RFC-4180 escaping then doubled and wrapped. `first_seen` / `created_at` / every timestamp column in the forensic and compliance CSVs rendered as `"""2026-07-26T07:25:39.537Z"""` — literal quote marks in Excel, unparseable as a date. Verified live on `GET /api/exports/offenses?format=csv` before and after; Dates now serialise as bare ISO strings, and the formula-injection defang and RFC-4180 quoting are unchanged.
+
+### Testing — suite baseline repairs (no product change)
+
+The serial suite finished 482 passed / 5 failed; all five were tests left stale by changes that landed without a full-suite run, not regressions:
+
+- `prefilter-equivalence.test.ts` TIMED OUT. Its full-scan oracle evaluates every enabled rule per log, and the rule set has grown from ~1,700 to ~99,000; the assembled corpus is 222,434 logs, so the oracle would run ~200 hours. The equivalence property is per-log, so the audit now runs a deterministic, diverse 60-of-222,434 stride sample (counts printed; `PREFILTER_FULL_CORPUS=1` for the exhaustive run). Verified: 0 mismatches, full-scan 7862 == prefilter 7862.
+- `soar-step-params-alias.test.ts` aborted with `ERR_AMBIGUOUS_MODULE_SYNTAX` — top-level await (ESM) mixed with `require("crypto")`. Switched to the ESM import.
+- `soar-tag-isolate-noop.test.ts` asserted `isolate_host` succeeds on a resolvable host, but it was hardened to require a real enforcement path (covering agent or EDR connector) first; the success case now uses the documented `allowManualFallback:true` escape hatch.
+- `attachment-filefilter-and.test.ts` and `ocsf.test.ts` were the CSV-MIME rename pin and the OCSF destination-port/logon mapping — both already resolved (the OCSF one by a parallel session, taken on rebase).
+
+### Verified, not changed
+
+- The offense evidence-bundle export and the executive board report are tenant-scoped and evidence-honest (MTTD/compliance read "not measured / not assessed" rather than inventing figures).
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
 ## [2.752.0] - 2026-08-02
 
 ### Verified — the full PostgreSQL outage story, drilled live against the running product

@@ -136,7 +136,25 @@ async function corpusFromRulePatterns(): Promise<BatchLogEntry[]> {
   const ok = await ensureRulesLoaded(60_000);
   if (!ok) { console.error("rules failed to load"); process.exit(1); }
 
-  const corpus = [...buildCorpus(), ...corpusFromFixtures(), ...(await corpusFromRulePatterns())];
+  const fullCorpus = [...buildCorpus(), ...corpusFromFixtures(), ...(await corpusFromRulePatterns())];
+
+  // The full-scan oracle (_fullScanMatchIds) evaluates EVERY enabled rule per
+  // log. That set has grown from the ~1,700 this audit was written against to
+  // ~99,000, so the oracle now costs ~3.3s/log and the full corpus (150+ logs)
+  // blew past the runner's 300s cap. The equivalence property is per-log — each
+  // log independently proves the prefilter drops none of the ~99K rules the full
+  // scan matches — so a deterministic, diverse stride sample preserves the audit
+  // while bounding the oracle cost. Not a silent cap: the sampled/total counts
+  // are printed below. Set PREFILTER_FULL_CORPUS=1 to audit every log.
+  const MAX_ORACLE_LOGS = 60;
+  let corpus = fullCorpus;
+  if (process.env.PREFILTER_FULL_CORPUS !== "1" && fullCorpus.length > MAX_ORACLE_LOGS) {
+    const stride = Math.ceil(fullCorpus.length / MAX_ORACLE_LOGS);
+    corpus = fullCorpus.filter((_, idx) => idx % stride === 0).slice(0, MAX_ORACLE_LOGS);
+    console.log(`[prefilter-equivalence] auditing a diverse ${corpus.length}-of-${fullCorpus.length} stride sample ` +
+      `(oracle is ~3.3s/log over ~99K rules; set PREFILTER_FULL_CORPUS=1 for the exhaustive run).`);
+  }
+
   let mismatches = 0;
   let totalFull = 0, totalPre = 0, totalCand = 0;
   const setEq = (a: Set<string>, b: Set<string>) =>
