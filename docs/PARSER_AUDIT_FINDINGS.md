@@ -7,7 +7,7 @@ at the end. Items are struck through as they ship.
 
 ## HIGH (34)
 
-### [web-proxy] Zscaler NSS web feed loses client IP, URL, threat name and status — the envelope branch shadows the branch that understands web records
+### [web-proxy] ~~Zscaler NSS web feed loses client IP, URL, threat name and status — the envelope branch shadows the branch that understands web records~~  **[FIXED]**
 
 - **Impact:** Every Zscaler web-proxy event arrives with no source IP, no destination, no URL and no threat name. Malware-download blocks, C2 callouts, URL-category violations and threat-name pivots are all blind on what is typically the SIEM's primary web-egress telemetry. Any rule or hunt keyed on sourceIp, destinationIp or the requested URL matches nothing for this source.
 - **Should be claimed by:** parseZscaler flat-record branch (server/logParsers.ts:3529), which already reads ClientIP/url/threatname/login correctly
@@ -23,7 +23,7 @@ at the end. Items are struck through as they ship.
 - **Impact:** Every Envoy/Istio ingress event is actor-less. Per-source-IP brute force, scanner, credential-stuffing and rate rules, geo enrichment, and IP threat-intel matching are all dead for service-mesh ingress. A 403 UAEX (RBAC authorization denial) cannot be attributed to any client, so authorization-failure correlation cannot group by attacker.
 - **Observed:** `parseLogLine -> {"parserUsed":"envoy","source":"envoy","level":"warn","category":"webserver","action":"block","protocol":"http","message":"POST /v1/admin 403","fields":{"httpStatus":403,"httpMethod":"POST","requestUrl":"/v1/admin"}}  — no sourceIp key. Same for the default 404 line: {"parserUsed":"envoy",...,"message":"GET /admin/../../etc/passwd 404"} with no sourceIp.`
 
-### [web-proxy] Squid: proxy denials carry action = the HTTP method, and a denied CONNECT normalizes to action "allow"
+### [web-proxy] ~~Squid: proxy denials carry action = the HTTP method, and a denied CONNECT normalizes to action "allow"~~  **[FIXED]**
 
 - **Impact:** A blocked HTTPS CONNECT to a malicious or policy-denied host is recorded as an allowed action — a block that reads as a success. Any dashboard or rule filtering action=block on the proxy source misses every Squid denial, and action=allow counts denied egress as successful egress. The authenticated proxy user, the main pivot for 'who browsed to the malicious URL', is dropped too.
 - **Observed:** `parseLogLine -> {"parserUsed":"squid","level":"warn","category":"proxy","sourceIp":"10.0.0.55","port":443,"action":"allow","protocol":"http","message":"CONNECT badsite.example.com:443 TCP_DENIED/407"}. A denied GET is indistinguishable from an allowed one: TCP_DENIED/403 GET http://malware.example.com/dropper.exe -> "action":"GET"; TCP_MISS/200 GET http://www.example.com/index.html -> "action":"GE`
@@ -80,18 +80,18 @@ status:"delivered" → IDENTICAL`
 - **Should be claimed by:** parseProofpoint, extended to read malwareScore/impostorScore, threatsInfoMap[].classification, messageParts[].sha256 and the full recipient[] array
 - **Observed:** `parseLogLine → {"p":"proofpoint","lvl":"info","cat":"email","user":"clark@pharmtech.zz","sip":"192.0.2.255","ts":"2026-07-30T21:18:38.000Z","msg":"Please find a totally safe invoice attached. from e99d7ed5580193f36a51f597bc2c0210@evil.zz spam=4 phish=46"} — no `action`, no iocs for the attachment hash, and only 1 of the 3 recipients.`
 
-### [container-k8s] k8s audit: objectRef.subresource is dropped — `kubectl exec` / port-forward / SA token-request normalize identically to an ordinary pod create
+### [container-k8s] ~~k8s audit: objectRef.subresource is dropped — `kubectl exec` / port-forward / SA token-request normalize identically to an ordinary pod create~~  **[FIXED]**
 
 - **Impact:** Every interactive shell into a production pod, every port-forward tunnel to an internal service, and every ServiceAccount token mint is stored as an indistinguishable `create pods` / `create serviceaccounts` event with level=info and action=allow. No detection rule keying on exec/attach/portforward/token can fire, and an analyst reading the message cannot tell an operator shelling into payments apart from the deployment controller creating a pod.
 - **Observed:** `parseLogLine -> {"source":"k8s-audit","level":"info","category":"kubernetes","message":"create pods/payments-0 by system:serviceaccount:dev:ci-deployer code=101","sourceIp":"10.42.11.4","user":"system:serviceaccount:dev:ci-deployer","action":"allow","parserUsed":"k8s-audit"} (no `fields`). The control event -- a plain `create pods` with NO subresource -- normalizes to the byte-identical message "c`
 
-### [container-k8s] k8s audit: objectRef.namespace is dropped entirely; the namespace-aware parseKubeAuditJson is structurally unreachable behind parseK8sAudit
+### [container-k8s] ~~k8s audit: objectRef.namespace is dropped entirely; the namespace-aware parseKubeAuditJson is structurally unreachable behind parseK8sAudit~~  **[FIXED]**
 
 - **Impact:** Namespace is the primary blast-radius and scoping dimension in Kubernetes. `list secrets` in kube-system (cluster-takeover) and `list secrets` in a sandbox namespace (routine) are stored as the same event. Any rule of the form 'secrets read outside namespace X', 'anything in kube-system', or per-namespace baselining has no field to key on, and the richer parser that would have supplied it is dead code.
 - **Should be claimed by:** parseKubeAuditJson (defined 36016, dispatched 56294) — emits ns= and untruncated rawLine
 - **Observed:** `kube-system variant -> {"source":"k8s-audit","message":"list secrets/ by system:serviceaccount:default:build-runner code=200","sourceIp":"10.42.3.88","user":"system:serviceaccount:default:build-runner","action":"allow","parserUsed":"k8s-audit"}. The identical request against namespace `sandbox` produces a byte-identical normalized record (same message, same everything). Note the literal `secrets/``
 
-### [container-k8s] k8s audit: impersonatedUser is never surfaced, and the generic extractor writes the literal character `{` into fields.targetUser
+### [container-k8s] ~~k8s audit: impersonatedUser is never surfaced, and the generic extractor writes the literal character `{` into fields.targetUser~~  **[FIXED]**
 
 - **Impact:** `kubectl --as` impersonation is the standard k8s privilege-escalation primitive (a user with `impersonate` verb assuming a system:masters ServiceAccount). The stored event attributes the action solely to the low-privilege impersonator, so a rule watching for privileged-identity activity sees nothing. Worse, fields.targetUser -- the exact field a rule would key on -- is populated with garbage rather than left empty, so a `targetUser exists` predicate matches with a meaningless value.
 - **Observed:** `parseLogLine -> {"source":"k8s-audit","level":"info","message":"list secrets/ by dev@corp.example code=200","sourceIp":"10.42.9.5","user":"dev@corp.example","action":"allow","parserUsed":"k8s-audit","fields":{"targetUser":"{"}}. The effective identity -- `system:serviceaccount:kube-system:clusterrole-aggregation-controller` carrying `system:masters` -- appears in no field. The only trace is fields`
@@ -126,7 +126,7 @@ The success variant (com.oraclecloud.identityControlPlane.CreateUser, response.s
 
 A/B isolatio`
 
-### [cloud-gcp-oci] GCP Cloud Armor DENY is indistinguishable from ALLOW — parseGCPAuditLog claims LB request logs on bare logName
+### [cloud-gcp-oci] ~~GCP Cloud Armor DENY is indistinguishable from ALLOW — parseGCPAuditLog claims LB request logs on bare logName~~  **[FIXED]**
 
 - **Impact:** The entire Cloud Armor / external HTTPS load-balancer stream loses its verdict and its attacker IP. Every WAF block and every allowed request normalize to message="requests" with sourceIp undefined and action undefined, so no rule can match on deny/block, no brute-force or scanner correlation can group by client IP, no threat-intel enrichment fires on 203.0.113.77, and the requested URL and offending policy are gone. This is the same failure class already confirmed in Azure AD sign-ins: a blocked attack renders identically to normal traffic.
 - **Should be claimed by:** parseGCPCloudArmorJson (server/logParsers.ts:48829, dispatch :57384)
@@ -145,7 +145,7 @@ Both carry NO sourceIp, NO action, NO url, NO policy name — the whole message 
 
 Control, same data with proto moved after the`
 
-### [netflow-ids] Azure NSG flow logs are claimed by parseAzureLog before parseAzureNSGFlowJson — full 5-tuple and the ALLOW/DENY decision are discarded; a denied inbound RDP is byte-identical to an allowed HTTPS flow
+### [netflow-ids] ~~Azure NSG flow logs are claimed by parseAzureLog before parseAzureNSGFlowJson — full 5-tuple and the ALLOW/DENY decision are discarded; a denied inbound RDP is byte-identical to an allowed HTTPS flow~~  **[FIXED]**
 
 - **Impact:** parseAzureLog (logParsers.ts:2468) is dispatched at logParsers.ts:54423; parseAzureNSGFlowJson (logParsers.ts:36758) is dispatched 1900+ lines later at logParsers.ts:56360. parseAzureLog's gate at logParsers.ts:2473-2474 accepts any object whose resourceId matches /^\/subscriptions\/[\w-]+/i (case-insensitive, so Azure's uppercase /SUBSCRIPTIONS/ matches), and every NSG flow-log record carries exactly that resourceId. The specialist that decodes properties.flows[].flows[].flowTuples[] therefore NEVER runs. Result: the entire 5-tuple, the NSG rule name, and the trafficDecision (A/D) field are dropped. Denied inbound RDP/SMB from the internet — the primary reason NSG flow logs are collected — is stored as an info-level event indistinguishable from any allowed flow. This is the exact same defect shape as the already-confirmed SignInLogs case; parseAzureLog already contains a hand-off for _AAD_SIGNIN_CATEGORIES (logParsers.ts:2506) and needs the same for category === "NetworkSecurityGroupFlowEvent".
 - **Should be claimed by:** parseAzureNSGFlowJson (logParsers.ts:36758, dispatched logParsers.ts:56360)
@@ -209,7 +209,7 @@ IOS-config-control         {"p":"cisco","cat":"network","lvl":"warn","src":"10.1
 - **Observed:** `NXOS-authpriv-control      {"p":"cisco","cat":"authentication","lvl":"error","src":"203.0.113.9","act":"fail","msg":"pam_aaa:Authentication failed for user admin from 203.0.113.9 - dcos_sshd[12345]"}   <- no `user`
 NXOS-aaa-login-fail2       {"p":"cisco","cat":"network","lvl":"error","src":"198.51.100.77","act":"fail","msg":"error: PAM: Authentication failure for illegal user oracle from 198.51.10`
 
-### [saas-collab] Salesforce: successful login is normalized as a DENY/warn — success and failure are indistinguishable
+### [saas-collab] ~~Salesforce: successful login is normalized as a DENY/warn — success and failure are indistinguishable~~  **[FIXED]**
 
 - **Impact:** Two-way break. (a) Every successful Salesforce login emits action=block/level=warn, so any "Salesforce failed login" or "brute force" rule fires on 100% of normal logins and gets tuned out. (b) A real credential-stuffing burst is not separable from normal traffic on any field a rule can key on — only the free-text message differs. This is the highest-volume event type in Salesforce Event Monitoring.
 - **Should be claimed by:** parseSalesforce — the status test itself is wrong, not the dispatch
@@ -365,7 +365,7 @@ The C2 domain "c2.evil-domain.ru" is absent from message, iocs, and every field.
 "svc-backup" appears nowhere. Same for the sibling events:
   CreateUser (requestParameters.userName="b`
 
-### [cloud-gcp-oci] GCP Firewall Rules Logging: DENIED and ALLOWED normalize to byte-identical events; disposition and rule name discarded
+### [cloud-gcp-oci] ~~GCP Firewall Rules Logging: DENIED and ALLOWED normalize to byte-identical events; disposition and rule name discarded~~  **[FIXED]**
 
 - **Impact:** GCP firewall DENY events — the primary signal for external scanning, blocked lateral movement, and exfiltration attempts against a VPC — are indistinguishable from permitted traffic. `action` is undefined and level is info for both, so any rule keyed on action=blocked/deny or on a warn-level firewall event is inert across the whole GCP firewall stream. The firewall rule that fired (deny-all-ingress, source_range 0.0.0.0/0) and the targeted VM (bastion-01) are dropped entirely, so an operator cannot tell which control caught the traffic or what it was aimed at. Same shape also degrades genuine VPC Flow Logs (compute.googleapis.com%2Fvpc_flows): protocol and action are lost because the specialist never runs.
 - **Should be claimed by:** parseGCPVPCFlowJson (server/logParsers.ts:36793, dispatch :56364)
@@ -424,7 +424,7 @@ Same for OneDrive: {"parser":"office365","src":"o365-onedrive","lvl":"info","cat
 action, user, comm, scontext/tcontext are ALL absent. The byte-identical record with a `node=` prefix (remote audispd forwarding) escapes the auditd gate and reaches the right parser:
 ### avc-denied`
 
-### [linux-unix] auditd `user` is a raw numeric UID, and the 4294967295 UNSET sentinel is stored as a literal username
+### [linux-unix] ~~auditd `user` is a raw numeric UID, and the 4294967295 UNSET sentinel is stored as a literal username~~  **[FIXED]**
 
 - **Impact:** server/logParsers.ts:1188 — `user: safeUser(fields.acct || fields.uid || fields.auid)`. safeUser's _USER_PLACEHOLDER list (line 233) covers "-", "n/a", "unknown", "?" but NOT 4294967295, so the sentinel passes straight through. Two consequences: (1) every auditd SYSCALL / USER_CMD / ADD_USER / SERVICE_STOP record identifies the actor as "0" or "1000" rather than root/alice, so `user=root` rules, user pivots, watchlist matches and UEBA entity resolution never join auditd process telemetry to the same account seen in auth.log (which correctly yields user="root"); (2) a phantom user entity literally named "4294967295" is created and baselined — and it appears on exactly the records that matter, e.g. this `op=remove_rule` CONFIG_CHANGE, which is audit-rule deletion (anti-forensics, T1562.006) performed by a non-login process. That is the auditd equivalent of the "N/A user" bug the safeUser docblock was written to prevent.
 - **Observed:** `### config_change-rule-removed :: {"p":"auditd","cat":"audit","lvl":"info","user":"4294967295","action":"remove_rule:1"}
@@ -433,7 +433,7 @@ action, user, comm, scontext/tcontext are ALL absent. The byte-identical record 
 ### user_cmd-sudo         :: {"p":"auditd","cat":"audit",...,"user":"1000"}
 ### add_user           `
 
-### [linux-unix] auditd SYSCALL: success=no is indistinguishable from success=yes, the audit rule `key=` is dropped, and non-exec syscalls are mislabelled action="exec:..."
+### [linux-unix] ~~auditd SYSCALL: success=no is indistinguishable from success=yes, the audit rule `key=` is dropped, and non-exec syscalls are mislabelled action="exec:..."~~  **[FIXED]**
 
 - **Impact:** server/logParsers.ts:1172-1174 — `action = op ? ... : isExec && fields.exe ? \`exec:${fields.exe}\` : undefined`, where isExec is `/EXECVE|SYSCALL|PROCTITLE/`. Every SYSCALL record therefore gets action="exec:<exe>" regardless of which syscall fired, so a denied read of /etc/shadow is reported as a process execution of /usr/bin/cat. `success=` is never read, so the failure/success distinction is lost entirely and both level out at "info". Most costly is the dropped `key=`: the audit-rule key is the name of the detection the site deliberately armed (CIS-benchmark and Neo23x0 auditd rulesets are keyed — 'shadow_access', 'privileged_exec', 'T1053_cron', ...) and is the canonical field auditd content is written against. With no key, no success and a fabricated exec action, the auditd file-watch and privileged-command rulesets have nothing to key on and quietly return zero results.
 - **Observed:** `### syscall-open-FAILED  :: {"p":"auditd","cat":"process","lvl":"info","user":"1000","action":"exec:/usr/bin/cat"}

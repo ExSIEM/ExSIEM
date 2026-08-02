@@ -10443,6 +10443,31 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block pairing each BLOCK against its ALLOW and requiring them to differ");
 }
 
+// ── 671. Shadowed specialists must be reachable and keep their payload ──────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // objectRef.subresource is what separates a routine API call from the dangerous
+  // one: `kubectl exec` is verb=create on pods/EXEC, a token mint is
+  // serviceaccounts/TOKEN. Dropping it made both byte-identical to a pod create.
+  ok(/const sub = obj\.objectRef\?\.subresource;/.test(lp),
+    "logParsers k8s: objectRef.subresource reaches the message and the action");
+  ok(/const imp = obj\.impersonatedUser\?\.username;/.test(lp),
+    "logParsers k8s: impersonatedUser is surfaced — a call authorised as system:masters must not show only the human");
+  // Zscaler's feeds share the envelope but NOT the key names inside it.
+  ok(/e\.ClientIP \|\| e\.clientpublicIP/.test(lp),
+    "logParsers zscaler: the NSS envelope branch reads the WEB feed's key names, not only the firewall's");
+  // NSG flow records carry resourceId + category, so parseAzureLog claimed them.
+  ok(/const nsg = parseAzureNSGFlowJson\(obj\);/.test(lp),
+    "logParsers azure: NSG flow records are handed to the flow parser, not swallowed by the generic Azure path");
+  // Azure Monitor ships diagnostics inside {"records":[…]}.
+  ok(/Array\.isArray\(obj\.records\) && obj\.records\.length === 1/.test(lp),
+    "logParsers: the single-record Azure Monitor envelope is unwrapped");
+  ok(/a multi-record blob is genuinely N/.test(read("server/logParsers.ts")),
+    "…and the multi-record case is left to the ingest path rather than silently taking records[0]");
+  ok(/k8s-audit \/ zscaler-web \/ azure-nsg reach their own parser/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving each specialist runs and keeps its payload");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

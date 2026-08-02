@@ -2533,6 +2533,14 @@ function parseAzureLog(obj: any): NormalizedLog | null {
     const signIn = parseAzureADSignIn(obj);
     if (signIn) return signIn;
   }
+  // Same shadowing shape: an NSG flow record carries resourceId + category, so this
+  // parser claimed it and emitted an EMPTY message with no addresses, no ports and
+  // no ALLOW/DENY decision — the entire content of a flow log. parseAzureNSGFlowJson
+  // decodes the flowTuples CSV properly but sits later in the file.
+  if (String(obj.category ?? "") === "NetworkSecurityGroupFlowEvent" || obj.nsgName || obj.nsg_name) {
+    const nsg = parseAzureNSGFlowJson(obj);
+    if (nsg) return nsg;
+  }
 
   return {
     timestamp: obj.time ? new Date(obj.time) : new Date(),
@@ -3575,24 +3583,39 @@ function parseDuo(obj: any): NormalizedLog | null {
 
 function parseZscaler(obj: any): NormalizedLog | null {
   // Zscaler NSS feed JSON wrapper: {"sourcetype":"zscalernss-fw","event":{...}}.
-  // The firewall (-fw) / web (-web) / dns (-dns) feeds all use this envelope
-  // with lowercase keys inside `event` (csip/cdip/csport/cdport/proto/action).
+  // The feeds share the ENVELOPE but NOT the key names inside `event`: the
+  // firewall feed uses csip/cdip/csport/cdport/nwapp/rulelabel, while the WEB feed
+  // uses ClientIP/serverip/url/threatname/urlcategory/status. This branch read only
+  // the firewall names and returned unconditionally, so every web record — the
+  // primary web-egress telemetry in most deployments — came out with no client IP,
+  // no destination, no URL and no threat name, and a message that was a skeleton of
+  // empty separators ("Blocked  : → : rule="). The flat branch below already reads
+  // the web names correctly but was unreachable for enveloped records. Read both
+  // key families here instead of guessing which feed sent the record.
   if (typeof obj.sourcetype === "string" && obj.sourcetype.startsWith("zscalernss") && obj.event && typeof obj.event === "object") {
     const e = obj.event;
-    const isBlock = /block|drop|deny/i.test(e.action || "");
+    const act = e.action || e.reqaction || e.resaction || "";
+    const isBlock = /block|drop|deny/i.test(act);
+    const src = e.csip || e.ssip || e.ClientIP || e.clientpublicIP || e.clt_sip;
+    const dst = e.cdip || e.sdip || e.serverip || e.srv_dip;
+    const target = e.url || e.hostname || e.dns_req || e.nwapp || e.nwsvc || "";
     return {
       timestamp: e.datetime ? new Date(e.datetime) : new Date(),
       source: "zscaler",
       level: isBlock ? "warn" : "info",
       category: obj.sourcetype.includes("-fw") ? "firewall"
               : obj.sourcetype.includes("-dns") ? "dns" : "proxy",
-      message: `${e.action || ""} ${e.nwapp || e.nwsvc || ""} ${e.csip || ""}:${e.csport || ""} → ${e.cdip || e.sdip || ""}:${e.cdport || e.sdport || ""} rule=${e.rulelabel || ""}`,
-      sourceIp: safeIp(e.csip || e.ssip),
-      destinationIp: safeIp(e.cdip || e.sdip),
+      message: [act, target, e.threatname || "", e.urlcategory || "",
+                src ? `${src}${e.csport ? ":" + e.csport : ""}` : "",
+                dst ? `→ ${dst}${e.cdport || e.sdport ? ":" + (e.cdport || e.sdport) : ""}` : "",
+                e.status ? `status=${e.status}` : "",
+                e.rulelabel ? `rule=${e.rulelabel}` : ""].filter(Boolean).join(" ").trim(),
+      sourceIp: safeIp(src),
+      destinationIp: safeIp(dst),
       port: safePort(e.cdport || e.sdport),
       protocol: safeProto(e.proto),
-      user: safeUser(e.user || e.login),
-      action: e.action,
+      user: safeUser(e.user || e.login || e.deviceowner),
+      action: act || undefined,
       rawLine: JSON.stringify(obj), parserUsed: "zscaler",
     };
   }
@@ -53251,15 +53274,41 @@ function parseK8sAudit(obj: any): NormalizedLog | null {
   if (!obj?.verb || !obj?.user?.username) return null;
   const isFailure = obj.responseStatus?.code >= 400;
   const resource = obj.objectRef?.resource || "";
+  // objectRef.subresource is what separates a routine API call from the dangerous
+  // one. `kubectl exec` into a pod is verb=create on pods/EXEC, port-forward is
+  // pods/PORTFORWARD, and a ServiceAccount token mint is serviceaccounts/TOKEN —
+  // all of which came out as a plain "create pods/web-0", byte-identical to
+  // creating a pod. Dropping it makes the highest-signal Kubernetes detections
+  // (interactive shell into a production container, token theft) unwritable.
+  const sub = obj.objectRef?.subresource;
+  const ns = obj.objectRef?.namespace;
+  // Impersonation is a privilege-escalation primitive: the request is AUTHORISED as
+  // impersonatedUser, not as user. Surfacing only `user` showed jdoe@corp.com
+  // reading a kube-system secret and hid that the read was performed as
+  // system:masters. Both principals must be visible, and the event must be
+  // attributable to the human who initiated it.
+  const imp = obj.impersonatedUser?.username;
+  const impGroups = Array.isArray(obj.impersonatedUser?.groups) ? obj.impersonatedUser.groups : [];
+  // A shell into a container, a token mint, or any impersonated call is worth more
+  // than info even when it succeeds — success is exactly the interesting case.
+  const sensitive = /^(?:exec|attach|portforward|proxy|token)$/i.test(String(sub ?? ""))
+    || !!imp;
   return {
     timestamp: obj.requestReceivedTimestamp ? new Date(obj.requestReceivedTimestamp) : new Date(),
     source: "k8s-audit",
-    level: isFailure ? "warn" : "info",
+    level: isFailure ? "warn" : sensitive ? "warn" : "info",
     category: "kubernetes",
-    message: `${obj.verb} ${resource}/${obj.objectRef?.name || ""} by ${obj.user?.username} code=${obj.responseStatus?.code || ""}`,
+    message: [`${obj.verb} ${resource}${sub ? "/" + sub : ""}/${obj.objectRef?.name || ""}`,
+              ns ? `ns=${ns}` : "",
+              `by ${obj.user?.username}`,
+              imp ? `impersonating=${imp}` : "",
+              impGroups.length ? `impersonatedGroups=${impGroups.join(",")}` : "",
+              `code=${obj.responseStatus?.code || ""}`].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.sourceIPs?.[0]),
+    // Keep the ORIGINATING principal on `user` — that is who to hold accountable —
+    // with the impersonated identity in the message rather than overwriting it.
     user: safeUser(obj.user?.username),
-    action: isFailure ? "deny" : "allow",
+    action: isFailure ? "deny" : sub ? `${obj.verb}:${sub}` : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "k8s-audit",
   };
@@ -54485,7 +54534,18 @@ function parseJSON(line: string): NormalizedLog | null {
   }
   try {
     let obj = JSON.parse(candidate);
-    if (Array.isArray(obj)) {
+    // Azure Monitor diagnostic settings ship every log inside {"records":[…]}, and
+  // nothing unwrapped it, so NSG flow logs / Key Vault audit / App Gateway WAF and
+  // the rest all fell through to the generic handler with their content intact but
+  // unread. Unwrap only the SINGLE-record case: a multi-record blob is genuinely N
+  // events and taking records[0] would silently discard the rest, which is worse
+  // than leaving it to the generic path. Splitting a multi-record blob into N events
+  // needs the ingest path, not a one-line-in/one-event-out parser.
+  if (obj && !Array.isArray(obj) && Array.isArray(obj.records) && obj.records.length === 1
+      && obj.records[0] && typeof obj.records[0] === "object") {
+    obj = obj.records[0];
+  }
+  if (Array.isArray(obj)) {
       if (obj.length === 0 || typeof obj[0] !== "object") return null;
       obj = obj[0];
     }
