@@ -5016,6 +5016,30 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTechniqueIds: ["T1090.003"],
   },
   {
+    name: "TLS Certificate Verification Failure",
+    description: "A TLS peer presented a certificate that failed verification (untrusted issuer, self-signed chain, bad path). Repeated failures can indicate an in-path interception device, an injected root CA, or C2 infrastructure using throwaway certificates.",
+    ruleType: "pattern_match",
+    conditions: [
+      // The common wordings across stacks: OpenSSL/squid ("certificate verify
+      // failed", "unable to get local issuer"), generic proxies ("certificate
+      // verification failed"), Java ("PKIX path building failed"), Go ("x509:
+      // certificate signed by unknown authority"), Windows Schannel
+      // (CERT_E_UNTRUSTEDROOT), and the self-signed-chain case.
+      { field: "message", operator: "regex", value: "(?i)(certificate verif(y|ication) fail|unable to get (local )?issuer cert|self[- ]signed certificate in certificate chain|PKIX path building failed|unable to find valid certification path|x509: certificate signed by unknown authority|CERT_E_UNTRUSTEDROOT|certificate is not trusted)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    // Medium, not high: a single failure is routine in networks with
+    // misconfigured internal services. The signal is the pattern (many
+    // failures, or one on a path that normally succeeds), which the analyst
+    // triages — a critical severity here would train them to ignore it.
+    outputSeverity: "medium",
+    outputCategory: "Defense Evasion",
+    alertTitle: "TLS Certificate Verification Failure",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1553.004"],
+  },
+  {
     name: "SSL/TLS Certificate Pinning Bypass Attempt",
     description: "Detects attempts to bypass SSL/TLS certificate pinning in mobile or desktop applications to intercept encrypted traffic.",
     ruleType: "pattern_match",

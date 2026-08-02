@@ -4169,7 +4169,15 @@ function parseSysmon(line: string): NormalizedLog | null {
   const xField = (key: string): string | undefined => {
     const xml = new RegExp(`<Data\\s+Name=["']${key}["']>([^<]*)<\\/Data>`, "i").exec(line);
     if (xml) return xml[1];
-    const txt = new RegExp(`\\b${key}[:\\s]+([^<\\r\\n]+?)(?=\\s+\\w+[:\\s]|$)`, "i").exec(line);
+    // Terminator: the NEXT `Key:` token (word + colon + whitespace), not any bare
+    // word. The old lookahead `\s+\w+[:\s]` accepted a plain word followed by a
+    // SPACE as a field boundary, so `CommandLine: sc.exe stop WinDefend` was cut
+    // at " stop " and the extracted command became just "sc.exe" — every rule
+    // matching the service-stop text could then never fire. (`powershell.exe
+    // Set-MpPreference …` survived only because hyphens and `$` are not \w — the
+    // bug hit exactly the plain-word commands and spared the exotic ones.) Text-
+    // form Sysmon keys are always `Word:` + space, so require the colon.
+    const txt = new RegExp(`\\b${key}[:\\s]+([^<\\r\\n]+?)(?=\\s+\\w+:\\s|$)`, "i").exec(line);
     if (txt) return txt[1].trim();
     return undefined;
   };
