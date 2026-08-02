@@ -117,6 +117,15 @@ const SCENARIOS: Scenario[] = [
   { technique: "T1553.004", desc: "TLS certificate verification failure", line: "<14>Jul  2 15:04:00 proxy01 squid: sslhandshake: peer certificate verify failed: unable to get local issuer certificate depth=1 CN=evil-ca" },
   { technique: "T1048.003", desc: "Bulk FTP upload of database dump", line: '<14>Jul  2 15:05:00 ftp01 vsftpd: [attacker] OK UPLOAD: Client "203.0.113.7", "/backup/customers.sql.gz", 8891234567 bytes, 12.4Mbyte/sec' },
   { technique: "T1552.001", desc: "AWS key committed to git repository", line: "<14>Jul  2 15:06:00 git01 gitlab: push to refs/heads/main by jsmith commit 8ab12f added .env containing AKIAIOSFODNN7EXAMPLE" },
+  // ── Batch 7: defense-evasion / data-access rules proved dead by the audit ───
+  { technique: "T1562.001", desc: "Defender service stopped via sc.exe", line: "<13>Jul  2 16:00:00 WIN01 Sysmon: Process Create: CommandLine: sc.exe stop WinDefend" },
+  { technique: "T1562.004", desc: "Windows firewall disabled (modern netsh)", line: "<13>Jul  2 16:01:00 WIN01 Sysmon: Process Create: CommandLine: netsh advfirewall set allprofiles state off" },
+  { technique: "T1562.001", desc: "auditd stopped (systemd wording)", line: "<85>Jul  2 16:02:00 web01 systemd[1]: Stopping Security Auditing Service... auditd.service: Deactivated successfully." },
+  { technique: "T1190", desc: "Path traversal to /etc/passwd (no extension)", line: '<14>Jul  2 16:03:00 web01 nginx: 203.0.113.7 - - [02/Jul/2026:16:03:00 +0000] "GET /../../../../etc/passwd HTTP/1.1" 404 162' },
+  { technique: "T1562.007", desc: "Security group opened to 0.0.0.0/0", line: '{"eventVersion":"1.08","eventSource":"ec2.amazonaws.com","eventName":"AuthorizeSecurityGroupIngress","requestParameters":{"cidrIp":"0.0.0.0/0","fromPort":22,"toPort":22}}' },
+  { technique: "T1213", desc: "Bulk PHI query against patient records", line: "<14>Jul  2 16:04:00 db01 mysqld: Query SELECT * FROM patient_records WHERE 1=1 rows_sent=48213 user=svc_report@10.0.0.9" },
+  { technique: "T1213", desc: "Bulk cardholder data export", line: "<14>Jul  2 16:05:00 db01 mysqld: Query SELECT pan, cvv FROM payments LIMIT 100000 rows_sent=100000 user=app@10.0.0.55" },
+  { technique: "T1562.001", desc: "Privileged session recording terminated", line: "<14>Jul  2 16:06:00 psm01 CyberArk: PSM session recording terminated by user admin for session 88213 reason=manual_stop" },
   { technique: "T1499", desc: "Application DoS / resource exhaustion", line: "<11>Jul  2 12:07:00 app01 kernel: TCP: out of memory -- consider tuning tcp_mem; possible SYN flooding on port 443. Sending cookies." },
 
   { technique: "T1556", desc: "VPN brute force / repeated auth failure", line: "<38>Jul  2 11:23:00 vpn01 openvpn: AUTH_FAILED user=contractor from 203.0.113.7:44210 reason=bad_password" },
@@ -164,7 +173,7 @@ const SCENARIOS: Scenario[] = [
 
   // Gate: this is a protection floor. Ratchet it up as coverage improves; never
   // let it fall. A SIEM that misses most of these is not protecting anyone.
-  const FLOOR = Number(process.env.EFFICACY_FLOOR ?? "82");
+  const FLOOR = Number(process.env.EFFICACY_FLOOR ?? "90");
   if (detected.length < FLOOR) {
     console.error(`\n❌ Detection efficacy ${detected.length}/${SCENARIOS.length} is below the required floor of ${FLOOR}`);
     process.exit(1);
