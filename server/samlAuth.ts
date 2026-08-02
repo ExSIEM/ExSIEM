@@ -6,7 +6,7 @@ import passport from "passport";
 import { db } from "./db";
 import { users } from "@shared/schema";
 import { eq } from "drizzle-orm";
-import { randomUUID } from "crypto";
+import { randomUUID, createHash } from "crypto";
 import { createChildLogger } from "./logger";
 import { claimOnce } from "./authReplayGuard";
 
@@ -59,8 +59,35 @@ function extractAssertionId(profile: any): string | undefined {
   } catch { return undefined; }
 }
 
-export function registerSamlStrategy() {
-  if (!isSamlEnabled()) { log.info("SAML not configured — skipping"); return; }
+/**
+ * Register a SAML passport strategy.
+ *
+ * Called with no arguments this is exactly the historical behaviour: the
+ * process-wide `SAML_*` env config registered under the passport name "saml".
+ * That path is unchanged, so an existing deployment behaves identically.
+ *
+ * Called WITH `opts` it registers a PER-TENANT strategy (name `saml:<tenantId>`)
+ * from a DB-backed config, which is what lets one deployment serve several
+ * customers' IdPs. The verify callback below — assertion-replay rejection, the
+ * refusal to auto-link a SAML identity onto a pre-existing password account, the
+ * deactivated-account check — is deliberately SHARED rather than duplicated:
+ * that logic IS the security of this login path, and a second copy is a second
+ * thing to forget to patch. Only the transport options and email claim vary.
+ */
+export function registerSamlStrategy(opts?: {
+  /** passport strategy name; defaults to "saml" (the env-config strategy). */
+  name?: string;
+  /** Per-tenant strategy options (from ssoConfig.toSamlStrategyOptions). */
+  config?: Record<string, unknown>;
+  /** Assertion attribute holding the email; defaults to SAML_EMAIL_CLAIM. */
+  emailClaim?: string;
+}) {
+  const strategyName = opts?.name ?? "saml";
+  const emailClaim = opts?.emailClaim || SAML_EMAIL_CLAIM;
+  // The env guard applies ONLY to the env strategy. A tenant strategy is
+  // validated by ssoConfig before it reaches here, and gating it on SAML_ENABLED
+  // would make per-tenant SSO silently require the global env switch as well.
+  if (!opts?.config && !isSamlEnabled()) { log.info("SAML not configured — skipping"); return; }
 
   const strategy = new SamlStrategy(
     {
@@ -76,6 +103,8 @@ export function registerSamlStrategy() {
       // can't be replayed within its validity window. "ifPresent" keeps
       // IdP-initiated (unsolicited) logins working, which have no InResponseTo.
       validateInResponseTo: "ifPresent" as any,
+      // Spread LAST so a tenant config overrides every env default above.
+      ...(opts?.config ?? {}),
     },
     async (profile: any, done: any) => {
       try {
@@ -87,7 +116,7 @@ export function registerSamlStrategy() {
           return done(new Error("SAML assertion already used"));
         }
 
-        const email = profile[SAML_EMAIL_CLAIM] || profile.email || profile.nameID;
+        const email = profile[emailClaim] || profile.email || profile.nameID;
         if (!email) return done(new Error("No email in SAML assertion"));
 
         // Upsert user
@@ -170,7 +199,7 @@ export function registerSamlStrategy() {
           log.warn("SAML assertion replay rejected (idp-initiated path)", { assertionId });
           return done(new Error("SAML assertion already used"));
         }
-        const email = profile[SAML_EMAIL_CLAIM] || profile.email || profile.nameID;
+        const email = profile[emailClaim] || profile.email || profile.nameID;
         if (!email) return done(new Error("No email in SAML assertion"));
         const existing = await db.select().from(users).where(eq(users.email, email)).limit(1);
         if (existing.length > 0) {
@@ -193,8 +222,53 @@ export function registerSamlStrategy() {
     }
   );
 
-  passport.use("saml", strategy);
-  log.info("SAML strategy registered", { entryPoint: SAML_ENTRY_POINT });
+  passport.use(strategyName, strategy);
+  // Do not log a TENANT strategy's entry point next to its name — the pair
+  // discloses which customer federates with which IdP. The env strategy is
+  // deployment-wide and already public in the SP metadata, so it stays as-is.
+  if (opts?.config) log.info("SAML strategy registered", { strategy: strategyName });
+  else log.info("SAML strategy registered", { entryPoint: SAML_ENTRY_POINT });
+}
+
+// ── Per-tenant strategy registry ─────────────────────────────────────────────
+//
+// passport.use() is a process-wide registry, so a tenant strategy is registered
+// once and reused. We fingerprint the config that produced it: when an operator
+// edits their IdP the fingerprint changes and the strategy is rebuilt, otherwise
+// a changed entryPoint or rotated certificate would keep authenticating against
+// the OLD IdP until the process restarted.
+const _tenantSamlFingerprints = new Map<string, string>();
+
+/** Stable, non-secret fingerprint of the options that shape a strategy. */
+function samlConfigFingerprint(config: Record<string, unknown>): string {
+  // Hash rather than store: these options include the SP private key, and the
+  // registry would otherwise hold plaintext key material in memory for the life
+  // of the process purely to answer "did this change?".
+  return createHash("sha256").update(JSON.stringify(
+    Object.keys(config).sort().map((k) => [k, config[k]]),
+  )).digest("hex");
+}
+
+/** passport strategy name for a tenant's SAML config. */
+export function tenantSamlStrategyName(tenantId: string): string {
+  return `saml:${tenantId}`;
+}
+
+/**
+ * Ensure a passport strategy exists for this tenant's SAML config, rebuilding it
+ * if the config changed. Returns the strategy name to authenticate with.
+ */
+export function ensureTenantSamlStrategy(
+  tenantId: string,
+  config: Record<string, unknown>,
+  emailClaim?: string,
+): string {
+  const name = tenantSamlStrategyName(tenantId);
+  const fp = samlConfigFingerprint({ ...config, __emailClaim: emailClaim ?? "" });
+  if (_tenantSamlFingerprints.get(name) === fp) return name;
+  registerSamlStrategy({ name, config, emailClaim });
+  _tenantSamlFingerprints.set(name, fp);
+  return name;
 }
 
 export function getSamlMetadata(): string {

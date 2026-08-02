@@ -25,3 +25,8 @@ logs/*
 *.log
 # Scratch scan runners created in repo root for playwright node_modules resolution
 /_*.mjs
+
+# Runtime state written by the file tailer (inode/offset registry). Machine-
+# local and rewritten on every poll — tracking it produces spurious diffs and
+# merge conflicts, and on a real deployment it would leak watched paths.
+.exsiem-state/

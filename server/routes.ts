@@ -130,7 +130,8 @@ import { toOcsf, fromOcsf, isOcsfEvent, OCSF_VERSION } from './ocsf';
 import { otlpLogsToEntries, countOtlpLogRecords, otlpMetricsToEntries, countOtlpMetricDataPoints, otlpTracesToEntries, countOtlpSpans, detectCollectorDistro, attrsToObject } from './otlpIngest';
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from './otlpProtobuf';
 import { startOtlpGrpcServer } from './otlpGrpc';
-import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig } from './samlAuth';
+import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig, ensureTenantSamlStrategy } from './samlAuth';
+import { resolveSsoForRequest, toSamlStrategyOptions, samlClaim, getPublicSsoStatus } from './ssoConfig';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules, correlationRules } from '@shared/schema';
 import { updateAgentConfigSchema, updateAgentHealthPolicySchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS } from '@shared/schema';
@@ -2516,11 +2517,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.use("/api/sso-configs", createSsoConfigRouter({
     isAuthenticated, enforceTenantIsolation, requireAdmin, apiLimiter,
   }));
-  // Mounted at /api, NOT /api/detection-coverage: this router's own paths already
-  // begin with /detection-coverage/... (telemetry, data-source, rules/:id/test).
-  // Mounting it under the same prefix produced /api/detection-coverage/detection-
-  // coverage/telemetry and left every documented path 404ing.
-  app.use("/api", apiLimiter, detectionCoverageRouter);
+  // detectionCoverageRouter's own paths already begin with /detection-coverage/…
+  // (telemetry, data-source, rules/:id/test), so it cannot be mounted under that
+  // same prefix — that produced /api/detection-coverage/detection-coverage/… and
+  // 404'd everything. But it ALSO does a blanket `router.use(isAuthenticated)`,
+  // so mounting it bare at "/api" put a session-auth gate in front of EVERY /api
+  // route registered after this line — including the machine endpoints that
+  // authenticate by TOKEN inside their own handler and must never require a
+  // session: /api/logs/ingest (every agent and log shipper), /api/hec/*, and the
+  // pre-auth SAML login routes. That took down HTTP ingest with a bare
+  // {"message":"Unauthorized"} in place of the route's own token error.
+  // Forward only this router's own path prefix so its blanket auth stays scoped
+  // to it, and everything else continues down the stack untouched.
+  app.use("/api", (req, res, next) => {
+    if (!req.path.startsWith("/detection-coverage")) return next();
+    return apiLimiter(req, res, () => detectionCoverageRouter(req, res, next));
+  });
   registerAiHarnessRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter, requireAdmin);
   registerAttackChainRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerDataExportRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
@@ -13725,16 +13737,101 @@ Be specific, actionable, and concise. Use security terminology.`;
   // Register SAML strategy on startup
   registerSamlStrategy();
 
+  /**
+   * Resolve WHICH passport strategy authenticates this request.
+   *
+   * Returns the strategy name, or an error the caller must honour. Design rules,
+   * in priority order, because this is the authentication boundary:
+   *
+   *  1. **No DB config anywhere ⇒ byte-identical legacy behaviour.** The env
+   *     `SAML_*` strategy named "saml" is used exactly as before. An existing
+   *     deployment cannot change behaviour by upgrading.
+   *  2. **A degraded resolution FAILS CLOSED.** `resolveSsoForRequest` sets
+   *     `degraded` when a host hint was supplied but the lookup ERRORED — so the
+   *     tenant is the default by fallback, not by evidence. Authenticating then
+   *     would federate one customer's login against ANOTHER tenant's IdP. A 503
+   *     is the only safe answer; a transient DB blip must not silently re-point
+   *     an SSO login.
+   *  3. **A tenant DB config wins over env** for that tenant, and is registered
+   *     lazily under `saml:<tenantId>` with a fingerprint so an edited IdP or a
+   *     rotated certificate takes effect without a restart.
+   */
+  async function resolveSamlStrategy(req: any): Promise<{ name: string; tenantId: string } | { error: { status: number; message: string } }> {
+    // Hint precedence: an explicit ?tenant= (an operator-shared login link or the
+    // IdP's RelayState) beats the Host header, which beats nothing.
+    const hint = (typeof req.query?.tenant === "string" && req.query.tenant) || req.hostname || "";
+    let resolution: Awaited<ReturnType<typeof resolveSsoForRequest>>;
+    try {
+      resolution = await resolveSsoForRequest(hint);
+    } catch (e: any) {
+      routeLog.error(`SAML tenant resolution failed: ${e?.message ?? String(e)}`);
+      return { error: { status: 503, message: "SSO is temporarily unavailable" } };
+    }
+    if (resolution.degraded) {
+      // Rule 2 above. Deliberately does NOT fall through to the env strategy.
+      routeLog.warn(`SAML resolution degraded for hint "${hint}" — refusing to authenticate against a fallback tenant`);
+      return { error: { status: 503, message: "SSO is temporarily unavailable" } };
+    }
+    const cfg = resolution.saml;
+    if (!cfg) {
+      // Nothing configured for this tenant and no env fallback either.
+      return { error: { status: 503, message: "SAML SSO is not configured" } };
+    }
+    if (cfg.source === "env") {
+      // Rule 1: the historical strategy, unchanged.
+      if (!isSamlEnabled()) return { error: { status: 503, message: "SAML SSO is not configured" } };
+      return { name: "saml", tenantId: resolution.tenantId };
+    }
+    try {
+      const name = ensureTenantSamlStrategy(
+        resolution.tenantId,
+        toSamlStrategyOptions(cfg),
+        samlClaim(cfg, "email"),
+      );
+      return { name, tenantId: resolution.tenantId };
+    } catch (e: any) {
+      // A stored config that cannot build a strategy (unparseable cert, missing
+      // entry point) must fail closed rather than silently degrade to env.
+      routeLog.error(`SAML strategy build failed for tenant ${resolution.tenantId}: ${e?.message ?? String(e)}`);
+      return { error: { status: 503, message: "SSO is not usable for this tenant — check the IdP configuration" } };
+    }
+  }
+
+  /**
+   * GET /api/auth/sso/providers — which SSO providers apply to this request.
+   *
+   * PRE-AUTH by necessity: the login page has to render the right buttons before
+   * anyone is signed in. It therefore returns `getPublicSsoStatus()` and NEVER
+   * the raw `resolveSsoForRequest()` resolution — that object carries the OIDC
+   * client secret and the SP private key in plaintext, and publishing it on an
+   * unauthenticated route would hand every tenant's IdP credentials to the
+   * internet. getPublicSsoStatus exists precisely to project the safe subset
+   * (protocol, display name, login URL); do not "simplify" this to the resolver.
+   */
+  app.get("/api/auth/sso/providers", authLimiter, async (req, res) => {
+    try {
+      const hint = (typeof req.query?.tenant === "string" && req.query.tenant) || req.hostname || "";
+      res.json(await getPublicSsoStatus(hint));
+    } catch (e: any) {
+      routeLog.warn(`SSO provider discovery failed: ${e?.message ?? String(e)}`);
+      // Degrade to "no SSO" rather than 500 — the login page must still render
+      // its native form when the SSO lookup is unavailable.
+      res.json({ providers: [], degraded: true });
+    }
+  });
+
   // GET /api/auth/saml — redirect to IdP
-  app.get("/api/auth/saml", authLimiter, (req, res, next) => {
-    if (!isSamlEnabled()) return res.status(503).json({ message: "SAML SSO is not configured" });
-    passport.authenticate("saml")(req, res, next);
+  app.get("/api/auth/saml", authLimiter, async (req, res, next) => {
+    const r = await resolveSamlStrategy(req);
+    if ("error" in r) return res.status(r.error.status).json({ message: r.error.message });
+    passport.authenticate(r.name)(req, res, next);
   });
 
   // POST /api/auth/saml/callback — handle IdP assertion
-  app.post("/api/auth/saml/callback", authLimiter, (req: any, res, next) => {
-    if (!isSamlEnabled()) return res.status(503).json({ message: "SAML SSO is not configured" });
-    passport.authenticate("saml", (err: any, user: any) => {
+  app.post("/api/auth/saml/callback", authLimiter, async (req: any, res, next) => {
+    const resolved = await resolveSamlStrategy(req);
+    if ("error" in resolved) return res.status(resolved.error.status).json({ message: resolved.error.message });
+    passport.authenticate(resolved.name, (err: any, user: any) => {
       if (err || !user) {
         routeLog.error(`SAML authentication failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         // Record the failure in the login-event / anti-abuse pipeline (SAML logins
