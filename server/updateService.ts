@@ -2,7 +2,7 @@ import type { Express } from "express";
 import { EventEmitter } from "events";
 import { spawn } from "child_process";
 import { clusterCidrAllows } from "./lib/ssrfGuard";
-import { clusterFetch, clusterScheme, enforceClusterTransport, type ClusterResponse } from "./lib/clusterTls";
+import { clusterFetch, clusterScheme, enforceClusterTransport, enforceClusterTlsOnly, clusterMtlsSatisfied, type ClusterResponse } from "./lib/clusterTls";
 import { timingSafeEqual } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
@@ -565,7 +565,13 @@ export function registerUpdateRoutes(app: Express): void {
 
   // ── POST /api/system/update ────────────────────────────────────────────────
   // Auth: isAuthenticated OR valid x-cluster-key
-  app.post("/api/system/update", apiLimiter, enforceClusterTransport, async (req: any, res) => {
+  // Transport: TLS is enforced here for BOTH auth paths, but the mTLS client-cert
+  // leg is applied below only to the cluster-key (node-to-node) branch. Using the
+  // full enforceClusterTransport as middleware rejected browsers outright under the
+  // installer's default EXSIEM_CLUSTER_MTLS=true — they carry no cluster client
+  // cert — so an authenticated admin got 403 and the Update Center could never
+  // trigger a local update.
+  app.post("/api/system/update", apiLimiter, enforceClusterTlsOnly, async (req: any, res) => {
     // Auth check: cluster key OR session
     const clusterKey = process.env.CLUSTER_KEY;
     const providedKey = req.headers["x-cluster-key"] as string | undefined;
@@ -579,7 +585,26 @@ export function registerUpdateRoutes(app: Express): void {
     const b = clusterKey ? Buffer.from(clusterKey) : null;
     const hasValidClusterKey = !!a && !!b && a.length === b.length && timingSafeEqual(a, b);
 
-    if (!hasValidClusterKey) {
+    if (hasValidClusterKey) {
+      // Node-to-node path keeps the FULL mTLS requirement: a peer authenticating
+      // with the shared cluster key must also prove its identity with a client
+      // certificate chaining to the pinned cluster CA. Only the browser-admin path
+      // below is exempt, and it substitutes an authenticated admin session.
+      if (!clusterMtlsSatisfied(req)) {
+        log.warn(`Cluster-key update refused (mTLS): ${req.method} ${req.path} from ${req.ip}`);
+        return res.status(403).json({ error: "Mutual TLS required: a valid cluster client certificate must be presented." });
+      }
+    } else {
+      // Browser-admin path. This endpoint triggers a system update — effectively
+      // remote code execution — and it no longer sits behind the mTLS client-cert
+      // check (that gates the node path above), so re-assert the CSRF guard the
+      // codebase uses on its other high-value routes. SameSite=lax already blocks
+      // cross-site POST cookie attachment; Sec-Fetch-Site is an un-spoofable second
+      // signal from the browser. A non-browser client sends no such header, which is
+      // why this lives on the session branch only.
+      if (req.get?.("sec-fetch-site") === "cross-site") {
+        return res.status(403).json({ error: "Cross-site request refused" });
+      }
       // Fall through to session auth — require admin or superadmin role
       const isAuth = await new Promise<boolean>((resolve) => {
         isAuthenticated(req, res, () => resolve(true));
