@@ -3,6 +3,31 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.775.0] - 2026-08-03
+
+### A text parser could claim a vendor's JSON ahead of the parser written for it
+
+A text/syslog parser's gate is usually a vendor-name substring — and a vendor's own **JSON** satisfies that just as well as its syslog. So whenever a `{`-leading line reaches the text chain, those parsers claim it *ahead* of the `*Json` parser written for it, and emit the raw blob or an all-empty template as the message. Observed directly: `parseAkeylessVaultSyslog` and `parseDigitalShadowsSyslog` each intercepted their own vendor's JSON record.
+
+A shared `_isJsonDoc` guard now covers all **1,936** parsers that take a raw line and never parse JSON themselves. **`{` only** — `[` is *not* a usable marker: Apache error, ModSecurity, Envoy access, Elasticsearch and WebSphere logs all open with a bracketed timestamp, and guarding on it sent ten corpus lines to the raw fallback, which is how that was caught.
+
+Scoped honestly: `parseJSON` still short-circuits every `{`-leading line at dispatch step 1, so **this changes nothing observable today**. It is defence-in-depth, and it is the prerequisite for lifting that short-circuit — which is what would make 800 shadowed parsers reachable.
+
+### The same round reverses an earlier verdict
+
+Two rounds ago the reroute that lifts that short-circuit was **rejected**, because all five hand-written realistic vendor records came out *worse* than the generic normalizer. With the text-parser guard in place, **four of the five are now better**: CyberArk PTA, Centrify, Akeyless, HashiCorp Boundary and Digital Shadows all reach their own `*Json` parser, with the correct vendor source and category, the message preserved, and Boundary and Digital Shadows extracting a user the generic path missed.
+
+```
+before guard   akeyless  → parseAkeylessVaultSyslog   msg={"product":"Akeyless","akeyless_event":…   ← raw blob
+after  guard   akeyless  → parseAkeylessVaultJson     msg=Static secret retrieved
+```
+
+**The blocker was never that the shadowed parsers are bad — it was that text parsers were intercepting them.**
+
+The fifth still mis-attributed: CyberArk PTA was claimed by `parseRecordedFutureDigitalJson` on a bare `risk_score`, filing a privileged-access alert as threat intel. That gate is fixed here — the same class as the seventeen tightened last round — but it proves the class is **not exhausted** among the 801, so the reroute is still not shipped. A detector for the rest (flag any bare-truthiness gate key sharing no token with the parser's own vendor name) returns **293 candidates with a high false-positive rate** — `aws_kms_audit_event`, `xrayTrace` and `webaclId` are distinctive but score as generic — which is too noisy to act on. The corpus cannot settle it either: 2,767 lines route byte-identically under the reroute, but the corpus is survivorship-biased on exactly this question. Recorded in `docs/PARSER_AUDIT_FINDINGS.md`: **the next step is a better distinctiveness detector, not another hand-written record.**
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **1,898 passed / 0 failed** (on the merged tree) · parser-universe 34/34 with the ratchet holding at 2,378 · parser-corpus 2,767/0 · parser-completeness 195/195 · health, affinity, microsoft-parsers, redos, count-consistency green. Throughput unchanged (a single `charCodeAt` per parser entry). New behavioural block **3a** enumerates every raw-line text parser and requires the guard in each, and asserts three bracketed-timestamp text logs still parse; source invariant **#690** pins the guard, the `[` exclusion with its measured consequence, and the recorded-future gate.
+
 ## [2.774.0] - 2026-08-03
 
 ### Verified — the analyst INVESTIGATION path (ingest → search → retrieve)
