@@ -3851,8 +3851,14 @@ export const securityAuditEvents = pgTable("security_audit_events", {
 export const auditCheckpoints = pgTable("audit_checkpoints", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   seq: bigint("seq", { mode: "number" }).notNull(),
+  // Range bounds are COMPOSITE (timestamp, id) — matching the (created_at, id)
+  // ordering. A bare timestamp bound let a row sharing the boundary microsecond
+  // fall inside the verified range while never being sealed: a false tamper
+  // alarm on a clean trail, and a permanently unprotected row.
   fromCreatedAt: timestamp("from_created_at").notNull(),
+  fromId: varchar("from_id").notNull(),
   toCreatedAt: timestamp("to_created_at").notNull(),
+  toId: varchar("to_id").notNull(),
   rowCount: integer("row_count").notNull(),
   chainRoot: text("chain_root").notNull(),
   prevHash: text("prev_hash").notNull(),

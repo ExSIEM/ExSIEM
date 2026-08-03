@@ -27,7 +27,9 @@
  * WHAT IT DOES NOT COVER, stated plainly: rows written since the last checkpoint
  * are not yet sealed and can still be altered undetectably. That window is
  * inherent to out-of-band sealing (AWS CloudTrail digest files have the same
- * property) and is bounded by AUDIT_SEAL_INTERVAL_MS. Sealing is deliberately
+ * property) and is bounded by AUDIT_SEAL_INTERVAL_MS + AUDIT_SEAL_SETTLE_MS —
+ * the settle lag widens it deliberately, because sealing right up to "now" is
+ * unsound (see SETTLE_MS). Sealing is deliberately
  * NOT done per-insert: that would serialize every audit write across all workers
  * and nodes, putting a lock on the very path that records security events.
  *
@@ -54,6 +56,29 @@ const SEAL_INTERVAL_MS = Math.max(
   60_000,
   parseInt(process.env.AUDIT_SEAL_INTERVAL_MS ?? "300000", 10) || 300_000,
 );
+/**
+ * Settle lag. Only rows at least this old are sealed.
+ *
+ * Without it, sealing up to "now" is unsound. Row order is (created_at, id), and
+ * ids are random UUIDs — so a row inserted a moment LATER that ties the boundary
+ * microsecond sorts EARLIER roughly half the time and lands INSIDE an already-
+ * sealed range. Verification then finds more rows than the checkpoint sealed and
+ * reports tampering on a completely honest trail. A tamper alarm that cries wolf
+ * is worse than none: it trains the operator to ignore the one that matters.
+ *
+ * With the lag, every sealed range is closed to new arrivals: an ordinary
+ * NOW()-stamped write is milliseconds old and cannot fall into a window that
+ * ended a minute ago. A row that DOES appear inside a sealed range is therefore
+ * genuinely back-dated — which is tampering, and is exactly what we want caught.
+ *
+ * The cost is that the unsealed tail is at least this long. That is the same
+ * trade every out-of-band sealing scheme makes.
+ */
+const SETTLE_MS = Math.max(
+  0,
+  parseInt(process.env.AUDIT_SEAL_SETTLE_MS ?? "60000", 10) || 60_000,
+);
+
 /** Rows sealed per checkpoint. Bounds memory and keeps a checkpoint verifiable
  *  in one pass without holding the whole table. */
 const MAX_ROWS_PER_CHECKPOINT = Math.max(
@@ -117,11 +142,17 @@ export function chainRoot(rows: Record<string, any>[]): string {
 
 /** The bytes a checkpoint signature commits to. */
 function checkpointPayload(c: {
-  seq: number | string; from_created_at: string; to_created_at: string;
+  seq: number | string; from_created_at: string; from_id: string;
+  to_created_at: string; to_id: string;
   row_count: number; chain_root: string; prev_hash: string;
 }): string {
+  // v2 binds the range IDS as well as the timestamps. v1 signed timestamps only,
+  // which is what let a tying row drift in and out of a sealed range; the version
+  // string is part of the signed bytes so a v1 signature can never be replayed as
+  // a v2 one.
   return [
-    "EXSIEM-AUDIT-CHECKPOINT-v1", String(c.seq), c.from_created_at, c.to_created_at,
+    "EXSIEM-AUDIT-CHECKPOINT-v2", String(c.seq),
+    c.from_created_at, c.from_id, c.to_created_at, c.to_id,
     String(c.row_count), c.chain_root, c.prev_hash,
   ].join("\x1f");
 }
@@ -139,7 +170,7 @@ export async function sealAuditLog(): Promise<{ seq: number; rowCount: number; c
   sealing = true;
   try {
     const lastRes: any = await db.execute(sql`
-      SELECT seq, to_char(to_created_at, ${TS_FMT}) AS to_txt, signature
+      SELECT seq, to_char(to_created_at, ${TS_FMT}) AS to_txt, to_id, signature
       FROM audit_checkpoints ORDER BY seq DESC LIMIT 1
     `);
     const last = (lastRes.rows ?? lastRes)[0];
@@ -147,14 +178,23 @@ export async function sealAuditLog(): Promise<{ seq: number; rowCount: number; c
     const prevHash = last ? sha256(String(last.signature)) : GENESIS;
     // Strictly after the previous watermark, so no row is sealed twice and none
     // is skipped. Ties on created_at are broken by id, matching the read order.
+    // Resume on the COMPOSITE key. Two rows can share a created_at (concurrent
+    // workers collide on the microsecond), so a bare `created_at > to` skipped a
+    // tying row forever — leaving unsealed exactly the row that made verification
+    // complain. Row-value comparison matches the ORDER BY exactly.
     const since = last ? String(last.to_txt) : "1970-01-01T00:00:00.000000";
+    const sinceId = last ? String(last.to_id) : "";
 
     const rowsRes: any = await db.execute(sql`
       SELECT id, to_char(created_at, ${TS_FMT}) AS created_at_txt,
              event_type, severity, source, description, details,
              user_id, tenant_id, ip_address, user_agent, resource_type, resource_id, outcome
       FROM security_audit_events
-      WHERE created_at > ${since}::timestamp
+      WHERE (created_at, id) > (${since}::timestamp, ${sinceId}::varchar)
+        -- LOCALTIMESTAMP, not NOW(): created_at is a plain timestamp (no tz)
+        -- written by DEFAULT NOW(), so both sides must sit on the same clock
+        -- basis or the lag silently becomes a timezone offset.
+        AND created_at <= LOCALTIMESTAMP - (${SETTLE_MS} * INTERVAL '1 millisecond')
       ORDER BY created_at ASC, id ASC
       LIMIT ${MAX_ROWS_PER_CHECKPOINT}
     `);
@@ -163,15 +203,18 @@ export async function sealAuditLog(): Promise<{ seq: number; rowCount: number; c
 
     const root = chainRoot(rows);
     const from = String(rows[0].created_at_txt);
+    const fromId = String(rows[0].id);
     const to = String(rows[rows.length - 1].created_at_txt);
+    const toId = String(rows[rows.length - 1].id);
     const signature = hmac(checkpointPayload({
-      seq: nextSeq, from_created_at: from, to_created_at: to,
+      seq: nextSeq, from_created_at: from, from_id: fromId,
+      to_created_at: to, to_id: toId,
       row_count: rows.length, chain_root: root, prev_hash: prevHash,
     }));
 
     await db.execute(sql`
-      INSERT INTO audit_checkpoints (seq, from_created_at, to_created_at, row_count, chain_root, prev_hash, signature)
-      VALUES (${nextSeq}, ${from}::timestamp, ${to}::timestamp, ${rows.length}, ${root}, ${prevHash}, ${signature})
+      INSERT INTO audit_checkpoints (seq, from_created_at, from_id, to_created_at, to_id, row_count, chain_root, prev_hash, signature)
+      VALUES (${nextSeq}, ${from}::timestamp, ${fromId}, ${to}::timestamp, ${toId}, ${rows.length}, ${root}, ${prevHash}, ${signature})
     `);
     log.info(`Sealed audit checkpoint #${nextSeq}: ${rows.length} events (${from} → ${to})`);
     return { seq: nextSeq, rowCount: rows.length, chainRoot: root };
@@ -203,8 +246,8 @@ export async function verifyAuditLog(): Promise<AuditVerification> {
   if (!SIGN_KEY) return out;
 
   const cpRes: any = await db.execute(sql`
-    SELECT seq, to_char(from_created_at, ${TS_FMT}) AS from_txt,
-           to_char(to_created_at, ${TS_FMT}) AS to_txt,
+    SELECT seq, to_char(from_created_at, ${TS_FMT}) AS from_txt, from_id,
+           to_char(to_created_at, ${TS_FMT}) AS to_txt, to_id,
            row_count, chain_root, prev_hash, signature
     FROM audit_checkpoints ORDER BY seq ASC
   `);
@@ -216,14 +259,16 @@ export async function verifyAuditLog(): Promise<AuditVerification> {
   for (const c of checkpoints) {
     const seq = Number(c.seq);
     const from = String(c.from_txt);
+    const fromId = String(c.from_id);
     const to = String(c.to_txt);
+    const toId = String(c.to_id);
     const fail = (reason: string) => { out.ok = false; out.failures.push({ seq, reason }); };
 
     // 1. The signature. Checked FIRST and independently: without the key an
     //    attacker cannot produce this, so a valid signature is what makes the
     //    remaining comparisons meaningful rather than self-consistent forgery.
     const expectedSig = hmac(checkpointPayload({
-      seq, from_created_at: from, to_created_at: to,
+      seq, from_created_at: from, from_id: fromId, to_created_at: to, to_id: toId,
       row_count: Number(c.row_count), chain_root: String(c.chain_root), prev_hash: String(c.prev_hash),
     }));
     const a = Buffer.from(expectedSig);
@@ -246,7 +291,8 @@ export async function verifyAuditLog(): Promise<AuditVerification> {
              event_type, severity, source, description, details,
              user_id, tenant_id, ip_address, user_agent, resource_type, resource_id, outcome
       FROM security_audit_events
-      WHERE created_at >= ${from}::timestamp AND created_at <= ${to}::timestamp
+      WHERE (created_at, id) >= (${from}::timestamp, ${fromId}::varchar)
+        AND (created_at, id) <= (${to}::timestamp, ${toId}::varchar)
       ORDER BY created_at ASC, id ASC
     `);
     const rows: any[] = rowsRes.rows ?? rowsRes;
