@@ -1304,6 +1304,17 @@ const PAYLOAD_FIELD_PATHS: Record<string, string[]> = {
   rule_name: ["rule.name"],
   cloud_provider: ["cloud.provider"],
   cloud_account: ["cloud.account.id"],
+  // Ports. A port-scan rule counts DISTINCT destination ports (uniqueField:"port")
+  // — with no path here every candidate resolved to "" and the distinct count was
+  // 0, so the rule could never reach its threshold no matter how wide the sweep.
+  // The hot-path normalizer maps parseLogLine's `port` → dst_port → destination.port.
+  cve: ["vulnerability.id"],
+  vulnerability_id: ["vulnerability.id"],
+  port: ["destination.port", "source.port"],
+  dst_port: ["destination.port"],
+  destination_port: ["destination.port"],
+  src_port: ["source.port"],
+  source_port: ["source.port"],
 };
 
 function getByPath(obj: any, path: string): unknown {
@@ -1316,8 +1327,58 @@ function getByPath(obj: any, path: string): unknown {
   return cur;
 }
 
+// Only a scalar can be an entity key. An object/array reaching String() yields
+// "[object Object]" — which is WORSE than "" here: every entry collapses into one
+// bogus group, so a distinct-count rule reads 1 instead of N and a grouped rule
+// lumps unrelated hosts together. Reject non-scalars outright.
+function scalarKey(v: unknown): string {
+  if (v == null) return "";
+  const t = typeof v;
+  if (t === "string") return v as string;
+  if (t === "number") return Number.isFinite(v as number) ? String(v) : "";
+  if (t === "boolean" || t === "bigint") return String(v);
+  return "";
+}
+
+// Vendor attributes with no first-class ECS home (object_key, patient_id,
+// repository, document_id, …) are harvested into normalizedPayload.labels by
+// normalizeParsedLine's residual k=v sweep, keyed by the VENDOR's spelling. Rules
+// counting distinct such entities resolved to "" for every candidate, so the
+// distinct count was 0 and they could never fire. Match the label key loosely —
+// vendors disagree on case and separators (PatientID / patient_id / patient-id) —
+// by folding both sides to alphanumerics.
+const _foldKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+const LABEL_SCAN_MAX = 256; // the harvest caps at 24; push-API callers are bounded here
+
+function resolveFromLabels(np: any, field: string, mapped: string): string {
+  const labels = np?.labels;
+  if (!labels || typeof labels !== "object") return "";
+  // Exact own-property hit first (the common case, no scan).
+  for (const k of [field, mapped]) {
+    const v = ownGet(labels as Record<string, unknown>, k);
+    const s = scalarKey(v);
+    if (s !== "") return s;
+  }
+  const want = _foldKey(field);
+  const wantMapped = _foldKey(mapped);
+  if (!want) return "";
+  let n = 0;
+  for (const k of Object.keys(labels)) {
+    if (++n > LABEL_SCAN_MAX) break;
+    const fk = _foldKey(k);
+    if (fk !== want && fk !== wantMapped) continue;
+    const s = scalarKey((labels as any)[k]);
+    if (s !== "") return s;
+  }
+  return "";
+}
+
 // Resolve a logical field to a concrete string on an entry: real column (via the
-// alias map) → normalizedPayload ECS path → rawPayload flat key. "" when absent.
+// alias map) → normalizedPayload ECS path → rawPayload flat key → ECS labels.
+// "" when absent, which makes the caller FAIL CLOSED (no fire) rather than count
+// tenant-wide. Ordering is most-authoritative-first, so a vendor label can never
+// shadow a first-class value — an attacker who gets `user=spoofed` into a log line
+// must not be able to redirect the grouping of a real `user` column.
 function resolveEntryField(entry: any, field: string): string {
   if (!entry || !field) return "";
   const mapped = normalizeGroupByField(field) ?? field;
@@ -1327,18 +1388,22 @@ function resolveEntryField(entry: any, field: string): string {
   }
   const np = entry.normalizedPayload;
   for (const path of (ownGet(PAYLOAD_FIELD_PATHS, field) ?? ownGet(PAYLOAD_FIELD_PATHS, mapped) ?? [])) {
-    const v = getByPath(np, path);
-    if (v != null && v !== "") return String(v);
+    const s = scalarKey(getByPath(np, path));
+    if (s !== "") return s;
   }
   const rp = entry.rawPayload;
   if (rp && typeof rp === "object") {
     const snake = field.replace(/([A-Z])/g, "_$1").toLowerCase();
     for (const k of [field, mapped, snake]) {
-      const v = (rp as any)[k];
-      if (v != null && v !== "") return String(v);
+      // Own-property only: a bare rp[k] walks Object.prototype, so a rule authored
+      // with groupBy/uniqueField "constructor" (or "toString"/"valueOf") resolved to
+      // the INHERITED function and stringified it into a group key — collapsing
+      // every event of the tenant into one bogus group.
+      const s = scalarKey(ownGet(rp as Record<string, unknown>, k));
+      if (s !== "") return s;
     }
   }
-  return "";
+  return resolveFromLabels(np, field, mapped);
 }
 
 // Case-folded group/threshold key. Threshold rules count "N events sharing an entity"

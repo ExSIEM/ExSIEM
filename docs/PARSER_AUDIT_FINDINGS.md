@@ -473,3 +473,69 @@ WHAT REPRODUCES: The claim's exact lines do fall
 
 REPRODUCED: parseGuardDuty (server/logParsers.ts:4129) c
 - saas-collab: Google Drive external ACL grant is claimed by parseGoogleWorkspace; parseGoogleDrive is unreachable and the shared doc, the visibility change and the external recipient are dropped — Reproduced the exact output, but the claim's causal thesis and its "expected" are both refuted by execut
+
+---
+
+## Post-audit round — over-broad gates on universal field names (2026-08-03)
+
+The 58 findings above are all fixed. This section records what the NEXT sweep
+found, and one structural question closed with a measurement rather than an
+opinion.
+
+### [attribution] ~~Seventeen parser gates rested on a bare truthiness test on a universally-named field~~  **[FIXED]**
+
+- **Impact:** A gate of the form `if (!obj.policy_name && !obj.x) return null;`
+  reduces to "claim any JSON that carries policy_name". Two were reachable and
+  provably wrong: a real **Microsoft Defender for Cloud Apps** mass-download alert
+  (`{policy_name:"Mass download by a single user", app_id, appName, alertType,
+  user, severity}`) was labelled **Trellix DLP** with MCAS's own fields dropped,
+  and a real **Trellix DLP** incident (`{event_type:"dlp_incident", source_user,
+  file_name, content_type, destination_type}`) was labelled **Symantec DLP**,
+  emitting `[SymantecDLP] policy=… incident= user=`. Fifteen more were latent
+  behind the JSON short-circuit: `itemName` (Akeyless), `alert_id` (Arbor,
+  Digital Shadows, Orca), `requestId` (AWS API Gateway), `policy_name`
+  (BeyondTrust EPM, Defender for Cloud Apps, PingIdentity), `session_id`
+  (Centrify, Exabeam, HashiCorp Boundary), `policyName` (CyberArk EPM), and
+  `rule` (Falco audit, Falco B210, Sysdig Falco workload).
+- **Fixed by:** each universally-named key now requires a product-specific
+  companion field. Invariant **#686**, universe block **2y**.
+
+### [structural] The JSON short-circuit shadows 800 parsers — MEASURED, and deliberately NOT changed
+
+- **Finding:** `parseJSON` runs hundreds of vendor-specific branches and then ends
+  in an unconditional generic fallback that returns a value for any valid JSON,
+  so dispatch step 1 short-circuits every `{`-leading line. **800 parsers**
+  dispatched further down `parseLogLineInternal` take a string and `JSON.parse`
+  it internally, making all 800 dead code for the only input shape they can
+  receive. Confirmed with realistic vendor records for CyberArk PTA, Centrify
+  Privilege Service, Akeyless Vault, HashiCorp Boundary and Digital Shadows —
+  every one reached the generic fallback.
+- **The fix was built and measured, then reverted.** Deferring the generic result
+  so the rest of the chain gets its turn: routing over the 2,767-line corpus was
+  **byte-identical**, the 8,332-input adversarial battery showed 0 throws, and the
+  cost fell only on unrecognised JSON (the corpus path was unaffected). But on
+  the five realistic records, **all five came out WORSE than the generic
+  normalizer**: Centrify and Boundary lost the user entirely and emitted an
+  all-empty message; Akeyless, CyberArk PTA and Digital Shadows replaced a clean
+  summary with the raw JSON blob. The shadowed parsers are low-quality stubs that
+  read fields the real records do not have.
+- **Conclusion:** the shadowing is real, but rerouting into it would be a
+  regression dressed as a fix. The remedy is to raise those parsers' extraction
+  quality first, then reroute. Recorded at the dispatch site so it is not
+  re-litigated from intuition. **Open.**
+
+### [quality] ~853 parsers share `message: obj.message || obj.msg || obj.description || ""`
+
+- Any of them that claims a record without one of those three top-level keys
+  emits an **empty message**. Confirmed three times independently this session
+  (`parseNetflowB169Json`, `parseTraceeB167Json`, `parseVeeamExtJson`), each fixed
+  as a one-off. The systemic form — no parser may claim a line and emit an empty
+  message — is the natural next round. **Open.**
+
+### [ordering] `*Syslog` parsers claim `{`-leading JSON documents
+
+- `parseAkeylessVaultSyslog`, `parseCentrifyPrivilegeSyslog` and
+  `parseDigitalShadowsSyslog` each claimed a JSON record ahead of their own
+  `*Json` sibling, emitting the raw blob as the message. Vendor attribution is
+  correct, extraction is not. Only observable once the JSON short-circuit is
+  lifted, so it is blocked behind the structural item above. **Open.**

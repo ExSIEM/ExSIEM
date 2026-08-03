@@ -11066,6 +11066,93 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block that also proves the Exchange Online message-trace CSV still routes to its own parser");
 }
 
+// ── 686. No parser gate may rest on a universal field name alone ────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // The two that were reachable and provably mis-attributing.
+  ok(/const trellixUser = obj\?\.source_user \?\? obj\?\.SourceUser;/.test(lp)
+     && /&& !\(policyName && \(obj\?\.trellix \|\| obj\?\.mcafee \|\| obj\?\.epo_event/.test(lp),
+    "logParsers trellix-dlp: policy_name and a bare `user` no longer qualify on their own");
+  ok(/labelled Trellix DLP, with MCAS's own fields/.test(raw),
+    "…so a Defender for Cloud Apps alert is not attributed to Trellix");
+  ok(/&& !\(obj\?\.policy_name && \(obj\?\.incident_id \|\| obj\?\.detection_server/.test(lp),
+    "logParsers symantec-dlp: policy_name + a blocked action — the shape of EVERY DLP product — no longer qualifies");
+  ok(/claimed a real Trellix DLP incident/.test(raw),
+    "…so a Trellix incident is not attributed to Symantec");
+  // The fifteen latent ones. Each must now require a second, product-specific key.
+  const PAIRS: [string, RegExp][] = [
+    ["akeyless",        /!\(obj\.itemName && \(obj\.itemType \|\| obj\.akeylessUser/],
+    ["arbor",           /!\(obj\.alert_id && \(obj\.alert_class \|\| obj\.alert_type/],
+    ["aws api gateway", /!\(obj\.requestId && \(obj\.stage \|\| obj\.httpMethod/],
+    ["beyondtrust epm", /!\(obj\.policy_name && \(obj\.application \|\| obj\.elevation_type/],
+    ["centrify",        /!\(obj\.session_id && \(obj\.privilege \|\| obj\.centrify_event/],
+    ["cyberark epm",    /!\(obj\.policyName && \(obj\.agentId \|\| obj\.epmEvent/],
+    ["digital shadows", /!\(obj\.alert_id && \(obj\.risk_type \|\| obj\.incident_type/],
+    ["exabeam",         /!\(obj\.session_id && \(obj\.risk_score !== undefined/],
+    ["falco audit",     /!\(obj\.rule && \(obj\.priority \|\| obj\.output_fields/],
+    ["boundary",        /!\(obj\.session_id && \(obj\.target_id \|\| obj\.scope_id/],
+    ["defender cloud apps", /!\(obj\.policy_name && \(obj\.appName \|\| obj\.mcas/],
+    ["orca",            /!\(obj\.alert_id && \(obj\.asset_type \|\| obj\.orca_score/],
+    ["ping identity",   /!\(obj\.policy_name && \(obj\.pingone \|\| obj\.environment_id/],
+    ["sysdig falco",    /!\(obj\.rule && \(obj\.priority \|\| obj\.output_fields \|\| obj\.workload_id/],
+  ];
+  for (const [name, re] of PAIRS) {
+    ok(re.test(lp), `logParsers ${name}: its universally-named gate key now requires a product-specific companion`);
+  }
+  ok(/mis-attributed telemetry is worse than unparsed telemetry/i.test(raw),
+    "…with the reason recorded at the call site, so the pattern is not reintroduced");
+  ok(/trellix \/ symantec \/ mcas each land correctly; 5 foreign shapes unclaimed/.test(read("tests/parser-universe.test.ts")),
+    "…and a behavioural block proves each vendor's own record still lands while five foreign shapes go unclaimed");
+  // The structural measurement this round produced, recorded so it is not re-litigated.
+  ok(/MEASURED, AND DELIBERATELY NOT CHANGED/.test(raw)
+     && /every single one came out WORSE than the generic normalizer/.test(raw),
+    "logParsers dispatch: the JSON short-circuit's 800 shadowed parsers are documented as measured, not merely suspected");
+}
+
+// ── 687. A threshold rule's uniqueField must be REACHABLE, or it never fires ──
+{
+  // fireIfThresholdMet computes the window count as
+  //   new Set(inScope.map(c => resolveEntryField(c, uniqueField)).filter(Boolean)).size
+  // so a uniqueField the resolver cannot reach makes EVERY candidate resolve to
+  // "", the distinct count 0, and `0 >= threshold` false — forever. Nine shipped
+  // rules were in that state (a port-scan distinct-port counter plus eight
+  // SaaS/app rules keyed on vendor attributes). Same silent-blackout class as a
+  // ReDoS-rejected regex, and just as invisible: the rule reads "enabled".
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  ok(/port: \["destination\.port", "source\.port"\]/.test(rp) && /cve: \["vulnerability\.id"\]/.test(rp),
+    "realtimePipeline: port and CVE id are first-class resolvable entities");
+  ok(/function resolveFromLabels\(np: any, field: string, mapped: string\)/.test(rp),
+    "…and vendor attributes with no ECS home resolve from the ECS labels harvest");
+  ok(/return resolveFromLabels\(np, field, mapped\);/.test(rp),
+    "…as the LAST fallback, so a label can never shadow a real column or ECS path");
+  ok(/function scalarKey\(v: unknown\): string/.test(rp),
+    "…and only a scalar becomes an entity key");
+  // "[object Object]" as a group key is worse than "": every entry collapses into
+  // ONE group, so a distinct count reads 1 instead of N.
+  ok(/if \(t === "string"\) return v as string;/.test(rp) && /Number\.isFinite\(v as number\) \? String\(v\) : ""/.test(rp),
+    "…so an object/array/NaN can never be stringified into a bogus shared key");
+  // The rawPayload fallback indexed a RULE-SUPPLIED key with a bare bracket read,
+  // so uniqueField:"constructor" resolved to the inherited function.
+  ok(/const s = scalarKey\(ownGet\(rp as Record<string, unknown>, k\)\);/.test(rp),
+    "…and the rawPayload fallback is own-property only (no Object.prototype walk)");
+
+  // The DHCP starvation rule counts DISTINCT client MACs — the parser must emit one.
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/const clientMac = \[m\[2\], m\[3\]\]\.find/.test(lp),
+    "logParsers dhcp: the client MAC is extracted from BOTH wire shapes (DISCOVER from / ACK to)");
+  ok(/\.replace\(\/\\bnetwork\\s\+/.test(lp),
+    "…and a 'network 10.0.0.0/24' clause is never mistaken for the client's host IP");
+  // Scanners write the CVE as bare text, not cve=.
+  ok(/rawText\.toUpperCase\(\)\.includes\("CVE-"\)/.test(read("server/logNormalizer.ts")),
+    "logNormalizer: a bare-text CVE id is lifted into vulnerability.id so it can be counted");
+
+  ok(/an unresolvable uniqueField fails closed/.test(read("tests/detection-e2e.test.ts")),
+    "…with an e2e test proving distinct-entity counting AND the fail-closed direction");
+  ok(/Every shipped uniqueField can be resolved off a real log/.test(read("tests/unique-field-resolution.test.ts")),
+    "…and a resolution test walking raw vendor line → parser → ECS → entity");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

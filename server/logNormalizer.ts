@@ -633,6 +633,18 @@ export function normalizeParsedLine(
         n++;
       }
       if (labels) np.labels = { ...labels, ...(np.labels ?? {}) };
+      // Vulnerability scanners (trivy, grype, clair, Nessus, Qualys) write the CVE
+      // id as bare TEXT — "acme/api:1.4.2 CRITICAL: CVE-2024-21626 runc" — not as a
+      // cve= pair, so the k=v harvest above never sees it and vulnerability.id
+      // stayed empty on every scanner line. That made the id unusable as a
+      // grouping/distinct-count entity, so a rule counting DISTINCT critical CVEs
+      // per image resolved every candidate to "" and could not fire. A CVE id is
+      // unambiguous, so lifting it from text is safe; the indexOf gate keeps the
+      // regex off the hot path for the ~all logs that mention no CVE.
+      if (!np.vulnerability?.id && rawText.length >= 13 && rawText.toUpperCase().includes("CVE-")) {
+        const cve = rawText.match(/\bCVE-\d{4}-\d{4,7}\b/i)?.[0];
+        if (cve) np.vulnerability = { ...(np.vulnerability ?? {}), id: cve.toUpperCase() };
+      }
     }
     return Object.keys(np).length > 0 ? np : undefined;
   } catch {

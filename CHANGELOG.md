@@ -3,6 +3,47 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.767.0] - 2026-08-03
+
+### Verified — the end-to-end value path: an ingested attack raises an alert
+
+New **`tools/e2e-ingest-to-detection.mjs`** drives the one flow that *is* the product, against the running server, through the exact surfaces a real deployment uses: mint a `write:logs` API key → POST a Windows 4625 brute-force burst to `/api/logs/ingest` with it → poll until the correlation engine raises the "Failed Login Attempt" (T1110) detection → clean up (events, alert, key). A green run proves ingest auth, the log gate, persistence, the correlation prefilter+match, and alert promotion are all wired together — not just that each unit passes its own fixture. **Runs 6/6, deterministically, three times back-to-back.**
+
+Building it surfaced three things worth recording (all **correct product behavior** the naive test was fighting — no product code changed):
+
+- **`/api/logs/ingest` returns HTTP 200 with `{accepted, rejected}` even when the gate drops every event.** The first cut trusted the HTTP status and reported a fully-dropped burst as success. The test now counts the response's `accepted` field. (A genuine sharp edge for integrators — documented in the tool.)
+- **The log gate dedups identical message text for 60 s** (correct noise suppression). Reusing fixed account names across rapid re-runs collapsed the burst; the test now embeds a per-run tag in each event.
+- **An ungrouped `threshold:1` rule has a global per-window cooldown** (`fireIfThresholdMet`'s `last_triggered` gate) — the "Failed Login Attempt" rule fires at most once per 5 minutes globally, which is defensible storm control for a coarse ungrouped detector. The test resets `last_triggered` at setup for isolation, exactly as it deletes prior-run alerts.
+
+The tool cleans up after itself (events, alert, key) so it leaves no residue — the tenant-leak lesson applied.
+
+**Verified:** `tsc` clean · gate green · e2e ingest→detection **6/6 ×3 consecutive** · no probe residue.
+
+## [2.766.0] - 2026-08-03
+
+### Seventeen parser gates claimed a vendor on a universal field name alone
+
+A gate of the form `if (!obj.policy_name && !obj.x) return null;` reduces to *"claim any JSON that carries `policy_name`"*. Seventeen parsers had one, and the consequence is the worst failure mode in the parser layer: **mis-attributed telemetry looks like trustworthy data about a product the customer may not even run**, while the event that actually happened goes unrecorded as itself.
+
+**Two were reachable and provably wrong.** A real Microsoft Defender for Cloud Apps mass-download alert was labelled **Trellix DLP**:
+
+```
+{policy_name:"Mass download by a single user", app_id, appName, alertType, user, severity}
+  → {"parserUsed":"parseTrellixDLPJson","message":"Trellix DLP: incident policy=\"Mass download…\""}
+```
+
+`parseTrellixDLPJson` accepted a bare `policy_name` *or* a bare `user` as its distinctive signal, and `policy_name` + `severity` is the shape of every DLP, CASB and EPM product. And a real **Trellix** DLP incident (`{event_type:"dlp_incident", source_user, file_name, content_type, destination_type}`) was in turn labelled **Symantec DLP** — `parseSymantecDLPJson` accepted `policy_name` plus a blocked/detected/quarantined action, which is again every DLP product, and it sits earlier in source order. It emitted `[SymantecDLP] policy=PII Egress incident= user=` with Trellix's own fields dropped. Trellix now requires a file/content subject, a `dlp` event type, Trellix's own `source_user` spelling, or a policy name together with a Trellix/ePO marker; Symantec now requires a key Symantec actually emits. All three vendors land where they belong — including the MCAS record, which correctly reaches no vendor parser at all.
+
+**Fifteen more were latent**, sitting behind the JSON dispatch short-circuit where nothing could reach them yet: `itemName` (Akeyless), `alert_id` (Arbor, Digital Shadows, Orca), `requestId` (AWS API Gateway), `policy_name` (BeyondTrust EPM, Defender for Cloud Apps, PingIdentity), `session_id` (Centrify, Exabeam, HashiCorp Boundary), `policyName` (CyberArk EPM) and `rule` (Falco audit, Falco B210, Sysdig Falco workload). Each universally-named key now requires a product-specific companion. They are latent only until a routing change reaches them — which this round also measured.
+
+### A structural question, closed with a measurement instead of an opinion
+
+`parseJSON` runs hundreds of vendor-specific branches and then ends in an **unconditional generic fallback** that returns a value for any valid JSON, so dispatch step 1 short-circuits every `{`-leading line. **800 parsers** dispatched further down `parseLogLineInternal` take a string and `JSON.parse` it internally — making all 800 dead code for the only input shape they can ever receive. Confirmed with realistic vendor records for CyberArk PTA, Centrify Privilege Service, Akeyless Vault, HashiCorp Boundary and Digital Shadows: every one reached the generic fallback.
+
+**The fix was built, measured, and then reverted.** Deferring the generic result so the rest of the chain gets its turn produced *byte-identical* routing over the 2,767-line corpus, 0 throws across 8,332 adversarial inputs, and a cost confined to unrecognised JSON (the corpus path was unaffected — 1,711 vs 1,663 lines/sec). But on the five realistic records, **all five came out worse than the generic normalizer**: Centrify and HashiCorp Boundary lost the user entirely and emitted an all-empty message; Akeyless, CyberArk PTA and Digital Shadows replaced a clean summary with the raw JSON blob. The shadowed parsers are low-quality stubs that read fields the real records do not have. Rerouting into them would be a regression dressed as a fix — the remedy is to raise their extraction quality first, then reroute. The measurement is recorded at the dispatch site and in `docs/PARSER_AUDIT_FINDINGS.md` so it is not re-litigated from intuition, along with two follow-ups it exposed: ~853 parsers share `message: obj.message || obj.msg || obj.description || ""` and emit an **empty message** for any record lacking those three keys (fixed three times as one-offs this session), and three `*Syslog` parsers claim `{`-leading JSON ahead of their own `*Json` sibling.
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **1,827 passed / 0 failed** · parser-universe 30/30 with the ratchet holding at 2,378 · parser-corpus 2,767/0 · parser-completeness 195/195 · health, affinity, microsoft-parsers, redos, count-consistency green. New behavioural block **2y** asserts Trellix, Symantec and MCAS each land correctly and that five foreign shapes carrying only a universal key go unclaimed; source invariant **#686** pins all seventeen gates and the recorded measurement.
+
 ## [2.765.0] - 2026-08-01
 
 Query/search injection and input-validation audit of ExQL and the search paths. The injection defences held; a correctness defect in the same code did not.

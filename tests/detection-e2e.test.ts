@@ -169,6 +169,70 @@ async function main() {
   const negAlerts = await alertCount(negRuleId);
   ok(negAlerts === 1, `not_contains threshold=2 fired on 2 NULL-action rows (got ${negAlerts}, expected 1)`);
 
+  // ── Test 5: uniqueField counts DISTINCT entities, not raw event volume ───────
+  // The shipped DHCP-starvation rule is `threshold: 60, groupBy: "source",
+  // uniqueField: "src_mac"` — the attack is hundreds of SPOOFED MACs draining the
+  // pool, so counting raw DHCPDISCOVER events would fire on one chatty client
+  // retrying, and counting nothing at all (which is what happened while the MAC
+  // was unreachable — every candidate resolved to "" so the distinct count was
+  // permanently 0) meant it could never fire however large the flood. Both
+  // failure directions are pinned here.
+  console.log("\n── uniqueField counts DISTINCT entities, not event volume ──");
+  const mac = (i: number) => `00:0c:29:${(i >> 8 & 0xff).toString(16).padStart(2, "0")}:${(i & 0xff).toString(16).padStart(2, "0")}:01`;
+  const dhcpRuleId = randomUUID();
+  await seedRule(dhcpRuleId, { groupBy: "source", uniqueField: "src_mac" }, 60);
+  const dhcpRule: CompiledRule = {
+    id: dhcpRuleId, name: "dhcp-starvation", tenantId: TENANT, severity: "high",
+    conditions: [{ field: "message", operator: "contains", value: "DHCPDISCOVER" }],
+    timeWindowMs: 5 * 60 * 1000, threshold: 60,
+    groupByField: "source", uniqueField: "src_mac", enabled: true,
+  };
+  const dhcpLog = async (m: string) => {
+    const l = makeLog({ message: `DHCPDISCOVER from ${m} via eth0` });
+    await c.query(
+      `INSERT INTO security_logs (id, tenant_id, timestamp, source, level, category, message, normalized_payload)
+       VALUES ($1,$2,$3,'detect-e2e','info','dhcp',$4,$5)`,
+      [l.id, TENANT, l.timestamp, l.message, JSON.stringify({ source: { mac: m } })]
+    );
+    return { ...l, normalizedPayload: { source: { mac: m } } };
+  };
+
+  // (a) 200 DISCOVERs, all from ONE client (a laptop stuck in a retry loop).
+  // Raw volume is 200 — more than triple the threshold — but there is one
+  // distinct MAC, so this must NOT fire.
+  let last: any = null;
+  for (let i = 0; i < 200; i++) last = await dhcpLog("aa:bb:cc:dd:ee:ff");
+  await fireIfThresholdMet(dhcpRule, last);
+  ok(await alertCount(dhcpRuleId) === 0,
+    "200 DISCOVERs from ONE MAC do not fire a distinct-MAC threshold of 60");
+
+  // (b) 59 distinct MACs — one short. Still no fire. Clear the window first so
+  // this counts 59 and not 59 + the chatty client's own (distinct) MAC from (a).
+  await c.query(`DELETE FROM security_logs WHERE tenant_id = $1`, [TENANT]);
+  for (let i = 0; i < 59; i++) last = await dhcpLog(mac(i));
+  await fireIfThresholdMet(dhcpRule, last);
+  ok(await alertCount(dhcpRuleId) === 0,
+    "59 distinct MACs stay below the threshold of 60");
+
+  // (c) The 60th distinct MAC crosses it.
+  last = await dhcpLog(mac(59));
+  await fireIfThresholdMet(dhcpRule, last);
+  const dhcpAlerts = await alertCount(dhcpRuleId);
+  ok(dhcpAlerts === 1,
+    `the 60th distinct MAC fires exactly one alert (got ${dhcpAlerts}, expected 1)`);
+
+  // (d) An unresolvable uniqueField still fails CLOSED — a rule keyed on a field
+  // the resolver cannot reach must never fire on volume alone.
+  const deadRuleId = randomUUID();
+  await seedRule(deadRuleId, { groupBy: "source", uniqueField: "no_such_attribute" }, 2);
+  const deadRule: CompiledRule = {
+    ...dhcpRule, id: deadRuleId, name: "unresolvable", threshold: 2,
+    uniqueField: "no_such_attribute",
+  };
+  await fireIfThresholdMet(deadRule, last);
+  ok(await alertCount(deadRuleId) === 0,
+    "an unresolvable uniqueField fails closed — no fire from raw volume");
+
   // Cleanup
   await c.query(`DELETE FROM log_offense_mapping WHERE offense_id IN (SELECT id FROM offenses WHERE tenant_id = $1)`, [TENANT]);
   await c.query(`DELETE FROM alerts WHERE tenant_id = $1`, [TENANT]);

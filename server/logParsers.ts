@@ -3205,18 +3205,40 @@ function parseDHCPLog(line: string): NormalizedLog | null {
   const m = line.match(/DHCP(ACK|OFFER|REQUEST|DISCOVER|RELEASE|NAK)\s+(?:on|for|from)?\s*(\S+)(?:\s+to\s+(\S+))?/i);
   if (!m) return null;
 
+  // The CLIENT MAC is the only stable identity in a DHCP transaction — the IP is
+  // what is being negotiated, so it is absent or meaningless on DISCOVER. It is
+  // also the entity a starvation detector must count: the attack is "hundreds of
+  // DISTINCT spoofed MACs draining the pool", and with no MAC extracted a
+  // uniqueField:"src_mac" rule resolved every candidate to "" and could never
+  // fire. Both wire shapes carry it — "DISCOVER from <mac>" and "ACK on <ip> to
+  // <mac>" — so read it positionally from either.
+  const MAC_RE = /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i;
+  const clientMac = [m[2], m[3]].find((t) => t && MAC_RE.test(t))
+    ?? line.match(/\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b/i)?.[0];
+
+  // Only a HOST address may become sourceIp. The old fallback scanned the whole
+  // line for any IP, which on a starvation line ("network 10.0.0.0/24: no free
+  // leases") returned the NETWORK address — every client then collapsed into one
+  // bogus source, and the field was plainly wrong data besides. Keep the
+  // whole-line fallback (RELEASE/other verbs put the address elsewhere) but mask
+  // the subnet clauses first so a network/CIDR can never be mistaken for a host.
+  const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+  const hostScope = line
+    .replace(/\bnetwork\s+\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?/gi, " ")
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\/\d{1,2}\b/g, " ");
+  const leasedIp = IPV4_RE.test(m[2]) ? m[2] : extractIPs(hostScope)[0];
+
   return {
     timestamp: new Date(),
     source: "dhcp",
     level: m[1] === "NAK" ? "warn" : "info",
     category: "dhcp",
     message: line,
-    // DISCOVER/REQUEST log "from <mac>" — only surface the token as an IP
-    // when it actually is one (ACK/OFFER "on <ip>").
-    sourceIp: safeIp(/^\d{1,3}(?:\.\d{1,3}){3}$/.test(m[2]) ? m[2] : extractIPs(line)[0]),
+    sourceIp: safeIp(leasedIp),
     action: m[1].toLowerCase(),
     rawLine: line,
     parserUsed: "dhcp",
+    ...(clientMac ? { fields: { src_mac: clientMac.toLowerCase() } } : {}),
   };
 }
 
@@ -35081,7 +35103,15 @@ function parseReblazeJson(obj: any): NormalizedLog | null {
 //     "user": "jdoe", "endpoint": "LAPTOP01", "action": "BLOCKED", "protocol": "HTTP",
 //     "match_count": 3, "data_identifier": "SSN" }
 function parseSymantecDLPJson(obj: any): NormalizedLog | null {
-  if (!obj?.policy_name && !obj?.symantec_dlp_incident) return null;
+  // `policy_name` plus a blocked/detected/quarantined action is the shape of
+  // EVERY DLP product, not Symantec's — and this parser sits ahead of the others
+  // in source order, so it claimed a real Trellix DLP incident
+  // ({event_type:"dlp_incident", source_user, file_name, content_type,
+  // destination_type}) and emitted "[SymantecDLP] policy=… incident= user=" with
+  // Trellix's own fields dropped. Require a key Symantec actually emits.
+  if (!obj?.symantec_dlp_incident
+      && !(obj?.policy_name && (obj?.incident_id || obj?.detection_server
+                                || obj?.data_owner || obj?.blocked_status))) return null;
   if (!obj?.incident_id && !obj?.action) return null;
   if (!/blocked|detected|quarantined/i.test(obj.action || "")) return null;
   const isBlock = /blocked/i.test(obj.action || "");
@@ -46095,14 +46125,26 @@ function parseTrellixDLPJson(obj: any): NormalizedLog | null {
   const policyName = obj?.policy_name ?? obj?.PolicyName;
   const ruleName = obj?.rule_name ?? obj?.RuleName;
   const severity = obj?.severity ?? obj?.Severity;
-  const user = obj?.source_user ?? obj?.SourceUser ?? obj?.user;
+  // source_user / SourceUser is Trellix's own spelling; a bare `user` is not a
+  // Trellix marker, it is a field every product emits.
+  const trellixUser = obj?.source_user ?? obj?.SourceUser;
+  const user = trellixUser ?? obj?.user;
   const action = obj?.action ?? obj?.Action;
   const fileName = obj?.file_name ?? obj?.FileName;
-  // Require a DLP-distinctive signal: a DLP policy, a file/content subject, the
-  // dlp event_type, or a source user. Bare rule_name+severity is generic and
-  // matched non-DLP findings (e.g. an IAST/RASP {rule_name, severity, app}).
-  if (!policyName && !fileName && !obj?.content_type && !obj?.classification && !user
-      && !(typeof evtType === "string" && /dlp/i.test(evtType))) return null;
+  // Require a DLP-distinctive signal: a file/content subject, the dlp
+  // event_type, Trellix's own user spelling, or a policy name TOGETHER with a
+  // Trellix/ePO marker. `policy_name` and a bare `user` were each accepted on
+  // their own, and `policy_name` + `severity` is the shape of every DLP, CASB
+  // and EPM product — a real Microsoft Defender for Cloud Apps alert
+  // ({policy_name:"Mass download by a single user", app_id, appName, alertType,
+  // user, severity}) was therefore labelled Trellix DLP, with MCAS's own fields
+  // dropped. Mis-attributed telemetry is worse than unparsed telemetry: it looks
+  // like trustworthy data about a product the customer may not even run, while
+  // the CASB mass-download alert goes unrecorded as such.
+  if (!fileName && !obj?.content_type && !obj?.classification && !trellixUser
+      && !(typeof evtType === "string" && /dlp/i.test(evtType))
+      && !(policyName && (obj?.trellix || obj?.mcafee || obj?.epo_event
+                          || obj?.destination_type || obj?.DestinationType))) return null;
   if (!ruleName && !policyName) return null;
   if (!evtType && !severity) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
@@ -59240,7 +59282,13 @@ function parsePingIdentityB201Syslog(line: string): NormalizedLog | null {
 function parsePingIdentityB201Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.flow_id && !obj.policy_name) return null;
+    // A bare truthiness test on a universally-named field claims any vendor's
+    // JSON that happens to carry it. Require a second, product-specific marker
+    // alongside it — mis-attributed telemetry is worse than unparsed telemetry,
+    // because it looks like trustworthy data about a product the customer may
+    // not even run.
+    if (!obj.flow_id
+        && !(obj.policy_name && (obj.pingone || obj.environment_id || obj.actors))) return null;
     if (!obj.ping_product && !obj.pingone_environment_id) return null;
     return {
       timestamp: obj.recordedAt ?? obj.timestamp ?? new Date().toISOString(),
@@ -60004,7 +60052,13 @@ function parseArborDDoSB205Syslog(line: string): NormalizedLog | null {
 function parseArborDDoSB205Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.alert_id && !obj.mitigation_id) return null;
+    // A bare truthiness test on a universally-named field claims any vendor's
+    // JSON that happens to carry it. Require a second, product-specific marker
+    // alongside it — mis-attributed telemetry is worse than unparsed telemetry,
+    // because it looks like trustworthy data about a product the customer may
+    // not even run.
+    if (!obj.mitigation_id
+        && !(obj.alert_id && (obj.alert_class || obj.alert_type || obj.arbor || obj.managed_object))) return null;
     if (!obj.arbor_leader && !obj.netscout_sensor) return null;
     return {
       timestamp: obj.start_time ?? obj.timestamp ?? new Date().toISOString(),
@@ -60385,7 +60439,13 @@ function parseMicrosoftDefenderCloudAppsSyslog(line: string): NormalizedLog | nu
 function parseMicrosoftDefenderCloudAppsJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.policy_name && !obj.app_id) return null;
+    // A bare truthiness test on a universally-named field claims any vendor's
+    // JSON that happens to carry it. Require a second, product-specific marker
+    // alongside it — mis-attributed telemetry is worse than unparsed telemetry,
+    // because it looks like trustworthy data about a product the customer may
+    // not even run.
+    if (!obj.app_id
+        && !(obj.policy_name && (obj.appName || obj.mcas || obj.saasAppId || obj.alertType))) return null;
     if (!obj.mcas_severity && !obj.defender_cloud_apps && !obj.alert_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -60512,7 +60572,13 @@ function parseExabeamB207Syslog(line: string): NormalizedLog | null {
 function parseExabeamB207Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.session_id && !obj.risk_reason) return null;
+    // A bare truthiness test on a universally-named field claims any vendor's
+    // JSON that happens to carry it. Require a second, product-specific marker
+    // alongside it — mis-attributed telemetry is worse than unparsed telemetry,
+    // because it looks like trustworthy data about a product the customer may
+    // not even run.
+    if (!obj.risk_reason
+        && !(obj.session_id && (obj.risk_score !== undefined || obj.exabeam || obj.rule_id))) return null;
     if (!obj.exabeam_tenant && !obj.smart_timeline && !obj.rule_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -61054,7 +61120,12 @@ function parseFalcoB210Syslog(line: string): NormalizedLog | null {
 function parseFalcoB210Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.rule && !obj.priority) return null;
+    // A bare truthiness test on a universally-named field claims any vendor's
+    // JSON that happens to carry it. Require a second, product-specific marker
+    // alongside it — mis-attributed telemetry is worse than unparsed telemetry,
+    // because it looks like trustworthy data about a product the customer may
+    // not even run.
+    if (!(obj.rule && (obj.priority || obj.output_fields || obj.output))) return null;
     if (!obj.k8s_namespace && !obj.container_runtime && !obj.falco_version_b210) return null;
     return {
       timestamp: obj.time ?? obj.timestamp ?? new Date().toISOString(),
@@ -61262,7 +61333,13 @@ function parseBeyondTrustEPMB211Syslog(line: string): NormalizedLog | null {
 function parseBeyondTrustEPMB211Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.epm_agent_id && !obj.policy_name && !obj.beyondtrust_epm) return null;
+    // A bare truthiness test on a universally-named field claims any vendor's
+    // JSON that happens to carry it. Require a second, product-specific marker
+    // alongside it — mis-attributed telemetry is worse than unparsed telemetry,
+    // because it looks like trustworthy data about a product the customer may
+    // not even run.
+    if (!obj.epm_agent_id && !obj.beyondtrust_epm
+        && !(obj.policy_name && (obj.application || obj.elevation_type || obj.epm_event))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "BeyondTrust EPM",
@@ -61302,7 +61379,13 @@ function parseCyberArkEPMB211Syslog(line: string): NormalizedLog | null {
 function parseCyberArkEPMB211Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.epm_policy_id && !obj.cyberark_epm && !obj.policyName) return null;
+    // A bare truthiness test on a universally-named field claims any vendor's
+    // JSON that happens to carry it. Require a second, product-specific marker
+    // alongside it — mis-attributed telemetry is worse than unparsed telemetry,
+    // because it looks like trustworthy data about a product the customer may
+    // not even run.
+    if (!obj.epm_policy_id && !obj.cyberark_epm
+        && !(obj.policyName && (obj.agentId || obj.epmEvent || obj.applicationName))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "CyberArk EPM",
@@ -61422,7 +61505,13 @@ function parseCentrifyPrivilegeSyslog(line: string): NormalizedLog | null {
 function parseCentrifyPrivilegeJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.privilege_service && !obj.centrify && !obj.session_id) return null;
+    // A bare truthiness test on a universally-named field claims any vendor's
+    // JSON that happens to carry it. Require a second, product-specific marker
+    // alongside it — mis-attributed telemetry is worse than unparsed telemetry,
+    // because it looks like trustworthy data about a product the customer may
+    // not even run.
+    if (!obj.privilege_service && !obj.centrify
+        && !(obj.session_id && (obj.privilege || obj.centrify_event || obj.system_name))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Centrify Privilege Service",
@@ -61464,7 +61553,13 @@ function parseDigitalShadowsSyslog(line: string): NormalizedLog | null {
 function parseDigitalShadowsJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.alert_id && !obj.digital_shadows && !obj.searchlight_risk_type) return null;
+    // A bare truthiness test on a universally-named field claims any vendor's
+    // JSON that happens to carry it. Require a second, product-specific marker
+    // alongside it — mis-attributed telemetry is worse than unparsed telemetry,
+    // because it looks like trustworthy data about a product the customer may
+    // not even run.
+    if (!obj.digital_shadows && !obj.searchlight_risk_type
+        && !(obj.alert_id && (obj.risk_type || obj.incident_type || obj.searchlight))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Digital Shadows SearchLight",
@@ -63362,7 +63457,13 @@ function parseAwsApiGatewayExtSyslog(line: string): NormalizedLog | null {
 function parseAwsApiGatewayExtJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.apiId && !obj.requestId && !obj.resourcePath) return null;
+    // A bare truthiness test on a universally-named field claims any vendor's
+    // JSON that happens to carry it. Require a second, product-specific marker
+    // alongside it — mis-attributed telemetry is worse than unparsed telemetry,
+    // because it looks like trustworthy data about a product the customer may
+    // not even run.
+    if (!obj.apiId && !obj.resourcePath
+        && !(obj.requestId && (obj.stage || obj.httpMethod || obj.domainName))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "AWS API Gateway",
@@ -72651,7 +72752,13 @@ function parseAkeylessVaultSyslog(line: string): NormalizedLog | null {
 function parseAkeylessVaultJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (obj.product !== "Akeyless" && !obj.akeyless_event && !obj.itemName) return null;
+    // A bare truthiness test on a universally-named field claims any vendor's
+    // JSON that happens to carry it. Require a second, product-specific marker
+    // alongside it — mis-attributed telemetry is worse than unparsed telemetry,
+    // because it looks like trustworthy data about a product the customer may
+    // not even run.
+    if (obj.product !== "Akeyless" && !obj.akeyless_event
+        && !(obj.itemName && (obj.itemType || obj.akeylessUser || obj.gatewayName))) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
       source: "Akeyless Vault",
@@ -75776,7 +75883,13 @@ function parseHashicorpBoundarySyslog(line: string): NormalizedLog | null {
 function parseHashicorpBoundaryJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.boundary_event && obj.product !== "boundary" && !obj.session_id) return null;
+    // A bare truthiness test on a universally-named field claims any vendor's
+    // JSON that happens to carry it. Require a second, product-specific marker
+    // alongside it — mis-attributed telemetry is worse than unparsed telemetry,
+    // because it looks like trustworthy data about a product the customer may
+    // not even run.
+    if (!obj.boundary_event && obj.product !== "boundary"
+        && !(obj.session_id && (obj.target_id || obj.scope_id || obj.auth_method_id))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "HashiCorp Boundary",
@@ -76342,7 +76455,13 @@ function parseFalcoAuditSyslog(line: string): NormalizedLog | null {
 function parseFalcoAuditJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.falco_audit_event && obj.product !== "falco" && !obj.rule && !obj.priority) return null;
+    // A bare truthiness test on a universally-named field claims any vendor's
+    // JSON that happens to carry it. Require a second, product-specific marker
+    // alongside it — mis-attributed telemetry is worse than unparsed telemetry,
+    // because it looks like trustworthy data about a product the customer may
+    // not even run.
+    if (!obj.falco_audit_event && obj.product !== "falco"
+        && !(obj.rule && (obj.priority || obj.output_fields || obj.output))) return null;
     return {
       timestamp: obj.timestamp ?? obj.time ?? new Date().toISOString(),
       source: "Falco Audit",
@@ -79362,7 +79481,13 @@ function parseOrcaCNAPPSyslog(line: string): NormalizedLog | null {
 function parseOrcaCNAPPJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (obj.product !== "OrcaCNAPP" && obj.source !== "OrcaSecurity" && !obj.orcaCnappEvent && !obj.alert_id) return null;
+    // A bare truthiness test on a universally-named field claims any vendor's
+    // JSON that happens to carry it. Require a second, product-specific marker
+    // alongside it — mis-attributed telemetry is worse than unparsed telemetry,
+    // because it looks like trustworthy data about a product the customer may
+    // not even run.
+    if (obj.product !== "OrcaCNAPP" && obj.source !== "OrcaSecurity" && !obj.orcaCnappEvent
+        && !(obj.alert_id && (obj.asset_type || obj.orca_score || obj.cloud_account_id))) return null;
     return {
       timestamp: obj.timestamp ?? obj.created_at ?? new Date().toISOString(),
       source: "Orca CNAPP",
@@ -91059,7 +91184,13 @@ function parseSysdigFalcoWorkloadSyslog(line: string): NormalizedLog | null {
 function parseSysdigFalcoWorkloadJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.falco_workload && obj.source !== "falco-workload" && !obj.rule) return null;
+    // A bare truthiness test on a universally-named field claims any vendor's
+    // JSON that happens to carry it. Require a second, product-specific marker
+    // alongside it — mis-attributed telemetry is worse than unparsed telemetry,
+    // because it looks like trustworthy data about a product the customer may
+    // not even run.
+    if (!obj.falco_workload && obj.source !== "falco-workload"
+        && !(obj.rule && (obj.priority || obj.output_fields || obj.workload_id))) return null;
     if (obj.rule && !/workload|container|k8s|pod/i.test(JSON.stringify(obj))) return null;
     return {
       timestamp: obj.timestamp ?? obj.time ?? new Date().toISOString(),
@@ -92173,6 +92304,20 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   // 1. JSON first (most common in modern infra). Accept three shapes —
   // pure JSON object, JSON array, and text-prefix + JSON suffix (Docker
   // / k8s / app logs that prepend a timestamp + level before the JSON).
+  //
+  // MEASURED, AND DELIBERATELY NOT CHANGED: parseJSON ends in an unconditional
+  // generic fallback, so this step short-circuits every `{`-leading line and the
+  // 800 parsers further down this chain that JSON.parse internally are dead code
+  // for the only input shape they can receive. Deferring the generic result so the
+  // chain gets its turn was built and measured: routing over the 2,767-line corpus
+  // was byte-identical and no parser threw, but on five hand-written realistic
+  // vendor records (CyberArk PTA, Centrify, Akeyless, HashiCorp Boundary, Digital
+  // Shadows) every single one came out WORSE than the generic normalizer — the
+  // shadowed parsers are low-quality stubs that read fields the real records do not
+  // have, so Centrify and Boundary lost the user and emitted an all-empty message.
+  // Routing to them would be a regression dressed as a fix. The shadowing is real
+  // and recorded; the remedy is to raise those parsers' quality first, not to
+  // reroute a thousand parsers into a worse result.
   if (trimmed.startsWith("{") || trimmed.startsWith("[") || /\s\{[\s\S]*\}\s*$/.test(trimmed)) {
     const parsed = parseJSON(trimmed);
     if (parsed) return _memoHit(parseJSON, parsed);

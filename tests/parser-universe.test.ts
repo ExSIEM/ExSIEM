@@ -1627,6 +1627,73 @@ const covered = new Set<string>();
   if (bad.length === 0) console.log("  ✓ msgtrk DELIVER/FAIL/RECEIVE keep sender + recipients; message-trace CSV unaffected");
 }
 
+// ── 2y. A gate keyed on a universal field name must not claim another vendor ─
+{
+  console.log("\n=== over-broad gates: policy_name / session_id / alert_id / rule ===");
+  // A bare truthiness test on a universally-named field reduces a parser's gate
+  // to "any JSON that happens to carry this key". Seventeen parsers did exactly
+  // that, and the consequence is the worst failure mode in the file:
+  // mis-attributed telemetry looks like trustworthy data about a product the
+  // customer may not even run, while the event that actually happened goes
+  // unrecorded as itself. Two were reachable and provably wrong — a Microsoft
+  // Defender for Cloud Apps mass-download alert was labelled Trellix DLP on
+  // {policy_name, severity}, and a real Trellix DLP incident was labelled
+  // Symantec DLP on {policy_name, action} — and fifteen more were latent,
+  // sitting behind the JSON short-circuit where nothing could reach them yet.
+  const bad: string[] = [];
+  const P = (o: any) => { try { return parseLogLine(JSON.stringify(o)) as any; } catch { return null; } };
+
+  // Each vendor's own record must reach its own parser.
+  const trellix = P({ event_type: "dlp_incident", policy_name: "PII Egress", rule_name: "SSN Pattern",
+    severity: "high", source_user: "mallory@corp.com", file_name: "customers.xlsx",
+    content_type: "application/vnd.ms-excel", classification: "Confidential", action: "Blocked",
+    destination_type: "USB" });
+  const symantec = P({ incident_id: "INC-4411", policy_name: "PII Egress", severity: "high",
+    action: "Blocked", detection_server: "ds-01", data_owner: "finance", file_name: "customers.xlsx",
+    timestamp: "2026-08-03T10:00:00Z" });
+  if (!trellix || !/Trellix/i.test(String(trellix.parserUsed) + String(trellix.message)))
+    bad.push(`trellix: a real Trellix DLP incident is claimed by ${trellix?.parserUsed}`);
+  if (!symantec || !/symantec/i.test(String(symantec.parserUsed)))
+    bad.push(`symantec: a real Symantec DLP incident is claimed by ${symantec?.parserUsed}`);
+  if (trellix && symantec && String(trellix.parserUsed) === String(symantec.parserUsed))
+    bad.push("dlp: two different vendors' incidents collapse onto one parser");
+
+  // And another vendor's record must NOT be claimed by either.
+  const mcas = P({ policy_name: "Mass download by a single user", app_id: "20892",
+    appName: "Microsoft SharePoint Online", alertType: "ALERT_CABINET_EVENT_MATCH_AUDIT",
+    timestamp: "2026-08-03T10:00:00Z", severity: "high", user: "mallory@contoso.com",
+    src_ip: "203.0.113.9", message: "Mass download policy matched: 812 files" });
+  if (mcas && /trellix|symantec/i.test(String(mcas.parserUsed)))
+    bad.push(`mcas: a Defender for Cloud Apps alert is attributed to ${mcas.parserUsed}`);
+  if (mcas && !/812 files/.test(String(mcas.message)))
+    bad.push("mcas: the alert's own text is dropped by whatever claimed it");
+
+  // The universal-key gates that were latent: a foreign record carrying only the
+  // universal field must not be claimed.
+  const foreign: [string, any][] = [
+    ["sshd session_id", { session_id: "abcd-1234", event: "session.start", user: "jsmith",
+      src_ip: "10.0.0.5", service: "sshd", host: "web01", outcome: "success" }],
+    ["backup itemName", { itemName: "backup-2026-08-03", vendor: "Veeam", eventType: "BackupJobFinished",
+      result: "Success", jobId: "j1" }],
+    ["waf alert_id", { alert_id: "waf-1", severity: "high", message: "SQLi blocked",
+      uri: "/login", src_ip: "203.0.113.9" }],
+    ["generic rule", { rule: "detect-something", severity: "medium", message: "matched",
+      timestamp: "2026-08-03T10:00:00Z" }],
+    ["generic policy", { policy_name: "Corp Baseline", severity: "low",
+      message: "policy applied", timestamp: "2026-08-03T10:00:00Z" }],
+  ];
+  const CLAIMERS = /centrify|akeyless|boundary|exabeam|falco|arbor|orca|digitalshadows|digital_shadows|cyberark|beyondtrust|ping|cloudapps|apigateway/i;
+  for (const [n, o] of foreign) {
+    const r = P(o);
+    if (r && CLAIMERS.test(String(r.parserUsed)))
+      bad.push(`${n}: claimed by ${r.parserUsed} on a universally-named field alone`);
+  }
+
+  ok(bad.length === 0,
+    `a universal field name alone never attributes a record to a vendor${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ trellix / symantec / mcas each land correctly; 5 foreign shapes unclaimed");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");

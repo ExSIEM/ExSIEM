@@ -77,6 +77,26 @@ async function main(): Promise<void> {
   console.log("  ExSIEM false-positive benchmark — alerts on traffic with NO attack");
   console.log("═══════════════════════════════════════════════════════════════");
 
+  // Bring the DB up to the SOURCE tree before measuring. The benchmark reads
+  // compiled rules out of the database, and the seeders are INSERT-plus-refresh
+  // that normally only run at server startup — so against a database seeded by an
+  // older checkout this measured rules that no longer exist in source and reported
+  // a rate with no relation to the tree under test. Observed: a stale DB scored
+  // 14.67% and named ten "noisy rules" that had already been repaired in source;
+  // after reseeding the same tree scored 0.00%. Both the false alarm and the
+  // false all-clear are worse than a slow benchmark, so reseed unconditionally.
+  // BENCH_NO_RESEED=1 measures the database exactly as it stands.
+  if (!/^(1|true|yes)$/i.test(process.env.BENCH_NO_RESEED ?? "")) {
+    const t0 = Date.now();
+    const { seedOutOfBoxRules } = await import("../server/outOfBoxRules");
+    const { seedCloudDetectionRules } = await import("../server/cloudDetectionRules");
+    await seedOutOfBoxRules();
+    await seedCloudDetectionRules(process.env.BENCH_TENANT ?? "default");
+    console.log(`  reseeded built-in + cloud rules from source (${((Date.now() - t0) / 1000).toFixed(1)}s)`);
+  } else {
+    console.log("  ⚠️  BENCH_NO_RESEED=1 — measuring the DB as-is; rules may lag the source tree.");
+  }
+
   if (!(await rp.ensureRulesLoaded(60_000))) {
     console.log("  ❌ rules did not load — is the DB seeded?"); process.exit(1);
   }
