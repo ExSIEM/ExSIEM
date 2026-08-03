@@ -10946,6 +10946,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block that also proves a genuine Tracee event still reaches the Tracee parser");
 }
 
+// ── 685. Exchange message tracking names the sender and every recipient ─────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // MSGTRK is a positional 25-column schema; the message-trace CSV is not.
+  ok(/function _isMsgtrkRow\(line: string\): boolean \{/.test(lp)
+     && /const _MSGTRK_EVENTS = new Set\(/.test(lp) && /const _MSGTRK_SOURCES = new Set\(/.test(lp),
+    "logParsers: an Exchange message-tracking row is identified by its own event-id and source vocabularies");
+  ok(/if \(_isMsgtrkRow\(line\)\) return null;/.test(lp),
+    "logParsers messagetrace-csv: it declines MSGTRK rows instead of reading them with the wrong column heuristic");
+  ok(/which in MSGTRK is column 10, the RFC-5322/.test(raw),
+    "…because that heuristic took the first '@' field, which is the Message-ID, as the sender");
+  // Quoted recipient/subject columns contain commas and semicolons.
+  ok(/function _msgtrkSplit\(line: string\): string\[\] \| null \{/.test(lp)
+     && /return out\.length >= 23 \? out : null;/.test(lp),
+    "logParsers exchange: the row is split RFC-4180-aware, so a quoted recipient list cannot shift later columns");
+  ok(/const sender = cols\?\.\[19\] \|\|/.test(lp) && /const recipList = \(cols\?\.\[12\] \|\| ""\)\.split\(";"\)/.test(lp),
+    "…and sender-address and the semicolon-separated recipient-address column are read positionally");
+  ok(/looked for an address inside CURLY BRACES, which\s*\n\s*\/\/ Exchange message tracking never emits/.test(raw),
+    "…replacing a recipient regex that could never match, which left every row reading to=?");
+  ok(/msgtrk DELIVER\/FAIL\/RECEIVE keep sender \+ recipients; message-trace CSV unaffected/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block that also proves the Exchange Online message-trace CSV still routes to its own parser");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

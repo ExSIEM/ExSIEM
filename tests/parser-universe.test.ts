@@ -1563,6 +1563,70 @@ const covered = new Set<string>();
   if (bad.length === 0) console.log("  ✓ elasticsearch / oci / alibaba / cloudtrail-s3 / vectra / proofpoint all resolve");
 }
 
+// ── 2x. Exchange message tracking: who sent it, and to whom ────────────────
+{
+  console.log("\n=== Exchange MSGTRK: the sender is a person, not a Message-ID ===");
+  // Two independent bugs on one log family. parseMessageTraceCSV's guard is an
+  // '@', six commas and a Deliver/Fail-ish token, which swallows on-premises
+  // MSGTRK rows whole — and its column heuristic takes the FIRST field
+  // containing '@', which in MSGTRK is column 10, the RFC-5322 MESSAGE-ID. So
+  // the user pivot was a Message-ID string and the real sender was never
+  // stored. The rows that did reach parseExchange fared no better: its
+  // recipient regex looked for an address inside CURLY BRACES, which Exchange
+  // message tracking never emits, so every row read `to=?`; and its sender
+  // regex took the first bare comma-delimited address, which on a
+  // single-recipient RECEIVE row is the RECIPIENT. Any exfiltration or BEC rule
+  // keyed on "internal user sent mail to an external domain" was blind in both
+  // directions.
+  const bad: string[] = [];
+  const P = (l: string) => { try { return parseLogLine(l) as any; } catch { return null; } };
+  const TAIL = ',,,,,,,15.01.0000.000';
+
+  const deliver = P('2026-08-03T10:00:00.000Z,10.0.0.5,mbx01.contoso.com,10.0.0.9,mbx02.contoso.com,,'
+    + 'Intra-Organization SMTP Send,STOREDRIVER,DELIVER,12345,<CY4PR12MB1234@namprd12.prod.outlook.com>,d1,'
+    + '"partner@external-vendor.com;finance@contoso.com",,53211,2,,,"Q3 numbers attached",'
+    + 'jsmith@contoso.com,jsmith@contoso.com,,Originating' + TAIL);
+  const fail = P('2026-08-03T10:05:00.000Z,203.0.113.9,evil.zz,10.0.0.9,mbx02.contoso.com,,'
+    + 'Inbound from Internet,SMTP,FAIL,12346,<9911@evil.zz>,d2,"jsmith@contoso.com",550 5.7.1,4211,1,,,'
+    + '"Invoice overdue",attacker@evil.zz,attacker@evil.zz,,Incoming' + TAIL);
+  const receive = P('2026-08-03T10:06:00.000Z,203.0.113.9,evil.zz,10.0.0.9,mbx02.contoso.com,,'
+    + 'Inbound from Internet,SMTP,RECEIVE,12347,<9912@evil.zz>,d3,"jsmith@contoso.com",,4211,1,,,'
+    + '"Payroll update",attacker@evil.zz,attacker@evil.zz,,Incoming' + TAIL);
+  for (const [n, r, sender] of [["DELIVER", deliver, "jsmith@contoso.com"],
+                                ["FAIL", fail, "attacker@evil.zz"],
+                                ["RECEIVE", receive, "attacker@evil.zz"]] as [string, any, string][]) {
+    if (!r) { bad.push(`msgtrk ${n}: not claimed`); continue; }
+    if (String(r.parserUsed) !== "exchange")
+      bad.push(`msgtrk ${n}: claimed by ${r.parserUsed}, which reads the wrong schema`);
+    if (/^</.test(String(r.user ?? "")))
+      bad.push(`msgtrk ${n}: the user pivot is a Message-ID, not a person (${r.user})`);
+    if (r.user !== sender) bad.push(`msgtrk ${n}: sender is ${r.user}, expected ${sender}`);
+  }
+  if (deliver) {
+    // The multi-recipient column is quoted and semicolon-separated.
+    if (!/partner@external-vendor\.com/.test(String(deliver.message)) ||
+        !/finance@contoso\.com/.test(String(deliver.message)))
+      bad.push("msgtrk DELIVER: the recipient list is not extracted — an exfil rule cannot see the external domain");
+    if (deliver.fields?.recipientCount !== 2)
+      bad.push(`msgtrk DELIVER: recipient count wrong (${deliver.fields?.recipientCount})`);
+    if (!/Q3 numbers attached/.test(String(deliver.message))) bad.push("msgtrk DELIVER: the subject is dropped");
+  }
+  if (receive && /to=\?/.test(String(receive.message)))
+    bad.push("msgtrk RECEIVE: the recipient regex still looks for curly braces Exchange never emits");
+  if (fail && fail.level === "info") bad.push("msgtrk FAIL: a delivery failure is level info");
+
+  // The cloud Exchange Online Message Trace CSV is a DIFFERENT schema and must
+  // still reach its own parser.
+  const trace = P('"contoso.onmicrosoft.com","<abc@contoso.com>","2026-08-03T10:00:00",'
+    + '"jsmith@contoso.com","partner@external-vendor.com","Q3 numbers","Delivered","10.0.0.9","203.0.113.9","53211"');
+  if (!trace || String(trace.parserUsed) !== "messagetrace-csv")
+    bad.push(`message trace: the Exchange Online CSV no longer routes to messagetrace-csv (${trace?.parserUsed})`);
+
+  ok(bad.length === 0,
+    `Exchange message tracking names the sender and every recipient${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ msgtrk DELIVER/FAIL/RECEIVE keep sender + recipients; message-trace CSV unaffected");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");

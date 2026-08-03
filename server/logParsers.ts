@@ -4147,6 +4147,13 @@ function parseMessageTraceCSV(line: string): NormalizedLog | null {
   if (!line.includes("@") || line.split(",").length < 6) return null;
   // Skip header row
   if (/^Organization,MessageId|^"Organization","MessageId"|^SenderAddress,RecipientAddress/i.test(line)) return null;
+  // On-premises Exchange message tracking (MSGTRK) is a DIFFERENT, positional
+  // 25-column schema, and this parser's guard — an '@', six commas and a
+  // Deliver/Fail-ish token — swallowed it whole. Its column heuristic then took
+  // the FIRST field containing '@', which in MSGTRK is column 10, the RFC-5322
+  // message-id: the user pivot became a Message-ID string and the real sender was
+  // never stored at all. parseExchange reads that schema positionally; decline it.
+  if (_isMsgtrkRow(line)) return null;
 
   const fields = line.split(",").map(f => f.replace(/^"|"$/g, ""));
   // Try to detect column layout
@@ -6122,6 +6129,49 @@ function parseCiscoESA(line: string): NormalizedLog | null {
 // Microsoft Exchange Server (SMTP transport log)
 //    date,time,session,seq-number,local-endpoint,remote-endpoint,event,data,context
 // ══════════════════════════════════════════════════════════════════════════════
+// Exchange message-tracking (MSGTRK) rows are RFC-4180 CSV: the
+// recipient-address and message-subject columns are quoted and may contain
+// commas and semicolons, so a bare split() shifts every later column.
+function _msgtrkSplit(line: string): string[] | null {
+  const out: string[] = [];
+  let cur = "", i = 0, quoted = false;
+  while (i < line.length) {
+    const c = line[i];
+    if (quoted) {
+      if (c === '"') {
+        if (line[i + 1] === '"') { cur += '"'; i += 2; continue; }
+        quoted = false; i++; continue;
+      }
+      cur += c; i++; continue;
+    }
+    if (c === '"') { quoted = true; i++; continue; }
+    if (c === ",") { out.push(cur); cur = ""; i++; continue; }
+    cur += c; i++;
+  }
+  out.push(cur);
+  // The MSGTRK schema has 25+ columns; anything shorter is a different export
+  // and must not be read positionally.
+  return out.length >= 23 ? out : null;
+}
+
+// The event-id and source vocabularies MSGTRK uses. Together they identify the
+// schema unambiguously — no other comma-separated mail export pairs them.
+const _MSGTRK_EVENTS = new Set(["RECEIVE", "SEND", "DELIVER", "FAIL", "SUBMIT", "TRANSFER",
+  "DEFER", "EXPAND", "RESOLVE", "BADMAIL", "DSN", "DUPLICATEDELIVER", "POISONMESSAGE",
+  "DROP", "AGENTINFO", "HAREDIRECT", "NOTIFYMAPI", "THROTTLE", "MODERATIONEXPIRE",
+  "SUBMITFAIL", "HARECEIVE", "HADISCARD", "MODERATORAPPROVE", "MODERATORREJECT"]);
+const _MSGTRK_SOURCES = new Set(["SMTP", "STOREDRIVER", "AGENT", "ROUTING", "MAILBOXRULE",
+  "DSN", "GATEWAY", "PICKUP", "ADMIN", "META", "ORAR", "REDUNDANCY", "SAFETYNET", "APPROVAL"]);
+
+// True when the row is an Exchange message-tracking record, which has a
+// dedicated positional parser.
+function _isMsgtrkRow(line: string): boolean {
+  const cols = _msgtrkSplit(line);
+  if (!cols) return false;
+  return _MSGTRK_SOURCES.has(String(cols[7] || "").toUpperCase())
+      && _MSGTRK_EVENTS.has(String(cols[8] || "").toUpperCase());
+}
+
 function parseExchange(line: string): NormalizedLog | null {
   if (line.startsWith("#")) return null;
   // CSV: date,time,session-id,seq,local,remote,event,data,context
@@ -6134,19 +6184,51 @@ function parseExchange(line: string): NormalizedLog | null {
     const evtM = line.match(/[,;](RECEIVE|SEND|DELIVER|FAIL|SUBMIT|TRANSFER|DEFER|EXPAND|RESOLVE|BADMAIL|DSN|DUPLICATEDELIVER|POISONMESSAGE)[,;]/);
     if (evtM) {
       const event = evtM[1];
-      const sender = line.match(/,([\w.+%-]+@[\w.-]+),/)?.[1];
-      const recipient = line.match(/\{([\w.+%-]+@[\w.-]+)\}/)?.[1];
+      // The MSGTRK schema is POSITIONAL and fixed. The old extraction guessed:
+      // the recipient regex looked for an address inside CURLY BRACES, which
+      // Exchange message tracking never emits — it writes a quoted,
+      // semicolon-separated recipient-address column — so every row came out
+      // `to=?` with no recipient field at all; and the sender regex took the
+      // first bare comma-delimited address, which on a single-recipient RECEIVE
+      // row is the RECIPIENT. Any exfiltration or BEC rule keyed on "internal
+      // user sent mail to an external domain" was therefore blind in both
+      // directions. Read the columns instead:
+      //   1 client-ip · 8 event-id · 10 message-id · 12 recipient-address
+      //   13 recipient-status · 18 message-subject · 19 sender-address
+      //   22 directionality
+      const cols = _msgtrkSplit(line);
+      const sender = cols?.[19] || line.match(/,([\w.+%-]+@[\w.-]+),/)?.[1];
+      const recipList = (cols?.[12] || "").split(";").map((r) => r.trim()).filter(Boolean);
+      const recipient = recipList[0] || line.match(/\{([\w.+%-]+@[\w.-]+)\}/)?.[1];
+      const subject = cols?.[18];
+      const recipStatus = cols?.[13];
+      const direction = cols?.[22];
       const isFailure = /FAIL|DEFER|BADMAIL|POISON/i.test(event);
       return {
         timestamp: new Date(parts[0]),
         source: "exchange",
         level: isFailure ? "warn" : "info",
         category: "email",
-        message: `${event} from=${sender || "?"} to=${recipient || "?"} client=${parts[1]}`.substring(0, 400),
+        message: [`${event} from=${sender || "?"}`,
+                  `to=${recipList.length ? recipList.slice(0, 5).join(",") : (recipient || "?")}`,
+                  recipList.length > 5 ? `(+${recipList.length - 5} more)` : "",
+                  subject ? `subject="${subject.slice(0, 200)}"` : "",
+                  recipStatus ? `status=${recipStatus.slice(0, 80)}` : "",
+                  direction ? `direction=${direction}` : "",
+                  `client=${parts[1]}`].filter(Boolean).join(" ").substring(0, 500),
         sourceIp: safeIp(parts[1]),
         destinationIp: safeIp(/^\d{1,3}(?:\.\d{1,3}){3}$/.test(parts[3] || "") ? parts[3] : undefined),
         action: event.toLowerCase(),
+        // The sender is the principal on a message-tracking row; the message-id
+        // that used to land here is not an identity at all.
         user: safeUser(sender),
+        fields: {
+          ...(sender ? { senderAddress: String(sender).slice(0, 320) } : {}),
+          ...(recipList.length ? { recipients: recipList.join(",").slice(0, 400) } : {}),
+          ...(recipList.length ? { recipientCount: recipList.length } : {}),
+          ...(subject ? { subject: subject.slice(0, 300) } : {}),
+          ...(direction ? { direction: String(direction).slice(0, 40) } : {}),
+        },
         rawLine: line,
         parserUsed: "exchange",
       };
