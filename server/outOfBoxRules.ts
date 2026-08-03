@@ -2853,7 +2853,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects behavioral patterns associated with known Advanced Persistent Threat (APT) groups based on MITRE ATT&CK threat intelligence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(apt.*group.*detected|threat.*actor.*match|nation.*state.*indicator|APT28|APT29|Lazarus|Cozy.*Bear|Fancy.*Bear|Sandworm|Turla|TA505|\\bmimikatz\\b|\\bcobalt.?strike\\b|\\bshadowpad\\b|\\bplugx\\b|\\bsunburst\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(apt.*group.*detected|threat.*actor.*match|nation.*state.*indicator|APT28|APT29|Lazarus|Cozy.*Bear|Fancy.*Bear|Sandworm|Turla|TA505)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
