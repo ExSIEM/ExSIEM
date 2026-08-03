@@ -3280,7 +3280,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects clearing of Windows security, system, or application event logs which is a common anti-forensic technique.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Event.*log.*cleared|wevtutil.*cl|Clear-EventLog|EvtClear.*Security|EvtClear.*System|EventID\\D*(?:1102|104)\\b)" },
+      // "log was cleared" folds in the phrasing EventID 1102 actually emits
+      // ("The audit log was cleared") which the "Event.*log.*cleared" branch does
+      // NOT match (no literal "event" precedes "log" there). It was previously
+      // carried by a SECOND rule of the same name — dead source, because the
+      // seeder de-dupes by name and only ever seeded this one.
+      { field: "message", operator: "regex", value: "(?i)(Event.*log.*cleared|log was cleared|wevtutil.*cl|Clear-EventLog|EvtClear.*Security|EvtClear.*System|EventID\\D*(?:1102|104)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -10149,21 +10154,11 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1070.004"],
   },
-  {
-    name: "Windows Event Log Cleared",
-    description: "Detects clearing of Windows Security, System, or Application event logs.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(event\\s*log.*clear|audit log was cleared|log was cleared|\\b1102\\b|wevtutil.*cl.*Security|wevtutil.*cl.*System|\\b1102\\b.*Security.*log.*cleared|EventLog.*cleared.*forensic)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Windows Event Log Cleared by User",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1070.001"],
-  },
+  // NOTE: a second "Windows Event Log Cleared" rule lived here — a duplicate NAME,
+  // which the seeder silently dropped (it de-dupes by name), so it never protected
+  // anyone. Its one unique branch ("log was cleared", the phrase EventID 1102
+  // actually emits) has been folded into the surviving rule above. Removed rather
+  // than renamed: two rules for one observable is noise, not defense in depth.
   {
     name: "Prefetch Files Deletion",
     description: "Detects deletion of Windows Prefetch files used to hide program execution history.",

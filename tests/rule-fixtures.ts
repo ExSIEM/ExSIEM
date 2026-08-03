@@ -1,0 +1,169 @@
+/**
+ * Per-rule detection fixtures — the anti-regression net for shipped content.
+ *
+ * WHY THIS EXISTS. tests/detection-efficacy.test.ts proves that SOME rule fires
+ * on a real attack line. That is necessary but not sufficient: it cannot tell
+ * that the SPECIFIC rule which is supposed to catch a technique still works,
+ * because a second, broader rule can mask the break. The repo's own history is
+ * the argument — four separate "repair N rules" commits in three days, each
+ * finding rules that had silently matched nothing for months (vssadmin missed by
+ * `\s+` not crossing ".exe"; SIDHistory missed by one space). A full-library
+ * probe audit put the dead-rule rate at ~70%. Nothing in CI would have caught any
+ * of it, because nothing asserted a NAMED rule against a KNOWN line.
+ *
+ * WHAT A FIXTURE ASSERTS. Each entry names one shipped rule and carries:
+ *   · fire[]    — realistic vendor log lines that rule MUST match (through the
+ *                 real parser, not a hand-tuned object).
+ *   · nearMiss[]— lines that look adjacent but must NOT match it. This is the
+ *                 half efficacy has no notion of: it catches a "fix" that widened
+ *                 a rule into a false-positive cannon. A rule with no nearMiss is
+ *                 allowed, but one is strongly encouraged for anything regex-based.
+ *
+ * The runner (rule-fixtures.test.ts) resolves the rule BY NAME to its compiled
+ * id, so a fixture pins that exact rule: if a refresh breaks it, this fails even
+ * when the attack is still caught by something else.
+ *
+ * COVERAGE RATCHET. tests/fixtures/rule-fixture-baseline.json records how many
+ * distinct rules are covered. The runner fails if the number drops, so coverage
+ * can only grow. Seed set is deliberately the proven-fragile rules — everything
+ * the four repair passes touched — because a rule that broke once is the rule
+ * most likely to break again.
+ *
+ * Add coverage by appending fixtures and running:
+ *   npx tsx tests/rule-fixtures.test.ts --update-baseline
+ */
+
+export interface RuleFixture {
+  /** Exact `name` of a rule in server/outOfBoxRules.ts OUT_OF_BOX_RULES. */
+  rule: string;
+  /** MITRE technique(s) the rule maps to — documentation only, not asserted. */
+  technique?: string;
+  /** Raw vendor log lines this rule MUST match (parsed the way production does). */
+  fire: string[];
+  /** Adjacent-but-benign lines this rule must NOT match. Guards against over-broad "fixes". */
+  nearMiss?: string[];
+}
+
+export const RULE_FIXTURES: RuleFixture[] = [
+  // ── Ransomware precursors / defense evasion ────────────────────────────────
+  {
+    rule: "Shadow Copy Deletion",
+    technique: "T1490",
+    fire: [
+      "<13>Jul  2 10:00:00 WIN01 Sysmon: Process Create: CommandLine: vssadmin.exe delete shadows /all /quiet Image: C:\\Windows\\System32\\vssadmin.exe",
+      "<13>Jul  2 10:00:01 WIN01 Sysmon: Process Create: CommandLine: wmic.exe shadowcopy delete Image: C:\\Windows\\System32\\wbem\\wmic.exe",
+    ],
+    nearMiss: [
+      // A legitimate backup listing shadows, not deleting them.
+      "<13>Jul  2 10:00:02 WIN01 Sysmon: Process Create: CommandLine: vssadmin.exe list shadows Image: C:\\Windows\\System32\\vssadmin.exe",
+    ],
+  },
+  {
+    rule: "Security Tool Disabled",
+    technique: "T1562.001",
+    fire: [
+      "<13>Jul  2 10:01:00 WIN01 Sysmon: Process Create: CommandLine: sc.exe stop WinDefend",
+      "<13>Jul  2 10:01:01 WIN01 Sysmon: Process Create: CommandLine: powershell.exe Set-MpPreference -DisableRealtimeMonitoring $true",
+    ],
+    nearMiss: [
+      // Starting a service, not stopping one — the verb is the whole signal.
+      "<13>Jul  2 10:01:02 WIN01 Sysmon: Process Create: CommandLine: sc.exe start WinDefend",
+    ],
+  },
+  {
+    rule: "Linux Auditd Stopped or Disabled",
+    technique: "T1562.001",
+    fire: [
+      "<85>Jul  2 10:02:00 web01 systemd[1]: Stopping Security Auditing Service... auditd.service: Deactivated successfully.",
+      "<85>Jul  2 10:02:01 web01 sudo: root : COMMAND=/usr/bin/systemctl stop auditd",
+    ],
+    nearMiss: [
+      "<85>Jul  2 10:02:02 web01 systemd[1]: Started Security Auditing Service.",
+    ],
+  },
+  {
+    rule: "TLS Certificate Verification Failure",
+    technique: "T1553.004",
+    fire: [
+      "<14>Jul  2 10:03:00 proxy01 squid: sslhandshake: peer certificate verify failed: unable to get local issuer certificate depth=1 CN=evil-ca",
+      "<14>Jul  2 10:03:01 app01 java: PKIX path building failed: sun.security.provider.certpath.SunCertPathBuilderException: unable to find valid certification path",
+    ],
+    nearMiss: [
+      "<14>Jul  2 10:03:02 proxy01 squid: sslhandshake: peer certificate verified OK depth=0 CN=www.example.com",
+    ],
+  },
+
+  // ── Credential access ──────────────────────────────────────────────────────
+  {
+    rule: "Mimikatz LSASS Memory Dump",
+    technique: "T1003.001",
+    fire: [
+      "<13>Jul  2 10:10:00 WIN01 Sysmon: Process Create: Image: C:\\Users\\Public\\mimikatz.exe CommandLine: mimikatz.exe sekurlsa::logonpasswords User: CORP\\admin",
+    ],
+    nearMiss: [
+      "<13>Jul  2 10:10:01 WIN01 Sysmon: Process Create: Image: C:\\Windows\\System32\\notepad.exe CommandLine: notepad.exe passwords.txt User: CORP\\admin",
+    ],
+  },
+  {
+    rule: "Active Directory Backdoor via SIDHistory",
+    technique: "T1134.005",
+    fire: [
+      "<13>Jul  2 10:11:00 DC01 Microsoft-Windows-Security-Auditing: 4765 SID History was added to an account. Target Account: svc_backup Source Account: Administrator",
+    ],
+  },
+  {
+    rule: "Pass-the-Hash Detected",
+    technique: "T1550.002",
+    fire: [
+      "<13>Jul  2 10:12:00 WIN01 Sysmon: Process Create: CommandLine: crackmapexec smb 10.0.0.0/24 -u administrator -H aad3b435b51404eeaad3b435b51404ee",
+    ],
+  },
+  {
+    rule: "Golden Ticket - Abnormal Kerberos TGT",
+    technique: "T1558.001",
+    fire: [
+      "<13>Jul  2 10:13:00 DC01 Microsoft-Windows-Security-Auditing: 4769 A Kerberos service ticket was requested. Ticket Encryption Type: 0x17 Ticket Options: 0x40810000 Account Name: svc_sql",
+    ],
+  },
+
+  // ── Lateral movement / remote services ─────────────────────────────────────
+  {
+    rule: "PsExec / Remote Execution Tool",
+    technique: "T1021.002",
+    fire: [
+      "<13>Jul  2 10:20:00 DC01 Microsoft-Windows-Security-Auditing: 7045 A service was installed in the system. Service Name: PSEXESVC Service File Name: %SystemRoot%\\PSEXESVC.exe",
+    ],
+  },
+  {
+    rule: "RDP Brute Force - Repeated Failed Logons",
+    technique: "T1110.001",
+    fire: [
+      "<13>Jul  2 10:21:00 DC01 Microsoft-Windows-Security-Auditing: 4625 An account failed to log on. Logon Type: 10 Account Name: administrator Source Network Address: 203.0.113.7",
+    ],
+    nearMiss: [
+      // Logon type 3 is network, not RDP — a different rule's territory.
+      "<13>Jul  2 10:21:01 DC01 Microsoft-Windows-Security-Auditing: 4625 An account failed to log on. Logon Type: 3 Account Name: administrator Source Network Address: 203.0.113.7",
+    ],
+  },
+
+  // ── Exfiltration ───────────────────────────────────────────────────────────
+  {
+    rule: "FTP Exfiltration to Unknown Server",
+    technique: "T1048.003",
+    fire: [
+      "<14>Jul  2 10:30:00 host01 vsftpd: STOR /uploads/customer_db_dump.sql 1048576000 bytes to 203.0.113.7:21 user=svc_app",
+    ],
+  },
+
+  // ── Anti-forensics ─────────────────────────────────────────────────────────
+  {
+    rule: "Windows Event Log Cleared",
+    technique: "T1070.001",
+    fire: [
+      "<13>Jul  2 10:40:00 DC01 Microsoft-Windows-Eventlog: 1102 The audit log was cleared. Account Name: attacker",
+    ],
+    nearMiss: [
+      "<13>Jul  2 10:40:01 DC01 Microsoft-Windows-Eventlog: 4624 An account was successfully logged on. Account Name: jdoe",
+    ],
+  },
+];
