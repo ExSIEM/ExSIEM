@@ -3,6 +3,31 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.771.0] - 2026-08-03
+
+### 853 parsers could claim a line and store nothing
+
+They shared one literal: `message: obj.message || obj.msg || obj.description || ""`. Almost no vendor JSON uses the word "message", so **any record lacking all three of those top-level keys was claimed and emitted blank**.
+
+That is strictly worse than declining the line. The row is marked parsed, so nothing retries it and parser-health counts it as a success — yet it is unreadable in search, unmatched by every message-substring rule, and **invisible to the post-parse IOC sweep**, which scans `message` and therefore finds nothing to scan: hashes, URLs and CVEs present in the record never surface as indicators at all.
+
+Measured across the corpus: **262 of 2,767 claimed lines (9.5%) carried an empty message.**
+
+```
+{"parserUsed":"parseVeeamExtJson","category":"security","level":"info","message":""}
+{"parserUsed":"parseTraceeB167Json","category":"security","message":""}
+```
+
+It had already been found and fixed three separate times as a one-off this session — `parseNetflowB169Json`, `parseTraceeB167Json`, `parseVeeamExtJson` — which is what identified it as a *class* rather than a handful of bugs.
+
+Fixed with a shared `_msgOrSummary` helper. It keeps the conventional keys first (`message`/`msg`/`description`/`detail`/`summary`/`title`/`reason` and their cased variants), and when none is present renders the record's own most informative scalar fields — event name, operation, verdict, rule, policy, outcome, principal, addresses, file, URL — highest-signal first, capped, skipping nested objects and the raw/timestamp fields. Applied to all 853 sites, plus the two shape variants a literal search missed (`parseFalcosidekickJson`'s `output` chain, and `parseNetflowB169Json`'s own builder, which could still fall through to `""` for a flow carrying no addresses). **Corpus blanks: 262 → 0.**
+
+### A catastrophic-backtracking regex on the ingest hot path
+
+Also fixes a pre-existing ReDoS-gate failure on `main`: the Windows **4672** privilege list was matched with `(?:Se[A-Za-z]+Privilege[\s,]*)+` — a quantifier inside a quantifier — on attacker-influenced input, which is exactly the shape the corpus ReDoS scanner exists to catch. Replaced with a single bounded quantifier over one character class, trimmed back to the last complete token. Privilege extraction is byte-identical on all three real 4672 shapes (XML `PrivilegeList`, `Privileges:` space-separated, tab-separated multi-line).
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **1,856 passed / 0 failed** (on the merged tree, including main's newer invariants) · parser-universe 32/32 with the ratchet holding at 2,378 · parser-corpus 2,767/0 · parser-completeness 195/195 · parser-corpus-redos 16/0. Throughput unchanged — the helper runs once per line, on the one parser that claims it. New behavioural block **2z** asserts every claimed corpus line carries a non-empty message and that four records lacking the conventional keys summarise themselves; source invariant **#688** pins the helper, the absence of the old boilerplate, and the bounded privilege regex.
+
 ## [2.770.0] - 2026-08-03
 
 ### Verified — the complete analyst value path, through to the OFFENSE
