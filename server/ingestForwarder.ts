@@ -11,6 +11,13 @@ const fwdLog = createChildLogger("ingest-forwarder");
 // ── In-memory buffer for failed log forwarding ────────────────────────────────
 
 const MAX_BUFFER = 50_000;
+// PER-TENANT cap above; this is the cap across ALL tenants. Without it, residency
+// was 50,000 × (number of tenants shipping during an outage) with no bound at all.
+// Defaults to 4× the per-tenant cap, so single-tenant behaviour is unchanged.
+const MAX_BUFFER_TOTAL = Math.max(
+  MAX_BUFFER,
+  parseInt(process.env.EXSIEM_FORWARD_BUFFER_MAX_TOTAL ?? "200000", 10) || 200_000,
+);
 // Max logs sent per forward request. A full-buffer flush (up to MAX_BUFFER) in
 // one request would blow the manager's 10MB body cap and its per-statement bind
 // limit, so a backlog could never drain. Bounded chunks drain over several ticks.
@@ -139,6 +146,7 @@ function requeueFailed(tid: string, toRetry: any[]): void {
   const keep = toRetry.slice(0, room);
   shedOverflow(tid, toRetry.slice(room), "Forward buffer full");
   logBufferByTenant.set(tid, keep.concat(existing));
+  enforceGlobalCap();
 }
 
 /**
@@ -155,6 +163,87 @@ function capBuffer(tid: string, next: any[], why: string): void {
     logBufferByTenant.set(tid, next.slice(-MAX_BUFFER));
   } else {
     logBufferByTenant.set(tid, next);
+  }
+  enforceGlobalCap();
+}
+
+/**
+ * Events currently held in memory: across every tenant, or for one tenant when
+ * `tenantId` is given. The across-every-tenant figure is the bounded quantity.
+ */
+export function getForwardBufferedTotal(tenantId?: string): number {
+  if (tenantId !== undefined) return logBufferByTenant.get(tenantId)?.length ?? 0;
+  return bufferedTotal();
+}
+
+/** Events currently held in memory across every tenant. */
+function bufferedTotal(): number {
+  let n = 0;
+  for (const buf of logBufferByTenant.values()) n += buf.length;
+  return n;
+}
+
+/**
+ * Bound the buffer across ALL tenants, not just within each one.
+ *
+ * MAX_BUFFER is per-tenant, and `logBufferByTenant` grows a new 50,000-event
+ * entry for every tenant that ships during an outage — so total residency was
+ * 50,000 × (number of tenants), with nothing bounding it. A manager outage on a
+ * busy multi-tenant ingest node therefore ended in an OOM kill rather than a
+ * graceful shed, and an OOM loses the whole buffer AND stops collection: strictly
+ * worse than the bounded loss the per-tenant cap was written to produce.
+ *
+ * Eviction is MAX-MIN FAIR: each round shaves the largest holder down to the
+ * runner-up's level (or, when the top is tied, by an equal share of the excess),
+ * so repeated rounds converge on an equal share. Two cheaper policies were both
+ * wrong for a multi-tenant collector:
+ *
+ *   • evict-oldest-globally — the quiet tenant that shipped ten events an hour
+ *     ago is exactly what disappears when a neighbour floods;
+ *   • evict-the-largest-outright — the reverse unfairness: a tenant that is
+ *     merely BIG gets emptied to zero to spare incumbents nothing was wrong with.
+ *
+ * A neighbour's volume must not decide whose telemetry survives. With the durable
+ * spool on the evicted events go to disk and nothing is lost, so this governs only
+ * who takes the slower path; with the spool off it decides who loses data, which
+ * is precisely why the fair policy is the one worth paying for.
+ */
+function enforceGlobalCap(): void {
+  let total = bufferedTotal();
+  if (total <= MAX_BUFFER_TOTAL) return;
+  // Bounded independently of the loop's own arithmetic: a policy bug must degrade
+  // to "cap not fully enforced this call", never to a spin in the ingest path.
+  let guard = 0;
+  while (total > MAX_BUFFER_TOTAL && logBufferByTenant.size > 0 && guard++ < 10_000) {
+    // Largest holder, the runner-up's level, and how many are tied at the top.
+    let victimTid = "";
+    let victimLen = 0;
+    let secondLen = 0;
+    let tied = 0;
+    for (const [tid, buf] of logBufferByTenant) {
+      if (buf.length > victimLen) { secondLen = victimLen; victimLen = buf.length; victimTid = tid; tied = 1; }
+      else if (buf.length === victimLen) { tied++; }
+      else if (buf.length > secondLen) { secondLen = buf.length; }
+    }
+    if (!victimTid || victimLen === 0) break;
+
+    const excess = total - MAX_BUFFER_TOTAL;
+    // Branch on the TIE COUNT, not on secondLen: when every tenant sits at the
+    // same level nothing ever raises secondLen above 0, and treating that as "one
+    // clear leader" makes `victimLen - excess` fall to 0 and drain a whole tenant
+    // to spare the others — the exact unfairness this policy exists to prevent.
+    const floorLen = tied > 1
+      ? Math.max(0, victimLen - Math.ceil(excess / tied))   // share the excess evenly
+      : Math.max(secondLen, victimLen - excess);            // shave down to the runner-up
+    // At least 1 so the loop always makes progress, never more than the tenant holds.
+    const take = Math.max(1, Math.min(victimLen, victimLen - floorLen));
+
+    const buf = logBufferByTenant.get(victimTid) as any[];
+    shedOverflow(victimTid, buf.slice(0, take), "Global forward buffer cap reached");
+    const rest = buf.slice(take);
+    if (rest.length > 0) logBufferByTenant.set(victimTid, rest);
+    else logBufferByTenant.delete(victimTid);
+    total -= take;
   }
 }
 let currentNodeId: string | null = null;
