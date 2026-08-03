@@ -548,6 +548,35 @@ opinion.
   Envoy access, Elasticsearch, WebSphere) to the raw fallback. Invariant **#689**,
   universe block **3a**.
 
+### [attribution] ~~The distinctiveness detector, third attempt — and the two live mis-attributions it found~~  **[FIXED]**
+
+- Two hand-built detectors failed first. A curated "universal field names" word
+  list missed `risk_score`, and every word it missed turned out to be a live bug.
+  A name-token-overlap heuristic returned **293 candidates, mostly false** —
+  `aws_kms_audit_event`, `xrayTrace` and `webaclId` are distinctive but share no
+  token with the parser's name.
+- **What works is asking the file itself:** count how many DIFFERENT parsers read
+  a key. A key only its own parser reads is distinctive; one 30 parsers read is
+  not, and gating on it alone means "claim any JSON that carries it". `severity`
+  is read by 1,324 parsers, `src_ip` by 1,239, `event_type` by 66, `risk_score`
+  by 32 — while `schemaVersion`, `detectorId`, `mandiant_id` and `threat_rating`
+  are read by exactly 1.
+- **The model matters as much as the measure.** Reading only a parser's FIRST
+  guard over-reports badly (42 flagged, including GuardDuty and Mandiant, whose
+  own markers are read by 1 parser each). A parser's guards are a CONJUNCTION, so
+  it is over-broad only when NO guard is a distinctive requirement — and a guard
+  is distinctive only when EVERY one of its OR'd alternatives is. That model gave
+  **12**, all genuine.
+- **Two were live mis-attributions that every previous sweep missed:** a Zeek
+  `conn` record claimed by `parseSuricataEVE` on `{event_type, proto}` and
+  emitted as `"connection: undefined → undefined"`, and a Tenable vulnerability
+  finding claimed by `parseGitLabSecurityJson` on a bare string `scanner`. Nine
+  more were latent (Nozomi, Armis, ntopng, ScoutSuite, Nexpose, BeyondTrust,
+  Asimily, Tracee-B285, Graylog). All eleven fixed; Suricata now requires
+  membership in EVE's closed `event_type` vocabulary as a HARD requirement.
+- **The measure is now a ratchet.** `parser-universe` block 3b recomputes it from
+  the source on every run, so the class cannot regrow. Invariant **#691**.
+
 ### [structural] Re-measured after the guard: 4 of 5 now improve, 1 mis-attributes
 
 - Re-running the deferred-generic reroute experiment **with** the text-parser

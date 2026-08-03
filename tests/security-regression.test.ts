@@ -11449,6 +11449,42 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block dispatching a real alert across seven channel types");
 }
 
+// ── 691. Gate distinctiveness is measured, not judged by eye ────────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // Suricata EVE's event_type vocabulary is closed; membership is the discriminator.
+  ok(/const _SURICATA_EVENT_TYPES = new Set\(\[/.test(lp)
+     && /if \(!_SURICATA_EVENT_TYPES\.has\(String\(obj\.event_type\)\.toLowerCase\(\)\)\) return null;/.test(lp),
+    "logParsers suricata: EVE membership is a HARD requirement, so {event_type, src_ip} alone no longer claims a Zeek record");
+  ok(/A HARD requirement, not an alternative/.test(raw),
+    "…and the reason is recorded: as one alternative among others it bought nothing");
+  // GitLab's security report nests scanner/location/identifiers as structures.
+  ok(/const glScanner = obj\?\.scanner && typeof obj\.scanner === "object" \? obj\.scanner : null;/.test(lp),
+    "logParsers gitlab-security: a bare string `scanner` no longer qualifies");
+  ok(/attributing another\s*\n\s*\/\/ product's scan result to GitLab/.test(raw),
+    "…which is what it did to a Tenable finding");
+  // The nine latent gates found by the same measurement.
+  const PAIRS: [string, RegExp][] = [
+    ["nozomi",      /!\(obj\?\.alert_id && \(obj\?\.nozomi \|\| obj\?\.zone_name/],
+    ["armis",       /!\(obj\?\.alert_id && \(obj\?\.armis \|\| obj\?\.activity_uuid/],
+    ["ntopng",      /!\(obj\?\.alert_type && \(obj\?\.ntopng \|\| obj\?\.ifid/],
+    ["scoutsuite",  /!\(obj\?\.rule && \(obj\?\.flagged_items !== undefined/],
+    ["nexpose",     /!\(obj\?\.severity && \(obj\?\.vulnerability \|\| obj\?\.solution/],
+    ["beyondtrust", /!\(\(obj\?\.policy_name \|\| obj\?\.PolicyName\)\s*\n?\s*&& \(obj\?\.session_id/],
+    ["asimily",     /!\(obj\?\.alert_type && \(obj\?\.asimily \|\| obj\?\.device_type/],
+    ["tracee-b285", /!\(\(obj\.eventName \|\| obj\.eventId\) && \(obj\.processName \|\| obj\.hostName/],
+    ["graylog",     /!\(obj\.actor && \(obj\.graylog \|\| obj\.node_id/],
+  ];
+  for (const [n, re] of PAIRS) {
+    ok(re.test(lp), `logParsers ${n}: its widely-read gate key now requires a vendor-specific companion`);
+  }
+  ok(/Each alternative here is a key many other parsers also read/.test(raw),
+    "…with the measurement's reasoning recorded at the call sites");
+  ok(/every parser has at least one distinctive guard/.test(read("tests/parser-universe.test.ts")),
+    "…and a ratchet in parser-universe recomputes the measure from the file, so the class cannot regrow");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
