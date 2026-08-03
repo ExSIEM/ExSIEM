@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.760.0] - 2026-08-03
+
+### Flow records lost the 5-tuple; NDR alerts lost their identity
+
+Four defects across the flow and network-detection families — plus six test suites that had never run.
+
+**nfdump's default export never reached the parser written for it.** nfdump's `-o line` output puts Proto *third* — before the `Src:Port -> Dst:Port` pair — but the dispatch gate demanded the protocol token to the **right** of the arrow. Branch 1 of `parseNetFlow`, written for exactly that format, was therefore dead code, and every NetFlow v5/v9/IPFIX text export fell through the entire chain to the raw fallback:
+
+```
+{"parserUsed":"raw","category":"raw","sourceIp":"10.4.2.15"}   ← no dst IP, no port, no protocol, no bytes
+```
+
+`sourceIp` came only from the generic first-IP sweep, so not even the *direction* was guaranteed. Any rule keying on destinationIp/port/protocol over flow data — egress to a rare port, SMB lateral movement, C2 destination pivots — saw nothing. The gate now requires the three tokens rather than their order; the alternate proto-after-arrow layout is unchanged.
+
+**`parseNetflowB169Json` claimed on a nested key it never read.** The gate accepted any JSON carrying a nested `netflow` object, but the emission block read only *flat* top-level keys. Nested `netflow.*` is precisely what the Logstash netflow codec and the Elastic Filebeat netflow module produce — one of the most common NetFlow JSON delivery paths — so every such flow landed as an empty-message, IP-less, port-less, protocol-less row. That is **strictly worse than not claiming it**: the generic JSON fallback would at least have left the payload in `message` where a regex rule could hit it. Beaconing, egress-volume and lateral-SMB rules were blind on this source. It now reads `ipv4_src_addr`/`ipv4_dst_addr`, `l4_src_port`/`l4_dst_port`, `protocol`, `in_pkts` and `in_bytes`.
+
+**Every Zeek notice normalized to the same string.** `notice.log` is the alert-bearing Zeek/Corelight log type — Intel::Notice, Scan::Port_Scan, SSL::Invalid_Server_Cert, TeamCymruMalwareHashRegistry::Match — and the message template referenced neither `note` (the notice **name**) nor `msg` (the description, which carries the indicator that actually hit). Worse, the action chain put `actions[0]` ahead of `note`, and Zeek sets the constant `Notice::ACTION_LOG` on essentially every notice, so `note` was unreachable in practice: a port scan and an invalid server cert produced the same message text *and* the same action value, so no rule, dedup key or triage query could tell them apart. Two further gaps in the same parser: `notice.log` flattens its endpoints to `src`/`dst` rather than the `id.orig_h`/`id.resp_h` tuple, so the alert records had **no source and no destination at all**; and the gate required Corelight's sensor-added `_system_name`, excluding open-source Zeek's own JSON `notice.log` from its parser entirely.
+
+**Every Darktrace model breach read "anomaly".** The parser took the model from `threat.name`, but the `/modelbreaches` API carries it at `model.then.name` / `model.now.name`, so the fallback literal was emitted every time — collapsing "Compromise / Beaconing to Rare Endpoint" and "Device / Anomalous SMB Session" into byte-identical messages. The model name **is** Darktrace's detection identity, what an analyst triages on and what every correlation or suppression rule keys on, so the product contributed a score and a device and nothing else. The breach destination was never emitted either.
+
+**Six test suites had never run.** Each called `require("crypto")` at module scope, which is not defined in an ES module, so each threw at import. Replaced with a `node:crypto` import. `supply-chain-typosquat-install-flags`, the one of the six with no database dependency, now runs **21/21**; the other five get past import and fail only on the absent database.
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **1,748 passed / 0 failed** · parser-universe 26/26 with the ratchet holding at 2,378 · parser-corpus 2,767/0 · parser-completeness 195/195 · health, affinity, microsoft-parsers, redos, count-consistency green. New behavioural block **2u** asserts the 5-tuple and the detection identity, paired against the reverse checks that the alternate nfdump order still parses and that a Zeek `conn` record keeps `conn_state` as its action; source invariant **#681** pins the gate and the field reads. 47 of the 58 findings in `docs/PARSER_AUDIT_FINDINGS.md` are now struck through.
+
 ## [2.759.0] - 2026-08-03
 
 ### Falco alerts named neither the workload nor the far end of the connection
