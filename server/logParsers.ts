@@ -535,14 +535,35 @@ function _extractDetectionFields(raw: string, msg: string): Record<string, strin
   const lt = _kvMatch(text, ["LogonType", "logon_type"], "\\d{1,2}");
   if (lt) out.logonType = Number(lt);
   // Process / Image.
-  const proc = _kvMatch(text, ["NewProcessName", "process_name", "processName", "ProcessName", "Image"], "[^\",;\\s]{1,300}");
+  const proc = _kvMatch(text, ["NewProcessName", "process_name", "processName", "ProcessName", "Image",
+                               // The names the three biggest EDRs actually emit. `(?:\b|")` cannot
+                               // match INSIDE a prefixed key — there is no word boundary between the
+                               // `s` of "actor_process" and the `i` of "image_name" — so each vendor
+                               // spelling has to be listed in full or it is simply never found.
+                               "actor_process_image_name", "os_actor_process_image_name",
+                               "process_image_name", "target_process_image_name"], "[^\",;\\s]{1,300}");
   if (proc) out.processName = proc;
-  // Command line.
-  const cmd = _kvMatch(text, ["CommandLine", "command_line", "cmdline", "process_command_line"], "[^\"]{1,500}")
-           ?? _kvMatch(text, ["CommandLine", "command_line", "cmdline"], "[^,;]{1,300}");
+  // Command line. This is the single highest-value EDR field, and it was NULL in
+  // storage for Microsoft Defender for Endpoint, Carbon Black Cloud and Cortex
+  // XDR — all three name it with a PREFIX (ProcessCommandLine, process_cmdline,
+  // actor_process_command_line), which `(?:\b|")CommandLine` cannot reach.
+  // logNormalizer maps fields.commandLine onto the `CommandLine` alias that
+  // populates normalized_payload, so every encoded-PowerShell, LOLBin and
+  // living-off-the-land rule matched nothing on those three sources.
+  // The ACTING process comes first; the initiating parent is only a fallback,
+  // because a rule that matches the parent when it meant the child is worse than
+  // no match at all.
+  const cmd = _kvMatch(text, ["ProcessCommandLine", "actor_process_command_line", "process_cmdline",
+                              "target_process_command_line"], "[^\"]{1,500}")
+           ?? _kvMatch(text, ["CommandLine", "command_line", "cmdline", "process_command_line"], "[^\"]{1,500}")
+           ?? _kvMatch(text, ["CommandLine", "command_line", "cmdline"], "[^,;]{1,300}")
+           ?? _kvMatch(text, ["InitiatingProcessCommandLine", "parent_cmdline",
+                              "causality_actor_process_command_line"], "[^\"]{1,500}");
   if (cmd) out.commandLine = cmd.trim().slice(0, 500);
   // Parent process (Sysmon EventID 1 / EDR alerts).
-  const parent = _kvMatch(text, ["ParentImage", "ParentProcessName", "parent_process_name", "parent_image", "parentImage"], "[^\",;\\s]{1,300}");
+  const parent = _kvMatch(text, ["ParentImage", "ParentProcessName", "parent_process_name", "parent_image", "parentImage",
+                                 "InitiatingProcessFileName", "parent_name",
+                                 "causality_actor_process_image_name"], "[^\",;\\s]{1,300}");
   if (parent) out.parentProcess = parent;
   // HTTP status code — KV/JSON form OR Apache `"... HTTP/1.x" NNN` form.
   const status = _kvMatch(text, ["status_code", "sc-status", "EdgeResponseStatus", "response_status", "http_status", "httpStatus", "statusCode"], "[1-5]\\d{2}")
@@ -2961,6 +2982,15 @@ function parseCloudflare(obj: any): NormalizedLog | null {
 function parseEDRJson(obj: any): NormalizedLog | null {
   // CrowdStrike
   if (obj.metadata?.eventType || obj.event?.DetectName) {
+    // parseCrowdStrikeFalconJson understands the Streaming API's own fields —
+    // PatternDispositionDescription (the PREVENTION VERDICT) and Tactic/Technique.
+    // This generic branch sits ~46,000 lines earlier in source order and claimed
+    // every DetectionSummaryEvent first, emitting no `action` at all: nothing
+    // distinguished "Prevention, process killed." from a detect-only alert on an
+    // unmitigated host, so every triage rule and SOAR playbook that branches on
+    // blocked-vs-not could not fire.
+    const fal = parseCrowdStrikeFalconJson(obj);
+    if (fal) return fal;
     const evt = obj.event || obj;
     const csIocs: string[] = [];
     if (typeof evt.SHA256String === "string" && /^[0-9a-f]{64}$/i.test(evt.SHA256String)) csIocs.push(`sha256:${evt.SHA256String.toLowerCase()}`);
@@ -35901,9 +35931,27 @@ function parseMSDefenderXDRJson(obj: any): NormalizedLog | null {
   const title = obj.title ?? obj.displayName ?? "";
   const severity = obj.severity ?? "";
   const category = obj.category ?? "";
-  const deviceName = obj.devices?.[0]?.deviceName ?? obj.deviceName ?? obj.device?.name ?? "";
+  // The /api/alerts payload — the shape this parser's own `da637…` id guard is
+  // written for — names the machine `computerDnsName`, not `deviceName`. Reading
+  // only deviceName meant a High-severity credential-dumping alert landed with NO
+  // device attribution at all: no host to isolate, no join to that machine's other
+  // telemetry, no per-asset risk contribution.
+  const deviceName = obj.devices?.[0]?.deviceName ?? obj.deviceName ?? obj.device?.name
+    ?? obj.computerDnsName ?? obj.machineId ?? "";
   const mitreTechniques = (obj.mitreTechniques ?? []).join(",");
-  const userName = obj.relatedUser?.userName ?? obj.userName ?? "";
+  const userName = obj.relatedUser?.userName ?? obj.userName
+    ?? (Array.isArray(obj.evidence) ? obj.evidence.find((e: any) => e?.accountName)?.accountName : undefined) ?? "";
+  // evidence[] carries the file hashes, and the post-parse IOC sweep only scans
+  // `message` — so the sha256 of the tool that ran was in the record and in no
+  // field threat-intel enrichment or a hash pivot could reach.
+  const ev = Array.isArray(obj.evidence) ? obj.evidence : [];
+  const evIocs: string[] = [];
+  for (const e of ev.slice(0, 20)) {
+    if (typeof e?.sha256 === "string" && /^[0-9a-f]{64}$/i.test(e.sha256)) evIocs.push(`sha256:${e.sha256}`);
+    if (typeof e?.sha1 === "string" && /^[0-9a-f]{40}$/i.test(e.sha1)) evIocs.push(`sha1:${e.sha1}`);
+    if (typeof e?.ipAddress === "string") evIocs.push(`ip:${e.ipAddress}`);
+  }
+  const evFile = ev.find((e: any) => e?.fileName)?.fileName;
   if (!alertId || !title) return null;
   if (!/^da[0-9a-f]{10}/i.test(String(alertId)) && !/\b(?:ExecutionAlert|DefenderXDR|mdefender|T\d{4})\b/i.test(String(mitreTechniques) + String(category))) return null;
   const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info", informational: "info" };
@@ -35915,6 +35963,17 @@ function parseMSDefenderXDRJson(obj: any): NormalizedLog | null {
     message: `Defender XDR: ${title}${severity ? ` severity=${severity}` : ""}${category ? ` category=${category}` : ""}${mitreTechniques ? ` MITRE=${mitreTechniques}` : ""}${deviceName ? ` device=${deviceName}` : ""}`,
     user: safeUser(userName || undefined),
     hostname: deviceName || undefined,
+    sourceIp: safeIp(ev.find((e: any) => typeof e?.ipAddress === "string")?.ipAddress),
+    // `status` (New / InProgress / Resolved) is the alert's disposition and never
+    // reached `action`, so triage queries could not filter on it.
+    action: obj.status ?? obj.classification ?? undefined,
+    iocs: evIocs.length ? Array.from(new Set(evIocs)) : undefined,
+    fields: {
+      ...(evFile ? { fileName: String(evFile).slice(0, 300) } : {}),
+      ...(obj.mitreTechniques?.[0] ? { mitreTechniqueId: String(obj.mitreTechniques[0]) } : {}),
+      ...(obj.incidentId != null ? { incidentId: String(obj.incidentId) } : {}),
+      ...(obj.detectionSource ? { detectionSource: String(obj.detectionSource) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "parseMSDefenderXDRJson",
   };
@@ -47871,18 +47930,33 @@ function parseBeyondTrustJson(obj: any): NormalizedLog | null {
   if (!obj?.session_id && !obj?.SessionId && !obj?.status && !obj?.Status) return null;
   const policy = String(obj.policy_name ?? obj.PolicyName ?? "");
   const status = String(obj.status ?? obj.Status ?? "");
-  const user = String(obj.user ?? obj.User ?? obj.username ?? "unknown");
+  // A record with no user got the literal string "unknown" as its principal —
+  // not undefined, and never passed through safeUser — which collapses every
+  // such event onto one synthetic entity in UEBA and entity search.
+  const user = obj.user ?? obj.User ?? obj.username ?? obj.UserName;
   const app = String(obj.application ?? obj.Application ?? obj.program ?? "");
   const srcIp = String(obj.source_ip ?? obj.SourceIp ?? obj.ClientIp ?? "");
-  const isDenied = /deny|block|rejected|failed/i.test(status);
+  // BeyondTrust writes "Denied", and /deny/ does not match "denied" — deny vs
+  // deni. So the one event class an EPM integration is deployed to surface, a
+  // policy-BLOCKED privileged launch, was indexed at level info with no action
+  // field at all: below every severity threshold and matching no rule filtering
+  // on action=deny/block.
+  const isDenied = /den(?:y|ied|ies)|block|reject|fail|refus|prevent/i.test(status);
+  const isElevated = /allow|elevat|permit|approv|success/i.test(status);
   return {
     timestamp: new Date(obj.timestamp ?? obj.EventTime ?? Date.now()),
     source: "beyondtrust-pm",
     level: isDenied ? "warn" : "info",
     category: "privileged_access",
-    message: `BeyondTrust: ${status || "event"} — policy "${policy}"${app ? ` for ${app}` : ""} by ${user}`,
+    message: `BeyondTrust: ${status || "event"} — policy "${policy}"${app ? ` for ${app}` : ""} by ${user ?? "?"}`,
     sourceIp: safeIp(srcIp || undefined),
     user: safeUser(user),
+    action: isDenied ? "deny" : isElevated ? "allow" : (status || undefined),
+    fields: {
+      ...(app ? { processName: app.slice(0, 300) } : {}),
+      ...(policy ? { policyName: policy.slice(0, 300) } : {}),
+      outcome: isDenied ? "failure" : "success",
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "beyondtrust-pm-json",
   };
@@ -49337,6 +49411,29 @@ function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
     user: safeUser(ev.UserName),
     action: isBlocked ? "deny" : "allow",
     iocs: iocs.length > 0 ? iocs : undefined,
+    // CrowdStrike has already done the ATT&CK mapping and named the disposition;
+    // the post-parse extractor can only find a literal T#### string, which the
+    // Streaming payload does not contain, so both were being thrown away.
+    fields: {
+      ...(ev.CommandLine ? { commandLine: String(ev.CommandLine).slice(0, 500) } : {}),
+      ...(ev.FileName ? { fileName: String(ev.FileName).slice(0, 300) } : {}),
+      ...(ev.FilePath ? { filePath: String(ev.FilePath).slice(0, 400) } : {}),
+      ...(ev.ParentCommandLine ? { parentProcess: String(ev.ParentImageFileName ?? ev.ParentCommandLine).slice(0, 300) } : {}),
+      ...(ev.PatternDispositionDescription ? { disposition: String(ev.PatternDispositionDescription).slice(0, 200) } : {}),
+      ...(ev.Tactic ? { mitreTactic: String(ev.Tactic).slice(0, 100) } : {}),
+      // Technique is sometimes the ATT&CK ID and sometimes its name — keep each
+      // in the field that means it, rather than filing "OS Credential Dumping"
+      // where a rule expects T1003.
+      ...(ev.Technique
+        ? (/^T\d{4}(?:\.\d{3})?$/.test(String(ev.Technique))
+            ? { mitreTechniqueId: String(ev.Technique) }
+            : { mitreTechnique: String(ev.Technique).slice(0, 150) })
+        : {}),
+      ...(!ev.Technique || !/^T\d{4}/.test(String(ev.Technique))
+        ? ((t: RegExpMatchArray | null) => (t ? { mitreTechniqueId: t[1] } : {}))(
+            JSON.stringify(obj).match(/\b(T\d{4}(?:\.\d{3})?)\b/))
+        : {}) as Record<string, string>,
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "crowdstrike-falcon-json",
   };

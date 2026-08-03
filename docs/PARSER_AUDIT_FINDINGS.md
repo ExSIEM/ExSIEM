@@ -270,25 +270,25 @@ No user, no action, no fields.commandLine, no fields.processName. A second EXECV
 
 ## MEDIUM (23)
 
-### [edr] fields.commandLine is never populated for the prefixed key names MDE / Carbon Black / Cortex XDR actually emit — _kvMatch's `(?:\b|")` prefix can't match inside ProcessCommandLine / process_cmdline / actor_process_command_line
+### [edr] ~~fields.commandLine is never populated for the prefixed key names MDE / Carbon Black / Cortex XDR actually emit — _kvMatch's `(?:\b|")` prefix can't match inside ProcessCommandLine / process_cmdline / actor_process_command_line~~  **[FIXED]**
 
 - **Impact:** The command line is the single highest-value EDR field and it is NULL in storage for the three biggest EDR sources. server/logNormalizer.ts:528 maps fields.commandLine → the `CommandLine` alias that populates normalized_payload, so encoded-PowerShell / LOLBin / living-off-the-land rules keying on CommandLine match nothing on MDE DeviceProcessEvents, Carbon Black Cloud alerts, or Cortex XDR alerts. The MDE message compounds it: `"ProcessCreated WINWORD.EXE"` names the *initiating* parent, so powershell.exe and its -EncodedCommand payload appear in no field an analyst or rule reads.
 - **Should be claimed by:** _kvMatch key list must include ProcessCommandLine / InitiatingProcessCommandLine / process_cmdline / parent_cmdline / actor_process_command_line, or the vendor parsers must pre-populate fields.commandLine
 - **Observed:** `A1_mde_ProcessCommandLine → {"parserUsed":"defender","level":"info","message":"ProcessCreated WINWORD.EXE","hostname":"fin-ws-014.corp.local","user":"jsmith","action":"ProcessCreated","fields":{"fileName":"powershell.exe"}} — no commandLine, no processName, no parentProcess. Same for Carbon Black: B1_cb_process_cmdline (real key `process_cmdline`) → fields:{"processName":"powershell.exe"} only. An`
 
-### [edr] Microsoft Defender for Endpoint /api/alerts payload loses the device — parseMSDefenderXDRJson claims it on the da637… id but only reads deviceName, not computerDnsName
+### [edr] ~~Microsoft Defender for Endpoint /api/alerts payload loses the device — parseMSDefenderXDRJson claims it on the da637… id but only reads deviceName, not computerDnsName~~  **[FIXED]**
 
 - **Impact:** A High-severity credential-dumping (T1003.001) alert lands with no device attribution: no host to isolate, no join to the machine's other telemetry, no per-asset risk contribution. The evidence[].sha256 is also not surfaced into iocs (the post-parse IOC sweep only scans `message`, and the hash is not in the message), so threat-intel enrichment and hash pivots miss it, and `status: New` never reaches `action`.
 - **Should be claimed by:** parseMSDefenderEndpoint (server/logParsers.ts:49468) or parseMSDefenderEndpointRich (45200)
 - **Observed:** `E1_mde_computerDnsName_REAL → {"parserUsed":"parseMSDefenderXDRJson","source":"mdefender-xdr","level":"error","message":"Defender XDR: Suspicious credential dumping activity severity=High category=CredentialAccess MITRE=T1003.001","user":"jsmith","fields":{"fileName":"rundll32.exe","mitreTechniqueId":"T1003.001"}} — no hostname, no sourceIp, no iocs, no action.`
 
-### [edr] CrowdStrike Falcon Streaming DetectionSummaryEvent: the prevention verdict (PatternDispositionDescription) and Tactic/Technique never reach the event — parseEDRJson claims it ahead of parseCrowdStrikeFalconJson
+### [edr] ~~CrowdStrike Falcon Streaming DetectionSummaryEvent: the prevention verdict (PatternDispositionDescription) and Tactic/Technique never reach the event — parseEDRJson claims it ahead of parseCrowdStrikeFalconJson~~  **[FIXED]**
 
 - **Impact:** Every CrowdStrike detection arrives with action undefined, so nothing distinguishes "Prevention, process killed." from a detect-only alert on an unmitigated host. Triage rules and SOAR playbooks that branch on action (blocked vs not) cannot fire, and the MITRE Tactic/Technique CrowdStrike already assigned is discarded rather than mapped into fields.mitreTechniqueId (the extractor only finds a literal T#### string, which the Streaming payload does not contain).
 - **Should be claimed by:** parseCrowdStrikeFalconJson (server/logParsers.ts:48553)
 - **Observed:** `cs_streaming_detect → {"parserUsed":"crowdstrike","source":"crowdstrike","level":"error","message":"Credential Theft via LSASS Memory Dump","hostname":"FIN-WS-014","user":"CORP\\jsmith","sourceIp":"10.20.30.40","iocs":["sha256:…","md5:…"],"fields":{"commandLine":"rundll32.exe …comsvcs.dll, MiniDump 624 …","fileName":"rundll32.exe","filePath":"…"}} — the result has NO `action` key and no Tactic/Tec`
 
-### [privileged-access] parseBeyondTrustJson: status "Denied" does not match /deny/, so a blocked privileged execution is level info with no action field
+### [privileged-access] ~~parseBeyondTrustJson: status "Denied" does not match /deny/, so a blocked privileged execution is level info with no action field~~  **[FIXED]**
 
 - **Impact:** A policy-blocked privileged launch (here mimikatz.exe blocked by an EPM policy) is indexed at level info with action undefined, so it sits below any severity threshold and matches no rule filtering on action=deny/block. Denied elevations are precisely the events an EPM integration is deployed to surface. Also note `user: String(obj.user ?? obj.User ?? obj.username ?? "unknown")` — a record with no user field gets the literal string "unknown" as its principal (not undefined, and not passed through safeUser), which collapses all such events onto one synthetic entity in UEBA. (Confidence note: the {policy_name, status, user, application, source_ip, session_id} key set is the shape documented in this file's own comment above parseBeyondTrustJson, not a shape I verified against BeyondTrust output; the /deny/ vs "Denied" mismatch itself is a code-level fact independent of the input.)
 - **Should be claimed by:** parseBeyondTrustJson (same parser — level/action logic is wrong, not the dispatch)

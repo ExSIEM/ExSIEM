@@ -10799,7 +10799,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block that also proves the alternate nfdump order and a Zeek conn_state still work");
 }
 
-// ── 677. One event drives ONE automated response, not one per matching rule ──
+// ── 683. One event drives ONE automated response, not one per matching rule ──
 {
   // Measured: a single mimikatz execution matches 5 shipped rules (all critical)
   // and an SSH brute-force burst matches 6. alertFingerprint() hashes the ruleId,
@@ -10826,6 +10826,43 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the dedup gate sits AFTER the alert insert: every rule's alert is still recorded");
   ok(/One event drives one automated response/.test(read("tests/response-dedup.test.ts")),
     "…with a behavioural test covering suppression, escalation and tenant isolation");
+}
+
+// ── 682. EDR: the command line, the device and the prevention verdict ───────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // `(?:\b|")CommandLine` cannot match inside ProcessCommandLine — no word
+  // boundary between "Process" and "CommandLine" — so each vendor spelling must
+  // be listed in full or it is simply never found.
+  ok(/"ProcessCommandLine", "actor_process_command_line", "process_cmdline"/.test(lp),
+    "logParsers _extractDetectionFields: the prefixed command-line keys MDE / Carbon Black / Cortex actually emit are listed");
+  ok(/"InitiatingProcessCommandLine", "parent_cmdline"/.test(lp),
+    "…with the initiating parent only as a fallback, never ahead of the acting process");
+  ok(/worse than\s*\n\s*\/\/ no match at all/.test(raw),
+    "…because a rule that matches the parent when it meant the child is worse than no match");
+  ok(/"actor_process_image_name", "os_actor_process_image_name"/.test(lp)
+     && /"InitiatingProcessFileName", "parent_name"/.test(lp),
+    "…and the same holds for the process and parent-process key lists");
+  // The /api/alerts payload names the machine computerDnsName.
+  ok(/\?\? obj\.computerDnsName \?\? obj\.machineId \?\? "";/.test(lp),
+    "logParsers mdefender-xdr: the /api/alerts device name is read, so the alert names a host to isolate");
+  ok(/const evIocs: string\[\] = \[\];/.test(lp) && /evIocs\.push\(`sha256:\$\{e\.sha256\}`\)/.test(lp),
+    "…and evidence[] hashes become IOCs, which the message-only sweep could never reach");
+  // parseEDRJson sits ~46,000 lines ahead of the CrowdStrike specialist.
+  ok(/const fal = parseCrowdStrikeFalconJson\(obj\);\s*\n\s*if \(fal\) return fal;/.test(lp),
+    "logParsers edr-json: a DetectionSummaryEvent is handed to the CrowdStrike parser that understands its fields");
+  ok(/disposition: String\(ev\.PatternDispositionDescription\)/.test(lp),
+    "…so the prevention verdict survives and a block is distinguishable from a detect-only alert");
+  ok(/\{ mitreTechniqueId: String\(ev\.Technique\) \}\s*\n\s*: \{ mitreTechnique: String\(ev\.Technique\)/.test(lp),
+    "…and a technique NAME is never stored in the technique ID field");
+  // BeyondTrust writes "Denied"; /deny/ does not match it.
+  ok(/den\(\?:y\|ied\|ies\)\|block\|reject\|fail\|refus\|prevent/.test(lp),
+    "logParsers beyondtrust: 'Denied' is recognised as a denial, so a blocked privileged launch is not level info");
+  ok(/const user = obj\.user \?\? obj\.User \?\? obj\.username \?\? obj\.UserName;/.test(lp),
+    "…and a record with no user is not attributed to the literal principal 'unknown'");
+  ok(/defender \/ carbonblack \/ cortex \/ mde-alerts \/ crowdstrike \/ beyondtrust all complete/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block pairing a denial against an elevation and the acting process against its parent");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
