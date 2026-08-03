@@ -199,7 +199,13 @@ async function testLogParsers() {
 
   // 20. CrowdStrike Falcon
   const cs = parseLogLine('{"metadata":{"eventType":"DetectionSummaryEvent","eventCreationTime":1679900000},"event":{"DetectName":"Ransomware","Severity":4,"UserName":"admin","ComputerName":"WORKSTATION01","LocalIP":"10.0.0.50"}}');
-  assertEq(cs.parserUsed, "crowdstrike", "CrowdStrike parser used");
+  // The dedicated Falcon-JSON parser (richer: host/user/IP/severity/ATT&CK) now
+  // claims this shape ahead of the generic `crowdstrike` parser. The test was
+  // still asserting the generic name and had been failing on main.
+  assertEq(cs.parserUsed, "crowdstrike-falcon-json", "CrowdStrike parser used");
+  // The detection NAME must survive into the message — the correlation engine
+  // matches on `message`, so dropping it is a silent EDR detection blackout.
+  assert(/detect="Ransomware"/.test(cs.message ?? ""), "CrowdStrike DetectName reaches the message");
 
   // 21. Microsoft Defender
   const defender = parseLogLine('{"AlertId":"da637000","Severity":"High","Title":"Suspicious PowerShell","MachineName":"SERVER01","MachineIp":"10.0.0.10","UserName":"admin"}');

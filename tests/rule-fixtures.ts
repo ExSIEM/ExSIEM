@@ -249,6 +249,16 @@ export const RULE_FIXTURES: RuleFixture[] = [
     ],
   },
   {
+    // EDR is the highest-signal source in the stack, and its verdict reaching the
+    // rules is worth pinning: the Falcon parser was dropping DetectName, so a
+    // Falcon ransomware detection matched ZERO of ~1,800 rules.
+    rule: "Ransomware Indicator",
+    technique: "T1486",
+    fire: [
+      `{"metadata":{"eventType":"DetectionSummaryEvent","eventCreationTime":1679900000},"event":{"DetectName":"Ransomware","Severity":4,"UserName":"admin","ComputerName":"WORKSTATION01","LocalIP":"10.0.0.50","PatternDispositionDescription":"Process blocked"}}`,
+    ],
+  },
+  {
     rule: "Protocol on Non-Standard Port (Protocol Anomaly)",
     technique: "T1571",
     fire: [

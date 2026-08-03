@@ -49405,11 +49405,26 @@ function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
     source: "crowdstrike-falcon",
     level: sev >= 3 || /Critical|High/i.test(ev.SeverityName || "") ? "error" : sev >= 2 ? "warn" : "info",
     category: /Detection|Incident/i.test(obj.metadata.eventType) ? "threat" : "endpoint",
-    message: `[CrowdStrike Falcon] type=${obj.metadata.eventType} host=${ev.ComputerName || ""} user=${ev.UserName || ""} file="${ev.FileName || ""}" severity=${ev.SeverityName || sev} disposition="${(ev.PatternDispositionDescription || "").substring(0, 80)}"${ev.SHA256String ? ` sha256=${ev.SHA256String}` : ""}${ev.Tactic ? ` tactic=${ev.Tactic}` : ""}${ev.Technique ? ` technique=${ev.Technique}` : ""}`,
+    // DetectName/DetectDescription is WHAT CROWDSTRIKE FOUND — "Ransomware",
+    // "Credential Theft" — and it was missing from the message entirely, so the
+    // correlation engine (which matches on `message`) could not see it. Measured:
+    // a Falcon DetectionSummaryEvent for Ransomware fired ZERO of ~1,800 rules.
+    // EDR is the highest-signal source in the stack and its verdict was being
+    // dropped on the floor between the parser and the rules.
+    message: `[CrowdStrike Falcon] type=${obj.metadata.eventType}${ev.DetectName ? ` detect="${String(ev.DetectName).substring(0, 120)}"` : ""}${ev.DetectDescription ? ` desc="${String(ev.DetectDescription).substring(0, 160)}"` : ""} host=${ev.ComputerName || ""} user=${ev.UserName || ""} file="${ev.FileName || ""}" severity=${ev.SeverityName || sev} disposition="${(ev.PatternDispositionDescription || "").substring(0, 80)}"${ev.SHA256String ? ` sha256=${ev.SHA256String}` : ""}${ev.Tactic ? ` tactic=${ev.Tactic}` : ""}${ev.Technique ? ` technique=${ev.Technique}` : ""}`,
     sourceIp: safeIp(ev.LocalIP || ev.NetworkAccessIP),
     hostname: ev.ComputerName,
     user: safeUser(ev.UserName),
-    action: isBlocked ? "deny" : "allow",
+    // "allow" was the default for ANY event whose disposition text didn't say
+    // Blocked/Prevented/Killed — so a detection Falcon merely REPORTED (the common
+    // case for a DetectionSummaryEvent, where PatternDispositionDescription is
+    // often absent) was recorded as though the endpoint had permitted it. On a
+    // detection that is not just wrong, it is backwards: unknown disposition means
+    // the threat was DETECTED and possibly still running, so it is reported as
+    // "detected" and only a genuine allow-verdict says allow.
+    action: isBlocked
+      ? "deny"
+      : /Detection|Incident/i.test(obj.metadata.eventType) ? "detected" : "allow",
     iocs: iocs.length > 0 ? iocs : undefined,
     // CrowdStrike has already done the ATT&CK mapping and named the disposition;
     // the post-parse extractor can only find a literal T#### string, which the
