@@ -1,6 +1,6 @@
 {
   "falsePositiveRatePct": 0,
-  "cleanEvents": 5400,
+  "cleanEvents": 5900,
   "cleanFpEvents": 0,
   "noisyRules": []
 }

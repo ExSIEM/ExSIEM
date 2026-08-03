@@ -181,4 +181,22 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<14>Aug  3 12:00:00 lb01 certbot: Certificate renewed successfully for portal.corp.example.com, expires 2026-11-01` },
   { id: "ntlm-machine-auth", bucket: "clean", why: "Machine account authenticating to the domain — constant background traffic.",
     line: `<13>Aug  3 12:00:00 DC01 Microsoft-Windows-Security-Auditing: 4624 An account was successfully logged on. Account Name: WKS-{i}$ Logon Type: 3 Source Network Address: {ip}` },
+
+  // ── Integers that collide with Windows event ids ──────────────────────────
+  // A whole class of rules keyed on a BARE event-id number, so any log merely
+  // CONTAINING that integer alerted — a destination port of 4720 raised "Multiple
+  // Account Creations" (critical) and a 4732-byte HTTP response raised "User Added
+  // to Privileged Group" (critical, i.e. a Domain Admins page from a web asset).
+  // These templates keep that class dead: each is unambiguously routine traffic
+  // whose only sin is containing the number.
+  { id: "collide-port-4720", bucket: "clean", why: "Permitted firewall flow whose destination port happens to be 4720.",
+    line: `<134>Aug  3 12:00:00 fw01 %ASA-6-302013: Built outbound TCP connection {i} for outside:52.113.194.132/443 to inside:{ip}/4720` },
+  { id: "collide-bytes-4732", bucket: "clean", why: "HTTP 200 whose response size happens to be 4732 bytes.",
+    line: `{ip} - - [03/Aug/2026:12:00:00 +0000] "GET /static/app.js HTTP/1.1" 200 4732 "-" "Mozilla/5.0 Chrome/126.0"` },
+  { id: "collide-port-7045", bucket: "clean", why: "VPN session whose ephemeral source port happens to be 7045.",
+    line: `<38>Aug  3 12:00:00 vpn01 openvpn: user={user} CONNECTED from {ip}:7045 proto=UDP cipher=AES-256-GCM` },
+  { id: "collide-bytes-4625", bucket: "clean", why: "Proxy allow whose transferred byte count happens to be 4625.",
+    line: `<14>Aug  3 12:00:00 proxy01 squid: {ip} TCP_MISS/200 4625 GET https://teams.microsoft.com/api/{i} - HIER_DIRECT/52.113.194.132 application/json` },
+  { id: "collide-id-4769", bucket: "clean", why: "Load-balancer health check whose connection id happens to be 4769.",
+    line: `<14>Aug  3 12:00:00 lb01 haproxy[4769]: Health check for server web/app{i} succeeded, reason: Layer7 check passed, code: 200` },
 ];
