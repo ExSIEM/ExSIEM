@@ -116,11 +116,21 @@ export function analyse(ruleName: string, severity: string, pattern: string): Fi
   // Branches of the OUTERMOST group are what matter: `(?i)(A|B|C)` is the shape
   // every one of these rules uses.
   const inner = stripOuterGroup(body);
-  const branches = topLevelBranches(inner).map(unwrap).filter(Boolean);
+  // Keep the RAW branch alongside the tidied one. Trimming is needed to compare
+  // branches, but whitespace inside a branch is SIGNIFICANT: `nc ` (netcat plus a
+  // space) cannot match inside "instance"/"compliance"/"advanced", while a trimmed
+  // `nc` looks like a dangerous bare token. Reporting that as a defect sent me
+  // chasing a rule that was already correct, so the classifier now sees both forms.
+  const rawBranches = topLevelBranches(inner).filter((b) => b.trim());
+  const branches = rawBranches.map(unwrap).filter(Boolean);
   if (branches.length < 2) return found;
 
   const seen = new Map<string, number>();
-  for (const b of branches) {
+  for (let bi = 0; bi < branches.length; bi++) {
+    const b = branches[bi];
+    const raw = rawBranches[bi] ?? b;
+    // Adjacent whitespace anchors the token — treat it as already bounded.
+    const whitespaceAnchored = raw !== raw.trim();
     seen.set(b, (seen.get(b) ?? 0) + 1);
 
     // A branch that is ONLY a word-bounded integer. This matched a TCP port, a
@@ -133,7 +143,7 @@ export function analyse(ruleName: string, severity: string, pattern: string): Fi
 
     // A branch that is a short bare token with no boundary anchors: it matches as
     // a SUBSTRING of longer words ("r57" in "user57", "play" in "displayName").
-    if (/^[A-Za-z][A-Za-z0-9_]{1,5}$/.test(b)) {
+    if (!whitespaceAnchored && /^[A-Za-z][A-Za-z0-9_]{1,5}$/.test(b)) {
       found.push({ rule: ruleName, severity, kind: "bare-short-word", branch: b,
         why: "unanchored short token — matches inside longer words. Add \\b…\\b, and require context if the word is ordinary English." });
     }

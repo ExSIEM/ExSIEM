@@ -14218,7 +14218,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects spike in EventID 4625 (failed logon) across multiple accounts from same source.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4625\\b|(?:^|Event\\s?ID\\D{0,4})4625\\b|(?:^|Event\\s?ID\\D{0,4})4625\\b.*logon.*failure)" },
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4625\\b.*logon.*failure)" },
     ],
     ruleLogic: { threshold: 20, groupBy: "src_ip", uniqueField: "target_user" },
     timeWindowMinutes: 10,
@@ -27393,7 +27393,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects Kerberos pre-authentication failures (EventID 4771) indicating password spray or brute force.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4771\\b|(?:^|Event\\s?ID\\D{0,4})4771\\b|4771.*Kerberos.*pre.*auth|TargetUserName.*FailureCode.*0x18|4771.*KDC_ERR_PREAUTH|EventID=4771)" },
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4771\\b|4771.*Kerberos.*pre.*auth|TargetUserName.*FailureCode.*0x18|4771.*KDC_ERR_PREAUTH|EventID=4771)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -27429,7 +27429,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects explicit credential logon events (EventID 4648) used in pass-the-hash or lateral movement.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4648\\b|(?:^|Event\\s?ID\\D{0,4})4648\\b|4648.*explicit.*credential|SubjectUserName.*TargetServerName.*4648|logon.*explicit.*credential|EventID=4648)" },
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4648\\b|4648.*explicit.*credential|SubjectUserName.*TargetServerName.*4648|logon.*explicit.*credential|EventID=4648)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
