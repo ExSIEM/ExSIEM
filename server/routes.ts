@@ -1982,6 +1982,39 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // the raw store, so an operator can see how much of the corpus has aged from
   // hot NVMe onto S3-class cold storage. Admin-only (platform-level). Returns
   // { enabled, s3Tier, tiers: [{disk,bytes,parts,rows}] }.
+  // ── Audit-trail integrity ────────────────────────────────────────────────
+  // Re-derives every sealed checkpoint from the rows still in the table. This is
+  // the control an auditor exercises to answer "can you prove this record was
+  // not edited?", so it is admin-gated but deliberately NOT superadmin-only: a
+  // compromised superadmin is squarely in the threat model this exists for, and
+  // an integrity check nobody can run is not a control.
+  app.get("/api/admin/audit/verify", apiLimiter, isAuthenticated, requireAdmin, async (_req: any, res) => {
+    try {
+      const { verifyAuditLog } = await import("./auditSeal");
+      const result = await verifyAuditLog();
+      // 409 on tampering, so a monitoring probe that only looks at status codes
+      // still alarms rather than seeing a cheerful 200 with ok:false in the body.
+      return res.status(result.ok ? 200 : 409).json(result);
+    } catch (e: any) {
+      return res.status(500).json({ message: `Audit verification failed: ${e?.message ?? String(e)}` });
+    }
+  });
+
+  // Force a seal now rather than waiting for the interval — used before taking a
+  // backup or handing evidence over, so the un-sealed tail is as small as possible.
+  app.post("/api/admin/audit/seal", apiLimiter, isAuthenticated, requireAdmin, async (_req: any, res) => {
+    try {
+      const { sealAuditLog, auditSealEnabled } = await import("./auditSeal");
+      if (!auditSealEnabled()) {
+        return res.status(503).json({ message: "Audit sealing is disabled: no signing key is configured." });
+      }
+      const cp = await sealAuditLog();
+      return res.json(cp ?? { sealed: false, message: "Nothing new to seal." });
+    } catch (e: any) {
+      return res.status(500).json({ message: `Audit seal failed: ${e?.message ?? String(e)}` });
+    }
+  });
+
   app.get("/api/clickhouse/storage-tiers", apiLimiter, isAuthenticated, requireAdmin, async (_req, res) => {
     try {
       if (!clickhouse.isEnabled) return res.json({ enabled: false, s3Tier: false, tiers: [] });

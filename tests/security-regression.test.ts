@@ -9845,6 +9845,52 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…under a loop bound, so a policy bug degrades to under-enforcement rather than spinning in the ingest path");
 }
 
+// ── 641e. The audit trail can prove it was not rewritten ──
+{
+  console.log("\n[641e] Audit-trail tamper-evidence (AU-9 / PCI 10.5)");
+  const a = stripComments(read("server/auditSeal.ts"));
+  const r = stripComments(read("server/routes.ts"));
+  const i = stripComments(read("server/index.ts"));
+
+  // security_audit_events is the record an auditor asks about — user/role/tenant
+  // deletion, MFA disable, retention purge, data export. It was an ordinary
+  // table: anyone reaching the DB could edit or delete the rows describing what
+  // they did and nothing would show it.
+  ok(/createHmac/.test(a) && /FIELD_ENCRYPTION_KEY \?\? process\.env\.SESSION_SECRET/.test(a),
+    "auditSeal.ts: checkpoints are HMAC'd with application key material, not merely hashed");
+
+  // THE load-bearing property. A keyless row-chain is not tamper-evidence: an
+  // attacker who rewrites a row can recompute every hash after it. Only a key
+  // that is NOT in the database makes DB write access insufficient.
+  // Assert the PROPERTY, not source proximity: the key is derived once, from the
+  // environment, and never reassigned — so there is no path by which a value
+  // read out of the database could become the signing key.
+  ok(/const _rawSignKey = process\.env\.FIELD_ENCRYPTION_KEY \?\? process\.env\.SESSION_SECRET;/.test(a) &&
+     (a.match(/SIGN_KEY\s*[:=]\s*[^=]/g) || []).length === 1,
+    "…that key is derived once from the environment and never reassigned, so DB access alone cannot forge a checkpoint");
+  ok(/if \(!SIGN_KEY\)/.test(a) && /DISABLED/.test(read("server/auditSeal.ts")),
+    "…with no key configured it disables loudly rather than writing unsigned checkpoints that merely look like protection");
+
+  // Verification must re-derive from the rows still present, and must check the
+  // signature in constant time (it is compared against attacker-controlled bytes).
+  ok(/export async function verifyAuditLog/.test(a) && /timingSafeEqual/.test(a),
+    "…verification re-derives every checkpoint and compares signatures in constant time");
+  ok(/prev_hash/.test(a) && /sequence gap/.test(read("server/auditSeal.ts")),
+    "…checkpoints are chained and sequenced, so removing or reordering one is itself detected");
+
+  // Sealing must NOT be on the insert path: that would put a lock on the very
+  // path that records security events.
+  ok(/setInterval/.test(a) && !/security_audit_events[\s\S]{0,80}INSERT/.test(a),
+    "…sealing runs out-of-band, so recording a security event is never serialized behind it");
+
+  ok(/_stagger\(\(\) => startAuditSealer\(\)\)/.test(i) && /stopAuditSealer/.test(i),
+    "index.ts: the sealer is a leader-gated singleton and stops on demotion (no overlapping checkpoint ranges)");
+  ok(/app\.get\("\/api\/admin\/audit\/verify", apiLimiter, isAuthenticated, requireAdmin/.test(r),
+    "routes.ts: an auditor can actually run the integrity check, authenticated and admin-gated");
+  ok(/result\.ok \? 200 : 409/.test(r),
+    "…returning 409 on tampering, so a status-code monitor alarms rather than seeing a cheerful 200");
+}
+
 // ── 641d. Spool replay never runs concurrently with itself ──
 {
   console.log("\n[641d] Spool replay is serialized (overlap = duplicate delivery + skipped events)");

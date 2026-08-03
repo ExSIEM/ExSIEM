@@ -808,6 +808,8 @@ jobs:
         run: npx tsx tests/detection-e2e.test.ts
       - name: Purple-team coverage (#171 — no scenario ships inert; new coverage rules fire on real telemetry via the live evaluator)
         run: npx tsx tests/purple-team-coverage.test.ts
+      - name: 'Audit-trail tamper-evidence (AU-9 / PCI 10.5) — rewriting, deleting or back-dating a sealed audit event is detected, and recomputing the chain root does not help without the signing key'
+        run: npx tsx tests/audit-tamper-evidence.test.ts
       - name: 'EX25-001 acceptance — a REAL 8-worker ingest node: one enrollment token for the host, survives kill -9, keeps forwarding (regressing to per-worker identity delivers only ~1/8 of telemetry)'
         run: npx tsx tests/ingest-node-live-acceptance.test.ts
         timeout-minutes: 12

@@ -76,6 +76,12 @@ function boot(name: string, env: Record<string, string>): ChildProcess {
     cwd: root,
     env: { ...process.env, ...env },
     stdio: ["ignore", "pipe", "pipe"],
+    // Own process group, so the SIGKILL below reaches the cluster PRIMARY AND
+    // all eight workers deterministically. Without it, kill() signals only the
+    // primary and the workers merely happen to exit when their IPC channel
+    // closes — which is a race, not a guarantee, and would leave orphaned
+    // workers still holding the ingest port on any run where it lost.
+    detached: true,
   });
   children.push(child);
   const tag = (b: Buffer) => {

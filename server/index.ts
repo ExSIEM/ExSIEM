@@ -37,6 +37,7 @@ import { startStagingFlusher } from "./stagingFlusher";
 import { startIngestQueueDrain } from "./ingestQueueDrain";
 import { startCapacityMonitor } from "./capacityMonitor";
 import { startLeaderElection, stopLeaderElection, onBecomeLeader, onLoseLeader, isClusterLeader } from "./leaderElection";
+import { startAuditSealer } from "./auditSeal";
 import { startRollupRefresher } from "./rollupRefresher";
 import { startDistinctRollupRefresher } from "./distinctRollupRefresher";
 import { startRetentionEnforcement } from "./retentionEngine";
@@ -209,7 +210,11 @@ async function stopSingletonEngines(): Promise<void> {
     mod("./iocEnrichmentService"), mod("./rollupRefresher"), mod("./distinctRollupRefresher"),
   ]);
 
+  const auditSeal = await mod("./auditSeal");
   const stops: Array<[string, () => void]> = [
+    // A demoted ex-leader must stop sealing, or it and the new leader both read
+    // the same watermark and mint two checkpoints over overlapping ranges.
+    ["auditSealer",          () => auditSeal.stopAuditSealer?.()],
     ["enrichmentWorker",     () => enrichment.stopEnrichmentWorker?.()],
     // system_metrics rows are INSERTed on a timer + on every PerformanceMonitor
     // alert with no per-run CAS, so a demoted ex-leader must stop persisting or it
@@ -934,6 +939,13 @@ async function startServer(): Promise<void> {
 
       // Start IOC enrichment worker (10-second cycle, enriches recent source IPs)
       _stagger(() => startEnrichmentWorker());
+
+      // Audit-trail tamper-evidence: periodically seal what has been written and
+      // sign the seal with a key that is NOT in the database, so an attacker who
+      // reaches the DB cannot quietly rewrite the record of what they did.
+      // Leader-gated with the rest — two nodes sealing concurrently would race the
+      // checkpoint watermark and produce overlapping ranges.
+      _stagger(() => startAuditSealer());
     });
 
     // Failover safety: if this node is demoted (lock lost / DB blip / a peer wins
