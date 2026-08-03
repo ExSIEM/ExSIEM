@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.777.0] - 2026-08-03
+
+Notification and alert-delivery audit. The senders are all present and hardened; two of them were never wired to the channels the UI creates.
+
+### Fixed
+
+- **An "Enabled" SMS or Mobile Push channel paged nobody, silently** (`server/realtimePipeline.ts`). `dispatchAlertNotifications`' per-channel switch handled slack / discord / teams / telegram / email / webhook and had **no `default` case**. `notification_channels.type` is an enum shared with the settings UI — whose dropdown offers **SMS** and **Mobile Push**, with a phone-number field for SMS — and neither had a case. `chResult` stayed `null`, and the outcome check below the switch only fires on an *explicit* failure, so the channel produced no delivery, no warning and no counter. Both senders already existed and were already hardened: `sendTwilioNotification` (SSRF-guarded, credential-validating) and `broadcastToTenant` (SSRF re-validation at send time, stale-subscription reaping) — they were wired only to the integration-connector path. Measured before the fix with five enabled channels and one critical alert: the Slack channel logged `Slack API error: 403`, while `sms-oncall`, `push-oncall`, `email-no-recipient` and `webhook-no-url` produced **nothing at all**. Fixed by routing sms → Twilio and push → web push, making the missing-recipient and missing-URL branches explicit failures, adding a `default` that fails loud on any unrouted type, treating a `null` sender result as a failure, and naming the channel in the warning. Verified after: all seven probe channels report a specific reason, and a fully configured SMS channel reaches Twilio (`Twilio API error: 403` against a bogus SID) — the request is genuinely attempted.
+- **`broadcastToTenant` returned `void`, so "delivered" was unfalsifiable** (`server/webPushService.ts`). It returned early when web push was uninitialised, when the subscription lookup threw, and when the tenant had no subscribed device — all indistinguishable from a successful broadcast. It now returns `{ sent, failed, reason? }`, naming which of those applied.
+- **"Send Test" certified email channels it never exercised** (`server/routes.ts`, `POST /api/notification-channels/:id/test`). The email case was a bare `result = { success: true, … }` literal with no send attempted and no condition that could make it false, so the endpoint reported *Test notification sent successfully* on a channel with **no recipient at all**, and on a deployment with no mail provider configured. It now performs a real send and reports the outcome, fails when no recipient is set, and gained sms/push cases so the test exercises the same senders the alert path uses.
+
+### Tests
+
+- `tests/notification-channel-silent-drop.test.ts` (new, 35 assertions) dispatches a real critical alert across seven channel types against a live database and asserts each leaves a specific, actionable trace — including that a **disabled** channel is still skipped silently, so the fix does not turn "Enabled: off" into noise. Reverting the three source files fails 25 assertions, 14 of them behavioural.
+- Security-regression gate grown to **1,926 assertions, 0 failures** (entry 693). Two entries whose pins my own edits invalidated (#26, #551) were re-anchored on the invariant rather than the old text, and #551 gained an assertion for the strengthened null-result check. Entry numbers that two parallel sessions had collided on were made unique.
+
 ## [2.776.0] - 2026-08-03
 
 ### Added — `tools/cleanup-test-users.cjs`, and purged the leaked test-user residue

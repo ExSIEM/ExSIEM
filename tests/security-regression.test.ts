@@ -450,7 +450,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 26. Alert-email dispatch must HTML-escape (route through sendEmailNotification) ──
 {
   const rp = stripComments(read("server/realtimePipeline.ts"));
-  ok(/case "email":[\s\S]{0,400}sendEmailNotification\(/.test(rp),
+  ok(/case "email":[\s\S]{0,700}sendEmailNotification\(/.test(rp),
     "realtimePipeline.ts: email alert dispatch must use sendEmailNotification (HTML-escaped)");
   ok(!/html:\s*`<h2>\$\{payload\.title\}/.test(rp),
     "realtimePipeline.ts: must not interpolate raw payload.title/message into email html");
@@ -7686,8 +7686,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // dropped security alert with zero trace. The outcome must be inspected after the
   // switch and a failure logged.
   const rp = stripComments(read("server/realtimePipeline.ts"));
-  ok(/chResult && \(chResult\.success === false \|\| chResult\.ok === false\)/.test(rp),
+  ok(/chResult\.success === false \|\| chResult\.ok === false/.test(rp),
     "realtimePipeline.ts: notification-channel dispatch must inspect the sender result (success/ok) and log failures");
+  // Strengthened in the round that wired sms/push: a sender that produced NO result
+  // (an unrouted type, an unusable config) is a failure too, not a silent success.
+  ok(/if \(!chResult \|\| chResult\.success === false/.test(rp),
+    "…and a missing sender result counts as a failure rather than a silent drop");
 }
 
 // ── 552. Page-capped EDR pollers must not silently lose the window tail (Round 318) ──
@@ -11355,7 +11359,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block driving the real shared purge gate against a reproduced heap inversion");
 }
 
-// ── 691. One threat actor gets ONE rule, not one per alias ──────────────────
+// ── 694. One threat actor gets ONE rule, not one per alias ──────────────────
 {
   // The library modelled the same actor under several names as separate rules,
   // so one detection raised several identical criticals. Measured against the
@@ -11392,7 +11396,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural gate proving all 23 folded-in indicators still fire, and the duplicates do not");
 }
 
-// ── 690. A text parser never claims a JSON document ─────────────────────────
+// ── 695. A text parser never claims a JSON document ─────────────────────────
 {
   const lp = stripComments(read("server/logParsers.ts"));
   const raw = read("server/logParsers.ts");
@@ -11414,6 +11418,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers recorded-future: `risk_score` is a universal telemetry field and no longer qualifies alone");
   ok(/filed a privileged-access alert as threat intel/.test(raw),
     "…which is what it did to a CyberArk PTA record carrying risk_score");
+}
+
+// ── 693. Every offered notification channel has a sender, or it says so ─────
+{
+  const pipe = stripComments(read("server/realtimePipeline.ts"));
+  const routes = stripComments(read("server/routes.ts"));
+  const push = stripComments(read("server/webPushService.ts"));
+  // The settings UI offers SMS and Mobile Push; the dispatch switch had no case
+  // for either and no default, so those channels read "Enabled" and paged nobody
+  // with no log line at all.
+  ok(/<SelectItem value="sms">/.test(read("client/src/pages/notifications.tsx"))
+     && /case "sms":/.test(pipe) && /case "push":/.test(pipe),
+    "realtimePipeline: the sms and push channel types the UI offers actually have senders");
+  ok(/sendTwilioNotification\(/.test(pipe) && /broadcastToTenant\(tenantId,/.test(pipe),
+    "…routed to the Twilio and web-push senders that already existed for the connector path");
+  ok(/default: \{[\s\S]{0,400}?no sender is wired for channel type/.test(pipe),
+    "…and an unrouted channel type fails LOUD rather than falling through the switch");
+  ok(/if \(!chResult \|\| chResult\.success === false \|\| chResult\.ok === false\)/.test(pipe),
+    "…with a null sender result counted as a failure, so a new branch cannot reintroduce a silent drop");
+  ok(/email channel has no recipient configured/.test(pipe) && /webhook channel has no URL configured/.test(pipe),
+    "…and an unusable channel config is reported instead of skipped in silence");
+  ok(/export interface PushBroadcastResult/.test(push) && /web push not initialised/.test(push),
+    "webPushService: a broadcast reports what it delivered, so 'sent' is falsifiable");
+  // "Send Test" must not certify a channel it never exercised.
+  ok(!/result = \{ success: true, message: "Email test: check your configured email provider" \}/.test(routes)
+     && /case "email": \{[\s\S]{0,900}?await sendEmailNotification\(/.test(routes),
+    "POST /api/notification-channels/:id/test performs a real email send instead of a hardcoded success");
+  ok(/channel "\$\{name\}" \(\$\{type\}\) leaves a trace/.test(read("tests/notification-channel-silent-drop.test.ts")),
+    "…with a behavioural block dispatching a real alert across seven channel types");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

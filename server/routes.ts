@@ -157,7 +157,7 @@ import { logManager, emergencyLogCleanup } from './lib/log-management';
 import { isPrivateHost, isPublicFetchUrlSafe, safeFetchJson, guardedFetch } from './lib/ssrfGuard';
 import { aiDashboardService } from './aiDashboardService';
 import { enrichAlert } from './alertEnrichmentPipeline';
-import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, isAllowedWebhookUrl } from './integrationService';
+import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification, sendTwilioNotification, isAllowedWebhookUrl } from './integrationService';
 import { detectHardware } from './hardwareDetector';
 import { autoDiscoverLocalAi, probeAnyEndpoint, registerDiscoveredModels } from './localAiDiscovery';
 import { getFeeds as tiGetFeeds, addFeed as tiAddFeed, removeFeed as tiRemoveFeed, runThreatIntelCycle } from './threatIntelHub';
@@ -9022,9 +9022,23 @@ Be specific, actionable, and concise. Use security terminology.`;
         case "telegram":
           result = await sendTelegramNotification(config.botToken, config.chatId, testPayload);
           break;
-        case "email":
-          result = { success: true, message: "Email test: check your configured email provider" };
+        case "email": {
+          // Actually attempt the send. This used to be a bare `{ success: true }`
+          // literal, so "Send Test" reported "Test notification sent successfully"
+          // on a channel with no recipient at all, and on a deployment with no mail
+          // provider configured — the operator ticked email alerting off their
+          // go-live checklist and nothing would ever arrive. Report what happened.
+          const to = config.to || config.email;
+          if (!to) {
+            result = { success: false, message: "No recipient configured (set config.to)" };
+            break;
+          }
+          result = await sendEmailNotification(
+            { from: config.from || process.env.EMAIL_FROM || "alerts@exsiem.local", to },
+            testPayload,
+          );
           break;
+        }
         case "webhook":
           // Generic webhook test
           try {
@@ -9051,6 +9065,28 @@ Be specific, actionable, and concise. Use security terminology.`;
             result = { success: false, message: "Webhook delivery failed (URL may be blocked or unreachable). Check server logs." };
           }
           break;
+        case "sms": {
+          // Now that the alert path actually delivers SMS, "Send Test" must
+          // exercise the same sender rather than reporting "not supported".
+          const smsRes = await sendTwilioNotification({
+            accountSid: config.accountSid,
+            authToken: config.authToken,
+            fromNumber: config.fromNumber || config.from,
+            toNumber: config.toNumber || config.to || config.phoneNumber,
+          }, testPayload);
+          result = { success: smsRes.success, message: smsRes.success ? "SMS delivered" : (smsRes.error || "SMS delivery failed") };
+          break;
+        }
+        case "push": {
+          const { broadcastToTenant } = await import("./webPushService");
+          const pushRes = await broadcastToTenant(tenantId, {
+            title: testPayload.title, body: testPayload.message, severity: testPayload.severity,
+          } as any);
+          result = pushRes.sent > 0
+            ? { success: true, message: `Push delivered to ${pushRes.sent} device(s)` }
+            : { success: false, message: pushRes.reason || "No push delivered" };
+          break;
+        }
         default:
           result = { success: false, message: `Channel type '${channelType}' not supported for testing` };
       }
