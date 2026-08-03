@@ -5938,11 +5938,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "POST /api/soar/playbooks must default stepOrder on create (step_order is NOT NULL) — F-008");
 }
 
-// ── 447. v16 F-011: admin user creation enforces the password-length policy ────
+// ── 447. v16 F-011: admin user creation enforces the password policy ──────────
 {
   const rt = stripComments(read("server/routes.ts"));
-  ok(/bodyForSchema\.password[\s\S]{0,220}password\.length < 8[\s\S]{0,120}at least 8 characters/.test(rt),
-    "POST /api/users (admin create) must enforce the minimum password length before hashing — F-011");
+  // The bare `password.length < 8` this used to pin was replaced by the shared
+  // validatePasswordStrength() (server/passwordPolicy.ts), which still enforces
+  // the 8-character minimum and additionally rejects the most-breached
+  // passwords — POST /api/users accepted "12345678" and "password" before it.
+  // Pin the invariant (a strength check gates the hash) rather than the old
+  // expression, and pin the minimum inside the policy itself.
+  ok(/if \(bodyForSchema\.password\)[\s\S]{0,300}validatePasswordStrength\([\s\S]{0,320}hashPassword\(/.test(rt),
+    "POST /api/users (admin create) must run the password strength policy before hashing — F-011");
+  const pp = stripComments(read("server/passwordPolicy.ts"));
+  ok(/PASSWORD_MIN_LENGTH = 8/.test(pp) && /password\.length < PASSWORD_MIN_LENGTH/.test(pp),
+    "passwordPolicy.ts must keep the 8-character minimum — F-011");
+  ok(/BREACHED/.test(pp) && /"password"/.test(pp) && /"12345678"/.test(pp),
+    "passwordPolicy.ts must reject the most-breached passwords — F-011");
 }
 
 // ── 448. v16 F-013: public /api/health body is minimal (no infra recon leak) ───
@@ -9730,6 +9741,140 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "metrics.ts: queue depth is NOT summed across workers (shared table), and says why");
 }
 
+// ── 641a. An ingest node's forward-buffer loss reaches the zero-drop SLO ──
+{
+  console.log("\n[641a] Ingest-node forward-buffer overflow is counted, not just logged");
+  const m  = read("server/routes/metrics.ts");
+  const cl = read("server/cluster.ts");
+  const fw = stripComments(read("server/ingestForwarder.ts"));
+  const ix = stripComments(read("server/index.ts"));
+
+  // An ingest node forwards to the manager and never touches batchLogWriter, so
+  // every counter feeding exsiem_ingest_dropped_total was blind to the ONE place
+  // an ingest node actually loses data: its 50k in-memory forward buffer
+  // overflowing while the manager is unreachable. The metric documented as the
+  // zero-drop SLO read 0 while telemetry was being shed — invisible data loss.
+  ok(/forwardBufferDropped/.test(fw) && /export function getForwardBufferDropped/.test(fw),
+    "ingestForwarder.ts: forward-buffer overflow increments a counter, it is not merely warn-logged");
+  ok(/function noteForwardDrop/.test(fw) && (fw.match(/noteForwardDrop\(/g) || []).length >= 4,
+    "…and every drop site funnels through it (no unaccounted shed path)");
+
+  // Per-worker module state cannot feed a fleet-wide series: /metrics is served
+  // by whichever worker the kernel picks, so the value would jitter between
+  // scrapes and Prometheus would read each dip as a counter reset.
+  ok(/forwardDropped:\s+sumAll\("forwardDropped"\)/.test(cl),
+    "cluster.ts: forward drops are summed over the whole fleet like every other counter");
+  ok(/Number\(msg\.forwardDropped\) \|\| 0/.test(cl),
+    "…with the IPC payload coerced, so a worker mid-rolling-restart can't NaN the total");
+  ok(/forwardDropped:\s+getForwardBufferDropped\(\)/.test(ix),
+    "index.ts: each worker actually reports its forward-drop count to the primary");
+
+  // Folded into the headline SLO series so an existing zero-drop alert fires on
+  // an ingest node too, AND published separately so the cause is identifiable.
+  ok(/const fwdDropped = fleet\.available \? fleet\.forwardDropped : getForwardBufferDropped\(\)/.test(m),
+    "metrics.ts: the forward-drop total is fleet-summed, falling back to local only in single-process mode");
+  ok(/const nodeDropped\s*=\s*batchDropped \+ fwdDropped/.test(m),
+    "…and is part of exsiem_ingest_dropped_total, so the zero-drop alert covers ingest nodes");
+  ok(/exsiem_forward_buffer_dropped_total/.test(m),
+    "…while also having its own series, so the cause is identifiable and not just visible");
+}
+
+// ── 641b. An ingest node's backlog is durable — overflow AND restart ──
+{
+  console.log("\n[641b] Ingest-node forward backlog survives overflow and restart");
+  const fw = stripComments(read("server/ingestForwarder.ts"));
+
+  // HA_AND_RECOVERY.md promises INGEST_SPOOL_ENABLED=true gives "zero-loss ingest
+  // across node crashes". That flag only ever reached batchLogWriter, which an
+  // ingest node never touches — so on the one role whose job is to hold logs until
+  // the manager returns, overflow was shed and a restart vaporised the WHOLE
+  // in-memory backlog. Same env flag, same proven spool, so the documented
+  // guarantee is actually in force for this role too.
+  ok(/createIngestSpool/.test(fw) && /INGEST_SPOOL_ENABLED/.test(fw),
+    "ingestForwarder.ts: the forward buffer is backed by the durable spool, under the documented env flag");
+  ok(/workerSpoolDir\(/.test(fw),
+    "…in a per-worker directory, so two SO_REUSEPORT workers never race one segment file");
+
+  // Overflow must try disk BEFORE counting a loss, and must still count what disk
+  // genuinely could not hold — a spool that silently swallowed failures would be
+  // worse than the drop it replaced.
+  ok(/function shedOverflow/.test(fw) && /if \(appended > 0\)/.test(fw) && /noteForwardDrop\(tid, dropped,/.test(fw),
+    "…overflow spills to disk first and counts only what disk could not hold (cap eviction stays visible)");
+
+  // The restart case: without a shutdown flush the in-memory buffer — up to
+  // MAX_BUFFER per tenant — dies with the process, unrecorded.
+  ok(/function flushBufferToSpool/.test(fw) && /flushBufferToSpool\(\)/.test(fw.split("export function stopIngestForwarder")[1] ?? ""),
+    "…and shutdown flushes the in-memory backlog to disk, so a redeploy mid-outage resumes it");
+
+  // Replay must be at-least-once and must not double-buffer.
+  ok(/function drainForwardSpool/.test(fw) && /batch\.ack\(\)/.test(fw),
+    "…replay acks only a fully-delivered batch (at-least-once: a crash re-sends, never loses)");
+  ok(/async function postForward/.test(fw),
+    "…via a NON-buffering send, so a failed replay can't also queue a second copy in memory");
+  // A restart leaves the buffer empty, so the failure-driven retry interval never
+  // starts — the always-on heartbeat is what has to resume the backlog.
+  ok(/await drainForwardSpool\(\)/.test(fw.split("const registerOrHeartbeat")[1] ?? ""),
+    "…and the heartbeat cycle drives recovery, so a post-restart backlog is not stranded on disk");
+}
+
+// ── 641c. The forward buffer is bounded across ALL tenants, and shed fairly ──
+{
+  console.log("\n[641c] Forward buffer is globally bounded, with max-min fair eviction");
+  const fw = stripComments(read("server/ingestForwarder.ts"));
+
+  // MAX_BUFFER is PER-TENANT and logBufferByTenant grows an entry per tenant, so
+  // residency was 50,000 × (tenants shipping during an outage) with no bound. A
+  // manager outage on a busy multi-tenant collector ended in an OOM kill instead
+  // of a graceful shed — which loses EVERY tenant's buffer, stops collection, and
+  // (being a kill, not a drop) never reaches the drop counter either.
+  ok(/MAX_BUFFER_TOTAL/.test(fw) && /function enforceGlobalCap/.test(fw),
+    "ingestForwarder.ts: a cap bounds total residency across all tenants, not just within each one");
+  ok(/enforceGlobalCap\(\)/.test(fw.split("function capBuffer")[1] ?? ""),
+    "…enforced on the path that adds to the buffer, so it holds continuously");
+  ok(/Math\.max\(\s*MAX_BUFFER,/.test(fw),
+    "…and can never be configured BELOW the per-tenant cap (which would silently break single-tenant behaviour)");
+
+  // Eviction policy is the whole point on a multi-tenant collector: evict-oldest
+  // deletes the quiet tenant's telemetry when a neighbour floods, and
+  // evict-largest-outright empties a merely-big tenant to spare incumbents.
+  ok(/tied > 1/.test(fw) && /Math\.ceil\(excess \/ tied\)/.test(fw),
+    "…eviction shares the excess evenly when holders are tied (max-min fair, not winner-take-all)");
+  ok(/Math\.max\(secondLen, victimLen - excess\)/.test(fw),
+    "…and otherwise shaves the leader only down to the runner-up, so no tenant is drained to spare others");
+  ok(/guard\+\+ < 10_000/.test(fw),
+    "…under a loop bound, so a policy bug degrades to under-enforcement rather than spinning in the ingest path");
+}
+
+// ── 641d. Spool replay never runs concurrently with itself ──
+{
+  console.log("\n[641d] Spool replay is serialized (overlap = duplicate delivery + skipped events)");
+  const fw = stripComments(read("server/ingestForwarder.ts"));
+  const bw = stripComments(read("server/batchLogWriter.ts"));
+
+  // IngestSpool.nextBatch() reads at the cursor but does NOT advance it — only
+  // ack() does, which is what makes replay at-least-once. So two overlapping
+  // replays hand the SAME events to the writer twice and then both ack, jumping
+  // the cursor by two batch-widths and skipping everything between before the
+  // segment is deleted. Duplicate delivery AND silent loss from one race.
+  //
+  // Both paths have independent, mutually-invisible callers: boot replay
+  // (unbounded) vs the capacity monitor's 5s tick; and the forwarder's 30s retry
+  // interval vs its 30s heartbeat, where one drain can run for minutes.
+  ok(/replayInFlight/.test(bw) && /replayFromSpoolInner/.test(bw),
+    "batchLogWriter.ts: replayFromSpool serializes against itself");
+  ok(/finally\s*\{\s*this\.replayInFlight = false;/.test(bw),
+    "…releasing the guard in a finally, so a throwing write cannot lock out every later replay");
+  ok(/let draining = false/.test(fw) && /drainForwardSpoolInner/.test(fw),
+    "ingestForwarder.ts: drainForwardSpool serializes against itself");
+  ok(/finally\s*\{\s*draining = false;/.test(fw),
+    "…also released in a finally, for the same reason");
+
+  // The guard belongs in the shared function, not in each caller — a future
+  // third caller must be safe by construction rather than by remembering.
+  ok(!/_replayInFlight/.test(stripComments(read("server/index.ts"))),
+    "index.ts: boot replay does not hand-roll its own guard — serialization lives in replayFromSpool");
+}
+
 // ── 642. A configured rate limit is the limit in force, not limit × workers ──
 {
   console.log("\n[642] Rate limits are cluster-wide, not per-worker");
@@ -10863,6 +11008,62 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and a record with no user is not attributed to the literal principal 'unknown'");
   ok(/defender \/ carbonblack \/ cortex \/ mde-alerts \/ crowdstrike \/ beyondtrust all complete/.test(read("tests/parser-universe.test.ts")),
     "…with a behavioural block pairing a denial against an elevation and the acting process against its parent");
+}
+
+// ── 684. Cloud audit and NDR keep the object, the caller and the destination ─
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // Flat dotted keys are the ONLY shape <cluster>_audit.json is written in.
+  ok(/const evtType = obj\["event\.action"\] \|\| obj\["event\.type"\]/.test(lp)
+     && /const esUser = obj\["user\.name"\]/.test(lp),
+    "logParsers elasticsearch: the flat dotted keys the product actually emits are read, not just the nested paths");
+  ok(/parser-health counted them as successfully parsed/.test(raw),
+    "…so an audit record is no longer an empty event that still counts as parsed");
+  // A bare eventId claims any JSON that carries an event identifier.
+  ok(/\(obj\.eventId != null\s*\n\s*&& \(obj\.eventName \|\| obj\.processId != null \|\| obj\.hostName \|\| obj\.argsNum != null\)\)/.test(lp),
+    "logParsers tracee: a bare eventId no longer claims the record — Oracle OCI reaches its own parser");
+  // Alibaba ActionTrail is CloudTrail-shaped but spells the field differently.
+  ok(/sourceIp: safeIp\(obj\.sourceIPAddress \?\? obj\.sourceIpAddress\)/.test(lp),
+    "logParsers cloudtrail: Alibaba ActionTrail's sourceIpAddress casing is accepted, so the caller IP survives");
+  // S3 data events are the primary telemetry for cloud data exfiltration.
+  ok(/bits\.push\(`bucket=\$\{rp\.bucketName\}`\)/.test(lp) && /bits\.push\(`objectKey=/.test(lp),
+    "logParsers cloudtrail: S3 data events name the bucket and the object key");
+  // Vectra exposes destinations only under grouped_details[].
+  ok(/const gd = Array\.isArray\(obj\.grouped_details\) \? obj\.grouped_details : \[\];/.test(lp)
+     && /Array\.isArray\(g\?\.dst_ips\) \? g\.dst_ips\[0\] : g\?\.dst_ip/.test(lp),
+    "logParsers vectra: the destination the detection is about is read from grouped_details[]");
+  // The SIEM API response always sends all four collection keys.
+  ok(/\.find\(\(a: any\) => Array\.isArray\(a\) \? a\.length > 0 : !!a\);/.test(lp),
+    "logParsers proofpoint-tap: the first NON-EMPTY collection is taken, so an empty messagesDelivered cannot shadow messagesBlocked");
+  ok(/&& !Array\.isArray\(obj\?\.threatsInfoMap\)\) return null;/.test(lp),
+    "…and a per-message record, whose verdict lives in threatsInfoMap[], passes the gate the envelope recurses into");
+  ok(/elasticsearch \/ oci \/ alibaba \/ cloudtrail-s3 \/ vectra \/ proofpoint all resolve/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block that also proves a genuine Tracee event still reaches the Tracee parser");
+}
+
+// ── 685. Exchange message tracking names the sender and every recipient ─────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // MSGTRK is a positional 25-column schema; the message-trace CSV is not.
+  ok(/function _isMsgtrkRow\(line: string\): boolean \{/.test(lp)
+     && /const _MSGTRK_EVENTS = new Set\(/.test(lp) && /const _MSGTRK_SOURCES = new Set\(/.test(lp),
+    "logParsers: an Exchange message-tracking row is identified by its own event-id and source vocabularies");
+  ok(/if \(_isMsgtrkRow\(line\)\) return null;/.test(lp),
+    "logParsers messagetrace-csv: it declines MSGTRK rows instead of reading them with the wrong column heuristic");
+  ok(/which in MSGTRK is column 10, the RFC-5322/.test(raw),
+    "…because that heuristic took the first '@' field, which is the Message-ID, as the sender");
+  // Quoted recipient/subject columns contain commas and semicolons.
+  ok(/function _msgtrkSplit\(line: string\): string\[\] \| null \{/.test(lp)
+     && /return out\.length >= 23 \? out : null;/.test(lp),
+    "logParsers exchange: the row is split RFC-4180-aware, so a quoted recipient list cannot shift later columns");
+  ok(/const sender = cols\?\.\[19\] \|\|/.test(lp) && /const recipList = \(cols\?\.\[12\] \|\| ""\)\.split\(";"\)/.test(lp),
+    "…and sender-address and the semicolon-separated recipient-address column are read positionally");
+  ok(/looked for an address inside CURLY BRACES, which\s*\n\s*\/\/ Exchange message tracking never emits/.test(raw),
+    "…replacing a recipient regex that could never match, which left every row reading to=?");
+  ok(/msgtrk DELIVER\/FAIL\/RECEIVE keep sender \+ recipients; message-trace CSV unaffected/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block that also proves the Exchange Online message-trace CSV still routes to its own parser");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

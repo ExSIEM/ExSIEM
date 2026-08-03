@@ -199,10 +199,22 @@ async function testLogParsers() {
 
   // 20. CrowdStrike Falcon
   const cs = parseLogLine('{"metadata":{"eventType":"DetectionSummaryEvent","eventCreationTime":1679900000},"event":{"DetectName":"Ransomware","Severity":4,"UserName":"admin","ComputerName":"WORKSTATION01","LocalIP":"10.0.0.50"}}');
-  // The dedicated Falcon-JSON parser (richer: host/user/IP/severity/ATT&CK) now
-  // claims this shape ahead of the generic `crowdstrike` parser. The test was
-  // still asserting the generic name and had been failing on main.
+  // The dedicated Streaming-API parser now claims DetectionSummaryEvent ahead of
+  // the generic branch, which sat ~46,000 lines earlier and emitted no `action`
+  // at all — nothing distinguished "Prevention, process killed." from a
+  // detect-only alert on an unmitigated host. Assert the richer identity AND the
+  // reason it is richer, so this can't silently fall back to the generic parser.
   assertEq(cs.parserUsed, "crowdstrike-falcon-json", "CrowdStrike parser used");
+  assertEq(cs.hostname, "WORKSTATION01", "CrowdStrike host preserved by the Falcon parser");
+  // Detect-only normalizes to the canonical "detect" bucket, NOT "allow": an
+  // unmitigated detection
+  // means the threat was observed and may still be running, so recording it as
+  // though the endpoint permitted it is backwards. Still distinguishable from a
+  // prevented event, which is what this assertion pair exists to prove.
+  assertEq(cs.action, "detect", "CrowdStrike detect-only event carries a prevention verdict");
+  const csBlocked = parseLogLine('{"metadata":{"eventType":"DetectionSummaryEvent","eventCreationTime":1679900000},"event":{"DetectName":"Ransomware","Severity":4,"UserName":"admin","ComputerName":"WORKSTATION01","LocalIP":"10.0.0.50","PatternDispositionDescription":"Prevention, process killed.","Technique":"T1486"}}');
+  assertEq(csBlocked.action, "block", "CrowdStrike prevented event is distinguishable from detect-only");
+  assertEq(csBlocked.fields?.mitreTechniqueId, "T1486", "CrowdStrike's own ATT&CK mapping is kept, not re-derived");
   // The detection NAME must survive into the message — the correlation engine
   // matches on `message`, so dropping it is a silent EDR detection blackout.
   assert(/detect="Ransomware"/.test(cs.message ?? ""), "CrowdStrike DetectName reaches the message");

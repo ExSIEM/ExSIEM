@@ -376,6 +376,8 @@ interface WorkerStats {
   spoolBytes: number;
   /** Non-critical notifications suppressed by the per-tenant fan-out cap. */
   notifySuppressed: number;
+  /** Ingest-node logs lost to forward-buffer overflow, per worker. */
+  forwardDropped: number;
   // Gate stats per worker
   gateTotal: number;
   gateStored: number;
@@ -402,6 +404,8 @@ export interface FleetIngestTotals {
   totalSpooled: number;
   spoolDroppedDiskFull: number;
   notifySuppressed: number;
+  /** Ingest-node forward-buffer loss, summed across workers (see metrics.ts). */
+  forwardDropped: number;
   /** Gauges — summed over FRESH workers only; a silent worker's throughput is not current. */
   eventsPerSecond: number;
   peakEps: number;
@@ -437,7 +441,7 @@ export function aggregateFleetIngest(
     return {
       available: false, workers: 0,
       totalEnqueued: 0, totalWritten: 0, totalDropped: 0,
-      totalSpooled: 0, spoolDroppedDiskFull: 0, notifySuppressed: 0,
+      totalSpooled: 0, spoolDroppedDiskFull: 0, notifySuppressed: 0, forwardDropped: 0,
       eventsPerSecond: 0, peakEps: 0, spoolBytes: 0,
     };
   }
@@ -453,6 +457,7 @@ export function aggregateFleetIngest(
     totalSpooled:         sumAll("totalSpooled"),
     spoolDroppedDiskFull: sumAll("spoolDroppedDiskFull"),
     notifySuppressed:     sumAll("notifySuppressed"),
+    forwardDropped:       sumAll("forwardDropped"),
     eventsPerSecond:      sumFresh("eps"),
     peakEps:              sumFresh("peakEps"),
     spoolBytes:           sumFresh("spoolBytes"),
@@ -655,6 +660,8 @@ function setupPrimaryMetrics(): void {
         spoolDroppedDiskFull: Number(msg.spoolDroppedDiskFull) || 0,
         spoolBytes: Number(msg.spoolBytes) || 0,
         notifySuppressed: Number(msg.notifySuppressed) || 0,
+        // Same coercion rationale as the spool counters above.
+        forwardDropped: Number(msg.forwardDropped) || 0,
         memoryMB: msg.memoryMB,
         uptime: msg.uptime,
         lastSeen: Date.now(),
@@ -763,6 +770,10 @@ export function reportWorkerStats(stats: {
   // restart simply contributes 0 rather than making the aggregate undefined.
   totalSpooled?: number; spoolDroppedDiskFull?: number; spoolBytes?: number;
   notifySuppressed?: number;
+  // Ingest-node forward-buffer loss. Same optional contract as the spool
+  // counters: an older worker mid-rolling-restart contributes 0 rather than
+  // making the node-wide total undefined.
+  forwardDropped?: number;
 }): void {
   if (!cluster.worker) return; // single-process mode: no IPC needed
   ensureWorkerStatsReceiver(); // start caching the primary's broadcast snapshot

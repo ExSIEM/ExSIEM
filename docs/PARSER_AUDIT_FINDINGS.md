@@ -28,7 +28,7 @@ at the end. Items are struck through as they ship.
 - **Impact:** A blocked HTTPS CONNECT to a malicious or policy-denied host is recorded as an allowed action — a block that reads as a success. Any dashboard or rule filtering action=block on the proxy source misses every Squid denial, and action=allow counts denied egress as successful egress. The authenticated proxy user, the main pivot for 'who browsed to the malicious URL', is dropped too.
 - **Observed:** `parseLogLine -> {"parserUsed":"squid","level":"warn","category":"proxy","sourceIp":"10.0.0.55","port":443,"action":"allow","protocol":"http","message":"CONNECT badsite.example.com:443 TCP_DENIED/407"}. A denied GET is indistinguishable from an allowed one: TCP_DENIED/403 GET http://malware.example.com/dropper.exe -> "action":"GET"; TCP_MISS/200 GET http://www.example.com/index.html -> "action":"GE`
 
-### [database] Elasticsearch audit JSON: real flat dotted-key shape produces a completely empty event (no user, no client IP, no action, level=info)
+### [database] ~~Elasticsearch audit JSON: real flat dotted-key shape produces a completely empty event (no user, no client IP, no action, level=info)~~  **[FIXED]**
 
 - **Impact:** Elasticsearch's <cluster>_audit.json emits FLAT dotted keys ("event.action", "user.name", "origin.address") — that is the only shape the product writes. parseElasticsearchAudit (server/logParsers.ts:4589) admits the doc on obj["node.name"] but then reads NESTED paths in the emission (line 4642: `sourceIp: safeIp(obj.source?.ip || obj.origin?.address), user: safeUser(obj.user?.name)`; evtType from `obj.event?.type || obj.event?.action`). Every real ES audit record therefore normalizes to message "  " with no user, no source IP, no action and level=info. Brute-force/password-spray against Elasticsearch, access_denied, and access_granted on a PII index are all indistinguishable blanks — yet parserUsed="elasticsearch" so parser-health metrics report them as successfully parsed. Because dispatch is linear (parseElasticsearchAudit runs at parseJSON offset 76), the later parseElasticSecurity/parseElasticECS handlers (offsets 495/500) never get a chance.
 - **Should be claimed by:** parseElasticsearchAudit, after it reads the flat dotted keys it is actually fed
@@ -60,7 +60,7 @@ successful connect (connection_data.status=0)
 - **Should be claimed by:** parseMicrosoftPurview (server/logParsers.ts:48016) — after fixing its gate to read PolicyDetails[].PolicyName
 - **Observed:** `parseLogLine → {"p":"defender","source":"defender","lvl":"info","cat":"edr","iocs":["email:cy4pr12mb998877@namprd12.prod.outlook"],"ts":"2026-07-30T14:22:11.000Z","msg":"{\"CreationTime\":\"2026-07-30T14:22:11\",\"Id\":\"a1b2c3d4-..."} — user, action, sourceIp all undefined; message is a raw JSON dump. Control run with the SAME record and only `IncidentId` deleted proves the shadowing: {"p":"offic`
 
-### [mail-dlp] Exchange message-tracking logs: the `user`/sender field is filled with the RFC-5322 Message-ID on DELIVER/FAIL rows and with the RECIPIENT on RECEIVE rows; the multi-recipient list is never extracted
+### [mail-dlp] ~~Exchange message-tracking logs: the `user`/sender field is filled with the RFC-5322 Message-ID on DELIVER/FAIL rows and with the RECIPIENT on RECEIVE rows; the multi-recipient list is never extracted~~  **[FIXED]**
 
 - **Impact:** Two independent bugs on the same log family. (1) parseMessageTraceCSV (defined :3756, dispatched at :91359) claims DELIVER/FAIL rows before parseExchange (defined :5587, dispatched at :91657) because its dispatch guard only needs an '@', >=6 commas and the substring /Deliver|Fail|.../; its column heuristic then takes the FIRST field containing '@', which is column 11 (message-id), so the user pivot is a Message-ID string and the real sender is never stored. (2) parseExchange's recipient regex is /\{([\w.+%-]+@[\w.-]+)\}/ — it looks for recipients inside curly braces, which Exchange message tracking never emits (it uses a quoted semicolon-separated recipient-address column), so `to=?` on every row and no recipient field at all; and its sender regex /,([\w.+%-]+@[\w.-]+),/ takes the first bare comma-delimited email, which on a single-recipient RECEIVE row is the recipient. Any exfil/BEC rule keyed on "internal user sent mail to external domain" is blind: the sender is wrong or a Message-ID, and the recipient list is absent.
 - **Should be claimed by:** parseExchange (server/logParsers.ts:5587), with column-indexed extraction of sender-address (col 20) and recipient-address (col 13, ';'-split)
@@ -112,7 +112,7 @@ status:"delivered" → IDENTICAL`
 
 Neither the calling account 999988887777, nor principalId AROAEXAMPLEID:ops-session, nor the target roleArn OrganizationAccountAccessRole appears anywhere. `hostname` is set to recipientAccountId (123456789012) — `
 
-### [cloud-gcp-oci] Oracle OCI audit events are claimed by parseTraceeB167Json and emitted completely empty
+### [cloud-gcp-oci] ~~Oracle OCI audit events are claimed by parseTraceeB167Json and emitted completely empty~~  **[FIXED]**
 
 - **Impact:** The ENTIRE Oracle OCI Audit stream is destroyed at parse time, not merely degraded. Every OCI event lands as source="Tracee", category="security", level="info", empty message, no user, no sourceIp, no action, and no eventType. A denied bucket delete on the audit-archive bucket (401 NotAuthenticated) is byte-for-byte identical to a successful CreateUser. Nothing keys on it: no principal to correlate, no caller IP to enrich or geo-check, no method name to match, and an empty message so every message-substring rule is inert. It also poisons the Tracee runtime-security source with thousands of blank events.
 - **Should be claimed by:** parseOCIAuditJson (server/logParsers.ts:49649, dispatch :57536)
@@ -323,7 +323,7 @@ LOG statement row (user_name="appuser", connection_from="10.0.3.14:54321"):
 param.user="backupsvc" -> {"parserUsed":"mongodb","source":"mongodb","level":"warn","category":"database","sourceIp":"203.0.113.55","message":"authenticate on "}
 (user field absent in both; the two spray attempts are indistinguishable)`
 
-### [mail-dlp] The native Proofpoint TAP SIEM API response envelope ({queryEndTime, messagesBlocked:[...]}) falls all the way through to the generic JSON parser — every email field is lost
+### [mail-dlp] ~~The native Proofpoint TAP SIEM API response envelope ({queryEndTime, messagesBlocked:[...]}) falls all the way through to the generic JSON parser — every email field is lost~~  **[FIXED]**
 
 - **Impact:** A shipper that POSTs the TAP SIEM API response verbatim (the documented, most common integration) gets zero email telemetry: sender, all recipients, subject, senderIP, malware verdict and attachment hashes are stored only as an opaque message string under category "application". No phishing/malware-delivery rule can match. Note this is the complementary failure mode to the previous finding — per-message splitting hits parseProofpoint's field loss, envelope forwarding hits total loss.
 - **Should be claimed by:** parseProofpointTAPJson (server/logParsers.ts:47157) — its recursive call needs to bypass the top-level threatType/classification gate
@@ -374,7 +374,7 @@ The C2 domain "c2.evil-domain.ru" is absent from message, iocs, and every field.
 === gcp-fwlog-ALLOWED
 {"parser":"gcp","source":"gcp","level":"info","category":"cloud","sourceIp":"203.0.113.55","destinationIp":"10.128.0.7","port":22,"message":"vpc-flow 203.0.113.5`
 
-### [cloud-gcp-oci] Alibaba ActionTrail JSON is claimed by parseCloudTrail, which drops the caller IP on a field-name casing mismatch
+### [cloud-gcp-oci] ~~Alibaba ActionTrail JSON is claimed by parseCloudTrail, which drops the caller IP on a field-name casing mismatch~~  **[FIXED]**
 
 - **Impact:** The caller IP is dropped from the whole Alibaba ActionTrail stream, including the two events that matter most: RAM CreateAccessKey (persistence via new long-lived credentials) and DeleteTrail (audit-log tampering). Without sourceIp there is no geo/ASN enrichment, no threat-intel match, no impossible-travel or per-IP brute-force correlation, and no way to pivot from an alert to everything else that IP touched. The events are also filed under parserUsed="cloudtrail", so Alibaba activity is attributed to AWS in any parser- or provider-based breakdown.
 - **Should be claimed by:** an Alibaba ActionTrail JSON parser (none exists), or parseCloudTrail reading obj.sourceIPAddress ?? obj.sourceIpAddress
@@ -383,7 +383,7 @@ The C2 domain "c2.evil-domain.ru" is absent from message, iocs, and every field.
 === alibaba-actiontrail-denied
 {"parser":"cloudtrail","source":"actiontrail.aliyuncs.com","level":"warn","category":"cloud","action":"DeleteTrail","user":"contractor","message":"Dele`
 
-### [netflow-ids] Vectra Detect: destination IP/port dropped — the parser reads only top-level dst_ip, but the API carries destinations in grouped_details[].dst_ips/dst_ports
+### [netflow-ids] ~~Vectra Detect: destination IP/port dropped — the parser reads only top-level dst_ip, but the API carries destinations in grouped_details[].dst_ips/dst_ports~~  **[FIXED]**
 
 - **Impact:** parseVectra (logParsers.ts:52444) reads `destinationIp: safeIp(obj.dst_ip)` at logParsers.ts:52457; the Vectra Detect v2 detection object exposes destinations only under grouped_details[].dst_ips / dst_ports. For the detection classes where Vectra matters most — Hidden HTTPS/DNS Tunnel, External Remote Access, Data Smuggler, Suspicious Admin — the external destination is the pivot IOC and the thing threat-intel enrichment, blocklisting, and "who did this host talk to" queries key on. It never lands in a structured field and does not even appear in the message text, so a regex fallback cannot recover it either. Bytes sent/received (the exfil-volume signal) are likewise dropped.
 - **Should be claimed by:** parseVectra, reading grouped_details[].dst_ips/dst_ports
@@ -443,7 +443,7 @@ No fields at all on either — no key, no success/outcome, no comm, no syscall n
 
 ## LOW (1)
 
-### [cloud-aws] CloudTrail S3 data events drop bucketName and object key — parseAWSS3Json is structurally unreachable
+### [cloud-aws] ~~CloudTrail S3 data events drop bucketName and object key — parseAWSS3Json is structurally unreachable~~  **[FIXED]**
 
 - **Impact:** S3 CloudTrail data events are the primary telemetry for cloud data exfiltration (T1530). With bucket and object key absent from every normalized field, no rule or hunt can scope to a sensitive bucket, no per-bucket threshold/aggregation is possible, and an analyst triaging "AWS Unauthorized API Call" (cloudDetectionRules cloud-aws-019, high, thresholded on AccessDenied) cannot see what was being reached for. The critical rule cloud-aws-005 "AWS S3 Bucket Made Public" fires without naming the bucket that was exposed.
 - **Should be claimed by:** parseAWSS3Json (server/logParsers.ts:36488)

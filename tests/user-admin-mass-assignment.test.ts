@@ -69,11 +69,15 @@ ok(
   "client-supplied passwordHash is deleted (server-managed only)",
 );
 
-// The 8-char policy still applies, and the hash is server-computed.
+// The strength policy still gates the hash, and the hash is server-computed.
+// The inline `length < 8` was replaced by the shared validatePasswordStrength()
+// (server/passwordPolicy.ts), which keeps the 8-character minimum and also
+// rejects the most-breached passwords — POST /api/users accepted "12345678"
+// and "password" before it. Pin the invariant, not the old expression.
 ok(
   /computedPasswordHash\s*=\s*await\s+hashPassword/.test(postBody) &&
-    /length\s*<\s*8/.test(postBody),
-  "password is hashed server-side after the min-length (8) check",
+    /validatePasswordStrength\(/.test(postBody),
+  "password is hashed server-side only after the strength policy passes",
 );
 
 // tenantId is re-attached server-side (forced), not taken from the whitelist body.

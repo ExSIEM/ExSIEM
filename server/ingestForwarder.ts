@@ -4,12 +4,20 @@ import path from "path";
 import { createChildLogger } from "./logger";
 import { workerId } from "./cluster";
 import { clusterFetch } from "./lib/clusterTls";
+import { createIngestSpool, workerSpoolDir, type IngestSpool, type FsyncPolicy } from "./ingestSpool";
 
 const fwdLog = createChildLogger("ingest-forwarder");
 
 // ── In-memory buffer for failed log forwarding ────────────────────────────────
 
 const MAX_BUFFER = 50_000;
+// PER-TENANT cap above; this is the cap across ALL tenants. Without it, residency
+// was 50,000 × (number of tenants shipping during an outage) with no bound at all.
+// Defaults to 4× the per-tenant cap, so single-tenant behaviour is unchanged.
+const MAX_BUFFER_TOTAL = Math.max(
+  MAX_BUFFER,
+  parseInt(process.env.EXSIEM_FORWARD_BUFFER_MAX_TOTAL ?? "200000", 10) || 200_000,
+);
 // Max logs sent per forward request. A full-buffer flush (up to MAX_BUFFER) in
 // one request would blow the manager's 10MB body cap and its per-statement bind
 // limit, so a backlog could never drain. Bounded chunks drain over several ticks.
@@ -18,19 +26,225 @@ const logBufferByTenant = new Map<string, any[]>();
 let retryInterval: NodeJS.Timeout | null = null;
 let heartbeatInterval: NodeJS.Timeout | null = null;
 
+// Events discarded because the in-memory forward buffer was full. On an INGEST
+// node this is the only place valid security logs are lost, and it was visible
+// only as a log line: the node-wide SLO series `exsiem_ingest_dropped_total`
+// (documented "target: 0 — valid security logs are never dropped") is fed by the
+// batchLogWriter, which an ingest node does not use. So a node that could not
+// reach its manager silently shed telemetry while the metric that exists to prove
+// zero-drop kept reporting 0. Counted here and exported so the loss is alertable.
+let forwardBufferDropped = 0;
+
+/** Valid logs discarded by forward-buffer overflow on this worker. */
+export function getForwardBufferDropped(): number {
+  return forwardBufferDropped;
+}
+
+function noteForwardDrop(tid: string, n: number, why: string): void {
+  if (n <= 0) return;
+  forwardBufferDropped += n;
+  fwdLog.warn(`${why} for tenant ${tid}: dropped ${n} logs (forward-buffer total ${forwardBufferDropped})`);
+}
+
+// ── Durable forward spool ─────────────────────────────────────────────────────
+// The other half of the zero-drop story. HA_AND_RECOVERY.md tells an operator
+// that INGEST_SPOOL_ENABLED=true means "disk spool replays at boot" and gives
+// "zero-loss ingest across node crashes and DB blips" — but that flag only ever
+// reached batchLogWriter, and an INGEST node never touches batchLogWriter. So on
+// the one role whose entire job is to hold logs until the manager comes back,
+// the documented guarantee was not in force:
+//
+//   • overflow — past 50k buffered events the oldest were shed outright;
+//   • restart  — the buffer was memory-only, so a redeploy or crash during a
+//                manager outage vaporised the ENTIRE backlog, silently.
+//
+// The same proven spool the batch writer uses (segmented NDJSON, disk-bounded,
+// at-least-once replay, oldest-first, 0600) now backs the forward buffer, so
+// overflow spills to disk instead of over the side and a restart replays it.
+// Loss narrows to the one sanctioned case: a physically full disk cap, counted.
+//
+// Deliberately keyed to the SAME env flag rather than a new one — an operator
+// who enabled durability per the docs expects durability, and should not have to
+// discover that ingest nodes needed a second switch. A separate subtree keeps
+// these segments away from the batch writer's.
+type SpooledForward = { t: string; l: any };
+
+const FWD_SPOOL_ENABLED = process.env.INGEST_SPOOL_ENABLED === "true";
+const FWD_SPOOL_BASE = process.env.INGEST_SPOOL_DIR || path.join(process.cwd(), ".ingest-spool");
+const FWD_SPOOL_MAX_DISK_MB = parseInt(process.env.INGEST_SPOOL_MAX_DISK_MB ?? "10240", 10);
+const FWD_SPOOL_SEGMENT_MB = parseInt(process.env.INGEST_SPOOL_SEGMENT_MB ?? "64", 10);
+const FWD_SPOOL_FSYNC: FsyncPolicy = process.env.INGEST_SPOOL_FSYNC === "always" ? "always" : "os";
+// Bounded replay per tick so draining a large backlog can't monopolise the loop.
+const MAX_REPLAY_BATCHES_PER_TICK = 20;
+
+// `undefined` = not yet resolved, `null` = disabled or unavailable (never retried,
+// so a broken disk doesn't cost a mkdir syscall per overflow).
+let fwdSpool: IngestSpool<SpooledForward> | null | undefined;
+let forwardSpooledTotal = 0;
+
+function getForwardSpool(): IngestSpool<SpooledForward> | null {
+  if (fwdSpool !== undefined) return fwdSpool;
+  if (!FWD_SPOOL_ENABLED) { fwdSpool = null; return null; }
+  try {
+    // Per-worker dir: every worker forwards (SO_REUSEPORT), so two processes must
+    // never race the same segment files.
+    fwdSpool = createIngestSpool<SpooledForward>({
+      dir: workerSpoolDir(path.join(FWD_SPOOL_BASE, "forward"), workerId()),
+      maxDiskMb: FWD_SPOOL_MAX_DISK_MB,
+      segmentMaxBytes: FWD_SPOOL_SEGMENT_MB * 1024 * 1024,
+      fsync: FWD_SPOOL_FSYNC,
+    });
+    fwdLog.info(`Durable forward spool enabled → ${workerSpoolDir(path.join(FWD_SPOOL_BASE, "forward"), workerId())}`);
+  } catch (e: any) {
+    fwdSpool = null;
+    fwdLog.warn(`Forward spool init failed (${e?.message ?? String(e)}) — overflow will be dropped and counted`);
+  }
+  return fwdSpool;
+}
+
+/** Bytes currently held on disk awaiting replay, and events durably accepted. */
+export function getForwardSpoolStats(): { enabled: boolean; bytes: number; spooledTotal: number } {
+  const spool = getForwardSpool();
+  return { enabled: !!spool, bytes: spool ? spool.sizeBytes() : 0, spooledTotal: forwardSpooledTotal };
+}
+
+/**
+ * Events displaced from the in-memory buffer. Spool them if we can; count a drop
+ * only for what disk could not hold. This is the single place forward-path loss
+ * is decided, so there is no unaccounted shed path.
+ */
+function shedOverflow(tid: string, overflow: any[], why: string): void {
+  if (overflow.length <= 0) return;
+  const spool = getForwardSpool();
+  if (spool) {
+    const { appended, dropped } = spool.append(overflow.map((l) => ({ t: tid, l })));
+    // `dropped` is the disk cap evicting WHOLE oldest segments — the only
+    // sanctioned loss, and the reason it is still counted rather than hidden.
+    if (dropped > 0) noteForwardDrop(tid, dropped, "Forward spool disk cap reached");
+    if (appended > 0) {
+      forwardSpooledTotal += appended;
+      // append() skips events it cannot JSON-serialize; those are genuinely lost.
+      if (appended < overflow.length) {
+        noteForwardDrop(tid, overflow.length - appended, "Unserializable event could not be spooled");
+      }
+      return;
+    }
+    // appended === 0: the write itself failed (ENOSPC/EROFS/EDQUOT). Nothing was
+    // durably accepted, so fall through and count the loss honestly.
+  }
+  noteForwardDrop(tid, overflow.length, why);
+}
+
 // Re-buffer logs whose forward to the manager failed, prepending them ahead of
 // anything that arrived during the attempt. Clamps available room to >= 0 so a
-// full buffer drops (and logs) the overflow instead of silently discarding the
+// full buffer spools (or counts) the overflow instead of silently discarding the
 // entire retry batch via a negative slice length; uses concat rather than
 // unshift(...spread) to avoid a stack overflow on large batches.
 function requeueFailed(tid: string, toRetry: any[]): void {
   const existing = logBufferByTenant.get(tid) ?? [];
   const room = Math.max(0, MAX_BUFFER - existing.length);
   const keep = toRetry.slice(0, room);
-  if (keep.length < toRetry.length) {
-    fwdLog.warn(`Forward buffer full for tenant ${tid}: dropped ${toRetry.length - keep.length} logs`);
-  }
+  shedOverflow(tid, toRetry.slice(room), "Forward buffer full");
   logBufferByTenant.set(tid, keep.concat(existing));
+  enforceGlobalCap();
+}
+
+/**
+ * Cap the in-memory buffer, spilling the displaced OLDEST events to disk.
+ *
+ * Order note: the newest stay in memory and the oldest go to the spool, so
+ * replay is not globally chronological. That is the right trade — events carry
+ * their own timestamps and the store sorts on them, whereas the alternative is
+ * losing the oldest entirely, which is what this replaces.
+ */
+function capBuffer(tid: string, next: any[], why: string): void {
+  if (next.length > MAX_BUFFER) {
+    shedOverflow(tid, next.slice(0, next.length - MAX_BUFFER), why);
+    logBufferByTenant.set(tid, next.slice(-MAX_BUFFER));
+  } else {
+    logBufferByTenant.set(tid, next);
+  }
+  enforceGlobalCap();
+}
+
+/**
+ * Events currently held in memory: across every tenant, or for one tenant when
+ * `tenantId` is given. The across-every-tenant figure is the bounded quantity.
+ */
+export function getForwardBufferedTotal(tenantId?: string): number {
+  if (tenantId !== undefined) return logBufferByTenant.get(tenantId)?.length ?? 0;
+  return bufferedTotal();
+}
+
+/** Events currently held in memory across every tenant. */
+function bufferedTotal(): number {
+  let n = 0;
+  for (const buf of logBufferByTenant.values()) n += buf.length;
+  return n;
+}
+
+/**
+ * Bound the buffer across ALL tenants, not just within each one.
+ *
+ * MAX_BUFFER is per-tenant, and `logBufferByTenant` grows a new 50,000-event
+ * entry for every tenant that ships during an outage — so total residency was
+ * 50,000 × (number of tenants), with nothing bounding it. A manager outage on a
+ * busy multi-tenant ingest node therefore ended in an OOM kill rather than a
+ * graceful shed, and an OOM loses the whole buffer AND stops collection: strictly
+ * worse than the bounded loss the per-tenant cap was written to produce.
+ *
+ * Eviction is MAX-MIN FAIR: each round shaves the largest holder down to the
+ * runner-up's level (or, when the top is tied, by an equal share of the excess),
+ * so repeated rounds converge on an equal share. Two cheaper policies were both
+ * wrong for a multi-tenant collector:
+ *
+ *   • evict-oldest-globally — the quiet tenant that shipped ten events an hour
+ *     ago is exactly what disappears when a neighbour floods;
+ *   • evict-the-largest-outright — the reverse unfairness: a tenant that is
+ *     merely BIG gets emptied to zero to spare incumbents nothing was wrong with.
+ *
+ * A neighbour's volume must not decide whose telemetry survives. With the durable
+ * spool on the evicted events go to disk and nothing is lost, so this governs only
+ * who takes the slower path; with the spool off it decides who loses data, which
+ * is precisely why the fair policy is the one worth paying for.
+ */
+function enforceGlobalCap(): void {
+  let total = bufferedTotal();
+  if (total <= MAX_BUFFER_TOTAL) return;
+  // Bounded independently of the loop's own arithmetic: a policy bug must degrade
+  // to "cap not fully enforced this call", never to a spin in the ingest path.
+  let guard = 0;
+  while (total > MAX_BUFFER_TOTAL && logBufferByTenant.size > 0 && guard++ < 10_000) {
+    // Largest holder, the runner-up's level, and how many are tied at the top.
+    let victimTid = "";
+    let victimLen = 0;
+    let secondLen = 0;
+    let tied = 0;
+    for (const [tid, buf] of logBufferByTenant) {
+      if (buf.length > victimLen) { secondLen = victimLen; victimLen = buf.length; victimTid = tid; tied = 1; }
+      else if (buf.length === victimLen) { tied++; }
+      else if (buf.length > secondLen) { secondLen = buf.length; }
+    }
+    if (!victimTid || victimLen === 0) break;
+
+    const excess = total - MAX_BUFFER_TOTAL;
+    // Branch on the TIE COUNT, not on secondLen: when every tenant sits at the
+    // same level nothing ever raises secondLen above 0, and treating that as "one
+    // clear leader" makes `victimLen - excess` fall to 0 and drain a whole tenant
+    // to spare the others — the exact unfairness this policy exists to prevent.
+    const floorLen = tied > 1
+      ? Math.max(0, victimLen - Math.ceil(excess / tied))   // share the excess evenly
+      : Math.max(secondLen, victimLen - excess);            // shave down to the runner-up
+    // At least 1 so the loop always makes progress, never more than the tenant holds.
+    const take = Math.max(1, Math.min(victimLen, victimLen - floorLen));
+
+    const buf = logBufferByTenant.get(victimTid) as any[];
+    shedOverflow(victimTid, buf.slice(0, take), "Global forward buffer cap reached");
+    const rest = buf.slice(take);
+    if (rest.length > 0) logBufferByTenant.set(victimTid, rest);
+    else logBufferByTenant.delete(victimTid);
+    total -= take;
+  }
 }
 let currentNodeId: string | null = null;
 // Per-node secret returned by /api/cluster/nodes/register. Required by
@@ -134,6 +348,158 @@ export function shouldForwardLogs(): boolean {
 }
 
 /**
+ * Raw POST of one batch to the manager. Deliberately does NO buffering — the
+ * caller decides what a failure means.
+ *
+ * Split out for spool replay: if replay went through forwardLogsToManager, a
+ * failed replay would push those events into the in-memory buffer while they
+ * were still un-ack'd on disk, and the next drain would send a second copy.
+ * Replay therefore calls this and simply declines to ack, leaving the batch on
+ * disk exactly once.
+ *
+ * Throws on any transport error or non-2xx.
+ */
+async function postForward(logs: any[], tenantId: string): Promise<void> {
+  const managerUrl = getManagerUrl();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10_000);
+  try {
+    // tenantId in the body is informational only — the manager uses the
+    // tenantId bound to the registered node row. We still pass it so
+    // older managers (pre-PR #5) accept the request.
+    const response = await clusterFetch(`${managerUrl}/api/cluster/logs/forward`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-cluster-key": getClusterKey(),
+        "x-node-id": currentNodeId as string,
+        "x-node-secret": currentNodeSecret as string,
+      },
+      body: JSON.stringify({ tenantId, logs }),
+      signal: controller.signal,
+    });
+
+    if (response.status === 401) {
+      // Manager rotated our secret (or wiped its node table). Force a
+      // re-register on the next heartbeat cycle and buffer this batch.
+      fwdLog.warn("forward 401 — manager doesn't recognize our node secret; re-registering");
+      currentNodeId = null;
+      currentNodeSecret = null;
+    }
+
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new Error(`Manager returned ${response.status}: ${text}`);
+    }
+
+    // Track EPS (per-interval counter and cumulative total)
+    currentEpsCounter += logs.length;
+    epsForwardedCumulative += logs.length;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
+ * Replay durably-spooled forwards, oldest segment first.
+ *
+ * At-least-once: a batch is ack'd (and its segment eventually deleted) only after
+ * the manager has accepted it, so a crash mid-replay re-sends rather than loses.
+ * On the first failure it stops and leaves everything on disk for the next tick —
+ * the manager is evidently still down, and hammering it would not help.
+ */
+let draining = false;
+
+export async function drainForwardSpool(): Promise<void> {
+  // NEVER concurrently with itself. nextBatch() reads at the cursor WITHOUT
+  // advancing it — only ack() advances — so two overlapping drains hand the SAME
+  // events to the manager twice, and then both ack, which jumps the cursor by two
+  // batch-widths and silently skips everything in between before the segment is
+  // deleted. Duplicate delivery AND data loss from one race.
+  //
+  // Not hypothetical: this is driven by two independent 30s timers (the retry
+  // interval and the heartbeat cycle), and a single drain can run for minutes
+  // (MAX_REPLAY_BATCHES_PER_TICK batches × a 10s request timeout each). Overlap is
+  // guaranteed during exactly the outage the spool exists for. Whichever call
+  // arrives second simply returns — the backlog is already being worked, and the
+  // next tick picks up whatever is left.
+  if (draining) return;
+  draining = true;
+  try {
+    await drainForwardSpoolInner();
+  } finally {
+    draining = false;
+  }
+}
+
+async function drainForwardSpoolInner(): Promise<void> {
+  const spool = getForwardSpool();
+  if (!spool || !spool.hasData()) return;
+  // Nothing can be forwarded without an identity; the heartbeat cycle will
+  // re-enroll and the next tick picks the backlog up.
+  if (!currentNodeId || !currentNodeSecret) return;
+
+  let replayed = 0;
+  for (let i = 0; i < MAX_REPLAY_BATCHES_PER_TICK && spool.hasData(); i++) {
+    const batch = spool.nextBatch(MAX_FORWARD_CHUNK);
+    if (!batch || batch.events.length === 0) break;
+
+    // One segment can hold several tenants' events; the manager binds tenancy to
+    // the node row, but the batches stay separated so a per-tenant failure can't
+    // be mistaken for a whole-segment success.
+    const byTenant = new Map<string, any[]>();
+    for (const e of batch.events) {
+      const tid = typeof e?.t === "string" ? e.t : "";
+      if (!tid) continue;
+      const arr = byTenant.get(tid);
+      if (arr) arr.push(e.l); else byTenant.set(tid, [e.l]);
+    }
+
+    let ok = true;
+    for (const [tid, logs] of byTenant) {
+      try {
+        await postForward(logs, tid);
+        replayed += logs.length;
+      } catch (e: any) {
+        fwdLog.warn(`Forward spool replay paused (manager still unreachable): ${e?.message ?? String(e)}`);
+        ok = false;
+        break;
+      }
+    }
+    // Only ack a fully-delivered batch. A partial ack would delete events that
+    // were never accepted, which is the loss this whole mechanism exists to stop.
+    if (!ok) return;
+    batch.ack();
+  }
+
+  if (replayed > 0) {
+    fwdLog.info(`Replayed ${replayed} spooled logs to the manager (${spool.sizeBytes()} bytes still pending)`);
+  }
+}
+
+/**
+ * Move whatever is still buffered in memory onto disk. Called on shutdown so a
+ * restart during a manager outage resumes the backlog instead of vaporising it —
+ * the failure mode that made a redeploy silently lose up to 50k events per tenant.
+ */
+function flushBufferToSpool(): void {
+  const spool = getForwardSpool();
+  if (!spool) return;
+  let flushed = 0;
+  for (const [tid, buf] of Array.from(logBufferByTenant.entries())) {
+    if (buf.length === 0) { logBufferByTenant.delete(tid); continue; }
+    const { appended, dropped } = spool.append(buf.map((l) => ({ t: tid, l })));
+    if (dropped > 0) noteForwardDrop(tid, dropped, "Forward spool disk cap reached during shutdown flush");
+    if (appended > 0) { forwardSpooledTotal += appended; flushed += appended; }
+    // Only clear what disk actually accepted; anything else stays buffered so an
+    // in-process caller (tests, a restart that never happens) can still see it.
+    if (appended >= buf.length) logBufferByTenant.delete(tid);
+    else logBufferByTenant.set(tid, buf.slice(appended));
+  }
+  if (flushed > 0) fwdLog.info(`Flushed ${flushed} buffered logs to the durable forward spool for replay after restart`);
+}
+
+/**
  * Forward a batch of logs to the manager node.
  * On failure, buffers logs in memory and retries every 30 seconds.
  */
@@ -154,48 +520,15 @@ export async function forwardLogsToManager(
     // once logs is in the ~100 k range, which a single forwarded batch
     // absolutely can reach during a write-amplification spike.
     const buf = logBufferByTenant.get(tenantId) ?? [];
-    const next = buf.concat(logs);
-    logBufferByTenant.set(tenantId, next.slice(-MAX_BUFFER));
+    // Displaced events spill to the durable spool rather than over the side; only
+    // what disk cannot hold is counted as a drop. (This is the not-yet-registered
+    // path, i.e. exactly the enrollment outage EX25-001 described.)
+    capBuffer(tenantId, buf.concat(logs), "Forward buffer overflow (unregistered)");
     return { forwarded: 0, error: "not yet registered with manager — buffered" };
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10_000);
-
   try {
-    // tenantId in the body is informational only — the manager uses the
-    // tenantId bound to the registered node row. We still pass it so
-    // older managers (pre-PR #5) accept the request.
-    const response = await clusterFetch(`${managerUrl}/api/cluster/logs/forward`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-cluster-key": getClusterKey(),
-        "x-node-id": currentNodeId,
-        "x-node-secret": currentNodeSecret,
-      },
-      body: JSON.stringify({ tenantId, logs }),
-      signal: controller.signal,
-    });
-
-    clearTimeout(timeout);
-
-    if (response.status === 401) {
-      // Manager rotated our secret (or wiped its node table). Force a
-      // re-register on the next heartbeat cycle and buffer this batch.
-      fwdLog.warn("forward 401 — manager doesn't recognize our node secret; re-registering");
-      currentNodeId = null;
-      currentNodeSecret = null;
-    }
-
-    if (!response.ok) {
-      const text = await response.text().catch(() => "");
-      throw new Error(`Manager returned ${response.status}: ${text}`);
-    }
-
-    // Track EPS (per-interval counter and cumulative total)
-    currentEpsCounter += logs.length;
-    epsForwardedCumulative += logs.length;
+    await postForward(logs, tenantId);
 
     // Only drop the buffer entry when it is EMPTY. Forwarding a fresh batch
     // successfully says nothing about the buffered backlog from earlier
@@ -207,25 +540,24 @@ export async function forwardLogsToManager(
 
     return { forwarded: logs.length };
   } catch (error: any) {
-    clearTimeout(timeout);
-
     const message = error?.message ?? "Unknown error";
     fwdLog.error(`Failed to forward logs to manager, buffering: ${message}`);
 
-    // Buffer logs per-tenant; cap to MAX_BUFFER, dropping oldest on overflow.
-    // Concat instead of push-spread for the same stack-overflow reason as
-    // the not-yet-registered path above.
-    const incoming = logs;
+    // Buffer logs per-tenant; cap to MAX_BUFFER, spilling the oldest to the
+    // durable spool on overflow. Concat instead of push-spread for the same
+    // stack-overflow reason as the not-yet-registered path above.
+    // shedOverflow already logs any real loss (with the running total), so the
+    // separate warn that used to sit here would double-report the same event.
     const buf = logBufferByTenant.get(tenantId) ?? [];
-    const next = buf.concat(incoming);
-    logBufferByTenant.set(tenantId, next.slice(-MAX_BUFFER));
-    if (next.length > MAX_BUFFER) {
-      fwdLog.warn(`Buffer overflow for tenant ${tenantId}: capped at ${MAX_BUFFER}`);
-    }
+    capBuffer(tenantId, buf.concat(logs), "Forward buffer overflow");
 
     // Start retry cycle if not already running
     if (!retryInterval) {
       retryInterval = setInterval(() => {
+        // Drain the durable backlog first: those events are strictly older than
+        // anything still in memory, and leaving them behind the live buffer is
+        // how a spool grows without bound.
+        void drainForwardSpool();
         if (logBufferByTenant.size === 0) return;
         for (const [tid, tenantBuf] of Array.from(logBufferByTenant.entries())) {
           if (tenantBuf.length === 0) { logBufferByTenant.delete(tid); continue; }
@@ -243,7 +575,10 @@ export async function forwardLogsToManager(
               if (result.forwarded > 0 && (logBufferByTenant.get(tid)?.length ?? 0) === 0) {
                 logBufferByTenant.delete(tid);
               }
-              if (logBufferByTenant.size === 0) {
+              // Stop only when there is nothing left ANYWHERE. Stopping while the
+              // durable spool still holds a backlog would strand it until the next
+              // forward failure happened to restart this loop.
+              if (logBufferByTenant.size === 0 && !getForwardSpool()?.hasData()) {
                 clearInterval(retryInterval!);
                 retryInterval = null;
               }
@@ -407,6 +742,14 @@ export function startHeartbeatCycle(): void {
           lastEpsResetAt = Date.now();
         }
       }
+
+      // Drive spool recovery from here, not only from the retry interval. After a
+      // restart the in-memory buffer is empty and the spool is full, and the retry
+      // interval only ever starts on a LIVE forward failure — so without this the
+      // durably-held backlog would sit on disk until the next outage happened to
+      // restart that loop. The heartbeat always runs on an ingest node, which makes
+      // it the one reliable place to resume. No-op when the spool is off or empty.
+      await drainForwardSpool();
     } catch (error: any) {
       fwdLog.error(`Heartbeat/register error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       // Force re-registration on next cycle if we lost contact
@@ -430,4 +773,8 @@ export function startHeartbeatCycle(): void {
 export function stopIngestForwarder(): void {
   if (retryInterval) { clearInterval(retryInterval); retryInterval = null; }
   if (heartbeatInterval) { clearInterval(heartbeatInterval); heartbeatInterval = null; }
+  // Last act before the process goes away: put the un-forwarded backlog somewhere
+  // that survives it. Without this, a redeploy during a manager outage discarded
+  // every buffered event — up to MAX_BUFFER per tenant — with no record at all.
+  flushBufferToSpool();
 }

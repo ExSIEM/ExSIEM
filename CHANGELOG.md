@@ -3,6 +3,69 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.765.0] - 2026-08-01
+
+Query/search injection and input-validation audit of ExQL and the search paths. The injection defences held; a correctness defect in the same code did not.
+
+### Fixed
+
+- **ExQL's `regex` operator silently returned every row instead of filtering** (`server/exqlEngine.ts`). The main filter parser's text-operator alternation omitted `regex` and `not_regex`. `buildCondition()` fully implements both — including the ReDoS shape gate and its fail-closed `1=0` — and the `search` pipe elsewhere accepts `regex`, so the operator looks supported end to end. But `message regex "…"` matched no operator in that parser, produced **no filter at all**, and fell through to an unfiltered scan. Measured live on a 22-row tenant where 20 rows matched: `message contains "administrator"` → 20 (correct), `message regex "administrator"` → **22**, and the dangerous case `message regex "zzz-no-match-zzz"` → **22 rather than 0**. A pattern matching nothing returned everything. A filter that silently does not filter is worse than one that errors — an analyst narrowing a hunt gets the whole haystack back with no signal their expression was ignored. Fixed by adding `not_regex|regex` to the alternation (longer alternative first so `not_regex` is not partially consumed); `buildCondition` is unchanged. Verified live: `regex "administrator"` → 20, `regex "zzz-no-match"` → 0, `regex "a{5,}X"` → 1, `regex "(a+)+X"` → 0 (ReDoS shape gated), `not_regex "administrator"` → 2, with `contains` and `*` unchanged.
+
+### Verified, not changed
+
+ExQL's injection defences hold: a `DROP TABLE` / `UNION SELECT` payload is rejected with 400, a JSONB-path breakout attempt yields 0 rows via the explicit `/^[a-zA-Z0-9_,]+$/` allowlist applied before `sql.raw`, and `security_logs` was intact after the sweep. `safeField()` is a strict allowlist with a safe fallback for identifiers (which cannot be parameterised), and runaway queries are bounded by a 30s `statement_timeout`.
+
+### Added
+
+- `tests/exql-regex-operator-filters.test.ts` — 21 assertions; 3 fail on revert.
+
+## [2.764.0] - 2026-08-03
+
+### Cloud audit, NDR and Exchange kept the actor but lost the object — and with this, all 58 audit findings are closed
+
+Seven sources whose single most important field was present in the record and absent from every normalized field.
+
+**Elasticsearch audit records were empty events that still counted as parsed.** `<cluster>_audit.json` is written **only** in flat dotted keys — `event.action`, `user.name`, `origin.address` — and the parser admitted the document on one of them (`node.name`) and then read *nested* paths in the emission. Every real record therefore normalized to the message `"  "` with no user, no source IP, no action and level `info`: a password spray, an `access_denied`, and an `access_granted` on a PII index were indistinguishable blanks. And because `parserUsed` stayed `elasticsearch`, parser-health counted them as **successfully parsed**. Both shapes are now read, flat first, with the event action reaching `action` and the index reaching the message.
+
+**A bare `eventId` let the Tracee parser claim the whole Oracle OCI stream.** That parser reads only flat top-level keys, so it destroyed OCI at parse time rather than merely degrading it: empty message, no user, no caller IP, no action, no event type — a denied bucket delete on the audit-archive bucket (401 NotAuthenticated) was byte-for-byte identical to a successful `CreateUser`. It also poisoned the Tracee runtime-security source with thousands of blank events. Tracee's envelope always names the process or the syscall alongside the id; the gate now requires that, and the synthetic coverage fixture generated from the old guard was replaced with a realistic Tracee record, since a bare `{eventId}` is not one.
+
+**Alibaba ActionTrail lost its caller IP to a casing mismatch.** It is CloudTrail-shaped and lands in `parseCloudTrail`, but spells the field `sourceIpAddress` (lowercase p). Reading only AWS's casing dropped the caller from the whole stream — including RAM `CreateAccessKey` (persistence via a new long-lived credential) and `DeleteTrail` (audit-log tampering) — leaving no geo/ASN enrichment, no threat-intel match, no impossible-travel or per-IP correlation, and no way to pivot from an alert to everything else that IP touched.
+
+**CloudTrail S3 data events named neither bucket nor object key.** They are the primary telemetry for cloud data exfiltration (T1530), so no rule or hunt could scope to a sensitive bucket, no per-bucket threshold was possible, and "AWS S3 Bucket Made Public" fired without naming the bucket it had exposed. `bucket`, `objectKey` and the `x-amz-acl` grant now appear in the message.
+
+**Vectra Detect dropped the destination the detection is about.** The v2 detection object exposes destinations only under `grouped_details[].dst_ips` / `dst_ports`; the parser read a top-level `dst_ip` that shape does not have. For the classes where Vectra matters most — Hidden HTTPS/DNS Tunnel, External Remote Access, Data Smuggler — that external destination **is** the pivot IOC, and it reached no structured field and did not appear in the message either, so even a regex fallback could not recover it. Bytes sent/received, the exfiltration-volume signal, went with it.
+
+**Proofpoint TAP's whole SIEM API response fell through to the generic JSON parser.** The response always sends all four collection keys, so `messagesDelivered ?? messagesBlocked` resolved to an **empty array** whenever the response carried blocked messages, took `arr[0] === undefined` and returned null. The documented, most common integration — a shipper POSTing the response verbatim — therefore stored sender, every recipient, subject, `senderIP`, the malware verdict and the attachment hashes as an opaque string under category `application`, where no phishing or malware-delivery rule can reach them. It now takes the first non-empty collection, the per-message gate accepts `threatsInfoMap[]` (where a per-message record's verdict actually lives) rather than rejecting the objects the envelope recurses into, and the envelope's own collection sets `action=blocked/delivered` — which the per-message record states nowhere.
+
+**Exchange message tracking named a Message-ID as the sender.** Two independent bugs. `parseMessageTraceCSV`'s guard is an `@`, six commas and a Deliver/Fail-ish token, which swallows on-premises MSGTRK rows whole — and MSGTRK is a different, positional 25-column schema. Its column heuristic then took the first field containing `@`, which in MSGTRK is column 10, the **RFC-5322 message-id**:
+
+```
+DELIVER → {"user":"<CY4PR12MB1234@namprd12.prod.outlook.com>"}   ← the real sender was never stored
+```
+
+The rows that did reach `parseExchange` fared no better: its recipient regex looked for an address inside **curly braces**, which Exchange message tracking never emits (it writes a quoted, semicolon-separated recipient-address column), so every row read `to=?`; and its sender regex took the first bare comma-delimited address, which on a single-recipient RECEIVE row is the **recipient**. Any exfiltration or BEC rule keyed on "internal user sent mail to an external domain" was blind in both directions. MSGTRK rows are now identified by their own event-id and source vocabularies, declined by the message-trace parser, and split RFC-4180-aware so a quoted recipient list cannot shift later columns.
+
+**All 58 findings from the 12-family adversarial parser audit are now fixed and struck through in `docs/PARSER_AUDIT_FINDINGS.md`.**
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **1,793 passed / 0 failed** · parser-universe 29/29 with the ratchet holding at 2,378 · parser-corpus 2,767/0 · parser-completeness 195/195 · health, affinity, microsoft-parsers, redos, count-consistency green. New behavioural blocks **2w** and **2x**; source invariants **#684** and **#685**.
+
+## [2.763.0] - 2026-08-01
+
+Authentication, session and API-key security audit. Most of the surface proved well-built; the password policy did not.
+
+### Security
+
+- **The password policy accepted the most-breached passwords** (`server/localAuth.ts`, `server/routes.ts`, new `server/passwordPolicy.ts`). Four independent call sites — register, change-password, admin create-user and admin reset-password — each carried their own bare `password.length < 8` check, with no shared policy and nothing beyond length. Verified live: `POST /api/users` returned **201** for the password `12345678` and for `password`. Those accounts hold SOC analyst access, including response actions like `isolate_host` and `block_ip`. A single `validatePasswordStrength()` now backs all four sites so they cannot drift again. The 8-character minimum is unchanged; added on top are the checks a length floor misses — the well-known breached passwords **including trailing-digit variants** (`letmein1`, `monkey12`, `dragon2024`), single-character repeats, straight keyboard/alphabet runs in either direction, and the account's own email local-part or name. Deliberately not a forced symbol/digit composition ruleset, which pushes users toward predictable `Password1!` shapes without adding entropy. Verified live after the fix: the weak set all 400 with a specific reason; `Tr0ub4dor-Horse-Battery` and the suite's own `Adm1n!Pass23` still 201.
+
+### Verified, not changed
+
+Audited live and found sound: **account lockout** (5 attempts → time-boxed lock, generic message that does not confirm account state); the **loopback rate-limit exemption** (keys off the real TCP peer and additionally requires no forwarding header — not remotely spoofable); **session id rotation on login** (no fixation); **immediate session revocation** on deactivate, role downgrade and tenant move; and the **API-key path** (scopes enforced on both reads and writes, revocation immediate, key stored hashed, `rawKey` returned only at creation and never on list/get).
+
+### Testing
+
+- `tests/password-policy-breached-rejected.test.ts` — 41 assertions; 5 fail when the call sites are reverted.
+- Two tests pinned the literal `length < 8` source shape (security-regression F-011, user-admin-mass-assignment); both now pin the invariant — a strength check gates the hash — plus the minimum and breach list inside the policy module. Gate: **1704 passed, 0 failed**.
+
 ## [2.762.0] - 2026-08-03
 
 ### EDR lost the command line, the device and the prevention verdict

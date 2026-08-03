@@ -49,11 +49,12 @@ Schedulers and singleton engines (retention, storage tiering, rollup refreshers,
 
 ## 4. Durable ingest & zero-loss (`server/ingestQueue.ts`, `ingestQueueDrain.ts`, `batchLogWriter.ts`)
 
-Three layers protect ingested events from loss:
+Four layers protect ingested events from loss:
 
 1. **Durable Postgres queue** (`INGEST_QUEUE_MODE=pg`, default off) — events land in a **LOGGED** `ingest_queue` table (survives crash), drained by **every node's worker-1** with an atomic `DELETE … RETURNING → INSERT … ON CONFLICT DO NOTHING` CTE using `FOR UPDATE SKIP LOCKED`, so N nodes drain the same queue concurrently, at-least-once → exactly-once (`ingestQueueDrain.ts:65-82`). This replaces the legacy single-manager HTTP forwarder SPOF. **Enqueue never drops — it throws on DB error so the caller backpressures.**
 2. **Batch COPY writer** (`batchLogWriter.ts`) — 4 priority lanes (critical/high/medium/low), bulk `COPY FROM STDIN`. On saturation it **spills to a durable disk spool** (`INGEST_SPOOL_ENABLED`) rather than dropping; only when the spool disk cap is physically full does it drop and count it (`totalDropped`, `spoolDroppedDiskFull`). With the spool enabled and adequate disk, **`totalDropped` stays 0**.
-3. **Optional UNLOGGED staging** (`SYSLOG_STAGING_TABLE=true`) — highest raw throughput; note staging rows are crash-lossy in a ≤500ms window before drain.
+3. **Ingest-node forward spool** (`ingestForwarder.ts`) — an `EXSIEM_MODE=ingest` node forwards to the manager and **never touches the batch writer**, so layer 2 does not cover it. Its own 50,000-event in-memory forward buffer is backed by the **same durable spool** under the **same `INGEST_SPOOL_ENABLED` flag**: overflow spills to disk instead of shedding the oldest, shutdown flushes the remaining backlog, and the heartbeat cycle replays it oldest-first with **at-least-once** delivery (a batch is ack'd only after the manager accepts it). Without the flag, overflow is dropped and counted — see `exsiem_forward_buffer_dropped_total`. Residency is bounded **across all tenants** by `EXSIEM_FORWARD_BUFFER_MAX_TOTAL` (200,000; never below the 50,000 per-tenant cap) — the per-tenant cap alone allowed 50,000 × *tenants* resident, so an outage on a busy multi-tenant collector ended in an OOM kill rather than a graceful shed. Eviction is **max-min fair**, so a flooding tenant cannot displace a quiet tenant's telemetry.
+4. **Optional UNLOGGED staging** (`SYSLOG_STAGING_TABLE=true`) — highest raw throughput; note staging rows are crash-lossy in a ≤500ms window before drain.
 
 **Env:** `INGEST_QUEUE_MODE` (off|pg|kafka), `INGEST_SPOOL_ENABLED`, `INGEST_SPOOL_DIR`, `INGEST_SPOOL_MAX_DISK_MB` (10240), `SYSLOG_STAGING_TABLE`, `SYSLOG_FAST_LANE`.
 
@@ -130,6 +131,7 @@ DATABASE_URL=postgres://…  npx tsx tests/ingestion-load.bench.ts 40000 5000
 
 ### 8.2 Node crash (unclean)
 - **Ingested events**: safe if `INGEST_QUEUE_MODE=pg` (LOGGED queue redelivers) and/or `INGEST_SPOOL_ENABLED=true` (disk spool replays at boot). Without either, only the in-memory lane contents (sub-second) are at risk.
+- **Ingest nodes specifically**: `INGEST_SPOOL_ENABLED=true` also covers the forward backlog. Without it, a crash or redeploy while the manager is unreachable loses the node's entire in-memory forward buffer — up to 50,000 events **per tenant** — and beyond that cap the oldest are shed live. Both losses are counted in `exsiem_forward_buffer_dropped_total` (and folded into `exsiem_ingest_dropped_total`), so alert on either being non-zero.
 - **Singletons**: if `CLUSTER_LEADER_ELECTION=true`, another node acquires the advisory lock within one poll (`CLUSTER_LEADER_POLL_MS`, ~15s) and resumes retention/tiering/etc. Nothing to do manually.
 - **Cold-tier**: `sweepColdTmp()` clears any stale plaintext `.tmp` export left mid-write (`storageTieringEngine.ts:184-196`).
 - **UNLOGGED staging**: if `SYSLOG_STAGING_TABLE=true`, the ≤500ms un-drained staging window is lost on crash — acceptable for high-throughput lanes, or disable staging for stricter durability.

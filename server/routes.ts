@@ -1,4 +1,5 @@
 import type { Express } from "express";
+import { validatePasswordStrength } from "./passwordPolicy";
 import express from "express";
 import { createServer, type Server } from "http";
 import { createServer as createHttpsServer } from "https";
@@ -3119,8 +3120,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // F-011: apply the same minimum-length policy the self-registration path
         // (localAuth.ts) enforces — the admin create-user endpoint previously
         // hashed any password, letting an admin seed a 1-character-password account.
-        if (typeof bodyForSchema.password !== 'string' || bodyForSchema.password.length < 8) {
-          return res.status(400).json({ message: "Password must be at least 8 characters" });
+        const pwErr = validatePasswordStrength(bodyForSchema.password, {
+          email: bodyForSchema.email, firstName: bodyForSchema.firstName, lastName: bodyForSchema.lastName,
+        });
+        if (pwErr) {
+          return res.status(400).json({ message: pwErr });
         }
         computedPasswordHash = await hashPassword(bodyForSchema.password);
       }
@@ -3436,8 +3440,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const { newPassword } = req.body;
-      if (!newPassword || newPassword.length < 8) {
-        return res.status(400).json({ message: "New password must be at least 8 characters" });
+      const resetPwErr = validatePasswordStrength(newPassword);
+      if (resetPwErr) {
+        return res.status(400).json({ message: resetPwErr });
       }
 
       const newHash = await hashPassword(newPassword);
