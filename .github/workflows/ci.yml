@@ -49,6 +49,8 @@ jobs:
         run: npx tsx tests/correlation-regex-budget-terminates.test.ts
       - name: Cluster enrollment lifecycle (multi-worker boot + restart keeps a durable identity)
         run: npx tsx tests/cluster-enrollment-lifecycle.test.ts
+      - name: Cluster enrollment restart, functional (mock manager — restart heartbeats, never re-enrolls)
+        run: npx tsx tests/cluster-enrollment-restart-functional.test.ts
       - name: Cluster transport policy (IPv6 host normalization; mTLS gates nodes, not browser admins)
         run: npx tsx tests/cluster-tls-transport-policy.test.ts
 
