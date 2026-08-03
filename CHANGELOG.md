@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.774.0] - 2026-08-03
+
+### Verified — the analyst INVESTIGATION path (ingest → search → retrieve)
+
+The detection E2E proves the *automatic* path (ingest raises an alert/offense on its own). New **`tools/e2e-search-investigation.mjs`** proves the *manual* path an analyst uses to investigate: ingest a uniquely-marked event, then find it through the real search API (`/api/logs/ai-search`, what the log-search UI posts to), and confirm the returned row is the one ingested. **6/6, twice, zero residue.**
+
+Why this is its own test: the failure modes here are invisible to unit tests and distinct from detection — search-indexing lag, the log gate rewriting the stored message, or tenant scoping silently dropping the row. The test separates "write was lost" from "search can't find it" by first confirming persistence directly in `security_logs` (DB-authoritative), so a red result points at exactly one layer. The marker is high-entropy so a hit is unambiguously ours and cleanup targets it exactly; the event and key are deleted afterwards (verified zero accumulation across runs).
+
+With this, the committed live-verification suite now covers every surface a customer touches: PostgreSQL resilience, all 89 UI pages in a real browser, the reported-broken interactive flows, the automatic value path (ingest → alert → offense), and now the manual investigation path (ingest → search).
+
+**Verified:** `tsc` clean · gate green · investigation E2E **6/6 ×2** · zero residue.
+
 ## [2.773.0] - 2026-08-03
 
 Retention, archival and data-lifecycle audit. The legal-hold and auto-delete gates are individually correct — they were being asked about the wrong row.
