@@ -21,8 +21,12 @@
  */
 import { sql } from "drizzle-orm";
 
+
+// `require` is not defined in an ES module: this line threw at import time, so
+// this suite had never actually run once.
+import { randomBytes as _randomBytes } from "node:crypto";
 process.env.SESSION_SECRET = process.env.SESSION_SECRET
-  || require("crypto").randomBytes(48).toString("hex");
+  || _randomBytes(48).toString("hex");
 
 let passed = 0, failed = 0;
 function ok(cond: boolean, msg: string) {

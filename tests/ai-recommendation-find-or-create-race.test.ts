@@ -31,7 +31,7 @@
  */
 process.env.SESSION_SECRET =
   process.env.SESSION_SECRET ||
-  require("crypto").randomBytes(48).toString("hex");
+  _randomBytes(48).toString("hex");
 process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
 
 import { db } from "../server/db";
@@ -45,6 +45,10 @@ import { generateRecommendations } from "../server/aiFeedbackService";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "crypto";
 
+
+// `require` is not defined in an ES module: this line threw at import time, so
+// this suite had never actually run once.
+import { randomBytes as _randomBytes } from "node:crypto";
 let passed = 0,
   failed = 0;
 function ok(cond: boolean, msg: string) {

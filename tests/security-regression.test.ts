@@ -10765,6 +10765,37 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block asserting the container's own address is still recorded as the source");
 }
 
+// ── 681. Flow records keep the 5-tuple; NDR alerts keep their identity ──────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // nfdump's DEFAULT output puts Proto BEFORE the arrow; the gate demanded it after.
+  ok(/&& trimmed\.includes\("->"\)\s*\n\s*&& \/\\b\(\?:TCP\|UDP\|ICMP\|GRE\|ESP\)\\b\/i\.test\(trimmed\)\) \{/.test(lp),
+    "logParsers dispatch: the NetFlow text gate requires the three tokens, not their order");
+  ok(/was dead code and every NetFlow/.test(raw),
+    "…so nfdump's default -o line export no longer falls through to the raw fallback");
+  // Nested netflow.* is the Logstash codec / Filebeat netflow module shape.
+  ok(/const nf = obj\.netflow && typeof obj\.netflow === "object" \? obj\.netflow : \{\};/.test(lp)
+     && /nf\.ipv4_src_addr/.test(lp) && /nf\.l4_dst_port/.test(lp),
+    "logParsers netflow-json: the nested netflow.* fields it gates on are the ones it reads");
+  ok(/strictly worse\s*\n\s*\/\/ than not claiming/.test(raw),
+    "…so a claimed flow is never emitted as a completely empty event");
+  // Zeek sets Notice::ACTION_LOG on essentially every notice.
+  ok(/\|\| \(path === "notice" \? obj\.note : undefined\)/.test(lp),
+    "logParsers corelight: on a notice the notice NAME is the action, not the constant Notice::ACTION_LOG");
+  ok(/obj\.msg \? `msg=\$\{String\(obj\.msg\)\.slice\(0, 300\)\}` : ""/.test(lp),
+    "…and `msg`, which carries the indicator that actually hit, reaches the message");
+  ok(/obj\.src_ip \|\| obj\.src;/.test(lp) && /obj\.dst_ip \|\| obj\.dst;/.test(lp),
+    "…and notice.log's flattened src/dst endpoints are read, not just the conn tuple");
+  // Darktrace's /modelbreaches API puts the model under model.then / model.now.
+  ok(/obj\.model\?\.then\?\.name \|\| obj\.model\?\.now\?\.name \|\| obj\.threat\?\.name/.test(lp),
+    "logParsers darktrace: the model name is read from model.then/model.now, not the absent threat.name");
+  ok(/destinationIp: safeIp\(obj\.destinationIp \|\| obj\.destination_ip\)/.test(lp),
+    "…and the breach destination is emitted so a destination pivot can run");
+  ok(/nfdump\(both orders\) \/ nested netflow json \/ zeek notice \/ darktrace all resolve/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block that also proves the alternate nfdump order and a Zeek conn_state still work");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

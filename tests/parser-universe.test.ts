@@ -1262,6 +1262,92 @@ const covered = new Set<string>();
   if (bad.length === 0) console.log("  ✓ falco k8s_audit actor / node vs container / outbound destination all resolved");
 }
 
+// ── 2u. Flow and NDR: the 5-tuple and the detection identity ───────────────
+{
+  console.log("\n=== netflow/NDR: the far end, and which detection actually fired ===");
+  // nfdump's DEFAULT `-o line` output puts Proto third, before the Src->Dst
+  // pair, but the dispatch gate demanded the proto token to the RIGHT of the
+  // arrow — so branch 1 of parseNetFlow, the branch written for that exact
+  // format, was dead code and every text-export flow fell to the raw fallback.
+  // parseNetflowB169Json claimed anything with a nested `netflow` object but
+  // read only FLAT top-level keys, so the Logstash netflow codec and the Elastic
+  // Filebeat netflow module produced a completely EMPTY event — worse than not
+  // claiming, since the generic fallback would at least have left the payload in
+  // `message`. Zeek's notice.log — the alert-bearing log type — never got its
+  // `note` or `msg` into the message, and Notice::ACTION_LOG (a constant Zeek
+  // sets on essentially every notice) shadowed `note` in `action`, so every
+  // notice normalized to the same string. Darktrace read the model from
+  // `threat.name`, but the /modelbreaches API puts it at model.then.name, so
+  // every breach read the fallback literal "anomaly".
+  const bad: string[] = [];
+  const P = (l: string) => { try { return parseLogLine(l) as any; } catch { return null; } };
+  const J = (o: any) => P(JSON.stringify(o));
+
+  // nfdump default order: Date Duration Proto Src:Port -> Dst:Port Packets Bytes Flows
+  const nfd = P("2026-06-02 22:00:00.123     0.512 TCP       10.4.2.15:49234 ->    203.0.113.77:445        14     2100     1");
+  if (!nfd || String(nfd.parserUsed) !== "netflow") bad.push(`nfdump: default -o line output reaches ${nfd?.parserUsed}, not netflow`);
+  else {
+    if (nfd.destinationIp !== "203.0.113.77") bad.push(`nfdump: no destination IP (${nfd.destinationIp})`);
+    if (nfd.port !== 445) bad.push(`nfdump: no destination port (${nfd.port})`);
+    if (nfd.protocol !== "tcp") bad.push(`nfdump: no protocol (${nfd.protocol})`);
+  }
+  // The alternate order must keep working.
+  const nfa = P("2026-06-02 22:00:00.123 10.4.2.15:49234 -> 203.0.113.77:445 TCP 14 2100");
+  if (!nfa || String(nfa.parserUsed) !== "netflow" || nfa.destinationIp !== "203.0.113.77")
+    bad.push(`nfdump: the alternate (proto-after-arrow) order regressed (${nfa?.parserUsed})`);
+
+  const nf9 = J({ "@timestamp": "2026-08-03T10:00:00.000Z", host: "10.1.1.1",
+    netflow: { version: 9, ipv4_src_addr: "10.4.2.15", ipv4_dst_addr: "203.0.113.77",
+      l4_src_port: 49234, l4_dst_port: 445, protocol: 6, in_pkts: 14, in_bytes: 2100 } });
+  if (!nf9) bad.push("netflow json: not claimed");
+  else {
+    if (nf9.sourceIp !== "10.4.2.15" || nf9.destinationIp !== "203.0.113.77")
+      bad.push(`netflow json: nested netflow.* addresses not read (${nf9.sourceIp} -> ${nf9.destinationIp})`);
+    if (nf9.port !== 445) bad.push(`netflow json: nested l4_dst_port not read (${nf9.port})`);
+    if (!nf9.message) bad.push("netflow json: the event is emitted with an empty message — worse than not claiming it");
+  }
+
+  const scan = J({ _path: "notice", _system_name: "sensor01", ts: 1754216400.1, uid: "C1",
+    note: "Scan::Port_Scan", msg: "203.0.113.77 scanned at least 15 unique ports of host 10.4.2.15 in 0m1s",
+    src: "203.0.113.77", dst: "10.4.2.15", p: 445, proto: "tcp", actions: ["Notice::ACTION_LOG"] });
+  const cert = J({ _path: "notice", _system_name: "sensor01", ts: 1754216401.1, uid: "C2",
+    note: "SSL::Invalid_Server_Cert", msg: "SSL certificate validation failed with (self signed certificate)",
+    sub: "CN=evil.test", src: "10.4.2.15", dst: "203.0.113.77", p: 443, proto: "tcp",
+    actions: ["Notice::ACTION_LOG"] });
+  if (!scan || !cert) bad.push("zeek notice: not claimed");
+  else {
+    if (scan.message === cert.message) bad.push("zeek notice: every notice normalizes to the same message");
+    if (scan.action === cert.action) bad.push(`zeek notice: actions[] shadows the notice name (both action=${scan.action})`);
+    if (scan.action !== "Scan::Port_Scan") bad.push(`zeek notice: the notice name is not the action (${scan.action})`);
+    if (!/self signed certificate/.test(String(cert.message)))
+      bad.push("zeek notice: msg — the description carrying the indicator that hit — is discarded");
+    if (scan.sourceIp !== "203.0.113.77" || scan.destinationIp !== "10.4.2.15")
+      bad.push(`zeek notice: src/dst not read (${scan.sourceIp} -> ${scan.destinationIp})`);
+  }
+  // A conn record must keep conn_state as its action, not the notice branch.
+  const conn = J({ _path: "conn", _system_name: "sensor01", ts: 1754216402.1, uid: "C3",
+    "id.orig_h": "10.4.2.15", "id.resp_h": "203.0.113.77", "id.resp_p": 443, proto: "tcp", conn_state: "REJ" });
+  if (conn && conn.action !== "REJ") bad.push(`zeek conn: conn_state is no longer the action (${conn.action})`);
+
+  const beacon = J({ pbid: 12345, score: 0.92, time: 1754216400000,
+    model: { then: { name: "Compromise / Beaconing to Rare Endpoint", uuid: "u1", pid: 77 } },
+    device: { did: 42, hostname: "wks-042", ip: "10.4.2.15" }, destinationIp: "45.77.12.9" });
+  const smb = J({ pbid: 12346, score: 0.92, time: 1754216401000,
+    model: { then: { name: "Device / Anomalous SMB Session", uuid: "u2", pid: 78 } },
+    device: { did: 42, hostname: "wks-042", ip: "10.4.2.15" } });
+  if (!beacon || !smb) bad.push("darktrace: not claimed");
+  else {
+    if (beacon.message === smb.message) bad.push("darktrace: every model breach produces an identical message");
+    if (!/Beaconing to Rare Endpoint/.test(String(beacon.message)))
+      bad.push(`darktrace: the model name — the detection identity — is dropped (${beacon.message})`);
+    if (beacon.destinationIp !== "45.77.12.9") bad.push(`darktrace: the breach destination is never emitted (${beacon.destinationIp})`);
+  }
+
+  ok(bad.length === 0,
+    `flow records keep the 5-tuple and NDR alerts keep their identity${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ nfdump(both orders) / nested netflow json / zeek notice / darktrace all resolve");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");

@@ -137,7 +137,7 @@ A/B isolatio`
 
 Both carry NO sourceIp, NO action, NO url, NO policy name — the whole message is the string "requests" (the last path segment of logName). The only difference between a sqlmap `
 
-### [netflow-ids] nfdump default text export never reaches parseNetFlow — dispatch gate requires the protocol token AFTER the arrow, but nfdump emits it BEFORE
+### [netflow-ids] ~~nfdump default text export never reaches parseNetFlow — dispatch gate requires the protocol token AFTER the arrow, but nfdump emits it BEFORE~~  **[FIXED]**
 
 - **Impact:** The dispatch gate at logParsers.ts:91352 is /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}.*\s+\S+\s*->\s*\S+.*\b(TCP|UDP|ICMP|GRE|ESP)\b/ — it demands a proto token to the RIGHT of the '->'. nfdump's default `-o line` output puts Proto to the LEFT (Date, Duration, Proto, Src:Port -> Dst:Port, Packets, Bytes, Flows), so branch 1 of parseNetFlow is dead code and the whole line falls through the entire text chain to the raw fallback. Every NetFlow v5/v9/IPFIX text export ingested this way is stored with category "raw", source "unknown", and NO destination IP, NO destination port, NO protocol, NO packets/bytes. sourceIp is only populated by the generic first-IP-in-line sweep, so there is not even a guaranteed direction. Any rule keying on destinationIp/port/protocol over flow data (egress to rare port, SMB lateral movement, C2 destination pivots) sees nothing.
 - **Should be claimed by:** parseNetFlow (logParsers.ts:3923), branch 1
@@ -153,7 +153,7 @@ Control, same data with proto moved after the`
 
 Same record with rule UserRule_AllowWebIn and tuple "1780437600,198.51.100.9,10.4.2.15,40000,443,T,I,A,B,,,," (an ALLOW) -> {`
 
-### [netflow-ids] parseNetflowB169Json claims any JSON with a nested "netflow" key but only reads FLAT top-level fields — Logstash/Elastic NetFlow codec output is stored as a completely empty network event
+### [netflow-ids] ~~parseNetflowB169Json claims any JSON with a nested "netflow" key but only reads FLAT top-level fields — Logstash/Elastic NetFlow codec output is stored as a completely empty network event~~  **[FIXED]**
 
 - **Impact:** parseNetflowB169Json (logParsers.ts:24234) gates on `if (!obj.netflow && obj.source !== 'netflow' && !obj.flow_records) return null;` (logParsers.ts:24237) — the presence of the nested `netflow` object is enough to claim. Its emission block then reads only flat top-level keys (obj.src_ip || obj.source_ip, obj.dst_ip || obj.dest_ip) and never touches netflow.ipv4_src_addr / ipv4_dst_addr / l4_dst_port / protocol, and emits no port or protocol field at all. Nested `netflow.*` is precisely the shape the Logstash netflow codec and the Elastic Filebeat netflow module produce, i.e. one of the most common NetFlow v5/v9 JSON delivery paths. Every such flow lands as an empty-message, IP-less, port-less, protocol-less row. It is strictly worse than not claiming: parseNetflowJson (logParsers.ts:53313) already declined at logParsers.ts:54813 because there is no top-level src_addr, and the generic JSON fallback would at least have put the whole flow payload into `message` where a regex rule could hit it — parseNetflowB169Json truncates it to "". Beaconing, egress-volume, and lateral-SMB rules are blind on this source.
 - **Should be claimed by:** a parser that reads the nested netflow.* fields; parseNetflowJson (logParsers.ts:53313) is the closest existing one but only understands flat src_addr/dst_addr
@@ -161,7 +161,7 @@ Same record with rule UserRule_AllowWebIn and tuple "1780437600,198.51.100.9,10.
 
 v5 record ({"netflow":{"version":5,...,"ipv4_src_addr":"203.0.113.77","ipv4_dst_addr":"10.4.2.15","l4_src_port":54321,"l4_dst_port":3389,"in_pkts":9000,"in_bytes":540000,"pr`
 
-### [netflow-ids] Corelight/Zeek notice.log: the notice name (`note`) and description (`msg`) never reach the message, and `actions[0]` shadows `note` in `action` — every notice normalizes to the same string
+### [netflow-ids] ~~Corelight/Zeek notice.log: the notice name (`note`) and description (`msg`) never reach the message, and `actions[0]` shadows `note` in `action` — every notice normalizes to the same string~~  **[FIXED]**
 
 - **Impact:** parseCorelight's message template (logParsers.ts:52614) interpolates only _path, src, dst, proto and service — it never references obj.note or obj.msg. The action fallback chain at logParsers.ts:52618-52621 is `conn_state || actions[0] || note`, and Zeek populates actions[] with the constant Notice::ACTION_LOG on essentially every notice, so `note` is unreachable in practice (proven by the control run where deleting `actions` makes note appear). notice.log IS the alert-bearing Zeek/Corelight log type: Intel::Notice, Scan::Port_Scan, SSL::Invalid_Server_Cert, TeamCymruMalwareHashRegistry::Match, Traceroute::Detected. Every one of them now produces the same message text and the same action value, so no detection rule, dedup key, or triage query can tell them apart, and `msg` — which carries the actual intel indicator that hit — is discarded entirely.
 - **Should be claimed by:** parseCorelight, but its message/action must include `note` and `msg` for _path === "notice"
@@ -169,7 +169,7 @@ v5 record ({"netflow":{"version":5,...,"ipv4_src_addr":"203.0.113.77","ipv4_dst_
 
 Same record with note "SSL::Invalid_Server_Cert" and msg "SSL certificate validation failed with (self signed certif`
 
-### [netflow-ids] Darktrace model breach name is read from the wrong path (`threat.name`) — the real API puts it at `model.then.name`, so every model breach reads "anomaly"
+### [netflow-ids] ~~Darktrace model breach name is read from the wrong path (`threat.name`) — the real API puts it at `model.then.name`, so every model breach reads "anomaly"~~  **[FIXED]**
 
 - **Impact:** logParsers.ts:52023 reads `obj.threat?.name || obj.model_name || "anomaly"`. Darktrace's /modelbreaches API carries the model under `model.then` / `model.now`, not `threat` and not `model_name`, so the fallback literal "anomaly" is emitted for every breach. The Darktrace model name IS the detection identity — it is what the analyst triages on and what any correlation/suppression rule keys on. Collapsing "Compromise / Beaconing to Rare Endpoint" and "Device / Anomalous SMB Session" (and every other model) into one indistinguishable string means Darktrace contributes a score and a device and nothing else. The breach's destination is also never emitted (destinationIp absent).
 - **Should be claimed by:** parseDarktrace, reading model.then.name / model.now.name

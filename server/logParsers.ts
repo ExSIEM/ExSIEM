@@ -24742,14 +24742,42 @@ function parseNetflowB169Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.netflow && obj.source !== 'netflow' && !obj.flow_records) return null;
+    // The presence of a nested `netflow` object was enough to claim the line, but
+    // the emission block read only FLAT top-level keys — so the Logstash netflow
+    // codec and the Elastic Filebeat netflow module, i.e. one of the most common
+    // NetFlow v5/v9 JSON delivery paths, produced a completely empty network
+    // event: empty message, no IPs, no ports, no protocol. That is strictly worse
+    // than not claiming, because the generic JSON fallback would at least have put
+    // the flow payload into `message` where a regex rule could hit it. Beaconing,
+    // egress-volume and lateral-SMB rules were blind on this source.
+    const nf = obj.netflow && typeof obj.netflow === "object" ? obj.netflow : {};
+    const srcIp = obj.src_ip || obj.source_ip || nf.ipv4_src_addr || nf.ipv6_src_addr;
+    const dstIp = obj.dst_ip || obj.dest_ip || nf.ipv4_dst_addr || nf.ipv6_dst_addr;
+    const dstPort = obj.dst_port ?? obj.dest_port ?? nf.l4_dst_port;
+    const srcPort = obj.src_port ?? obj.source_port ?? nf.l4_src_port;
+    const proto = obj.protocol ?? obj.proto ?? nf.protocol;
+    const pkts = obj.packets ?? nf.in_pkts ?? nf.out_pkts;
+    const bytes = obj.bytes ?? nf.in_bytes ?? nf.out_bytes;
+    const message = obj.message || obj.msg || obj.description
+      || (srcIp || dstIp
+        ? [`${srcIp ?? "?"}${srcPort != null ? ":" + srcPort : ""}`,
+           "→",
+           `${dstIp ?? "?"}${dstPort != null ? ":" + dstPort : ""}`,
+           proto != null ? `proto=${safeProto(proto) ?? proto}` : "",
+           pkts != null ? `${pkts} pkts` : "",
+           bytes != null ? `${bytes} bytes` : "",
+           nf.version != null ? `v${nf.version}` : ""].filter(Boolean).join(" ")
+        : "");
     return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
+      timestamp: obj.timestamp ?? nf.first_switched ?? new Date().toISOString(),
       source: "NetFlow",
       level: mapSeverity(obj.severity || obj.level || "info"),
       category: "network",
-      message: obj.message || obj.msg || obj.description || "",
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
+      message,
+      sourceIp: safeIp(srcIp),
+      destinationIp: safeIp(dstIp),
+      port: safePort(dstPort) ?? safePort(srcPort),
+      protocol: safeProto(proto),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
       rawLine: line,
@@ -52692,9 +52720,26 @@ function parseDarktrace(obj: any): NormalizedLog | null {
     source: "darktrace",
     level: score >= 0.8 ? "error" : score >= 0.5 ? "warn" : "info",
     category: "ndr",
-    message: `[Score ${score}] ${obj.threat?.name || obj.model_name || "anomaly"} — device ${obj.device?.hostname || obj.device?.ip || ""}`,
+    // The /modelbreaches API carries the model under model.then / model.now —
+    // NOT under `threat` and not as `model_name`. Reading only those two meant
+    // the fallback literal "anomaly" was emitted for every breach, so
+    // "Compromise / Beaconing to Rare Endpoint" and "Device / Anomalous SMB
+    // Session" produced byte-identical messages. The model name IS Darktrace's
+    // detection identity — what an analyst triages on and what every correlation
+    // or suppression rule keys on — so without it Darktrace contributed a score
+    // and a device and nothing else.
+    message: [`[Score ${score}]`,
+              obj.model?.then?.name || obj.model?.now?.name || obj.threat?.name || obj.model_name || "anomaly",
+              `— device ${obj.device?.hostname || obj.device?.ip || ""}`,
+              obj.destinationIp || obj.destination_ip ? `dst=${obj.destinationIp || obj.destination_ip}` : "",
+              Array.isArray(obj.triggeredComponents) && obj.triggeredComponents[0]?.metric?.name
+                ? `metric=${obj.triggeredComponents[0].metric.name}` : ""].filter(Boolean).join(" ").substring(0, 500),
     sourceIp: safeIp(obj.device?.ip),
+    // The breach's destination was never emitted, so no IOC match or
+    // destination-pivot hunt could run on a Darktrace model breach.
+    destinationIp: safeIp(obj.destinationIp || obj.destination_ip),
     hostname: obj.device?.hostname,
+    action: obj.model?.then?.name || obj.model?.now?.name || obj.model_name,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "darktrace",
   };
@@ -53309,24 +53354,49 @@ function parseSailPoint(obj: any): NormalizedLog | null {
 //    { "_path": "conn|dns|http|ssl|files|notice", "_system_name": "...", "uid": "..." }
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCorelight(obj: any): NormalizedLog | null {
-  if (!obj?._path || !obj?.uid || !obj?._system_name) return null;
+  // _system_name is a Corelight sensor addition; open-source Zeek's own JSON
+  // notice.log carries only _path/uid, so the alert-bearing log type was
+  // excluded from its own parser. `_path === "notice"` together with a `note`
+  // is unmistakably Zeek and claimed by nothing else.
+  if (!obj?._path || !obj?.uid) return null;
+  if (!obj?._system_name && !(obj._path === "notice" && obj.note)) return null;
   const path = obj._path;
-  const srcIp = obj.id?.orig_h || obj["id.orig_h"] || obj.src_ip;
-  const dstIp = obj.id?.resp_h || obj["id.resp_h"] || obj.dst_ip;
+  // notice.log does not use the id.orig_h/id.resp_h connection tuple — Zeek
+  // flattens the endpoints to `src`/`dst` there, so the alert-bearing records
+  // came out with no source and no destination at all.
+  const srcIp = obj.id?.orig_h || obj["id.orig_h"] || obj.src_ip || obj.src;
+  const dstIp = obj.id?.resp_h || obj["id.resp_h"] || obj.dst_ip || obj.dst;
   const isAlert = path === "notice" || /conn_closed|failed/i.test(obj.conn_state || "");
   return {
     timestamp: obj.ts ? new Date(parseFloat(obj.ts) * 1000) : new Date(),
     source: "corelight",
     level: isAlert ? "warn" : "info",
     category: "network_detection",
-    message: `[${path}] ${srcIp || ""} -> ${dstIp || ""} proto=${obj.proto || ""} ${obj.service || ""}`,
+    // notice.log IS the alert-bearing Zeek/Corelight log type — Intel::Notice,
+    // Scan::Port_Scan, SSL::Invalid_Server_Cert, TeamCymru…::Match,
+    // Traceroute::Detected — and the template referenced neither `note` (the
+    // notice NAME) nor `msg` (the description, which carries the intel indicator
+    // that actually hit). Every notice therefore produced the same message text,
+    // so no rule, dedup key or triage query could tell one from another.
+    message: [`[${path}]`,
+              obj.note ? String(obj.note) : "",
+              `${srcIp || ""} -> ${dstIp || ""}`,
+              `proto=${obj.proto || ""}`,
+              obj.service ? String(obj.service) : "",
+              obj.msg ? `msg=${String(obj.msg).slice(0, 300)}` : "",
+              obj.sub ? `sub=${String(obj.sub).slice(0, 200)}` : ""].filter(Boolean).join(" ").substring(0, 600),
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(obj.id?.resp_p || obj["id.resp_p"] || obj.p),
     protocol: safeProto(obj.proto),
     // conn records: conn_state (SF/REJ/…) is the connection outcome;
-    // notice records list the responses taken in actions[].
+    // notice records list the responses taken in actions[]. But Zeek populates
+    // actions[] with the constant Notice::ACTION_LOG on essentially EVERY notice,
+    // so putting it ahead of `note` made the notice name unreachable in practice
+    // and collapsed every alert to the same action value. On a notice the name is
+    // the identity; ACTION_LOG is only meaningful when there is nothing better.
     action: obj.conn_state
+      || (path === "notice" ? obj.note : undefined)
       || (Array.isArray(obj.actions) ? obj.actions[0] : undefined)
       || obj.note,
     rawLine: JSON.stringify(obj).substring(0, 500),
@@ -92193,7 +92263,17 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   //     ('<ts> <dur> <proto> <src> -> <dst>') and the alternate
   //     ('<ts> <src> -> <dst> <proto>'). The proto token can appear on
   //     either side of the arrow depending on the tool.
-  if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}.*\s+\S+\s*->\s*\S+.*\b(TCP|UDP|ICMP|GRE|ESP)\b/.test(trimmed)) {
+  //     The gate used to demand the proto token to the RIGHT of the arrow, which
+  //     is the ALTERNATE order — nfdump's own default `-o line` puts Proto third,
+  //     before the Src:Port -> Dst:Port pair. So branch 1 of parseNetFlow, the
+  //     branch written for the default format, was dead code and every NetFlow
+  //     v5/v9/IPFIX text export fell through the whole chain to the raw fallback:
+  //     no destination IP, no destination port, no protocol, no packets or bytes,
+  //     and a sourceIp that came only from the generic first-IP sweep, so not even
+  //     the direction was guaranteed. Require the three tokens, not their order.
+  if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}[\d.]*\s/.test(trimmed)
+      && trimmed.includes("->")
+      && /\b(?:TCP|UDP|ICMP|GRE|ESP)\b/i.test(trimmed)) {
     const parsed = parseNetFlow(trimmed);
     if (parsed) return _memoHit(parseNetFlow, parsed);
   }
