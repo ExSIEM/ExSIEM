@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.776.0] - 2026-08-03
+
+### Added — `tools/cleanup-test-users.cjs`, and purged the leaked test-user residue
+
+Companion to `cleanup-test-tenants.cjs`. Several tests self-provision a user as setup and never delete it (integration-http's `rbac-admin`/`rbac-analyst`, api-coverage's `apicov`, `integration@local.test`); unlike leaked tenants these don't trigger the rule-seeding blowup, but they accumulate forever and a stale admin account is its own small liability. The tool removed the 8 that had piled up, leaving only the two legitimate accounts.
+
+Built to **fail closed**, the lesson from the tenant tool:
+- A hard **KEEP allowlist** (`loadadmin@test.local` — the shared tooling admin the e2e/UI tools authenticate as — and `system@exsiem.local`) plus a required test-email shape match. A user that is neither allowlisted nor test-shaped is reported and left untouched — deletion never happens on a guess. Dry-run by default; the destructive path is behind `--delete`.
+- **Referential integrity from live schema**: every FK to `users` is discovered from `pg_constraint` with its nullability. Nullable ownership/audit columns (e.g. `agents.created_by`) are set NULL so real data authored under a test account is *detached, not destroyed*; NOT NULL references (e.g. `ai_task_user_access.user_id`) have their child rows deleted so the user delete can't leak. Verified: 8 users removed, 3 references detached, 3 dependent rows deleted, and the E2E tools still authenticate (loadadmin preserved).
+
+### Gate
+
+Invariant **#669** extended: both cleanup tools must carry a KEEP allowlist, require a positive test-shape match (else leave the subject alone), default to a dry run, and — for the user tool — honor FK nullability.
+
+**Verified:** `tsc` clean · gate **green** · user cleanup applied (10 → 2 users) · e2e tools still pass post-cleanup.
+
 ## [2.775.0] - 2026-08-03
 
 ### A text parser could claim a vendor's JSON ahead of the parser written for it

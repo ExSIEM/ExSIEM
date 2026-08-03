@@ -10636,6 +10636,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // to the full pack on boot, so leaks compound into ~100k correlation_rules.
   ok(/looksLikeTestTenant/.test(stripComments(read("tools/cleanup-test-tenants.cjs"))),
     "cleanup-test-tenants tool exists for the tenant-leak failure mode");
+
+  // Both cleanup tools must FAIL CLOSED: never delete on a guess. Each requires
+  // (a) a hard KEEP allowlist and (b) a positive test-shape match; a subject that
+  // is neither is reported and left alone. And each defaults to a dry run — the
+  // destructive path is gated behind an explicit --delete.
+  const tenantTool = stripComments(read("tools/cleanup-test-tenants.cjs"));
+  const userTool = stripComments(read("tools/cleanup-test-users.cjs"));
+  ok(/const KEEP = new Set\(/.test(tenantTool) && /const KEEP = new Set\(/.test(userTool),
+    "both cleanup tools have a hard KEEP allowlist");
+  ok(/loadadmin@test\.local/.test(userTool) && /system@exsiem\.local/.test(userTool),
+    "cleanup-test-users allowlists the shared tooling admin + the system account");
+  ok(/looksLikeTestUser/.test(userTool) && /left alone/.test(userTool),
+    "cleanup-test-users requires a positive test-shape match, else leaves the user alone");
+  for (const [name, t] of [["tenants", tenantTool], ["users", userTool]]) {
+    ok(/--delete/.test(t) && /Dry run/.test(t),
+      `cleanup-test-${name} defaults to a dry run (destructive path behind --delete)`);
+  }
+  // A NOT NULL FK to a deleted user can't be nulled — its child row must be
+  // deleted, or the user delete fails and leaks. The user tool honors nullability.
+  ok(/attnotnull/.test(userTool) && /SET \$\{col\} = NULL/.test(userTool),
+    "cleanup-test-users detaches nullable references and deletes NOT NULL child rows");
 }
 
 // ── 670. A security control's BLOCK must never be stored as a success ───────
