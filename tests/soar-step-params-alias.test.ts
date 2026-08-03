@@ -12,8 +12,12 @@
  *
  * Requires DATABASE_URL. Run: DATABASE_URL=... npx tsx tests/soar-step-params-alias.test.ts
  */
-if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = require("crypto").randomBytes(48).toString("hex");
-if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = require("crypto").randomBytes(32).toString("hex");
+// This file has top-level await, so it is an ES module — mixing in require()
+// makes newer Node abort with ERR_AMBIGUOUS_MODULE_SYNTAX before any test runs.
+// Use the ESM import instead.
+import { randomBytes } from "crypto";
+if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = randomBytes(48).toString("hex");
+if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = randomBytes(32).toString("hex");
 process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
 
 import { db } from "../server/db";

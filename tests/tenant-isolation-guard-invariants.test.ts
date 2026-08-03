@@ -152,8 +152,11 @@ console.log("\nassertTenantAccess — per-row check is fail-closed:");
 
   const nullRes = makeRes();
   const nullAllowed = assertTenantAccess({ isSuperAdmin: false, tenantId: "tenant-A" }, nullRes, null, "X");
-  ok(nullAllowed === false && nullRes.statusCode === 403,
-    "a null/untenanted resource is NOT public → 403 (must never become cross-tenant readable)");
+  // Denied, and denied WITHOUT confirming existence: the helper answers a
+  // cross-tenant/untenanted resource with the same 404 the callers emit for a
+  // nonexistent id, so the by-id routes are not an existence oracle.
+  ok(nullAllowed === false && nullRes.statusCode === 404,
+    "a null/untenanted resource is NOT public → denied as 404 (never cross-tenant readable, and no existence disclosure)");
 
   const emptyRes = makeRes();
   ok(assertTenantAccess({ isSuperAdmin: false, tenantId: "tenant-A" }, emptyRes, "", "X") === false,
@@ -161,8 +164,8 @@ console.log("\nassertTenantAccess — per-row check is fail-closed:");
 
   const mismRes = makeRes();
   const mismAllowed = assertTenantAccess({ isSuperAdmin: false, tenantId: "tenant-A" }, mismRes, "tenant-B", "X");
-  ok(mismAllowed === false && mismRes.statusCode === 403,
-    "a resource in a different tenant → 403");
+  ok(mismAllowed === false && mismRes.statusCode === 404,
+    "a resource in a different tenant → denied as 404, indistinguishable from a nonexistent id");
 }
 
 console.log("\ngetEffectiveTenantId reflects the resolved request tenant:");

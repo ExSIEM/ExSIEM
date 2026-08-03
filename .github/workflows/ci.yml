@@ -45,6 +45,14 @@ jobs:
         run: npx tsx tests/parser-corpus-redos.test.ts
       - name: SSRF / DNS-rebinding guard on server-side fetches (pin resolved IP, refuse redirect/private)
         run: npx tsx tests/ssrf-rebind-guard.test.ts
+      - name: ReDoS execution-budget probe terminates (exponential input cannot hang a worker)
+        run: npx tsx tests/correlation-regex-budget-terminates.test.ts
+      - name: Cluster enrollment lifecycle (multi-worker boot + restart keeps a durable identity)
+        run: npx tsx tests/cluster-enrollment-lifecycle.test.ts
+      - name: Cluster enrollment restart, functional (mock manager — restart heartbeats, never re-enrolls)
+        run: npx tsx tests/cluster-enrollment-restart-functional.test.ts
+      - name: Cluster transport policy (IPv6 host normalization; mTLS gates nodes, not browser admins)
+        run: npx tsx tests/cluster-tls-transport-policy.test.ts
 
   # ── TypeScript: compile + all DB-free test suites ──────────────────────────
   typecheck-and-tests:
@@ -992,6 +1000,19 @@ jobs:
         with:
           go-version-file: go-processor/go.mod
           cache-dependency-path: go-processor/go.sum
+      # Formatting is a real gate, not advice: `gofmt -l` prints offending files and
+      # exits 0 either way, so it silently passes unless the output is checked. Three
+      # files had drifted (2.749 review EX25-008) precisely because nothing failed on
+      # it. Fail the build and name the files so the fix is `gofmt -w <those>`.
+      - name: gofmt (formatting gate — non-zero on drift)
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::These Go files are not gofmt-formatted. Run: gofmt -w <file>"
+            echo "$unformatted"
+            exit 1
+          fi
+          echo "gofmt: clean"
       - run: go vet ./...
       - run: go build ./...
       - name: Tests (parser routing + bench compile; CH integration skips without DSN)

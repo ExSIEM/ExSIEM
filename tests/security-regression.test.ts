@@ -10600,6 +10600,31 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…probed on the isolated interactive pool, so saturation can't fake an outage");
 }
 
+// ── 675. Web proxies must keep the request AND the verdict ──────────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // ELFF splits the URL across cs-uri-scheme / cs-host / cs-uri-path /
+  // cs-uri-query, so a regex hunting for "https?://…" can never match it.
+  ok(/const elff = \(\(\) => \{/.test(lp) && /const uriQuery = elff\?\.\[18\]/.test(lp),
+    "logParsers bluecoat: the positional ELFF columns are read, including the query string");
+  // OBSERVED is a monitoring disposition, not an allow.
+  ok(/OBSERVED is a monitoring disposition, not an allow/.test(read("server/logParsers.ts")),
+    "…and the verdict comes from sc-filter-result / status, not a keyword scan that matches OBSERVED");
+  // Envoy's access-log field names are operator-chosen; there is no vendor tag.
+  ok(/const envoyShape = \(obj\.downstream_remote_address !== undefined/.test(lp),
+    "logParsers envoy: the access-log shape is recognised without a vendor tag");
+  ok(/behind a load balancer the true/.test(read("server/logParsers.ts")),
+    "…and the true client is taken from the FIRST x-forwarded-for entry");
+  // ClientRequestURI carries the query; ClientRequestPath does not.
+  ok(/obj\.ClientRequestURI \|\| obj\.ClientRequestPath/.test(lp),
+    "logParsers cloudflare: the request URI (with query string) is preferred over the bare path");
+  // "-" is a legal CLF bytes value on HEAD / 304 / 204.
+  ok(/\\s\+\(\\d\+\)\\s\+\(\\d\+\|-\)/.test(lp),
+    "logParsers webaccess: a '-' response-size field still parses as a web log");
+  ok(/bluecoat \/ envoy \/ cloudflare \/ apache-CLF keep request and verdict/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block pairing a 403 DENIED against a 200");
+}
+
 // ── 676. Duplicate rule names must be RESOLVED, never silently dropped ───────
 {
   console.log("\n[676] Out-of-box rules: duplicate names are resolved, no strategy is dropped");

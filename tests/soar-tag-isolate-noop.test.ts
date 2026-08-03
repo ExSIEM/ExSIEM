@@ -123,11 +123,17 @@ async function main() {
     const rIsoTok = await executePlaybook(pIsoTok.id, null, "manual", undefined, undefined, {});
     ok(rIsoTok.status === "failed", "isolate_host with an unresolved {{hostname}} and no fallback → FAILED");
 
-    // legit host via triggerData → success.
-    const pIsoYes = await mk("iso-host", [{ name: "iso", actionType: "isolate_host", actionConfig: { hostname: "{{hostname}}" } }]);
+    // Legit host via triggerData → success. isolate_host was later hardened to
+    // require an actual enforcement path (a covering agent or a configured EDR
+    // connector) before reporting success — the same "no silent no-op success"
+    // principle as DEFECT 1/2 above, extended one step. The test environment has
+    // neither, so the success case uses the documented escape hatch
+    // allowManualFallback:true, which records the isolation for manual action
+    // and legitimately completes (effected:false, via:"none").
+    const pIsoYes = await mk("iso-host", [{ name: "iso", actionType: "isolate_host", actionConfig: { hostname: "{{hostname}}", allowManualFallback: true } }]);
     const rIsoYes = await executePlaybook(pIsoYes.id, null, "manual", undefined, undefined, { hostname: "web01" });
     ok(rIsoYes.status === "completed" && rIsoYes.log[0]?.output?.host === "web01",
-      "isolate_host with a resolvable host → success, isolates the right host");
+      "isolate_host with a resolvable host + manual fallback → success, targets the right host");
 
   } finally {
     // Cleanup — executions FK is NOT cascade, so delete those first; steps cascade

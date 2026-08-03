@@ -13,12 +13,12 @@ at the end. Items are struck through as they ship.
 - **Should be claimed by:** parseZscaler flat-record branch (server/logParsers.ts:3529), which already reads ClientIP/url/threatname/login correctly
 - **Observed:** `parseLogLine -> {"parserUsed":"zscaler","source":"zscaler","level":"warn","category":"proxy","user":"jdoe@example.com","action":"block","message":"Blocked  : → : rule=","fields":{"userAgent":"sqlmap/1.7.2"}}  — no sourceIp, no destinationIp, no URL, no threatname, no status; message is a skeleton of empty separators. The SAME record without the NSS envelope parses correctly: {"parserUsed":"zscaler`
 
-### [web-proxy] Blue Coat ProxySG: HTTP status, method, URL path and query string are never read; denials whose filter column is not literally DENIED are emitted as action=allow, level=info
+### [web-proxy] ~~Blue Coat ProxySG: HTTP status, method, URL path and query string are never read; denials whose filter column is not literally DENIED are emitted as action=allow, level=info~~  **[FIXED]**
 
 - **Impact:** On the proxy source only the client IP survives. Every web-attack rule that matches SQLi/XSS/traversal in the query string, every status-code rule, and every 'which URL did this host fetch' hunt returns nothing for ProxySG. Additionally any deny whose sc-filter-result column is not literally DENIED/blocked (policy denies, malware-scan blocks, ICAP rejects) is recorded as an allowed, informational event — a block that looks like a success.
 - **Observed:** `parseLogLine -> {"parserUsed":"bluecoat-proxysg","level":"info","category":"proxy","sourceIp":"203.0.113.44","port":80,"action":"allow","message":"[ProxySG] action=OBSERVED url= client=203.0.113.44"}  — no fields object at all, url= is empty, and a 403 TCP_DENIED malware download is level=info action=allow. With sc-filter-result=DENIED the same line gives action=block but STILL: {"message":"[Proxy`
 
-### [web-proxy] Envoy / Istio ingress access logs are emitted with no source IP at all
+### [web-proxy] ~~Envoy / Istio ingress access logs are emitted with no source IP at all~~  **[FIXED]**
 
 - **Impact:** Every Envoy/Istio ingress event is actor-less. Per-source-IP brute force, scanner, credential-stuffing and rate rules, geo enrichment, and IP threat-intel matching are all dead for service-mesh ingress. A 403 UAEX (RBAC authorization denial) cannot be attributed to any client, so authorization-failure correlation cannot group by attacker.
 - **Observed:** `parseLogLine -> {"parserUsed":"envoy","source":"envoy","level":"warn","category":"webserver","action":"block","protocol":"http","message":"POST /v1/admin 403","fields":{"httpStatus":403,"httpMethod":"POST","requestUrl":"/v1/admin"}}  — no sourceIp key. Same for the default 404 line: {"parserUsed":"envoy",...,"message":"GET /admin/../../etc/passwd 404"} with no sourceIp.`
@@ -294,12 +294,12 @@ No user, no action, no fields.commandLine, no fields.processName. A second EXECV
 - **Should be claimed by:** parseBeyondTrustJson (same parser — level/action logic is wrong, not the dispatch)
 - **Observed:** `{"timestamp":"2026-06-02T12:00:00.000Z","source":"beyondtrust-pm","level":"info","category":"privileged_access","message":"BeyondTrust: Denied — policy \"Block Admin Tools\" for mimikatz.exe by CORP\\mallory","sourceIp":"198.51.100.77","user":"CORP\\mallory","parserUsed":"beyondtrust-pm-json"} — level "info" and NO action field at all, even though the message text says Denied. Verified directly: n`
 
-### [web-proxy] Cloudflare Logpush: the query string is discarded (ClientRequestURI ignored), and with URI-only field selection the request path is lost entirely; method and user agent are also dropped
+### [web-proxy] ~~Cloudflare Logpush: the query string is discarded (ClientRequestURI ignored), and with URI-only field selection the request path is lost entirely; method and user agent are also dropped~~  **[FIXED]**
 
 - **Impact:** Cloudflare is the outermost web-attack sensor and its query string is exactly where SQLi/XSS/traversal live. Every query-string detection rule silently matches nothing on Cloudflare data; UA-based scanner rules (sqlmap, nikto, curl) also never fire; and blocked WAF events land at level=info category=cdn so they do not surface as security events.
 - **Observed:** `parseLogLine -> {"parserUsed":"cloudflare","level":"info","category":"cdn","sourceIp":"203.0.113.44","action":"block","message":" GET shop.example.com/product.php from 203.0.113.44","fields":{"httpStatus":403,"requestUrl":"/product.php"}}  — the SQLi payload is gone. A record that selects only ClientRequestURI is worse: {"ClientRequestURI":"/login.php?redir=%3Cscript%3Ealert(1)%3C/script%3E",...} `
 
-### [web-proxy] Apache/nginx CLF lines with '-' in the bytes field (HEAD, 304, 204, aborted requests) are not parsed as web logs at all — they fall through to the raw fallback
+### [web-proxy] ~~Apache/nginx CLF lines with '-' in the bytes field (HEAD, 304, 204, aborted requests) are not parsed as web logs at all — they fall through to the raw fallback~~  **[FIXED]**
 
 - **Impact:** HEAD-method content/backup-file enumeration (a standard recon technique, and the exact line above), 304-heavy sessions, and aborted/malformed request floods (slowloris, request-smuggling probes, 408/400 bursts) never enter the web-log category. Any correlation rule scoped to source=webserver or category=web, and any rule keying on the normalized action/user fields, silently skips them. In the malformed-request case the HTTP method, URL and status are lost outright.
 - **Should be claimed by:** parseWebAccessLog (server/logParsers.ts:1677)

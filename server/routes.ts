@@ -8420,7 +8420,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
 
       const csvCell = (val: any): string => {
-        const s = String(val ?? '').replace(/"/g, '""');
+        // Dates serialise as ISO — String(date) is the locale long form, which
+        // sorts wrong and parses inconsistently in spreadsheet tools.
+        const raw = val instanceof Date ? val.toISOString() : String(val ?? '');
+        const s = raw.replace(/"/g, '""');
         return /^[=+\-@\t\r]/.test(s) ? `\t${s}` : s;
       };
 
@@ -8615,7 +8618,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Sanitize a CSV cell: escape internal quotes and defang leading formula chars.
       // Tab prefix universally prevents Excel/LibreOffice from treating the value as a formula.
       const csvCell = (val: any): string => {
-        const s = String(val ?? '').replace(/"/g, '""');
+        // Dates serialise as ISO — String(date) is the locale long form, which
+        // sorts wrong and parses inconsistently in spreadsheet tools.
+        const raw = val instanceof Date ? val.toISOString() : String(val ?? '');
+        const s = raw.replace(/"/g, '""');
         return /^[=+\-@\t\r]/.test(s) ? `\t${s}` : s;
       };
 

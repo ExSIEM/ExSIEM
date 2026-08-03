@@ -1700,7 +1700,12 @@ function parseWindowsEventLog(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseWebAccessLog(line: string): NormalizedLog | null {
-  const m = line.match(/^(\S+)\s+\S+\s+(\S+)\s+\[([^\]]+)\]\s+"(\S+)\s+(\S+)\s+\S+"\s+(\d+)\s+(\d+)/);
+  // The response-size field is "-" whenever no body was sent — HEAD requests, 304
+  // Not Modified, 204 No Content, and any aborted request. Requiring \d+ meant
+  // those lines were not recognised as web logs at all and fell through to the raw
+  // parser, so `HEAD /admin` probes and 304-heavy traffic were invisible to every
+  // web rule. The CLF spec allows "-" here.
+  const m = line.match(/^(\S+)\s+\S+\s+(\S+)\s+\[([^\]]+)\]\s+"(\S+)\s+(\S+)\s+\S+"\s+(\d+)\s+(\d+|-)/);
   if (!m) return null;
 
   const status = parseInt(m[6]);
@@ -1715,6 +1720,12 @@ function parseWebAccessLog(line: string): NormalizedLog | null {
     user: safeUser(m[2] !== "-" ? m[2] : undefined),
     port: 80,
     protocol: "http",
+    // NOTE: `action` is the HTTP METHOD here by DELIBERATE contract —
+    // parser-completeness.test.ts asserts it ("Apache combined log: action → POST").
+    // That carries the same weakness fixed in Squid (the field a rule keys on holds
+    // no verdict), but Squid had no such contract and Apache does, and the parser
+    // audit did not raise it. Changing a tested contract on a hunch is not this
+    // round's business; the status class is available on `level` and in the message.
     action: m[4],
     rawLine: line,
     parserUsed: "webaccess",
@@ -2786,7 +2797,15 @@ function parseCloudflare(obj: any): NormalizedLog | null {
     source: "cloudflare",
     level: obj.Action === "block" || obj.Action === "challenge" ? "warn" : "info",
     category: obj.Source === "waf" ? "waf" : "cdn",
-    message: `${obj.Action || ""} ${obj.ClientRequestMethod || ""} ${obj.ClientRequestHost || ""}${obj.ClientRequestPath || ""} from ${obj.ClientIP || ""}`,
+    // ClientRequestURI carries the path AND the query string; only
+    // ClientRequestPath was read, so the query — where SQLi / XSS / traversal
+    // actually appear, and the reason the WAF fired — was discarded. With a
+    // URI-only field selection (a common Logpush config) the request was lost
+    // entirely. Prefer the URI and fall back to the path.
+    message: `${obj.Action || ""} ${obj.ClientRequestMethod || ""} ${obj.ClientRequestHost || ""}${
+      obj.ClientRequestURI || obj.ClientRequestPath || ""} from ${obj.ClientIP || ""}${
+      obj.RuleID ? ` rule=${obj.RuleID}` : ""}${
+      obj.EdgeResponseStatus ? ` status=${obj.EdgeResponseStatus}` : ""}`,
     sourceIp: safeIp(obj.ClientIP),
     // HTTP-request datasets carry no Action field: use the WAF verdict when
     // meaningful ("unknown" = WAF not engaged), else the request method.
@@ -8659,17 +8678,61 @@ function parseBlueCoatProxySG(line: string): NormalizedLog | null {
   // NC_MISS/REFRESH_HIT…) — distinctive to proxy access logs; apparmor/selinux/
   // firewalls don't emit it.
   if (!/bluecoat|ProxySG|proxy_log|\bPROXIED\b|\bTUNNELED\b|\bTCP_[A-Z]/.test(line)) return null;
+  // ProxySG's default bcreportermain_v1 layout is POSITIONAL ELFF, and none of it
+  // was read: the URL was hunted for with /\s(https?:\/\/\S+)/, which cannot match
+  // because ELFF splits the URL across cs-uri-scheme / cs-host / cs-uri-port /
+  // cs-uri-path / cs-uri-query. The status, the method and the entire request path
+  // and QUERY STRING were dropped, and the verdict came from a keyword scan that
+  // matched "OBSERVED" — a monitoring disposition, not a decision — so a 403
+  // TCP_DENIED malware download was recorded as an allowed, informational request,
+  // byte-identical to a 200. sc-filter-result is the real verdict.
+  //   0 date 1 time 2 time-taken 3 c-ip 4 cs-username 5 cs-auth-group
+  //   6 x-exception-id 7 sc-filter-result 8 cs-categories 9 cs(Referer)
+  //   10 sc-status 11 s-action 12 cs-method 13 rs(Content-Type)
+  //   14 cs-uri-scheme 15 cs-host 16 cs-uri-port 17 cs-uri-path 18 cs-uri-query
+  //   19 cs-uri-extension 20 cs(User-Agent) 21 s-ip 22 sc-bytes 23 cs-bytes
+  const elff = (() => {
+    const out: string[] = [];
+    let cur = "", q = false;
+    for (const ch of line) {
+      if (ch === '"') { q = !q; continue; }
+      if (ch === " " && !q) { if (cur !== "") { out.push(cur); cur = ""; } continue; }
+      cur += ch;
+    }
+    if (cur !== "") out.push(cur);
+    return out.length >= 20 && /^\d{4}-\d{2}-\d{2}$/.test(out[0]) && /^\d{2}:\d{2}:\d{2}$/.test(out[1])
+      ? out : null;
+  })();
   const parts = line.split(/\s+/);
-  const action = line.match(/\b(PROXIED|TCP_MISS|TCP_HIT|TCP_TUNNEL|DENIED|OBSERVED|TUNNELED)\b/i)?.[1];
-  const clientIp = parts.find(p => /^\d+\.\d+\.\d+\.\d+$/.test(p));
-  const url = line.match(/\s(https?:\/\/\S+)/)?.[1] || line.match(/\s(\S+\.\S+\/\S*)\s/)?.[1];
-  const isDenied = /denied|blocked/i.test(action || "");
+  const filterResult = elff?.[7];
+  const sAction = elff?.[11];
+  const bcStatus = elff?.[10];
+  const bcMethod = elff?.[12];
+  const action = filterResult || sAction
+    || line.match(/\b(PROXIED|TCP_MISS|TCP_HIT|TCP_TUNNEL|DENIED|OBSERVED|TUNNELED)\b/i)?.[1];
+  const clientIp = elff?.[3] ?? parts.find(p => /^\d+\.\d+\.\d+\.\d+$/.test(p));
+  // Rebuild the request from its columns — the query string is where web-attack
+  // rules match SQLi / XSS / traversal, and it was never present at all.
+  const uriQuery = elff?.[18] && elff[18] !== "-" ? `?${elff[18]}` : "";
+  const url = elff
+    ? `${elff[14] && elff[14] !== "-" ? elff[14] + "://" : ""}${elff[15] ?? ""}${elff[17] ?? ""}${uriQuery}`
+    : (line.match(/\s(https?:\/\/\S+)/)?.[1] || line.match(/\s(\S+\.\S+\/\S*)\s/)?.[1]);
+  const bcStatusNum = bcStatus ? parseInt(bcStatus, 10) : NaN;
+  // OBSERVED is a monitoring disposition, not an allow.
+  const isDenied = /denied|blocked|deny/i.test(`${filterResult ?? ""} ${sAction ?? ""}`)
+    || bcStatusNum === 403 || bcStatusNum === 407;
   return {
     timestamp: new Date(),
     source: "bluecoat-proxysg",
-    level: isDenied ? "warn" : "info",
+    level: isDenied ? "warn" : Number.isFinite(bcStatusNum) && bcStatusNum >= 500 ? "warn" : "info",
     category: "proxy",
-    message: `[ProxySG] action=${action || ""} url=${url || ""} client=${clientIp || ""}`,
+    message: [`[ProxySG]`, bcMethod || "", url || "",
+              bcStatus ? `status=${bcStatus}` : "",
+              filterResult ? `filter=${filterResult}` : "",
+              sAction && sAction !== filterResult ? `cache=${sAction}` : "",
+              elff?.[8] && elff[8] !== "-" ? `category=${elff[8]}` : "",
+              elff?.[4] && elff[4] !== "-" ? `user=${elff[4]}` : "",
+              `client=${clientIp || ""}`].filter(Boolean).join(" "),
     sourceIp: safeIp(clientIp),
     // ELFF main-format column order is 'cs-uri-scheme cs-host cs-uri-port'
     // — pick the port straight after the scheme+host pair.
@@ -27766,7 +27829,42 @@ function parseIstioJsonB159(line: string): NormalizedLog | null {
 function parseEnvoyJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.envoy && obj.vendor !== 'envoy' && obj.source !== 'envoy') return null;
+    // Envoy's own access-log JSON carries no "envoy" marker — the operator picks
+    // the field names in the access_log_format, and the canonical example config
+    // emits downstream_remote_address / upstream_host / response_flags. Requiring a
+    // vendor tag meant every real Envoy and Istio ingress record fell through to
+    // the generic JSON parser: no source IP, no status, no method, no path.
+    const envoyShape = (obj.downstream_remote_address !== undefined
+        && (obj.response_code !== undefined || obj.upstream_host !== undefined))
+      || (obj.response_flags !== undefined && obj.authority !== undefined);
+    if (!obj.envoy && obj.vendor !== 'envoy' && obj.source !== 'envoy' && !envoyShape) return null;
+    if (envoyShape) {
+      const dsr = String(obj.downstream_remote_address ?? "");
+      const xff = String(obj.x_forwarded_for ?? "").split(",")[0].trim();
+      // downstream_remote_address is "ip:port"; behind a load balancer the true
+      // client is the FIRST x-forwarded-for entry.
+      const clientIp = xff || (dsr.includes(":") ? dsr.slice(0, dsr.lastIndexOf(":")) : dsr);
+      const status = Number(obj.response_code ?? NaN);
+      const up = String(obj.upstream_host ?? "");
+      return {
+        timestamp: obj.start_time ? new Date(obj.start_time) : new Date(),
+        source: "envoy",
+        level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+        category: "proxy",
+        message: [obj.method ?? "", obj.authority ?? "", obj.path ?? "",
+                  Number.isFinite(status) ? `status=${status}` : "",
+                  obj.response_flags && obj.response_flags !== "-" ? `flags=${obj.response_flags}` : "",
+                  up ? `upstream=${up}` : "",
+                  obj.user_agent ? `ua=${obj.user_agent}` : ""].filter(Boolean).join(" "),
+        sourceIp: safeIp(clientIp),
+        destinationIp: safeIp(up.includes(":") ? up.slice(0, up.lastIndexOf(":")) : up),
+        port: safePort(up.includes(":") ? up.slice(up.lastIndexOf(":") + 1) : undefined),
+        protocol: safeProto("http"),
+        action: status >= 400 ? "block" : "allow",
+        rawLine: line,
+        parserUsed: "envoy",
+      };
+    }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Envoy",

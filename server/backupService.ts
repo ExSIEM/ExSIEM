@@ -416,7 +416,14 @@ export async function exportTableData(tableName: string, format: 'json' | 'csv' 
         const values = headers.map(h => {
           const val = (record as any)[h];
           if (val === null || val === undefined) return '';
-          const str = typeof val === 'object' ? JSON.stringify(val) : String(val);
+          // A Date is typeof 'object', so it used to fall into JSON.stringify,
+          // which emits the ISO string WITH surrounding quote characters; the
+          // RFC-4180 escaping below then doubled those quotes and wrapped the
+          // field, so every timestamp cell in every CSV export rendered as
+          // """2026-07-26T07:25:39.537Z""" — literal quotes in Excel, and
+          // unparseable as a date. Dates get their bare ISO form.
+          const str = val instanceof Date ? val.toISOString()
+            : typeof val === 'object' ? JSON.stringify(val) : String(val);
           // Defang CSV formula injection: a cell starting with = + - @ (or a
           // leading tab/CR) is run as a formula by Excel/Sheets. Log/alert
           // fields are attacker-controlled, so prefix a tab before quoting.

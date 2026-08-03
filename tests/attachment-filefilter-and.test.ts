@@ -28,12 +28,20 @@ function main() {
   const rt = strip(readFileSync(join(process.cwd(), "server/routes.ts"), "utf8"));
 
   // No fileFilter may OR the two allowlist checks (that defeats the allowlist).
+  // The primary upload filter was reworked in 2.751.0 to accept real-world CSV
+  // MIME variants and now names its checks hasValidExtension/hasAcceptableMime;
+  // the invariant under test is the AND combinator, not the identifier names.
   ok(!/hasValidMimeType\s*\|\|\s*hasValidExtension/.test(rt),
-    "no upload fileFilter combines MIME/extension allowlists with || (OR defeats the allowlist)");
+    "the note-attachment fileFilter does not OR its allowlists");
+  ok(!/hasValidExtension\s*\|\|\s*hasAcceptableMime/.test(rt)
+     && !/hasAcceptableMime\s*\|\|\s*hasValidExtension/.test(rt),
+    "the primary upload fileFilter does not OR its allowlists");
 
   // Both fileFilters (primary upload + note-attachment) must AND them.
-  const andCount = (rt.match(/hasValidMimeType\s*&&\s*hasValidExtension/g) || []).length;
-  ok(andCount >= 2, `both fileFilters require MIME && extension (found ${andCount} AND-combined checks)`);
+  const noteAnd = (rt.match(/hasValidMimeType\s*&&\s*hasValidExtension/g) || []).length;
+  const primaryAnd = (rt.match(/hasValidExtension\s*&&\s*hasAcceptableMime/g) || []).length;
+  ok(noteAnd >= 1, `the note-attachment fileFilter ANDs MIME and extension (found ${noteAnd})`);
+  ok(primaryAnd >= 1, `the primary upload fileFilter ANDs extension and MIME (found ${primaryAnd})`);
 
   // The note-attachment allowlists themselves still exist (didn't get gutted).
   ok(/const allowedExtensions = \[[\s\S]*?'\.pcap'[\s\S]*?\]/.test(rt), "the note-attachment extension allowlist is still defined");
