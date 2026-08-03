@@ -1,0 +1,291 @@
+/**
+ * EX25-001 acceptance gate — a REAL multi-worker ingest node, a REAL manager, a
+ * REAL kill -9, and a real Postgres underneath all of it.
+ *
+ * Everything else about the ingest-node work has been verified functionally: the
+ * drop counter, the durable spool, the global buffer cap, the replay guard. What
+ * could not be verified until now is the claim those pieces exist to support —
+ * that an ingest node running the production worker count survives a restart
+ * mid-outage without losing telemetry and without burning a second enrollment
+ * token. That claim spans two OS processes, eight workers, a single-use token,
+ * a 0600 state file and an on-disk spool, so nothing short of booting it proves
+ * it.
+ *
+ * The three things this pins, all of which were real defects:
+ *
+ *  1. ONE enrollment token for the whole host. Every worker of an ingest node
+ *     runs startHeartbeatCycle(), and the token is strictly single-use. Before
+ *     the host-keyed state file, exactly one worker won the race and the other
+ *     seven were left permanently unregistered — their forwards 403'd and their
+ *     share of ingest filled the buffer and then spilled over the side. With 8
+ *     workers that is 7/8 of the node's telemetry, lost silently.
+ *
+ *  2. A restart re-authenticates instead of re-enrolling. The manager discloses
+ *     a node secret only to a caller that can already prove ownership, and the
+ *     token that would otherwise re-bind the node is already spent — so a
+ *     restart without durable identity is a PERMANENT authentication loss, not
+ *     a transient one.
+ *
+ *  3. Nothing is lost across the restart. Events forwarded before the kill must
+ *     be in the manager's storage afterwards.
+ *
+ * Requires a live Postgres. Skips (exit 0) when DATABASE_URL is unreachable, so
+ * it is safe in a DB-less CI lane.
+ *
+ * Run: DATABASE_URL=... npx tsx tests/ingest-node-live-acceptance.test.ts
+ */
+import { spawn, type ChildProcess } from "child_process";
+import { mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join, dirname } from "path";
+import { fileURLToPath } from "url";
+import crypto from "crypto";
+import pg from "pg";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+const DATABASE_URL = process.env.DATABASE_URL || "postgresql://exsiem:exsiem@127.0.0.1:5432/exsiem";
+const MANAGER_PORT = 5171;
+const INGEST_PORT = 5172;
+const WORKERS = 8;
+const CLUSTER_KEY = "ex25-acceptance-cluster-key";
+const TENANT = "ex25-live-tenant";
+const NODE_NAME = "ex25-ingest-host";
+
+let passed = 0, failed = 0;
+function ok(cond: boolean, msg: string) {
+  if (cond) { passed++; console.log(`  ✓ ${msg}`); }
+  else { failed++; console.log(`  ✗ FAIL: ${msg}`); }
+}
+
+const client = new pg.Client({ connectionString: DATABASE_URL });
+try {
+  await client.connect();
+} catch (e: any) {
+  console.log(`\n⏭  SKIP — no reachable Postgres at DATABASE_URL (${e?.message ?? e}).`);
+  console.log("   This gate needs a live database; the DB-free suites cover the rest.\n");
+  process.exit(0);
+}
+
+const stateDir = mkdtempSync(join(tmpdir(), "ex25-state-"));
+const spoolDir = mkdtempSync(join(tmpdir(), "ex25-spool-"));
+const children: ChildProcess[] = [];
+
+function boot(name: string, env: Record<string, string>): ChildProcess {
+  const child = spawn(process.execPath, ["--import", "tsx", join(root, "server", "index.ts")], {
+    cwd: root,
+    env: { ...process.env, ...env },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  children.push(child);
+  const tag = (b: Buffer) => {
+    if (process.env.EX25_VERBOSE) process.stdout.write(`[${name}] ${b}`);
+  };
+  child.stdout?.on("data", tag);
+  child.stderr?.on("data", tag);
+  return child;
+}
+
+async function waitHealthy(port: number, label: string, timeoutMs = 180_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/api/health`);
+      if (r.ok) return true;
+    } catch { /* not up yet */ }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  console.log(`   (${label} did not become healthy within ${timeoutMs}ms)`);
+  return false;
+}
+
+async function stop(child: ChildProcess, signal: NodeJS.Signals = "SIGKILL"): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise<void>((resolve) => {
+    child.once("exit", () => resolve());
+    try { process.kill(-child.pid!, signal); } catch { try { child.kill(signal); } catch { /* gone */ } }
+    setTimeout(resolve, 15_000);
+  });
+}
+
+function cleanup(): void {
+  for (const c of children) { try { c.kill("SIGKILL"); } catch { /* gone */ } }
+  try { rmSync(stateDir, { recursive: true, force: true }); } catch { /* best effort */ }
+  try { rmSync(spoolDir, { recursive: true, force: true }); } catch { /* best effort */ }
+}
+process.on("exit", cleanup);
+
+// ── Fixtures ────────────────────────────────────────────────────────────────
+const apiKey = `exs_${crypto.randomBytes(24).toString("hex")}`;
+const apiKeyHash = crypto.createHash("sha256").update(apiKey).digest("hex");
+const enrollToken = `enr_${crypto.randomBytes(24).toString("hex")}`;
+
+await client.query(`DELETE FROM cluster_nodes WHERE node_name LIKE $1`, [`${NODE_NAME}%`]);
+await client.query(`DELETE FROM cluster_enrollment_tokens WHERE tenant_id = $1`, [TENANT]);
+await client.query(
+  `INSERT INTO tenants (id, name, contact_email) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING`,
+  [TENANT, TENANT, "ex25@example.test"]);
+await client.query(
+  `INSERT INTO users (id, email, tenant_id, role) VALUES ($1, $2, $3, 'admin')
+   ON CONFLICT (id) DO NOTHING`, [`${TENANT}-user`, `ex25@example.test`, TENANT]);
+await client.query(
+  `INSERT INTO api_keys (tenant_id, user_id, name, key_hash, key_prefix, scopes, is_active)
+   VALUES ($1, $2, 'ex25-acceptance', $3, $4, ARRAY['write:logs'], true)`,
+  [TENANT, `${TENANT}-user`, apiKeyHash, apiKey.slice(0, 12)]);
+await client.query(
+  `INSERT INTO cluster_enrollment_tokens (token, tenant_id, node_type, created_by, expires_at)
+   VALUES ($1, $2, 'ingest', 'ex25-test', NOW() + INTERVAL '1 hour')`,
+  [enrollToken, TENANT]);
+
+const baseEnv: Record<string, string> = {
+  DATABASE_URL,
+  FIELD_ENCRYPTION_KEY: "0".repeat(64),
+  SESSION_SECRET: "test-session-secret-at-least-32-chars-long",
+  CLUSTER_KEY,
+  NODE_ENV: "development",
+  DISABLE_SEEDING: "true",
+};
+
+console.log("\n── Boot: a real manager, then a real 8-worker ingest node ──");
+const manager = boot("manager", {
+  ...baseEnv,
+  EXSIEM_MODE: "manager",
+  PORT: String(MANAGER_PORT),
+  SYSLOG_ENABLED: "false",
+});
+ok(await waitHealthy(MANAGER_PORT, "manager"), "the manager node boots and serves /api/health");
+
+const ingestEnv: Record<string, string> = {
+  ...baseEnv,
+  EXSIEM_MODE: "ingest",
+  PORT: String(INGEST_PORT),
+  SYSLOG_ENABLED: "false",
+  EXSIEM_MANAGER_URL: `http://127.0.0.1:${MANAGER_PORT}`,
+  EXSIEM_ENROLLMENT_TOKEN: enrollToken,
+  EXSIEM_NODE_NAME: NODE_NAME,
+  EXSIEM_NODE_STATE_DIR: stateDir,
+  INGEST_SPOOL_ENABLED: "true",
+  INGEST_SPOOL_DIR: spoolDir,
+  CLUSTER_WORKERS: String(WORKERS),
+};
+
+let ingest = boot("ingest", ingestEnv);
+ok(await waitHealthy(INGEST_PORT, "ingest"), `the ingest node boots with CLUSTER_WORKERS=${WORKERS}`);
+
+// Every worker registers on its own 30s heartbeat; give the cold-boot race time
+// to resolve (one winner persists, the losers adopt).
+await new Promise((r) => setTimeout(r, 20_000));
+
+console.log("\n── 1. Eight workers, ONE single-use enrollment token ──");
+const tok1 = await client.query(
+  `SELECT used_at, used_by_node FROM cluster_enrollment_tokens WHERE token = $1`, [enrollToken]);
+ok(tok1.rows[0]?.used_at !== null,
+  `the enrollment token was consumed (by ${tok1.rows[0]?.used_by_node ?? "?"})`);
+
+const nodes1 = await client.query(
+  `SELECT id, node_name, node_secret FROM cluster_nodes WHERE node_name LIKE $1`, [`${NODE_NAME}%`]);
+ok(nodes1.rowCount === 1,
+  `exactly ONE node row exists for ${WORKERS} workers (got ${nodes1.rowCount}) — the host enrolled once, not once per worker`);
+ok(!!nodes1.rows[0]?.node_secret,
+  "…and it holds a node secret, so its forwards can authenticate");
+const nodeIdBefore = nodes1.rows[0]?.id;
+
+console.log("\n── 2. Events forwarded through the ingest node reach the manager ──");
+// Spread the load over MANY separate requests rather than one. Every worker
+// receives ingest (SO_REUSEPORT), so a single request lands on one arbitrary
+// worker and would pass even if the other seven could not forward at all —
+// which is precisely the defect being tested. Sending REQUESTS × PER_REQUEST
+// with connection:close forces the kernel to spread them, so partial
+// per-worker failure shows up as missing events instead of hiding behind luck.
+const REQUESTS = 24;
+const PER_REQUEST = 25;
+const BATCH = REQUESTS * PER_REQUEST;
+const sendOnce = async (tag: string, idx: number) => {
+  const r = await fetch(`http://127.0.0.1:${INGEST_PORT}/api/logs/ingest`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-api-key": apiKey, connection: "close" },
+    // /api/logs/ingest takes a top-level JSON ARRAY; a wrapper object is
+    // treated as ONE event.
+    body: JSON.stringify(Array.from({ length: PER_REQUEST }, (_, i) => ({
+      message: `ex25 ${tag} r${idx} event ${i}`, level: "info", source: "ex25-acceptance",
+    }))),
+  });
+  return r.ok ? await r.json() : { error: r.status };
+};
+const sendBatch = async (tag: string, _n: number) => {
+  const rs: any[] = [];
+  for (let i = 0; i < REQUESTS; i++) rs.push(await sendOnce(tag, i));
+  const forwarded = rs.filter((x) => x?.forwarded === true).length;
+  const accepted = rs.reduce((a, x) => a + (Number(x?.accepted) || 0), 0);
+  return { forwarded: forwarded === REQUESTS, accepted, requests: rs.length, detail: rs[0] };
+};
+
+const before = await client.query(
+  `SELECT COUNT(*)::int AS c FROM security_logs WHERE tenant_id = $1 AND source = 'ex25-acceptance'`, [TENANT]);
+const r1: any = await sendBatch("pre-restart", BATCH);
+ok(r1?.forwarded === true && r1?.accepted === BATCH,
+  `every one of ${REQUESTS} requests forwarded (not stored locally), ${r1?.accepted}/${BATCH} events accepted — so no worker silently failed to forward`);
+
+// Give the manager time to accept + flush the batch writer.
+let landed = 0;
+for (let i = 0; i < 40; i++) {
+  const c = await client.query(
+    `SELECT COUNT(*)::int AS c FROM security_logs WHERE tenant_id = $1 AND source = 'ex25-acceptance'`, [TENANT]);
+  landed = c.rows[0].c - before.rows[0].c;
+  if (landed >= BATCH) break;
+  await new Promise((r) => setTimeout(r, 1500));
+}
+ok(landed >= BATCH,
+  `all ${BATCH} events forwarded by the 8-worker node landed in the MANAGER's storage (got ${landed})`);
+
+console.log("\n── 3. kill -9 the ingest node, then bring it back ──");
+await stop(ingest, "SIGKILL");
+ok(true, "ingest node killed uncleanly (SIGKILL — no graceful shutdown hook ran)");
+
+ingest = boot("ingest-restarted", ingestEnv);
+ok(await waitHealthy(INGEST_PORT, "ingest-restarted"), "it boots again against an ALREADY-SPENT enrollment token");
+await new Promise((r) => setTimeout(r, 20_000));
+
+const tok2 = await client.query(
+  `SELECT used_at, used_by_node FROM cluster_enrollment_tokens WHERE tenant_id = $1`, [TENANT]);
+ok(tok2.rowCount === 1 && tok2.rows[0].used_by_node === tok1.rows[0].used_by_node,
+  "no second token was minted or consumed — the restart re-authenticated with its persisted secret");
+
+const nodes2 = await client.query(
+  `SELECT id, node_name FROM cluster_nodes WHERE node_name LIKE $1`, [`${NODE_NAME}%`]);
+ok(nodes2.rowCount === 1 && nodes2.rows[0].id === nodeIdBefore,
+  `it came back as the SAME node id (${String(nodeIdBefore).slice(0, 8)}…), not a new registration`);
+
+console.log("\n── 4. It can still forward after the restart ──");
+const before2 = await client.query(
+  `SELECT COUNT(*)::int AS c FROM security_logs WHERE tenant_id = $1 AND source = 'ex25-acceptance'`, [TENANT]);
+const r2: any = await sendBatch("post-restart", BATCH);
+ok(r2?.forwarded === true && r2?.accepted === BATCH,
+  `all ${REQUESTS} post-restart requests forwarded (${r2?.accepted}/${BATCH} accepted) — every worker re-authenticated, not just the one that originally enrolled`);
+
+let landed2 = 0;
+for (let i = 0; i < 40; i++) {
+  const c = await client.query(
+    `SELECT COUNT(*)::int AS c FROM security_logs WHERE tenant_id = $1 AND source = 'ex25-acceptance'`, [TENANT]);
+  landed2 = c.rows[0].c - before2.rows[0].c;
+  if (landed2 >= BATCH) break;
+  await new Promise((r) => setTimeout(r, 1500));
+}
+ok(landed2 >= BATCH,
+  `and all ${BATCH} post-restart events reached the manager (got ${landed2}) — the node is fully functional, not merely alive`);
+
+// ── Teardown ────────────────────────────────────────────────────────────────
+await stop(ingest, "SIGKILL");
+await stop(manager, "SIGKILL");
+await client.end();
+
+console.log("\n═══════════════════════════════════════════════════");
+console.log(`  Ingest-node live acceptance gate: ${passed} passed, ${failed} failed`);
+console.log("═══════════════════════════════════════════════════\n");
+
+if (failed > 0) {
+  console.log("❌ A real multi-worker ingest node does not survive a restart intact.");
+  process.exit(1);
+}
+console.log("✅ A real 8-worker ingest node enrolls once, survives kill -9, and keeps forwarding!");
+process.exit(0);

@@ -63,7 +63,7 @@ const AWS_RULES: CloudRule[] = [
   },
   // 2. AWS IAM User Created
   {
-    name: "AWS IAM User Created",
+    name: "AWS IAM User Created (Cloud Audit)",
     description: "Detects creation of a new IAM user which may indicate unauthorized account setup",
     outputCategory: "Identity",
     outputSeverity: "medium",
@@ -114,13 +114,18 @@ const AWS_RULES: CloudRule[] = [
   },
   // 5. AWS S3 Bucket Made Public
   {
-    name: "AWS S3 Bucket Made Public",
-    description: "Detects S3 bucket ACL or policy changes that make the bucket publicly accessible",
+    name: "AWS S3 Bucket ACL Changed (Cloud Audit)",
+    description: "An S3 bucket ACL or policy was changed to grant public access. The grantee is what makes it an incident, so the grant itself must be present.",
     outputCategory: "Data Exposure",
     outputSeverity: "critical",
     conditions: [
       { field: "message", operator: "contains", value: "PutBucketAcl" },
       { field: "source", operator: "contains", value: "amazonaws.com" },
+      // The rule promised "Made Public" but tested only for the API CALL, so
+      // TIGHTENING a bucket — PutBucketAcl setting private — raised a CRITICAL
+      // "S3 Bucket Made Public". Remediating an exposure paged the person doing
+      // the remediating. The public grantee is the whole claim, so require it.
+      { field: "message", operator: "regex", value: "(?i)(AllUsers|AuthenticatedUsers|\"Principal\"\\s*:\\s*\"\\*\"|public-read|public-read-write)" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-005", threshold: 1 },
     ruleType: "pattern_match",
@@ -131,7 +136,7 @@ const AWS_RULES: CloudRule[] = [
   },
   // 6. AWS CloudTrail Logging Disabled
   {
-    name: "AWS CloudTrail Logging Disabled",
+    name: "AWS CloudTrail StopLogging (Cloud Audit)",
     description: "Detects disabling of CloudTrail logging — a critical defense evasion technique",
     outputCategory: "Defense Evasion",
     outputSeverity: "critical",
@@ -454,7 +459,7 @@ const AWS_RULES: CloudRule[] = [
   },
   // 24. AWS Secrets Manager Secret Accessed
   {
-    name: "AWS Secrets Manager Secret Accessed",
+    name: "AWS Secrets Manager GetSecretValue (Cloud Audit)",
     description: "Detects retrieval of secrets from AWS Secrets Manager which may indicate credential theft",
     outputCategory: "Credential Access",
     outputSeverity: "high",
@@ -910,7 +915,7 @@ const GCP_RULES: CloudRule[] = [
   },
   // 49. GCP Service Account Impersonation
   {
-    name: "GCP Service Account Impersonation",
+    name: "GCP GenerateAccessToken Impersonation (Cloud Audit)",
     description: "Detects service account token creation for impersonation, a privilege escalation technique",
     outputCategory: "Privilege Escalation",
     outputSeverity: "high",
@@ -1029,10 +1034,18 @@ export async function seedCloudDetectionRules(
                is_enabled = ${rule.enabled ?? true},
                output_severity = ${rule.outputSeverity},
                description = ${rule.description},
+               -- The NAME is refreshed too. Five cloud rules shipped under names
+               -- the main library also uses, so an existing install has two rows
+               -- with the SAME title and one event produced two indistinguishable
+               -- alerts. The source names are now suffixed "(Cloud Audit)"; without
+               -- carrying that through the refresh, only fresh installs would ever
+               -- see the disambiguated title.
+               name = ${rule.name},
                updated_at = created_at
          WHERE tenant_id = ${tenantId}
            AND rule_logic->>'sigmaId' = ${rule.ruleLogic.sigmaId}
-           AND conditions::text IS DISTINCT FROM ${JSON.stringify(rule.conditions)}
+           AND (conditions::text IS DISTINCT FROM ${JSON.stringify(rule.conditions)}
+                OR name IS DISTINCT FROM ${rule.name})
            AND EXTRACT(EPOCH FROM (COALESCE(updated_at, created_at) - created_at)) <= 2
       `);
       refreshed += res?.rowCount ?? 0;

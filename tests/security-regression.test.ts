@@ -11153,6 +11153,127 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and a resolution test walking raw vendor line → parser → ECS → entity");
 }
 
+// ── 690. Suppression equals/notEquals compare string to string ──────────────
+{
+  const se = stripComments(read("server/suppressionEngine.ts"));
+  const raw = read("server/suppressionEngine.ts");
+  // `conditions` is jsonb: a rule authored with a number or boolean reaches
+  // matchCondition as a number or boolean, while `val` is always String(raw).
+  ok(!/case "equals":\s*return val === cond\.value;/.test(se)
+     && !/case "notEquals":\s*return val !== cond\.value;/.test(se),
+    "suppressionEngine: equals/notEquals no longer compare String(raw) against the raw jsonb value");
+  ok(/case "equals":\s*return cond\.value == null \? false : val === String\(cond\.value\);/.test(se)
+     && /case "notEquals":\s*return cond\.value == null \? false : val !== String\(cond\.value\);/.test(se),
+    "…both normalise with String(), and a null value is degenerate → never match");
+  ok(/blanket over-suppression that silently drops real detections/.test(raw),
+    "…because a mismatched notEquals suppressed the very alerts the rule exempted");
+  // One rule with a non-string value threw inside getSuppressionRules' map,
+  // whose catch returns [] — disabling every rule for the tenant.
+  ok(/cond\._lowerValue = String\(cond\.value \?\? ""\)\.toLowerCase\(\)/.test(se),
+    "suppressionEngine: compileCondition String()-normalises, so a numeric value cannot throw and blank the rule set");
+  ok(/notEquals 5 does NOT suppress threatScore=5/.test(read("tests/suppression-equals-type-coercion.test.ts")),
+    "…with a behavioural block driving the real shouldSuppress over the measured inversions");
+}
+
+// ── 688. No parser claims a line and stores an empty message ────────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  ok(/function _msgOrSummary\(obj: any\): string \{/.test(lp)
+     && /const _MSG_DIRECT = \[/.test(lp) && /const _MSG_PRIORITY = \[/.test(lp),
+    "logParsers: a shared message-of-last-resort renders the record's own fields when the conventional keys are absent");
+  ok(/strictly worse than declining the\s*\n\/\/ line/.test(raw),
+    "…with the reason recorded: a blank row is marked parsed, so nothing retries it");
+  ok(/invisible to the\s*\n\/\/ post-parse IOC sweep/.test(raw),
+    "…including that the IOC sweep scans `message` and so finds nothing to scan");
+  // The literal that caused it must be gone from the file entirely.
+  const blanks = (read("server/logParsers.ts")
+    .match(/message: obj\.message \|\| obj\.msg \|\| obj\.description \|\| "",/g) || []).length;
+  ok(blanks === 0,
+    `logParsers: the "|| \\"\\"" message boilerplate is gone from every parser (${blanks} left)`);
+  ok(/message: _msgOrSummary\(obj\),/.test(lp),
+    "…replaced by the shared helper");
+  ok(/✓ \$\{checked\} claimed lines, 0 blank messages/.test(read("tests/parser-universe.test.ts"))
+     || /claimed corpus lines carry a non-empty message/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block asserting it over every claimed corpus line");
+  // The 4672 privilege list, on the ingest hot path with attacker-influenced input.
+  ok(/const run = line\.match\(\/\\bPrivileges\?\\s\*\[=:\]\?\\s\*\(Se\[A-Za-z\\s,\]\{1,2000\}\)\/i\)/.test(lp),
+    "logParsers 4672: the privilege list is matched with a single bounded quantifier, not a quantifier inside a quantifier");
+  ok(/catastrophic-backtracking shape the ReDoS\s*\n\s*\/\/ scanner flags/.test(raw),
+    "…and the reason is recorded so the natural nested spelling is not reintroduced");
+}
+
+// ── 689. A built-in rule rename must not orphan the old definition ──────────
+{
+  // The out-of-box seeder identifies a rule by NAME — that is how it decides what
+  // a tenant is missing and how the upgrade refresh finds the row to repair. A
+  // rename in source therefore left EVERY existing install running BOTH the old
+  // broken definition (now unreachable by the refresh, forever) and the repaired
+  // one. Observed live while fixing "SSH Brute Force Attack", a threshold-1 rule
+  // that paged HIGH on one mistyped password.
+  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  ok(/export const RETIRED_RULE_NAMES: Record<string, string \| null>/.test(ob),
+    "outOfBoxRules: renames/withdrawals are declared (a rename cannot be inferred from a diff)");
+  const idxRetire = ob.indexOf("const retirements = Object.entries(RETIRED_RULE_NAMES)");
+  const idxSnapshot = ob.indexOf("const existingByTenant = new Map<string, Set<string>>()");
+  ok(idxRetire > 0 && idxSnapshot > idxRetire,
+    "…applied BEFORE the existing-names snapshot, so the new name is not inserted a second time");
+  ok(/SET name = \$\{newName\}, updated_at = o\.created_at/.test(ob),
+    "…renaming IN PLACE, so the row id survives and alerts already linked to it resolve");
+  ok(/EXTRACT\(EPOCH FROM \(COALESCE\(updated_at, created_at\) - created_at\)\) <= 2/.test(ob),
+    "…and a customer-tuned row is never renamed or deleted out from under them");
+
+  // Two libraries seed the same table and neither can see the other's names.
+  const cd = stripComments(read("server/cloudDetectionRules.ts"));
+  ok(/name = \$\{rule\.name\}/.test(cd) && /OR name IS DISTINCT FROM \$\{rule\.name\}/.test(cd),
+    "cloudDetectionRules: the refresh carries the name, so a rename reaches existing installs");
+  ok(/Rule names are unique across every seeded library/.test(read("tests/rule-library-collision.test.ts")),
+    "…with a gate proving no name is defined in both libraries");
+
+  // A rule whose name claims an outcome must test for that outcome. PutBucketAcl
+  // is the API call for opening AND closing a bucket, so matching the call alone
+  // fired a CRITICAL "S3 Bucket Made Public" on the remediation that made it private.
+  ok(/AllUsers\|AuthenticatedUsers/.test(cd),
+    "…and the S3 rule requires a PUBLIC grantee, so tightening a bucket cannot raise it");
+
+  // Two measured criticals on routine traffic, both fixed.
+  ok(/\\bHTTP\/\[0-9\]/.test(ob),
+    "outOfBoxRules: 'Command Injection in Web Request' actually requires a web request");
+  ok(/\(\?!\\\\s\*=\)/.test(ob),
+    "…and a shell metacharacter followed by NAME= is a key/value pair, not a chained command (sudo's '; PWD=')");
+}
+
+// ── 691. ONE retention policy governs a tenant, chosen the same way everywhere ─
+{
+  const res = read("server/retentionPolicyResolution.ts");
+  const engine = stripComments(read("server/retentionEngine.ts"));
+  const tiering = stripComments(read("server/storageTieringEngine.ts"));
+  const store = stripComments(read("server/storage.ts"));
+  const routes = stripComments(read("server/routes.ts"));
+  // retention_policies has no unique constraint on tenant_id or is_default, and
+  // POST /api/retention-policies is a plain INSERT — so several rows per tenant
+  // are legal and exactly one must govern. Heap order is not a selection rule.
+  ok(/DESC NULLS LAST/.test(res) && /export function outranksPolicy\(/.test(res)
+     && /export function pickPolicyPerTenant\(/.test(res),
+    "retentionPolicyResolution: one precedence rule — newest wins, id breaks a tie, NULLS LAST");
+  ok(!/for \(const p of .*tenantPolicyRows[\s\S]{0,120}?\.set\(p\.tenantId, p/.test(engine)
+     && !/for \(const p of _tenantPolicyRows[\s\S]{0,120}?_policyByTenant\.set/.test(tiering),
+    "…and neither engine resolves its tenant→policy map by last-row-wins any more");
+  ok(/pickPolicyPerTenant\(/.test(engine) && /pickPolicyPerTenant\(/.test(tiering),
+    "…both engines collapse the bulk fetch through the shared resolver");
+  for (const [label, src, min] of [
+    ["retentionEngine", engine, 2], ["storageTieringEngine", tiering, 2],
+    ["storage", store, 2], ["routes", routes, 1],
+  ] as const) {
+    ok((src.match(/orderBy\(POLICY_PRECEDENCE_SQL\)/g) ?? []).length >= min,
+      `${label}: every single-row retention-policy lookup is ordered by the shared precedence`);
+  }
+  ok(!/isDefault, true\)\)\s*\.limit\(1\)/.test(engine) && !/isDefault, true\)\)\s*\.limit\(1\)/.test(store),
+    "…including the platform-wide default, which has no unique constraint either");
+  ok(/purgeableTenantIds EXCLUDES the held tenant/.test(read("tests/retention-policy-precedence.test.ts")),
+    "…with a behavioural block driving the real shared purge gate against a reproduced heap inversion");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

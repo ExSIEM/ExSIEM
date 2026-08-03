@@ -3,6 +3,74 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.773.0] - 2026-08-03
+
+Retention, archival and data-lifecycle audit. The legal-hold and auto-delete gates are individually correct — they were being asked about the wrong row.
+
+### Fixed
+
+- **The retention engine could purge a tenant the console showed as under LEGAL HOLD** (`server/retentionPolicyResolution.ts` new, plus `retentionEngine.ts`, `storageTieringEngine.ts`, `storage.ts`, `routes.ts`). `retention_policies` has no unique constraint on `tenant_id` (nor on `is_default`) and `POST /api/retention-policies` is a plain INSERT, so a tenant legitimately owns several policy rows and exactly one must govern. **Nine readers each picked a different one:** the storage layer took `ORDER BY created_at DESC LIMIT 1` (newest), while both engines built their tenant→policy maps with a last-row-wins loop and every other single-row read used a bare `LIMIT 1` — i.e. physical heap order, which moves under ordinary DELETE + autovacuum slot reuse. Measured on a real database, with a filler policy deleted and its space reclaimed so a newly created legal-hold policy landed in the freed low slot: `heap order -> hold-NEW, purge-OLD` but `created_at order -> purge-OLD, hold-NEW`, giving **UI/storage → hold-NEW (purgeAllowed=false)** and **retention ENGINE → purge-OLD (purgeAllowed=true)**. The admin's console read "under legal hold" while the engine was cleared to destroy that tenant's security logs, alerts, offenses, IOCs and login history — and `purgeableTenantIds()`, the one gate `retentionEngine`, `artifactLifecycle` (forensic evidence) and the frozen-object purge all route through, returned that tenant as purgeable. Fixed with a single shared precedence rule — newest wins, `id` breaks a same-instant tie, `NULLS LAST` — applied at all nine sites as SQL for the single-row reads and as an equivalent comparator for the bulk-fetch maps.
+- **Even the storage layer's own ordering was undefined on a tie** (`server/storage.ts`). `created_at` is `defaultNow()`, so policies created in one transaction share an identical timestamp and `ORDER BY created_at DESC LIMIT 1` had no defined winner. Verified: 12 policies inserted in one transaction produce exactly **one** distinct `created_at`. The `id` tiebreak makes the choice stable, and it is byte-compatible with the JS comparator for `gen_random_uuid()` ids (lowercase hex, hyphens at fixed offsets) — 12 rounds × 25 tied policies, 0 disagreements between the SQL `ORDER BY` and the comparator.
+- **`PATCH /api/tenants/:id` with `retentionDays` edited an arbitrary policy** (`server/routes.ts`). It rewrote whichever row came back first, so an admin's new window could land on a shadowed policy while the console and both engines kept using a different one — the change silently did nothing.
+
+### Tests
+
+- `tests/retention-policy-precedence.test.ts` (new, 39 assertions) reproduces the heap inversion against a real database and then drives the **real** `purgeableTenantIds()` and `getTierConfig()`, not a re-implementation; plus comparator coverage for null/unparseable timestamps, order-independence, and SQL-vs-JS agreement on a genuine same-instant tie. Reverting the four source files fails 10 assertions, one of them the behavioural purge gate.
+- Security-regression gate grown to **1,874 assertions, 0 failures** (entry 691).
+
+## [2.771.0] - 2026-08-03
+
+### 853 parsers could claim a line and store nothing
+
+They shared one literal: `message: obj.message || obj.msg || obj.description || ""`. Almost no vendor JSON uses the word "message", so **any record lacking all three of those top-level keys was claimed and emitted blank**.
+
+That is strictly worse than declining the line. The row is marked parsed, so nothing retries it and parser-health counts it as a success — yet it is unreadable in search, unmatched by every message-substring rule, and **invisible to the post-parse IOC sweep**, which scans `message` and therefore finds nothing to scan: hashes, URLs and CVEs present in the record never surface as indicators at all.
+
+Measured across the corpus: **262 of 2,767 claimed lines (9.5%) carried an empty message.**
+
+```
+{"parserUsed":"parseVeeamExtJson","category":"security","level":"info","message":""}
+{"parserUsed":"parseTraceeB167Json","category":"security","message":""}
+```
+
+It had already been found and fixed three separate times as a one-off this session — `parseNetflowB169Json`, `parseTraceeB167Json`, `parseVeeamExtJson` — which is what identified it as a *class* rather than a handful of bugs.
+
+Fixed with a shared `_msgOrSummary` helper. It keeps the conventional keys first (`message`/`msg`/`description`/`detail`/`summary`/`title`/`reason` and their cased variants), and when none is present renders the record's own most informative scalar fields — event name, operation, verdict, rule, policy, outcome, principal, addresses, file, URL — highest-signal first, capped, skipping nested objects and the raw/timestamp fields. Applied to all 853 sites, plus the two shape variants a literal search missed (`parseFalcosidekickJson`'s `output` chain, and `parseNetflowB169Json`'s own builder, which could still fall through to `""` for a flow carrying no addresses). **Corpus blanks: 262 → 0.**
+
+### A catastrophic-backtracking regex on the ingest hot path
+
+Also fixes a pre-existing ReDoS-gate failure on `main`: the Windows **4672** privilege list was matched with `(?:Se[A-Za-z]+Privilege[\s,]*)+` — a quantifier inside a quantifier — on attacker-influenced input, which is exactly the shape the corpus ReDoS scanner exists to catch. Replaced with a single bounded quantifier over one character class, trimmed back to the last complete token. Privilege extraction is byte-identical on all three real 4672 shapes (XML `PrivilegeList`, `Privileges:` space-separated, tab-separated multi-line).
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **1,856 passed / 0 failed** (on the merged tree, including main's newer invariants) · parser-universe 32/32 with the ratchet holding at 2,378 · parser-corpus 2,767/0 · parser-completeness 195/195 · parser-corpus-redos 16/0. Throughput unchanged — the helper runs once per line, on the one parser that claims it. New behavioural block **2z** asserts every claimed corpus line carries a non-empty message and that four records lacking the conventional keys summarise themselves; source invariant **#688** pins the helper, the absence of the old boilerplate, and the bounded privilege regex.
+
+## [2.770.0] - 2026-08-03
+
+### Verified — the complete analyst value path, through to the OFFENSE
+
+`tools/e2e-ingest-to-detection.mjs` now proves one link further: **ingest → alert → offense**. After the correlation alert fires, the tool waits for the alert-stitching engine (60 s cycle) to promote it into an offense — the incident an analyst actually triages — and asserts it appears. Runs **7/7, deterministically, back-to-back, with zero residue.**
+
+What building the offense stage confirmed (product behavior, documented in the tool — no product code changed):
+
+- **Offense promotion is two-tier and correct.** Critical/high alerts get an offense *immediately* (`createOffenseFromAlert`); a lone medium alert (like "Failed Login Attempt") is promoted by the periodic **stitch engine** (~30 s observed), which groups related alerts into one incident. The test waits for that path rather than assuming instant promotion.
+- **The offense check must not read the cached API.** `/api/offenses` is cached (~15–30 s TTL), so an API poll could match a *prior* run's offense and pass on the wrong row — a false green that also left the real offense uncleaned. The check now queries the DB directly, gated on a per-run `created_at` cutoff, so it is authoritative and strictly this-run. With that fix the tool's own cleanup deletes its offense every run (`offenses -1`), confirmed by zero accumulation across repeated runs.
+- **Cleanup honors the FK graph** (null `alerts.offense_id` → delete offense children → offenses → alerts → logs → key, and reset the rule cooldown), so the tool leaves the database exactly as it found it.
+
+**Verified:** `tsc` clean · gate green · e2e ingest→alert→offense **7/7 ×2 consecutive** · zero residue (offenses/alerts/logs/keys all 0 after runs).
+
+## [2.769.0] - 2026-08-03
+
+Suppression-rule and alert-dedup correctness audit. The dedup fingerprinting and the ReDoS/blind-all safety rails held; the value comparison underneath them did not.
+
+### Fixed
+
+- **A suppression rule with a numeric or boolean value silently over-suppressed, dropping the alerts it was meant to exempt** (`server/suppressionEngine.ts`). `matchCondition` compared `val` — always `String(raw)` — against `cond.value` taken straight from the `suppression_rules.conditions` **jsonb** column, so a rule authored with a number or boolean (valid JSON, and the natural way to write a `threatScore` or `isActive` condition) was compared across types. Every other operator in the switch already normalised with `String()`. Both directions inverted; measured before the fix: `notEquals 5` vs `threatScore=5` → **suppressed** (must not be), `equals 5` vs `threatScore=5` → **not suppressed** (must be), and the same for `true` vs `isActive=true`. The `notEquals` direction is the dangerous one — a rule meaning "suppress everything except threatScore 5" evaluated `"5" !== 5` → true and suppressed the threatScore-5 alerts as well, blanket over-suppression that discards real detections with no trace. That is exactly the blind-all footgun the file's own comments guard against for empty needles; the type mismatch walked straight past it. Fixed by comparing `String(val)` to `String(cond.value)`, with a `null`/`undefined` condition value treated as degenerate → never match, matching the "fail toward alerting" rule the string operators already follow.
+- **One rule with a non-string value disabled every suppression rule for the tenant** (`server/suppressionEngine.ts`). `compileCondition` called `cond.value.toLowerCase()` directly for `contains`/`notContains`/`startsWith`/`endsWith`. `.toLowerCase` is not a function on a number or boolean, so a single such rule threw inside `getSuppressionRules`' `.map()` — and that throw is caught by the surrounding `try`/`catch`, which returns `[]`. Fixed by `String(cond.value ?? "")` before lowercasing.
+
+### Tests
+
+- `tests/suppression-equals-type-coercion.test.ts` (new, 25 assertions) drives the real `shouldSuppress` over the exact measured inversions, the preserved complements, string/numeric cross-type agreement, degenerate `null`/`undefined` values, the non-throwing numeric `contains`, and the pre-existing zero-condition and empty-needle rails. Reverting the fix fails 14 assertions, 8 of them behavioural.
+- Security-regression gate grown to **1,848 assertions, 0 failures** (entry 687).
+
 ## [2.767.0] - 2026-08-03
 
 ### Verified — the end-to-end value path: an ingested attack raises an alert

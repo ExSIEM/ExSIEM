@@ -21,6 +21,11 @@ import {
   loginEvents, uebaAnomalies, soarPlaybookExecutions, tenants,
 } from "@shared/schema";
 import { eq, and, sql, lte, inArray } from "drizzle-orm";
+// ONE precedence rule for "which policy governs this tenant" — see the module
+// header. A tenant may hold several policy rows; picking whichever one Postgres
+// returned last meant the engine could enforce a policy the admin's console
+// never showed, including purging a tenant the UI reported as under legal hold.
+import { POLICY_PRECEDENCE_SQL, pickPolicyPerTenant } from "./retentionPolicyResolution";
 
 const BATCH_SIZE = 5000; // Delete in batches to avoid long locks
 
@@ -112,12 +117,12 @@ export async function purgeableTenantIds(): Promise<string[]> {
 
   const [defaultPolicy] = await db.select().from(retentionPolicies)
     .where(eq(retentionPolicies.isDefault, true))
+    .orderBy(POLICY_PRECEDENCE_SQL)
     .limit(1);
   const defaultAllowed = purgeAllowedForPolicy(defaultPolicy);
 
   const rows = await db.select().from(retentionPolicies).where(inArray(retentionPolicies.tenantId, ids));
-  const byTenant = new Map<string, any>();
-  for (const p of rows as Array<{ tenantId: string | null }>) if (p.tenantId) byTenant.set(p.tenantId, p);
+  const byTenant = pickPolicyPerTenant(rows);
 
   return ids.filter((id) => (byTenant.has(id) ? purgeAllowedForPolicy(byTenant.get(id)) : defaultAllowed));
 }
@@ -361,6 +366,7 @@ async function runRetentionEnforcement(): Promise<void> {
     // Pre-fetch default policy once (avoid redundant query per tenant)
     const [defaultPolicy] = await db.select().from(retentionPolicies)
       .where(eq(retentionPolicies.isDefault, true))
+      .orderBy(POLICY_PRECEDENCE_SQL)
       .limit(1);
     const defaultRet = resolveRetention(defaultPolicy);
 
@@ -374,10 +380,10 @@ async function runRetentionEnforcement(): Promise<void> {
       ? await db.select().from(retentionPolicies)
           .where(inArray(retentionPolicies.tenantId, tenantIds))
       : [];
-    const policyByTenant = new Map<string, typeof tenantPolicyRows[number]>();
-    for (const p of tenantPolicyRows as Array<{ tenantId: string | null }>) {
-      if (p.tenantId) policyByTenant.set(p.tenantId, p as any);
-    }
+    // Collapse to the ONE governing policy per tenant (newest wins). The old
+    // last-row-wins loop resolved to heap order, so `purgeableTenantIds` and this
+    // loop could pick different rows for the same tenant in the same cycle.
+    const policyByTenant = pickPolicyPerTenant(tenantPolicyRows as any[]);
 
     for (const tenant of allTenants) {
       const tenantPolicy = policyByTenant.get(tenant.id);
