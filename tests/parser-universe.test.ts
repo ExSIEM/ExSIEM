@@ -875,6 +875,59 @@ const covered = new Set<string>();
   if (bad.length === 0) console.log("  ✓ mimecast / proofpoint / m365-dlp keep verdict and payload; defender keeps its own");
 }
 
+// ── 2p. Web proxy: the request and the verdict must both survive ────────────
+{
+  console.log("\n=== web proxy: URL with query string, status, verdict ===");
+  // Blue Coat's default layout is POSITIONAL ELFF, and none of it was read: the URL
+  // was hunted for with a regex that cannot match, because ELFF splits it across
+  // cs-uri-scheme / cs-host / cs-uri-path / cs-uri-query. Status, method and the
+  // entire QUERY STRING — where SQLi, XSS and traversal actually appear — were
+  // dropped, and the verdict came from a keyword scan that matched "OBSERVED", a
+  // monitoring disposition, so a 403 TCP_DENIED was byte-identical to a 200.
+  // Envoy/Istio access JSON carries no vendor tag, so it fell to the generic
+  // parser. Cloudflare read ClientRequestPath, discarding the query. Apache CLF
+  // writes "-" for bytes on HEAD / 304 / 204, which the parser refused entirely.
+  const bad: string[] = [];
+  const P = (l: string) => { try { return parseLogLine(l) as any; } catch { return null; } };
+
+  const bcDeny = P('2026-03-20 08:15:22 120 203.0.113.44 jdoe - - OBSERVED "Malicious Sources/Malnets" - 403 '
+    + 'TCP_DENIED GET application/octet-stream http www.evil.com 80 /download/payload.exe id=1%27+UNION+SELECT '
+    + 'exe "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" 10.0.0.2 5120 812 -');
+  const bcOk = P('2026-03-20 08:16:00 45 10.0.0.9 jdoe - - OBSERVED "Business" - 200 '
+    + 'TCP_NC_MISS GET text/html http www.example.com 80 /index.html - html "Mozilla/5.0" 10.0.0.2 4096 900 -');
+  if (!bcDeny || !bcOk) bad.push("bluecoat: not claimed");
+  else {
+    if (bcDeny.level === bcOk.level && bcDeny.action === bcOk.action) bad.push("bluecoat: a 403 DENIED is identical to a 200");
+    if (!/UNION\+SELECT/.test(String(bcDeny.message))) bad.push("bluecoat: the query string is dropped — web-attack rules cannot match");
+    if (!/status=403/.test(String(bcDeny.message))) bad.push("bluecoat: HTTP status dropped");
+    if (!/payload\.exe/.test(String(bcDeny.message))) bad.push("bluecoat: the URL path is dropped");
+  }
+
+  const envoy = P(JSON.stringify({ start_time: "2026-07-30T10:00:00.000Z", method: "POST",
+    path: "/api/v1/login?next=%2Fadmin", response_code: 403, downstream_remote_address: "203.0.113.9:51515",
+    upstream_host: "10.0.0.5:8080", user_agent: "sqlmap/1.7.2", authority: "api.corp.com", response_flags: "-" }));
+  if (!envoy) bad.push("envoy: not claimed");
+  else {
+    if (envoy.sourceIp !== "203.0.113.9") bad.push(`envoy: no source IP (${envoy.sourceIp})`);
+    if (!/status=403/.test(String(envoy.message))) bad.push("envoy: status dropped");
+    if (!/next=%2Fadmin/.test(String(envoy.message))) bad.push("envoy: the request path/query dropped");
+  }
+
+  const cf = P(JSON.stringify({ ClientIP: "203.0.113.9", ClientRequestHost: "www.corp.com",
+    ClientRequestMethod: "GET", ClientRequestURI: "/search?q=%27+OR+1%3D1--", EdgeResponseStatus: 403,
+    EdgeStartTimestamp: 1753869600000000000, RayID: "aaa", Action: "block", Source: "waf" }));
+  if (cf && !/OR\+1%3D1/.test(String(cf.message))) bad.push("cloudflare: the query string is discarded — the reason the WAF fired");
+
+  // "-" bytes is legal CLF: HEAD, 304, 204, aborted requests.
+  const clfDash = P('203.0.113.9 - - [30/Jul/2026:10:00:00 +0000] "HEAD /admin HTTP/1.1" 304 -');
+  if (!clfDash || String(clfDash.parserUsed) === "raw") bad.push("apache CLF: a '-' bytes field is not recognised as a web log");
+  else if (clfDash.sourceIp !== "203.0.113.9") bad.push("apache CLF: client IP lost on the '-' bytes form");
+
+  ok(bad.length === 0,
+    `proxy logs keep the request, the query string and the verdict${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ bluecoat / envoy / cloudflare / apache-CLF keep request and verdict");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");
