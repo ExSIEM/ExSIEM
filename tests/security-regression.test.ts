@@ -11153,7 +11153,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and a resolution test walking raw vendor line → parser → ECS → entity");
 }
 
-// ── 687. Suppression equals/notEquals compare string to string ──────────────
+// ── 690. Suppression equals/notEquals compare string to string ──────────────
 {
   const se = stripComments(read("server/suppressionEngine.ts"));
   const raw = read("server/suppressionEngine.ts");
@@ -11241,6 +11241,37 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "outOfBoxRules: 'Command Injection in Web Request' actually requires a web request");
   ok(/\(\?!\\\\s\*=\)/.test(ob),
     "…and a shell metacharacter followed by NAME= is a key/value pair, not a chained command (sudo's '; PWD=')");
+}
+
+// ── 691. ONE retention policy governs a tenant, chosen the same way everywhere ─
+{
+  const res = read("server/retentionPolicyResolution.ts");
+  const engine = stripComments(read("server/retentionEngine.ts"));
+  const tiering = stripComments(read("server/storageTieringEngine.ts"));
+  const store = stripComments(read("server/storage.ts"));
+  const routes = stripComments(read("server/routes.ts"));
+  // retention_policies has no unique constraint on tenant_id or is_default, and
+  // POST /api/retention-policies is a plain INSERT — so several rows per tenant
+  // are legal and exactly one must govern. Heap order is not a selection rule.
+  ok(/DESC NULLS LAST/.test(res) && /export function outranksPolicy\(/.test(res)
+     && /export function pickPolicyPerTenant\(/.test(res),
+    "retentionPolicyResolution: one precedence rule — newest wins, id breaks a tie, NULLS LAST");
+  ok(!/for \(const p of .*tenantPolicyRows[\s\S]{0,120}?\.set\(p\.tenantId, p/.test(engine)
+     && !/for \(const p of _tenantPolicyRows[\s\S]{0,120}?_policyByTenant\.set/.test(tiering),
+    "…and neither engine resolves its tenant→policy map by last-row-wins any more");
+  ok(/pickPolicyPerTenant\(/.test(engine) && /pickPolicyPerTenant\(/.test(tiering),
+    "…both engines collapse the bulk fetch through the shared resolver");
+  for (const [label, src, min] of [
+    ["retentionEngine", engine, 2], ["storageTieringEngine", tiering, 2],
+    ["storage", store, 2], ["routes", routes, 1],
+  ] as const) {
+    ok((src.match(/orderBy\(POLICY_PRECEDENCE_SQL\)/g) ?? []).length >= min,
+      `${label}: every single-row retention-policy lookup is ordered by the shared precedence`);
+  }
+  ok(!/isDefault, true\)\)\s*\.limit\(1\)/.test(engine) && !/isDefault, true\)\)\s*\.limit\(1\)/.test(store),
+    "…including the platform-wide default, which has no unique constraint either");
+  ok(/purgeableTenantIds EXCLUDES the held tenant/.test(read("tests/retention-policy-precedence.test.ts")),
+    "…with a behavioural block driving the real shared purge gate against a reproduced heap inversion");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

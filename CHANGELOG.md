@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.773.0] - 2026-08-03
+
+Retention, archival and data-lifecycle audit. The legal-hold and auto-delete gates are individually correct — they were being asked about the wrong row.
+
+### Fixed
+
+- **The retention engine could purge a tenant the console showed as under LEGAL HOLD** (`server/retentionPolicyResolution.ts` new, plus `retentionEngine.ts`, `storageTieringEngine.ts`, `storage.ts`, `routes.ts`). `retention_policies` has no unique constraint on `tenant_id` (nor on `is_default`) and `POST /api/retention-policies` is a plain INSERT, so a tenant legitimately owns several policy rows and exactly one must govern. **Nine readers each picked a different one:** the storage layer took `ORDER BY created_at DESC LIMIT 1` (newest), while both engines built their tenant→policy maps with a last-row-wins loop and every other single-row read used a bare `LIMIT 1` — i.e. physical heap order, which moves under ordinary DELETE + autovacuum slot reuse. Measured on a real database, with a filler policy deleted and its space reclaimed so a newly created legal-hold policy landed in the freed low slot: `heap order -> hold-NEW, purge-OLD` but `created_at order -> purge-OLD, hold-NEW`, giving **UI/storage → hold-NEW (purgeAllowed=false)** and **retention ENGINE → purge-OLD (purgeAllowed=true)**. The admin's console read "under legal hold" while the engine was cleared to destroy that tenant's security logs, alerts, offenses, IOCs and login history — and `purgeableTenantIds()`, the one gate `retentionEngine`, `artifactLifecycle` (forensic evidence) and the frozen-object purge all route through, returned that tenant as purgeable. Fixed with a single shared precedence rule — newest wins, `id` breaks a same-instant tie, `NULLS LAST` — applied at all nine sites as SQL for the single-row reads and as an equivalent comparator for the bulk-fetch maps.
+- **Even the storage layer's own ordering was undefined on a tie** (`server/storage.ts`). `created_at` is `defaultNow()`, so policies created in one transaction share an identical timestamp and `ORDER BY created_at DESC LIMIT 1` had no defined winner. Verified: 12 policies inserted in one transaction produce exactly **one** distinct `created_at`. The `id` tiebreak makes the choice stable, and it is byte-compatible with the JS comparator for `gen_random_uuid()` ids (lowercase hex, hyphens at fixed offsets) — 12 rounds × 25 tied policies, 0 disagreements between the SQL `ORDER BY` and the comparator.
+- **`PATCH /api/tenants/:id` with `retentionDays` edited an arbitrary policy** (`server/routes.ts`). It rewrote whichever row came back first, so an admin's new window could land on a shadowed policy while the console and both engines kept using a different one — the change silently did nothing.
+
+### Tests
+
+- `tests/retention-policy-precedence.test.ts` (new, 39 assertions) reproduces the heap inversion against a real database and then drives the **real** `purgeableTenantIds()` and `getTierConfig()`, not a re-implementation; plus comparator coverage for null/unparseable timestamps, order-independence, and SQL-vs-JS agreement on a genuine same-instant tie. Reverting the four source files fails 10 assertions, one of them the behavioural purge gate.
+- Security-regression gate grown to **1,874 assertions, 0 failures** (entry 691).
+
 ## [2.771.0] - 2026-08-03
 
 ### 853 parsers could claim a line and store nothing

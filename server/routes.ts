@@ -3726,7 +3726,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
           const { retentionPolicies } = await import("@shared/schema");
           const { db: dbi } = await import("./db");
           const { eq: eqi } = await import("drizzle-orm");
-          const [existing] = await dbi.select().from(retentionPolicies).where(eqi(retentionPolicies.tenantId, id)).limit(1);
+          // Edit the policy that actually GOVERNS the tenant, not whichever row
+          // Postgres returned first. Without the ordering this could rewrite a
+          // shadowed policy while the console kept showing — and the engines kept
+          // enforcing — a different one, so the admin's new window silently did
+          // nothing.
+          const { POLICY_PRECEDENCE_SQL } = await import("./retentionPolicyResolution");
+          const [existing] = await dbi.select().from(retentionPolicies)
+            .where(eqi(retentionPolicies.tenantId, id))
+            .orderBy(POLICY_PRECEDENCE_SQL)
+            .limit(1);
           if (existing) {
             await dbi.update(retentionPolicies)
               .set({ logRetentionDays: days, offenseRetentionDays: days, iocRetentionDays: days } as any)

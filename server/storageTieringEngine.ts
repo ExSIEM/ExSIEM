@@ -33,6 +33,10 @@ import {
   type SecurityLog,
 } from "@shared/schema";
 import { eq, and, sql, lte, gte, lt, inArray } from "drizzle-orm";
+// Shared "which policy governs this tenant" precedence — the tiering engine and
+// the retention engine must agree on the row, or one can archive/purge under a
+// policy the other (and the UI) never saw. See retentionPolicyResolution.ts.
+import { POLICY_PRECEDENCE_SQL, pickPolicyPerTenant } from "./retentionPolicyResolution";
 import { createGzip } from "zlib";
 import { pipeline } from "stream/promises";
 import { Readable } from "stream";
@@ -891,6 +895,7 @@ export async function getTierConfig(tenantId: string, defaultPolicy?: any, prelo
   const policy = preloadedPolicy
     ?? (await db.select().from(retentionPolicies)
           .where(eq(retentionPolicies.tenantId, tenantId))
+          .orderBy(POLICY_PRECEDENCE_SQL)
           .limit(1))[0];
 
   const effective = policy ?? defaultPolicy;
@@ -972,6 +977,7 @@ async function _runTieringCycleInner(): Promise<void> {
   // Pre-fetch default policy once instead of once per tenant
   const [_defaultTierPolicy] = await db.select().from(retentionPolicies)
     .where(eq(retentionPolicies.isDefault, true))
+    .orderBy(POLICY_PRECEDENCE_SQL)
     .limit(1).catch(() => [undefined]);
 
   // Pre-fetch every tenant-specific policy in one query — was a per-
@@ -983,10 +989,7 @@ async function _runTieringCycleInner(): Promise<void> {
         .where(inArray(retentionPolicies.tenantId, _tenantIds))
         .catch(() => [])
     : [];
-  const _policyByTenant = new Map<string, any>();
-  for (const p of _tenantPolicyRows as Array<{ tenantId: string | null }>) {
-    if (p.tenantId) _policyByTenant.set(p.tenantId, p);
-  }
+  const _policyByTenant = pickPolicyPerTenant(_tenantPolicyRows as any[]);
 
   for (const tenant of allTenants) {
     try {

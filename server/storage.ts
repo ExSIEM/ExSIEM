@@ -178,6 +178,9 @@ import {
   type VulnerabilityFinding, type InsertVulnerabilityFinding, vulnerabilityFindings
 } from "@shared/schema";
 import { db, pool, copyPool, isConnectionError } from "./db";
+// Shared retention-policy precedence, so this reader and the retention/tiering
+// engines can never resolve a tenant to different policy rows.
+import { POLICY_PRECEDENCE_SQL } from "./retentionPolicyResolution";
 import { eq, desc, asc, and, or, sql, gt, gte, lt, lte, count, ilike, isNull, ne, inArray } from "drizzle-orm";
 import { randomUUID, createHash, randomBytes } from "crypto";
 import bcrypt from "bcrypt";
@@ -2443,17 +2446,24 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getRetentionPolicyForTenant(tenantId: string): Promise<RetentionPolicy | undefined> {
+    // Shared precedence (newest wins, id breaks a same-instant tie, NULLS LAST).
+    // `created_at DESC` alone is non-deterministic when two policies are created
+    // in one transaction — `defaultNow()` gives them the identical timestamp —
+    // and the engines resolved the tie differently from this reader.
     const [result] = await db.select().from(retentionPolicies)
       .where(eq(retentionPolicies.tenantId, tenantId))
-      .orderBy(desc(retentionPolicies.createdAt))
+      .orderBy(POLICY_PRECEDENCE_SQL)
       .limit(1);
     if (result) return result;
     return this.getDefaultRetentionPolicy();
   }
 
   async getDefaultRetentionPolicy(): Promise<RetentionPolicy | undefined> {
+    // `is_default` has no unique constraint either — order so the platform-wide
+    // fallback is the same row for every reader instead of heap order.
     const [result] = await db.select().from(retentionPolicies)
       .where(eq(retentionPolicies.isDefault, true))
+      .orderBy(POLICY_PRECEDENCE_SQL)
       .limit(1);
     return result;
   }
