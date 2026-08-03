@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.767.0] - 2026-08-03
+
+### Verified — the end-to-end value path: an ingested attack raises an alert
+
+New **`tools/e2e-ingest-to-detection.mjs`** drives the one flow that *is* the product, against the running server, through the exact surfaces a real deployment uses: mint a `write:logs` API key → POST a Windows 4625 brute-force burst to `/api/logs/ingest` with it → poll until the correlation engine raises the "Failed Login Attempt" (T1110) detection → clean up (events, alert, key). A green run proves ingest auth, the log gate, persistence, the correlation prefilter+match, and alert promotion are all wired together — not just that each unit passes its own fixture. **Runs 6/6, deterministically, three times back-to-back.**
+
+Building it surfaced three things worth recording (all **correct product behavior** the naive test was fighting — no product code changed):
+
+- **`/api/logs/ingest` returns HTTP 200 with `{accepted, rejected}` even when the gate drops every event.** The first cut trusted the HTTP status and reported a fully-dropped burst as success. The test now counts the response's `accepted` field. (A genuine sharp edge for integrators — documented in the tool.)
+- **The log gate dedups identical message text for 60 s** (correct noise suppression). Reusing fixed account names across rapid re-runs collapsed the burst; the test now embeds a per-run tag in each event.
+- **An ungrouped `threshold:1` rule has a global per-window cooldown** (`fireIfThresholdMet`'s `last_triggered` gate) — the "Failed Login Attempt" rule fires at most once per 5 minutes globally, which is defensible storm control for a coarse ungrouped detector. The test resets `last_triggered` at setup for isolation, exactly as it deletes prior-run alerts.
+
+The tool cleans up after itself (events, alert, key) so it leaves no residue — the tenant-leak lesson applied.
+
+**Verified:** `tsc` clean · gate green · e2e ingest→detection **6/6 ×3 consecutive** · no probe residue.
+
 ## [2.766.0] - 2026-08-03
 
 ### Seventeen parser gates claimed a vendor on a universal field name alone
