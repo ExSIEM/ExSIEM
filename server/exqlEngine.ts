@@ -1308,7 +1308,20 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     }
   }
   // Text operators: field contains value, field starts_with value, etc.
-  const kvTextMatches = baseSegment.matchAll(/(\w+)\s+(contains|not_contains|starts_with|startswith|ends_with|endswith|in|not_in)\s+(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/gi);
+  //
+  // `regex` / `not_regex` MUST be in this alternation. buildCondition fully
+  // implements both (including the ReDoS shape gate), and the `search` pipe at
+  // the bottom of this file accepts `regex` — but this, the main filter parser,
+  // omitted them. A query like `message regex "administrator"` therefore matched
+  // no operator here, produced NO filter at all, and fell through to an
+  // unfiltered scan: the query returned every row in the tenant. Measured on a
+  // 22-row tenant where 20 rows matched: `message contains "administrator"` → 20
+  // (correct), `message regex "administrator"` → 22, and — the dangerous case —
+  // `message regex "zzz-no-match-zzz"` → 22 rather than 0. A filter that
+  // silently does not filter is worse than one that errors: an analyst narrowing
+  // to a suspicious pattern gets back the whole haystack with no signal that
+  // their expression was ignored.
+  const kvTextMatches = baseSegment.matchAll(/(\w+)\s+(contains|not_contains|starts_with|startswith|ends_with|endswith|not_regex|regex|in|not_in)\s+(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/gi);
   for (const m of kvTextMatches) {
     const field = m[1].toLowerCase();
     if (KV_ALLOWED_FIELDS.has(field)) {

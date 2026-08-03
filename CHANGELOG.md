@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.765.0] - 2026-08-01
+
+Query/search injection and input-validation audit of ExQL and the search paths. The injection defences held; a correctness defect in the same code did not.
+
+### Fixed
+
+- **ExQL's `regex` operator silently returned every row instead of filtering** (`server/exqlEngine.ts`). The main filter parser's text-operator alternation omitted `regex` and `not_regex`. `buildCondition()` fully implements both — including the ReDoS shape gate and its fail-closed `1=0` — and the `search` pipe elsewhere accepts `regex`, so the operator looks supported end to end. But `message regex "…"` matched no operator in that parser, produced **no filter at all**, and fell through to an unfiltered scan. Measured live on a 22-row tenant where 20 rows matched: `message contains "administrator"` → 20 (correct), `message regex "administrator"` → **22**, and the dangerous case `message regex "zzz-no-match-zzz"` → **22 rather than 0**. A pattern matching nothing returned everything. A filter that silently does not filter is worse than one that errors — an analyst narrowing a hunt gets the whole haystack back with no signal their expression was ignored. Fixed by adding `not_regex|regex` to the alternation (longer alternative first so `not_regex` is not partially consumed); `buildCondition` is unchanged. Verified live: `regex "administrator"` → 20, `regex "zzz-no-match"` → 0, `regex "a{5,}X"` → 1, `regex "(a+)+X"` → 0 (ReDoS shape gated), `not_regex "administrator"` → 2, with `contains` and `*` unchanged.
+
+### Verified, not changed
+
+ExQL's injection defences hold: a `DROP TABLE` / `UNION SELECT` payload is rejected with 400, a JSONB-path breakout attempt yields 0 rows via the explicit `/^[a-zA-Z0-9_,]+$/` allowlist applied before `sql.raw`, and `security_logs` was intact after the sweep. `safeField()` is a strict allowlist with a safe fallback for identifiers (which cannot be parameterised), and runaway queries are bounded by a 30s `statement_timeout`.
+
+### Added
+
+- `tests/exql-regex-operator-filters.test.ts` — 21 assertions; 3 fail on revert.
+
 ## [2.764.0] - 2026-08-03
 
 ### Cloud audit, NDR and Exchange kept the actor but lost the object — and with this, all 58 audit findings are closed
