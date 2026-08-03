@@ -1190,6 +1190,78 @@ const covered = new Set<string>();
   if (bad.length === 0) console.log("  ✓ gitlab(log+REST) / box / sharepoint / onedrive keep the object and the change");
 }
 
+// ── 2t. Falco: the workload, the actor and the far end of the connection ────
+{
+  console.log("\n=== container runtime: which workload, whose identity, where it dialled ===");
+  // Falco's k8saudit plugin is the primary Kubernetes runtime detection source,
+  // and its actor lives under ka.* — none of which was read, so "Create
+  // Privileged Pod" stored as "a privileged pod was created somewhere by
+  // someone": no identity to pivot to, no namespace to scope. On the syscall
+  // side `hostname` was set to the CONTAINER name, so asset correlation and
+  // UEBA bound the alert to a host that does not exist, while container.id,
+  // pod and namespace — what you need to answer "which workload" and to
+  // contain it — were absent. And fd.rip, the REMOTE endpoint, was written
+  // into sourceIp: an outbound connection reported the C2 address as its
+  // source, and destinationIp, which threat-intel enrichment and egress
+  // correlation key on, was never populated at all.
+  const bad: string[] = [];
+  const P = (o: any) => { try { return parseLogLine(JSON.stringify(o)) as any; } catch { return null; } };
+
+  const kaudit = P({ rule: "Create Privileged Pod", priority: "Critical",
+    time: "2026-08-03T14:14:00.000000000Z", source: "k8s_audit", hostname: "falco-7xk2m",
+    output: "14:14:00.000000000: Critical Pod started with privileged container",
+    tags: ["T1610", "container", "mitre_privilege_escalation"],
+    output_fields: { "ka.auth.decision": "allow", "ka.response.code": 201, "ka.target.name": "bad-pod",
+      "ka.target.namespace": "production", "ka.target.resource": "pods", "ka.verb": "create",
+      "ka.user.name": "system:serviceaccount:kube-system:attacker", "jevt.time": "14:14:00.000000000" } });
+  if (!kaudit) bad.push("falco k8s_audit: not claimed");
+  else {
+    if (!kaudit.user) bad.push("falco k8s_audit: no actor — the alert cannot be pivoted to an identity");
+    if (!/production/.test(String(kaudit.message))) bad.push("falco k8s_audit: no namespace — the alert cannot be scoped");
+    if (kaudit.fields?.namespace !== "production") bad.push(`falco k8s_audit: namespace not in fields (${kaudit.fields?.namespace})`);
+    if (kaudit.fields?.podName !== "bad-pod") bad.push("falco k8s_audit: the target pod is dropped");
+  }
+
+  const escape = P({ rule: "Namespace escape nsenter", priority: "Critical",
+    time: "2026-08-03T14:30:00.000000000Z", source: "syscall", hostname: "ip-10-42-7-19.ec2.internal",
+    output: "14:30:00.000000000: Critical Namespace escape via nsenter", tags: ["T1611"],
+    output_fields: { "container.id": "c1d2e3f40506", "container.name": "payments",
+      "k8s.ns.name": "finance", "k8s.pod.name": "payments-7c9d-abc",
+      "proc.cmdline": "nsenter -t 1 -m -u -i -n /bin/bash", "proc.name": "nsenter",
+      "user.name": "root", "user.uid": 0 } });
+  if (!escape) bad.push("falco syscall: not claimed");
+  else {
+    if (escape.hostname !== "ip-10-42-7-19.ec2.internal")
+      bad.push(`falco: hostname is the container, not the node (${escape.hostname}) — per-node baselining is wrong`);
+    if (escape.fields?.containerId !== "c1d2e3f40506") bad.push("falco: container id dropped — the workload cannot be contained");
+    if (escape.fields?.namespace !== "finance" || escape.fields?.podName !== "payments-7c9d-abc")
+      bad.push("falco: pod/namespace dropped");
+    if (!/nsenter -t 1/.test(String(escape.fields?.commandLine)))
+      bad.push("falco: the command line an escape rule keys on is not in fields.commandLine");
+  }
+
+  const outbound = P({ rule: "Unexpected outbound connection destination", priority: "Warning",
+    time: "2026-08-03T14:12:09.410221000Z", source: "syscall", hostname: "ip-10-42-7-19.ec2.internal",
+    output: "14:12:09.410221000: Warning Unexpected outbound connection destination",
+    output_fields: { "container.id": "c1d2e3f40506", "container.name": "api", "evt.type": "connect",
+      "fd.lport": 44122, "fd.proto": "tcp", "fd.rip": "45.77.12.9", "fd.rport": 443,
+      "fd.sip": "10.42.9.5", "fd.type": "ipv4", "k8s.ns.name": "default", "k8s.pod.name": "api-1",
+      "proc.name": "curl", "user.name": "root" } });
+  if (!outbound) bad.push("falco outbound: not claimed");
+  else {
+    if (outbound.destinationIp !== "45.77.12.9")
+      bad.push(`falco outbound: the remote endpoint never reaches destinationIp (${outbound.destinationIp}) — no IOC match can fire`);
+    if (outbound.sourceIp === "45.77.12.9")
+      bad.push("falco outbound: the C2 address is stored as the SOURCE of the event");
+    if (outbound.sourceIp !== "10.42.9.5") bad.push(`falco outbound: the container's own address is lost (${outbound.sourceIp})`);
+    if (outbound.port !== 443) bad.push(`falco outbound: the remote port is dropped (${outbound.port})`);
+  }
+
+  ok(bad.length === 0,
+    `Falco alerts name the workload, the actor and the far end${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ falco k8s_audit actor / node vs container / outbound destination all resolved");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");

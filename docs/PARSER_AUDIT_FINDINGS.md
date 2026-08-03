@@ -329,18 +329,18 @@ param.user="backupsvc" -> {"parserUsed":"mongodb","source":"mongodb","level":"wa
 - **Should be claimed by:** parseProofpointTAPJson (server/logParsers.ts:47157) — its recursive call needs to bypass the top-level threatType/classification gate
 - **Observed:** `parseLogLine → {"p":"json","lvl":"info","cat":"application","ts":"2026-07-30T22:00:00.000Z","msg":"{\"queryEndTime\":\"2026-07-30T22:00:00Z\",\"messagesBlocked\":[{\"GUID\":..."} — no user, no action, no sourceIp, category "application".`
 
-### [container-k8s] Falco k8s_audit-plugin alerts lose the actor entirely: ka.user.name / ka.target.namespace are never read, and parseSysdigSecure (which does read them) is unreachable
+### [container-k8s] ~~Falco k8s_audit-plugin alerts lose the actor entirely: ka.user.name / ka.target.namespace are never read, and parseSysdigSecure (which does read them) is unreachable~~  **[FIXED]**
 
 - **Impact:** Falco's k8saudit ruleset (Create Privileged Pod, Attach/Exec Pod, Create HostNetwork Pod, K8s Secret Get Successfully, ClusterRole With Wildcard Created) is the primary k8s runtime detection source. Every one of those alerts is stored with no actor and no namespace — you get 'a privileged pod was created somewhere by someone'. The alert cannot be pivoted to an identity, joined to the audit trail, or scoped to a namespace.
 - **Should be claimed by:** parseSysdigSecure (defined 50629, dispatched 57748) — reads ka.user.name / ka.source_ip
 - **Observed:** `parseLogLine -> {"source":"falco","level":"error","category":"container_security","message":"[Create Privileged Pod] 14:14:00.000000000: Critical Pod started with privileged container","parserUsed":"falco","fields":{"mitreTechniqueId":"T1610"}} — no `user`, no `hostname`, no namespace, no pod name. output_fields was deliberately placed FIRST so the whole block sits inside the 500-char rawLine wind`
 
-### [container-k8s] Falco: `hostname` is set to the container name (node identity discarded), and container.id / k8s.ns.name / k8s.pod.name / proc.cmdline are never surfaced
+### [container-k8s] ~~Falco: `hostname` is set to the container name (node identity discarded), and container.id / k8s.ns.name / k8s.pod.name / proc.cmdline are never surfaced~~  **[FIXED]**
 
 - **Impact:** Asset correlation and UEBA bind Falco alerts to a host named after a container, so per-node baselining and host-based joins are wrong. Container id, pod and namespace — the three identifiers needed to answer 'which workload' and to contain it — are absent from every Falco alert, and the command line (the field a shell/escape rule keys on) is only present by accident of JSON key ordering.
 - **Observed:** `parseLogLine -> {"source":"falco","level":"error","message":"[Namespace escape nsenter] 14:30:00.000000000: Critical Namespace escape via nsenter","user":"root","hostname":"payments","parserUsed":"falco","fields":{"commandLine":"nsenter -t 1 -m -u -i -n /bin/bash","mitreTechniqueId":"T1611"}}. `hostname` is "payments" (output_fields["container.name"]) while the real node `ip-10-42-7-19.ec2.interna`
 
-### [container-k8s] Falco: the remote endpoint of an outbound connection (fd.sip / fd.rip) is never mapped to destinationIp
+### [container-k8s] ~~Falco: the remote endpoint of an outbound connection (fd.sip / fd.rip) is never mapped to destinationIp~~  **[FIXED]**
 
 - **Impact:** Falco's C2 / unexpected-outbound-connection rules are the container network-detection workhorse, and threat-intel enrichment plus egress-blocklist correlation key on destinationIp. With destinationIp never populated, no IOC match, no egress rule and no destination-based hunting query can fire on a Falco alert.
 - **Observed:** `parseLogLine -> {"source":"falco","level":"warn","message":"[Unexpected outbound connection destination] 14:12:09.410221000: Warning Unexpected outbound connection destination (connection=10.42.9.5:44122->45.77.12.9:443 lport=44122 rport=443 fd_type=ipv4 fd_proto=tcp evt_type=connect user=root process=curl container_id=c1d2e3f40506 container_name=api k8","sourceIp":"10.42.9.5","user":"root","hostn`

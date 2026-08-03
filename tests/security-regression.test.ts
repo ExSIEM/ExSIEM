@@ -10740,6 +10740,31 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block that also proves a non-SharePoint unified-audit record still routes to office365");
 }
 
+// ── 680. Falco alerts must identify the workload and the far end ────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // Falco's k8saudit plugin names its actor under ka.*, and none of it was read.
+  ok(/const kaUser = fields\["ka\.user\.name"\];/.test(lp)
+     && /fields\["ka\.target\.namespace"\]/.test(lp),
+    "logParsers falco: the k8saudit actor and target namespace are read");
+  ok(/could not be pivoted to an identity/.test(raw),
+    "…so the primary Kubernetes runtime detection source is attributable");
+  // hostname was the container name, which is not a host.
+  ok(/hostname: fields\["k8s\.node\.name"\] \|\| obj\.hostname \|\| containerName,/.test(lp),
+    "logParsers falco: hostname is the NODE, not the container — per-node baselining and host joins are correct");
+  ok(/containerId: String\(containerId\)/.test(lp) && /podName: String\(pod\)/.test(lp),
+    "…and container id, pod and namespace are surfaced so the workload can be identified and contained");
+  // fd.rip is the REMOTE endpoint; writing it to sourceIp inverts the connection.
+  ok(/const isOutbound = \/connect\/i\.test\(String\(fields\["evt\.type"\] \?\? ""\)\);/.test(lp)
+     && /destinationIp: safeIp\(isOutbound \? remoteIp : undefined\)/.test(lp),
+    "logParsers falco: an outbound connection's remote endpoint reaches destinationIp, not sourceIp");
+  ok(/a hunt for "who talked to\s+\/\/ this IP" found nothing/.test(raw),
+    "…so threat-intel enrichment and egress correlation can key on the destination");
+  ok(/falco k8s_audit actor \/ node vs container \/ outbound destination all resolved/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block asserting the container's own address is still recorded as the source");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

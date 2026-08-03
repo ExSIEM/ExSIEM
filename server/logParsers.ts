@@ -53408,15 +53408,66 @@ function parseFalcoJson(obj: any): NormalizedLog | null {
   if (!obj?.rule || !obj?.priority || !obj?.output) return null;
   if (!obj?.output_fields && !obj?.time) return null;
   const fields = obj.output_fields || {};
+  // Falco's k8saudit plugin — the primary Kubernetes runtime detection source
+  // (Create Privileged Pod, Attach/Exec Pod, K8s Secret Get, ClusterRole With
+  // Wildcard Created) — names its actor under `ka.*`, and none of it was read.
+  // Every one of those alerts was stored as "a privileged pod was created
+  // somewhere by someone": it could not be pivoted to an identity, joined to
+  // the audit trail, or scoped to a namespace.
+  const kaUser = fields["ka.user.name"];
+  const ns = fields["k8s.ns.name"] ?? fields["ka.target.namespace"];
+  const pod = fields["k8s.pod.name"] ?? (fields["ka.target.resource"] === "pods" ? fields["ka.target.name"] : undefined);
+  const containerName = fields["container.name"];
+  const containerId = fields["container.id"];
+  const cmdline = fields["proc.cmdline"];
+  const procName = fields["proc.name"];
+  // fd.sip is the LOCAL socket address and fd.rip/fd.sip's peer is the REMOTE
+  // one. Reading fd.rip into sourceIp inverted an outbound connection: the C2
+  // address was stored as the source of the event, so a hunt for "who talked to
+  // this IP" found nothing and the container's own address was never recorded.
+  // Falco's C2 / unexpected-outbound rules are the container network-detection
+  // workhorse, and threat-intel enrichment and egress correlation key on
+  // destinationIp — which was never populated at all.
+  const isOutbound = /connect/i.test(String(fields["evt.type"] ?? ""));
+  const localIp = fields["fd.sip"] ?? fields["fd.cip"];
+  const remoteIp = fields["fd.rip"] ?? fields["fd.sip"];
   return {
     timestamp: obj.time ? new Date(obj.time) : new Date(),
     source: "falco",
     level: normalizeLevel(obj.priority),
     category: "container_security",
-    message: `[${obj.rule}] ${(obj.output || "").substring(0, 250)}`,
-    sourceIp: safeIp(fields["fd.cip"] || fields["fd.rip"]),
-    user: safeUser(fields["user.name"] || fields["proc.loginname"]),
-    hostname: fields["k8s.node.name"] || fields["container.name"],
+    message: [`[${obj.rule}] ${(obj.output || "").substring(0, 250)}`,
+              kaUser ? `actor=${kaUser}` : "",
+              ns ? `ns=${ns}` : "",
+              pod ? `pod=${pod}` : "",
+              containerName ? `container=${containerName}` : "",
+              fields["ka.verb"] ? `verb=${fields["ka.verb"]}` : "",
+              fields["ka.target.resource"] ? `resource=${fields["ka.target.resource"]}` : "",
+              cmdline ? `cmdline=${String(cmdline).slice(0, 300)}` : ""].filter(Boolean).join(" ").substring(0, 600),
+    sourceIp: safeIp(isOutbound ? localIp : (fields["fd.cip"] ?? fields["ka.source_ip"] ?? localIp)),
+    destinationIp: safeIp(isOutbound ? remoteIp : undefined),
+    port: safePort(isOutbound ? fields["fd.rport"] : undefined),
+    protocol: safeProto(fields["fd.proto"]),
+    // The k8saudit actor is an identity as much as a syscall user is; without it
+    // the highest-value k8s alerts had no principal at all.
+    user: safeUser(fields["user.name"] || fields["proc.loginname"] || kaUser),
+    // hostname was set to the CONTAINER name, so asset correlation and UEBA bound
+    // the alert to a host that does not exist and per-node baselining was wrong.
+    // The node is k8s.node.name, or the envelope hostname the Falco agent stamps.
+    hostname: fields["k8s.node.name"] || obj.hostname || containerName,
+    fields: {
+      ...(cmdline ? { commandLine: String(cmdline).slice(0, 500) } : {}),
+      ...(procName ? { processName: String(procName).slice(0, 300) } : {}),
+      ...(containerId ? { containerId: String(containerId).slice(0, 128) } : {}),
+      ...(containerName ? { containerName: String(containerName).slice(0, 128) } : {}),
+      ...(ns ? { namespace: String(ns).slice(0, 128) } : {}),
+      ...(pod ? { podName: String(pod).slice(0, 253) } : {}),
+      ...(kaUser ? { targetUser: String(kaUser).slice(0, 128) } : {}),
+      ...(Array.isArray(obj.tags)
+        ? ((t: any) => (t ? { mitreTechniqueId: String(t) } : {}))(
+            obj.tags.find((x: any) => /^T\d{4}(?:\.\d{3})?$/.test(String(x))))
+        : {}) as Record<string, string>,
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "falco",
   };
