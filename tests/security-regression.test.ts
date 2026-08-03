@@ -11203,6 +11203,46 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the reason is recorded so the natural nested spelling is not reintroduced");
 }
 
+// ── 689. A built-in rule rename must not orphan the old definition ──────────
+{
+  // The out-of-box seeder identifies a rule by NAME — that is how it decides what
+  // a tenant is missing and how the upgrade refresh finds the row to repair. A
+  // rename in source therefore left EVERY existing install running BOTH the old
+  // broken definition (now unreachable by the refresh, forever) and the repaired
+  // one. Observed live while fixing "SSH Brute Force Attack", a threshold-1 rule
+  // that paged HIGH on one mistyped password.
+  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  ok(/export const RETIRED_RULE_NAMES: Record<string, string \| null>/.test(ob),
+    "outOfBoxRules: renames/withdrawals are declared (a rename cannot be inferred from a diff)");
+  const idxRetire = ob.indexOf("const retirements = Object.entries(RETIRED_RULE_NAMES)");
+  const idxSnapshot = ob.indexOf("const existingByTenant = new Map<string, Set<string>>()");
+  ok(idxRetire > 0 && idxSnapshot > idxRetire,
+    "…applied BEFORE the existing-names snapshot, so the new name is not inserted a second time");
+  ok(/SET name = \$\{newName\}, updated_at = o\.created_at/.test(ob),
+    "…renaming IN PLACE, so the row id survives and alerts already linked to it resolve");
+  ok(/EXTRACT\(EPOCH FROM \(COALESCE\(updated_at, created_at\) - created_at\)\) <= 2/.test(ob),
+    "…and a customer-tuned row is never renamed or deleted out from under them");
+
+  // Two libraries seed the same table and neither can see the other's names.
+  const cd = stripComments(read("server/cloudDetectionRules.ts"));
+  ok(/name = \$\{rule\.name\}/.test(cd) && /OR name IS DISTINCT FROM \$\{rule\.name\}/.test(cd),
+    "cloudDetectionRules: the refresh carries the name, so a rename reaches existing installs");
+  ok(/Rule names are unique across every seeded library/.test(read("tests/rule-library-collision.test.ts")),
+    "…with a gate proving no name is defined in both libraries");
+
+  // A rule whose name claims an outcome must test for that outcome. PutBucketAcl
+  // is the API call for opening AND closing a bucket, so matching the call alone
+  // fired a CRITICAL "S3 Bucket Made Public" on the remediation that made it private.
+  ok(/AllUsers\|AuthenticatedUsers/.test(cd),
+    "…and the S3 rule requires a PUBLIC grantee, so tightening a bucket cannot raise it");
+
+  // Two measured criticals on routine traffic, both fixed.
+  ok(/\\bHTTP\/\[0-9\]/.test(ob),
+    "outOfBoxRules: 'Command Injection in Web Request' actually requires a web request");
+  ok(/\(\?!\\\\s\*=\)/.test(ob),
+    "…and a shell metacharacter followed by NAME= is a key/value pair, not a chained command (sudo's '; PWD=')");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

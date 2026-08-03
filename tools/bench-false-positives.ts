@@ -125,7 +125,7 @@ async function main(): Promise<void> {
   interface Tally { clean: number; fp: number; cand: number }
   const perTemplate = new Map<string, Tally>();
   const ruleHits = new Map<string, { count: number; templates: Set<string>; threshold: number; severity: string }>();
-  const policyHits = new Map<string, { count: number; templates: Set<string> }>();
+  const policyHits = new Map<string, { count: number; templates: Set<string>; severity: string }>();
 
   let cleanEvents = 0, cleanFpEvents = 0, cleanCandidateEvents = 0;
   let policyEvents = 0, policyAlertEvents = 0;
@@ -158,7 +158,7 @@ async function main(): Promise<void> {
         const isAlert = m.threshold <= 1;   // single-event rule → this IS an alert
         if (tpl.bucket === "policy") {
           if (isAlert) {
-            const e = policyHits.get(m.name) ?? { count: 0, templates: new Set<string>() };
+            const e = policyHits.get(m.name) ?? { count: 0, templates: new Set<string>(), severity: m.severity };
             e.count++; e.templates.add(tpl.id); policyHits.set(m.name, e);
           }
           continue;
@@ -198,6 +198,27 @@ async function main(): Promise<void> {
   console.log(`    events                 : ${policyEvents.toLocaleString()}`);
   console.log(`    events that ALERTED    : ${policyAlertEvents.toLocaleString()}` +
     (policyEvents ? `   (${((policyAlertEvents / policyEvents) * 100).toFixed(1)}%)` : ""));
+
+  // SEVERITY CALIBRATION. Whether routine admin activity alerts at all is a
+  // tuning choice; the SEVERITY it alerts at is not. "critical" means drop
+  // everything and respond now. A planned service restart, an HR-provisioned
+  // account, or one mistyped password is never that, whatever an org's appetite
+  // for reviewing it — so a critical rule firing here is a miscalibration by the
+  // rule's own reckoning, not a difference of opinion about the corpus.
+  if (policyHits.size > 0) {
+    const rank = (x: string) => (x === "critical" ? 0 : x === "high" ? 1 : x === "medium" ? 2 : 3);
+    const rows = [...policyHits.entries()].sort(
+      (a, b) => rank(a[1].severity) - rank(b[1].severity) || b[1].count - a[1].count);
+    const crit = rows.filter(([, e]) => e.severity === "critical");
+    console.log(`    rules alerting here    : ${rows.length}` +
+      (crit.length ? `   (${crit.length} at CRITICAL — see below)` : "   (none at critical)"));
+    console.log("  RULES FIRING ON ROUTINE ADMIN ACTIVITY  (severity is the tuning task)");
+    for (const [name, e] of rows.slice(0, 20)) {
+      console.log(`    ${String(e.count).padStart(6)}  [${e.severity}] ${name}`);
+      console.log(`            fires on: ${[...e.templates].slice(0, 5).join(", ")}`);
+    }
+    if (rows.length > 20) console.log(`    … and ${rows.length - 20} more rule(s)`);
+  }
 
   if (ruleHits.size > 0) {
     console.log("───────────────────────────────────────────────────────────────");

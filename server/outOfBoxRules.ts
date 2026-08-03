@@ -1222,7 +1222,20 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Potential command injection payload detected in web application request",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(;\\s*(ls|cat|whoami|id|pwd|uname|echo|curl|wget|bash|sh|cmd)|\\|\\s*(ls|cat|whoami|id)|&&\\s*(ls|cat|whoami|id)|`.*whoami|\\$\\(.*whoami)" },
+      // The rule is named "in Web Request" but had NOTHING requiring a web
+      // request, so it ran against every log on the box. Combined with the
+      // shell-metacharacter pattern below that made it fire a CRITICAL on
+      // ordinary sudo, which formats as
+      //   sudo: user : TTY=pts/0 ; PWD=/home/user ; USER=root ; COMMAND=…
+      // — "; PWD=" matched `;\s*pwd`, case-insensitively. Every sudo line on
+      // every Linux host in the estate, 100/100 measured by
+      // tools/bench-false-positives.ts, at the highest severity the product has.
+      { field: "message", operator: "regex", value: "(?i)(\\bHTTP/[0-9]|\\b(GET|POST|PUT|PATCH|DELETE|HEAD)\\s+/|\\brequest_uri\\b|\\bcs-uri\\b|\\buser[-_]agent\\b|\\bquery_string\\b|\\?[a-z0-9_]{1,32}=)" },
+      // `(?!\s*=)` after each token: a shell metacharacter followed by NAME= is a
+      // key/value pair (sudo's "; PWD=", "; ID=", syslog KV), not a chained
+      // command. An injected command is followed by an argument or a delimiter,
+      // never by an equals sign.
+      { field: "message", operator: "regex", value: "(?i)(;\\s*(ls|cat|whoami|id|pwd|uname|echo|curl|wget|bash|sh|cmd)\\b(?!\\s*=)|\\|\\s*(ls|cat|whoami|id)\\b(?!\\s*=)|&&\\s*(ls|cat|whoami|id)\\b(?!\\s*=)|`[^`\\n]{0,80}whoami|\\$\\([^)\\n]{0,80}whoami)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -27936,17 +27949,29 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
 
   // ── Batch 124 – Linux auth.log Advanced ──────────────────────────────────
   {
-    name: "SSH Brute Force Attack",
-    description: "Detects repeated SSH authentication failures indicating a brute force attack.",
-    ruleType: "pattern_match",
+    name: "SSH User Enumeration - Repeated Logins for Nonexistent Accounts",
+    description: "One source repeatedly authenticating as accounts that do not exist on the host — the username-discovery sweep that precedes a targeted password attack.",
+    ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Failed password.*invalid user|sshd.*Failed password.*from|Failed password for.*from.*ssh2|SSH.*brute.*force|Failed.*password.*for.*invalid)" },
+      // Was "SSH Brute Force Attack" matching `sshd.*Failed password.*from` at
+      // THRESHOLD 1 — so a single mistyped password raised a HIGH alert named
+      // "Brute Force", the exact event whose whole meaning is volume (100/100 on
+      // the benign one-typo template). It was also strictly redundant: "Brute
+      // Force - 5 Failed Logins in 5 Minutes" and its 20-in-10 sibling already
+      // count sshd failures grouped by source IP.
+      //
+      // Retargeted to the thing those generic rules do NOT distinguish: failures
+      // against accounts that DO NOT EXIST. A typo is a failure for a real user;
+      // a sweep of invalid users is enumeration, and sshd says so explicitly.
+      { field: "message", operator: "regex", value: "(?i)(failed password for invalid user|invalid user \\S+ from|illegal user \\S+ from|input_userauth_request: invalid user)" },
     ],
-    ruleLogic: { threshold: 1 },
+    // A stray invalid-user line happens (a decommissioned account in someone's
+    // ~/.ssh/config). Ten from one source in five minutes is a scan.
+    ruleLogic: { threshold: 10, groupBy: "sourceIp" },
     timeWindowMinutes: 5,
     outputSeverity: "high",
     outputCategory: "Authentication",
-    alertTitle: "SSH Brute Force Attack Detected",
+    alertTitle: "SSH User Enumeration From One Source",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1110.001"],
   },
@@ -28707,6 +28732,32 @@ function unionRegexValues(values: string[]): string {
   return `(?i)${branches.join("|")}`;
 }
 
+// ── Retired / renamed built-in rules ────────────────────────────────────────
+// The out-of-box seeder identifies a rule by its NAME: that is how it decides
+// what a tenant is missing, and how the upgrade refresh finds the row to bring
+// up to current logic. So renaming a built-in rule in source silently ORPHANS
+// the old row — the refresh can no longer match it, the insert step sees the new
+// name as missing, and every existing install ends up running BOTH: the old,
+// broken definition forever, plus the repaired one beside it. Retiring a rule
+// outright is the same story without the second half.
+//
+// A rename cannot be inferred (two rules differing in name and conditions are
+// indistinguishable from one rule that changed), so it is declared here.
+//
+//   "old name": "new name"   → rename in place, preserving the row id so alerts
+//                              already linked to it keep resolving
+//   "old name": null         → the rule is withdrawn; delete the row
+//
+// Customer-tuned rows are never touched (same untouched-since-creation rule the
+// refresh uses), so a rule someone has edited keeps its own name and logic.
+export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // Fired a HIGH alert named "Brute Force" on ONE mistyped password (threshold 1),
+  // while "Brute Force - 5 Failed Logins in 5 Minutes" already counted sshd
+  // failures per source IP. Retargeted to the thing those do not distinguish:
+  // authentication against accounts that do not exist.
+  "SSH Brute Force Attack": "SSH User Enumeration - Repeated Logins for Nonexistent Accounts",
+};
+
 /**
  * @param rules       the raw library (OUT_OF_BOX_RULES).
  * @param isShapeSafe the engine's ReDoS shape gate (isSafeRegexShape), INJECTED
@@ -28855,6 +28906,70 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
       // Duplicate-name-resolved library (see resolveRuleLibrary). Every code path
       // below uses this, never the raw OUT_OF_BOX_RULES, so no strategy is dropped.
       const RESOLVED_RULES = await getResolvedRules();
+
+      // ── Apply renames/withdrawals BEFORE anything reads existing names ───────
+      // Must run first: the snapshot below decides what each tenant is "missing"
+      // by name, so a row renamed after that snapshot would be inserted a second
+      // time under its new name while the stale one lived on.
+      const retirements = Object.entries(RETIRED_RULE_NAMES);
+      if (retirements.length > 0) {
+        let renamed = 0, withdrawn = 0, keptTuned = 0;
+        for (const [oldName, newName] of retirements) {
+          try {
+            // Only rows untouched since creation — a customer who tuned this rule
+            // owns it now, and silently renaming or deleting their work would be
+            // worse than leaving a superseded rule in place.
+            const guard = sql`EXTRACT(EPOCH FROM (COALESCE(updated_at, created_at) - created_at)) <= 2`;
+            if (newName === null) {
+              const r: any = await db.execute(sql`
+                DELETE FROM correlation_rules
+                 WHERE name = ${oldName} AND ${guard}`);
+              withdrawn += r?.rowCount ?? 0;
+            } else {
+              // Rename IN PLACE (not delete + insert) so the row id survives and
+              // alerts already carrying that correlation_rule_id still resolve.
+              // Skip any tenant that somehow already has the new name, so the
+              // rename can never collide into a duplicate.
+              const r: any = await db.execute(sql`
+                UPDATE correlation_rules o
+                   SET name = ${newName}, updated_at = o.created_at
+                 WHERE o.name = ${oldName}
+                   AND ${guard}
+                   AND NOT EXISTS (
+                     SELECT 1 FROM correlation_rules n
+                      WHERE n.tenant_id IS NOT DISTINCT FROM o.tenant_id
+                        AND n.name = ${newName})`);
+              renamed += r?.rowCount ?? 0;
+              // A tenant that already received the NEW name (seeded from a newer
+              // build before this retirement shipped) keeps the old row: the
+              // rename above refuses to collide, correctly. But that row is now a
+              // pure duplicate of a rule this map declares superseded, so it is
+              // withdrawn instead. Without this the orphan survives every future
+              // seed and the broken definition keeps firing — which is the exact
+              // failure the retirement map exists to prevent.
+              const d: any = await db.execute(sql`
+                DELETE FROM correlation_rules o
+                 WHERE o.name = ${oldName}
+                   AND ${guard}
+                   AND EXISTS (
+                     SELECT 1 FROM correlation_rules n
+                      WHERE n.tenant_id IS NOT DISTINCT FROM o.tenant_id
+                        AND n.name = ${newName})`);
+              withdrawn += d?.rowCount ?? 0;
+            }
+            // Anything left under the old name is customer-tuned; report it.
+            const left: any = await db.execute(sql`
+              SELECT COUNT(*)::int AS n FROM correlation_rules WHERE name = ${oldName}`);
+            keptTuned += (left?.rows?.[0]?.n ?? left?.[0]?.n ?? 0);
+          } catch (e: any) {
+            rulesLog.warn(`[Seed] retirement of "${oldName}" failed: ${e?.message ?? String(e)}`);
+          }
+        }
+        if (renamed || withdrawn || keptTuned) {
+          rulesLog.info(`[Seed] Retired built-in rules: ${renamed} renamed, ${withdrawn} withdrawn` +
+            (keptTuned ? `; left ${keptTuned} customer-modified row(s) under the old name` : ""));
+        }
+      }
 
       // Top every tenant up to the FULL out-of-box ruleset. Previously this
       // skipped any tenant that already had *any* correlation rule, so a tenant
