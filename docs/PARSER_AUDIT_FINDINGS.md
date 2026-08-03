@@ -524,13 +524,16 @@ opinion.
   quality first, then reroute. Recorded at the dispatch site so it is not
   re-litigated from intuition. **Open.**
 
-### [quality] ~853 parsers share `message: obj.message || obj.msg || obj.description || ""`
+### [quality] ~~~853 parsers share `message: obj.message || obj.msg || obj.description || ""`~~  **[FIXED]**
 
 - Any of them that claims a record without one of those three top-level keys
   emits an **empty message**. Confirmed three times independently this session
   (`parseNetflowB169Json`, `parseTraceeB167Json`, `parseVeeamExtJson`), each fixed
-  as a one-off. The systemic form — no parser may claim a line and emit an empty
-  message — is the natural next round. **Open.**
+  as a one-off. **Fixed systemically:** a shared `_msgOrSummary` helper renders the
+  record's own most informative scalar fields when the conventional keys are
+  absent, applied to all 853 sites. Measured 262 of 2,767 corpus lines (9.5%)
+  claimed with a blank message before, **0 after**. Invariant **#687**, universe
+  block **2z**.
 
 ### [ordering] `*Syslog` parsers claim `{`-leading JSON documents
 

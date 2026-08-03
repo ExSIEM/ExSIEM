@@ -11175,6 +11175,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block driving the real shouldSuppress over the measured inversions");
 }
 
+// ── 688. No parser claims a line and stores an empty message ────────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  ok(/function _msgOrSummary\(obj: any\): string \{/.test(lp)
+     && /const _MSG_DIRECT = \[/.test(lp) && /const _MSG_PRIORITY = \[/.test(lp),
+    "logParsers: a shared message-of-last-resort renders the record's own fields when the conventional keys are absent");
+  ok(/strictly worse than declining the\s*\n\/\/ line/.test(raw),
+    "…with the reason recorded: a blank row is marked parsed, so nothing retries it");
+  ok(/invisible to the\s*\n\/\/ post-parse IOC sweep/.test(raw),
+    "…including that the IOC sweep scans `message` and so finds nothing to scan");
+  // The literal that caused it must be gone from the file entirely.
+  const blanks = (read("server/logParsers.ts")
+    .match(/message: obj\.message \|\| obj\.msg \|\| obj\.description \|\| "",/g) || []).length;
+  ok(blanks === 0,
+    `logParsers: the "|| \\"\\"" message boilerplate is gone from every parser (${blanks} left)`);
+  ok(/message: _msgOrSummary\(obj\),/.test(lp),
+    "…replaced by the shared helper");
+  ok(/✓ \$\{checked\} claimed lines, 0 blank messages/.test(read("tests/parser-universe.test.ts"))
+     || /claimed corpus lines carry a non-empty message/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block asserting it over every claimed corpus line");
+  // The 4672 privilege list, on the ingest hot path with attacker-influenced input.
+  ok(/const run = line\.match\(\/\\bPrivileges\?\\s\*\[=:\]\?\\s\*\(Se\[A-Za-z\\s,\]\{1,2000\}\)\/i\)/.test(lp),
+    "logParsers 4672: the privilege list is matched with a single bounded quantifier, not a quantifier inside a quantifier");
+  ok(/catastrophic-backtracking shape the ReDoS\s*\n\s*\/\/ scanner flags/.test(raw),
+    "…and the reason is recorded so the natural nested spelling is not reintroduced");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -1694,6 +1694,53 @@ const covered = new Set<string>();
   if (bad.length === 0) console.log("  ✓ trellix / symantec / mcas each land correctly; 5 foreign shapes unclaimed");
 }
 
+// ── 2z. A claimed line may never be stored with an empty message ────────────
+{
+  console.log("\n=== no parser claims a line and emits nothing ===");
+  // ~850 parsers shared the literal `obj.message || obj.msg || obj.description
+  // || ""`. Almost no vendor JSON uses the word "message", so any record lacking
+  // all three was claimed and emitted BLANK. That is strictly worse than
+  // declining the line: the row is marked parsed so nothing retries it, yet it is
+  // unreadable in search, unmatched by every message-substring rule, and
+  // invisible to the post-parse IOC sweep — which scans `message` and finds
+  // nothing to scan, so hashes, URLs and CVEs in the record never surface. It was
+  // found and fixed three separate times as a one-off (netflow-b169,
+  // tracee-b167, veeam-ext) before being addressed as the class it is.
+  const bad: string[] = [];
+  let checked = 0;
+  for (const e of corpus) {
+    let r: any; try { r = parseLogLine(e.line); } catch { continue; }
+    if (!r || String(r.parserUsed) === "raw") continue;
+    checked++;
+    if (!String(r.message ?? "").trim()) bad.push(`${r.parserUsed} <- ${e.label ?? e.line.slice(0, 40)}`);
+  }
+  ok(bad.length === 0,
+    `all ${checked} claimed corpus lines carry a non-empty message${bad.length ? ` — ${bad.length} blank: ` + bad.slice(0, 8).join("; ") : ""}`);
+  if (bad.length === 0) console.log(`  ✓ ${checked} claimed lines, 0 blank messages`);
+
+  // And the shape that caused it: a record with none of message/msg/description
+  // must still summarise itself rather than come out empty.
+  const nomsg: string[] = [];
+  const P = (o: any) => { try { return parseLogLine(JSON.stringify(o)) as any; } catch { return null; } };
+  const SHAPES: [string, any][] = [
+    ["tracee",  { timestamp: 1754216400000000000, processId: 4242, hostName: "node-1", processName: "curl",
+                  containerId: "c1", eventId: "257", eventName: "security_file_open", argsNum: 4 }],
+    ["veeam",   { itemName: "backup-2026-08-03", vendor: "Veeam", eventType: "BackupJobFinished",
+                  result: "Success", jobId: "j1" }],
+    ["netflow", { source: "netflow", netflow: { version: 9, ipv4_src_addr: "10.4.2.15",
+                  ipv4_dst_addr: "203.0.113.77", l4_dst_port: 445 } }],
+    ["bare",    { source: "netflow", netflow: "v1", flow_records: "v1" }],
+  ];
+  for (const [n, o] of SHAPES) {
+    const r = P(o);
+    if (r && String(r.parserUsed) !== "raw" && !String(r.message ?? "").trim())
+      nomsg.push(`${n} -> ${r.parserUsed} emitted a blank message`);
+  }
+  ok(nomsg.length === 0,
+    `a record with no message/msg/description key summarises itself${nomsg.length ? " — " + nomsg.join("; ") : ""}`);
+  if (nomsg.length === 0) console.log("  ✓ records lacking the conventional message keys render their own fields");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");
