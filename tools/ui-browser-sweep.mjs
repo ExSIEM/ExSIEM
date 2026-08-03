@@ -9,7 +9,13 @@
 // refresh") that static analysis structurally cannot.
 //
 // Usage: node tools/ui-browser-sweep.mjs   (server on :5000; set EXSIEM_UI_EMAIL /
-//        EXSIEM_UI_PASSWORD to override the login)
+//        EXSIEM_UI_PASSWORD to override the login; EXSIEM_UI_SETTLE_MS to widen
+//        the per-page settle window — heavy pages on a loaded host need ~15s,
+//        and a too-tight window reports slow hydration as blank pages)
+//
+// Known intentional spinner: soc-command-center's auto-refresh toggle spins its
+// RefreshCw icon by design while auto-refresh is active — a spin=1 there with a
+// full body is the live indicator, not a stuck page.
 import { chromium } from "playwright-core";
 import { execSync } from "node:child_process";
 
@@ -46,7 +52,7 @@ for (const route of routes) {
   let crashed = null;
   try {
     await page.goto(`${BASE}${route}`, { waitUntil: "domcontentloaded", timeout: 30_000 });
-    await page.waitForTimeout(6_000); // let queries settle
+    await page.waitForTimeout(parseInt(process.env.EXSIEM_UI_SETTLE_MS ?? "10000", 10)); // let queries settle
   } catch (e) { crashed = String(e).slice(0, 200); }
   let spinners = 0, bodyLen = 0, errorBoundary = false;
   try {
