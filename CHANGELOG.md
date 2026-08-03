@@ -3,6 +3,28 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.762.0] - 2026-08-03
+
+### EDR lost the command line, the device and the prevention verdict
+
+**The command line was NULL in storage for the three biggest EDR sources.** It is the single highest-value EDR field, and Microsoft Defender for Endpoint, Carbon Black Cloud and Cortex XDR all name it with a **prefix** — `ProcessCommandLine`, `process_cmdline`, `actor_process_command_line`. `_kvMatch` anchors its key list with `(?:\b|")`, which cannot reach inside a prefixed name: there is no word boundary between the `s` of "Process" and the `C` of "CommandLine", and no quote there either. So:
+
+```
+MDE      → fields:{"fileName":"powershell.exe"}          ← no commandLine, no processName, no parentProcess
+CarbonBlack → fields:{"processName":"powershell.exe"}    ← no commandLine
+Cortex   → fields:{"mitreTechniqueId":"T1059.001"}       ← no commandLine
+```
+
+`logNormalizer` maps `fields.commandLine` onto the `CommandLine` alias that populates `normalized_payload`, so every encoded-PowerShell, LOLBin and living-off-the-land rule matched **nothing** on those three sources — an `-EncodedCommand` payload was in the record and in no field an analyst or a rule reads. Each vendor spelling is now listed in full, for the process, parent-process and command-line lists alike, with the **acting** process's command line taking precedence and the initiating parent only as a fallback — a rule that matches the parent when it meant the child is worse than no match at all.
+
+**The MDE /api/alerts payload lost its device.** `parseMSDefenderXDRJson`'s own gate is written for that payload's `da637…` id, but it read only `deviceName`, and that shape names the machine `computerDnsName`. A High-severity credential-dumping (T1003.001) alert therefore landed with **no device attribution**: no host to isolate, no join to that machine's other telemetry, no per-asset risk contribution. `evidence[]` hashes were dropped too — the post-parse IOC sweep only scans `message`, and the sha256 is not in the message — so threat-intel enrichment and hash pivots missed the tool that ran, and `status` never reached `action`.
+
+**CrowdStrike's prevention verdict never reached the event.** `DetectionSummaryEvent` was claimed by the generic `parseEDRJson`, ~46,000 lines ahead of `parseCrowdStrikeFalconJson` in source order, and emitted with no `action` at all — so nothing distinguished `"Prevention, process killed."` from a detect-only alert on an unmitigated host, and every triage rule and SOAR playbook branching on blocked-vs-not was unable to fire. The generic branch now hands the event to the specialist, which also surfaces the disposition and the Tactic/Technique CrowdStrike had **already assigned** (the extractor could only find a literal `T####`, which the Streaming payload does not contain) — kept in the right field, since `Technique` is sometimes the ATT&CK ID and sometimes its name, and a name filed where a rule expects `T1003` is its own defect.
+
+**BeyondTrust's denials were invisible.** The parser tests `/deny|block|rejected|failed/` against the status, and BeyondTrust writes `"Denied"` — `/deny/` does not match `"denied"`, deny vs deni. So the one event class an EPM integration is deployed to surface, a policy-blocked privileged launch (here `mimikatz.exe` blocked by a policy), was indexed at level `info` with no `action` field: below every severity threshold and matching no rule filtering on `action=deny/block`. Also removed the literal `"unknown"` principal a record with no user was given — not `undefined`, and never passed through `safeUser` — which collapsed all such events onto one synthetic entity in UEBA and entity search.
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **1,767 passed / 0 failed** (on the merged tree, including main's newer invariants) · parser-universe 27/27 with the ratchet holding at 2,378 · parser-corpus 2,767/0 · parser-completeness 195/195 · health, affinity, microsoft-parsers, redos, count-consistency green. New behavioural block **2v** pairs a denial against an elevation and the acting process against its parent, and asserts the device, the IOC and the verdict each survive; source invariant **#682** pins the key lists, the hand-off and the denial pattern. 51 of the 58 findings in `docs/PARSER_AUDIT_FINDINGS.md` are now struck through.
+
 ## [2.761.0] - 2026-08-02
 
 ### Verified — the reported-broken user flows, exercised interactively in a real browser
