@@ -1451,6 +1451,118 @@ const covered = new Set<string>();
   if (bad.length === 0) console.log("  ✓ defender / carbonblack / cortex / mde-alerts / crowdstrike / beyondtrust all complete");
 }
 
+// ── 2w. Cloud audit and NDR: the object, the caller and the destination ─────
+{
+  console.log("\n=== cloud/NDR: which bucket, which caller, which destination ===");
+  // Six sources whose most important field was in the record and in no
+  // normalized field. Elasticsearch's audit log is written ONLY in flat dotted
+  // keys, and the parser admitted the doc on one (`node.name`) then read NESTED
+  // paths, so every record normalized to the message "  " — while parserUsed
+  // stayed "elasticsearch", so parser-health counted them as parsed. A bare
+  // `eventId` was enough for the Tracee parser to claim any JSON, which
+  // destroyed the whole Oracle OCI stream at parse time and poisoned the Tracee
+  // source with blanks. Alibaba ActionTrail lands in parseCloudTrail but spells
+  // the caller IP `sourceIpAddress` (lowercase p). CloudTrail S3 data events —
+  // the primary telemetry for cloud data exfiltration — named neither bucket nor
+  // object key. Vectra exposes destinations only under grouped_details[]. And
+  // Proofpoint's SIEM API envelope always sends all four collection keys, so
+  // `messagesDelivered ?? messagesBlocked` resolved to an EMPTY array and the
+  // whole response fell through to the generic JSON parser.
+  const bad: string[] = [];
+  const P = (o: any) => { try { return parseLogLine(JSON.stringify(o)) as any; } catch { return null; } };
+
+  const esDeny = P({ "@timestamp": "2026-08-03T10:00:00.000Z", "node.name": "es-node-1",
+    "event.type": "transport", "event.action": "access_denied", "user.name": "svc_reporting",
+    "user.realm": "native", "origin.address": "203.0.113.9:44122", "origin.type": "rest",
+    action: "indices:data/read/search", indices: ["pii-customers-2026"] });
+  const esOk = P({ "@timestamp": "2026-08-03T10:00:01.000Z", "node.name": "es-node-1",
+    "event.type": "transport", "event.action": "access_granted", "user.name": "svc_reporting",
+    "origin.address": "203.0.113.9:44122", action: "indices:data/read/search",
+    indices: ["pii-customers-2026"] });
+  if (!esDeny || !esOk) bad.push("elasticsearch: not claimed");
+  else {
+    if (esDeny.user !== "svc_reporting") bad.push(`elasticsearch: flat dotted user.name not read (${esDeny.user})`);
+    if (esDeny.sourceIp !== "203.0.113.9") bad.push(`elasticsearch: origin.address not read as an IP (${esDeny.sourceIp})`);
+    if (esDeny.action === esOk.action) bad.push("elasticsearch: access_denied is indistinguishable from access_granted");
+    if (esDeny.level === esOk.level) bad.push("elasticsearch: a denial is stamped at the same level as a grant");
+    if (!/pii-customers-2026/.test(String(esDeny.message))) bad.push("elasticsearch: the index that was reached for is dropped");
+  }
+
+  const oci = P({ eventType: "com.oraclecloud.objectstorage.deletebucket", cloudEventsVersion: "0.1",
+    source: "ObjectStorage", eventTime: "2026-08-03T10:00:00Z", eventId: "e1",
+    data: { compartmentName: "prod", eventName: "DeleteBucket",
+      identity: { principalName: "mallory", principalId: "ocid1.user.oc1..b", ipAddress: "203.0.113.77" },
+      request: { id: "req1", path: "/n/ns/b/audit-archive", action: "DELETE" },
+      response: { status: "401", message: "NotAuthenticated" } } });
+  if (!oci) bad.push("oci: not claimed");
+  else {
+    if (String(oci.parserUsed) === "parseTraceeB167Json")
+      bad.push("oci: a bare eventId lets the Tracee parser claim the whole OCI stream and emit it empty");
+    if (!oci.user || !oci.sourceIp) bad.push(`oci: principal or caller IP lost (user=${oci.user}, ip=${oci.sourceIp})`);
+  }
+  // A genuine Tracee record must still reach its own parser.
+  const tracee = P({ timestamp: 1754216400000000000, processId: 4242, hostName: "node-1",
+    processName: "curl", containerId: "c1", eventId: "257", eventName: "security_file_open", argsNum: 4 });
+  if (!tracee || !/tracee/i.test(String(tracee.parserUsed)))
+    bad.push(`tracee: a real Tracee event no longer reaches its parser (${tracee?.parserUsed})`);
+
+  const ali = P({ eventId: "a1", eventName: "CreateAccessKey", eventSource: "ram.aliyuncs.com",
+    eventTime: "2026-08-03T10:00:00Z", eventType: "ApiCall", sourceIpAddress: "203.0.113.55",
+    userIdentity: { accountId: "123", type: "ram-user", userName: "mallory" }, acsRegion: "cn-hangzhou" });
+  if (!ali) bad.push("alibaba: not claimed");
+  else if (ali.sourceIp !== "203.0.113.55")
+    bad.push(`alibaba: the caller IP is dropped on the field-name casing (${ali.sourceIp}) — no geo, no intel, no pivot`);
+
+  const s3 = P({ eventVersion: "1.09",
+    userIdentity: { type: "IAMUser", arn: "arn:aws:iam::111:user/mallory", accountId: "111", userName: "mallory" },
+    eventTime: "2026-08-03T10:00:00Z", eventSource: "s3.amazonaws.com", eventName: "GetObject",
+    awsRegion: "us-east-1", sourceIPAddress: "203.0.113.44",
+    requestParameters: { bucketName: "acme-pii-exports", key: "2026/customers.csv.gz" },
+    readOnly: true, eventType: "AwsApiCall", managementEvent: false, recipientAccountId: "111" });
+  if (!s3) bad.push("cloudtrail s3: not claimed");
+  else {
+    if (!/acme-pii-exports/.test(String(s3.message)))
+      bad.push("cloudtrail s3: the bucket is absent — no hunt can scope to a sensitive bucket");
+    if (!/customers\.csv\.gz/.test(String(s3.message)))
+      bad.push("cloudtrail s3: the object key is absent — an analyst cannot see what was reached for");
+  }
+
+  const vec = P({ id: 9001, detection_type: "Hidden HTTPS Tunnel", category: "COMMAND & CONTROL",
+    threat: 85, certainty: 90, src_ip: "10.4.2.15", src_host: { name: "wks-042" }, state: "active",
+    grouped_details: [{ dst_ips: ["45.77.12.9"], dst_ports: [443], bytes_sent: 1048576, bytes_received: 2048 }] });
+  if (!vec) bad.push("vectra: not claimed");
+  else {
+    if (vec.destinationIp !== "45.77.12.9")
+      bad.push(`vectra: grouped_details[].dst_ips never reaches destinationIp (${vec.destinationIp}) — the pivot IOC is lost`);
+    if (vec.port !== 443) bad.push(`vectra: the destination port is dropped (${vec.port})`);
+    if (!/bytes_sent=1048576/.test(String(vec.message))) bad.push("vectra: the exfiltration-volume signal is dropped");
+  }
+
+  const pp = P({ queryEndTime: "2026-08-03T10:00:00Z", messagesDelivered: [], clicksBlocked: [],
+    messagesBlocked: [{ GUID: "g1", sender: "attacker@evil.test",
+      recipient: ["jsmith@corp.com", "ahmed@corp.com"], subject: "Invoice overdue",
+      senderIP: "203.0.113.66", messageTime: "2026-08-03T09:59:00Z",
+      threatsInfoMap: [{ threatType: "attachment", classification: "malware", threat: "a".repeat(64),
+        threatStatus: "active" }],
+      messageParts: [{ filename: "inv.docm", sha256: "b".repeat(64) }] }] });
+  if (!pp) bad.push("proofpoint: not claimed");
+  else {
+    if (String(pp.parserUsed) !== "proofpoint-tap-json")
+      bad.push(`proofpoint: the SIEM API envelope falls through to ${pp.parserUsed} — every email field lost`);
+    else {
+      if (!/attacker@evil\.test/.test(String(pp.message))) bad.push("proofpoint: the sender is dropped");
+      if (!/ahmed@corp\.com/.test(String(pp.message))) bad.push("proofpoint: the recipient list is truncated to one");
+      if (pp.sourceIp !== "203.0.113.66") bad.push(`proofpoint: senderIP never reaches sourceIp (${pp.sourceIp})`);
+      if (!(pp.iocs || []).some((i: string) => /^sha256:/.test(i))) bad.push("proofpoint: the attachment hash never becomes an IOC");
+      if (!pp.action) bad.push("proofpoint: the envelope says the message was BLOCKED and that never reaches action");
+    }
+  }
+
+  ok(bad.length === 0,
+    `cloud audit and NDR events name the object, the caller and the destination${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ elasticsearch / oci / alibaba / cloudtrail-s3 / vectra / proofpoint all resolve");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");

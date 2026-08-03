@@ -2531,6 +2531,14 @@ function cloudTrailTargetMarkers(obj: any): string {
     if (target && caller && target !== caller) bits.push(`crossAccount=${caller}->${target}`);
   }
   if (typeof rp.roleSessionName === "string" && rp.roleSessionName) bits.push(`session=${rp.roleSessionName}`);
+  // S3 data events are the primary telemetry for cloud data exfiltration (T1530),
+  // and the bucket and object key appeared in no normalized field: no rule or hunt
+  // could scope to a sensitive bucket, no per-bucket threshold was possible, and
+  // "AWS S3 Bucket Made Public" fired without naming the bucket it had exposed.
+  if (typeof rp.bucketName === "string" && rp.bucketName) bits.push(`bucket=${rp.bucketName}`);
+  if (typeof rp.key === "string" && rp.key) bits.push(`objectKey=${rp.key.slice(0, 200)}`);
+  // PutBucketAcl / PutBucketPolicy carry the grant that makes a bucket public.
+  if (typeof rp["x-amz-acl"] === "string" && rp["x-amz-acl"]) bits.push(`acl=${rp["x-amz-acl"]}`);
   return bits.length ? " " + bits.join(" ") : "";
 }
 
@@ -2612,7 +2620,14 @@ function parseCloudTrail(obj: any): NormalizedLog | null {
     // FAILED marker is decoupled from errorCode (a ConsoleLogin failure has none, and
     // this avoids "FAILED: undefined"); ` MFA:No` appended only on a successful no-MFA login.
     message: `${obj.eventName} by ${obj.userIdentity?.arn || obj.userIdentity?.userName || "unknown"} ${isError ? `FAILED${obj.errorCode ? `: ${obj.errorCode}` : ""}` : ""}${noMfa && !consoleLoginFailed ? " MFA:No" : ""}${cloudTrailReqMarkers(obj)}${cloudTrailSemanticMarkers(obj)}${cloudTrailTargetMarkers(obj)}`,
-    sourceIp: safeIp(obj.sourceIPAddress),
+    // Alibaba ActionTrail is CloudTrail-shaped and lands here, but it spells the
+    // field `sourceIpAddress` (lowercase p). Reading only AWS's casing dropped the
+    // caller IP from the entire Alibaba stream — including RAM CreateAccessKey
+    // (persistence via a new long-lived credential) and DeleteTrail (audit-log
+    // tampering) — so no geo/ASN enrichment, no threat-intel match, no
+    // impossible-travel or per-IP correlation, and no way to pivot from an alert
+    // to everything else that IP touched.
+    sourceIp: safeIp(obj.sourceIPAddress ?? obj.sourceIpAddress),
     // `user` is the ACTOR. The TARGET of an identity mutation — who the access key
     // was created for, which role was assumed, whose policy was attached — lives in
     // requestParameters and was dropped, so CreateAccessKey for a backdoor principal
@@ -5107,13 +5122,43 @@ function parseElasticsearchAudit(obj: any): NormalizedLog | null {
     && !obj["node.name"] && !obj["cluster.name"] && !obj["node.id"]
     && !(typeof obj.event?.type === "string" && (obj.url?.path || obj.request?.id || obj["@metadata"]?.beat === "filebeat"))
   ) return null;
-  const evtType = obj.event?.type || obj.event?.action || "";
+  // The gate admits the doc on `node.name` — a FLAT DOTTED key — and then the
+  // emission read NESTED paths. But flat dotted keys are the only shape
+  // <cluster>_audit.json is written in, so every real Elasticsearch audit record
+  // normalized to the message "  " with no user, no source IP, no action and
+  // level info: a password spray, an access_denied, and an access_granted on a
+  // PII index were indistinguishable blanks. And because parserUsed was still
+  // "elasticsearch", parser-health counted them as successfully parsed. Read both
+  // shapes, flat first — that is what the product actually emits.
+  const evtType = obj["event.action"] || obj["event.type"] || obj.event?.action || obj.event?.type || "";
+  const esUser = obj["user.name"] || obj["user.run_as.name"] || obj.user?.name;
+  // origin.address is host:port, not a bare address.
+  const origin = obj["origin.address"] || obj.origin?.address || obj["source.ip"] || obj.source?.ip;
+  const originIp = typeof origin === "string" ? origin.replace(/:\d+$/, "") : origin;
+  const path = obj["url.path"] || obj.url?.path || obj.request?.id;
+  const esAction = obj.action || obj["action"];
+  const indices = obj.indices ?? obj["indices"];
+  const realm = obj["user.realm"] || obj.user?.realm;
+  const failed = /authentication_failed|access_denied|tampered|realm_authentication_failed/i.test(String(evtType));
   return {
     timestamp: obj["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
-    source: "elasticsearch", level: /authentication_failed|access_denied|tampered/i.test(evtType) ? "warn" : "info",
-    category: /authentication/i.test(evtType) ? "authentication" : "database",
-    message: `${evtType} ${obj.user?.name || ""} ${obj.url?.path || ""}`,
-    sourceIp: safeIp(obj.source?.ip || obj.origin?.address), user: safeUser(obj.user?.name),
+    source: "elasticsearch", level: failed ? "warn" : "info",
+    category: /authentication/i.test(String(evtType)) ? "authentication" : "database",
+    message: [String(evtType),
+              esUser ? `user=${esUser}` : "",
+              realm ? `realm=${realm}` : "",
+              esAction ? `action=${esAction}` : "",
+              Array.isArray(indices) && indices.length ? `indices=${indices.slice(0, 5).join(",")}` : "",
+              path ? String(path) : ""].filter(Boolean).join(" ").substring(0, 400),
+    sourceIp: safeIp(originIp), user: safeUser(esUser),
+    // access_denied vs access_granted is the whole point of an audit trail, and
+    // neither ever reached `action`.
+    action: evtType ? String(evtType) : undefined,
+    fields: {
+      ...(esAction ? { requestAction: String(esAction).slice(0, 200) } : {}),
+      ...(Array.isArray(indices) && indices.length ? { targetObject: indices.slice(0, 10).join(",").slice(0, 300) } : {}),
+      outcome: failed ? "failure" : "success",
+    },
     rawLine: JSON.stringify(obj), parserUsed: "elasticsearch",
   };
 }
@@ -24494,8 +24539,18 @@ function parseTraceeB167Json(line: string): NormalizedLog | null {
     // `eventName` alone matches CloudTrail and generic webhook JSON.
     // Tracee always wraps events in its own envelope or namespace fields
     // (processName, containerName, kubernetes, eventId).
+    // `eventId` ALONE claims any JSON that happens to carry an event identifier —
+    // Oracle OCI audit records among them — and this parser then emits an empty
+    // message with no user, no source IP, no action and no event type. That
+    // destroys the OCI stream at parse time rather than merely degrading it: a
+    // denied bucket delete (401 NotAuthenticated) became byte-for-byte identical
+    // to a successful CreateUser. It also poisoned the Tracee runtime-security
+    // source with thousands of blank events. Tracee's own envelope always names
+    // the process or the syscall alongside the id.
     const looksTracee = obj.tracee || obj.source === 'tracee'
-      || obj.processName || obj.containerName || obj.eventId
+      || obj.processName || obj.containerName
+      || (obj.eventId != null
+          && (obj.eventName || obj.processId != null || obj.hostName || obj.argsNum != null))
       || (typeof obj.kubernetes === "object" && obj.processName);
     if (!looksTracee) return null;
     return {
@@ -47890,33 +47945,87 @@ function parseMend(obj: any): NormalizedLog | null {
 //   { "messagesDelivered": [...] } or single event:
 //   { "GUID": "...", "threatType": "...", "classification": "...", "sender": "...", "recipient": [...] }
 function parseProofpointTAPJson(obj: any): NormalizedLog | null {
-  if (!obj?.threatType && !obj?.classification && !obj?.messagesDelivered && !obj?.messagesBlocked) return null;
+  // A PER-MESSAGE TAP record carries neither a top-level threatType nor a
+  // classification — its verdict lives in threatsInfoMap[] — so this gate
+  // rejected the very objects the envelope branch below recurses into, and the
+  // whole response fell through to the generic JSON parser.
+  if (!obj?.threatType && !obj?.classification && !obj?.messagesDelivered && !obj?.messagesBlocked
+      && !Array.isArray(obj?.threatsInfoMap)) return null;
   // threatType/classification alone are generic threat-JSON vocabulary
   // (FireEye HX also emits threatType) — demand an email-shaped marker
   // (sender / recipient(s) / GUID) alongside them.
   if (!obj?.messagesDelivered && !obj?.messagesBlocked
       && !obj?.sender && !obj?.recipients && !obj?.recipient && !obj?.GUID) return null;
-  if (obj?.messagesDelivered || obj?.messagesBlocked) {
-    const arr = obj.messagesDelivered ?? obj.messagesBlocked ?? [];
+  if (obj?.messagesDelivered || obj?.messagesBlocked || obj?.clicksBlocked || obj?.clicksPermitted) {
+    // `messagesDelivered ?? messagesBlocked` picks messagesDelivered whenever the
+    // key is PRESENT — and the SIEM API response always sends all four keys, so a
+    // response carrying blocked messages and an empty `messagesDelivered: []`
+    // resolved to the empty array, took arr[0] === undefined and returned null.
+    // The whole envelope — the documented, most common integration, POSTed
+    // verbatim by a shipper — then fell through to the generic JSON parser, and
+    // sender, every recipient, subject, senderIP, the malware verdict and the
+    // attachment hashes were stored only as an opaque string under category
+    // "application", where no phishing or malware-delivery rule can reach them.
+    // Take the first NON-EMPTY collection instead.
+    const arr = [obj.messagesBlocked, obj.messagesDelivered, obj.clicksBlocked, obj.clicksPermitted]
+      .find((a: any) => Array.isArray(a) ? a.length > 0 : !!a);
     const first = Array.isArray(arr) ? arr[0] : arr;
     if (!first) return null;
-    return parseProofpointTAPJson(first);
+    const inner = parseProofpointTAPJson(first);
+    // The envelope says which collection the message came from — i.e. whether
+    // Proofpoint BLOCKED it or let it through, which the per-message record does
+    // not state anywhere.
+    if (inner && Array.isArray(obj.messagesBlocked) && obj.messagesBlocked.length) {
+      return { ...inner, action: "blocked", level: "error" };
+    }
+    if (inner && Array.isArray(obj.messagesDelivered) && obj.messagesDelivered.length) {
+      return { ...inner, action: "delivered" };
+    }
+    return inner;
   }
   if (!obj?.sender && !obj?.threatType) return null;
-  const threatType = String(obj.threatType ?? obj.classification ?? "email");
+  // A per-message record names its verdict in threatsInfoMap[], not at the top level.
+  const tim = Array.isArray(obj.threatsInfoMap) ? obj.threatsInfoMap : [];
+  const threatType = String(obj.threatType ?? obj.classification
+    ?? tim[0]?.classification ?? tim[0]?.threatType ?? "email");
   const sender = String(obj.sender ?? "unknown");
-  const recipients = Array.isArray(obj.recipients ?? obj.recipient)
-    ? (obj.recipients ?? obj.recipient).join(", ")
-    : String(obj.recipients ?? obj.recipient ?? "");
+  const recipList: string[] = Array.isArray(obj.recipients ?? obj.recipient)
+    ? (obj.recipients ?? obj.recipient) : [obj.recipients ?? obj.recipient].filter(Boolean);
+  const recipients = recipList.join(", ");
   const disposition = String(obj.disposition ?? obj.spamScore ?? "");
   const subject = String(obj.subject ?? "");
+  // The attachment/URL hashes are the pivot for "who else received this", and the
+  // post-parse IOC sweep only scans `message`, where they never appeared.
+  const ppIocs: string[] = [];
+  for (const t of [...tim, ...(Array.isArray(obj.messageParts) ? obj.messageParts : [])].slice(0, 20)) {
+    for (const h of [t?.threat, t?.sha256, t?.md5]) {
+      if (typeof h === "string" && /^[0-9a-f]{64}$/i.test(h)) ppIocs.push(`sha256:${h.toLowerCase()}`);
+      else if (typeof h === "string" && /^[0-9a-f]{32}$/i.test(h)) ppIocs.push(`md5:${h.toLowerCase()}`);
+    }
+    if (typeof t?.threatUrl === "string" && /^https?:\/\//.test(t.threatUrl)) ppIocs.push(`url:${t.threatUrl}`);
+  }
   return {
     timestamp: new Date(obj.messageTime ?? obj.eventTime ?? Date.now()),
     source: "proofpoint-tap",
-    level: "warn",
+    level: /malware|phish|ransom/i.test(threatType) ? "error" : "warn",
     category: "email_security",
-    message: `Proofpoint TAP: ${threatType} from ${sender}${subject ? ` — ${subject}` : ""}${disposition ? ` [${disposition}]` : ""}`,
-    user: safeUser(recipients || undefined),
+    message: [`Proofpoint TAP: ${threatType} from ${sender}`,
+              recipients ? `to=${recipList.slice(0, 5).join(",")}` : "",
+              subject ? `— ${subject}` : "",
+              disposition ? `[${disposition}]` : "",
+              obj.senderIP ? `senderIP=${obj.senderIP}` : "",
+              tim[0]?.threatStatus ? `threatStatus=${tim[0].threatStatus}` : ""].filter(Boolean).join(" ").substring(0, 600),
+    // The connecting MTA is the exfiltration/delivery source and was dropped.
+    sourceIp: safeIp(obj.senderIP),
+    user: safeUser(recipList[0] || undefined),
+    iocs: ppIocs.length ? Array.from(new Set(ppIocs)) : undefined,
+    fields: {
+      ...(sender && sender !== "unknown" ? { senderAddress: sender.slice(0, 320) } : {}),
+      ...(recipients ? { recipients: recipients.slice(0, 400) } : {}),
+      ...(subject ? { subject: subject.slice(0, 300) } : {}),
+      ...(Array.isArray(obj.messageParts) && obj.messageParts[0]?.filename
+        ? { fileName: String(obj.messageParts[0].filename).slice(0, 300) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "proofpoint-tap-json",
   };
@@ -53297,14 +53406,38 @@ function parseVectra(obj: any): NormalizedLog | null {
   if (!obj?.detection_type && !obj?.type) return null;
   const threat = parseInt(obj.threat) || 0;
   const certainty = parseInt(obj.certainty) || 0;
+  // The Detect v2 detection object exposes destinations ONLY under
+  // grouped_details[].dst_ips / dst_ports — there is no top-level dst_ip. For the
+  // detection classes where Vectra matters most (Hidden HTTPS/DNS Tunnel,
+  // External Remote Access, Data Smuggler, Suspicious Admin) that external
+  // destination IS the pivot IOC, and it landed in no structured field and did
+  // not even appear in the message text, so a regex fallback could not recover it
+  // either. Bytes sent/received — the exfiltration-volume signal — went with it.
+  const gd = Array.isArray(obj.grouped_details) ? obj.grouped_details : [];
+  const dstIp = obj.dst_ip
+    ?? gd.map((g: any) => Array.isArray(g?.dst_ips) ? g.dst_ips[0] : g?.dst_ip).find(Boolean);
+  const dstPort = obj.dst_port
+    ?? gd.map((g: any) => Array.isArray(g?.dst_ports) ? g.dst_ports[0] : g?.dst_port).find((p: any) => p != null);
+  const allDst = Array.from(new Set(gd.flatMap((g: any) => Array.isArray(g?.dst_ips) ? g.dst_ips : []))).slice(0, 8);
+  const sent = gd.reduce((a: number, g: any) => a + (Number(g?.bytes_sent) || 0), 0);
+  const recv = gd.reduce((a: number, g: any) => a + (Number(g?.bytes_received) || 0), 0);
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "vectra-ai",
     level: threat >= 70 || certainty >= 70 ? "error" : threat >= 40 ? "warn" : "info",
     category: "network_detection",
-    message: `[T:${threat}/C:${certainty}] ${obj.detection_type || obj.type} src=${obj.src_ip || obj.host_ip || ""} dst=${obj.dst_ip || ""}`,
+    message: [`[T:${threat}/C:${certainty}]`,
+              String(obj.detection_type || obj.type),
+              `src=${obj.src_ip || obj.host_ip || ""}`,
+              `dst=${allDst.length ? allDst.join(",") : (dstIp ?? "")}`,
+              dstPort != null ? `dport=${dstPort}` : "",
+              obj.src_host?.name ? `host=${obj.src_host.name}` : "",
+              sent ? `bytes_sent=${sent}` : "",
+              recv ? `bytes_received=${recv}` : ""].filter(Boolean).join(" ").substring(0, 500),
     sourceIp: safeIp(obj.src_ip || obj.host_ip),
-    destinationIp: safeIp(obj.dst_ip),
+    destinationIp: safeIp(dstIp),
+    port: safePort(dstPort),
+    hostname: obj.src_host?.name,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "vectra",
   };

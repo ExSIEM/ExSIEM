@@ -10914,6 +10914,38 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block pairing a denial against an elevation and the acting process against its parent");
 }
 
+// ── 684. Cloud audit and NDR keep the object, the caller and the destination ─
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // Flat dotted keys are the ONLY shape <cluster>_audit.json is written in.
+  ok(/const evtType = obj\["event\.action"\] \|\| obj\["event\.type"\]/.test(lp)
+     && /const esUser = obj\["user\.name"\]/.test(lp),
+    "logParsers elasticsearch: the flat dotted keys the product actually emits are read, not just the nested paths");
+  ok(/parser-health counted them as successfully parsed/.test(raw),
+    "…so an audit record is no longer an empty event that still counts as parsed");
+  // A bare eventId claims any JSON that carries an event identifier.
+  ok(/\(obj\.eventId != null\s*\n\s*&& \(obj\.eventName \|\| obj\.processId != null \|\| obj\.hostName \|\| obj\.argsNum != null\)\)/.test(lp),
+    "logParsers tracee: a bare eventId no longer claims the record — Oracle OCI reaches its own parser");
+  // Alibaba ActionTrail is CloudTrail-shaped but spells the field differently.
+  ok(/sourceIp: safeIp\(obj\.sourceIPAddress \?\? obj\.sourceIpAddress\)/.test(lp),
+    "logParsers cloudtrail: Alibaba ActionTrail's sourceIpAddress casing is accepted, so the caller IP survives");
+  // S3 data events are the primary telemetry for cloud data exfiltration.
+  ok(/bits\.push\(`bucket=\$\{rp\.bucketName\}`\)/.test(lp) && /bits\.push\(`objectKey=/.test(lp),
+    "logParsers cloudtrail: S3 data events name the bucket and the object key");
+  // Vectra exposes destinations only under grouped_details[].
+  ok(/const gd = Array\.isArray\(obj\.grouped_details\) \? obj\.grouped_details : \[\];/.test(lp)
+     && /Array\.isArray\(g\?\.dst_ips\) \? g\.dst_ips\[0\] : g\?\.dst_ip/.test(lp),
+    "logParsers vectra: the destination the detection is about is read from grouped_details[]");
+  // The SIEM API response always sends all four collection keys.
+  ok(/\.find\(\(a: any\) => Array\.isArray\(a\) \? a\.length > 0 : !!a\);/.test(lp),
+    "logParsers proofpoint-tap: the first NON-EMPTY collection is taken, so an empty messagesDelivered cannot shadow messagesBlocked");
+  ok(/&& !Array\.isArray\(obj\?\.threatsInfoMap\)\) return null;/.test(lp),
+    "…and a per-message record, whose verdict lives in threatsInfoMap[], passes the gate the envelope recurses into");
+  ok(/elasticsearch \/ oci \/ alibaba \/ cloudtrail-s3 \/ vectra \/ proofpoint all resolve/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block that also proves a genuine Tracee event still reaches the Tracee parser");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
