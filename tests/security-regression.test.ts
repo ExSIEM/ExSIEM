@@ -10683,6 +10683,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block that also proves a genuine MSSQL login failure still routes to mssql");
 }
 
+// ── 678. Forwarded Linux host telemetry must normalize like local files ─────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // The inner re-parse exists to rescue a GENERIC envelope. Letting it override
+  // an already-specialised outer parse discarded the auth normalization.
+  ok(/if \(parsed\.parserUsed === "syslog3164"\) \{/.test(lp),
+    "logParsers dispatch: only a generic syslog3164 envelope may be replaced by the inner re-parse");
+  ok(/const inner = parsed\.parserUsed === "syslog5424" \? \(parsed as any\)\.message\?\.trim\(\) : null;/.test(lp),
+    "…and the same holds for the 5424 branch, whose auth hand-off is equally specialised");
+  // RFC5424 is what rsyslog/syslog-ng emit for TLS relay forwarding.
+  ok(/parserUsed: "syslog5424_auth"/.test(lp) && /const _MONTH_ABBR = \[/.test(lp),
+    "logParsers syslog5424: auth-daemon lines are handed to parseAuthLog, mirroring the 3164 hand-off");
+  ok(/never let it become the event time/.test(raw),
+    "…and the reconstructed 3164-shaped stamp is never stored as the event time");
+  // EXECVE argv is the executed command line; auditd hex-encodes anything with a space.
+  ok(/function _auditHexDecode\(v: string\)/.test(lp) && /const argRe = \/\\ba\(\\d\{1,3\}\)=/.test(lp),
+    "logParsers auditd: EXECVE argv is reconstructed in index order, decoding auditd's hex form");
+  ok(/filed into fields\.userAgent/.test(raw),
+    "…and populating `fields` stops the extractor filing that command line as a user agent");
+  // parseAuditd is dispatch step 10; parseSELinuxAVC is step 230.
+  ok(/if \(\/\^AVC\$\/i\.test\(typeMatch\[1\]\) && \/avc:\\s\+\(\?:denied\|granted\)\/i\.test\(line\)\) return null;/.test(lp),
+    "logParsers auditd: native AVC records are declined so parseSELinuxAVC is reachable for its primary source");
+  ok(/const scontext = line\.match\(\/\\bscontext=\(\\S\+\)\/\)/.test(lp) && /targetContext: tcontext/.test(lp),
+    "logParsers selinux-avc: the confining domain and target type — what every AVC rule keys on — are emitted");
+  ok(/sudo-over-syslog \/ rfc5424 auth \/ execve argv \/ selinux avc all normalize/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block pairing each forwarded form against its locally-read equivalent");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
