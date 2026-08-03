@@ -217,21 +217,21 @@ NXOS-aaa-login-fail2       {"p":"cisco","cat":"network","lvl":"error","src":"198
 FAILURE (LOGIN_STATUS=LOGIN_ERROR_INVALID_PASSWORD) -> {"parser":"salesforce","lvl":"warn","msg":"Login user=jdoe@contoso.com status=LOGIN_ERROR_INVALID_PASSWORD","action":"block"}
 Every normalized field (level, action, source, category) is byte-identical between the two.`
 
-### [saas-collab] GitLab audit_json.log: the change/from/to triple is dropped — repo made public and Developer->Owner escalation both collapse to a generic "<Type> change"
+### [saas-collab] ~~GitLab audit_json.log: the change/from/to triple is dropped — repo made public and Developer->Owner escalation both collapse to a generic "<Type> change"~~  **[FIXED]**
 
 - **Impact:** Two of the highest-value GitLab detections become impossible. "Repository visibility changed to Public" and "member promoted to Owner/Maintainer" both normalize to the same two constant strings (`Project change` / `User change`), so a rule cannot distinguish a privilege escalation from an archive, a rename, or a description edit. It also emits a bare numeric where a name belongs (`Project=77` is actually user bob), which breaks entity pivoting and enrichment.
 - **Should be claimed by:** parseGitLabAudit — needs to read change/from/to/target_details/entity_path
 - **Observed:** `access_level Developer->Owner -> {"parser":"gitlab","lvl":"info","msg":"User change Project=77 by Mallory Admin","action":"User change"}
 visibility Private->Public -> {"parser":"gitlab","lvl":"info","msg":"Project change Project=42 by Mallory Admin","action":"Project change"}`
 
-### [saas-collab] GitLab audit_events REST API records fail every parser and fall through to raw generic JSON — actor, action and target all lost
+### [saas-collab] ~~GitLab audit_events REST API records fail every parser and fall through to raw generic JSON — actor, action and target all lost~~  **[FIXED]**
 
 - **Impact:** Any deployment pulling GitLab audit events via the REST API (the standard route for gitlab.com SaaS, where audit_json.log is not available) gets zero normalized fields: no user, no action, no repo, no level. Every GitLab audit rule silently matches nothing, and the events look like inert generic JSON in search. Only sourceIp survives, via generic IP scraping.
 - **Should be claimed by:** parseGitLabAudit (logParsers.ts:52060) — gate must also accept obj.details.author_name
 - **Observed:** `{"parser":"json","src":"json","lvl":"info","cat":"application","msg":"{\"id\":21,\"author_id\":3,...}","user":undefined,"ip":"203.0.113.5","action":undefined}
 (message is the entire raw JSON blob; user and action are unset)`
 
-### [saas-collab] Box: file name is read from source.name but Box puts it in source.item_name — every file event loses its target object, and an open public link is level=info/action=allow
+### [saas-collab] ~~Box: file name is read from source.name but Box puts it in source.item_name — every file event loses its target object, and an open public link is level=info/action=allow~~  **[FIXED]**
 
 - **Impact:** On the file-sharing service where the file IS the finding, every SHARE / DOWNLOAD / UPLOAD / DELETE arrives with no target object — you can see that jane@contoso.com shared something, never what. And because action is overwritten with allow/deny instead of the event type (unlike the Slack and Dropbox parsers, which preserve it), a rule cannot key on the share action either: an open public link to Q3-Forecast-FINAL.xlsx is field-for-field identical to a routine preview.
 - **Should be claimed by:** parseBoxEvents — source.item_name and additional_details.shared_link.access must be read
@@ -406,7 +406,7 @@ FGT-sslvpn-tunnel-up       {"p":"fortinet-fortigate","cat":"system",...,"act":"t
 FGT-sslvpn-tunnel-down     {"p":"fortinet-fortigate","cat":"system",...,"act":"tunnel-down"}
 FGT-ipsec-xauth            {"p":"fortinet-fortigate","cat":"s`
 
-### [saas-collab] SharePoint/OneDrive external-share audit is claimed by parseOffice365; parseSharePointAudit is structurally unreachable and the shared file + external recipient are dropped
+### [saas-collab] ~~SharePoint/OneDrive external-share audit is claimed by parseOffice365; parseSharePointAudit is structurally unreachable and the shared file + external recipient are dropped~~  **[FIXED]**
 
 - **Impact:** The exfiltration signal is gutted. The anonymous/public link event keeps only the actor and the operation name — the FILE that was exposed (ObjectId / SourceFileName), the SITE, and the external recipient (TargetUserOrGroupName=mallory@evil.test) are all discarded, and the event is emitted at level info in category=authentication so it does not surface as a data-access alert. A rule keying on "anonymous link to a file in /sites/Finance" or on the guest recipient cannot fire; analysts cannot tell which document left the tenant.
 - **Should be claimed by:** parseSharePointAudit (logParsers.ts:48083, dispatched at 56137)

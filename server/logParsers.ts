@@ -1191,7 +1191,10 @@ function parseAuthLog(line: string): NormalizedLog | null {
 // quote or NUL — which is precisely the shape an attacker's command line has.
 // Decoding it is what turns `a1=2D6C61` back into `-la`.
 function _auditHexDecode(v: string): string | undefined {
-  if (!/^(?:[0-9A-Fa-f]{2}){2,}$/.test(v)) return undefined;
+  // Length/parity checked arithmetically rather than as `(?:[0-9A-Fa-f]{2}){2,}`:
+  // a nested quantifier is the shape the ReDoS scanner flags, and this runs on
+  // every auditd field on the ingest hot path.
+  if (v.length < 4 || v.length % 2 !== 0 || !/^[0-9A-Fa-f]+$/.test(v)) return undefined;
   let out = "";
   for (let i = 0; i < v.length; i += 2) {
     const c = parseInt(v.slice(i, i + 2), 16);
@@ -3965,6 +3968,19 @@ function parseSquidLog(line: string): NormalizedLog | null {
 
 function parseOffice365(obj: any): NormalizedLog | null {
   if (!obj.Workload && !obj.Operation && !obj.UserId) return null;
+  // SharePoint/OneDrive file audit has a dedicated parser that reads the SITE,
+  // the FILE and the external recipient. This generic Unified-Audit parser sits
+  // ~44,000 lines earlier in source order, so it claimed every one of those
+  // records and parseSharePointAudit was structurally unreachable: an
+  // AnonymousLinkCreated kept only the actor and the operation name — the file
+  // that was exposed and the guest it was shared with were both discarded — and
+  // it was emitted at level info in category "authentication" (SharePoint is in
+  // this parser's authentication branch), so the clearest exfiltration signal
+  // the tenant produces did not surface as a data-access alert at all.
+  if ((obj.Workload === "SharePoint" || obj.Workload === "OneDrive") && obj.ObjectId) {
+    const sp = parseSharePointAudit(obj);
+    if (sp) return sp;
+  }
   return {
     timestamp: obj.CreationTime ? new Date(obj.CreationTime) : new Date(),
     source: `o365-${(obj.Workload || "").toLowerCase()}`,
@@ -48712,16 +48728,41 @@ function parseSharePointAudit(obj: any): NormalizedLog | null {
   const siteUrl = obj.SiteUrl ?? obj.WebUrl;
   const ipAddr = obj.ClientIP ?? obj.ActorIpAddress;
   const isSensitive = /Delete|Move|AnonymousLink|ExternalShare|Download|AccessDenied|PermissionChange/i.test(operation);
-  const level: "error" | "warn" | "info" = isSensitive ? "warn" : "info";
+  // TargetUserOrGroupName is the person the file was shared WITH — the
+  // exfiltration destination — and TargetUserOrGroupType=Guest says they are
+  // outside the tenant. Neither was emitted, so a rule keying on "anonymous link
+  // to a file in /sites/Finance" or on the external recipient could not fire and
+  // an analyst could not tell which document left the tenant.
+  const target = obj.TargetUserOrGroupName;
+  const targetType = obj.TargetUserOrGroupType;
+  const fileName = obj.SourceFileName
+    ?? (typeof objectId === "string" ? objectId.split("/").pop() : undefined);
+  const external = /Guest|SecurityGroup|PartnerAccount/i.test(String(targetType ?? ""))
+    || (typeof target === "string" && /@/.test(target)
+        && typeof userId === "string" && userId.includes("@")
+        && target.split("@")[1]?.toLowerCase() !== userId.split("@")[1]?.toLowerCase());
+  const anonymous = /AnonymousLink/i.test(operation);
+  const level: "error" | "warn" | "info" = (anonymous || external) ? "error" : isSensitive ? "warn" : "info";
   return {
     timestamp: obj.CreationTime ? new Date(obj.CreationTime) : new Date(),
     source: "sharepoint-audit",
     level,
     category: "data_access",
-    message: `SharePoint: ${operation} by ${userId} object=${objectId.split("/").pop() ?? objectId}${siteUrl ? ` site=${siteUrl}` : ""}`,
+    message: [`SharePoint: ${operation} by ${userId}`,
+              `object=${fileName ?? objectId}`,
+              siteUrl ? `site=${siteUrl}` : "",
+              target ? `target=${target}${targetType ? `(${targetType})` : ""}` : "",
+              anonymous ? "anonymous_link" : "",
+              external ? "external_recipient" : ""].filter(Boolean).join(" ").substring(0, 500),
     sourceIp: safeIp(ipAddr),
     user: safeUser(userId),
     action: operation,
+    fields: {
+      ...(fileName ? { fileName: String(fileName).slice(0, 300) } : {}),
+      ...(typeof objectId === "string" ? { filePath: objectId.slice(0, 400) } : {}),
+      ...(target ? { targetUser: String(target).slice(0, 128) } : {}),
+      ...(obj.ItemType ? { targetClass: String(obj.ItemType) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "sharepoint-audit",
   };
@@ -52691,19 +52732,55 @@ function parseNetskope(obj: any): NormalizedLog | null {
 function parseGitLabAudit(obj: any): NormalizedLog | null {
   // audit_events API rows put the verb in details.custom_message (or only
   // identify the object via target_type) rather than a top-level action.
-  const action = obj?.action || obj?.details?.custom_message
-    || (obj?.target_type ? `${obj.target_type} change` : "");
-  if (!obj?.author_name || !obj?.entity_type || !action) return null;
-  if (!obj?.ip_address && !obj?.author_id) return null;
+  // The REST API (GET /audit_events — the only route on gitlab.com SaaS, where
+  // audit_json.log does not exist) nests everything under `details`, and the gate
+  // read only the top level, so every such record failed here and fell through to
+  // the generic JSON parser: no user, no action, no repo, no level, and the whole
+  // blob as the message. Read either shape.
+  const d = obj?.details && typeof obj.details === "object" ? obj.details : {};
+  const authorName = obj?.author_name || d.author_name;
+  const entityType = obj?.entity_type || d.entity_type || d.target_type;
+  // `change`/`from`/`to` is the triple that says WHAT changed, and it was dropped
+  // entirely — so "visibility_level Private→Public" (a repo made public) and
+  // "access_level Developer→Owner" (a privilege escalation) both collapsed to the
+  // constant strings "Project change" and "User change", indistinguishable from
+  // an archive, a rename or a description edit.
+  const change = obj?.change ?? d.change;
+  const from = obj?.from ?? d.from;
+  const to = obj?.to ?? d.to;
+  const action = obj?.action || d.custom_message || obj?.details?.custom_message
+    || (change ? `${change} change` : "")
+    || ((obj?.target_type || d.target_type) ? `${obj?.target_type || d.target_type} change` : "");
+  if (!authorName || !entityType || !action) return null;
+  if (!obj?.ip_address && !d.ip_address && !obj?.author_id) return null;
+  // target_details / entity_path name the object; entity_id alone is a bare
+  // number where a name belongs (`Project=77` is actually user bob), which
+  // breaks entity pivoting and enrichment.
+  const targetName = obj?.target_details || d.target_details
+    || obj?.entity_path || d.entity_path
+    || `${entityType}=${obj?.target_id ?? d.target_id ?? obj?.entity_id ?? d.entity_id}`;
+  // Making a repo public and promoting a member to Owner/Maintainer are the two
+  // highest-value GitLab detections; neither should sit at level info.
+  const escalation = /^(?:visibility|visibility_level)$/i.test(String(change ?? "")) && /public/i.test(String(to ?? ""))
+    || /^access_level$/i.test(String(change ?? "")) && /owner|maintainer|admin/i.test(String(to ?? ""));
   return {
     timestamp: obj.time || obj.created_at ? new Date(obj.time || obj.created_at) : new Date(),
     source: "gitlab",
-    level: /fail|error|deny|blocked/i.test(action) ? "warn" : "info",
+    level: /fail|error|deny|blocked/i.test(action) ? "warn" : escalation ? "warn" : "info",
     category: "devops",
-    message: `${action} ${obj.entity_type}=${obj.target_id || obj.entity_id} by ${obj.author_name}`,
-    sourceIp: safeIp(obj.ip_address),
-    user: safeUser(obj.author_name),
+    message: [`${action} ${entityType}=${targetName}`,
+              change ? `change=${change}` : "",
+              from !== undefined || to !== undefined ? `${from ?? ""}->${to ?? ""}` : "",
+              `by ${authorName}`].filter(Boolean).join(" ").substring(0, 400),
+    sourceIp: safeIp(obj.ip_address || d.ip_address),
+    user: safeUser(authorName),
     action,
+    fields: {
+      ...(change ? { changedProperty: String(change) } : {}),
+      ...(from !== undefined ? { previousValue: String(from).slice(0, 200) } : {}),
+      ...(to !== undefined ? { newValue: String(to).slice(0, 200) } : {}),
+      ...(targetName ? { targetObject: String(targetName).slice(0, 300) } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "gitlab",
   };
@@ -53777,15 +53854,42 @@ function parseBoxEvents(obj: any): NormalizedLog | null {
   if (obj?.type !== "event" || !obj?.event_type) return null;
   if (!obj?.created_by?.login && !obj?.ip_address) return null;
   const isRisky = /FAILED|SHIELD_ALERT|ABNORMAL|malware|UPLOAD_MALWARE|policy_violation|LOGIN_FAILURE/i.test(obj.event_type);
+  // Box names a FILE or FOLDER in source.item_name; only a USER source object has
+  // .name. Reading .name alone meant every SHARE / DOWNLOAD / UPLOAD / DELETE
+  // arrived with an empty slot where the file belongs — on the service where the
+  // file IS the finding, you could see that jane@contoso.com shared something and
+  // never what. (The FAILED_LOGIN control worked, which is what hid it: its
+  // source is a user object.)
+  const itemName = obj.source?.item_name || obj.source?.name;
+  const itemType = obj.source?.item_type || obj.source?.type;
+  const parent = obj.source?.parent?.name;
+  // An "open" shared link is a public, unauthenticated URL to the object.
+  const linkAccess = obj.additional_details?.shared_link?.access
+    ?? obj.additional_details?.shared_link_access;
+  const publicLink = /^(?:open|company)$/i.test(String(linkAccess ?? "")) && /SHARE|SHARED_LINK/i.test(obj.event_type);
   return {
     timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
     source: "box",
-    level: isRisky ? "warn" : "info",
+    level: isRisky ? "warn" : publicLink ? "warn" : "info",
     category: "application",
-    message: `${obj.event_type}: ${obj.source?.name || ""} user=${obj.created_by?.login || ""}`,
+    message: [`${obj.event_type}:`,
+              itemName || "",
+              parent ? `in ${parent}` : "",
+              `user=${obj.created_by?.login || ""}`,
+              linkAccess ? `shared_link_access=${linkAccess}` : ""].filter(Boolean).join(" ").substring(0, 400),
     sourceIp: safeIp(obj.ip_address),
     user: safeUser(obj.created_by?.login),
-    action: isRisky ? "deny" : "allow",
+    // The Slack and Dropbox parsers keep the event type as the action; this one
+    // overwrote it with allow/deny, so no rule could key on the SHARE itself and
+    // an open public link to Q3-Forecast-FINAL.xlsx was field-for-field identical
+    // to a routine preview.
+    action: obj.event_type,
+    fields: {
+      ...(itemName ? { fileName: String(itemName).slice(0, 300) } : {}),
+      ...(itemType ? { targetClass: String(itemType) } : {}),
+      ...(linkAccess ? { sharedLinkAccess: String(linkAccess) } : {}),
+      outcome: isRisky ? "failure" : "success",
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "box",
   };

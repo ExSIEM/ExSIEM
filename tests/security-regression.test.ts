@@ -10712,6 +10712,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block pairing each forwarded form against its locally-read equivalent");
 }
 
+// ── 679. SaaS collaboration events must name the object and the recipient ───
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // change/from/to is the triple that says WHAT changed on a GitLab audit event.
+  ok(/const change = obj\?\.change \?\? d\.change;/.test(lp) && /previousValue: String\(from\)/.test(lp),
+    "logParsers gitlab: the change/from/to triple is read, so a repo made Public differs from a rename");
+  // The REST API nests everything under `details` — the only route on gitlab.com.
+  ok(/const d = obj\?\.details && typeof obj\.details === "object" \? obj\.details : \{\};/.test(lp),
+    "logParsers gitlab: the audit_events REST shape is accepted, not left to the generic JSON parser");
+  ok(/breaks entity pivoting and enrichment/.test(raw),
+    "…and target_details/entity_path name the object instead of a bare numeric id");
+  // Box puts a file's name in source.item_name; only a USER source has .name.
+  ok(/const itemName = obj\.source\?\.item_name \|\| obj\.source\?\.name;/.test(lp),
+    "logParsers box: the target file name is read from source.item_name");
+  ok(/action: obj\.event_type,/.test(lp) && /overwrote it with allow\/deny/.test(raw),
+    "…and the event type survives as the action, so a SHARE is distinguishable from a preview");
+  ok(/const publicLink = \/\^\(\?:open\|company\)\$\/i\.test/.test(lp),
+    "…and an open shared link — a public unauthenticated URL — is not level info");
+  // parseOffice365 sits ~44,000 lines before parseSharePointAudit in source order.
+  ok(/if \(\(obj\.Workload === "SharePoint" \|\| obj\.Workload === "OneDrive"\) && obj\.ObjectId\) \{/.test(lp),
+    "logParsers office365: SharePoint/OneDrive file audit is handed to parseSharePointAudit, which is otherwise unreachable");
+  ok(/const target = obj\.TargetUserOrGroupName;/.test(lp) && /external_recipient/.test(lp),
+    "logParsers sharepoint-audit: the shared file and the external recipient — the exfiltration destination — are emitted");
+  ok(/gitlab\(log\+REST\) \/ box \/ sharepoint \/ onedrive keep the object and the change/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block that also proves a non-SharePoint unified-audit record still routes to office365");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

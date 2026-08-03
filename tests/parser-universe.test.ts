@@ -1088,6 +1088,108 @@ const covered = new Set<string>();
   if (bad.length === 0) console.log("  ✓ sudo-over-syslog / rfc5424 auth / execve argv / selinux avc all normalize");
 }
 
+// ── 2s. SaaS/collab: the object that was exposed must be in the event ───────
+{
+  console.log("\n=== SaaS/collab: what was shared, with whom, and what changed ===");
+  // On collaboration platforms the OBJECT is the finding, and each parser below
+  // dropped it. GitLab never read the change/from/to triple, so "repo made
+  // Public" and "Developer→Owner" both collapsed to the constant strings
+  // "Project change" / "User change" — indistinguishable from a rename — and
+  // emitted a bare numeric where a name belongs. GitLab's REST API shape (the
+  // ONLY route on gitlab.com SaaS, where audit_json.log does not exist) nests
+  // everything under `details`, failed the gate and fell through to generic
+  // JSON with no user and no action at all. Box read source.name, but Box puts
+  // a file's name in source.item_name — only a USER source has .name, which is
+  // why the FAILED_LOGIN control worked and hid it — and overwrote the event
+  // type with allow/deny, so an open public link was identical to a preview.
+  // SharePoint/OneDrive file audit was claimed by parseOffice365 ~44,000 lines
+  // earlier, making parseSharePointAudit structurally unreachable.
+  const bad: string[] = [];
+  const P = (o: any) => { try { return parseLogLine(JSON.stringify(o)) as any; } catch { return null; } };
+
+  const glVis = P({ entity_type: "Project", entity_id: 42, entity_path: "acme/payments", author_id: 3,
+    author_name: "Mallory Admin", change: "visibility_level", from: "Private", to: "Public",
+    target_id: 42, target_type: "Project", target_details: "acme/payments",
+    created_at: "2026-08-03T10:00:00.000Z", ip_address: "203.0.113.5" });
+  const glMem = P({ entity_type: "User", entity_id: 77, author_id: 3, author_name: "Mallory Admin",
+    change: "access_level", from: "Developer", to: "Owner", target_id: 77, target_type: "User",
+    target_details: "bob", created_at: "2026-08-03T10:01:00.000Z", ip_address: "203.0.113.5" });
+  for (const [n, r, from, to] of [["visibility", glVis, "Private", "Public"],
+                                  ["access_level", glMem, "Developer", "Owner"]] as [string, any, string, string][]) {
+    if (!r) { bad.push(`gitlab ${n}: not claimed`); continue; }
+    if (!String(r.message).includes(from) || !String(r.message).includes(to))
+      bad.push(`gitlab ${n}: the from->to transition is dropped (${r.message})`);
+    if (r.level === "info") bad.push(`gitlab ${n}: an escalation is level info`);
+  }
+  if (glVis && glMem && glVis.action === glMem.action)
+    bad.push("gitlab: a repo made public and a member promoted to Owner are the same action string");
+  if (glMem && !/\bbob\b/.test(String(glMem.message)))
+    bad.push("gitlab: the target is a bare numeric id, not the account name — entity pivoting breaks");
+
+  const glRest = P({ id: 21, author_id: 3, entity_id: 42, entity_type: "Project",
+    details: { change: "visibility_level", from: "Private", to: "Public", author_name: "Mallory Admin",
+      target_id: 42, target_type: "Project", target_details: "acme/payments", ip_address: "203.0.113.5",
+      entity_path: "acme/payments" },
+    ip_address: "203.0.113.5", author_name: "Mallory Admin", created_at: "2026-08-03T10:00:00.000Z" });
+  if (!glRest || String(glRest.parserUsed) !== "gitlab")
+    bad.push(`gitlab REST: audit_events API records fall through to ${glRest?.parserUsed}`);
+  else if (!glRest.user || !glRest.action) bad.push("gitlab REST: actor or action lost");
+
+  const boxShare = P({ type: "event", event_type: "SHARE", created_at: "2026-08-03T10:00:00-07:00",
+    created_by: { type: "user", id: "1", name: "Jane Doe", login: "jane@contoso.com" },
+    source: { type: "file", item_type: "file", item_id: "9", item_name: "Q3-Forecast-FINAL.xlsx",
+      parent: { type: "folder", name: "Finance" } },
+    additional_details: { shared_link: { access: "open", url: "https://app.box.com/s/xyz" } },
+    ip_address: "203.0.113.7" });
+  const boxDl = P({ type: "event", event_type: "DOWNLOAD", created_at: "2026-08-03T10:02:00-07:00",
+    created_by: { type: "user", id: "1", name: "Jane Doe", login: "jane@contoso.com" },
+    source: { type: "file", item_type: "file", item_id: "9", item_name: "customer-list.csv" },
+    ip_address: "203.0.113.7" });
+  if (!boxShare || !boxDl) bad.push("box: not claimed");
+  else {
+    if (!/Q3-Forecast-FINAL\.xlsx/.test(String(boxShare.message))) bad.push("box: the shared file name is dropped");
+    if (!/customer-list\.csv/.test(String(boxDl.message))) bad.push("box: the downloaded file name is dropped");
+    if (boxShare.action !== "SHARE") bad.push(`box: the event type is overwritten with a verdict (${boxShare.action})`);
+    if (boxShare.action === boxDl.action) bad.push("box: a share and a download carry the same action");
+    if (boxShare.level === "info") bad.push("box: an open public link is level info");
+  }
+  // A user-source event still works — this is the control that hid the defect.
+  const boxFail = P({ type: "event", event_type: "FAILED_LOGIN", created_at: "2026-08-03T10:03:00-07:00",
+    created_by: { type: "user", id: "2", name: "Unknown User", login: "mallory@evil.test" }, ip_address: "203.0.113.9" });
+  if (boxFail && boxFail.level !== "warn") bad.push("box: a failed login is no longer warn");
+
+  const spLink = P({ CreationTime: "2026-08-03T10:00:00", Id: "g1", Operation: "AnonymousLinkCreated",
+    RecordType: 14, Workload: "SharePoint", ClientIP: "203.0.113.44", UserId: "jdoe@contoso.com",
+    SiteUrl: "https://contoso.sharepoint.com/sites/Finance/",
+    ObjectId: "https://contoso.sharepoint.com/sites/Finance/Shared Documents/Q3.xlsx",
+    SourceFileName: "Q3.xlsx", ItemType: "File",
+    TargetUserOrGroupName: "mallory@evil.test", TargetUserOrGroupType: "Guest" });
+  const odDl = P({ CreationTime: "2026-08-03T10:05:00", Id: "g2", Operation: "FileDownloaded",
+    RecordType: 6, Workload: "OneDrive", ClientIP: "203.0.113.44", UserId: "jdoe@contoso.com",
+    ObjectId: "https://contoso-my.sharepoint.com/personal/jdoe/Documents/customer-list.csv",
+    SourceFileName: "customer-list.csv", ItemType: "File",
+    SiteUrl: "https://contoso-my.sharepoint.com/personal/jdoe/" });
+  for (const [n, r, file] of [["anonymous link", spLink, "Q3.xlsx"], ["onedrive download", odDl, "customer-list.csv"]] as [string, any, string][]) {
+    if (!r) { bad.push(`sharepoint ${n}: not claimed`); continue; }
+    if (String(r.parserUsed) !== "sharepoint-audit") bad.push(`sharepoint ${n}: claimed by ${r.parserUsed} — the specialist is unreachable`);
+    if (r.category === "authentication") bad.push(`sharepoint ${n}: a file event is categorised authentication`);
+    if (!String(r.message).includes(file)) bad.push(`sharepoint ${n}: the file that was exposed is dropped`);
+  }
+  if (spLink) {
+    if (!/mallory@evil\.test/.test(String(spLink.message))) bad.push("sharepoint: the external recipient is dropped");
+    if (spLink.level === "info") bad.push("sharepoint: an anonymous link to a guest is level info");
+  }
+  // Non-SharePoint Unified Audit records must still reach parseOffice365.
+  const aad = P({ CreationTime: "2026-08-03T10:06:00", Id: "g3", Operation: "UserLoggedIn",
+    RecordType: 15, Workload: "AzureActiveDirectory", ClientIP: "203.0.113.44", UserId: "jdoe@contoso.com" });
+  if (!aad || String(aad.parserUsed) !== "office365")
+    bad.push(`office365: a non-SharePoint unified-audit record no longer routes to office365 (${aad?.parserUsed})`);
+
+  ok(bad.length === 0,
+    `SaaS events name the object, the recipient and what changed${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ gitlab(log+REST) / box / sharepoint / onedrive keep the object and the change");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");
