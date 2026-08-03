@@ -1836,6 +1836,13 @@ function parseCiscoSyslog(line: string): NormalizedLog | null {
   // Category heuristics by facility/mnemonic family.
   let category = "network";
   if (/^(SEC|AAA|AUTH|LOGIN|SSH)/.test(facility) || /AUTH|LOGIN|PASSWORD/.test(mnemonic)) category = "authentication";
+  // ASA numbered auth/VPN messages carry no AUTH mnemonic — 611102 is
+  // "User authentication failed" and 113019 a VPN session teardown — so they were
+  // filed under generic "network" and an auth failure was levelled info.
+  else if (/\bUser authentication (?:failed|succeeded)\b/i.test(m[4])
+           || /\bAuthentication (?:failed|rejected)\b/i.test(m[4])) category = "authentication";
+  else if (/\bSession (?:disconnected|started|terminated)\b/i.test(m[4])
+           && /\bGroup\s*=|\bSession Type:/i.test(m[4])) category = "vpn";
   else if (/^(BGP|OSPF|EIGRP|ISIS|RIP)/.test(facility)) category = "routing";
   else if (/^(LINK|LINE|ETHER|IF|PORT)/.test(facility)) category = "network_link";
   else if (/deny|drop|teardown/i.test(m[4])) category = "firewall";
@@ -1849,7 +1856,18 @@ function parseCiscoSyslog(line: string): NormalizedLog | null {
   const user = msg.match(/\bUser\s*<([^>]+)>/i)?.[1]
     ?? msg.match(/\[user:\s*([^\]]+)\]/i)?.[1]
     ?? msg.match(/\buser\s*=\s*([\w.@\\-]+)/i)?.[1]
-    ?? msg.match(/\bby\s+([\w.@\\-]+)\s+on\s+(?:console|vty|tty)/i)?.[1];
+    ?? msg.match(/\bby\s+([\w.@\\-]+)\s+on\s+(?:console|vty|tty)/i)?.[1]
+    // Shapes that were missing, each of which is the ONLY identity on its line:
+    //   ASA 611102  "User authentication failed: IP address: x, Uname: jdoe"
+    //   ASA 113019  "Group = VPN-Users, Username = jdoe, IP = x"
+    //   NX-OS       "Configured from vty by netadmin on 10.0.0.99@pts/0"
+    //   IOS AAA     "Attempting AAA authentication for user jdoe from 10.0.0.99 failed"
+    // Without them a VPN disconnect, a switch config change and an AAA failure all
+    // recorded the event but not WHO did it — the one field an investigation needs.
+    ?? msg.match(/\bUname:\s*([\w.@\\-]+)/i)?.[1]
+    ?? msg.match(/\bUsername\s*=\s*([\w.@\\-]+)/i)?.[1]
+    ?? msg.match(/\bby\s+([\w.@\\-]+)\s+on\s+[\d.]+@/i)?.[1]
+    ?? msg.match(/\bfor\s+user\s+([\w.@\\-]+)/i)?.[1];
   // ASA AnyConnect/AAA lines name the client IP explicitly ("IP <x.x.x.x>",
   // "user IP = x.x.x.x") — prefer it over the first IP on the line, which
   // can be the AAA server or a local interface.
@@ -1876,7 +1894,14 @@ function parseCiscoSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: `cisco-${facility.toLowerCase()}`,
-    level: severityNum <= 3 ? "error" : severityNum <= 5 ? "warn" : "info",
+    // Cisco stamps %ASA-6-611102 ("User authentication failed") at severity 6, so
+    // the severity number alone filed a REJECTED CREDENTIAL at level "info" —
+    // below every alerting and dashboard threshold. A failed or blocked
+    // authentication is a security event whatever severity the device chose.
+    level: severityNum <= 3 ? "error"
+      : severityNum <= 5 ? "warn"
+      : (category === "authentication" && (action === "failed" || action === "blocked")) ? "warn"
+      : "info",
     category,
     message: msg,
     sourceIp: safeIp(clientIp ?? extractIPs(msg)[0]),
@@ -1912,6 +1937,13 @@ const FORTINET_CATEGORIES: Record<string, string> = {
   "history": "email_security", "encrypt": "email_security",
   "malware": "malware", "sandbox": "sandbox", "filefilter": "file_security",
   "authentication": "authentication", "endpoint": "edr",
+  // `type=event` covers several very different subtypes, and any subtype missing
+  // from this map fell back to the TYPE — so every SSL-VPN and IPsec event, including
+  // ssl-login-fail, was filed under "system" rather than vpn/authentication and was
+  // invisible to VPN and credential-stuffing content.
+  "vpn": "vpn", "user": "authentication", "wireless": "network",
+  "ha": "system", "router": "network", "sdwan": "network", "wad": "proxy",
+  "security-rating": "compliance",
 };
 
 function parseFortinet(line: string): NormalizedLog | null {
@@ -4094,7 +4126,12 @@ function parseMSSQLAudit(line: string): NormalizedLog | null {
       rawLine: line, parserUsed: "mssql",
     };
   }
-  if (!line.includes("Login failed") && !/\baction_id\b/.test(line)
+  // "Login failed" is NOT MSSQL-specific wording — Pulse Connect Secure / Ivanti
+  // writes "Login failed using auth server LDAP-Auth", and this parser claimed it,
+  // so a VPN authentication failure was recorded as a SQL Server event with the
+  // username dropped. MSSQL's own phrasing is "Login failed for user '<name>'".
+  // Require that, or an unambiguous product token.
+  if (!/Login failed for user/i.test(line) && !/\baction_id\b/.test(line)
       && !/\b(?:sqlserver|mssql|MS SQL)\b/i.test(line)) {
     return null;
   }
@@ -4650,15 +4687,23 @@ function parseOpenVPN(line: string): NormalizedLog | null {
       && !/\[AF_INET\d?\]/i.test(line)
       && !/\bMULTI: (?:new connection|primary virtual IP|Learn:)/i.test(line)
       && !/\bAUTH_FAILED\b/.test(line)
-      && !/\bVERIFY (?:OK|ERROR)\b.*\bCN=/.test(line)) return null;
-  const isFailed = /AUTH_FAILED|TLS (?:Auth )?Error|Connection reset|VERIFY ERROR|verification failed/i.test(line);
+      && !/\bVERIFY (?:OK|ERROR)\b.*\bCN=/.test(line)
+      && !/\bAUTH-PAM\b/.test(line)
+      && !/\bTLS Auth Error\b/i.test(line)
+      && !/Auth Username\/Password verification failed/i.test(line)) return null;
+  const isFailed = /AUTH_FAILED|TLS (?:Auth )?Error|Connection reset|VERIFY ERROR|verification failed|failed to authenticate/i.test(line);
   return {
     timestamp: new Date(), source: "openvpn",
     level: isFailed ? "warn" : "info", category: "vpn",
     message: line, sourceIp: safeIp(extractIPs(line)[0]),
     user: safeUser(line.match(/(?:VERIFY OK|AUTH_FAILED|client-instance).*?CN=([^,\s]+)/)?.[1])
        ?? line.match(/\d{1,3}(?:\.\d{1,3}){3}:\d+\s+\[([^\]]+)\]/)?.[1]
-       ?? line.match(/^\s*\w+\s+\w+\s+\d+\s+[\d:]+\s+\d+\s+([A-Za-z0-9_.-]+)\/\d+\.\d+\.\d+\.\d+:\d+/)?.[1],
+       ?? line.match(/^\s*\w+\s+\w+\s+\d+\s+[\d:]+\s+\d+\s+([A-Za-z0-9_.-]+)\/\d+\.\d+\.\d+\.\d+:\d+/)?.[1]
+       // AUTH-PAM is the shape that carries the REJECTED username, quoted:
+       //   "AUTH-PAM: BACKGROUND: user 'jdoe' failed to authenticate"
+       // Without it the one line that proves who was targeted arrived anonymous,
+       // so VPN credential-stuffing could not be counted per account.
+       ?? line.match(/\buser\s+'([^']+)'/i)?.[1],
     action: isFailed ? "auth_failed"
       : /Peer Connection Initiated/i.test(line) ? "connected"
       : /SIGTERM|client-disconnect|connection terminated/i.test(line) ? "disconnected"
@@ -5299,7 +5344,14 @@ function parsePulseSecure(line: string): NormalizedLog | null {
     message: msg.substring(0, 400),
     sourceIp: safeIp(kv.remoteAddr || extractIPs(line)[0]),
     action: /fail|denied/i.test(msg) ? "deny" : "allow",
-    user: safeUser(kv.primaryUsername || kv.user),
+    // The native Pulse/Ivanti syslog format is POSITIONAL, not key=value:
+    //   … - ive - [203.0.113.9] jdoe(Users)[Employees] - Login failed …
+    // Reading only kv.primaryUsername meant every native-format line — including
+    // every authentication FAILURE — arrived with no username at all, so a
+    // credential-stuffing run against the VPN could not be attributed or counted.
+    user: safeUser(kv.primaryUsername || kv.user
+      || line.match(/\]\s+([A-Za-z0-9._\\@-]+)\s*\([^)]*\)\s*\[/)?.[1]
+      || line.match(/\bfor user\s+([A-Za-z0-9._\\@-]+)/i)?.[1]),
     rawLine: line,
     parserUsed: "pulse-secure",
   };
@@ -91894,7 +91946,14 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
       || /\bTLS:\s+Initial packet from\b/i.test(trimmed)
       || /\bMULTI:\s+(?:new connection|primary virtual IP|Learn:)/i.test(trimmed)
       || /\bVERIFY\s+(?:OK|ERROR)\b.*\bCN=/.test(trimmed)
-      || /\bAUTH_FAILED\b/.test(trimmed)) {
+      || /\bAUTH_FAILED\b/.test(trimmed)
+      // The credential-failure shapes openvpn-server actually writes carry none of
+      // the tokens above, so every failed VPN login fell through to the raw parser:
+      // no vpn category, no action, no user. These are the lines that matter most.
+      || /\bAUTH-PAM\b/.test(trimmed)
+      || /\bTLS Auth Error\b/i.test(trimmed)
+      || /\[AF_INET\d?\]/i.test(trimmed)
+      || /Auth Username\/Password verification failed/i.test(trimmed)) {
     const parsed = parseOpenVPN(trimmed);
     if (parsed) return _memoHit(parseOpenVPN, parsed);
   }

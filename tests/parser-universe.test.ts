@@ -928,6 +928,80 @@ const covered = new Set<string>();
   if (bad.length === 0) console.log("  ✓ bluecoat / envoy / cloudflare / apache-CLF keep request and verdict");
 }
 
+// ── 2q. Remote access: the VPN login failure must name the account ──────────
+{
+  console.log("\n=== VPN/network: a failed remote-access login names who was targeted ===");
+  // Remote access is the front door, and every shape below lost the one field an
+  // investigation starts from. openvpn-server's real credential-failure lines
+  // ("AUTH-PAM", "TLS Auth Error", "Auth Username/Password verification failed")
+  // carry none of the tokens the dispatch gate looked for, so they fell through
+  // to the raw parser: no vpn category, no action, no user. Pulse Connect Secure
+  // was claimed by parseMSSQLAudit, because "Login failed" is not SQL Server
+  // wording — a VPN brute-force was filed as a database event — and its native
+  // format is POSITIONAL, so the username was dropped even when it did land.
+  // Cisco named nobody on four different shapes (ASA 611102 "Uname:", ASA 113019
+  // "Username =", NX-OS "by X on IP@pts/0", IOS AAA "for user X"), and stamped
+  // 611102 at severity 6 so a rejected credential was level "info". FortiGate's
+  // subtype=vpn was absent from the category map, so every SSL-VPN event —
+  // including ssl-login-fail — was filed under "system".
+  const bad: string[] = [];
+  const P = (l: string) => { try { return parseLogLine(l) as any; } catch { return null; } };
+
+  const ovpnPam = P("Sun Aug  3 10:15:22 2026 us=123456 203.0.113.9:51515 AUTH-PAM: BACKGROUND: "
+    + "user 'jdoe' failed to authenticate: Authentication failure");
+  const ovpnTls = P("Sun Aug  3 10:15:30 2026 203.0.113.9:51515 TLS Auth Error: "
+    + "Auth Username/Password verification failed for peer");
+  for (const [n, r] of [["AUTH-PAM", ovpnPam], ["TLS Auth Error", ovpnTls]] as [string, any][]) {
+    if (!r || String(r.parserUsed) === "raw") { bad.push(`openvpn ${n}: falls through to the raw parser`); continue; }
+    if (r.category !== "vpn") bad.push(`openvpn ${n}: category=${r.category}, not vpn`);
+    if (r.action !== "auth_failed") bad.push(`openvpn ${n}: a rejected credential has action=${r.action}`);
+    if (r.level === "info") bad.push(`openvpn ${n}: an auth failure is level info`);
+  }
+  if (ovpnPam && ovpnPam.user !== "jdoe") bad.push(`openvpn AUTH-PAM: the rejected account is dropped (${ovpnPam.user})`);
+
+  const pulse = P("Aug  3 10:20:01 vpn-ive1 PulseSecure: 2026-08-03 10:20:01 - ive - [203.0.113.9] "
+    + "jdoe(Users)[Employees] - Login failed using auth server LDAP-Auth (LDAP Server).");
+  if (!pulse) bad.push("pulse: not claimed");
+  else {
+    if (String(pulse.parserUsed) !== "pulse-secure") bad.push(`pulse: claimed by ${pulse.parserUsed} — a VPN failure filed as another product`);
+    if (pulse.user !== "jdoe") bad.push(`pulse: positional username dropped (${pulse.user})`);
+    if (pulse.category !== "vpn") bad.push(`pulse: category=${pulse.category}`);
+  }
+  // The reverse guard: real SQL Server wording must still reach the MSSQL parser.
+  const mssql = P("2026-08-03 10:33:00.12 Logon       Login failed for user 'sa'. Reason: "
+    + "Password did not match that for the login provided. [CLIENT: 203.0.113.9]");
+  if (!mssql || String(mssql.parserUsed) !== "mssql") bad.push(`mssql: a genuine SQL Server login failure no longer routes to mssql (${mssql?.parserUsed})`);
+
+  const cisco: [string, string, string, string][] = [
+    ["nxos config", "2026 Aug  3 10:25:00 sw01 %VSHD-5-VSHD_SYSLOG_CONFIG_I: Configured from vty by netadmin on 10.0.0.99@pts/0", "netadmin", ""],
+    ["ios aaa", "Aug  3 10:26:00 rtr01 %AAA-4-SERVERDEAD: Attempting AAA authentication for user jdoe from 10.0.0.99 failed", "jdoe", "authentication"],
+    ["asa 611102", "Aug  3 10:30:00 asa01 %ASA-6-611102: User authentication failed: IP address: 203.0.113.9, Uname: jdoe", "jdoe", "authentication"],
+    ["asa 113019", "Aug  3 10:31:00 asa01 %ASA-4-113019: Group = VPN-Users, Username = jdoe, IP = 203.0.113.9, Session disconnected. Session Type: SSL, Duration: 0h:05m:12s, Reason: User Requested", "jdoe", "vpn"],
+  ];
+  for (const [n, line, who, cat] of cisco) {
+    const r = P(line);
+    if (!r) { bad.push(`cisco ${n}: not claimed`); continue; }
+    if (r.user !== who) bad.push(`cisco ${n}: the actor is dropped (user=${r.user}, expected ${who})`);
+    if (cat && r.category !== cat) bad.push(`cisco ${n}: category=${r.category}, expected ${cat}`);
+  }
+  const asa611 = P("Aug  3 10:30:00 asa01 %ASA-6-611102: User authentication failed: IP address: 203.0.113.9, Uname: jdoe");
+  if (asa611 && asa611.level === "info") bad.push("cisco asa 611102: a rejected credential is level info — below every alerting threshold");
+
+  const fgt = P('date=2026-08-03 time=10:32:00 devname="FG100" devid="FG100D" logid="0101039426" '
+    + 'type="event" subtype="vpn" level="alert" vd="root" logdesc="SSL VPN login fail" '
+    + 'action="ssl-login-fail" tunneltype="ssl-web" tunnelid=0 remip=203.0.113.9 user="jdoe" '
+    + 'reason="sslvpn_login_permission_denied" msg="SSL user failed to logged in"');
+  if (!fgt) bad.push("fortigate sslvpn: not claimed");
+  else {
+    if (fgt.category !== "vpn") bad.push(`fortigate sslvpn: category=${fgt.category}, not vpn — invisible to VPN content`);
+    if (fgt.user !== "jdoe") bad.push(`fortigate sslvpn: user dropped (${fgt.user})`);
+  }
+
+  ok(bad.length === 0,
+    `a rejected VPN credential is categorised vpn and names the account${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ openvpn / pulse / cisco(4 shapes) / fortigate ssl-vpn attribute the failure");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");

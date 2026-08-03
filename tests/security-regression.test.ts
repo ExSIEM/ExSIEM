@@ -10655,6 +10655,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "outOfBoxRules: the seeder's refresh map AND insert loop must use RESOLVED_RULES, not raw OUT_OF_BOX_RULES");
 }
 
+// ── 677. A rejected VPN credential must be attributable ─────────────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // openvpn-server's real credential-failure lines carry none of the tokens the
+  // dispatch gate looked for, so every failed VPN login reached the raw parser.
+  ok(/AUTH-PAM\\b/.test(lp) && /Auth Username\\\/Password verification failed/.test(lp),
+    "logParsers openvpn: the AUTH-PAM / TLS-Auth-Error credential-failure shapes reach the VPN parser");
+  ok(/AUTH-PAM is the shape that carries the REJECTED username/.test(raw),
+    "…and the quoted rejected account is extracted, so the attempt can be attributed");
+  // "Login failed" is Pulse/Ivanti wording too; MSSQL's own phrasing names the user.
+  ok(/Login failed for user\/i\.test\(line\)/.test(lp),
+    "logParsers mssql: the gate requires SQL Server's own phrasing, not the bare words 'Login failed'");
+  ok(/The native Pulse\/Ivanti syslog format is POSITIONAL/.test(raw),
+    "logParsers pulse-secure: the positional username is read, not only the kv field");
+  // Four Cisco shapes each name the actor and nothing else does.
+  ok(/\\bUname:\\s\*\(\[\\w\.@\\\\-\]\+\)/.test(lp) && /\\bUsername\\s\*=\\s\*\(\[\\w\.@\\\\-\]\+\)/.test(lp)
+     && /\\bfor\\s\+user\\s\+\(\[\\w\.@\\\\-\]\+\)/.test(lp),
+    "logParsers cisco: ASA 611102 Uname, ASA 113019 Username and IOS AAA 'for user' each yield the actor");
+  ok(/a REJECTED CREDENTIAL at level "info"/.test(raw),
+    "…and a failed authentication is never levelled info just because the device stamped severity 6");
+  // subtype=vpn was absent, so SSL-VPN events fell back to the TYPE ("system").
+  ok(/"vpn": "vpn", "user": "authentication"/.test(lp),
+    "logParsers fortinet: subtype=vpn maps to the vpn category instead of falling back to type=event");
+  ok(/openvpn \/ pulse \/ cisco\(4 shapes\) \/ fortigate ssl-vpn attribute the failure/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block that also proves a genuine MSSQL login failure still routes to mssql");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

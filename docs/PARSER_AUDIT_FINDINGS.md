@@ -179,7 +179,7 @@ Same shape with model.then.name = "Device / Anomalous SMB Session" -> {"message"
 
 Control with the synthetic shape the parser`
 
-### [vpn-network] OpenVPN credential-failure lines fall through to the raw fallback — no vpn category, no action, no user
+### [vpn-network] ~~OpenVPN credential-failure lines fall through to the raw fallback — no vpn category, no action, no user~~  **[FIXED]**
 
 - **Impact:** This is OpenVPN's canonical native log format (`--log` file / stdout: 'Day Mon DD HH:MM:SS YYYY <peer> <message>'), and 'TLS Auth Error: Auth Username/Password verification failed for peer' is THE line a wrong-password/brute-force attempt emits. Both gates miss it: the dispatch gate (server/logParsers.ts:91397-91404) accepts only openvpn/ovpn-, 'TLS: Initial packet from', 'MULTI:', 'VERIFY OK|ERROR ... CN=', 'AUTH_FAILED'; parseOpenVPN's own gate (4366-4372) is the same set. Yet parseOpenVPN's isFailed regex at line 4373 explicitly contains `TLS (?:Auth )?Error` — dead code it can never see. Result: OpenVPN password-spray/brute-force lands in category="raw" with action=undefined, so any rule keyed on category=vpn or action=auth_failed counts zero, and per-source failure thresholds never fire.
 - **Should be claimed by:** openvpn (parseOpenVPN, server/logParsers.ts:4361)
@@ -187,7 +187,7 @@ Control with the synthetic shape the parser`
 OVPN-untagged-authfail2    {"p":"raw","cat":"raw","lvl":"error","src":"198.51.100.77","msg":"Tue May 14 09:10:42 2024 198.51.100.77:51235 TLS Error: TLS handshake failed"}
 Positive control, same event with the syslog program`
 
-### [vpn-network] Pulse Connect Secure / Ivanti: username dropped on every native-format line, including auth failures
+### [vpn-network] ~~Pulse Connect Secure / Ivanti: username dropped on every native-format line, including auth failures~~  **[FIXED]**
 
 - **Impact:** parsePulseSecure (server/logParsers.ts:4993) reads the user only from key=value pairs — `user: safeUser(kv.primaryUsername || kv.user)` at line 5008 — but the native Ivanti Connect Secure / Pulse `ive` syslog format contains no `=` at all, so kv is empty and user is always undefined. Every Ivanti VPN auth failure, session start and session end arrives with no user attribution. Password spray, impossible-travel, and per-user VPN-anomaly detection on the single most-exploited VPN appliance family are all blind. Everything else on the line (IP, action, category) is extracted correctly, so the event looks healthy in the UI while the actor is missing.
 - **Observed:** `PCS-auth-failed            {"p":"pulse-secure","cat":"vpn","lvl":"warn","src":"198.51.100.77","act":"block","msg":"..."}   <- no `user` key at all
@@ -196,14 +196,14 @@ PCS-pri-auth-failed (with <134> PRI header) — same, no `user`
 Positive control with the KV form:
 PCS-kv-control             {"`
 
-### [vpn-network] Cisco NX-OS config-change event loses the actor (who changed the switch config)
+### [vpn-network] ~~Cisco NX-OS config-change event loses the actor (who changed the switch config)~~  **[FIXED]**
 
 - **Impact:** The only actor-extraction pattern for config changes is `\bby\s+([\w.@\\-]+)\s+on\s+(?:console|vty|tty)` (server/logParsers.ts:1816), which requires the literal token console/vty/tty immediately after 'on'. IOS writes 'on vty0' and matches; NX-OS writes 'on <ip>@pts/N' and does not. Unauthorized-config-change detection on the entire Nexus datacenter switching fleet records the change with no username, so 'config changed by a non-approved admin' and per-admin change-rate rules cannot fire. Same regex shape means IOS-XR/other 'by <user> on <tty-path>' variants are affected too.
 - **Observed:** `NXOS-vshd-control          {"p":"cisco","cat":"network","lvl":"warn","src":"10.1.1.50","msg":"Configured from vty by admin on 10.1.1.50@pts/0"}   <- no `user`
 Positive control, the IOS wording:
 IOS-config-control         {"p":"cisco","cat":"network","lvl":"warn","src":"10.1.1.50","user":"netadmin","msg":"Configured from console by netadmin on vty0 (10.1.1.50)"}`
 
-### [vpn-network] Network-gear AAA authentication failures lose the attempted username (pam_aaa / PAM shapes)
+### [vpn-network] ~~Network-gear AAA authentication failures lose the attempted username (pam_aaa / PAM shapes)~~  **[FIXED]**
 
 - **Impact:** parseCiscoSyslog has no `for user <x>` pattern (server/logParsers.ts:1813-1816), and parseCiscoNXOS (5742) — which is unreachable behind it anyway (dispatch offset 264 vs 839) — never extracts a user either. So management-plane brute force against switches and routers is recorded with an IP but no target account: you cannot distinguish credential stuffing against `admin` from a single user fat-fingering a password, and 'attempts against a privileged account' rules never match. The second line additionally misses category=authentication because facility DAEMON / mnemonic SYSTEM_MSG do not hit the auth heuristic at line 1801, so it will not even appear in an authentication-scoped search.
 - **Observed:** `NXOS-authpriv-control      {"p":"cisco","cat":"authentication","lvl":"error","src":"203.0.113.9","act":"fail","msg":"pam_aaa:Authentication failed for user admin from 203.0.113.9 - dcos_sshd[12345]"}   <- no `user`
@@ -391,14 +391,14 @@ The C2 domain "c2.evil-domain.ru" is absent from message, iocs, and every field.
 
 Control with a synthetic top-level dst_ip -> {"message":"[T:95/C:90] Hidden HTTPS Tunnel src=10.4.2.15 dst=203.0`
 
-### [vpn-network] Cisco ASA: username dropped on the 'User authentication failed' (611102) and VPN session-disconnect (113019) messages
+### [vpn-network] ~~Cisco ASA: username dropped on the 'User authentication failed' (611102) and VPN session-disconnect (113019) messages~~  **[FIXED]**
 
 - **Impact:** parseCiscoSyslog's user chain (server/logParsers.ts:1813-1816) covers `User <x>`, `[user: x]`, `user = x`, and `by x on console|vty|tty`. It does not cover ASA's `Uname: x` (611101/611102) or `Username = x` (113019/113005 variants) — note `\buser\s*=\s*` cannot match inside the word 'Username'. 611102 is ASA's generic 'User authentication failed' message (device and WebVPN auth), so failed-login-by-user counting on ASA is silently lossy; 113019 is the VPN session-teardown record carrying Duration/Bytes xmt/Bytes rcv, so VPN data-exfil-volume rules lose the user they must pivot on.
 - **Observed:** `ASA-611102-auth-failed     {"p":"cisco","cat":"network","lvl":"info","src":"198.51.100.77","act":"fail","msg":"User authentication failed: Ip address: 198.51.100.77, Uname: jsmith"}   <- no `user`
 ASA-611101-auth-ok         {"p":"cisco",...,"src":"203.0.113.45","msg":"User authentication succeeded: Ip address: 203.0.113.45, Uname: jsmith"}   <- no `user`
 ASA-113019-disconnect      {"p":"cisco","ca`
 
-### [vpn-network] Fortinet SSL-VPN and IPsec events are categorized "system", not vpn/authentication
+### [vpn-network] ~~Fortinet SSL-VPN and IPsec events are categorized "system", not vpn/authentication~~  **[FIXED]**
 
 - **Impact:** FORTINET_CATEGORIES (server/logParsers.ts:1866-1879) has no "vpn" key, so `FORTINET_CATEGORIES[subtype] || FORTINET_CATEGORIES[type]` (line 1915) falls back to type="event" -> "system". FortiGate is one of the highest-volume SSL-VPN fleets, and every one of its tunnel-up / tunnel-down / ssl-login-fail records is filed as routine system noise. Any correlation rule, dashboard, or UEBA feature scoped to category in (vpn, authentication) silently excludes the entire Fortinet SSL-VPN estate — including a brute force against `administrator` at level=alert, which shows up under "system".
 - **Observed:** `FGT-subtype-sslvpn-user    {"p":"fortinet-fortigate","cat":"system","lvl":"error","src":"198.51.100.77","user":"administrator","act":"ssl-login-fail",...}
