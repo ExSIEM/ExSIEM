@@ -9817,6 +9817,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the heartbeat cycle drives recovery, so a post-restart backlog is not stranded on disk");
 }
 
+// ── 641c. The forward buffer is bounded across ALL tenants, and shed fairly ──
+{
+  console.log("\n[641c] Forward buffer is globally bounded, with max-min fair eviction");
+  const fw = stripComments(read("server/ingestForwarder.ts"));
+
+  // MAX_BUFFER is PER-TENANT and logBufferByTenant grows an entry per tenant, so
+  // residency was 50,000 × (tenants shipping during an outage) with no bound. A
+  // manager outage on a busy multi-tenant collector ended in an OOM kill instead
+  // of a graceful shed — which loses EVERY tenant's buffer, stops collection, and
+  // (being a kill, not a drop) never reaches the drop counter either.
+  ok(/MAX_BUFFER_TOTAL/.test(fw) && /function enforceGlobalCap/.test(fw),
+    "ingestForwarder.ts: a cap bounds total residency across all tenants, not just within each one");
+  ok(/enforceGlobalCap\(\)/.test(fw.split("function capBuffer")[1] ?? ""),
+    "…enforced on the path that adds to the buffer, so it holds continuously");
+  ok(/Math\.max\(\s*MAX_BUFFER,/.test(fw),
+    "…and can never be configured BELOW the per-tenant cap (which would silently break single-tenant behaviour)");
+
+  // Eviction policy is the whole point on a multi-tenant collector: evict-oldest
+  // deletes the quiet tenant's telemetry when a neighbour floods, and
+  // evict-largest-outright empties a merely-big tenant to spare incumbents.
+  ok(/tied > 1/.test(fw) && /Math\.ceil\(excess \/ tied\)/.test(fw),
+    "…eviction shares the excess evenly when holders are tied (max-min fair, not winner-take-all)");
+  ok(/Math\.max\(secondLen, victimLen - excess\)/.test(fw),
+    "…and otherwise shaves the leader only down to the runner-up, so no tenant is drained to spare others");
+  ok(/guard\+\+ < 10_000/.test(fw),
+    "…under a loop bound, so a policy bug degrades to under-enforcement rather than spinning in the ingest path");
+}
+
 // ── 642. A configured rate limit is the limit in force, not limit × workers ──
 {
   console.log("\n[642] Rate limits are cluster-wide, not per-worker");

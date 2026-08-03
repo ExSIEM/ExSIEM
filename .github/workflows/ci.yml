@@ -55,6 +55,8 @@ jobs:
         run: npx tsx tests/forward-buffer-drop-metric.test.ts
       - name: Ingest-node forward backlog survives overflow and restart (durable spool, at-least-once replay)
         run: npx tsx tests/forward-spool-durability.test.ts
+      - name: Forward buffer is bounded across all tenants (no multi-tenant OOM; max-min fair eviction)
+        run: npx tsx tests/forward-buffer-global-cap.test.ts
       - name: Cluster transport policy (IPv6 host normalization; mTLS gates nodes, not browser admins)
         run: npx tsx tests/cluster-tls-transport-policy.test.ts
 
