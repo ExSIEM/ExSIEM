@@ -3,6 +3,38 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.758.0] - 2026-08-03
+
+### SaaS collaboration events named the actor but never the object
+
+On a collaboration platform the **object is the finding** — which file was shared, which repo was made public, who it went to — and four parsers dropped it.
+
+**GitLab never read the change/from/to triple.** "Repository visibility changed to Public" and "member promoted to Owner" both collapsed to the same two constant strings:
+
+```
+access_level Developer→Owner  →  {"action":"User change",    "msg":"User change Project=77 by Mallory Admin"}
+visibility Private→Public     →  {"action":"Project change", "msg":"Project change Project=42 by Mallory Admin"}
+```
+
+Indistinguishable from an archive, a rename or a description edit, so the two highest-value GitLab detections were unwritable. The event also emitted a bare numeric where a name belongs — `Project=77` is actually *user bob* — which breaks entity pivoting and enrichment. The triple is now read and surfaced (`change=access_level Developer->Owner`), `target_details`/`entity_path` name the object, and a repo made Public or a promotion to Owner/Maintainer is no longer level `info`.
+
+**GitLab's audit_events REST API records failed every parser.** That shape nests everything under `details`, and the gate read only the top level — so any deployment pulling audit events over REST, which is the **only** route on gitlab.com SaaS where `audit_json.log` does not exist, got zero normalized fields: no user, no action, no repo, no level, and the entire raw blob as the message. Only `sourceIp` survived, via generic IP scraping, and every GitLab audit rule silently matched nothing. Both shapes are now accepted.
+
+**Box read `source.name`, but Box puts a file's name in `source.item_name`.** Only a *user* source object has `.name` — which is exactly why the `FAILED_LOGIN` control worked and hid the defect. Every SHARE / DOWNLOAD / UPLOAD / DELETE arrived with an empty slot where the file belongs:
+
+```
+SHARE    -> {"msg":"SHARE:  user=jane@contoso.com","action":"allow"}
+DOWNLOAD -> {"msg":"DOWNLOAD:  user=jane@contoso.com","action":"allow"}
+```
+
+You could see that jane@contoso.com shared *something* and never *what*. And the action was overwritten with allow/deny — unlike the Slack and Dropbox parsers, which preserve the event type — so no rule could key on the share itself either: an open public link to `Q3-Forecast-FINAL.xlsx` was field-for-field identical to a routine preview. The item name, its parent folder and the shared-link access level are now emitted, the event type survives as the action, and an `open` link is `warn`.
+
+**SharePoint/OneDrive file audit was claimed by `parseOffice365`**, which sits ~44,000 lines earlier in source order, leaving `parseSharePointAudit` structurally unreachable. An `AnonymousLinkCreated` kept only the actor and the operation name — the file that was exposed (`ObjectId`/`SourceFileName`), the site, and the external recipient (`TargetUserOrGroupName`, with `TargetUserOrGroupType=Guest` saying they are outside the tenant) were all discarded — and it was emitted at level `info` in category `authentication`, because SharePoint falls in that parser's authentication branch, so the clearest exfiltration signal a tenant produces did not surface as a data-access alert at all. `parseOffice365` now hands those records to the specialist, which emits the file, the site and the recipient, and stamps an anonymous or cross-tenant share as `error`.
+
+Also rewrote the auditd hex-decode guard's length check arithmetically: `(?:[0-9A-Fa-f]{2}){2,}` is the nested-quantifier shape the ReDoS scanner flags, and it runs on every auditd field on the ingest hot path.
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **1,731 passed / 0 failed** · parser-universe 24/24 with the ratchet holding at 2,378 · parser-corpus 2,767/0 · parser-completeness 195/195 · parser-corpus-redos 16/0 · health, affinity, microsoft-parsers, count-consistency green. New behavioural block **2s** asserts each object survives and pairs it against the reverse checks that a Box `FAILED_LOGIN` is still `warn` and a non-SharePoint unified-audit record still routes to `office365`; source invariant **#679** pins the field reads and the hand-off. 40 of the 58 findings in `docs/PARSER_AUDIT_FINDINGS.md` are now struck through.
+
 ## [2.757.0] - 2026-08-03
 
 ### Linux host telemetry broke the moment the host forwarded it
