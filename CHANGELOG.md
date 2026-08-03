@@ -3,6 +3,26 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.759.0] - 2026-08-03
+
+### Falco alerts named neither the workload nor the far end of the connection
+
+Three defects in the container runtime detection source.
+
+**The k8saudit plugin's actor was never read.** Falco's k8saudit ruleset — Create Privileged Pod, Attach/Exec Pod, Create HostNetwork Pod, K8s Secret Get Successfully, ClusterRole With Wildcard Created — is the primary Kubernetes runtime detection source, and it names its principal under `ka.user.name` with the scope under `ka.target.namespace` / `ka.target.name`. The parser read neither:
+
+```
+{"source":"falco","level":"error","message":"[Create Privileged Pod] Critical Pod started with privileged container"}
+```
+
+No `user`, no namespace, no pod. Every one of those alerts stored as "a privileged pod was created somewhere by someone" — nothing to pivot to an identity, nothing to join against the audit trail, no namespace to scope a rule to.
+
+**`hostname` was set to the container name.** Asset correlation and UEBA therefore bound each alert to a host that does not exist, so per-node baselining and every host-based join were wrong — a namespace-escape alert on `ip-10-42-7-19.ec2.internal` was filed against a "host" called `payments`. The node is `k8s.node.name`, or the envelope hostname the Falco agent stamps; the container name is now kept as a field of its own. `container.id`, `k8s.ns.name`, `k8s.pod.name` and `proc.cmdline` — the identifiers needed to answer *which workload* and to contain it, plus the field a shell/escape rule keys on — were absent from every alert, present only by accident of JSON key ordering inside the truncated `rawLine`.
+
+**`fd.rip`, the remote endpoint, was written into `sourceIp`.** An outbound connection therefore reported the **C2 address as the source of the event**: a hunt for "who talked to this IP" found nothing, and the container's own address was never recorded at all. `destinationIp` — which threat-intel enrichment and egress-blocklist correlation key on — was never populated, so no IOC match and no egress rule could fire on a Falco alert, even though Falco's unexpected-outbound-connection rules are the container network-detection workhorse. On a `connect` event the local address is now the source and the remote address the destination, with the remote port and protocol alongside.
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **1,738 passed / 0 failed** · parser-universe 25/25 with the ratchet holding at 2,378 · parser-corpus 2,767/0 · parser-completeness 195/195 · health, affinity, microsoft-parsers, redos, count-consistency green. New behavioural block **2t** asserts the actor, the node-vs-container distinction and the connection direction — including that the container's own address is still recorded as the source; source invariant **#680** pins the field reads. 43 of the 58 findings in `docs/PARSER_AUDIT_FINDINGS.md` are now struck through.
+
 ## [2.758.0] - 2026-08-03
 
 ### SaaS collaboration events named the actor but never the object
