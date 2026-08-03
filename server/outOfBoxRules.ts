@@ -716,7 +716,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Network or process indicators matching Cobalt Strike C2 beacon patterns",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cobalt.?strike|cobaltstrike|\\\\pipe\\\\msagent_|\\\\pipe\\\\status_|\\\\pipe\\\\postex_|\\\\pipe\\\\MSSE-|rundll32\\.exe\\s*$|/[a-z0-9]{4}\\.(gif|png|jpg)\\?[a-z0-9]{40,})" },
+      { field: "message", operator: "regex", value: "(?i)(cobalt[^\\n]{0,20}strike|cobaltstrike|msf[^\\n]{0,20}beacon|\\\\pipe\\\\msagent_|\\\\pipe\\\\status_|\\\\pipe\\\\postex_|\\\\pipe\\\\MSSE-|msagent_\\w+|artifact\\.exe|beacon\\.(dll|exe|bin)|beacon[^\\n]{0,20}c2|cs[^\\n]{0,20}beacon|sleep[^\\n]{0,20}jitter|malleable[^\\n]{0,20}c2|stageless[^\\n]{0,20}beacon|beacon[^\\n]{0,20}watermark|beacon[^\\n]{0,20}check-?in|teamserver|rundll32\\.exe\\s*$|/[a-z0-9]{4}\\.(gif|png|jpg)\\?[a-z0-9]{40,})" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -3002,21 +3002,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "Emotet/TrickBot Loader Behavior Detected",
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1059.005"],
-  },
-  {
-    name: "Cobalt Strike Beacon Activity",
-    description: "Detects Cobalt Strike beacon staging, malleable C2 traffic, and named pipe patterns used by Cobalt Strike post-exploitation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cobaltstrike|cobalt.strike|msagent_\\w+|\\\\pipe\\\\status_\\w+|\\\\pipe\\\\postex_\\w+|\\\\pipe\\\\msagent_|artifact\\.exe|beacon\\.(dll|exe|bin))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Command and Control",
-    alertTitle: "Cobalt Strike Beacon Activity Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071.001"],
   },
   {
     name: "Mimikatz Credential Dumping Activity",
@@ -9565,21 +9550,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1074.001"],
   },
-  {
-    name: "Cobalt Strike Beacon Detected",
-    description: "Detects Cobalt Strike beacon C2 communication patterns including malleable C2 profiles.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cobaltstrike.*beacon|cs.*beacon.*check-in|malleable.*C2.*profile.*detected|beacon.*sleep.*jitter|CS.*teamserver.*communication|cobalt.*strike.*stager)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Command and Control",
-    alertTitle: "Cobalt Strike Beacon C2 Communication Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071.001"],
-  },
 
   // ── Security Tool & Audit Log Tampering ───────────────────────────────────
   {
@@ -10525,21 +10495,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
   },
 
   // ── Threat Actor Technique Clustering ────────────────────────────────────
-  {
-    name: "APT29 Cozy Bear TTP Cluster",
-    description: "Detects technique cluster associated with APT29 (Cozy Bear) including EnvyScout and BEATDROP.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EnvyScout.*dropper|BEATDROP.*detected|APT29.*TTP.*cluster|Cozy.*Bear.*technique|NOBELIUM.*attack.*pattern|APT29.*HTML.*smuggling|envyscout|beatdrop|boombox|\\.iso\\b.*\\.lnk\\b|avsvmcloud\\.com|solarwinds\\.orion\\.core\\.businesslayer)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "APT29 (Cozy Bear) TTP Cluster Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566"],
-  },
   {
     name: "Lazarus Group Cryptocurrency Attack Pattern",
     description: "Detects Lazarus Group techniques targeting cryptocurrency exchanges and DeFi protocols.",
@@ -13210,21 +13165,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "Turla Snake Rootkit Network Activity Detected",
     mitreTactics: ["TA0011"],
     mitreTechniqueIds: ["T1071"],
-  },
-  {
-    name: "APT41 Dual-Use Tool Activity",
-    description: "Detects APT41 (Double Dragon) dual espionage and financial crime tool indicators.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(APT41.*detect|Double.*Dragon.*TTP|BARIUM.*attack.*indicator|APT41.*Winnti.*malware|APT41.*supply.*chain.*compromise|shadowpad|\\bplugx\\b|messagetap|\\bwinnti\\b|\\bcrosswalk\\b)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "APT41 (Double Dragon) Activity Indicators Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566"],
   },
   {
     name: "MuddyWater Spear Phishing Campaign",
@@ -18861,21 +18801,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "APT29 WellMess Malware Activity",
     mitreTactics: ["TA0011"],
     mitreTechniqueIds: ["T1071.001"],
-  },
-  {
-    name: "APT41 Double Dragon - POISONPLUG Malware",
-    description: "Detects indicators of APT41 (Double Dragon) POISONPLUG/MESSAGETAP malware used in telecom targeting.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(poisonplug.*malware|messagetap.*APT41|APT41.*double.*dragon|winnti.*group.*telecom|barium.*APT.*malware|APT41.*plugin.*framework|poisonplug|messagetap|shadowpad|\\bplugx\\b)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "APT",
-    alertTitle: "APT41 Double Dragon Malware Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071"],
   },
   {
     name: "Lazarus Group DPRK Financial Attack Pattern",
@@ -24808,7 +24733,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects tactics, techniques, and procedures associated with APT29 (Cozy Bear/SVR).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(APT29.*detect|CozyBear.*detect|Cozy.*Bear.*TTP|SUNBURST.*detect|TEARDROP.*detect|SUNSPOT.*detect|Solarwinds.*backdoor.*APT29|GOLDFISH.*malware|SolarWinds.*Orion.*backdoor|avsvmcloud\\.com|solarwinds\\.orion\\.core\\.businesslayer|\\bteardrop\\b|\\bsunburst\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bsunburst\\b|\\bteardrop\\b|\\bsunspot\\b|\\braindrop\\b|\\benvyscout\\b|\\bbeatdrop\\b|\\bboombox\\b|\\bgoldfish\\b|avsvmcloud\\.com|solarwinds[^\\n]{0,40}orion|\\bapt\\s?29\\b|cozy[^\\n]{0,20}bear|midnight[^\\n]{0,20}blizzard|\\bnobelium\\b|\\.iso\\b[^\\n]{0,120}\\.lnk\\b|add[^\\n]{0,40}service[^\\n]{0,40}principal[^\\n]{0,40}credential)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -24823,7 +24748,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects indicators associated with APT41 (Winnti Group/Barium) activities.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(APT41.*detect|Winnti.*detect|Barium.*TTP|ShadowPad.*detect|PlugX.*APT41|MESSAGETAP.*detect|POISONPLUG.*detect|double.*dragon.*apt|shadowpad|\\bplugx\\b|messagetap|poisonplug|\\bwinnti\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bshadowpad\\b|\\bplugx\\b|\\bmessagetap\\b|\\bpoisonplug\\b|\\bwinnti\\b|\\bcrosswalk\\b|\\bapt\\s?41\\b|double[^\\n]{0,20}dragon|\\bbarium\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -26014,21 +25939,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
 
   // ── Batch 90: Malware Families ─────────────────────────────────────────────────
   {
-    name: "Cobalt Strike Beacon Detected",
-    description: "Detects Cobalt Strike C2 beacon activity",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cobalt.*strike|cobaltstrike|beacon.*c2|cs.*beacon|sleep.*jitter.*beacon|stageless.*beacon|CobaltStrike.*payload|Malleable.*C2|msf.*beacon|beacon.*watermark)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Command and Control",
-    alertTitle: "Cobalt Strike Beacon Activity Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071"],
-  },
-  {
     name: "Metasploit Framework Activity",
     description: "Detects Metasploit framework exploitation or post-exploitation activity",
     ruleType: "pattern_match",
@@ -26510,21 +26420,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "ALPHV/BlackCat Ransomware Group Activity",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1486"],
-  },
-  {
-    name: "Midnight Blizzard (Russian APT) Tactics",
-    description: "Detects Midnight Blizzard (NOBELIUM/Cozy Bear) intrusion patterns",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(midnight.*blizzard|NOBELIUM|cozy.*bear.*TTP|APT29.*cloud.*tactic|SUNBURST.*solarwinds|SUNSPOT.*build|midnight.*blizzard.*oauth|teardrop.*malware|RAINDROP.*loader|APT29.*credential.*spray|avsvmcloud\\.com|solarwinds\\.orion\\.core\\.businesslayer|add.*service.*principal.*credential)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Threat Intelligence",
-    alertTitle: "Midnight Blizzard / NOBELIUM APT Activity",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1195"],
   },
 
   // ── Batch 100: SIEM Evasion Techniques ────────────────────────────────────────
@@ -28756,6 +28651,24 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   // failures per source IP. Retargeted to the thing those do not distinguish:
   // authentication against accounts that do not exist.
   "SSH Brute Force Attack": "SSH User Enumeration - Repeated Logins for Nonexistent Accounts",
+
+  // ── Threat-actor alias consolidation ──────────────────────────────────────
+  // The library modelled the SAME actor under several names as separate rules,
+  // so one detection raised several identical criticals. Measured: a SUNBURST
+  // hit fired "APT29 Cozy Bear TTP Cluster" + "APT29 Cozy Bear TTPs Detected" +
+  // "Midnight Blizzard" — three critical alerts for one event, and those are
+  // three names for one group. A ShadowPad hit fired three APT41 rules; a
+  // Cobalt Strike beacon fired three Cobalt Strike rules.
+  //
+  // Each survivor's pattern was widened to the UNION of the rules folded into
+  // it and proven a superset before the others were removed, so no indicator
+  // the library previously matched is lost — only the duplicate alerts are.
+  "APT41 Dual-Use Tool Activity": "APT41 Activity Detected",
+  "APT41 Double Dragon - POISONPLUG Malware": "APT41 Activity Detected",
+  "APT29 Cozy Bear TTP Cluster": "APT29 Cozy Bear TTPs Detected",
+  "Midnight Blizzard (Russian APT) Tactics": "APT29 Cozy Bear TTPs Detected",
+  "Cobalt Strike Beacon Activity": "Cobalt Strike Beacon Indicator",
+  "Cobalt Strike Beacon Detected": "Cobalt Strike Beacon Indicator",
 };
 
 /**

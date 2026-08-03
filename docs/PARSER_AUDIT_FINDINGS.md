@@ -535,10 +535,38 @@ opinion.
   claimed with a blank message before, **0 after**. Invariant **#687**, universe
   block **2z**.
 
-### [ordering] `*Syslog` parsers claim `{`-leading JSON documents
+### [ordering] ~~`*Syslog` parsers claim `{`-leading JSON documents~~  **[FIXED]**
 
 - `parseAkeylessVaultSyslog`, `parseCentrifyPrivilegeSyslog` and
   `parseDigitalShadowsSyslog` each claimed a JSON record ahead of their own
-  `*Json` sibling, emitting the raw blob as the message. Vendor attribution is
-  correct, extraction is not. Only observable once the JSON short-circuit is
-  lifted, so it is blocked behind the structural item above. **Open.**
+  `*Json` sibling, emitting the raw blob as the message. The class is wider than
+  those three: a text parser's gate is usually a vendor-name substring, which the
+  vendor's own JSON satisfies just as well as its syslog.
+- **Fixed:** a shared `_isJsonDoc` guard, applied to all **1,936** parsers that
+  take a raw line and never parse JSON themselves. `{` only — `[` is not a usable
+  marker, and guarding on it sent ten corpus lines (Apache error, ModSecurity,
+  Envoy access, Elasticsearch, WebSphere) to the raw fallback. Invariant **#689**,
+  universe block **3a**.
+
+### [structural] Re-measured after the guard: 4 of 5 now improve, 1 mis-attributes
+
+- Re-running the deferred-generic reroute experiment **with** the text-parser
+  guard in place changed the earlier verdict: CyberArk PTA, Centrify, Akeyless,
+  HashiCorp Boundary and Digital Shadows now reach their own `*Json` parsers, and
+  **four of the five are better than the generic normalizer** — correct vendor
+  source and category, message preserved, and Boundary and Digital Shadows now
+  extract a user the generic path missed. The blocker was never that the shadowed
+  parsers are bad; it was that TEXT parsers were intercepting them.
+- **The fifth mis-attributed:** CyberArk PTA was claimed by
+  `parseRecordedFutureDigitalJson` on a bare `risk_score`, filing a
+  privileged-access alert as threat intel. That specific gate is now fixed (same
+  class as the seventeen in the previous round), but it proves the class is not
+  yet exhausted among the 801.
+- **Still not shipped.** A detector was built to bound the remaining risk — flag
+  any gate alternative that is a bare truthiness test on a key sharing no token
+  with the parser's own vendor name — and it returns **293 candidates with a high
+  false-positive rate** (`aws_kms_audit_event`, `xrayTrace`, `webaclId` are
+  distinctive but score as generic). That is too noisy to act on, and the corpus
+  cannot settle it: 2,767 lines route byte-identically under the reroute, but the
+  corpus is survivorship-biased on exactly this question. **Open — the next step
+  is a better distinctiveness detector, not another hand-written record.**

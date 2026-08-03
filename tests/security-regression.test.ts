@@ -9845,6 +9845,66 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…under a loop bound, so a policy bug degrades to under-enforcement rather than spinning in the ingest path");
 }
 
+// ── 641e. The audit trail can prove it was not rewritten ──
+{
+  console.log("\n[641e] Audit-trail tamper-evidence (AU-9 / PCI 10.5)");
+  const a = stripComments(read("server/auditSeal.ts"));
+  const r = stripComments(read("server/routes.ts"));
+  const i = stripComments(read("server/index.ts"));
+
+  // security_audit_events is the record an auditor asks about — user/role/tenant
+  // deletion, MFA disable, retention purge, data export. It was an ordinary
+  // table: anyone reaching the DB could edit or delete the rows describing what
+  // they did and nothing would show it.
+  ok(/createHmac/.test(a) && /FIELD_ENCRYPTION_KEY \?\? process\.env\.SESSION_SECRET/.test(a),
+    "auditSeal.ts: checkpoints are HMAC'd with application key material, not merely hashed");
+
+  // THE load-bearing property. A keyless row-chain is not tamper-evidence: an
+  // attacker who rewrites a row can recompute every hash after it. Only a key
+  // that is NOT in the database makes DB write access insufficient.
+  // Assert the PROPERTY, not source proximity: the key is derived once, from the
+  // environment, and never reassigned — so there is no path by which a value
+  // read out of the database could become the signing key.
+  ok(/const _rawSignKey = process\.env\.FIELD_ENCRYPTION_KEY \?\? process\.env\.SESSION_SECRET;/.test(a) &&
+     (a.match(/SIGN_KEY\s*[:=]\s*[^=]/g) || []).length === 1,
+    "…that key is derived once from the environment and never reassigned, so DB access alone cannot forge a checkpoint");
+  ok(/if \(!SIGN_KEY\)/.test(a) && /DISABLED/.test(read("server/auditSeal.ts")),
+    "…with no key configured it disables loudly rather than writing unsigned checkpoints that merely look like protection");
+
+  // Verification must re-derive from the rows still present, and must check the
+  // signature in constant time (it is compared against attacker-controlled bytes).
+  ok(/export async function verifyAuditLog/.test(a) && /timingSafeEqual/.test(a),
+    "…verification re-derives every checkpoint and compares signatures in constant time");
+  ok(/prev_hash/.test(a) && /sequence gap/.test(read("server/auditSeal.ts")),
+    "…checkpoints are chained and sequenced, so removing or reordering one is itself detected");
+
+  // Sealing must NOT be on the insert path: that would put a lock on the very
+  // path that records security events.
+  ok(/setInterval/.test(a) && !/security_audit_events[\s\S]{0,80}INSERT/.test(a),
+    "…sealing runs out-of-band, so recording a security event is never serialized behind it");
+
+  // Boundary soundness. Rows order by (created_at, id) with RANDOM uuids, so a
+  // row written moments later that ties the boundary microsecond sorts earlier
+  // about half the time. With a bare-timestamp bound it landed INSIDE an already
+  // sealed range (false tamper alarm on an honest trail) and the next seal's
+  // `created_at > to` skipped it forever (permanently unsealed row).
+  ok(/\(created_at, id\) > \(/.test(a) && /\(created_at, id\) >= \(/.test(a) && /\(created_at, id\) <= \(/.test(a),
+    "…range bounds are the COMPOSITE (created_at, id), matching the ordering — no row is skipped at a boundary tie");
+  ok(/SETTLE_MS/.test(a) && /created_at <= LOCALTIMESTAMP/.test(a),
+    "…and only settled rows are sealed, so an honest concurrent write cannot fall into a closed range and cry wolf");
+  ok(/LOCALTIMESTAMP/.test(a) && !/created_at <= NOW\(\)/.test(a),
+    "…compared on the same clock basis as the column, so the settle lag cannot silently become a timezone offset");
+  ok(/EXSIEM-AUDIT-CHECKPOINT-v2/.test(a) && !/EXSIEM-AUDIT-CHECKPOINT-v1/.test(a),
+    "…with the payload version in the signed bytes, so a v1 signature can never be replayed as a v2 one");
+
+  ok(/_stagger\(\(\) => startAuditSealer\(\)\)/.test(i) && /stopAuditSealer/.test(i),
+    "index.ts: the sealer is a leader-gated singleton and stops on demotion (no overlapping checkpoint ranges)");
+  ok(/app\.get\("\/api\/admin\/audit\/verify", apiLimiter, isAuthenticated, requireAdmin/.test(r),
+    "routes.ts: an auditor can actually run the integrity check, authenticated and admin-gated");
+  ok(/result\.ok \? 200 : 409/.test(r),
+    "…returning 409 on tampering, so a status-code monitor alarms rather than seeing a cheerful 200");
+}
+
 // ── 641d. Spool replay never runs concurrently with itself ──
 {
   console.log("\n[641d] Spool replay is serialized (overlap = duplicate delivery + skipped events)");
@@ -10576,6 +10636,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // to the full pack on boot, so leaks compound into ~100k correlation_rules.
   ok(/looksLikeTestTenant/.test(stripComments(read("tools/cleanup-test-tenants.cjs"))),
     "cleanup-test-tenants tool exists for the tenant-leak failure mode");
+
+  // Both cleanup tools must FAIL CLOSED: never delete on a guess. Each requires
+  // (a) a hard KEEP allowlist and (b) a positive test-shape match; a subject that
+  // is neither is reported and left alone. And each defaults to a dry run — the
+  // destructive path is gated behind an explicit --delete.
+  const tenantTool = stripComments(read("tools/cleanup-test-tenants.cjs"));
+  const userTool = stripComments(read("tools/cleanup-test-users.cjs"));
+  ok(/const KEEP = new Set\(/.test(tenantTool) && /const KEEP = new Set\(/.test(userTool),
+    "both cleanup tools have a hard KEEP allowlist");
+  ok(/loadadmin@test\.local/.test(userTool) && /system@exsiem\.local/.test(userTool),
+    "cleanup-test-users allowlists the shared tooling admin + the system account");
+  ok(/looksLikeTestUser/.test(userTool) && /left alone/.test(userTool),
+    "cleanup-test-users requires a positive test-shape match, else leaves the user alone");
+  for (const [name, t] of [["tenants", tenantTool], ["users", userTool]]) {
+    ok(/--delete/.test(t) && /Dry run/.test(t),
+      `cleanup-test-${name} defaults to a dry run (destructive path behind --delete)`);
+  }
+  // A NOT NULL FK to a deleted user can't be nulled — its child row must be
+  // deleted, or the user delete fails and leaks. The user tool honors nullability.
+  ok(/attnotnull/.test(userTool) && /SET \$\{col\} = NULL/.test(userTool),
+    "cleanup-test-users detaches nullable references and deletes NOT NULL child rows");
 }
 
 // ── 670. A security control's BLOCK must never be stored as a success ───────
@@ -11272,6 +11353,67 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…including the platform-wide default, which has no unique constraint either");
   ok(/purgeableTenantIds EXCLUDES the held tenant/.test(read("tests/retention-policy-precedence.test.ts")),
     "…with a behavioural block driving the real shared purge gate against a reproduced heap inversion");
+}
+
+// ── 691. One threat actor gets ONE rule, not one per alias ──────────────────
+{
+  // The library modelled the same actor under several names as separate rules,
+  // so one detection raised several identical criticals. Measured against the
+  // real loaded library: a SUNBURST hit fired "APT29 Cozy Bear TTP Cluster" +
+  // "APT29 Cozy Bear TTPs Detected" + "Midnight Blizzard" — three criticals, and
+  // those are three names for ONE group. ShadowPad fired three APT41 rules;
+  // Cobalt Strike fired three Cobalt Strike rules. Event-level response dedup
+  // already collapses the automated RESPONSE, but the analyst still saw N
+  // identical criticals in the queue.
+  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const gone = [
+    "APT41 Dual-Use Tool Activity", "APT41 Double Dragon - POISONPLUG Malware",
+    "APT29 Cozy Bear TTP Cluster", "Midnight Blizzard (Russian APT) Tactics",
+    "Cobalt Strike Beacon Activity", "Cobalt Strike Beacon Detected",
+  ];
+  const obRaw = read("server/outOfBoxRules.ts");
+  for (const n of gone) {
+    ok(!ob.includes(`name: "${n}"`), `outOfBoxRules: alias-duplicate "${n}" is no longer shipped`);
+    // Substring, not regex: these names carry (), - and other metacharacters.
+    ok(obRaw.includes(`"${n}":`),
+      `…and "${n}" is declared in RETIRED_RULE_NAMES, so existing installs stop running it`);
+  }
+  // The survivors absorbed the UNION of their family's indicators. A merge that
+  // quietly dropped an IOC would be strictly worse than the duplication it fixed.
+  // Compared as substrings of the SOURCE text, so the backslashes are literal.
+  const carries = (frags: string[]) => frags.every((f) => ob.includes(f));
+  ok(carries(["\\\\bpoisonplug\\\\b", "\\\\bwinnti\\\\b", "\\\\bcrosswalk\\\\b", "\\\\bmessagetap\\\\b"]),
+    "…and the surviving APT41 rule carries the indicators folded into it");
+  ok(carries(["\\\\braindrop\\\\b", "\\\\bnobelium\\\\b", "\\\\bbeatdrop\\\\b", "midnight[^\\\\n]{0,20}blizzard"]),
+    "…the surviving APT29 rule carries Midnight Blizzard's and the TTP cluster's indicators");
+  ok(carries(["artifact\\\\.exe", "msf[^\\\\n]{0,20}beacon", "malleable[^\\\\n]{0,20}c2"]),
+    "…and the surviving Cobalt Strike rule carries both retired rules' indicators");
+  ok(/One actor, one rule — and no indicator was lost folding them together/.test(read("tests/apt-alias-consolidation.test.ts")),
+    "…with a behavioural gate proving all 23 folded-in indicators still fire, and the duplicates do not");
+}
+
+// ── 690. A text parser never claims a JSON document ─────────────────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  ok(/function _isJsonDoc\(line: string\): boolean \{\s*\n\s*return line\.charCodeAt\(0\) === 123/.test(lp),
+    "logParsers: a shared guard identifies a JSON document by its opening brace");
+  ok(/`\{` only: `\[` is NOT a usable marker/.test(raw),
+    "…and `[` is explicitly excluded, because bracketed-timestamp text logs are common");
+  ok(/guarding on `\[` sent ten corpus lines to the raw fallback/.test(raw),
+    "…with the measured consequence recorded, so the wider guard is not reintroduced");
+  ok(/whose \*Syslog\s*\n\/\/ parsers intercepted their own vendors' JSON records/.test(raw),
+    "…and the observed case — Akeyless and Digital Shadows syslog parsers taking their own vendor's JSON — is recorded");
+  ok(/defence-in-depth rather than a live fix/.test(raw),
+    "…honestly scoped: parseJSON still short-circuits, so this is the prerequisite, not the cure");
+  ok(/1936\/\$\{textParsers\} text parsers guarded/.test(read("tests/parser-universe.test.ts"))
+     || /raw-line text parsers decline a JSON document/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block that enumerates every raw-line text parser and requires the guard in each");
+  // Completes the universal-field-name gate set from the previous round.
+  ok(/!\(obj\.risk_score !== undefined && \(obj\.rf_id \|\| obj\.entity/.test(lp),
+    "logParsers recorded-future: `risk_score` is a universal telemetry field and no longer qualifies alone");
+  ok(/filed a privileged-access alert as threat intel/.test(raw),
+    "…which is what it did to a CyberArk PTA record carrying risk_score");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

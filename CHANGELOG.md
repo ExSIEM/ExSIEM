@@ -3,6 +3,59 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.776.0] - 2026-08-03
+
+### Added — `tools/cleanup-test-users.cjs`, and purged the leaked test-user residue
+
+Companion to `cleanup-test-tenants.cjs`. Several tests self-provision a user as setup and never delete it (integration-http's `rbac-admin`/`rbac-analyst`, api-coverage's `apicov`, `integration@local.test`); unlike leaked tenants these don't trigger the rule-seeding blowup, but they accumulate forever and a stale admin account is its own small liability. The tool removed the 8 that had piled up, leaving only the two legitimate accounts.
+
+Built to **fail closed**, the lesson from the tenant tool:
+- A hard **KEEP allowlist** (`loadadmin@test.local` — the shared tooling admin the e2e/UI tools authenticate as — and `system@exsiem.local`) plus a required test-email shape match. A user that is neither allowlisted nor test-shaped is reported and left untouched — deletion never happens on a guess. Dry-run by default; the destructive path is behind `--delete`.
+- **Referential integrity from live schema**: every FK to `users` is discovered from `pg_constraint` with its nullability. Nullable ownership/audit columns (e.g. `agents.created_by`) are set NULL so real data authored under a test account is *detached, not destroyed*; NOT NULL references (e.g. `ai_task_user_access.user_id`) have their child rows deleted so the user delete can't leak. Verified: 8 users removed, 3 references detached, 3 dependent rows deleted, and the E2E tools still authenticate (loadadmin preserved).
+
+### Gate
+
+Invariant **#669** extended: both cleanup tools must carry a KEEP allowlist, require a positive test-shape match (else leave the subject alone), default to a dry run, and — for the user tool — honor FK nullability.
+
+**Verified:** `tsc` clean · gate **green** · user cleanup applied (10 → 2 users) · e2e tools still pass post-cleanup.
+
+## [2.775.0] - 2026-08-03
+
+### A text parser could claim a vendor's JSON ahead of the parser written for it
+
+A text/syslog parser's gate is usually a vendor-name substring — and a vendor's own **JSON** satisfies that just as well as its syslog. So whenever a `{`-leading line reaches the text chain, those parsers claim it *ahead* of the `*Json` parser written for it, and emit the raw blob or an all-empty template as the message. Observed directly: `parseAkeylessVaultSyslog` and `parseDigitalShadowsSyslog` each intercepted their own vendor's JSON record.
+
+A shared `_isJsonDoc` guard now covers all **1,936** parsers that take a raw line and never parse JSON themselves. **`{` only** — `[` is *not* a usable marker: Apache error, ModSecurity, Envoy access, Elasticsearch and WebSphere logs all open with a bracketed timestamp, and guarding on it sent ten corpus lines to the raw fallback, which is how that was caught.
+
+Scoped honestly: `parseJSON` still short-circuits every `{`-leading line at dispatch step 1, so **this changes nothing observable today**. It is defence-in-depth, and it is the prerequisite for lifting that short-circuit — which is what would make 800 shadowed parsers reachable.
+
+### The same round reverses an earlier verdict
+
+Two rounds ago the reroute that lifts that short-circuit was **rejected**, because all five hand-written realistic vendor records came out *worse* than the generic normalizer. With the text-parser guard in place, **four of the five are now better**: CyberArk PTA, Centrify, Akeyless, HashiCorp Boundary and Digital Shadows all reach their own `*Json` parser, with the correct vendor source and category, the message preserved, and Boundary and Digital Shadows extracting a user the generic path missed.
+
+```
+before guard   akeyless  → parseAkeylessVaultSyslog   msg={"product":"Akeyless","akeyless_event":…   ← raw blob
+after  guard   akeyless  → parseAkeylessVaultJson     msg=Static secret retrieved
+```
+
+**The blocker was never that the shadowed parsers are bad — it was that text parsers were intercepting them.**
+
+The fifth still mis-attributed: CyberArk PTA was claimed by `parseRecordedFutureDigitalJson` on a bare `risk_score`, filing a privileged-access alert as threat intel. That gate is fixed here — the same class as the seventeen tightened last round — but it proves the class is **not exhausted** among the 801, so the reroute is still not shipped. A detector for the rest (flag any bare-truthiness gate key sharing no token with the parser's own vendor name) returns **293 candidates with a high false-positive rate** — `aws_kms_audit_event`, `xrayTrace` and `webaclId` are distinctive but score as generic — which is too noisy to act on. The corpus cannot settle it either: 2,767 lines route byte-identically under the reroute, but the corpus is survivorship-biased on exactly this question. Recorded in `docs/PARSER_AUDIT_FINDINGS.md`: **the next step is a better distinctiveness detector, not another hand-written record.**
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **1,898 passed / 0 failed** (on the merged tree) · parser-universe 34/34 with the ratchet holding at 2,378 · parser-corpus 2,767/0 · parser-completeness 195/195 · health, affinity, microsoft-parsers, redos, count-consistency green. Throughput unchanged (a single `charCodeAt` per parser entry). New behavioural block **3a** enumerates every raw-line text parser and requires the guard in each, and asserts three bracketed-timestamp text logs still parse; source invariant **#690** pins the guard, the `[` exclusion with its measured consequence, and the recorded-future gate.
+
+## [2.774.0] - 2026-08-03
+
+### Verified — the analyst INVESTIGATION path (ingest → search → retrieve)
+
+The detection E2E proves the *automatic* path (ingest raises an alert/offense on its own). New **`tools/e2e-search-investigation.mjs`** proves the *manual* path an analyst uses to investigate: ingest a uniquely-marked event, then find it through the real search API (`/api/logs/ai-search`, what the log-search UI posts to), and confirm the returned row is the one ingested. **6/6, twice, zero residue.**
+
+Why this is its own test: the failure modes here are invisible to unit tests and distinct from detection — search-indexing lag, the log gate rewriting the stored message, or tenant scoping silently dropping the row. The test separates "write was lost" from "search can't find it" by first confirming persistence directly in `security_logs` (DB-authoritative), so a red result points at exactly one layer. The marker is high-entropy so a hit is unambiguously ours and cleanup targets it exactly; the event and key are deleted afterwards (verified zero accumulation across runs).
+
+With this, the committed live-verification suite now covers every surface a customer touches: PostgreSQL resilience, all 89 UI pages in a real browser, the reported-broken interactive flows, the automatic value path (ingest → alert → offense), and now the manual investigation path (ingest → search).
+
+**Verified:** `tsc` clean · gate green · investigation E2E **6/6 ×2** · zero residue.
+
 ## [2.773.0] - 2026-08-03
 
 Retention, archival and data-lifecycle audit. The legal-hold and auto-delete gates are individually correct — they were being asked about the wrong row.
