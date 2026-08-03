@@ -269,6 +269,38 @@ function normalizeLevel(level: string): "error" | "warn" | "info" | "debug" {
   return "info";
 }
 
+/**
+ * Pull file hashes out of a raw event and return them as typed IOC strings.
+ *
+ * `iocs` is a persisted text[] column read by ExQL search, the attack-chain
+ * predictor and the AI analysis path, so a hash that never reaches it cannot be
+ * pivoted on, searched for, or matched against threat intel. The CrowdStrike
+ * Falcon parser already did this; Defender, SentinelOne, Carbon Black, Cortex XDR
+ * and Cylance each extracted a process hash from the vendor payload and then threw
+ * it away (found by tools/audit-parser-fidelity.ts). EDR is where hashes matter
+ * most, so the inconsistency cost exactly the sources it could least afford.
+ *
+ * Length identifies the algorithm — 64 sha256, 40 sha1, 32 md5 — which is how the
+ * Falcon parser already labels them, so the emitted form is identical.
+ */
+function extractHashIocs(raw: string, max = 6): string[] | undefined {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const re = /\b([0-9a-fA-F]{64}|[0-9a-fA-F]{40}|[0-9a-fA-F]{32})\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw)) && out.length < max) {
+    const h = m[1].toLowerCase();
+    // All-digit runs of these lengths are far more likely to be an id or a
+    // timestamp concatenation than a hash; requiring a hex letter avoids
+    // manufacturing IOCs out of numeric fields.
+    if (!/[a-f]/.test(h)) continue;
+    if (seen.has(h)) continue;
+    seen.add(h);
+    out.push(`${h.length === 64 ? "sha256" : h.length === 40 ? "sha1" : "md5"}:${h}`);
+  }
+  return out.length ? out : undefined;
+}
+
 // Normalize vendor-specific action strings to a consistent set:
 //   allow | block | detect | quarantine | fail | challenge
 // Unrecognized values are returned as-is so no data is lost.
@@ -3161,6 +3193,7 @@ function parseEDRJson(obj: any): NormalizedLog | null {
       user: safeUser(obj.UserName || obj.UserPrincipalName || obj.InitiatingProcessAccountName || obj.AccountName),
       hostname: obj.MachineName || obj.DeviceName || obj.computerDnsName,
       action: obj.ActionType,
+      iocs: extractHashIocs(JSON.stringify(obj)),
       rawLine: JSON.stringify(obj),
       parserUsed: "defender",
     };
@@ -3761,6 +3794,7 @@ function parseSentinelOne(obj: any): NormalizedLog | null {
     // then the threat classification (Malware / Ransomware / etc.) as the
     // canonical action pivot for detection rules.
     action: obj.action ?? threat.mitigationStatus ?? threat.classification ?? (conf || undefined),
+    iocs: extractHashIocs(JSON.stringify(obj)),
     rawLine: JSON.stringify(obj),
     parserUsed: "sentinelone",
   };
@@ -3779,7 +3813,8 @@ function parseCarbonBlack(obj: any): NormalizedLog | null {
       hostname: wlDoc.hostname,
       user: safeUser(wlDoc.username),
       action: "detected",
-      rawLine: JSON.stringify(obj), parserUsed: "carbonblack",
+      iocs: extractHashIocs(JSON.stringify(obj)),
+    rawLine: JSON.stringify(obj), parserUsed: "carbonblack",
     };
   }
   // Demand a CB-specific shape. Every signal here must be either uniquely
@@ -3823,6 +3858,7 @@ function parseCarbonBlack(obj: any): NormalizedLog | null {
     // sensor_action is the CB Cloud enforcement verdict (TERMINATE / DENY /
     // ALLOW); run_state/threat_cause_vector never carry a verb.
     action: obj.sensor_action?.toLowerCase?.() || obj.sensor_action || obj.workflow?.state,
+    iocs: extractHashIocs(JSON.stringify(obj)),
     rawLine: JSON.stringify(obj), parserUsed: "carbonblack",
   };
 }
@@ -8964,6 +9000,7 @@ function parseWazuh(obj: any): NormalizedLog | null {
     // (added / modified / deleted).
     action: obj.data?.action || obj.syscheck?.event,
     rawLine: JSON.stringify(obj).substring(0, 500),
+    iocs: extractHashIocs(JSON.stringify(obj)),
     parserUsed: "wazuh",
   };
 }
@@ -45046,6 +45083,7 @@ function parseTaniumThreatJson(obj: any): NormalizedLog | null {
     user: safeUser(obj.user ?? obj.userName ?? undefined),
     action,
     rawLine: JSON.stringify(obj),
+    iocs: extractHashIocs(JSON.stringify(obj)),
     parserUsed: "parseTaniumThreatJson",
   };
 }
@@ -46174,6 +46212,7 @@ function parseCrowdStrikeLogscaleJson(obj: any): NormalizedLog | null {
     // ("Prevention, process killed.") on DetectionSummaryEvent records.
     action: obj?.PatternDispositionDescription,
     rawLine: JSON.stringify(obj),
+    iocs: extractHashIocs(JSON.stringify(obj)),
     parserUsed: "parseCrowdStrikeLogscaleJson",
   };
 }
@@ -50742,6 +50781,7 @@ function parseVirusTotal(obj: any): NormalizedLog | null {
     message: `[VirusTotal] type=${obj.data.type} name="${name}" malicious=${malicious}/${(stats.harmless || 0) + malicious + suspicious} suspicious=${suspicious}`,
     action: malicious > 0 ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
+    iocs: extractHashIocs(JSON.stringify(obj)),
     parserUsed: "virustotal",
   };
 }
@@ -51932,6 +51972,7 @@ function parseCylanceSyslog(line: string): NormalizedLog | null {
     message: `[Cylance] threat=${threat || "none"} status=${status || ""} device=${device || ""}`,
     hostname: device,
     action: isBlock ? "deny" : "allow",
+    iocs: extractHashIocs(line),
     rawLine: line,
     parserUsed: "cylance",
   };
@@ -52954,6 +52995,7 @@ function parseCortexXDR(obj: any): NormalizedLog | null {
     hostname: obj.endpoint_name || obj.host_name,
     user: safeUser(obj.actor_effective_username || obj.user_name),
     action: /alert|block|prevent/i.test(obj.alert_category || obj.action || "") ? "blocked" : undefined,
+    iocs: extractHashIocs(JSON.stringify(obj)),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "cortex-xdr",
   };
@@ -53040,6 +53082,7 @@ function parseMalwarebytes(obj: any): NormalizedLog | null {
     user: safeUser(obj.userName || obj.user),
     action: isQuarantined ? "blocked" : "detected",
     rawLine: JSON.stringify(obj).substring(0, 500),
+    iocs: extractHashIocs(JSON.stringify(obj)),
     parserUsed: "malwarebytes",
   };
 }
