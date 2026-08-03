@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, varchar, timestamp, jsonb, integer, serial, decimal, boolean, real, index, uniqueIndex, customType } from "drizzle-orm/pg-core";
+import { pgTable, text, varchar, timestamp, jsonb, integer, bigint, serial, decimal, boolean, real, index, uniqueIndex, customType } from "drizzle-orm/pg-core";
 
 // Postgres BYTEA column mapped to Node Buffer — used by the HLL distinct
 // rollup table. Lives at module top so the schema export below can reference
@@ -3842,6 +3842,25 @@ export const securityAuditEvents = pgTable("security_audit_events", {
   index("idx_security_events_tenant").on(table.tenantId),
   index("idx_security_events_created").on(table.createdAt),
   index("idx_security_events_user").on(table.userId),
+]);
+
+// Tamper-evidence anchor for security_audit_events. Periodically sealed ranges
+// carrying an HMAC over the chain root, keyed by material that lives in the
+// application environment and NOT here — so database write access alone is not
+// enough to rewrite the record of what an administrator did. See auditSeal.ts.
+export const auditCheckpoints = pgTable("audit_checkpoints", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  seq: bigint("seq", { mode: "number" }).notNull(),
+  fromCreatedAt: timestamp("from_created_at").notNull(),
+  toCreatedAt: timestamp("to_created_at").notNull(),
+  rowCount: integer("row_count").notNull(),
+  chainRoot: text("chain_root").notNull(),
+  prevHash: text("prev_hash").notNull(),
+  signature: text("signature").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("idx_audit_checkpoints_seq").on(table.seq),
+  index("idx_audit_checkpoints_range").on(table.toCreatedAt),
 ]);
 
 export const sessionAudit = pgTable("session_audit", {
