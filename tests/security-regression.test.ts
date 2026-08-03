@@ -11066,6 +11066,50 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block that also proves the Exchange Online message-trace CSV still routes to its own parser");
 }
 
+// ── 686. No parser gate may rest on a universal field name alone ────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // The two that were reachable and provably mis-attributing.
+  ok(/const trellixUser = obj\?\.source_user \?\? obj\?\.SourceUser;/.test(lp)
+     && /&& !\(policyName && \(obj\?\.trellix \|\| obj\?\.mcafee \|\| obj\?\.epo_event/.test(lp),
+    "logParsers trellix-dlp: policy_name and a bare `user` no longer qualify on their own");
+  ok(/labelled Trellix DLP, with MCAS's own fields/.test(raw),
+    "…so a Defender for Cloud Apps alert is not attributed to Trellix");
+  ok(/&& !\(obj\?\.policy_name && \(obj\?\.incident_id \|\| obj\?\.detection_server/.test(lp),
+    "logParsers symantec-dlp: policy_name + a blocked action — the shape of EVERY DLP product — no longer qualifies");
+  ok(/claimed a real Trellix DLP incident/.test(raw),
+    "…so a Trellix incident is not attributed to Symantec");
+  // The fifteen latent ones. Each must now require a second, product-specific key.
+  const PAIRS: [string, RegExp][] = [
+    ["akeyless",        /!\(obj\.itemName && \(obj\.itemType \|\| obj\.akeylessUser/],
+    ["arbor",           /!\(obj\.alert_id && \(obj\.alert_class \|\| obj\.alert_type/],
+    ["aws api gateway", /!\(obj\.requestId && \(obj\.stage \|\| obj\.httpMethod/],
+    ["beyondtrust epm", /!\(obj\.policy_name && \(obj\.application \|\| obj\.elevation_type/],
+    ["centrify",        /!\(obj\.session_id && \(obj\.privilege \|\| obj\.centrify_event/],
+    ["cyberark epm",    /!\(obj\.policyName && \(obj\.agentId \|\| obj\.epmEvent/],
+    ["digital shadows", /!\(obj\.alert_id && \(obj\.risk_type \|\| obj\.incident_type/],
+    ["exabeam",         /!\(obj\.session_id && \(obj\.risk_score !== undefined/],
+    ["falco audit",     /!\(obj\.rule && \(obj\.priority \|\| obj\.output_fields/],
+    ["boundary",        /!\(obj\.session_id && \(obj\.target_id \|\| obj\.scope_id/],
+    ["defender cloud apps", /!\(obj\.policy_name && \(obj\.appName \|\| obj\.mcas/],
+    ["orca",            /!\(obj\.alert_id && \(obj\.asset_type \|\| obj\.orca_score/],
+    ["ping identity",   /!\(obj\.policy_name && \(obj\.pingone \|\| obj\.environment_id/],
+    ["sysdig falco",    /!\(obj\.rule && \(obj\.priority \|\| obj\.output_fields \|\| obj\.workload_id/],
+  ];
+  for (const [name, re] of PAIRS) {
+    ok(re.test(lp), `logParsers ${name}: its universally-named gate key now requires a product-specific companion`);
+  }
+  ok(/mis-attributed telemetry is worse than unparsed telemetry/i.test(raw),
+    "…with the reason recorded at the call site, so the pattern is not reintroduced");
+  ok(/trellix \/ symantec \/ mcas each land correctly; 5 foreign shapes unclaimed/.test(read("tests/parser-universe.test.ts")),
+    "…and a behavioural block proves each vendor's own record still lands while five foreign shapes go unclaimed");
+  // The structural measurement this round produced, recorded so it is not re-litigated.
+  ok(/MEASURED, AND DELIBERATELY NOT CHANGED/.test(raw)
+     && /every single one came out WORSE than the generic normalizer/.test(raw),
+    "logParsers dispatch: the JSON short-circuit's 800 shadowed parsers are documented as measured, not merely suspected");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
