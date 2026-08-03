@@ -11274,6 +11274,43 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block driving the real shared purge gate against a reproduced heap inversion");
 }
 
+// ── 691. One threat actor gets ONE rule, not one per alias ──────────────────
+{
+  // The library modelled the same actor under several names as separate rules,
+  // so one detection raised several identical criticals. Measured against the
+  // real loaded library: a SUNBURST hit fired "APT29 Cozy Bear TTP Cluster" +
+  // "APT29 Cozy Bear TTPs Detected" + "Midnight Blizzard" — three criticals, and
+  // those are three names for ONE group. ShadowPad fired three APT41 rules;
+  // Cobalt Strike fired three Cobalt Strike rules. Event-level response dedup
+  // already collapses the automated RESPONSE, but the analyst still saw N
+  // identical criticals in the queue.
+  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const gone = [
+    "APT41 Dual-Use Tool Activity", "APT41 Double Dragon - POISONPLUG Malware",
+    "APT29 Cozy Bear TTP Cluster", "Midnight Blizzard (Russian APT) Tactics",
+    "Cobalt Strike Beacon Activity", "Cobalt Strike Beacon Detected",
+  ];
+  const obRaw = read("server/outOfBoxRules.ts");
+  for (const n of gone) {
+    ok(!ob.includes(`name: "${n}"`), `outOfBoxRules: alias-duplicate "${n}" is no longer shipped`);
+    // Substring, not regex: these names carry (), - and other metacharacters.
+    ok(obRaw.includes(`"${n}":`),
+      `…and "${n}" is declared in RETIRED_RULE_NAMES, so existing installs stop running it`);
+  }
+  // The survivors absorbed the UNION of their family's indicators. A merge that
+  // quietly dropped an IOC would be strictly worse than the duplication it fixed.
+  // Compared as substrings of the SOURCE text, so the backslashes are literal.
+  const carries = (frags: string[]) => frags.every((f) => ob.includes(f));
+  ok(carries(["\\\\bpoisonplug\\\\b", "\\\\bwinnti\\\\b", "\\\\bcrosswalk\\\\b", "\\\\bmessagetap\\\\b"]),
+    "…and the surviving APT41 rule carries the indicators folded into it");
+  ok(carries(["\\\\braindrop\\\\b", "\\\\bnobelium\\\\b", "\\\\bbeatdrop\\\\b", "midnight[^\\\\n]{0,20}blizzard"]),
+    "…the surviving APT29 rule carries Midnight Blizzard's and the TTP cluster's indicators");
+  ok(carries(["artifact\\\\.exe", "msf[^\\\\n]{0,20}beacon", "malleable[^\\\\n]{0,20}c2"]),
+    "…and the surviving Cobalt Strike rule carries both retired rules' indicators");
+  ok(/One actor, one rule — and no indicator was lost folding them together/.test(read("tests/apt-alias-consolidation.test.ts")),
+    "…with a behavioural gate proving all 23 folded-in indicators still fire, and the duplicates do not");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
