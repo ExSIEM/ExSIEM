@@ -26,6 +26,10 @@ process.env.EXSIEM_MODE = "ingest";
 // Port 9 (discard) — the forward always fails, which is the outage being modelled.
 process.env.EXSIEM_MANAGER_URL = "http://127.0.0.1:9";
 process.env.METRICS_ENABLED = "true";
+// Spool OFF: this test pins the drop-and-count path specifically. (With the
+// durable forward spool on, overflow is held on disk and the drop counter
+// correctly stays 0 — that is tests/forward-spool-durability.test.ts.)
+process.env.INGEST_SPOOL_ENABLED = "false";
 
 let passed = 0, failed = 0;
 function ok(cond: boolean, msg: string) {
