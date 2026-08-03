@@ -11153,6 +11153,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and a resolution test walking raw vendor line → parser → ECS → entity");
 }
 
+// ── 687. Suppression equals/notEquals compare string to string ──────────────
+{
+  const se = stripComments(read("server/suppressionEngine.ts"));
+  const raw = read("server/suppressionEngine.ts");
+  // `conditions` is jsonb: a rule authored with a number or boolean reaches
+  // matchCondition as a number or boolean, while `val` is always String(raw).
+  ok(!/case "equals":\s*return val === cond\.value;/.test(se)
+     && !/case "notEquals":\s*return val !== cond\.value;/.test(se),
+    "suppressionEngine: equals/notEquals no longer compare String(raw) against the raw jsonb value");
+  ok(/case "equals":\s*return cond\.value == null \? false : val === String\(cond\.value\);/.test(se)
+     && /case "notEquals":\s*return cond\.value == null \? false : val !== String\(cond\.value\);/.test(se),
+    "…both normalise with String(), and a null value is degenerate → never match");
+  ok(/blanket over-suppression that silently drops real detections/.test(raw),
+    "…because a mismatched notEquals suppressed the very alerts the rule exempted");
+  // One rule with a non-string value threw inside getSuppressionRules' map,
+  // whose catch returns [] — disabling every rule for the tenant.
+  ok(/cond\._lowerValue = String\(cond\.value \?\? ""\)\.toLowerCase\(\)/.test(se),
+    "suppressionEngine: compileCondition String()-normalises, so a numeric value cannot throw and blank the rule set");
+  ok(/notEquals 5 does NOT suppress threatScore=5/.test(read("tests/suppression-equals-type-coercion.test.ts")),
+    "…with a behavioural block driving the real shouldSuppress over the measured inversions");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

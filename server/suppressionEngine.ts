@@ -115,7 +115,13 @@ function compileCondition(cond: SuppressionCondition): SuppressionCondition {
     cond.operator === "contains" || cond.operator === "notContains" ||
     cond.operator === "startsWith" || cond.operator === "endsWith"
   ) {
-    cond._lowerValue = cond.value.toLowerCase();
+    // String(), not .toLowerCase() directly: `conditions` is jsonb, so a rule
+    // authored with a numeric or boolean value (perfectly valid JSON) reaches
+    // here as a number/boolean and `.toLowerCase` is not a function. That threw
+    // inside getSuppressionRules' map, which catches and returns [] — silently
+    // disabling EVERY suppression rule for the tenant because one rule used a
+    // non-string value.
+    cond._lowerValue = String(cond.value ?? "").toLowerCase();
   } else if (cond.operator === "regex") {
     // Reject ReDoS-prone patterns before compiling — this regex runs against
     // every alert's fields on the ingest path, so catastrophic backtracking
@@ -157,8 +163,18 @@ function matchCondition(
   // Split a comma list once for in/notIn (whitespace-trimmed, lowercased, empties dropped).
   const list = () => String(cond.value ?? "").split(",").map(v => v.trim().toLowerCase()).filter(Boolean);
   switch (cond.operator) {
-    case "equals":     return val === cond.value;
-    case "notEquals":  return val !== cond.value;
+    // Compare STRING to STRING. `val` is String(raw), but cond.value comes from
+    // jsonb and may be a number or boolean — comparing across types made
+    // `equals` never fire and, far worse, made `notEquals` fire on the very
+    // value it was meant to exempt: a rule "suppress unless threatScore equals
+    // 5" evaluated `"5" !== 5` → true and suppressed the threatScore-5 alerts
+    // too, i.e. blanket over-suppression that silently drops real detections
+    // with no trace. Measured before the fix: notEquals 5 vs threatScore=5 →
+    // suppressed; equals 5 vs threatScore=5 → not suppressed. Both inverted.
+    // A null/undefined condition value is degenerate → never match, matching
+    // the "fail toward alerting" rule the string operators below follow.
+    case "equals":     return cond.value == null ? false : val === String(cond.value);
+    case "notEquals":  return cond.value == null ? false : val !== String(cond.value);
     // Every string op treats a degenerate EMPTY value as "never match": an empty
     // needle makes includes("")/startsWith("")/endsWith("") true for EVERY alert
     // — a blind-all over-suppression footgun that would silence the tenant's

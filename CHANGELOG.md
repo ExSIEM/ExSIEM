@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.769.0] - 2026-08-03
+
+Suppression-rule and alert-dedup correctness audit. The dedup fingerprinting and the ReDoS/blind-all safety rails held; the value comparison underneath them did not.
+
+### Fixed
+
+- **A suppression rule with a numeric or boolean value silently over-suppressed, dropping the alerts it was meant to exempt** (`server/suppressionEngine.ts`). `matchCondition` compared `val` — always `String(raw)` — against `cond.value` taken straight from the `suppression_rules.conditions` **jsonb** column, so a rule authored with a number or boolean (valid JSON, and the natural way to write a `threatScore` or `isActive` condition) was compared across types. Every other operator in the switch already normalised with `String()`. Both directions inverted; measured before the fix: `notEquals 5` vs `threatScore=5` → **suppressed** (must not be), `equals 5` vs `threatScore=5` → **not suppressed** (must be), and the same for `true` vs `isActive=true`. The `notEquals` direction is the dangerous one — a rule meaning "suppress everything except threatScore 5" evaluated `"5" !== 5` → true and suppressed the threatScore-5 alerts as well, blanket over-suppression that discards real detections with no trace. That is exactly the blind-all footgun the file's own comments guard against for empty needles; the type mismatch walked straight past it. Fixed by comparing `String(val)` to `String(cond.value)`, with a `null`/`undefined` condition value treated as degenerate → never match, matching the "fail toward alerting" rule the string operators already follow.
+- **One rule with a non-string value disabled every suppression rule for the tenant** (`server/suppressionEngine.ts`). `compileCondition` called `cond.value.toLowerCase()` directly for `contains`/`notContains`/`startsWith`/`endsWith`. `.toLowerCase` is not a function on a number or boolean, so a single such rule threw inside `getSuppressionRules`' `.map()` — and that throw is caught by the surrounding `try`/`catch`, which returns `[]`. Fixed by `String(cond.value ?? "")` before lowercasing.
+
+### Tests
+
+- `tests/suppression-equals-type-coercion.test.ts` (new, 25 assertions) drives the real `shouldSuppress` over the exact measured inversions, the preserved complements, string/numeric cross-type agreement, degenerate `null`/`undefined` values, the non-throwing numeric `contains`, and the pre-existing zero-condition and empty-needle rails. Reverting the fix fails 14 assertions, 8 of them behavioural.
+- Security-regression gate grown to **1,848 assertions, 0 failures** (entry 687).
+
 ## [2.767.0] - 2026-08-03
 
 ### Verified — the end-to-end value path: an ingested attack raises an alert
