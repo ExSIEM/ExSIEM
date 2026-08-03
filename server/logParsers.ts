@@ -3205,18 +3205,40 @@ function parseDHCPLog(line: string): NormalizedLog | null {
   const m = line.match(/DHCP(ACK|OFFER|REQUEST|DISCOVER|RELEASE|NAK)\s+(?:on|for|from)?\s*(\S+)(?:\s+to\s+(\S+))?/i);
   if (!m) return null;
 
+  // The CLIENT MAC is the only stable identity in a DHCP transaction — the IP is
+  // what is being negotiated, so it is absent or meaningless on DISCOVER. It is
+  // also the entity a starvation detector must count: the attack is "hundreds of
+  // DISTINCT spoofed MACs draining the pool", and with no MAC extracted a
+  // uniqueField:"src_mac" rule resolved every candidate to "" and could never
+  // fire. Both wire shapes carry it — "DISCOVER from <mac>" and "ACK on <ip> to
+  // <mac>" — so read it positionally from either.
+  const MAC_RE = /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i;
+  const clientMac = [m[2], m[3]].find((t) => t && MAC_RE.test(t))
+    ?? line.match(/\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b/i)?.[0];
+
+  // Only a HOST address may become sourceIp. The old fallback scanned the whole
+  // line for any IP, which on a starvation line ("network 10.0.0.0/24: no free
+  // leases") returned the NETWORK address — every client then collapsed into one
+  // bogus source, and the field was plainly wrong data besides. Keep the
+  // whole-line fallback (RELEASE/other verbs put the address elsewhere) but mask
+  // the subnet clauses first so a network/CIDR can never be mistaken for a host.
+  const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+  const hostScope = line
+    .replace(/\bnetwork\s+\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?/gi, " ")
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\/\d{1,2}\b/g, " ");
+  const leasedIp = IPV4_RE.test(m[2]) ? m[2] : extractIPs(hostScope)[0];
+
   return {
     timestamp: new Date(),
     source: "dhcp",
     level: m[1] === "NAK" ? "warn" : "info",
     category: "dhcp",
     message: line,
-    // DISCOVER/REQUEST log "from <mac>" — only surface the token as an IP
-    // when it actually is one (ACK/OFFER "on <ip>").
-    sourceIp: safeIp(/^\d{1,3}(?:\.\d{1,3}){3}$/.test(m[2]) ? m[2] : extractIPs(line)[0]),
+    sourceIp: safeIp(leasedIp),
     action: m[1].toLowerCase(),
     rawLine: line,
     parserUsed: "dhcp",
+    ...(clientMac ? { fields: { src_mac: clientMac.toLowerCase() } } : {}),
   };
 }
 

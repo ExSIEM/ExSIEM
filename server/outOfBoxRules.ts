@@ -2092,7 +2092,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
   {
     name: "Database Schema Modification in Production",
     description: "Detects DDL operations (DROP, TRUNCATE, ALTER) on production databases outside maintenance windows.",
-    ruleType: "threshold",
+    ruleType: "pattern_match",
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(DROP\\s+TABLE|DROP\\s+DATABASE|TRUNCATE\\s+TABLE|ALTER\\s+TABLE.*DROP|DROP\\s+COLUMN)" },
     ],
@@ -3149,16 +3149,47 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
   },
   {
     name: "DHCP Starvation Attack",
-    description: "Detects DHCP starvation attacks where an attacker exhausts the IP address pool by sending mass DISCOVER packets with spoofed MAC addresses.",
+    description: "Many DISTINCT client MAC addresses requesting a lease from one DHCP server in a short window — the spoofed-MAC flood that drains the address pool.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DHCP.*pool.*exhausted|DHCP.*starvation|DHCP.*discover.*flood|mac.*address.*random.*dhcp|yersinia.*dhcp)" },
+      // EVIDENCE, not verdict. No DHCP server on earth logs the word
+      // "starvation": ISC dhcpd emits "DHCPDISCOVER from <mac> via eth0", and
+      // that is all the attack ever looks like on the wire. The previous
+      // condition hunted for a conclusion string and therefore never matched a
+      // real log. What makes it an attack is the COUNT of distinct client MACs,
+      // which is what the threshold below measures — one DISCOVER is a laptop
+      // joining the wifi. The explicit exhaustion phrasings stay in the
+      // alternation so a server that DOES report the outcome (ISC "no free
+      // leases", Windows 1063 "scope is 100% full") counts too.
+      { field: "message", operator: "regex", value: "(?i)(dhcpdiscover|dhcprequest|dhcp.*(no free leases|pool.*exhaust|scope.*(100%|full))|\\byersinia\\b|dhcp.*starvation)" },
+    ],
+    // The client MAC is the entity: a starvation run is hundreds of spoofed MACs,
+    // while normal churn in a small office is a handful of real devices. 60
+    // distinct MACs at one server inside 5 minutes exceeds the entire lease pool
+    // of a typical /24 site's active population.
+    ruleLogic: { threshold: 60, groupBy: "source", uniqueField: "src_mac" },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Denial of Service",
+    alertTitle: "DHCP Starvation Attack Detected",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1498"],
+  },
+  {
+    name: "DHCP Pool Exhausted - Address Space Depleted",
+    description: "The DHCP server itself reports it has no addresses left to hand out — the outcome of a starvation attack, or a genuine capacity failure. Either way clients stop getting on the network.",
+    ruleType: "pattern_match",
+    conditions: [
+      // Split out from the starvation counter deliberately: this is a SINGLE
+      // authoritative server verdict, so it must fire on one event rather than
+      // wait for a threshold that a server-side summary line will never reach.
+      { field: "message", operator: "regex", value: "(?i)(no free leases|dhcp.*pool.*(exhaust|deplet)|scope.*is\\s*100%\\s*full|no ip addresses (are )?available|address pool.*(exhaust|empty))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "high",
     outputCategory: "Denial of Service",
-    alertTitle: "DHCP Starvation Attack Detected",
+    alertTitle: "DHCP Address Pool Exhausted",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1498"],
   },
@@ -7251,7 +7282,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
   {
     name: "Large Number of Half-Open TCP Connections",
     description: "Detects SYN flood attacks characterized by a large number of half-open TCP connections exhausting server resources.",
-    ruleType: "threshold",
+    ruleType: "pattern_match",
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(SYN.*flood|half.*open.*tcp.*connection.*exceed|tcp.*SYN_RECV.*state.*flood|connection.*table.*exhausted)" },
     ],
@@ -12718,12 +12749,20 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
   },
   {
     name: "Container SBOM Vulnerability Exceeds Threshold",
-    description: "Detects container images with SBOM-linked CVEs exceeding critical vulnerability threshold.",
+    description: "A container image scan reporting many DISTINCT critical/high CVEs — the image is shipping a known-vulnerable dependency set, not a single accepted finding.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(container.*SBOM.*critical.*CVE|image.*scan.*critical.*vuln.*exceed|SBOM.*component.*CVE.*critical.*threshold|trivy.*critical.*vuln.*exceed|container.*CVE.*scan.*threshold)" },
+      // Scanners report one line per finding — trivy: `acme/api:1.4.2 CRITICAL:
+      // CVE-2024-21626 runc`, grype and clair the same shape. None of them emits
+      // a "threshold exceeded" summary, which is what the old condition looked
+      // for, so the rule matched nothing. Counting DISTINCT CVE ids is the whole
+      // point of the word "Threshold" in the rule's own name.
+      { field: "message", operator: "regex", value: "(?i)\\bcve-\\d{4}-\\d{4,7}\\b" },
+      { field: "message", operator: "regex", value: "(?i)(\\b(critical|high)\\b|severity\\s*[=:]\\s*(critical|high))" },
     ],
-    ruleLogic: { threshold: 1, groupBy: "image_name" },
+    // Distinct CVE ids, so a scanner that re-reports the same finding on every
+    // build cannot inflate the count into an alert on its own.
+    ruleLogic: { threshold: 10, groupBy: "source", uniqueField: "cve" },
     timeWindowMinutes: 60,
     outputSeverity: "high",
     outputCategory: "Policy Violation",
@@ -22858,21 +22897,13 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTactics: ["TA0011"],
     mitreTechniqueIds: ["T1557.002"],
   },
-  {
-    name: "DHCP Starvation Attack",
-    description: "Detects DHCP starvation attacks flooding the DHCP server with requests to exhaust available IP addresses.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DHCP.*starvation.*attack|DHCP.*pool.*exhaust|DHCP.*request.*flood|DHCP.*scope.*full.*attack|DHCP.*request.*anomaly.*rate|gobbler.*DHCP.*attack)" },
-    ],
-    ruleLogic: { threshold: 1000 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Network Attack",
-    alertTitle: "DHCP Starvation Attack Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1499"],
-  },
+  // A second "DHCP Starvation Attack" lived here — same name, same technique, but
+  // conclusion-shaped conditions ("DHCP.*starvation.*attack") that no server ever
+  // emits, gated behind a 1000-event threshold that made it doubly unreachable.
+  // Its whole strategy is now covered, and covered on real wire evidence, by the
+  // distinct-MAC counter and the pool-exhausted rule in the network section
+  // above, so it is removed rather than left as a dead duplicate for the name
+  // resolver to rename and ship.
   {
     name: "VLAN Hopping Attack",
     description: "Detects VLAN hopping attacks using switch spoofing or double tagging to bypass network segmentation.",
@@ -24838,10 +24869,25 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
   // ── Batch 71: Data Protection / DLP ──────────────────────────────────────
   {
     name: "PII Mass Exfiltration Detected",
-    description: "Detects mass exfiltration of personally identifiable information from databases or file systems.",
-    ruleType: "threshold",
+    description: "A bulk-export operation (INTO OUTFILE / COPY TO / mysqldump / pg_dump) run against columns holding personal data — the single query that takes the whole table out the door.",
+    ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PII.*bulk.*export|personal.*data.*mass.*download|SSN.*bulk.*query|credit.*card.*bulk.*export|health.*record.*mass.*access|HIPAA.*data.*bulk.*exfil|PII.*table.*dump|personal.*info.*csv.*export.*large)" },
+      // Two ANDed halves, because either one alone is wrong. A database logs
+      // "SELECT ssn FROM customers WHERE id=5" a thousand times a day for the
+      // application itself, so PII column names alone are pure noise; and
+      // "mysqldump" against a non-sensitive table is a routine backup. The
+      // signal is a BULK-EXPORT verb applied to PII.
+      //
+      // The old condition asked for a narration nothing emits ("PII.*bulk.*export"),
+      // so it matched no log ever written — and it was typed as a threshold rule
+      // with threshold 1, which is a pattern match wearing the wrong label.
+      // Bulk-export verbs ONLY. An earlier draft also accepted a bare
+      // "SELECT * FROM <table>", which every ORM in existence emits on a list
+      // page — paired with the PII half below (which matches "customers") it
+      // would have raised a CRITICAL on routine application traffic. These verbs
+      // each mean "write this table somewhere off the database", full stop.
+      { field: "message", operator: "regex", value: "(?i)(into\\s+outfile|into\\s+dumpfile|\\bcopy\\b[^\\n]{0,80}\\bto\\b[^\\n]{0,40}(stdout|'|\")|\\bmysqldump\\b|\\bpg_dump(all)?\\b|\\bbcp\\b[^\\n]{0,40}\\bout\\b|\\bsqlcmd\\b[^\\n]{0,40}\\s-o\\s)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bssn\\b|social_?security|\\bdate_?of_?birth\\b|\\bdob\\b|card_?number|\\bcardholder\\b|\\bpan\\b|\\bcvv\\b|passport_?(no|number)|\\bpatients?\\b|\\bcustomers?\\b|\\bsubscribers?\\b|\\bmembers?\\b|personal_?(data|info)|\\bpii\\b|\\bphi\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -24977,12 +25023,27 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
   },
   {
     name: "Unusual Print Volume - Insider Threat",
-    description: "Detects unusually high print volumes that may indicate physical data exfiltration.",
+    description: "A burst of distinct print jobs from one host in an hour — the paper channel an employee uses when the network egress controls are watching.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(print.*volume.*exceed.*threshold|unusual.*print.*job.*count|excessive.*print.*detect|bulk.*print.*sensitive.*document|print.*large.*document.*count|print.*sensitive.*file.*volume)" },
+      // Print servers log individual jobs, never a "volume exceeded" summary:
+      // CUPS emits `[Job 4821] Queued on "HP-LaserJet" by "jsmith"`, the Windows
+      // print spooler emits event 307 "Document 1234, Report.pdf owned by
+      // CORP\\jsmith was printed on …". Counting those jobs is the detection;
+      // the old condition waited for a narration line that does not exist, and
+      // was typed threshold-1 so even a match would have alerted on one page.
+      // Alternatives are spelled out flat rather than factored as
+      // `print(ed|ing)?\s+(job|document)`: an optional group nested inside a
+      // multi-alternative group trips the ReDoS shape guard, and a guard-rejected
+      // pattern compiles to undefined — the rule ships "enabled" and silently
+      // never fires. Verified against the guard, not assumed.
+      { field: "message", operator: "regex", value: "(?i)(\\[job\\s*\\d+\\]|\\bprint job\\b|\\bprint document\\b|\\bwas printed\\b|\\bprinted on\\b|\\bspooled\\b[^\\n]{0,40}\\bdocument\\b|\\bcupsd\\b[^\\n]{0,60}\\bqueued\\b)" },
     ],
-    ruleLogic: { threshold: 1 },
+    // 60 jobs an hour from ONE host is roughly a page a minute sustained — well
+    // past reading-a-report and into emptying-a-filing-cabinet. Grouped by host
+    // rather than counted site-wide so a busy office of ordinary printing cannot
+    // add up into an alert.
+    ruleLogic: { threshold: 60, groupBy: "source" },
     timeWindowMinutes: 60,
     outputSeverity: "medium",
     outputCategory: "Insider Threat",

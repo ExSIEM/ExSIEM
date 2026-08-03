@@ -11110,6 +11110,49 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers dispatch: the JSON short-circuit's 800 shadowed parsers are documented as measured, not merely suspected");
 }
 
+// ── 687. A threshold rule's uniqueField must be REACHABLE, or it never fires ──
+{
+  // fireIfThresholdMet computes the window count as
+  //   new Set(inScope.map(c => resolveEntryField(c, uniqueField)).filter(Boolean)).size
+  // so a uniqueField the resolver cannot reach makes EVERY candidate resolve to
+  // "", the distinct count 0, and `0 >= threshold` false — forever. Nine shipped
+  // rules were in that state (a port-scan distinct-port counter plus eight
+  // SaaS/app rules keyed on vendor attributes). Same silent-blackout class as a
+  // ReDoS-rejected regex, and just as invisible: the rule reads "enabled".
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  ok(/port: \["destination\.port", "source\.port"\]/.test(rp) && /cve: \["vulnerability\.id"\]/.test(rp),
+    "realtimePipeline: port and CVE id are first-class resolvable entities");
+  ok(/function resolveFromLabels\(np: any, field: string, mapped: string\)/.test(rp),
+    "…and vendor attributes with no ECS home resolve from the ECS labels harvest");
+  ok(/return resolveFromLabels\(np, field, mapped\);/.test(rp),
+    "…as the LAST fallback, so a label can never shadow a real column or ECS path");
+  ok(/function scalarKey\(v: unknown\): string/.test(rp),
+    "…and only a scalar becomes an entity key");
+  // "[object Object]" as a group key is worse than "": every entry collapses into
+  // ONE group, so a distinct count reads 1 instead of N.
+  ok(/if \(t === "string"\) return v as string;/.test(rp) && /Number\.isFinite\(v as number\) \? String\(v\) : ""/.test(rp),
+    "…so an object/array/NaN can never be stringified into a bogus shared key");
+  // The rawPayload fallback indexed a RULE-SUPPLIED key with a bare bracket read,
+  // so uniqueField:"constructor" resolved to the inherited function.
+  ok(/const s = scalarKey\(ownGet\(rp as Record<string, unknown>, k\)\);/.test(rp),
+    "…and the rawPayload fallback is own-property only (no Object.prototype walk)");
+
+  // The DHCP starvation rule counts DISTINCT client MACs — the parser must emit one.
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/const clientMac = \[m\[2\], m\[3\]\]\.find/.test(lp),
+    "logParsers dhcp: the client MAC is extracted from BOTH wire shapes (DISCOVER from / ACK to)");
+  ok(/\.replace\(\/\\bnetwork\\s\+/.test(lp),
+    "…and a 'network 10.0.0.0/24' clause is never mistaken for the client's host IP");
+  // Scanners write the CVE as bare text, not cve=.
+  ok(/rawText\.toUpperCase\(\)\.includes\("CVE-"\)/.test(read("server/logNormalizer.ts")),
+    "logNormalizer: a bare-text CVE id is lifted into vulnerability.id so it can be counted");
+
+  ok(/an unresolvable uniqueField fails closed/.test(read("tests/detection-e2e.test.ts")),
+    "…with an e2e test proving distinct-entity counting AND the fail-closed direction");
+  ok(/Every shipped uniqueField can be resolved off a real log/.test(read("tests/unique-field-resolution.test.ts")),
+    "…and a resolution test walking raw vendor line → parser → ECS → entity");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
