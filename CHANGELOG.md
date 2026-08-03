@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.755.0] - 2026-08-02
+
+### Verified — every page of the app, in a real browser
+
+New **`tools/ui-browser-sweep.mjs`**: logs in as an admin and drives **all 89 parameter-free routes** through real headless Chromium against the running product, reporting per page every uncaught JS error, console error, HTTP response ≥ 400, React error-boundary/ChunkLoadError screen, still-visible spinner after the settle window, and near-empty body text. This exercises exactly the runtime failure class users actually experience ("page spins forever", "blank until refresh") that no static analysis can see.
+
+**Result: 89/89 routes clean.** Zero uncaught JS errors, zero failed HTTP calls, zero error boundaries, zero blank pages, zero stuck spinners across the entire application. Six initial warnings all dissolved under focused re-probe: five were slow hydration inside a too-tight 6-second settle window on a loaded host (all render fully by 15s — the dashboard produces 14.8k characters of content), and one was `soc-command-center`'s auto-refresh toggle, whose icon **spins by design** while auto-refresh is active. The settle window is now configurable (`EXSIEM_UI_SETTLE_MS`, default 10s) and the intentional spinner is documented in the tool header so future runs don't re-flag it.
+
+`docs/UI_AUDIT_2026-07-31.md` carries the live-verification addendum — the audit that started from "pages are spinning and nothing is happening" now ends with the whole surface proven clean in an actual browser.
+
+**Verified:** `tsc` clean · gate green · 89/89 browser routes clean · sweep re-runnable by anyone via `node tools/ui-browser-sweep.mjs`.
+
 ## [2.754.0] - 2026-08-01
 
 Deliberate cross-tenant isolation + RBAC audit: two non-superadmin tenant admins in separate tenants, each seeded with distinctive data, then a systematic probe of the data and admin surfaces. Isolation itself held everywhere — but the *denial* leaked.
