@@ -14,6 +14,7 @@ import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { otlpLogsToEntries, otlpMetricsToEntries, otlpTracesToEntries, countOtlpMetricDataPoints, countOtlpSpans } from "../server/otlpIngest";
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from "../server/otlpProtobuf";
+import { resolveRuleLibrary, OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -10597,6 +10598,36 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "healthCheck: DB down → status degraded → HTTP 503 (fail closed)");
   ok(/await interactiveDb\.execute\(sql`SELECT 1`\)/.test(h),
     "…probed on the isolated interactive pool, so saturation can't fake an outage");
+}
+
+// ── 676. Duplicate rule names must be RESOLVED, never silently dropped ───────
+{
+  console.log("\n[676] Out-of-box rules: duplicate names are resolved, no strategy is dropped");
+
+  // The seeder keys uniqueness on rule NAME. For years it seeded the first
+  // definition of a duplicated name and discarded the rest — and every collision
+  // was a DIFFERENT detection (different regex/threshold/type), so each dropped
+  // copy was a real strategy that never protected a customer. resolveRuleLibrary
+  // fixes that by merging same-shape copies and re-naming divergent ones. These
+  // invariants ensure the fix stays: the resolved library must have UNIQUE names
+  // and must never contain FEWER rules than there are distinct raw names (which
+  // would mean a strategy was lost, not recovered).
+  const raw = OUT_OF_BOX_RULES;
+  const resolved = resolveRuleLibrary(raw); // default (always-safe) gate — deterministic, no DB
+  const names = resolved.map((r) => r.name);
+  const distinctResolved = new Set(names).size;
+  const distinctRaw = new Set(raw.map((r) => r.name)).size;
+
+  ok(distinctResolved === names.length,
+    `resolveRuleLibrary output must have unique names (got ${names.length - distinctResolved} collision(s))`);
+  ok(resolved.length >= distinctRaw,
+    `resolveRuleLibrary must not drop a strategy: resolved ${resolved.length} < ${distinctRaw} distinct raw names`);
+  // And it must actually be exercised by the seeder — a resolver nothing calls is
+  // a resolver that will rot. Both the refresh map and the insert loop must read
+  // the resolved list, not the raw array.
+  const oob = read("server/outOfBoxRules.ts");
+  ok(/getResolvedRules\(\)/.test(oob) && /RESOLVED_RULES\.map\(r => \[r\.name/.test(oob) && /for \(const rule of RESOLVED_RULES\)/.test(oob),
+    "outOfBoxRules: the seeder's refresh map AND insert loop must use RESOLVED_RULES, not raw OUT_OF_BOX_RULES");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

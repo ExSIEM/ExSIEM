@@ -28453,6 +28453,150 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
 ];
 
 
+// ── Duplicate-name resolution ────────────────────────────────────────────────
+//
+// The library accreted over time and grew rules that share a `name` — 70 names,
+// 83 excess copies. The seeder keyed uniqueness on name, so for every collision
+// it seeded the FIRST definition and silently discarded the rest. That was not a
+// harmless double-entry: an audit found ALL of the collisions are DIVERGENT —
+// different regex, threshold, or rule type — so each dropped copy was a distinct
+// detection strategy that never protected anyone (e.g. the count-based "Port Scan
+// Detected" shadowed the IDS-verdict one; a critical "Windows Event Log Cleared"
+// was masked by a high one).
+//
+// resolveRuleLibrary() recovers that lost coverage WITHOUT a 40k-line hand-edit,
+// and — more importantly — fixes it for every FUTURE collision too:
+//
+//   · MERGE when the copies are the same shape (all single-condition, same field,
+//     operator=regex, same ruleType and ruleLogic): they are the same strategy
+//     with hand-split pattern lists, so union the regexes into one rule and keep
+//     the HIGHEST severity. One rule, no new alert, full pattern coverage.
+//
+//   · RENAME when the copies differ structurally (different ruleType/threshold, or
+//     multi-condition): they are genuinely different detections, so all of them
+//     must survive. The first keeps the bare name; each other is disambiguated —
+//     by its ruleType when that is what differs, else by an index — so it seeds as
+//     its own rule instead of being thrown away.
+//
+// The output has unique names by construction, so the seeder's downstream de-dup
+// becomes a no-op and every strategy reaches the customer.
+
+const SEV_RANK: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1 };
+
+function unionRegexValues(values: string[]): string {
+  // Combine `(?i)A`, `(?i)B` → `(?i)(?:A)|(?:B)`. Strip each copy's own leading
+  // (?i) (we re-add one), wrap each in a non-capturing group so a top-level `|`
+  // inside a copy keeps its scope, and drop exact-duplicate branches.
+  const seen = new Set<string>();
+  const branches: string[] = [];
+  for (const v of values) {
+    const body = v.replace(/^\(\?i\)/, "");
+    if (seen.has(body)) continue;
+    seen.add(body);
+    branches.push(`(?:${body})`);
+  }
+  return `(?i)${branches.join("|")}`;
+}
+
+/**
+ * @param rules       the raw library (OUT_OF_BOX_RULES).
+ * @param isShapeSafe the engine's ReDoS shape gate (isSafeRegexShape), INJECTED
+ *                    rather than imported so this module stays free of the
+ *                    customParserEngine→db import chain and remains loadable
+ *                    without a database (the security-regression gate and unit
+ *                    tests import it that way). The seeder passes the real gate.
+ */
+export function resolveRuleLibrary(
+  rules: SeedRule[],
+  isShapeSafe: (pattern: string) => boolean = () => true,
+): SeedRule[] {
+  const groups = new Map<string, SeedRule[]>();
+  const order: string[] = [];
+  for (const r of rules) {
+    if (!groups.has(r.name)) { groups.set(r.name, []); order.push(r.name); }
+    groups.get(r.name)!.push(r);
+  }
+
+  const out: SeedRule[] = [];
+  for (const name of order) {
+    const group = groups.get(name)!;
+    if (group.length === 1) { out.push(group[0]); continue; }
+
+    const sameShape =
+      group.every(r =>
+        Array.isArray(r.conditions) && r.conditions.length === 1 &&
+        r.conditions[0]?.operator === "regex" &&
+        r.conditions[0]?.field === group[0].conditions[0]?.field &&
+        r.ruleType === group[0].ruleType &&
+        JSON.stringify(r.ruleLogic ?? null) === JSON.stringify(group[0].ruleLogic ?? null));
+
+    // A merge is only valid if the UNIONED regex still passes the engine's own
+    // ReDoS shape gate (isSafeRegexShape, stripping the inline flag exactly as
+    // safeRegex does). Unioning several `.*`-heavy patterns can cross the gate
+    // even when each input was fine — and a rejected pattern makes the merged
+    // rule silently never compile, which is the very failure this whole change
+    // exists to kill. When that happens, fall through to rename so each already-
+    // safe pattern survives as its own rule.
+    const unioned = sameShape ? unionRegexValues(group.map(r => String(r.conditions[0].value))) : "";
+    const mergeable = sameShape && isShapeSafe(unioned.replace(/^\(\?[imsx]+\)/i, ""));
+
+    if (mergeable) {
+      const base = group[0];
+      const merged: SeedRule = {
+        ...base,
+        conditions: [{
+          ...base.conditions[0],
+          value: unioned,
+        }],
+        outputSeverity: group.reduce((s, r) =>
+          (SEV_RANK[r.outputSeverity] ?? 0) > (SEV_RANK[s] ?? 0) ? r.outputSeverity : s,
+          base.outputSeverity),
+        mitreTechniqueIds: [...new Set(group.flatMap(r => r.mitreTechniqueIds ?? []))],
+        mitreTactics: [...new Set(group.flatMap(r => r.mitreTactics ?? []))],
+      };
+      out.push(merged);
+      continue;
+    }
+
+    // Structurally different → keep all, with unique names.
+    const usedNames = new Set<string>([name]);
+    out.push(group[0]);
+    for (let i = 1; i < group.length; i++) {
+      const r = group[i];
+      const typeDiffers = r.ruleType !== group[0].ruleType;
+      let candidate = typeDiffers
+        ? `${name} (${r.ruleType.replace(/_/g, " ")})`
+        : `${name} (variant ${i + 1})`;
+      // Deterministic collision break (two copies of the same differing type):
+      // bump an index suffix until unique. No RNG — seeding must be reproducible.
+      for (let n = 2; usedNames.has(candidate); n++) candidate = `${name} (${r.ruleType.replace(/_/g, " ")} ${n})`;
+      usedNames.add(candidate);
+      out.push({ ...r, name: candidate });
+    }
+  }
+  return out;
+}
+
+/**
+ * The library as it is actually seeded/refreshed: duplicate names resolved so no
+ * strategy is silently dropped. All seeder code paths use THIS, never the raw
+ * OUT_OF_BOX_RULES, so a duplicate added to the array in the future is recovered
+ * automatically rather than lost.
+ *
+ * Computed LAZILY and memoized: it needs the engine's ReDoS shape gate, which
+ * lives behind the db import chain, so pulling it in eagerly would make this
+ * module require a database just to be imported. The gate is loaded on first
+ * seed (always after the DB is up) exactly like the existing `await import("./db")`.
+ */
+let _resolvedCache: SeedRule[] | null = null;
+async function getResolvedRules(): Promise<SeedRule[]> {
+  if (_resolvedCache) return _resolvedCache;
+  const { isSafeRegexShape } = await import("./customParserEngine");
+  _resolvedCache = resolveRuleLibrary(OUT_OF_BOX_RULES, isSafeRegexShape);
+  return _resolvedCache;
+}
+
+
 // ── Seed function (runs on first startup) ────────────────────────────────────
 
 export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: number }> {
@@ -28499,6 +28643,10 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
         return { seeded: 0, skipped: 0 };
       }
 
+      // Duplicate-name-resolved library (see resolveRuleLibrary). Every code path
+      // below uses this, never the raw OUT_OF_BOX_RULES, so no strategy is dropped.
+      const RESOLVED_RULES = await getResolvedRules();
+
       // Top every tenant up to the FULL out-of-box ruleset. Previously this
       // skipped any tenant that already had *any* correlation rule, so a tenant
       // seeded with a small demo/integration set (≈50 rules) never received the
@@ -28538,7 +28686,7 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
       // User edits are never clobbered: a rule is refreshed only when it is
       // untouched since creation (updatedAt within 2s of createdAt). Anything a
       // customer has tuned keeps its own logic, and is reported instead.
-      const BUILTIN_BY_NAME = new Map(OUT_OF_BOX_RULES.map(r => [r.name, r]));
+      const BUILTIN_BY_NAME = new Map(RESOLVED_RULES.map(r => [r.name, r]));
       const sameConditions = (a: any, b: any) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
       let refreshed = 0, skippedUserEdited = 0;
       for (const row of existingRows) {
@@ -28573,9 +28721,9 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
 
       const ruleValues = (allTenants as Array<{ id: string }>).flatMap(tenant => {
         const have = existingByTenant.get(tenant.id) ?? new Set<string>();
-        const seen = new Set<string>(); // also de-dupe any repeated names inside the library
+        const seen = new Set<string>(); // belt-and-braces: RESOLVED_RULES is already unique-by-name
         const out: any[] = [];
-        for (const rule of OUT_OF_BOX_RULES) {
+        for (const rule of RESOLVED_RULES) {
           if (have.has(rule.name) || seen.has(rule.name)) continue;
           seen.add(rule.name);
           out.push({
@@ -28596,7 +28744,7 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
         }
         return out;
       });
-      skipped = tenantIds.length * OUT_OF_BOX_RULES.length - ruleValues.length;
+      skipped = tenantIds.length * RESOLVED_RULES.length - ruleValues.length;
 
       if (ruleValues.length > 0) {
         // Chunk so each INSERT statement stays a sane size on a big top-up.

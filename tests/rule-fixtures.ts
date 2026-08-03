@@ -166,4 +166,28 @@ export const RULE_FIXTURES: RuleFixture[] = [
       "<13>Jul  2 10:40:01 DC01 Microsoft-Windows-Eventlog: 4624 An account was successfully logged on. Account Name: jdoe",
     ],
   },
+
+  // ── Recovered coverage (duplicate-name resolution) ─────────────────────────
+  // These lines match ONLY a pattern that lived in a duplicate-named copy the
+  // seeder used to silently drop. They fire now because resolveRuleLibrary()
+  // either merged the copy's regex into the surviving rule (Cobalt Strike) or
+  // re-seeded the distinct strategy under a disambiguated name (Port Scan). If a
+  // future change reverts the resolver, these are the fixtures that go red.
+  {
+    rule: "Cobalt Strike Beacon Detected",
+    technique: "T1071",
+    fire: [
+      // "beacon watermark" existed only in the second (dropped) copy's regex.
+      "<13>Jul  2 12:00:00 host01 edr: outbound beacon watermark 0x1a2b3c to 203.0.113.7",
+    ],
+  },
+  {
+    rule: "Port Scan Detected (pattern match)",
+    technique: "T1046",
+    fire: [
+      // The IDS-verdict strategy — a distinct rule from the count-based
+      // "Port Scan Detected", recovered by rename rather than merge.
+      "<134>Jul  2 12:01:00 fw01 snort: SNORT_PORTSCAN from 203.0.113.7 nmap scan detected",
+    ],
+  },
 ];
