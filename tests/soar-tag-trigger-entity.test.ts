@@ -1,3 +1,7 @@
+// `require` is not defined in an ES module: this line threw at import time, so
+// this suite had never actually run once.
+import { randomBytes as _randomBytes } from "node:crypto";
+
 /**
  * SOAR tag_entity — the trigger entity (triggerEntityId / triggerEntityType) was
  * never wired into the execution context, so tag_entity's documented fallback was dead.
@@ -33,7 +37,7 @@
  *      SESSION_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('hex'))") \
  *      npx tsx tests/soar-tag-trigger-entity.test.ts
  */
-process.env.SESSION_SECRET = process.env.SESSION_SECRET || require("crypto").randomBytes(48).toString("hex");
+process.env.SESSION_SECRET = process.env.SESSION_SECRET || _randomBytes(48).toString("hex");
 process.env.FIELD_ENCRYPTION_KEY = process.env.FIELD_ENCRYPTION_KEY || "x".repeat(64);
 process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://exsiem:exsiem@localhost:5432/exsiem";
 

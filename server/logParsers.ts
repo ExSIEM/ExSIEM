@@ -307,6 +307,10 @@ const _RFC3164_MONTHS: Record<string, number> = {
   Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5,
   Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11,
 };
+// The inverse, for rebuilding an RFC3164-shaped stamp when a 5424 line has to
+// be handed to a parser whose regex anchors on the 3164 date form.
+const _MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const _SYSLOG_TZ_OFFSET_MIN = (() => {
   const v = parseInt(process.env.SYSLOG_TZ_OFFSET_MINUTES ?? "0", 10);
   return Number.isFinite(v) && Math.abs(v) <= 14 * 60 ? v : 0;
@@ -531,14 +535,35 @@ function _extractDetectionFields(raw: string, msg: string): Record<string, strin
   const lt = _kvMatch(text, ["LogonType", "logon_type"], "\\d{1,2}");
   if (lt) out.logonType = Number(lt);
   // Process / Image.
-  const proc = _kvMatch(text, ["NewProcessName", "process_name", "processName", "ProcessName", "Image"], "[^\",;\\s]{1,300}");
+  const proc = _kvMatch(text, ["NewProcessName", "process_name", "processName", "ProcessName", "Image",
+                               // The names the three biggest EDRs actually emit. `(?:\b|")` cannot
+                               // match INSIDE a prefixed key — there is no word boundary between the
+                               // `s` of "actor_process" and the `i` of "image_name" — so each vendor
+                               // spelling has to be listed in full or it is simply never found.
+                               "actor_process_image_name", "os_actor_process_image_name",
+                               "process_image_name", "target_process_image_name"], "[^\",;\\s]{1,300}");
   if (proc) out.processName = proc;
-  // Command line.
-  const cmd = _kvMatch(text, ["CommandLine", "command_line", "cmdline", "process_command_line"], "[^\"]{1,500}")
-           ?? _kvMatch(text, ["CommandLine", "command_line", "cmdline"], "[^,;]{1,300}");
+  // Command line. This is the single highest-value EDR field, and it was NULL in
+  // storage for Microsoft Defender for Endpoint, Carbon Black Cloud and Cortex
+  // XDR — all three name it with a PREFIX (ProcessCommandLine, process_cmdline,
+  // actor_process_command_line), which `(?:\b|")CommandLine` cannot reach.
+  // logNormalizer maps fields.commandLine onto the `CommandLine` alias that
+  // populates normalized_payload, so every encoded-PowerShell, LOLBin and
+  // living-off-the-land rule matched nothing on those three sources.
+  // The ACTING process comes first; the initiating parent is only a fallback,
+  // because a rule that matches the parent when it meant the child is worse than
+  // no match at all.
+  const cmd = _kvMatch(text, ["ProcessCommandLine", "actor_process_command_line", "process_cmdline",
+                              "target_process_command_line"], "[^\"]{1,500}")
+           ?? _kvMatch(text, ["CommandLine", "command_line", "cmdline", "process_command_line"], "[^\"]{1,500}")
+           ?? _kvMatch(text, ["CommandLine", "command_line", "cmdline"], "[^,;]{1,300}")
+           ?? _kvMatch(text, ["InitiatingProcessCommandLine", "parent_cmdline",
+                              "causality_actor_process_command_line"], "[^\"]{1,500}");
   if (cmd) out.commandLine = cmd.trim().slice(0, 500);
   // Parent process (Sysmon EventID 1 / EDR alerts).
-  const parent = _kvMatch(text, ["ParentImage", "ParentProcessName", "parent_process_name", "parent_image", "parentImage"], "[^\",;\\s]{1,300}");
+  const parent = _kvMatch(text, ["ParentImage", "ParentProcessName", "parent_process_name", "parent_image", "parentImage",
+                                 "InitiatingProcessFileName", "parent_name",
+                                 "causality_actor_process_image_name"], "[^\",;\\s]{1,300}");
   if (parent) out.parentProcess = parent;
   // HTTP status code — KV/JSON form OR Apache `"... HTTP/1.x" NNN` form.
   const status = _kvMatch(text, ["status_code", "sc-status", "EdgeResponseStatus", "response_status", "http_status", "httpStatus", "statusCode"], "[1-5]\\d{2}")
@@ -949,6 +974,41 @@ function parseSyslog5424(line: string): NormalizedLog | null {
   // storing the dash (which downstream gates can't reason about).
   const app  = m[5] !== "-" ? m[5] : undefined;
   const host = m[4] !== "-" ? m[4] : undefined;
+
+  // parseSyslog3164 has an AUTH_PROGRAM_RE hand-off to parseAuthLog (F-006);
+  // this parser had none, and the dispatcher's inner re-parse cannot rescue it
+  // because the bare body ("Failed password for root from …") carries no syslog
+  // framing for parseAuthLog's regex to anchor on — it returns raw, which the
+  // dispatch branch rejects. RFC 5424 is what rsyslog emits under
+  // RSYSLOG_SyslogProtocol23Format and what syslog-ng's syslog() driver emits,
+  // i.e. the standard for TLS/relay forwarding, so on those hosts every SSH
+  // brute force, every successful root login and every sudo landed as
+  // category "syslog" with user and action NULL — a failed root login was
+  // field-identical to a successful publickey login. Reconstruct the 3164
+  // shape parseAuthLog anchors on and keep the auth fields.
+  if (app && AUTH_PROGRAM_RE.test(app)) {
+    const d = tsValid ? parsedTs : new Date();
+    const stamp = `${_MONTH_ABBR[d.getUTCMonth()]} ${String(d.getUTCDate()).padStart(2, " ")} `
+      + `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}:`
+      + `${String(d.getUTCSeconds()).padStart(2, "0")}`;
+    const pid = m[6] !== "-" ? `[${m[6]}]` : "";
+    const auth = parseAuthLog(`${stamp} ${host || "-"} ${app}${pid}: ${m[8] || ""}`);
+    if (auth) {
+      return {
+        ...auth,
+        // The 5424 timestamp is full-precision and zone-qualified; the
+        // reconstructed year-less stamp above exists only to satisfy the
+        // regex, so never let it become the event time.
+        timestamp: tsValid ? parsedTs : new Date(),
+        source: app || host || "syslog",
+        hostname: host,
+        application: app,
+        rawLine: line,
+        parserUsed: "syslog5424_auth",
+      };
+    }
+  }
+
   return {
     timestamp: tsValid ? parsedTs : new Date(),
     source: app || host || "syslog",
@@ -1148,10 +1208,41 @@ function parseAuthLog(line: string): NormalizedLog | null {
 //    type=SYSCALL msg=audit(1679900000.123:456): arch=... syscall=... ...
 // ══════════════════════════════════════════════════════════════════════════════
 
+// auditd hex-encodes any EXECVE argument or PROCTITLE that contains a space,
+// quote or NUL — which is precisely the shape an attacker's command line has.
+// Decoding it is what turns `a1=2D6C61` back into `-la`.
+function _auditHexDecode(v: string): string | undefined {
+  // Length/parity checked arithmetically rather than as `(?:[0-9A-Fa-f]{2}){2,}`:
+  // a nested quantifier is the shape the ReDoS scanner flags, and this runs on
+  // every auditd field on the ingest hot path.
+  if (v.length < 4 || v.length % 2 !== 0 || !/^[0-9A-Fa-f]+$/.test(v)) return undefined;
+  let out = "";
+  for (let i = 0; i < v.length; i += 2) {
+    const c = parseInt(v.slice(i, i + 2), 16);
+    // NUL separates PROCTITLE arguments; anything below space that isn't a
+    // separator means this was a number, not hex-encoded text.
+    if (c === 0) { out += " "; continue; }
+    if (c < 0x20 || c > 0x7e) return undefined;
+    out += String.fromCharCode(c);
+  }
+  return out;
+}
+
 function parseAuditd(line: string): NormalizedLog | null {
   const typeMatch = line.match(/type=(\S+)/);
   const auditMatch = line.match(/msg=audit\((\d+\.\d+):\d+\)/);
   if (!typeMatch) return null;
+  // Native /var/log/audit/audit.log AVC records start `type=AVC msg=audit(`, so
+  // this parser — dispatch step 10 — claimed 100% of them and parseSELinuxAVC,
+  // step 230, was structurally unreachable for the primary SELinux source. An
+  // AVC record has no op=, and isExec is false, so action came out undefined:
+  // `action=deny` rules never matched an SELinux denial, a granted AVC was
+  // stamped "warn" identically to a denial, and comm= plus the scontext/tcontext
+  // pair — the two fields every AVC rule keys on — were dropped. The `node=`
+  // prefixed variant (remote audispd forwarding) escaped this gate and reached
+  // the right parser, so the same event normalized two incompatible ways
+  // depending only on transport. Decline it here; the specialist handles it.
+  if (/^AVC$/i.test(typeMatch[1]) && /avc:\s+(?:denied|granted)/i.test(line)) return null;
 
   const fields: Record<string, string> = {};
   const kvRe = /(\w+)=(?:"([^"]*)"|(\S+))/g;
@@ -1169,9 +1260,35 @@ function parseAuditd(line: string): NormalizedLog | null {
   // res=; syscall/exec records convey the action via the executable.
   const op = line.match(/\bop=([^\s']+)/)?.[1];
   const res = fields.res?.replace(/'+$/, "");
+
+  // EXECVE is the record that carries the argv, and it was parsed into the local
+  // `fields` map and then emitted in NO structured field at all — the executed
+  // command line is the single highest-value field in Linux process telemetry.
+  // Worse, the post-parse extractor's user-agent fallback matches any trailing
+  // quoted token containing curl/wget/python, so a download cradle
+  // (`curl -s http://…/x.sh | bash`) was filed into fields.userAgent: the
+  // command-line rules found nothing AND the UA baselines were poisoned with
+  // shell commands. Reconstruct argv in index order, decoding auditd's hex form.
+  const argvParts: string[] = [];
+  {
+    const argRe = /\ba(\d{1,3})=(?:"([^"]*)"|(\S+))/g;
+    let am: RegExpExecArray | null;
+    while ((am = argRe.exec(line)) !== null) {
+      const idx = parseInt(am[1], 10);
+      const val = am[2] !== undefined ? am[2] : (_auditHexDecode(am[3]) ?? am[3]);
+      argvParts[idx] = val;
+    }
+  }
+  const argv = argvParts.filter((v) => v !== undefined);
+  // PROCTITLE carries the whole cmdline hex-encoded with NUL separators.
+  const proctitle = fields.proctitle ? _auditHexDecode(fields.proctitle) : undefined;
+  const commandLine = (argv.length ? argv.join(" ") : proctitle?.trim()) || undefined;
+  const processName = argv[0] ?? fields.exe ?? proctitle?.trim().split(/\s+/)[0];
+
   const action = op
     ? (res ? `${op}:${res}` : op)
-    : isExec && fields.exe ? `exec:${fields.exe}` : undefined;
+    : isExec && fields.exe ? `exec:${fields.exe}`
+    : isExec && processName ? `exec:${processName}` : undefined;
   // NOTE: auditSuccess is computed below and folded into level/message; the action
   // string keeps the op:res shape callers already match on.
 
@@ -1214,6 +1331,14 @@ function parseAuditd(line: string): NormalizedLog | null {
     sourceIp: safeIp(auditAddr || auditHost),
     hostname: auditHost,
     action,
+    // Populating `fields` here also stops the post-parse extractor from running
+    // on this line at all, which is what filed the command line as a user agent.
+    fields: (commandLine || processName || auditKey) ? {
+      ...(commandLine ? { commandLine: commandLine.slice(0, 500) } : {}),
+      ...(processName ? { processName: processName.slice(0, 300) } : {}),
+      ...(auditKey ? { auditRuleKey: auditKey } : {}),
+      ...(auditSuccess ? { outcome: auditFailed ? "failure" : "success" } : {}),
+    } : undefined,
     rawLine: line,
     parserUsed: "auditd",
   };
@@ -1836,6 +1961,13 @@ function parseCiscoSyslog(line: string): NormalizedLog | null {
   // Category heuristics by facility/mnemonic family.
   let category = "network";
   if (/^(SEC|AAA|AUTH|LOGIN|SSH)/.test(facility) || /AUTH|LOGIN|PASSWORD/.test(mnemonic)) category = "authentication";
+  // ASA numbered auth/VPN messages carry no AUTH mnemonic — 611102 is
+  // "User authentication failed" and 113019 a VPN session teardown — so they were
+  // filed under generic "network" and an auth failure was levelled info.
+  else if (/\bUser authentication (?:failed|succeeded)\b/i.test(m[4])
+           || /\bAuthentication (?:failed|rejected)\b/i.test(m[4])) category = "authentication";
+  else if (/\bSession (?:disconnected|started|terminated)\b/i.test(m[4])
+           && /\bGroup\s*=|\bSession Type:/i.test(m[4])) category = "vpn";
   else if (/^(BGP|OSPF|EIGRP|ISIS|RIP)/.test(facility)) category = "routing";
   else if (/^(LINK|LINE|ETHER|IF|PORT)/.test(facility)) category = "network_link";
   else if (/deny|drop|teardown/i.test(m[4])) category = "firewall";
@@ -1849,7 +1981,18 @@ function parseCiscoSyslog(line: string): NormalizedLog | null {
   const user = msg.match(/\bUser\s*<([^>]+)>/i)?.[1]
     ?? msg.match(/\[user:\s*([^\]]+)\]/i)?.[1]
     ?? msg.match(/\buser\s*=\s*([\w.@\\-]+)/i)?.[1]
-    ?? msg.match(/\bby\s+([\w.@\\-]+)\s+on\s+(?:console|vty|tty)/i)?.[1];
+    ?? msg.match(/\bby\s+([\w.@\\-]+)\s+on\s+(?:console|vty|tty)/i)?.[1]
+    // Shapes that were missing, each of which is the ONLY identity on its line:
+    //   ASA 611102  "User authentication failed: IP address: x, Uname: jdoe"
+    //   ASA 113019  "Group = VPN-Users, Username = jdoe, IP = x"
+    //   NX-OS       "Configured from vty by netadmin on 10.0.0.99@pts/0"
+    //   IOS AAA     "Attempting AAA authentication for user jdoe from 10.0.0.99 failed"
+    // Without them a VPN disconnect, a switch config change and an AAA failure all
+    // recorded the event but not WHO did it — the one field an investigation needs.
+    ?? msg.match(/\bUname:\s*([\w.@\\-]+)/i)?.[1]
+    ?? msg.match(/\bUsername\s*=\s*([\w.@\\-]+)/i)?.[1]
+    ?? msg.match(/\bby\s+([\w.@\\-]+)\s+on\s+[\d.]+@/i)?.[1]
+    ?? msg.match(/\bfor\s+user\s+([\w.@\\-]+)/i)?.[1];
   // ASA AnyConnect/AAA lines name the client IP explicitly ("IP <x.x.x.x>",
   // "user IP = x.x.x.x") — prefer it over the first IP on the line, which
   // can be the AAA server or a local interface.
@@ -1876,7 +2019,14 @@ function parseCiscoSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: `cisco-${facility.toLowerCase()}`,
-    level: severityNum <= 3 ? "error" : severityNum <= 5 ? "warn" : "info",
+    // Cisco stamps %ASA-6-611102 ("User authentication failed") at severity 6, so
+    // the severity number alone filed a REJECTED CREDENTIAL at level "info" —
+    // below every alerting and dashboard threshold. A failed or blocked
+    // authentication is a security event whatever severity the device chose.
+    level: severityNum <= 3 ? "error"
+      : severityNum <= 5 ? "warn"
+      : (category === "authentication" && (action === "failed" || action === "blocked")) ? "warn"
+      : "info",
     category,
     message: msg,
     sourceIp: safeIp(clientIp ?? extractIPs(msg)[0]),
@@ -1912,6 +2062,13 @@ const FORTINET_CATEGORIES: Record<string, string> = {
   "history": "email_security", "encrypt": "email_security",
   "malware": "malware", "sandbox": "sandbox", "filefilter": "file_security",
   "authentication": "authentication", "endpoint": "edr",
+  // `type=event` covers several very different subtypes, and any subtype missing
+  // from this map fell back to the TYPE — so every SSL-VPN and IPsec event, including
+  // ssl-login-fail, was filed under "system" rather than vpn/authentication and was
+  // invisible to VPN and credential-stuffing content.
+  "vpn": "vpn", "user": "authentication", "wireless": "network",
+  "ha": "system", "router": "network", "sdwan": "network", "wad": "proxy",
+  "security-rating": "compliance",
 };
 
 function parseFortinet(line: string): NormalizedLog | null {
@@ -2825,6 +2982,15 @@ function parseCloudflare(obj: any): NormalizedLog | null {
 function parseEDRJson(obj: any): NormalizedLog | null {
   // CrowdStrike
   if (obj.metadata?.eventType || obj.event?.DetectName) {
+    // parseCrowdStrikeFalconJson understands the Streaming API's own fields —
+    // PatternDispositionDescription (the PREVENTION VERDICT) and Tactic/Technique.
+    // This generic branch sits ~46,000 lines earlier in source order and claimed
+    // every DetectionSummaryEvent first, emitting no `action` at all: nothing
+    // distinguished "Prevention, process killed." from a detect-only alert on an
+    // unmitigated host, so every triage rule and SOAR playbook that branches on
+    // blocked-vs-not could not fire.
+    const fal = parseCrowdStrikeFalconJson(obj);
+    if (fal) return fal;
     const evt = obj.event || obj;
     const csIocs: string[] = [];
     if (typeof evt.SHA256String === "string" && /^[0-9a-f]{64}$/i.test(evt.SHA256String)) csIocs.push(`sha256:${evt.SHA256String.toLowerCase()}`);
@@ -3832,6 +3998,19 @@ function parseSquidLog(line: string): NormalizedLog | null {
 
 function parseOffice365(obj: any): NormalizedLog | null {
   if (!obj.Workload && !obj.Operation && !obj.UserId) return null;
+  // SharePoint/OneDrive file audit has a dedicated parser that reads the SITE,
+  // the FILE and the external recipient. This generic Unified-Audit parser sits
+  // ~44,000 lines earlier in source order, so it claimed every one of those
+  // records and parseSharePointAudit was structurally unreachable: an
+  // AnonymousLinkCreated kept only the actor and the operation name — the file
+  // that was exposed and the guest it was shared with were both discarded — and
+  // it was emitted at level info in category "authentication" (SharePoint is in
+  // this parser's authentication branch), so the clearest exfiltration signal
+  // the tenant produces did not surface as a data-access alert at all.
+  if ((obj.Workload === "SharePoint" || obj.Workload === "OneDrive") && obj.ObjectId) {
+    const sp = parseSharePointAudit(obj);
+    if (sp) return sp;
+  }
   return {
     timestamp: obj.CreationTime ? new Date(obj.CreationTime) : new Date(),
     source: `o365-${(obj.Workload || "").toLowerCase()}`,
@@ -4094,7 +4273,12 @@ function parseMSSQLAudit(line: string): NormalizedLog | null {
       rawLine: line, parserUsed: "mssql",
     };
   }
-  if (!line.includes("Login failed") && !/\baction_id\b/.test(line)
+  // "Login failed" is NOT MSSQL-specific wording — Pulse Connect Secure / Ivanti
+  // writes "Login failed using auth server LDAP-Auth", and this parser claimed it,
+  // so a VPN authentication failure was recorded as a SQL Server event with the
+  // username dropped. MSSQL's own phrasing is "Login failed for user '<name>'".
+  // Require that, or an unambiguous product token.
+  if (!/Login failed for user/i.test(line) && !/\baction_id\b/.test(line)
       && !/\b(?:sqlserver|mssql|MS SQL)\b/i.test(line)) {
     return null;
   }
@@ -4650,15 +4834,23 @@ function parseOpenVPN(line: string): NormalizedLog | null {
       && !/\[AF_INET\d?\]/i.test(line)
       && !/\bMULTI: (?:new connection|primary virtual IP|Learn:)/i.test(line)
       && !/\bAUTH_FAILED\b/.test(line)
-      && !/\bVERIFY (?:OK|ERROR)\b.*\bCN=/.test(line)) return null;
-  const isFailed = /AUTH_FAILED|TLS (?:Auth )?Error|Connection reset|VERIFY ERROR|verification failed/i.test(line);
+      && !/\bVERIFY (?:OK|ERROR)\b.*\bCN=/.test(line)
+      && !/\bAUTH-PAM\b/.test(line)
+      && !/\bTLS Auth Error\b/i.test(line)
+      && !/Auth Username\/Password verification failed/i.test(line)) return null;
+  const isFailed = /AUTH_FAILED|TLS (?:Auth )?Error|Connection reset|VERIFY ERROR|verification failed|failed to authenticate/i.test(line);
   return {
     timestamp: new Date(), source: "openvpn",
     level: isFailed ? "warn" : "info", category: "vpn",
     message: line, sourceIp: safeIp(extractIPs(line)[0]),
     user: safeUser(line.match(/(?:VERIFY OK|AUTH_FAILED|client-instance).*?CN=([^,\s]+)/)?.[1])
        ?? line.match(/\d{1,3}(?:\.\d{1,3}){3}:\d+\s+\[([^\]]+)\]/)?.[1]
-       ?? line.match(/^\s*\w+\s+\w+\s+\d+\s+[\d:]+\s+\d+\s+([A-Za-z0-9_.-]+)\/\d+\.\d+\.\d+\.\d+:\d+/)?.[1],
+       ?? line.match(/^\s*\w+\s+\w+\s+\d+\s+[\d:]+\s+\d+\s+([A-Za-z0-9_.-]+)\/\d+\.\d+\.\d+\.\d+:\d+/)?.[1]
+       // AUTH-PAM is the shape that carries the REJECTED username, quoted:
+       //   "AUTH-PAM: BACKGROUND: user 'jdoe' failed to authenticate"
+       // Without it the one line that proves who was targeted arrived anonymous,
+       // so VPN credential-stuffing could not be counted per account.
+       ?? line.match(/\buser\s+'([^']+)'/i)?.[1],
     action: isFailed ? "auth_failed"
       : /Peer Connection Initiated/i.test(line) ? "connected"
       : /SIGTERM|client-disconnect|connection terminated/i.test(line) ? "disconnected"
@@ -5299,7 +5491,14 @@ function parsePulseSecure(line: string): NormalizedLog | null {
     message: msg.substring(0, 400),
     sourceIp: safeIp(kv.remoteAddr || extractIPs(line)[0]),
     action: /fail|denied/i.test(msg) ? "deny" : "allow",
-    user: safeUser(kv.primaryUsername || kv.user),
+    // The native Pulse/Ivanti syslog format is POSITIONAL, not key=value:
+    //   … - ive - [203.0.113.9] jdoe(Users)[Employees] - Login failed …
+    // Reading only kv.primaryUsername meant every native-format line — including
+    // every authentication FAILURE — arrived with no username at all, so a
+    // credential-stuffing run against the VPN could not be attributed or counted.
+    user: safeUser(kv.primaryUsername || kv.user
+      || line.match(/\]\s+([A-Za-z0-9._\\@-]+)\s*\([^)]*\)\s*\[/)?.[1]
+      || line.match(/\bfor user\s+([A-Za-z0-9._\\@-]+)/i)?.[1]),
     rawLine: line,
     parserUsed: "pulse-secure",
   };
@@ -24573,14 +24772,42 @@ function parseNetflowB169Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.netflow && obj.source !== 'netflow' && !obj.flow_records) return null;
+    // The presence of a nested `netflow` object was enough to claim the line, but
+    // the emission block read only FLAT top-level keys — so the Logstash netflow
+    // codec and the Elastic Filebeat netflow module, i.e. one of the most common
+    // NetFlow v5/v9 JSON delivery paths, produced a completely empty network
+    // event: empty message, no IPs, no ports, no protocol. That is strictly worse
+    // than not claiming, because the generic JSON fallback would at least have put
+    // the flow payload into `message` where a regex rule could hit it. Beaconing,
+    // egress-volume and lateral-SMB rules were blind on this source.
+    const nf = obj.netflow && typeof obj.netflow === "object" ? obj.netflow : {};
+    const srcIp = obj.src_ip || obj.source_ip || nf.ipv4_src_addr || nf.ipv6_src_addr;
+    const dstIp = obj.dst_ip || obj.dest_ip || nf.ipv4_dst_addr || nf.ipv6_dst_addr;
+    const dstPort = obj.dst_port ?? obj.dest_port ?? nf.l4_dst_port;
+    const srcPort = obj.src_port ?? obj.source_port ?? nf.l4_src_port;
+    const proto = obj.protocol ?? obj.proto ?? nf.protocol;
+    const pkts = obj.packets ?? nf.in_pkts ?? nf.out_pkts;
+    const bytes = obj.bytes ?? nf.in_bytes ?? nf.out_bytes;
+    const message = obj.message || obj.msg || obj.description
+      || (srcIp || dstIp
+        ? [`${srcIp ?? "?"}${srcPort != null ? ":" + srcPort : ""}`,
+           "→",
+           `${dstIp ?? "?"}${dstPort != null ? ":" + dstPort : ""}`,
+           proto != null ? `proto=${safeProto(proto) ?? proto}` : "",
+           pkts != null ? `${pkts} pkts` : "",
+           bytes != null ? `${bytes} bytes` : "",
+           nf.version != null ? `v${nf.version}` : ""].filter(Boolean).join(" ")
+        : "");
     return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
+      timestamp: obj.timestamp ?? nf.first_switched ?? new Date().toISOString(),
       source: "NetFlow",
       level: mapSeverity(obj.severity || obj.level || "info"),
       category: "network",
-      message: obj.message || obj.msg || obj.description || "",
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
+      message,
+      sourceIp: safeIp(srcIp),
+      destinationIp: safeIp(dstIp),
+      port: safePort(dstPort) ?? safePort(srcPort),
+      protocol: safeProto(proto),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
       rawLine: line,
@@ -35704,9 +35931,27 @@ function parseMSDefenderXDRJson(obj: any): NormalizedLog | null {
   const title = obj.title ?? obj.displayName ?? "";
   const severity = obj.severity ?? "";
   const category = obj.category ?? "";
-  const deviceName = obj.devices?.[0]?.deviceName ?? obj.deviceName ?? obj.device?.name ?? "";
+  // The /api/alerts payload — the shape this parser's own `da637…` id guard is
+  // written for — names the machine `computerDnsName`, not `deviceName`. Reading
+  // only deviceName meant a High-severity credential-dumping alert landed with NO
+  // device attribution at all: no host to isolate, no join to that machine's other
+  // telemetry, no per-asset risk contribution.
+  const deviceName = obj.devices?.[0]?.deviceName ?? obj.deviceName ?? obj.device?.name
+    ?? obj.computerDnsName ?? obj.machineId ?? "";
   const mitreTechniques = (obj.mitreTechniques ?? []).join(",");
-  const userName = obj.relatedUser?.userName ?? obj.userName ?? "";
+  const userName = obj.relatedUser?.userName ?? obj.userName
+    ?? (Array.isArray(obj.evidence) ? obj.evidence.find((e: any) => e?.accountName)?.accountName : undefined) ?? "";
+  // evidence[] carries the file hashes, and the post-parse IOC sweep only scans
+  // `message` — so the sha256 of the tool that ran was in the record and in no
+  // field threat-intel enrichment or a hash pivot could reach.
+  const ev = Array.isArray(obj.evidence) ? obj.evidence : [];
+  const evIocs: string[] = [];
+  for (const e of ev.slice(0, 20)) {
+    if (typeof e?.sha256 === "string" && /^[0-9a-f]{64}$/i.test(e.sha256)) evIocs.push(`sha256:${e.sha256}`);
+    if (typeof e?.sha1 === "string" && /^[0-9a-f]{40}$/i.test(e.sha1)) evIocs.push(`sha1:${e.sha1}`);
+    if (typeof e?.ipAddress === "string") evIocs.push(`ip:${e.ipAddress}`);
+  }
+  const evFile = ev.find((e: any) => e?.fileName)?.fileName;
   if (!alertId || !title) return null;
   if (!/^da[0-9a-f]{10}/i.test(String(alertId)) && !/\b(?:ExecutionAlert|DefenderXDR|mdefender|T\d{4})\b/i.test(String(mitreTechniques) + String(category))) return null;
   const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info", informational: "info" };
@@ -35718,6 +35963,17 @@ function parseMSDefenderXDRJson(obj: any): NormalizedLog | null {
     message: `Defender XDR: ${title}${severity ? ` severity=${severity}` : ""}${category ? ` category=${category}` : ""}${mitreTechniques ? ` MITRE=${mitreTechniques}` : ""}${deviceName ? ` device=${deviceName}` : ""}`,
     user: safeUser(userName || undefined),
     hostname: deviceName || undefined,
+    sourceIp: safeIp(ev.find((e: any) => typeof e?.ipAddress === "string")?.ipAddress),
+    // `status` (New / InProgress / Resolved) is the alert's disposition and never
+    // reached `action`, so triage queries could not filter on it.
+    action: obj.status ?? obj.classification ?? undefined,
+    iocs: evIocs.length ? Array.from(new Set(evIocs)) : undefined,
+    fields: {
+      ...(evFile ? { fileName: String(evFile).slice(0, 300) } : {}),
+      ...(obj.mitreTechniques?.[0] ? { mitreTechniqueId: String(obj.mitreTechniques[0]) } : {}),
+      ...(obj.incidentId != null ? { incidentId: String(obj.incidentId) } : {}),
+      ...(obj.detectionSource ? { detectionSource: String(obj.detectionSource) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "parseMSDefenderXDRJson",
   };
@@ -42395,13 +42651,39 @@ function parseSELinuxAVC(line: string): NormalizedLog | null {
   const perm = line.match(/\{\s+([^}]+)\s+\}/)?.[1]?.trim();
   const ts = line.match(/audit\((\d+)\.\d+:\d+\)/)?.[1];
   const isDenied = /denied/i.test(action || "");
+  // The confining domain and the target type are the two fields every SELinux
+  // denial rule keys on ("httpd_t reading shadow_t"), and neither was emitted —
+  // nor was the object class, nor whether the policy was actually enforcing.
+  // Without them the message named the process but not what it was denied
+  // access TO, so an httpd escape and a routine label mismatch read alike.
+  const scontext = line.match(/\bscontext=(\S+)/)?.[1];
+  const tcontext = line.match(/\btcontext=(\S+)/)?.[1];
+  const tclass = line.match(/\btclass=(\S+)/)?.[1];
+  const name = line.match(/\bname="([^"]+)"/)?.[1];
+  const permissive = line.match(/\bpermissive=(\d)/)?.[1];
   return {
     timestamp: ts ? new Date(parseInt(ts) * 1000) : new Date(),
     source: "selinux",
     level: isDenied ? "warn" : "info",
     category: "system",
-    message: `[SELinux AVC] ${action || "denied"} { ${perm || ""} } comm="${comm || ""}" path="${path || ""}" pid=${pid || ""}`,
+    message: [`[SELinux AVC] ${action || "denied"} { ${perm || ""} } comm="${comm || ""}"`,
+              path ? `path="${path}"` : name ? `name="${name}"` : "",
+              `pid=${pid || ""}`,
+              scontext ? `scontext=${scontext}` : "",
+              tcontext ? `tcontext=${tcontext}` : "",
+              tclass ? `tclass=${tclass}` : "",
+              // permissive=1 means the policy LOGGED the denial but allowed it —
+              // the opposite operational meaning of an enforced denial.
+              permissive === "1" ? "permissive=1 (not enforced)" : ""].filter(Boolean).join(" "),
     action: isDenied ? "deny" : "allow",
+    fields: {
+      ...(comm ? { processName: comm } : {}),
+      ...(path || name ? { filePath: (path || name)!.slice(0, 400) } : {}),
+      ...(scontext ? { sourceContext: scontext } : {}),
+      ...(tcontext ? { targetContext: tcontext } : {}),
+      ...(tclass ? { targetClass: tclass } : {}),
+      outcome: isDenied ? "failure" : "success",
+    },
     rawLine: line,
     parserUsed: "selinux-avc",
   };
@@ -47648,18 +47930,33 @@ function parseBeyondTrustJson(obj: any): NormalizedLog | null {
   if (!obj?.session_id && !obj?.SessionId && !obj?.status && !obj?.Status) return null;
   const policy = String(obj.policy_name ?? obj.PolicyName ?? "");
   const status = String(obj.status ?? obj.Status ?? "");
-  const user = String(obj.user ?? obj.User ?? obj.username ?? "unknown");
+  // A record with no user got the literal string "unknown" as its principal —
+  // not undefined, and never passed through safeUser — which collapses every
+  // such event onto one synthetic entity in UEBA and entity search.
+  const user = obj.user ?? obj.User ?? obj.username ?? obj.UserName;
   const app = String(obj.application ?? obj.Application ?? obj.program ?? "");
   const srcIp = String(obj.source_ip ?? obj.SourceIp ?? obj.ClientIp ?? "");
-  const isDenied = /deny|block|rejected|failed/i.test(status);
+  // BeyondTrust writes "Denied", and /deny/ does not match "denied" — deny vs
+  // deni. So the one event class an EPM integration is deployed to surface, a
+  // policy-BLOCKED privileged launch, was indexed at level info with no action
+  // field at all: below every severity threshold and matching no rule filtering
+  // on action=deny/block.
+  const isDenied = /den(?:y|ied|ies)|block|reject|fail|refus|prevent/i.test(status);
+  const isElevated = /allow|elevat|permit|approv|success/i.test(status);
   return {
     timestamp: new Date(obj.timestamp ?? obj.EventTime ?? Date.now()),
     source: "beyondtrust-pm",
     level: isDenied ? "warn" : "info",
     category: "privileged_access",
-    message: `BeyondTrust: ${status || "event"} — policy "${policy}"${app ? ` for ${app}` : ""} by ${user}`,
+    message: `BeyondTrust: ${status || "event"} — policy "${policy}"${app ? ` for ${app}` : ""} by ${user ?? "?"}`,
     sourceIp: safeIp(srcIp || undefined),
     user: safeUser(user),
+    action: isDenied ? "deny" : isElevated ? "allow" : (status || undefined),
+    fields: {
+      ...(app ? { processName: app.slice(0, 300) } : {}),
+      ...(policy ? { policyName: policy.slice(0, 300) } : {}),
+      outcome: isDenied ? "failure" : "success",
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "beyondtrust-pm-json",
   };
@@ -48533,16 +48830,41 @@ function parseSharePointAudit(obj: any): NormalizedLog | null {
   const siteUrl = obj.SiteUrl ?? obj.WebUrl;
   const ipAddr = obj.ClientIP ?? obj.ActorIpAddress;
   const isSensitive = /Delete|Move|AnonymousLink|ExternalShare|Download|AccessDenied|PermissionChange/i.test(operation);
-  const level: "error" | "warn" | "info" = isSensitive ? "warn" : "info";
+  // TargetUserOrGroupName is the person the file was shared WITH — the
+  // exfiltration destination — and TargetUserOrGroupType=Guest says they are
+  // outside the tenant. Neither was emitted, so a rule keying on "anonymous link
+  // to a file in /sites/Finance" or on the external recipient could not fire and
+  // an analyst could not tell which document left the tenant.
+  const target = obj.TargetUserOrGroupName;
+  const targetType = obj.TargetUserOrGroupType;
+  const fileName = obj.SourceFileName
+    ?? (typeof objectId === "string" ? objectId.split("/").pop() : undefined);
+  const external = /Guest|SecurityGroup|PartnerAccount/i.test(String(targetType ?? ""))
+    || (typeof target === "string" && /@/.test(target)
+        && typeof userId === "string" && userId.includes("@")
+        && target.split("@")[1]?.toLowerCase() !== userId.split("@")[1]?.toLowerCase());
+  const anonymous = /AnonymousLink/i.test(operation);
+  const level: "error" | "warn" | "info" = (anonymous || external) ? "error" : isSensitive ? "warn" : "info";
   return {
     timestamp: obj.CreationTime ? new Date(obj.CreationTime) : new Date(),
     source: "sharepoint-audit",
     level,
     category: "data_access",
-    message: `SharePoint: ${operation} by ${userId} object=${objectId.split("/").pop() ?? objectId}${siteUrl ? ` site=${siteUrl}` : ""}`,
+    message: [`SharePoint: ${operation} by ${userId}`,
+              `object=${fileName ?? objectId}`,
+              siteUrl ? `site=${siteUrl}` : "",
+              target ? `target=${target}${targetType ? `(${targetType})` : ""}` : "",
+              anonymous ? "anonymous_link" : "",
+              external ? "external_recipient" : ""].filter(Boolean).join(" ").substring(0, 500),
     sourceIp: safeIp(ipAddr),
     user: safeUser(userId),
     action: operation,
+    fields: {
+      ...(fileName ? { fileName: String(fileName).slice(0, 300) } : {}),
+      ...(typeof objectId === "string" ? { filePath: objectId.slice(0, 400) } : {}),
+      ...(target ? { targetUser: String(target).slice(0, 128) } : {}),
+      ...(obj.ItemType ? { targetClass: String(obj.ItemType) } : {}),
+    },
     rawLine: JSON.stringify(obj),
     parserUsed: "sharepoint-audit",
   };
@@ -49089,6 +49411,29 @@ function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
     user: safeUser(ev.UserName),
     action: isBlocked ? "deny" : "allow",
     iocs: iocs.length > 0 ? iocs : undefined,
+    // CrowdStrike has already done the ATT&CK mapping and named the disposition;
+    // the post-parse extractor can only find a literal T#### string, which the
+    // Streaming payload does not contain, so both were being thrown away.
+    fields: {
+      ...(ev.CommandLine ? { commandLine: String(ev.CommandLine).slice(0, 500) } : {}),
+      ...(ev.FileName ? { fileName: String(ev.FileName).slice(0, 300) } : {}),
+      ...(ev.FilePath ? { filePath: String(ev.FilePath).slice(0, 400) } : {}),
+      ...(ev.ParentCommandLine ? { parentProcess: String(ev.ParentImageFileName ?? ev.ParentCommandLine).slice(0, 300) } : {}),
+      ...(ev.PatternDispositionDescription ? { disposition: String(ev.PatternDispositionDescription).slice(0, 200) } : {}),
+      ...(ev.Tactic ? { mitreTactic: String(ev.Tactic).slice(0, 100) } : {}),
+      // Technique is sometimes the ATT&CK ID and sometimes its name — keep each
+      // in the field that means it, rather than filing "OS Credential Dumping"
+      // where a rule expects T1003.
+      ...(ev.Technique
+        ? (/^T\d{4}(?:\.\d{3})?$/.test(String(ev.Technique))
+            ? { mitreTechniqueId: String(ev.Technique) }
+            : { mitreTechnique: String(ev.Technique).slice(0, 150) })
+        : {}),
+      ...(!ev.Technique || !/^T\d{4}/.test(String(ev.Technique))
+        ? ((t: RegExpMatchArray | null) => (t ? { mitreTechniqueId: t[1] } : {}))(
+            JSON.stringify(obj).match(/\b(T\d{4}(?:\.\d{3})?)\b/))
+        : {}) as Record<string, string>,
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "crowdstrike-falcon-json",
   };
@@ -52472,9 +52817,26 @@ function parseDarktrace(obj: any): NormalizedLog | null {
     source: "darktrace",
     level: score >= 0.8 ? "error" : score >= 0.5 ? "warn" : "info",
     category: "ndr",
-    message: `[Score ${score}] ${obj.threat?.name || obj.model_name || "anomaly"} — device ${obj.device?.hostname || obj.device?.ip || ""}`,
+    // The /modelbreaches API carries the model under model.then / model.now —
+    // NOT under `threat` and not as `model_name`. Reading only those two meant
+    // the fallback literal "anomaly" was emitted for every breach, so
+    // "Compromise / Beaconing to Rare Endpoint" and "Device / Anomalous SMB
+    // Session" produced byte-identical messages. The model name IS Darktrace's
+    // detection identity — what an analyst triages on and what every correlation
+    // or suppression rule keys on — so without it Darktrace contributed a score
+    // and a device and nothing else.
+    message: [`[Score ${score}]`,
+              obj.model?.then?.name || obj.model?.now?.name || obj.threat?.name || obj.model_name || "anomaly",
+              `— device ${obj.device?.hostname || obj.device?.ip || ""}`,
+              obj.destinationIp || obj.destination_ip ? `dst=${obj.destinationIp || obj.destination_ip}` : "",
+              Array.isArray(obj.triggeredComponents) && obj.triggeredComponents[0]?.metric?.name
+                ? `metric=${obj.triggeredComponents[0].metric.name}` : ""].filter(Boolean).join(" ").substring(0, 500),
     sourceIp: safeIp(obj.device?.ip),
+    // The breach's destination was never emitted, so no IOC match or
+    // destination-pivot hunt could run on a Darktrace model breach.
+    destinationIp: safeIp(obj.destinationIp || obj.destination_ip),
     hostname: obj.device?.hostname,
+    action: obj.model?.then?.name || obj.model?.now?.name || obj.model_name,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "darktrace",
   };
@@ -52512,19 +52874,55 @@ function parseNetskope(obj: any): NormalizedLog | null {
 function parseGitLabAudit(obj: any): NormalizedLog | null {
   // audit_events API rows put the verb in details.custom_message (or only
   // identify the object via target_type) rather than a top-level action.
-  const action = obj?.action || obj?.details?.custom_message
-    || (obj?.target_type ? `${obj.target_type} change` : "");
-  if (!obj?.author_name || !obj?.entity_type || !action) return null;
-  if (!obj?.ip_address && !obj?.author_id) return null;
+  // The REST API (GET /audit_events — the only route on gitlab.com SaaS, where
+  // audit_json.log does not exist) nests everything under `details`, and the gate
+  // read only the top level, so every such record failed here and fell through to
+  // the generic JSON parser: no user, no action, no repo, no level, and the whole
+  // blob as the message. Read either shape.
+  const d = obj?.details && typeof obj.details === "object" ? obj.details : {};
+  const authorName = obj?.author_name || d.author_name;
+  const entityType = obj?.entity_type || d.entity_type || d.target_type;
+  // `change`/`from`/`to` is the triple that says WHAT changed, and it was dropped
+  // entirely — so "visibility_level Private→Public" (a repo made public) and
+  // "access_level Developer→Owner" (a privilege escalation) both collapsed to the
+  // constant strings "Project change" and "User change", indistinguishable from
+  // an archive, a rename or a description edit.
+  const change = obj?.change ?? d.change;
+  const from = obj?.from ?? d.from;
+  const to = obj?.to ?? d.to;
+  const action = obj?.action || d.custom_message || obj?.details?.custom_message
+    || (change ? `${change} change` : "")
+    || ((obj?.target_type || d.target_type) ? `${obj?.target_type || d.target_type} change` : "");
+  if (!authorName || !entityType || !action) return null;
+  if (!obj?.ip_address && !d.ip_address && !obj?.author_id) return null;
+  // target_details / entity_path name the object; entity_id alone is a bare
+  // number where a name belongs (`Project=77` is actually user bob), which
+  // breaks entity pivoting and enrichment.
+  const targetName = obj?.target_details || d.target_details
+    || obj?.entity_path || d.entity_path
+    || `${entityType}=${obj?.target_id ?? d.target_id ?? obj?.entity_id ?? d.entity_id}`;
+  // Making a repo public and promoting a member to Owner/Maintainer are the two
+  // highest-value GitLab detections; neither should sit at level info.
+  const escalation = /^(?:visibility|visibility_level)$/i.test(String(change ?? "")) && /public/i.test(String(to ?? ""))
+    || /^access_level$/i.test(String(change ?? "")) && /owner|maintainer|admin/i.test(String(to ?? ""));
   return {
     timestamp: obj.time || obj.created_at ? new Date(obj.time || obj.created_at) : new Date(),
     source: "gitlab",
-    level: /fail|error|deny|blocked/i.test(action) ? "warn" : "info",
+    level: /fail|error|deny|blocked/i.test(action) ? "warn" : escalation ? "warn" : "info",
     category: "devops",
-    message: `${action} ${obj.entity_type}=${obj.target_id || obj.entity_id} by ${obj.author_name}`,
-    sourceIp: safeIp(obj.ip_address),
-    user: safeUser(obj.author_name),
+    message: [`${action} ${entityType}=${targetName}`,
+              change ? `change=${change}` : "",
+              from !== undefined || to !== undefined ? `${from ?? ""}->${to ?? ""}` : "",
+              `by ${authorName}`].filter(Boolean).join(" ").substring(0, 400),
+    sourceIp: safeIp(obj.ip_address || d.ip_address),
+    user: safeUser(authorName),
     action,
+    fields: {
+      ...(change ? { changedProperty: String(change) } : {}),
+      ...(from !== undefined ? { previousValue: String(from).slice(0, 200) } : {}),
+      ...(to !== undefined ? { newValue: String(to).slice(0, 200) } : {}),
+      ...(targetName ? { targetObject: String(targetName).slice(0, 300) } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "gitlab",
   };
@@ -53053,24 +53451,49 @@ function parseSailPoint(obj: any): NormalizedLog | null {
 //    { "_path": "conn|dns|http|ssl|files|notice", "_system_name": "...", "uid": "..." }
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCorelight(obj: any): NormalizedLog | null {
-  if (!obj?._path || !obj?.uid || !obj?._system_name) return null;
+  // _system_name is a Corelight sensor addition; open-source Zeek's own JSON
+  // notice.log carries only _path/uid, so the alert-bearing log type was
+  // excluded from its own parser. `_path === "notice"` together with a `note`
+  // is unmistakably Zeek and claimed by nothing else.
+  if (!obj?._path || !obj?.uid) return null;
+  if (!obj?._system_name && !(obj._path === "notice" && obj.note)) return null;
   const path = obj._path;
-  const srcIp = obj.id?.orig_h || obj["id.orig_h"] || obj.src_ip;
-  const dstIp = obj.id?.resp_h || obj["id.resp_h"] || obj.dst_ip;
+  // notice.log does not use the id.orig_h/id.resp_h connection tuple — Zeek
+  // flattens the endpoints to `src`/`dst` there, so the alert-bearing records
+  // came out with no source and no destination at all.
+  const srcIp = obj.id?.orig_h || obj["id.orig_h"] || obj.src_ip || obj.src;
+  const dstIp = obj.id?.resp_h || obj["id.resp_h"] || obj.dst_ip || obj.dst;
   const isAlert = path === "notice" || /conn_closed|failed/i.test(obj.conn_state || "");
   return {
     timestamp: obj.ts ? new Date(parseFloat(obj.ts) * 1000) : new Date(),
     source: "corelight",
     level: isAlert ? "warn" : "info",
     category: "network_detection",
-    message: `[${path}] ${srcIp || ""} -> ${dstIp || ""} proto=${obj.proto || ""} ${obj.service || ""}`,
+    // notice.log IS the alert-bearing Zeek/Corelight log type — Intel::Notice,
+    // Scan::Port_Scan, SSL::Invalid_Server_Cert, TeamCymru…::Match,
+    // Traceroute::Detected — and the template referenced neither `note` (the
+    // notice NAME) nor `msg` (the description, which carries the intel indicator
+    // that actually hit). Every notice therefore produced the same message text,
+    // so no rule, dedup key or triage query could tell one from another.
+    message: [`[${path}]`,
+              obj.note ? String(obj.note) : "",
+              `${srcIp || ""} -> ${dstIp || ""}`,
+              `proto=${obj.proto || ""}`,
+              obj.service ? String(obj.service) : "",
+              obj.msg ? `msg=${String(obj.msg).slice(0, 300)}` : "",
+              obj.sub ? `sub=${String(obj.sub).slice(0, 200)}` : ""].filter(Boolean).join(" ").substring(0, 600),
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(obj.id?.resp_p || obj["id.resp_p"] || obj.p),
     protocol: safeProto(obj.proto),
     // conn records: conn_state (SF/REJ/…) is the connection outcome;
-    // notice records list the responses taken in actions[].
+    // notice records list the responses taken in actions[]. But Zeek populates
+    // actions[] with the constant Notice::ACTION_LOG on essentially EVERY notice,
+    // so putting it ahead of `note` made the notice name unreachable in practice
+    // and collapsed every alert to the same action value. On a notice the name is
+    // the identity; ACTION_LOG is only meaningful when there is nothing better.
     action: obj.conn_state
+      || (path === "notice" ? obj.note : undefined)
       || (Array.isArray(obj.actions) ? obj.actions[0] : undefined)
       || obj.note,
     rawLine: JSON.stringify(obj).substring(0, 500),
@@ -53152,15 +53575,66 @@ function parseFalcoJson(obj: any): NormalizedLog | null {
   if (!obj?.rule || !obj?.priority || !obj?.output) return null;
   if (!obj?.output_fields && !obj?.time) return null;
   const fields = obj.output_fields || {};
+  // Falco's k8saudit plugin — the primary Kubernetes runtime detection source
+  // (Create Privileged Pod, Attach/Exec Pod, K8s Secret Get, ClusterRole With
+  // Wildcard Created) — names its actor under `ka.*`, and none of it was read.
+  // Every one of those alerts was stored as "a privileged pod was created
+  // somewhere by someone": it could not be pivoted to an identity, joined to
+  // the audit trail, or scoped to a namespace.
+  const kaUser = fields["ka.user.name"];
+  const ns = fields["k8s.ns.name"] ?? fields["ka.target.namespace"];
+  const pod = fields["k8s.pod.name"] ?? (fields["ka.target.resource"] === "pods" ? fields["ka.target.name"] : undefined);
+  const containerName = fields["container.name"];
+  const containerId = fields["container.id"];
+  const cmdline = fields["proc.cmdline"];
+  const procName = fields["proc.name"];
+  // fd.sip is the LOCAL socket address and fd.rip/fd.sip's peer is the REMOTE
+  // one. Reading fd.rip into sourceIp inverted an outbound connection: the C2
+  // address was stored as the source of the event, so a hunt for "who talked to
+  // this IP" found nothing and the container's own address was never recorded.
+  // Falco's C2 / unexpected-outbound rules are the container network-detection
+  // workhorse, and threat-intel enrichment and egress correlation key on
+  // destinationIp — which was never populated at all.
+  const isOutbound = /connect/i.test(String(fields["evt.type"] ?? ""));
+  const localIp = fields["fd.sip"] ?? fields["fd.cip"];
+  const remoteIp = fields["fd.rip"] ?? fields["fd.sip"];
   return {
     timestamp: obj.time ? new Date(obj.time) : new Date(),
     source: "falco",
     level: normalizeLevel(obj.priority),
     category: "container_security",
-    message: `[${obj.rule}] ${(obj.output || "").substring(0, 250)}`,
-    sourceIp: safeIp(fields["fd.cip"] || fields["fd.rip"]),
-    user: safeUser(fields["user.name"] || fields["proc.loginname"]),
-    hostname: fields["k8s.node.name"] || fields["container.name"],
+    message: [`[${obj.rule}] ${(obj.output || "").substring(0, 250)}`,
+              kaUser ? `actor=${kaUser}` : "",
+              ns ? `ns=${ns}` : "",
+              pod ? `pod=${pod}` : "",
+              containerName ? `container=${containerName}` : "",
+              fields["ka.verb"] ? `verb=${fields["ka.verb"]}` : "",
+              fields["ka.target.resource"] ? `resource=${fields["ka.target.resource"]}` : "",
+              cmdline ? `cmdline=${String(cmdline).slice(0, 300)}` : ""].filter(Boolean).join(" ").substring(0, 600),
+    sourceIp: safeIp(isOutbound ? localIp : (fields["fd.cip"] ?? fields["ka.source_ip"] ?? localIp)),
+    destinationIp: safeIp(isOutbound ? remoteIp : undefined),
+    port: safePort(isOutbound ? fields["fd.rport"] : undefined),
+    protocol: safeProto(fields["fd.proto"]),
+    // The k8saudit actor is an identity as much as a syscall user is; without it
+    // the highest-value k8s alerts had no principal at all.
+    user: safeUser(fields["user.name"] || fields["proc.loginname"] || kaUser),
+    // hostname was set to the CONTAINER name, so asset correlation and UEBA bound
+    // the alert to a host that does not exist and per-node baselining was wrong.
+    // The node is k8s.node.name, or the envelope hostname the Falco agent stamps.
+    hostname: fields["k8s.node.name"] || obj.hostname || containerName,
+    fields: {
+      ...(cmdline ? { commandLine: String(cmdline).slice(0, 500) } : {}),
+      ...(procName ? { processName: String(procName).slice(0, 300) } : {}),
+      ...(containerId ? { containerId: String(containerId).slice(0, 128) } : {}),
+      ...(containerName ? { containerName: String(containerName).slice(0, 128) } : {}),
+      ...(ns ? { namespace: String(ns).slice(0, 128) } : {}),
+      ...(pod ? { podName: String(pod).slice(0, 253) } : {}),
+      ...(kaUser ? { targetUser: String(kaUser).slice(0, 128) } : {}),
+      ...(Array.isArray(obj.tags)
+        ? ((t: any) => (t ? { mitreTechniqueId: String(t) } : {}))(
+            obj.tags.find((x: any) => /^T\d{4}(?:\.\d{3})?$/.test(String(x))))
+        : {}) as Record<string, string>,
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "falco",
   };
@@ -53598,15 +54072,42 @@ function parseBoxEvents(obj: any): NormalizedLog | null {
   if (obj?.type !== "event" || !obj?.event_type) return null;
   if (!obj?.created_by?.login && !obj?.ip_address) return null;
   const isRisky = /FAILED|SHIELD_ALERT|ABNORMAL|malware|UPLOAD_MALWARE|policy_violation|LOGIN_FAILURE/i.test(obj.event_type);
+  // Box names a FILE or FOLDER in source.item_name; only a USER source object has
+  // .name. Reading .name alone meant every SHARE / DOWNLOAD / UPLOAD / DELETE
+  // arrived with an empty slot where the file belongs — on the service where the
+  // file IS the finding, you could see that jane@contoso.com shared something and
+  // never what. (The FAILED_LOGIN control worked, which is what hid it: its
+  // source is a user object.)
+  const itemName = obj.source?.item_name || obj.source?.name;
+  const itemType = obj.source?.item_type || obj.source?.type;
+  const parent = obj.source?.parent?.name;
+  // An "open" shared link is a public, unauthenticated URL to the object.
+  const linkAccess = obj.additional_details?.shared_link?.access
+    ?? obj.additional_details?.shared_link_access;
+  const publicLink = /^(?:open|company)$/i.test(String(linkAccess ?? "")) && /SHARE|SHARED_LINK/i.test(obj.event_type);
   return {
     timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
     source: "box",
-    level: isRisky ? "warn" : "info",
+    level: isRisky ? "warn" : publicLink ? "warn" : "info",
     category: "application",
-    message: `${obj.event_type}: ${obj.source?.name || ""} user=${obj.created_by?.login || ""}`,
+    message: [`${obj.event_type}:`,
+              itemName || "",
+              parent ? `in ${parent}` : "",
+              `user=${obj.created_by?.login || ""}`,
+              linkAccess ? `shared_link_access=${linkAccess}` : ""].filter(Boolean).join(" ").substring(0, 400),
     sourceIp: safeIp(obj.ip_address),
     user: safeUser(obj.created_by?.login),
-    action: isRisky ? "deny" : "allow",
+    // The Slack and Dropbox parsers keep the event type as the action; this one
+    // overwrote it with allow/deny, so no rule could key on the SHARE itself and
+    // an open public link to Q3-Forecast-FINAL.xlsx was field-for-field identical
+    // to a routine preview.
+    action: obj.event_type,
+    fields: {
+      ...(itemName ? { fileName: String(itemName).slice(0, 300) } : {}),
+      ...(itemType ? { targetClass: String(itemType) } : {}),
+      ...(linkAccess ? { sharedLinkAccess: String(linkAccess) } : {}),
+      outcome: isRisky ? "failure" : "success",
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "box",
   };
@@ -91448,7 +91949,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
       // handler. Re-run the dispatcher on the extracted inner message —
       // if a specific parser matches, prefer its result; otherwise keep
       // the generic envelope so we still record SOMETHING.
-      const inner = (parsed as any).message?.trim();
+      // As in the 3164 branch below: only a GENERIC envelope may be overridden.
+      // parseSyslog5424 now hands auth-daemon lines to parseAuthLog and returns
+      // "syslog5424_auth", a finished parse that a k=v scrape must not displace.
+      const inner = parsed.parserUsed === "syslog5424" ? (parsed as any).message?.trim() : null;
       if (inner && inner !== trimmed && inner.length > 8) {
         const specific = _parseInner(inner, tenantId);
         if (specific && specific.parserUsed !== "raw" && specific.parserUsed !== "syslog5424") {
@@ -91520,11 +92024,22 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
       if (innerMsg) candidates.push(innerMsg);
       if (envelopeStripped && envelopeStripped !== innerMsg) candidates.push(envelopeStripped);
 
-      for (const cand of candidates) {
-        if (cand.length <= 8) continue;
-        const specific = _parseInner(cand, tenantId);
-        if (specific && specific.parserUsed !== "raw" && specific.parserUsed !== "syslog3164") {
-          return { ...specific, timestamp: specific.timestamp ?? parsed.timestamp, rawLine: line };
+      // Only a GENERIC envelope may be overridden. parseSyslog3164 already hands
+      // auth-daemon lines to parseAuthLog and returns "syslog3164_auth" — a
+      // finished, specialised parse. Letting the inner re-parse win there threw it
+      // away: a sudo body is nothing but k=v pairs, so kv-generic always claimed
+      // it, and every forwarded privilege escalation arrived as category
+      // "general" with user NULL and action NULL. sshd survived (its message has
+      // no k=v), which is exactly what made the gap invisible to spot checks —
+      // sudo rules saw zero events from every host forwarding auth.log over
+      // syslog, the normal enterprise deployment, while working on local files.
+      if (parsed.parserUsed === "syslog3164") {
+        for (const cand of candidates) {
+          if (cand.length <= 8) continue;
+          const specific = _parseInner(cand, tenantId);
+          if (specific && specific.parserUsed !== "raw" && specific.parserUsed !== "syslog3164") {
+            return { ...specific, timestamp: specific.timestamp ?? parsed.timestamp, rawLine: line };
+          }
         }
       }
       return parsed;
@@ -91845,7 +92360,17 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   //     ('<ts> <dur> <proto> <src> -> <dst>') and the alternate
   //     ('<ts> <src> -> <dst> <proto>'). The proto token can appear on
   //     either side of the arrow depending on the tool.
-  if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}.*\s+\S+\s*->\s*\S+.*\b(TCP|UDP|ICMP|GRE|ESP)\b/.test(trimmed)) {
+  //     The gate used to demand the proto token to the RIGHT of the arrow, which
+  //     is the ALTERNATE order — nfdump's own default `-o line` puts Proto third,
+  //     before the Src:Port -> Dst:Port pair. So branch 1 of parseNetFlow, the
+  //     branch written for the default format, was dead code and every NetFlow
+  //     v5/v9/IPFIX text export fell through the whole chain to the raw fallback:
+  //     no destination IP, no destination port, no protocol, no packets or bytes,
+  //     and a sourceIp that came only from the generic first-IP sweep, so not even
+  //     the direction was guaranteed. Require the three tokens, not their order.
+  if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}[\d.]*\s/.test(trimmed)
+      && trimmed.includes("->")
+      && /\b(?:TCP|UDP|ICMP|GRE|ESP)\b/i.test(trimmed)) {
     const parsed = parseNetFlow(trimmed);
     if (parsed) return _memoHit(parseNetFlow, parsed);
   }
@@ -91894,7 +92419,14 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
       || /\bTLS:\s+Initial packet from\b/i.test(trimmed)
       || /\bMULTI:\s+(?:new connection|primary virtual IP|Learn:)/i.test(trimmed)
       || /\bVERIFY\s+(?:OK|ERROR)\b.*\bCN=/.test(trimmed)
-      || /\bAUTH_FAILED\b/.test(trimmed)) {
+      || /\bAUTH_FAILED\b/.test(trimmed)
+      // The credential-failure shapes openvpn-server actually writes carry none of
+      // the tokens above, so every failed VPN login fell through to the raw parser:
+      // no vpn category, no action, no user. These are the lines that matter most.
+      || /\bAUTH-PAM\b/.test(trimmed)
+      || /\bTLS Auth Error\b/i.test(trimmed)
+      || /\[AF_INET\d?\]/i.test(trimmed)
+      || /Auth Username\/Password verification failed/i.test(trimmed)) {
     const parsed = parseOpenVPN(trimmed);
     if (parsed) return _memoHit(parseOpenVPN, parsed);
   }

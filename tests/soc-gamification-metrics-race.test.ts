@@ -24,12 +24,16 @@
  * Run: DATABASE_URL=postgres://… npx tsx tests/soc-gamification-metrics-race.test.ts
  */
 if (!process.env.DATABASE_URL) { console.error("DATABASE_URL must be set (a real DB)."); process.exit(2); }
-if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = require("crypto").randomBytes(48).toString("hex");
+if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = _randomBytes(48).toString("hex");
 if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "0".repeat(64);
 process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
 
 import { randomUUID } from "crypto";
 
+
+// `require` is not defined in an ES module: this line threw at import time, so
+// this suite had never actually run once.
+import { randomBytes as _randomBytes } from "node:crypto";
 let passed = 0, failed = 0;
 const ok = (c: any, m: string) => { if (c) { passed++; console.log("  ✅", m); } else { failed++; console.log("  ❌", m); } };
 

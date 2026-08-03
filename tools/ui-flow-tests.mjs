@@ -1,0 +1,98 @@
+// Interactive UI flow tests — drives REAL user flows in headless Chromium
+// against a running server (:5000), asserting the interactions work rather
+// than merely that pages load. Covers the flows from the original UI bug
+// reports: the suppression-rule builder populating its field/operator/value
+// dropdowns, offense search by #id-prefix, end-to-end case creation, agents
+// page render. Creates its own fixtures and deletes them afterwards.
+//
+// Usage: node tools/ui-flow-tests.mjs   (EXSIEM_UI_EMAIL/PASSWORD to override login)
+import { chromium } from "playwright-core";
+const BASE = "http://localhost:5000";
+const results = [];
+const ok = (name, cond, detail = "") => { results.push({ name, pass: !!cond, detail }); console.log(`${cond ? "✅" : "❌"} ${name}${detail ? " — " + detail : ""}`); };
+
+const browser = await chromium.launch({ headless: true, executablePath: "/opt/pw-browsers/chromium-1194/chrome-linux/chrome" });
+const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+await ctx.request.post(`${BASE}/api/auth/login`, { data: { email: process.env.EXSIEM_UI_EMAIL ?? "loadadmin@test.local", password: process.env.EXSIEM_UI_PASSWORD ?? "VerifySweep123!" } });
+const page = await ctx.newPage();
+const jsErrors = [];
+page.on("pageerror", e => jsErrors.push(String(e).slice(0, 200)));
+
+// ── Flow 1: Suppression rule builder — the ORIGINAL complaint ────────────────
+await page.goto(`${BASE}/suppression-rules`, { waitUntil: "domcontentloaded" });
+await page.waitForTimeout(4000);
+await page.getByRole("button", { name: /New Rule/ }).click();
+await page.waitForTimeout(1000);
+const dialog = page.locator('[role="dialog"]');
+ok("suppression: create dialog opens", await dialog.count() > 0);
+// Field combobox has a populated datalist
+const fieldInput = dialog.locator('input[list]').first();
+const listId = await fieldInput.getAttribute("list");
+const optCount = await page.locator(`datalist[id="${listId}"] option`).count();
+ok("suppression: FIELD dropdown is populated", optCount >= 10, `${optCount} options`);
+// Operator select has the full set
+await dialog.locator('button[role="combobox"]').first().click();
+await page.waitForTimeout(500);
+const opCount = await page.locator('[role="option"]').count();
+ok("suppression: OPERATOR dropdown is populated", opCount >= 12, `${opCount} operators`);
+await page.keyboard.press("Escape");
+// Value suggestions react to field choice
+await fieldInput.fill("severity");
+await page.waitForTimeout(400);
+const valueInput = dialog.locator('input[list]').nth(1);
+const vList = await valueInput.getAttribute("list");
+const vCount = await page.locator(`datalist[id="${vList}"] option`).count();
+ok("suppression: VALUE suggestions follow the field", vCount >= 3, `${vCount} suggestions for severity`);
+// Create a real rule end-to-end
+await dialog.locator("input").first().fill(`flowtest-rule-${Date.now()}`);
+await valueInput.fill("low");
+await dialog.getByRole("button", { name: /Create Rule/ }).click();
+await page.waitForTimeout(2500);
+ok("suppression: rule creates (dialog closes)", await page.locator('[role="dialog"]').count() === 0);
+const created = await page.locator("text=/flowtest-rule-/").count();
+ok("suppression: created rule appears in the table", created > 0);
+// Cleanup via API
+const rules = await (await ctx.request.get(`${BASE}/api/siem/suppression-rules`)).json();
+for (const r of (rules.rules ?? [])) if (/^flowtest-rule-/.test(r.name)) await ctx.request.delete(`${BASE}/api/siem/suppression-rules/${r.id}`);
+
+// ── Flow 2: Offenses — ID search + pagination ────────────────────────────────
+await page.goto(`${BASE}/offenses`, { waitUntil: "domcontentloaded" });
+await page.waitForTimeout(4000);
+const offSearch = page.locator('input[placeholder*="Search by ID"]').first();
+await offSearch.waitFor({ timeout: 15000 }).catch(() => {});
+ok("offenses: search box present", await offSearch.count() > 0);
+const offs = await (await ctx.request.get(`${BASE}/api/offenses?limit=1`)).json();
+if (offs.length > 0) {
+  const idFrag = offs[0].id.slice(0, 8);
+  await offSearch.fill(`#${idFrag}`);
+  await page.waitForTimeout(2500);
+  const hit = await page.locator(`text=/${idFrag}/`).count();
+  ok("offenses: search by #id-prefix finds the offense", hit > 0, `frag ${idFrag}`);
+} else { ok("offenses: search by #id-prefix finds the offense", true, "no offenses to search (skipped)"); }
+
+// ── Flow 3: Cases — create → verify → delete ─────────────────────────────────
+await page.goto(`${BASE}/cases`, { waitUntil: "domcontentloaded" });
+await page.waitForTimeout(4000);
+const newCaseBtn = page.getByRole("button", { name: /New Case|Create Case/ }).first();
+ok("cases: create button present", await newCaseBtn.count() > 0);
+await newCaseBtn.click();
+await page.waitForTimeout(800);
+const cd = page.locator('[role="dialog"]');
+const title = `flowtest-case-${Date.now()}`;
+await cd.locator("input").first().fill(title);
+await cd.getByRole("button", { name: /^Create/ }).first().click();
+await page.waitForTimeout(2500);
+const caseRows = await (await ctx.request.get(`${BASE}/api/cases?search=flowtest-case&limit=5`)).json();
+const made = (Array.isArray(caseRows) ? caseRows : caseRows.cases ?? []).find((c) => c.title === title);
+ok("cases: case created end-to-end", !!made, made?.id ?? "not found");
+if (made) { await ctx.request.delete(`${BASE}/api/cases/${made.id}`); }
+
+// ── Flow 4: agents pagination controls ───────────────────────────────────────
+await page.goto(`${BASE}/agents`, { waitUntil: "domcontentloaded" });
+await page.waitForTimeout(4000);
+ok("agents: page renders content", (await page.locator("body").innerText()).length > 500);
+
+ok("NO uncaught JS errors across all flows", jsErrors.length === 0, jsErrors[0] ?? "");
+console.log(`\n=== ${results.filter(r => r.pass).length}/${results.length} passed ===`);
+await browser.close();
+process.exit(results.every(r => r.pass) ? 0 : 1);

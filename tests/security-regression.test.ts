@@ -7322,7 +7322,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "realtimePipeline: createAlertFromRule detects purple-team simulated triggers");
   ok(/isSimulated \? sql`'\["simulated"\]'::jsonb` : sql`'\[\]'::jsonb`/.test(rp),
     "realtimePipeline: a simulated alert is tagged 'simulated' at insert");
-  ok(/if \(!isSimulated\) \{[\s\S]{0,400}checkPlaybookTriggers\("alert"[\s\S]{0,400}dispatchAlertNotifications\(alert/.test(rp),
+  // The guard also carries the event-level response dedup (below), so match the
+  // BEHAVIOUR — !isSimulated gates both the SOAR trigger and the SOC page —
+  // rather than the exact conjunction text.
+  ok(/if \(!isSimulated(?: &&[\s\S]{0,200})?\) \{[\s\S]{0,400}checkPlaybookTriggers\("alert"[\s\S]{0,400}dispatchAlertNotifications\(alert/.test(rp),
     "realtimePipeline: simulated alerts skip SOAR triggers AND SOC notifications");
   ok(/if \(!isSimulated && \(rule\.severity === "critical" \|\| rule\.severity === "high"\)\)/.test(rp),
     "realtimePipeline: simulated alerts never auto-create an offense (no metric pollution)");
@@ -10653,6 +10656,213 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const oob = read("server/outOfBoxRules.ts");
   ok(/getResolvedRules\(\)/.test(oob) && /RESOLVED_RULES\.map\(r => \[r\.name/.test(oob) && /for \(const rule of RESOLVED_RULES\)/.test(oob),
     "outOfBoxRules: the seeder's refresh map AND insert loop must use RESOLVED_RULES, not raw OUT_OF_BOX_RULES");
+}
+
+// ── 677. A rejected VPN credential must be attributable ─────────────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // openvpn-server's real credential-failure lines carry none of the tokens the
+  // dispatch gate looked for, so every failed VPN login reached the raw parser.
+  ok(/AUTH-PAM\\b/.test(lp) && /Auth Username\\\/Password verification failed/.test(lp),
+    "logParsers openvpn: the AUTH-PAM / TLS-Auth-Error credential-failure shapes reach the VPN parser");
+  ok(/AUTH-PAM is the shape that carries the REJECTED username/.test(raw),
+    "…and the quoted rejected account is extracted, so the attempt can be attributed");
+  // "Login failed" is Pulse/Ivanti wording too; MSSQL's own phrasing names the user.
+  ok(/Login failed for user\/i\.test\(line\)/.test(lp),
+    "logParsers mssql: the gate requires SQL Server's own phrasing, not the bare words 'Login failed'");
+  ok(/The native Pulse\/Ivanti syslog format is POSITIONAL/.test(raw),
+    "logParsers pulse-secure: the positional username is read, not only the kv field");
+  // Four Cisco shapes each name the actor and nothing else does.
+  ok(/\\bUname:\\s\*\(\[\\w\.@\\\\-\]\+\)/.test(lp) && /\\bUsername\\s\*=\\s\*\(\[\\w\.@\\\\-\]\+\)/.test(lp)
+     && /\\bfor\\s\+user\\s\+\(\[\\w\.@\\\\-\]\+\)/.test(lp),
+    "logParsers cisco: ASA 611102 Uname, ASA 113019 Username and IOS AAA 'for user' each yield the actor");
+  ok(/a REJECTED CREDENTIAL at level "info"/.test(raw),
+    "…and a failed authentication is never levelled info just because the device stamped severity 6");
+  // subtype=vpn was absent, so SSL-VPN events fell back to the TYPE ("system").
+  ok(/"vpn": "vpn", "user": "authentication"/.test(lp),
+    "logParsers fortinet: subtype=vpn maps to the vpn category instead of falling back to type=event");
+  ok(/openvpn \/ pulse \/ cisco\(4 shapes\) \/ fortigate ssl-vpn attribute the failure/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block that also proves a genuine MSSQL login failure still routes to mssql");
+}
+
+// ── 678. Forwarded Linux host telemetry must normalize like local files ─────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // The inner re-parse exists to rescue a GENERIC envelope. Letting it override
+  // an already-specialised outer parse discarded the auth normalization.
+  ok(/if \(parsed\.parserUsed === "syslog3164"\) \{/.test(lp),
+    "logParsers dispatch: only a generic syslog3164 envelope may be replaced by the inner re-parse");
+  ok(/const inner = parsed\.parserUsed === "syslog5424" \? \(parsed as any\)\.message\?\.trim\(\) : null;/.test(lp),
+    "…and the same holds for the 5424 branch, whose auth hand-off is equally specialised");
+  // RFC5424 is what rsyslog/syslog-ng emit for TLS relay forwarding.
+  ok(/parserUsed: "syslog5424_auth"/.test(lp) && /const _MONTH_ABBR = \[/.test(lp),
+    "logParsers syslog5424: auth-daemon lines are handed to parseAuthLog, mirroring the 3164 hand-off");
+  ok(/never let it become the event time/.test(raw),
+    "…and the reconstructed 3164-shaped stamp is never stored as the event time");
+  // EXECVE argv is the executed command line; auditd hex-encodes anything with a space.
+  ok(/function _auditHexDecode\(v: string\)/.test(lp) && /const argRe = \/\\ba\(\\d\{1,3\}\)=/.test(lp),
+    "logParsers auditd: EXECVE argv is reconstructed in index order, decoding auditd's hex form");
+  ok(/filed into fields\.userAgent/.test(raw),
+    "…and populating `fields` stops the extractor filing that command line as a user agent");
+  // parseAuditd is dispatch step 10; parseSELinuxAVC is step 230.
+  ok(/if \(\/\^AVC\$\/i\.test\(typeMatch\[1\]\) && \/avc:\\s\+\(\?:denied\|granted\)\/i\.test\(line\)\) return null;/.test(lp),
+    "logParsers auditd: native AVC records are declined so parseSELinuxAVC is reachable for its primary source");
+  ok(/const scontext = line\.match\(\/\\bscontext=\(\\S\+\)\/\)/.test(lp) && /targetContext: tcontext/.test(lp),
+    "logParsers selinux-avc: the confining domain and target type — what every AVC rule keys on — are emitted");
+  ok(/sudo-over-syslog \/ rfc5424 auth \/ execve argv \/ selinux avc all normalize/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block pairing each forwarded form against its locally-read equivalent");
+}
+
+// ── 679. SaaS collaboration events must name the object and the recipient ───
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // change/from/to is the triple that says WHAT changed on a GitLab audit event.
+  ok(/const change = obj\?\.change \?\? d\.change;/.test(lp) && /previousValue: String\(from\)/.test(lp),
+    "logParsers gitlab: the change/from/to triple is read, so a repo made Public differs from a rename");
+  // The REST API nests everything under `details` — the only route on gitlab.com.
+  ok(/const d = obj\?\.details && typeof obj\.details === "object" \? obj\.details : \{\};/.test(lp),
+    "logParsers gitlab: the audit_events REST shape is accepted, not left to the generic JSON parser");
+  ok(/breaks entity pivoting and enrichment/.test(raw),
+    "…and target_details/entity_path name the object instead of a bare numeric id");
+  // Box puts a file's name in source.item_name; only a USER source has .name.
+  ok(/const itemName = obj\.source\?\.item_name \|\| obj\.source\?\.name;/.test(lp),
+    "logParsers box: the target file name is read from source.item_name");
+  ok(/action: obj\.event_type,/.test(lp) && /overwrote it with allow\/deny/.test(raw),
+    "…and the event type survives as the action, so a SHARE is distinguishable from a preview");
+  ok(/const publicLink = \/\^\(\?:open\|company\)\$\/i\.test/.test(lp),
+    "…and an open shared link — a public unauthenticated URL — is not level info");
+  // parseOffice365 sits ~44,000 lines before parseSharePointAudit in source order.
+  ok(/if \(\(obj\.Workload === "SharePoint" \|\| obj\.Workload === "OneDrive"\) && obj\.ObjectId\) \{/.test(lp),
+    "logParsers office365: SharePoint/OneDrive file audit is handed to parseSharePointAudit, which is otherwise unreachable");
+  ok(/const target = obj\.TargetUserOrGroupName;/.test(lp) && /external_recipient/.test(lp),
+    "logParsers sharepoint-audit: the shared file and the external recipient — the exfiltration destination — are emitted");
+  ok(/gitlab\(log\+REST\) \/ box \/ sharepoint \/ onedrive keep the object and the change/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block that also proves a non-SharePoint unified-audit record still routes to office365");
+}
+
+// ── 680. Falco alerts must identify the workload and the far end ────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // Falco's k8saudit plugin names its actor under ka.*, and none of it was read.
+  ok(/const kaUser = fields\["ka\.user\.name"\];/.test(lp)
+     && /fields\["ka\.target\.namespace"\]/.test(lp),
+    "logParsers falco: the k8saudit actor and target namespace are read");
+  ok(/could not be pivoted to an identity/.test(raw),
+    "…so the primary Kubernetes runtime detection source is attributable");
+  // hostname was the container name, which is not a host.
+  ok(/hostname: fields\["k8s\.node\.name"\] \|\| obj\.hostname \|\| containerName,/.test(lp),
+    "logParsers falco: hostname is the NODE, not the container — per-node baselining and host joins are correct");
+  ok(/containerId: String\(containerId\)/.test(lp) && /podName: String\(pod\)/.test(lp),
+    "…and container id, pod and namespace are surfaced so the workload can be identified and contained");
+  // fd.rip is the REMOTE endpoint; writing it to sourceIp inverts the connection.
+  ok(/const isOutbound = \/connect\/i\.test\(String\(fields\["evt\.type"\] \?\? ""\)\);/.test(lp)
+     && /destinationIp: safeIp\(isOutbound \? remoteIp : undefined\)/.test(lp),
+    "logParsers falco: an outbound connection's remote endpoint reaches destinationIp, not sourceIp");
+  ok(/a hunt for "who talked to\s+\/\/ this IP" found nothing/.test(raw),
+    "…so threat-intel enrichment and egress correlation can key on the destination");
+  ok(/falco k8s_audit actor \/ node vs container \/ outbound destination all resolved/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block asserting the container's own address is still recorded as the source");
+}
+
+// ── 681. Flow records keep the 5-tuple; NDR alerts keep their identity ──────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // nfdump's DEFAULT output puts Proto BEFORE the arrow; the gate demanded it after.
+  ok(/&& trimmed\.includes\("->"\)\s*\n\s*&& \/\\b\(\?:TCP\|UDP\|ICMP\|GRE\|ESP\)\\b\/i\.test\(trimmed\)\) \{/.test(lp),
+    "logParsers dispatch: the NetFlow text gate requires the three tokens, not their order");
+  ok(/was dead code and every NetFlow/.test(raw),
+    "…so nfdump's default -o line export no longer falls through to the raw fallback");
+  // Nested netflow.* is the Logstash codec / Filebeat netflow module shape.
+  ok(/const nf = obj\.netflow && typeof obj\.netflow === "object" \? obj\.netflow : \{\};/.test(lp)
+     && /nf\.ipv4_src_addr/.test(lp) && /nf\.l4_dst_port/.test(lp),
+    "logParsers netflow-json: the nested netflow.* fields it gates on are the ones it reads");
+  ok(/strictly worse\s*\n\s*\/\/ than not claiming/.test(raw),
+    "…so a claimed flow is never emitted as a completely empty event");
+  // Zeek sets Notice::ACTION_LOG on essentially every notice.
+  ok(/\|\| \(path === "notice" \? obj\.note : undefined\)/.test(lp),
+    "logParsers corelight: on a notice the notice NAME is the action, not the constant Notice::ACTION_LOG");
+  ok(/obj\.msg \? `msg=\$\{String\(obj\.msg\)\.slice\(0, 300\)\}` : ""/.test(lp),
+    "…and `msg`, which carries the indicator that actually hit, reaches the message");
+  ok(/obj\.src_ip \|\| obj\.src;/.test(lp) && /obj\.dst_ip \|\| obj\.dst;/.test(lp),
+    "…and notice.log's flattened src/dst endpoints are read, not just the conn tuple");
+  // Darktrace's /modelbreaches API puts the model under model.then / model.now.
+  ok(/obj\.model\?\.then\?\.name \|\| obj\.model\?\.now\?\.name \|\| obj\.threat\?\.name/.test(lp),
+    "logParsers darktrace: the model name is read from model.then/model.now, not the absent threat.name");
+  ok(/destinationIp: safeIp\(obj\.destinationIp \|\| obj\.destination_ip\)/.test(lp),
+    "…and the breach destination is emitted so a destination pivot can run");
+  ok(/nfdump\(both orders\) \/ nested netflow json \/ zeek notice \/ darktrace all resolve/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block that also proves the alternate nfdump order and a Zeek conn_state still work");
+}
+
+// ── 683. One event drives ONE automated response, not one per matching rule ──
+{
+  // Measured: a single mimikatz execution matches 5 shipped rules (all critical)
+  // and an SSH brute-force burst matches 6. alertFingerprint() hashes the ruleId,
+  // so each is a distinct alert — correct, they are distinct detections. But
+  // checkPlaybookTriggers("alert", …) fires per ALERT, so one keystroke could
+  // drive five isolate_host/block_ip runs and five SOC pages. Offenses already
+  // collapse on the advisory lock; response did not. Dedup is by EVENT.
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  ok(/function responseAlreadyDispatched\(tenantId: string, eventKey: string \| null, severity: string\)/.test(rp),
+    "realtimePipeline: response dispatch is deduped per (tenant, event), not per alert");
+  ok(/if \(!eventKey\) return false;/.test(rp),
+    "…a log with no event identity is NEVER suppressed (fail-open on the detection side)");
+  ok(/if \(prev && now - prev\.at < RESPONSE_DEDUP_TTL_MS && prev\.rank >= rank\) return true;/.test(rp),
+    "…and suppression is escalation-aware: a critical is not swallowed by a preceding medium");
+  ok(/const key = `\$\{tenantId\}:\$\{eventKey\}`/.test(rp),
+    "…the dedup key is tenant-scoped, so one tenant cannot mute another's response");
+  ok(/RESPONSE_DEDUP_MAX\b/.test(rp) && /_responseDispatched\.clear\(\)/.test(rp),
+    "…the dedup map is bounded (TTL sweep + hard clear), so it cannot grow without limit");
+  // The alert row itself must STILL be written for every matching rule — dedup
+  // suppresses the repeat response, never the detection record.
+  const idxInsert = rp.indexOf("'[\"simulated\"]'::jsonb");
+  const idxDedup = rp.indexOf("responseAlreadyDispatched(tenantId, _eventKey");
+  ok(idxInsert > 0 && idxDedup > idxInsert,
+    "…and the dedup gate sits AFTER the alert insert: every rule's alert is still recorded");
+  ok(/One event drives one automated response/.test(read("tests/response-dedup.test.ts")),
+    "…with a behavioural test covering suppression, escalation and tenant isolation");
+}
+
+// ── 682. EDR: the command line, the device and the prevention verdict ───────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // `(?:\b|")CommandLine` cannot match inside ProcessCommandLine — no word
+  // boundary between "Process" and "CommandLine" — so each vendor spelling must
+  // be listed in full or it is simply never found.
+  ok(/"ProcessCommandLine", "actor_process_command_line", "process_cmdline"/.test(lp),
+    "logParsers _extractDetectionFields: the prefixed command-line keys MDE / Carbon Black / Cortex actually emit are listed");
+  ok(/"InitiatingProcessCommandLine", "parent_cmdline"/.test(lp),
+    "…with the initiating parent only as a fallback, never ahead of the acting process");
+  ok(/worse than\s*\n\s*\/\/ no match at all/.test(raw),
+    "…because a rule that matches the parent when it meant the child is worse than no match");
+  ok(/"actor_process_image_name", "os_actor_process_image_name"/.test(lp)
+     && /"InitiatingProcessFileName", "parent_name"/.test(lp),
+    "…and the same holds for the process and parent-process key lists");
+  // The /api/alerts payload names the machine computerDnsName.
+  ok(/\?\? obj\.computerDnsName \?\? obj\.machineId \?\? "";/.test(lp),
+    "logParsers mdefender-xdr: the /api/alerts device name is read, so the alert names a host to isolate");
+  ok(/const evIocs: string\[\] = \[\];/.test(lp) && /evIocs\.push\(`sha256:\$\{e\.sha256\}`\)/.test(lp),
+    "…and evidence[] hashes become IOCs, which the message-only sweep could never reach");
+  // parseEDRJson sits ~46,000 lines ahead of the CrowdStrike specialist.
+  ok(/const fal = parseCrowdStrikeFalconJson\(obj\);\s*\n\s*if \(fal\) return fal;/.test(lp),
+    "logParsers edr-json: a DetectionSummaryEvent is handed to the CrowdStrike parser that understands its fields");
+  ok(/disposition: String\(ev\.PatternDispositionDescription\)/.test(lp),
+    "…so the prevention verdict survives and a block is distinguishable from a detect-only alert");
+  ok(/\{ mitreTechniqueId: String\(ev\.Technique\) \}\s*\n\s*: \{ mitreTechnique: String\(ev\.Technique\)/.test(lp),
+    "…and a technique NAME is never stored in the technique ID field");
+  // BeyondTrust writes "Denied"; /deny/ does not match it.
+  ok(/den\(\?:y\|ied\|ies\)\|block\|reject\|fail\|refus\|prevent/.test(lp),
+    "logParsers beyondtrust: 'Denied' is recognised as a denial, so a blocked privileged launch is not level info");
+  ok(/const user = obj\.user \?\? obj\.User \?\? obj\.username \?\? obj\.UserName;/.test(lp),
+    "…and a record with no user is not attributed to the literal principal 'unknown'");
+  ok(/defender \/ carbonblack \/ cortex \/ mde-alerts \/ crowdstrike \/ beyondtrust all complete/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block pairing a denial against an elevation and the acting process against its parent");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

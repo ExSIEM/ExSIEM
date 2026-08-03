@@ -1,3 +1,7 @@
+// `require` is not defined in an ES module: this line threw at import time, so
+// this suite had never actually run once.
+import { randomBytes as _randomBytes } from "node:crypto";
+
 /**
  * NetFlow / IPFIX wire-parser field-attribution regression test.
  *
@@ -23,7 +27,7 @@
 import dgram from "dgram";
 
 if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgresql://exsiem:exsiem@localhost:5432/exsiem";
-if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = require("crypto").randomBytes(48).toString("hex");
+if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = _randomBytes(48).toString("hex");
 if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "a".repeat(64);
 // Must be set BEFORE the netflowCollector module is imported (its port constants
 // are read at module-eval time).

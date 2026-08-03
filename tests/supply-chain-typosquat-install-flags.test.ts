@@ -1,3 +1,7 @@
+// `require` is not defined in an ES module: this line threw at import time, so
+// this suite had never actually run once.
+import { randomBytes as _randomBytes } from "node:crypto";
+
 /**
  * Supply-chain typosquat detector must extract the PACKAGE NAME from an install
  * log line even when the command carries leading option flags or a version
@@ -26,7 +30,7 @@
  */
 process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://exsiem:exsiem@localhost:5432/exsiem";
 process.env.SESSION_SECRET =
-  process.env.SESSION_SECRET || require("crypto").randomBytes(48).toString("hex");
+  process.env.SESSION_SECRET || _randomBytes(48).toString("hex");
 
 let passed = 0, failed = 0;
 function ok(cond: boolean, msg: string) {

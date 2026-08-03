@@ -1,6 +1,6 @@
 {
   "name": "exsiem",
-  "version": "2.755.0",
+  "version": "2.762.0",
   "description": "ExSIEM — a free and open source multi-tenant SIEM/XDR platform for MSSPs and security operations centers.",
   "author": "Stump Industries, LLC",
   "homepage": "https://github.com/Arkus626/ExSIEM-fixed#readme",
@@ -170,6 +170,7 @@
     "autoprefixer": "^10.4.20",
     "drizzle-kit": "^0.31.10",
     "esbuild": "^0.25.0",
+    "playwright-core": "^1.62.1",
     "postcss": "^8.4.47",
     "puppeteer": "^24.43.1",
     "tailwindcss": "^3.4.17",
