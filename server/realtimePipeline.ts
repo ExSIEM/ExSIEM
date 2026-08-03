@@ -2318,7 +2318,11 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
     // A simulated (purple-team drill) alert must not trigger real SOAR response
     // actions (block_ip / isolate_host) or page the SOC — it still persists,
     // tagged "simulated", as the drill record and feeds the coverage scorer.
-    if (!isSimulated) {
+    // Response (SOAR + paging) is deduped by the EVENT, not the alert: see
+    // responseAlreadyDispatched. The alert row is always written; only the
+    // repeat automated response and repeat page are suppressed.
+    const _eventKey = (alert?.sourceLogIds?.[0] ?? alert?.source_log_ids?.[0] ?? (triggerLog as any)?.id ?? null) as string | null;
+    if (!isSimulated && !responseAlreadyDispatched(tenantId, _eventKey, alert?.severity ?? rule.severity)) {
       checkPlaybookTriggers("alert", soarContext, tenantId).catch(err => plog.warn(`SOAR trigger failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
 
       // Dispatch notifications for this alert
@@ -2335,6 +2339,63 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
   } catch (err: any) {
     plog.error(` createAlertFromRule error: ${err?.message ?? String(err)}${(err?.cause?.message) ? ` | cause: ${err.cause.message}` : ""}`, { stack: err?.stack });
   }
+}
+
+// ── Event-level response dedup (SOAR + notifications) ────────────────────────
+// Alert identity is per-RULE — alertFingerprint() hashes
+// tenantId:ruleId:discriminator:bucket — so N rules matching ONE event mint N
+// distinct fingerprints and N alert rows. Measured: a single mimikatz execution
+// matches 5 rules (5 critical), an SSH brute-force line matches 6.
+//
+// Offenses already collapse these (createOffenseFromAlert stitches by primary
+// source-log id), but the SOAR and notification fan-outs below did NOT: five
+// alerts meant five checkPlaybookTriggers() calls, i.e. up to five automated
+// containment runs — five isolate_host / block_ip actions — for one event, plus
+// five pages to the SOC.
+//
+// So the RESPONSE is deduped by the EVENT that caused it, while every alert row
+// is still written (rule attribution is preserved, and the Alerts UI keeps its
+// per-rule detail). A later alert on the same event is allowed through only if
+// it is MORE severe than the one already dispatched, so a critical is never
+// suppressed by a medium that happened to be evaluated first.
+//
+// Per-worker and best-effort by design: all rules matching one event are
+// evaluated inside the same worker's flush, so this catches the duplication it
+// is aimed at without needing cross-worker coordination on the hot path.
+const RESPONSE_DEDUP_TTL_MS = 10 * 60 * 1000;
+const RESPONSE_DEDUP_MAX = 20_000;
+const _responseDispatched = new Map<string, { rank: number; at: number }>();
+const _sevRank = (s: string): number =>
+  s === "critical" ? 4 : s === "high" ? 3 : s === "medium" ? 2 : s === "low" ? 1 : 0;
+
+/** True when this event already drove a response at >= this severity. Bounded:
+ *  entries expire on TTL and the map is pruned at a hard cap, so a high-EPS
+ *  stream cannot grow it without limit. */
+function responseAlreadyDispatched(tenantId: string, eventKey: string | null, severity: string): boolean {
+  if (!eventKey) return false; // no event identity — never suppress
+  const key = `${tenantId}:${eventKey}`;
+  const now = Date.now();
+  const prev = _responseDispatched.get(key);
+  const rank = _sevRank(severity);
+  if (prev && now - prev.at < RESPONSE_DEDUP_TTL_MS && prev.rank >= rank) return true;
+  if (_responseDispatched.size >= RESPONSE_DEDUP_MAX) {
+    const cutoff = now - RESPONSE_DEDUP_TTL_MS;
+    for (const [k, v] of _responseDispatched) {
+      if (v.at < cutoff) _responseDispatched.delete(k);
+      if (_responseDispatched.size < RESPONSE_DEDUP_MAX * 0.8) break;
+    }
+    if (_responseDispatched.size >= RESPONSE_DEDUP_MAX) _responseDispatched.clear();
+  }
+  _responseDispatched.set(key, { rank: Math.max(rank, prev?.rank ?? 0), at: now });
+  return false;
+}
+
+/** Test hook — clear the response-dedup memory. */
+export function _resetResponseDedup(): void { _responseDispatched.clear(); }
+
+/** Test hook — exercise the dedup decision directly. */
+export function _responseAlreadyDispatchedForTest(t: string, k: string | null, sev: string): boolean {
+  return responseAlreadyDispatched(t, k, sev);
 }
 
 // Bound how many offense-creation transactions run at once (per worker). Each one

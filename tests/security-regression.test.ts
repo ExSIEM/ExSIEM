@@ -7322,7 +7322,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "realtimePipeline: createAlertFromRule detects purple-team simulated triggers");
   ok(/isSimulated \? sql`'\["simulated"\]'::jsonb` : sql`'\[\]'::jsonb`/.test(rp),
     "realtimePipeline: a simulated alert is tagged 'simulated' at insert");
-  ok(/if \(!isSimulated\) \{[\s\S]{0,400}checkPlaybookTriggers\("alert"[\s\S]{0,400}dispatchAlertNotifications\(alert/.test(rp),
+  // The guard also carries the event-level response dedup (below), so match the
+  // BEHAVIOUR — !isSimulated gates both the SOAR trigger and the SOC page —
+  // rather than the exact conjunction text.
+  ok(/if \(!isSimulated(?: &&[\s\S]{0,200})?\) \{[\s\S]{0,400}checkPlaybookTriggers\("alert"[\s\S]{0,400}dispatchAlertNotifications\(alert/.test(rp),
     "realtimePipeline: simulated alerts skip SOAR triggers AND SOC notifications");
   ok(/if \(!isSimulated && \(rule\.severity === "critical" \|\| rule\.severity === "high"\)\)/.test(rp),
     "realtimePipeline: simulated alerts never auto-create an offense (no metric pollution)");
@@ -10794,6 +10797,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the breach destination is emitted so a destination pivot can run");
   ok(/nfdump\(both orders\) \/ nested netflow json \/ zeek notice \/ darktrace all resolve/.test(read("tests/parser-universe.test.ts")),
     "…with a behavioural block that also proves the alternate nfdump order and a Zeek conn_state still work");
+}
+
+// ── 677. One event drives ONE automated response, not one per matching rule ──
+{
+  // Measured: a single mimikatz execution matches 5 shipped rules (all critical)
+  // and an SSH brute-force burst matches 6. alertFingerprint() hashes the ruleId,
+  // so each is a distinct alert — correct, they are distinct detections. But
+  // checkPlaybookTriggers("alert", …) fires per ALERT, so one keystroke could
+  // drive five isolate_host/block_ip runs and five SOC pages. Offenses already
+  // collapse on the advisory lock; response did not. Dedup is by EVENT.
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  ok(/function responseAlreadyDispatched\(tenantId: string, eventKey: string \| null, severity: string\)/.test(rp),
+    "realtimePipeline: response dispatch is deduped per (tenant, event), not per alert");
+  ok(/if \(!eventKey\) return false;/.test(rp),
+    "…a log with no event identity is NEVER suppressed (fail-open on the detection side)");
+  ok(/if \(prev && now - prev\.at < RESPONSE_DEDUP_TTL_MS && prev\.rank >= rank\) return true;/.test(rp),
+    "…and suppression is escalation-aware: a critical is not swallowed by a preceding medium");
+  ok(/const key = `\$\{tenantId\}:\$\{eventKey\}`/.test(rp),
+    "…the dedup key is tenant-scoped, so one tenant cannot mute another's response");
+  ok(/RESPONSE_DEDUP_MAX\b/.test(rp) && /_responseDispatched\.clear\(\)/.test(rp),
+    "…the dedup map is bounded (TTL sweep + hard clear), so it cannot grow without limit");
+  // The alert row itself must STILL be written for every matching rule — dedup
+  // suppresses the repeat response, never the detection record.
+  const idxInsert = rp.indexOf("'[\"simulated\"]'::jsonb");
+  const idxDedup = rp.indexOf("responseAlreadyDispatched(tenantId, _eventKey");
+  ok(idxInsert > 0 && idxDedup > idxInsert,
+    "…and the dedup gate sits AFTER the alert insert: every rule's alert is still recorded");
+  ok(/One event drives one automated response/.test(read("tests/response-dedup.test.ts")),
+    "…with a behavioural test covering suppression, escalation and tenant isolation");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
