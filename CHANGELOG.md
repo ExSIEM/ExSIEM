@@ -3,6 +3,23 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.763.0] - 2026-08-01
+
+Authentication, session and API-key security audit. Most of the surface proved well-built; the password policy did not.
+
+### Security
+
+- **The password policy accepted the most-breached passwords** (`server/localAuth.ts`, `server/routes.ts`, new `server/passwordPolicy.ts`). Four independent call sites — register, change-password, admin create-user and admin reset-password — each carried their own bare `password.length < 8` check, with no shared policy and nothing beyond length. Verified live: `POST /api/users` returned **201** for the password `12345678` and for `password`. Those accounts hold SOC analyst access, including response actions like `isolate_host` and `block_ip`. A single `validatePasswordStrength()` now backs all four sites so they cannot drift again. The 8-character minimum is unchanged; added on top are the checks a length floor misses — the well-known breached passwords **including trailing-digit variants** (`letmein1`, `monkey12`, `dragon2024`), single-character repeats, straight keyboard/alphabet runs in either direction, and the account's own email local-part or name. Deliberately not a forced symbol/digit composition ruleset, which pushes users toward predictable `Password1!` shapes without adding entropy. Verified live after the fix: the weak set all 400 with a specific reason; `Tr0ub4dor-Horse-Battery` and the suite's own `Adm1n!Pass23` still 201.
+
+### Verified, not changed
+
+Audited live and found sound: **account lockout** (5 attempts → time-boxed lock, generic message that does not confirm account state); the **loopback rate-limit exemption** (keys off the real TCP peer and additionally requires no forwarding header — not remotely spoofable); **session id rotation on login** (no fixation); **immediate session revocation** on deactivate, role downgrade and tenant move; and the **API-key path** (scopes enforced on both reads and writes, revocation immediate, key stored hashed, `rawKey` returned only at creation and never on list/get).
+
+### Testing
+
+- `tests/password-policy-breached-rejected.test.ts` — 41 assertions; 5 fail when the call sites are reverted.
+- Two tests pinned the literal `length < 8` source shape (security-regression F-011, user-admin-mass-assignment); both now pin the invariant — a strength check gates the hash — plus the minimum and breach list inside the policy module. Gate: **1704 passed, 0 failed**.
+
 ## [2.762.0] - 2026-08-03
 
 ### EDR lost the command line, the device and the prevention verdict

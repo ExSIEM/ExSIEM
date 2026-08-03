@@ -5938,11 +5938,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "POST /api/soar/playbooks must default stepOrder on create (step_order is NOT NULL) — F-008");
 }
 
-// ── 447. v16 F-011: admin user creation enforces the password-length policy ────
+// ── 447. v16 F-011: admin user creation enforces the password policy ──────────
 {
   const rt = stripComments(read("server/routes.ts"));
-  ok(/bodyForSchema\.password[\s\S]{0,220}password\.length < 8[\s\S]{0,120}at least 8 characters/.test(rt),
-    "POST /api/users (admin create) must enforce the minimum password length before hashing — F-011");
+  // The bare `password.length < 8` this used to pin was replaced by the shared
+  // validatePasswordStrength() (server/passwordPolicy.ts), which still enforces
+  // the 8-character minimum and additionally rejects the most-breached
+  // passwords — POST /api/users accepted "12345678" and "password" before it.
+  // Pin the invariant (a strength check gates the hash) rather than the old
+  // expression, and pin the minimum inside the policy itself.
+  ok(/if \(bodyForSchema\.password\)[\s\S]{0,300}validatePasswordStrength\([\s\S]{0,320}hashPassword\(/.test(rt),
+    "POST /api/users (admin create) must run the password strength policy before hashing — F-011");
+  const pp = stripComments(read("server/passwordPolicy.ts"));
+  ok(/PASSWORD_MIN_LENGTH = 8/.test(pp) && /password\.length < PASSWORD_MIN_LENGTH/.test(pp),
+    "passwordPolicy.ts must keep the 8-character minimum — F-011");
+  ok(/BREACHED/.test(pp) && /"password"/.test(pp) && /"12345678"/.test(pp),
+    "passwordPolicy.ts must reject the most-breached passwords — F-011");
 }
 
 // ── 448. v16 F-013: public /api/health body is minimal (no infra recon leak) ───

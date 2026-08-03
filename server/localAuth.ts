@@ -1,4 +1,5 @@
 import { Express, Request, Response } from 'express';
+import { validatePasswordStrength } from "./passwordPolicy";
 import { createChildLogger } from "./logger";
 import { claimOnce } from "./authReplayGuard";
 const authLog = createChildLogger("local-auth");
@@ -135,8 +136,9 @@ export function setupLocalAuth(app: Express) {
       if (!email || !password) {
         return res.status(400).json({ message: 'Email and password are required' });
       }
-      if (password.length < 8) {
-        return res.status(400).json({ message: 'Password must be at least 8 characters' });
+      const pwErr = validatePasswordStrength(password, { email, firstName, lastName });
+      if (pwErr) {
+        return res.status(400).json({ message: pwErr });
       }
 
       // First-install admin-claim hardening: an unauthenticated /api/auth/register
@@ -518,8 +520,9 @@ export function setupLocalAuth(app: Express) {
       if (!currentPassword || !newPassword) {
         return res.status(400).json({ message: 'Current password and new password are required' });
       }
-      if (newPassword.length < 8) {
-        return res.status(400).json({ message: 'New password must be at least 8 characters' });
+      const newPwErr = validatePasswordStrength(newPassword);
+      if (newPwErr) {
+        return res.status(400).json({ message: newPwErr });
       }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
