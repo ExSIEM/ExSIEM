@@ -199,7 +199,17 @@ async function testLogParsers() {
 
   // 20. CrowdStrike Falcon
   const cs = parseLogLine('{"metadata":{"eventType":"DetectionSummaryEvent","eventCreationTime":1679900000},"event":{"DetectName":"Ransomware","Severity":4,"UserName":"admin","ComputerName":"WORKSTATION01","LocalIP":"10.0.0.50"}}');
-  assertEq(cs.parserUsed, "crowdstrike", "CrowdStrike parser used");
+  // The dedicated Streaming-API parser now claims DetectionSummaryEvent ahead of
+  // the generic branch, which sat ~46,000 lines earlier and emitted no `action`
+  // at all — nothing distinguished "Prevention, process killed." from a
+  // detect-only alert on an unmitigated host. Assert the richer identity AND the
+  // reason it is richer, so this can't silently fall back to the generic parser.
+  assertEq(cs.parserUsed, "crowdstrike-falcon-json", "CrowdStrike parser used");
+  assertEq(cs.hostname, "WORKSTATION01", "CrowdStrike host preserved by the Falcon parser");
+  assertEq(cs.action, "allow", "CrowdStrike detect-only event carries a prevention verdict");
+  const csBlocked = parseLogLine('{"metadata":{"eventType":"DetectionSummaryEvent","eventCreationTime":1679900000},"event":{"DetectName":"Ransomware","Severity":4,"UserName":"admin","ComputerName":"WORKSTATION01","LocalIP":"10.0.0.50","PatternDispositionDescription":"Prevention, process killed.","Technique":"T1486"}}');
+  assertEq(csBlocked.action, "block", "CrowdStrike prevented event is distinguishable from detect-only");
+  assertEq(csBlocked.fields?.mitreTechniqueId, "T1486", "CrowdStrike's own ATT&CK mapping is kept, not re-derived");
 
   // 21. Microsoft Defender
   const defender = parseLogLine('{"AlertId":"da637000","Severity":"High","Title":"Suspicious PowerShell","MachineName":"SERVER01","MachineIp":"10.0.0.10","UserName":"admin"}');

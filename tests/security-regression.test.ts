@@ -9779,6 +9779,44 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…while also having its own series, so the cause is identifiable and not just visible");
 }
 
+// ── 641b. An ingest node's backlog is durable — overflow AND restart ──
+{
+  console.log("\n[641b] Ingest-node forward backlog survives overflow and restart");
+  const fw = stripComments(read("server/ingestForwarder.ts"));
+
+  // HA_AND_RECOVERY.md promises INGEST_SPOOL_ENABLED=true gives "zero-loss ingest
+  // across node crashes". That flag only ever reached batchLogWriter, which an
+  // ingest node never touches — so on the one role whose job is to hold logs until
+  // the manager returns, overflow was shed and a restart vaporised the WHOLE
+  // in-memory backlog. Same env flag, same proven spool, so the documented
+  // guarantee is actually in force for this role too.
+  ok(/createIngestSpool/.test(fw) && /INGEST_SPOOL_ENABLED/.test(fw),
+    "ingestForwarder.ts: the forward buffer is backed by the durable spool, under the documented env flag");
+  ok(/workerSpoolDir\(/.test(fw),
+    "…in a per-worker directory, so two SO_REUSEPORT workers never race one segment file");
+
+  // Overflow must try disk BEFORE counting a loss, and must still count what disk
+  // genuinely could not hold — a spool that silently swallowed failures would be
+  // worse than the drop it replaced.
+  ok(/function shedOverflow/.test(fw) && /if \(appended > 0\)/.test(fw) && /noteForwardDrop\(tid, dropped,/.test(fw),
+    "…overflow spills to disk first and counts only what disk could not hold (cap eviction stays visible)");
+
+  // The restart case: without a shutdown flush the in-memory buffer — up to
+  // MAX_BUFFER per tenant — dies with the process, unrecorded.
+  ok(/function flushBufferToSpool/.test(fw) && /flushBufferToSpool\(\)/.test(fw.split("export function stopIngestForwarder")[1] ?? ""),
+    "…and shutdown flushes the in-memory backlog to disk, so a redeploy mid-outage resumes it");
+
+  // Replay must be at-least-once and must not double-buffer.
+  ok(/function drainForwardSpool/.test(fw) && /batch\.ack\(\)/.test(fw),
+    "…replay acks only a fully-delivered batch (at-least-once: a crash re-sends, never loses)");
+  ok(/async function postForward/.test(fw),
+    "…via a NON-buffering send, so a failed replay can't also queue a second copy in memory");
+  // A restart leaves the buffer empty, so the failure-driven retry interval never
+  // starts — the always-on heartbeat is what has to resume the backlog.
+  ok(/await drainForwardSpool\(\)/.test(fw.split("const registerOrHeartbeat")[1] ?? ""),
+    "…and the heartbeat cycle drives recovery, so a post-restart backlog is not stranded on disk");
+}
+
 // ── 642. A configured rate limit is the limit in force, not limit × workers ──
 {
   console.log("\n[642] Rate limits are cluster-wide, not per-worker");
