@@ -3,6 +3,48 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.756.0] - 2026-08-03
+
+### Remote access and web proxy: the failed login and the blocked request both arrived unattributed
+
+Two parser families, ten defects, each reproduced against a realistic vendor record before it was touched.
+
+**VPN / network gear — six shapes, each losing the one field an investigation starts from.**
+
+*OpenVPN never reached a parser at all.* The dispatch gate accepted `openvpn`/`ovpn-`, `TLS: Initial packet from`, `MULTI:`, `VERIFY OK|ERROR … CN=` and `AUTH_FAILED`. None of those appear on the lines `openvpn-server` actually writes when a password is wrong:
+
+```
+Sun Aug  3 10:15:22 2026 us=123456 203.0.113.9:51515 AUTH-PAM: BACKGROUND: user 'jdoe' failed to authenticate: Authentication failure
+Sun Aug  3 10:15:30 2026 203.0.113.9:51515 TLS Auth Error: Auth Username/Password verification failed for peer
+```
+
+Both fell through to the raw fallback — `category="raw"`, `action=undefined`, no user — so any rule keyed on `category=vpn` or `action=auth_failed` counted **zero**, and per-source failure thresholds never fired. `parseOpenVPN`'s own `isFailed` regex already contained `TLS (?:Auth )?Error`: dead code it could never see, because the gate in front of it excluded the line. Both gates now accept the real shapes, and the quoted rejected account (`user 'jdoe'`) is extracted, so a VPN password spray can be counted per target account.
+
+*A Pulse Connect Secure brute force was recorded as a SQL Server event.* `parseMSSQLAudit`'s gate was the bare words `Login failed` — which is not SQL Server wording. Pulse/Ivanti writes `Login failed using auth server LDAP-Auth (LDAP Server)`, and MSSQL sits earlier in source order, so it claimed the line. Since dispatch is a linear chain in source order, the specific parser downstream was unreachable. The gate now requires SQL Server's own phrasing, `Login failed for user '<name>'`, and the reverse direction is pinned by a test so a genuine `Login failed for user 'sa'` still routes to `mssql`. Pulse's native `ive` syslog format is additionally **positional, not key=value** —
+
+```
+… - ive - [203.0.113.9] jdoe(Users)[Employees] - Login failed using auth server LDAP-Auth
+```
+
+— so reading only `kv.primaryUsername || kv.user` yielded `undefined` on every native-format line, including every authentication failure, on the single most-exploited VPN appliance family in the field. The positional form is now read too.
+
+*Cisco named nobody on four different shapes.* The user chain covered `User <x>`, `[user: x]`, `user = x` and `by x on console|vty|tty`, and nothing else:
+
+| Shape | Line | Was |
+|---|---|---|
+| ASA 611102 | `User authentication failed: IP address: …, Uname: jdoe` | no user, category `network`, **level `info`** |
+| ASA 113019 | `Group = VPN-Users, Username = jdoe, … Session disconnected … Bytes xmt/rcv` | no user, category `network` |
+| NX-OS | `Configured from vty by netadmin on 10.0.0.99@pts/0` | no user |
+| IOS AAA | `Attempting AAA authentication for user jdoe from … failed` | no user |
+
+Note `\buser\s*=\s*` cannot match inside the word `Username`, and the IOS-only `on (console|vty|tty)` anchor cannot match NX-OS's `on <ip>@pts/N`. 611102 is ASA's generic device- and WebVPN-auth failure, so failed-login-by-user counting on ASA was silently lossy; 113019 is the VPN teardown record carrying `Bytes xmt`/`Bytes rcv`, so VPN data-exfil-volume rules lost the user they must pivot on; NX-OS's is the record of **who changed a datacenter switch's configuration**. Both ASA messages are numeric, carrying no AUTH mnemonic, so they were also filed under generic `network` — they are now `authentication` and `vpn` respectively. And because Cisco stamps 611102 at **severity 6**, the severity→level mapping filed a rejected credential at `info`, below every alerting and dashboard threshold; a failed or blocked authentication is now at least `warn` whatever severity the device chose.
+
+*FortiGate's entire SSL-VPN estate was filed as routine system noise.* `FORTINET_CATEGORIES` had no `vpn` key, so `CATEGORIES[subtype] || CATEGORIES[type]` fell back to `type="event"` → `system` for every tunnel-up, tunnel-down and `ssl-login-fail` record — including a brute force against `administrator` at `level=alert`. Any rule, dashboard or UEBA feature scoped to `category in (vpn, authentication)` silently excluded the whole fleet. Added `vpn`, `user`, `wireless`, `ha`, `router`, `sdwan`, `wad` and `security-rating`.
+
+**Web proxy — four defects.** Blue Coat ProxySG's default layout is **positional ELFF**, which splits the URL across `cs-uri-scheme` / `cs-host` / `cs-uri-path` / `cs-uri-query`, so a regex hunting for `https?://…` can never match one: the HTTP status, the method, the path and the **entire query string** — where SQLi, XSS and traversal actually appear — were all dropped, and the verdict came from a keyword scan that matched `OBSERVED`, a *monitoring* disposition rather than an allow, so a `403 TCP_DENIED` was byte-identical to a `200`. The columns are now read positionally and the verdict comes from `sc-filter-result`/status. Envoy/Istio access JSON carries no vendor tag, so it fell to the generic parser and was emitted with **no source IP at all** — the shape is now recognised structurally (`downstream_remote_address` plus `response_code`/`upstream_host`, or `response_flags` plus `authority`), and behind a load balancer the true client is taken from the first `x-forwarded-for` entry. Cloudflare read `ClientRequestPath`, discarding the query string that is usually the reason the WAF fired; it now prefers `ClientRequestURI`. Apache CLF refused a `-` response-size field, which is legal on HEAD, 304, 204 and aborted requests, dropping those lines entirely.
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **1,713 passed / 0 failed** · parser-universe **22/22** with the coverage ratchet holding at floor 2,378 · parser-completeness 195/195 · parser-corpus, parser-health, parser-affinity, microsoft-parsers and both ReDoS suites green. New behavioural blocks **2p** (web proxy) and **2q** (VPN/network) in `tests/parser-universe.test.ts`; source invariants **#675** and **#677** in `tests/security-regression.test.ts`. 32 of the 58 findings in `docs/PARSER_AUDIT_FINDINGS.md` are now struck through.
+
 ## [2.755.0] - 2026-08-02
 
 ### Verified — every page of the app, in a real browser
