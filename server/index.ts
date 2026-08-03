@@ -83,7 +83,7 @@ import { startZeroTrustScheduler } from "./zeroTrustEngine";
 import { registerZeroTrustRoutes } from "./zeroTrustRoutes";
 import { registerNodeRegistryRoutes, startNodeHealthMonitor } from "./nodeRegistry";
 import { initAILoadBalancer, registerAIPoolRoutes } from "./aiEndpointPool";
-import { startHeartbeatCycle } from "./ingestForwarder";
+import { startHeartbeatCycle, getForwardBufferDropped } from "./ingestForwarder";
 import { startFleetMonitor } from "./fleetMonitor";
 import { registerFleetRoutes } from "./fleetRoutes";
 import { startCloudApiPoller, stopCloudApiPoller } from "./cloudApiPoller";
@@ -1015,6 +1015,11 @@ async function startServer(): Promise<void> {
           spoolDroppedDiskFull: s.spoolDroppedDiskFull,
           spoolBytes:           s.spoolBytes,
           notifySuppressed:     getNotificationsSuppressed(),
+          // Ingest-node forward-buffer loss is per-worker module state, so it has
+          // to travel the same IPC path as the spool counters — otherwise the
+          // node-wide SLO series would report whichever worker happened to serve
+          // the scrape, and jitter between scrapes reads as a counter reset.
+          forwardDropped:       getForwardBufferDropped(),
         });
       } catch {
         // IPC channel closed during teardown — drop this frame (never fatal).

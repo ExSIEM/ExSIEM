@@ -21,6 +21,7 @@ import { getIngestQueueStats } from "../ingestQueue";
 import { getIngestQueueDrainStats } from "../ingestQueueDrain";
 import { isReplicaConfigured, isReplicaHealthy } from "../db";
 import { getDurableAuditWriteFailures } from "../security";
+import { getForwardBufferDropped } from "../ingestForwarder";
 import { getWorkerRecycles, getFleetIngestTotals } from "../cluster";
 import { trippedBreakerCount } from "../lib/circuitBreaker";
 import { getOtlpExportStats } from "../otlpExporter";
@@ -54,7 +55,27 @@ export function renderPrometheus(): string {
   // In single-process mode there is no IPC and no fleet, so `available` is false
   // and the local stats already are the whole node.
   const fleet = getFleetIngestTotals();
-  const nodeDropped   = fleet.available ? fleet.totalDropped        : m.droppedTotal;
+
+  // Ingest-node forward-buffer loss. An ingest node forwards to the manager and
+  // never touches batchLogWriter, so the batch-writer counters do not observe it:
+  // when the manager was unreachable its 50k in-memory buffer overflowed, valid
+  // logs were shed, and `exsiem_ingest_dropped_total` — the series documented as
+  // the zero-drop SLO — kept reporting 0. It is therefore part of the node's drop
+  // total below (the two paths are mutually exclusive per deployment mode, so
+  // there is no double count), which makes an existing zero-drop alert fire on an
+  // ingest node too; it is also published on its own series so the cause is
+  // identifiable rather than merely visible.
+  // Fleet-summed like every other counter here, NOT this worker's local value:
+  // /metrics is served by whichever worker the kernel picks, so a per-worker
+  // number would jitter between scrapes and Prometheus would read the dips as
+  // counter resets. Falls back to the local counter in single-process mode,
+  // where the local value already IS the node.
+  const fwdDropped = fleet.available ? fleet.forwardDropped : getForwardBufferDropped();
+
+  // The node's total loss = batch-writer drops + ingest-node forward-buffer
+  // overflow. One number, so a single zero-drop alert covers every node role.
+  const batchDropped  = fleet.available ? fleet.totalDropped        : m.droppedTotal;
+  const nodeDropped   = batchDropped + fwdDropped;
   const nodeEvicted   = fleet.available ? fleet.spoolDroppedDiskFull : m.spoolEvictedTotal;
   const nodeSpoolBytes= fleet.available ? fleet.spoolBytes          : m.spoolBytes;
   const nodeEps       = fleet.available ? fleet.eventsPerSecond     : m.eventsPerSecond;
@@ -65,8 +86,11 @@ export function renderPrometheus(): string {
 
   // ── The SLO ────────────────────────────────────────────────────────────────
   out += line("exsiem_ingest_dropped_total",
-    "Valid security logs dropped for performance, node-wide across all workers. SLO target: 0 (zero-drop).",
+    "Valid security logs dropped for performance, node-wide across all workers (includes ingest-node forward-buffer overflow). SLO target: 0 (zero-drop).",
     "counter", nodeDropped);
+  out += line("exsiem_forward_buffer_dropped_total",
+    "Valid security logs dropped by an ingest node because its in-memory forward buffer to the manager overflowed (manager unreachable or node unenrolled).",
+    "counter", fwdDropped);
   out += line("exsiem_ingest_spool_evicted_total",
     "Logs evicted by a physically-full disk spool — the only sanctioned loss.",
     "counter", nodeEvicted);

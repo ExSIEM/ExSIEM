@@ -9730,6 +9730,44 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "metrics.ts: queue depth is NOT summed across workers (shared table), and says why");
 }
 
+// ── 641a. An ingest node's forward-buffer loss reaches the zero-drop SLO ──
+{
+  console.log("\n[641a] Ingest-node forward-buffer overflow is counted, not just logged");
+  const m  = read("server/routes/metrics.ts");
+  const cl = read("server/cluster.ts");
+  const fw = stripComments(read("server/ingestForwarder.ts"));
+  const ix = stripComments(read("server/index.ts"));
+
+  // An ingest node forwards to the manager and never touches batchLogWriter, so
+  // every counter feeding exsiem_ingest_dropped_total was blind to the ONE place
+  // an ingest node actually loses data: its 50k in-memory forward buffer
+  // overflowing while the manager is unreachable. The metric documented as the
+  // zero-drop SLO read 0 while telemetry was being shed — invisible data loss.
+  ok(/forwardBufferDropped/.test(fw) && /export function getForwardBufferDropped/.test(fw),
+    "ingestForwarder.ts: forward-buffer overflow increments a counter, it is not merely warn-logged");
+  ok(/function noteForwardDrop/.test(fw) && (fw.match(/noteForwardDrop\(/g) || []).length >= 4,
+    "…and every drop site funnels through it (no unaccounted shed path)");
+
+  // Per-worker module state cannot feed a fleet-wide series: /metrics is served
+  // by whichever worker the kernel picks, so the value would jitter between
+  // scrapes and Prometheus would read each dip as a counter reset.
+  ok(/forwardDropped:\s+sumAll\("forwardDropped"\)/.test(cl),
+    "cluster.ts: forward drops are summed over the whole fleet like every other counter");
+  ok(/Number\(msg\.forwardDropped\) \|\| 0/.test(cl),
+    "…with the IPC payload coerced, so a worker mid-rolling-restart can't NaN the total");
+  ok(/forwardDropped:\s+getForwardBufferDropped\(\)/.test(ix),
+    "index.ts: each worker actually reports its forward-drop count to the primary");
+
+  // Folded into the headline SLO series so an existing zero-drop alert fires on
+  // an ingest node too, AND published separately so the cause is identifiable.
+  ok(/const fwdDropped = fleet\.available \? fleet\.forwardDropped : getForwardBufferDropped\(\)/.test(m),
+    "metrics.ts: the forward-drop total is fleet-summed, falling back to local only in single-process mode");
+  ok(/const nodeDropped\s*=\s*batchDropped \+ fwdDropped/.test(m),
+    "…and is part of exsiem_ingest_dropped_total, so the zero-drop alert covers ingest nodes");
+  ok(/exsiem_forward_buffer_dropped_total/.test(m),
+    "…while also having its own series, so the cause is identifiable and not just visible");
+}
+
 // ── 642. A configured rate limit is the limit in force, not limit × workers ──
 {
   console.log("\n[642] Rate limits are cluster-wide, not per-worker");
