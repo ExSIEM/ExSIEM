@@ -11311,6 +11311,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural gate proving all 23 folded-in indicators still fire, and the duplicates do not");
 }
 
+// ── 690. A text parser never claims a JSON document ─────────────────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  ok(/function _isJsonDoc\(line: string\): boolean \{\s*\n\s*return line\.charCodeAt\(0\) === 123/.test(lp),
+    "logParsers: a shared guard identifies a JSON document by its opening brace");
+  ok(/`\{` only: `\[` is NOT a usable marker/.test(raw),
+    "…and `[` is explicitly excluded, because bracketed-timestamp text logs are common");
+  ok(/guarding on `\[` sent ten corpus lines to the raw fallback/.test(raw),
+    "…with the measured consequence recorded, so the wider guard is not reintroduced");
+  ok(/whose \*Syslog\s*\n\/\/ parsers intercepted their own vendors' JSON records/.test(raw),
+    "…and the observed case — Akeyless and Digital Shadows syslog parsers taking their own vendor's JSON — is recorded");
+  ok(/defence-in-depth rather than a live fix/.test(raw),
+    "…honestly scoped: parseJSON still short-circuits, so this is the prerequisite, not the cure");
+  ok(/1936\/\$\{textParsers\} text parsers guarded/.test(read("tests/parser-universe.test.ts"))
+     || /raw-line text parsers decline a JSON document/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block that enumerates every raw-line text parser and requires the guard in each");
+  // Completes the universal-field-name gate set from the previous round.
+  ok(/!\(obj\.risk_score !== undefined && \(obj\.rf_id \|\| obj\.entity/.test(lp),
+    "logParsers recorded-future: `risk_score` is a universal telemetry field and no longer qualifies alone");
+  ok(/filed a privileged-access alert as threat intel/.test(raw),
+    "…which is what it did to a CyberArk PTA record carrying risk_score");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

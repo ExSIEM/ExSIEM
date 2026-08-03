@@ -284,6 +284,26 @@ function normalizeAction(action: string | undefined | null): string | undefined 
   return action;
 }
 
+// ── Text parsers must decline a JSON DOCUMENT ────────────────────────────────
+// A text/syslog parser's gate is usually a vendor-name substring, which a
+// vendor's own JSON satisfies just as well as its syslog. So whenever a
+// `{`-leading line reaches the text chain, those parsers claim it AHEAD of the
+// *Json parser written for it, and emit the raw blob or an all-empty template
+// as the message — observed for Akeyless and Digital Shadows, whose *Syslog
+// parsers intercepted their own vendors' JSON records.
+//
+// Today `parseJSON` short-circuits every `{`-leading line at dispatch step 1, so
+// this is defence-in-depth rather than a live fix — and it is the prerequisite
+// for lifting that short-circuit, which is what makes 800 shadowed parsers
+// reachable (see the dispatch comment at step 1).
+//
+// `{` only: `[` is NOT a usable marker. Apache error, ModSecurity, Envoy access,
+// Elasticsearch and WebSphere logs all open with a bracketed timestamp, and
+// guarding on `[` sent ten corpus lines to the raw fallback.
+function _isJsonDoc(line: string): boolean {
+  return line.charCodeAt(0) === 123 /* { */;
+}
+
 function parseSeverityFromPRI(pri: number): { facility: number; severity: number; level: "error" | "warn" | "info" | "debug" } {
   const severity = pri & 7;
   const facility = pri >> 3;
@@ -782,6 +802,7 @@ function parseCsvLine(line: string): string[] {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseCEF(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/CEF:(\d+)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)/);
   if (!m) return null;
 
@@ -882,6 +903,7 @@ function parseCEF(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseLEEF(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // LEEF 1.0: '|' is the extension separator
   // LEEF 2.0: extension separator is configurable, defaults to tab, but
   //          some implementations also use '|' for compatibility with 1.0.
@@ -992,6 +1014,7 @@ function parseLEEF(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSyslog5424(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // v13 QA #9: structured data slot is `-` (NILVALUE per RFC 5424 §6.3)
   // when no SD is present. The previous regex only matched `[stuff]`, so
   // a NILVALUE log fell through and the literal `-` was prepended to the
@@ -1076,6 +1099,7 @@ function parseSyslog5424(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSyslog3164(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // Try strict app:msg form first; fall back to "no app token" form
   // (some appliances emit '<134>Jun 02 22:00:00 host arbitrary text...'
   // with no 'app:' separator). Without the fallback that input fell
@@ -1158,6 +1182,7 @@ const AUTH_PROGRAM_RE = /^(sshd|sudo|su|login|passwd|useradd|userdel|usermod|gro
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseAuthLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(\S+?)(?:\[\d+\])?:\s+(.*)$/);
   if (!m) return null;
 
@@ -1276,6 +1301,7 @@ function _auditHexDecode(v: string): string | undefined {
 }
 
 function parseAuditd(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const typeMatch = line.match(/type=(\S+)/);
   const auditMatch = line.match(/msg=audit\((\d+\.\d+):\d+\)/);
   if (!typeMatch) return null;
@@ -1685,6 +1711,7 @@ const WIN_SPECIALIST: Record<string, (line: string) => NormalizedLog | null> = {
 };
 
 function parseWindowsEventLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // KV format: EventID=4625 or EventID:4625 or EventID 4625
   // Plus the "Event ID 4625" (with space) shape that Windows Event
   // Viewer Details / EVTX-to-text conversions emit. Either Event ID 4625
@@ -1904,6 +1931,7 @@ function parseWindowsEventLog(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseWebAccessLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // The response-size field is "-" whenever no body was sent — HEAD requests, 304
   // Not Modified, 204 No Content, and any aborted request. Requiring \d+ meant
   // those lines were not recognised as web logs at all and fell through to the raw
@@ -1941,6 +1969,7 @@ function parseWebAccessLog(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseHAProxyLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/(\S+):(\d+)\s+\[([^\]]+)\]\s+(\S+)\s+(\S+)\s+(\d+)\/(\d+)\/(\d+)\/(\d+)\/(\d+)\s+(\d+)\s+(\d+)/);
   if (!m) return null;
 
@@ -1971,6 +2000,7 @@ function parseHAProxyLog(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parsePaloAlto(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // PAN-OS CSV: FUTURE_USE,receive_time,serial,...type,subtype,...
   if (!line.includes(",TRAFFIC,") && !line.includes(",THREAT,") && !line.includes(",SYSTEM,")) return null;
 
@@ -2019,6 +2049,7 @@ function parsePaloAlto(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseCiscoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // Real format is %FACILITY-SEVERITY-MNEMONIC: ... where MNEMONIC is a
   // text identifier (BGP, OSPF, LINK, LOGIN, NOTIFICATION, etc.) — not a
   // digit. The old regex only matched all-digit mnemonics (%ASA-4-106023)
@@ -2151,6 +2182,7 @@ const FORTINET_CATEGORIES: Record<string, string> = {
 };
 
 function parseFortinet(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("logid=") && !line.includes("devname=") && !line.includes("devid=")) return null;
 
   const fields: Record<string, string> = {};
@@ -2237,6 +2269,7 @@ function parseFortinet(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseMcAfeeTrellix(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // XML format from ePO syslog: <EPOEvent ...> or contains McAfee/Trellix identifiers
   const isMcAfee = /McAfee|Trellix|EPOEvent|\bePO\b|ENS |Endpoint Security|VirusScan|MVISION|ThreatEvent|SoftwareMonitor/i.test(line);
   if (!isMcAfee) return null;
@@ -2354,6 +2387,7 @@ function parseMcAfeeJSON(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseIptables(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/(iptables|nftables|UFW|BLOCK|DROP|ACCEPT|REJECT|IN=|OUT=)/i.test(line)) return null;
 
   const isBlock = /DROP|BLOCK|REJECT|DENY/i.test(line);
@@ -2431,6 +2465,7 @@ function parseSuricataEVE(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseZeek(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (line.startsWith("#")) return null; // Skip header lines
   const fields = line.split("\t");
   if (fields.length < 8) return null;
@@ -2732,6 +2767,7 @@ function parseCloudTrail(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseVPCFlowLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const fields = line.split(/\s+/);
   if (fields.length < 14 || fields[0] === "version") return null;
 
@@ -3218,6 +3254,7 @@ function parseContainerLog(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseDNSLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // BIND query log: client @0x... 10.0.0.1#12345 (evil.com): query: evil.com IN A
   const bind = line.match(/client.*?(\d+\.\d+\.\d+\.\d+)#(\d+)\s+\(([^)]+)\):\s+query:\s+(\S+)\s+IN\s+(\S+)/);
   if (bind) {
@@ -3259,6 +3296,7 @@ function parseDNSLog(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseDHCPLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // ISC DHCPD: DHCPACK on 10.0.0.1 to 00:11:22:33:44:55 (hostname) via eth0
   const m = line.match(/DHCP(ACK|OFFER|REQUEST|DISCOVER|RELEASE|NAK)\s+(?:on|for|from)?\s*(\S+)(?:\s+to\s+(\S+))?/i);
   if (!m) return null;
@@ -3305,6 +3343,7 @@ function parseDHCPLog(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseDatabaseLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // PostgreSQL: 2026-03-20 08:15:22.123 UTC [1234] [user@db] LOG: statement: SELECT ...
   // The "user@db" token is optional — connection-establishment messages
   // ('connection received: host=…') are logged BEFORE the session
@@ -3438,6 +3477,7 @@ function parseDatabaseLog(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseJuniper(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // RT_FLOW - RT_FLOW_SESSION_DENY 10.0.0.1/12345->192.168.1.1/80
   const rtFlow = line.match(/RT_FLOW[_-](\w+).*?(\d+\.\d+\.\d+\.\d+)\/(\d+)->(\d+\.\d+\.\d+\.\d+)\/(\d+)/);
   if (rtFlow) {
@@ -3490,6 +3530,7 @@ function parseJuniper(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSonicWall(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("id=firewall") && !line.includes("id=sslvpn") && !/\bsn=\b/.test(line)) return null;
   const fields: Record<string, string> = {};
   const kvRe = /(\w+)=(?:"([^"]*)"|(\S+))/g;
@@ -3529,6 +3570,7 @@ function parseSonicWall(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parsePfSense(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // filterlog: 5,,,1000000103,em0,match,block,in,4,...srcIP,dstIP,...
   const m = line.match(/filterlog\[?\d*\]?:\s*(.*)/);
   if (!m) return null;
@@ -3559,6 +3601,7 @@ function parsePfSense(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSophos(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("device=") && !line.includes("log_type=") && !/srcip=|dstip=/.test(line)) return null;
   const fields: Record<string, string> = {};
   const kvRe = /(\w+)="?([^"\s]+)"?/g;
@@ -3583,6 +3626,7 @@ function parseSophos(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseWatchGuard(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("msg_id=") && !line.includes("Firebox")) return null;
   const fields: Record<string, string> = {};
   const kvRe = /(\w+)="?([^"\s]+)"?/g;
@@ -3617,6 +3661,7 @@ function parseWatchGuard(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseF5BigIP(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // CEF format from F5 — handled by CEF parser, this catches non-CEF
   if (/\b(ASM|AFM|tmm|ltm|apmd|httpd)\b/.test(line) && !line.includes("CEF:")) {
     // ASM request-log kv lines identify the attacker in ip_client= (the
@@ -3645,6 +3690,7 @@ function parseF5BigIP(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSnort(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // Three common Snort/Suricata fast.log shapes:
   //   A. "[**] [SID] msg [**] [...] {PROTO} <src>:<port> -> <dst>:<port>"
   //   B. "[**] [SID] msg [**] [...] <date> <src>:<port> -> <dst>:<port> PROTO ..."
@@ -3977,6 +4023,7 @@ function parseZscaler(obj: any): NormalizedLog | null {
 //      haproxy[pid]: client_ip:port [date] frontend backend/server Tq/Tw/Tc/Tr/Tt status bytes ...
 // ══════════════════════════════════════════════════════════════════════════════
 function parseHAProxy(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bhaproxy\b/i.test(line)) return null;
   // HTTP (default `httplog`) shape: '<client>:<port> [<date>] <front> <back/server> <Tq>/.../<Tt> <status> <bytes> ...'
   let m = line.match(/haproxy(?:\[\d+\])?:\s*(\d{1,3}(?:\.\d{1,3}){3}):(\d+)\s+\[([^\]]+)\]\s+(\S+)\s+(\S+)\s+\S+\s+(\d{3})\s+(\d+|-)/);
@@ -4029,6 +4076,7 @@ function parseHAProxy(line: string): NormalizedLog | null {
 //      F = full single-line, P = partial (truncated by k8s).
 // ══════════════════════════════════════════════════════════════════════════════
 function parseK8sPodLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s+(stdout|stderr)\s+(F|P)\s+(.*)/);
   if (!m) return null;
   const [, ts, stream, , msg] = m;
@@ -4051,6 +4099,7 @@ function parseK8sPodLog(line: string): NormalizedLog | null {
 //      Common when shipping container logs raw — previously fell to raw.
 // ══════════════════════════════════════════════════════════════════════════════
 function parseKlog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/^([IWEF])(\d{2})(\d{2})\s+(\d{2}:\d{2}:\d{2}\.\d+)\s+(\d+)\s+(\S+\.go):(\d+)\]\s+(.*)/);
   if (!m) return null;
   const [, sev, mm, dd, time, , file, , msg] = m;
@@ -4082,6 +4131,7 @@ function parseKlog(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSquidLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // 1679900000.123 12345 10.0.0.1 TCP_MISS/200 54321 GET http://example.com - DIRECT/93.184.216.34
   const m = line.match(/^(\d+\.\d+)\s+\d+\s+(\S+)\s+(\w+)\/(\d+)\s+(\d+)\s+(\w+)\s+(\S+)/);
   if (!m) return null;
@@ -4244,6 +4294,7 @@ function parseMessageTrace(obj: any): NormalizedLog | null {
 // MessageTrace CSV export line parser (Enhanced summary / Extended report)
 // Fields: Organization,MessageId,Received,SenderAddress,RecipientAddress,Subject,Status,ToIP,FromIP,Size,...
 function parseMessageTraceCSV(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // Must have email-like fields and comma separation
   if (!line.includes("@") || line.split(",").length < 6) return null;
   // Skip header row
@@ -4330,6 +4381,7 @@ function parseProofpoint(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseOracleAudit(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // Oracle alert.log record: '<ISO ts>\nORA-00600: internal error code, ...'
   const ora = line.match(/\b(ORA-\d{4,5}):\s*([^\n]*)/);
   if (ora && !/ACTION\s*:\s*\[|SESSIONID/.test(line)) {
@@ -4378,6 +4430,7 @@ function parseOracleAudit(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseMSSQLAudit(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // 'AUDIT_' alone matches Oracle (AUDIT_TRAIL) and PG (pgaudit AUDIT:),
   // so require a MSSQL-distinctive cue. 'Login failed' is MSSQL-specific
   // wording; action_id is the MSSQL audit column; explicit sqlserver /
@@ -4474,6 +4527,7 @@ function parseMongoDB(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseNetFlow(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // nfdump default: Date flow start Duration Proto Src:Port -> Dst:Port Packets Bytes
   let m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}[\.\d]*)\s+(\S+)\s+(TCP|UDP|ICMP|GRE|ESP)\s+(\S+)\s+->\s+(\S+)\s+(\d+)\s+(\d+)/i);
   if (m) {
@@ -4541,6 +4595,7 @@ const SYSMON_EVENTS: Record<string, { category: string; level: "error" | "warn" 
 };
 
 function parseSysmon(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // Sysmon arrives in two shapes:
   //  1. Native XML export — `<Data Name="Image">C:\path\binary.exe</Data>`
   //  2. Plain-text WEF/EVTX export — `Process Create: ... Image: C:\path\binary.exe`
@@ -4774,6 +4829,7 @@ function parseAWSWAF(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseS3AccessLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // bucket_owner bucket [date] remote_ip requester request_id operation key ...
   const m = line.match(/^(\S+)\s+(\S+)\s+\[([^\]]+)\]\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+("[^"]*")\s+(\d+)/);
   if (!m) return null;
@@ -4835,6 +4891,7 @@ function parseGoogleWorkspace(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseMeraki(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // Meraki syslog: requires either Meraki-specific event keywords or meraki hostname + type= KV
   const hasMerakiKeywords = /\bflows\b|\burls\b|\bids-alerts\b|\bsecurity_event\b|\bair_marshal\b/i.test(line);
   const hasMerakiDevice = /\bmeraki\b|\bMX\d+|\bMS\d+|\bMR\d+/i.test(line);
@@ -4897,6 +4954,7 @@ function parseUniFi(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseCitrixADC(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/APPFW|SSLVPN|AAATM|\bAAA\b|TCP|HTTP|ROUTING|EVENT|UI|API|SNMP/.test(line)
       || !/NetScaler|Citrix|ns\d|\d+-PPE-\d+/i.test(line)) return null;
   const module = line.match(/\b(APPFW|SSLVPN|AAATM|AAA|TCP|HTTP|ROUTING|EVENT|UI|API)\b/)?.[1];
@@ -4924,6 +4982,7 @@ function parseCitrixADC(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseRADIUS(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/radius|RADIUS|Auth-Type|Acct-Status|Access-Accept|Access-Reject|NAS-IP|Calling-Station/i.test(line)) return null;
   const isReject = /Access-Reject|Login incorrect|Auth-Type.*Reject|failed/i.test(line);
   const isAccept = /Access-Accept|Login OK|Authentication succeeded|Passed-Authentication/i.test(line);
@@ -4948,6 +5007,7 @@ function parseRADIUS(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseOpenVPN(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // Match either the explicit "openvpn" tag or OpenVPN's distinctive on-wire
   // log syntax: "TLS: Initial packet from [AF_INET]ip:port", "MULTI:" client
   // events, "VERIFY OK/ERROR" CN events, "AUTH_FAILED" username errors, or
@@ -4983,6 +5043,7 @@ function parseOpenVPN(line: string): NormalizedLog | null {
 }
 
 function parseWireGuard(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/wireguard|wg\d/i.test(line)) return null;
   return {
     timestamp: new Date(), source: "wireguard",
@@ -4997,6 +5058,7 @@ function parseWireGuard(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseModSecurity(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/ModSecurity|modsec|SecRule/i.test(line) && !/\[id "?\d+"\]/.test(line)) return null;
   const ruleId = line.match(/\[id\s+"?(\d+)"?\]/)?.[1];
   const severity = line.match(/\[severity\s+"?(\w+)"?\]/)?.[1];
@@ -5068,6 +5130,7 @@ function parseAkamai(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseVMware(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/vmware|vpxd|hostd|vmkernel|vobd|fdm|esxi|vcenter/i.test(line)) return null;
   return {
     timestamp: new Date(), source: "vmware",
@@ -5083,6 +5146,7 @@ function parseVMware(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseNginxError(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // 2026/03/20 08:15:22 [error] 1234#0: *5678 message, client: 10.0.0.1, server: ..., request: "..."
   const m = line.match(/^(\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2})\s+\[(\w+)\]\s+\d+#\d+:\s+\*?\d*\s*(.*)/);
   if (!m) return null;
@@ -5102,6 +5166,7 @@ function parseNginxError(line: string): NormalizedLog | null {
 // Frequently the first hit on a probe ('AH01617: authentication failure …').
 // ══════════════════════════════════════════════════════════════════════════════
 function parseApacheError(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/^\[(\w{3}\s+\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+\d{4})\]\s+\[(?:[\w.]+:)?(\w+)\]\s+\[pid\s+(\d+)(?::tid\s+\d+)?\](?:\s+\[client\s+(\S+?)\])?\s+(.*)/);
   if (!m) return null;
   const ts = m[1];
@@ -5135,6 +5200,7 @@ function parseApacheError(line: string): NormalizedLog | null {
 // Classic LB omits the leading <type> token; ALB includes 'http'/'https'/'h2'.
 // ══════════════════════════════════════════════════════════════════════════════
 function parseAwsELBAccess(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // Look for the distinctive "<ip>:<port> <ip>:<port>" client/target pair
   // followed by three latency floats and two status codes.
   const m = line.match(/(?:^|\s)(\d{1,3}(?:\.\d{1,3}){3}):(\d+)\s+(\d{1,3}(?:\.\d{1,3}){3}|-):(\d+|-)\s+([\d.\-]+)\s+([\d.\-]+)\s+([\d.\-]+)\s+(\d{3}|-)\s+(\d{3}|-)\s+\d+\s+\d+\s+"([A-Z]+)\s+(\S+)\s+\S+"/);
@@ -5169,6 +5235,7 @@ function parseAwsELBAccess(line: string): NormalizedLog | null {
 //   2024-01-01 10:00:00.123456+0000  hostname  process[pid]  <level>  message
 // ══════════════════════════════════════════════════════════════════════════════
 function parseMacOsUnifiedLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+[+-]\d{4})\s+(\S+)\s+(\S+)\s+<(\w+)>\s+(.*)/);
   if (!m) {
     // Fallback: simpler format without level tag
@@ -5334,6 +5401,7 @@ function parseESET(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSymantecEP(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/Symantec|sep\b|SEPM|SymantecServer/i.test(line) && !/Risk\s+name|Security Risk Found|Virus Found/i.test(line)) return null;
   return {
     timestamp: new Date(), source: "symantec-ep",
@@ -5404,6 +5472,7 @@ function parseSophosCentral(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseCyberArk(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/CyberArk|Vault|PrivateArk|PVWA|PSM|CPM/i.test(line)) return null;
   return {
     timestamp: new Date(), source: "cyberark",
@@ -5498,6 +5567,7 @@ function parseMimecast(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseBarracuda(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/barracuda|bsf|RECV|SCAN|SEND|QUEUE/i.test(line) || !line.includes("@")) return null;
   return {
     timestamp: new Date(), source: "barracuda",
@@ -5516,6 +5586,7 @@ function parseBarracuda(line: string): NormalizedLog | null {
 //    Key-value syslog: product= action= src= dst= orig=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCheckPoint(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/product=|cp_mgmt|FW-\d+/i.test(line) || !/src=|dst=|orig=/i.test(line)) return null;
   const kv: Record<string, string> = {};
   const re = /(\w+)="([^"]*?)"|(\w+)=(\S+)/g;
@@ -5558,6 +5629,7 @@ function parseCheckPoint(line: string): NormalizedLog | null {
 //    <ts> <host> fail2ban.actions[pid]: NOTICE  [jail] Ban/Unban <ip>
 // ══════════════════════════════════════════════════════════════════════════════
 function parseFail2ban(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/fail2ban\.\w+\[?\d*\]?:\s+\w+\s+\[(\S+)\]\s+(Ban|Unban|Found|Restore\s+Ban)\s+(\S+)/i);
   if (!m) return null;
   return {
@@ -5578,6 +5650,7 @@ function parseFail2ban(line: string): NormalizedLog | null {
 //    <ts> <host> postfix/<daemon>[pid]: <queueid>: message
 // ══════════════════════════════════════════════════════════════════════════════
 function parsePostfix(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/postfix\/(smtpd|smtp|cleanup|qmgr|bounce|local|pipe|virtual|lmtp)\[\d+\]:\s+(.+)/i);
   if (!m) return null;
   const daemon = m[1], msg = m[2];
@@ -5604,6 +5677,7 @@ function parsePostfix(line: string): NormalizedLog | null {
 //    relay=[ip], reject=550 5.7.1 ... / from=<...>, size=..., relay=host [ip]
 // ══════════════════════════════════════════════════════════════════════════════
 function parseSendmail(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/\b(?:sendmail|sm-mta)\[\d+\]:\s+(.+)/i);
   if (!m) return null;
   const msg = m[1];
@@ -5630,6 +5704,7 @@ function parseSendmail(line: string): NormalizedLog | null {
 //    Syslog: primaryUsername= realm= roles= remoteAddr=
 // ══════════════════════════════════════════════════════════════════════════════
 function parsePulseSecure(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/PulseSecure|ivanti|pulse_secure|Pulse\s+Secure|primaryUsername=|AUT\d{8}/i.test(line)) return null;
   const kv: Record<string, string> = {};
   const re = /(\w+)="([^"]*)"|(\w+)=(\S+)/g;
@@ -5662,6 +5737,7 @@ function parsePulseSecure(line: string): NormalizedLog | null {
 //    %FTD-2-430001: Intrusion Event: SourceIP=... DestinationIP=... Message=...
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCiscoFTD(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/%FTD-(\d)-(\d+):\s*(.*)/i);
   if (!m) return null;
   const msg = m[3];
@@ -5697,6 +5773,7 @@ function parseCiscoFTD(line: string): NormalizedLog | null {
 //    <ts> hostname CISE_Passed_Authentications  SEVERITY MSGID Message=... User=... Protocol=...
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCiscoISE(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/CISE_|Cisco ISE|cise-/i.test(line)) return null;
   const kv: Record<string, string> = {};
   const re = /(\w+)=([^,;\s]+)/g;
@@ -5724,6 +5801,7 @@ function parseCiscoISE(line: string): NormalizedLog | null {
 //    Type=TRAFFIC Src-IP= Src-Port= Dst-IP= Dst-Port= Action= Service= Application=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseBarracudaNGFW(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const isCloudGen = /box_Firewall_Activity/i.test(line);
   if (!isCloudGen && (!/Type=(TRAFFIC|ALERT|AUDIT|VPN|IPS|URL)/i.test(line) || !/Src-IP=|SrcIP=/i.test(line))) return null;
   const kv: Record<string, string> = {};
@@ -5762,6 +5840,7 @@ function parseBarracudaNGFW(line: string): NormalizedLog | null {
 //    %%01VSYS/SEVERITY/MSG_ID(tag): Src:IP/Port -> Dst:IP/Port Protocol=TCP action=deny
 // ══════════════════════════════════════════════════════════════════════════════
 function parseHuaweiUSG(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/%%\d+\w+\/\d+\/|Huawei|HUSRG|USG\d/i.test(line)) return null;
   const ips = extractIPs(line);
   const action = /deny|block|drop/i.test(line) ? "blocked" : /permit|allow|pass/i.test(line) ? "allowed" : undefined;
@@ -5790,6 +5869,7 @@ function parseHuaweiUSG(line: string): NormalizedLog | null {
 //    action=DROP protocol=TCP src_ip= src_port= dst_ip= dst_port= policy=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseForcepoint(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // A vendor token is REQUIRED. The old gate also claimed on bare
   // `action=(DROP|ALLOW|DISCARD|REFUSE)` — but `action=ALLOW src_ip=… dst_ip=…`
   // is a generic firewall kv shape shared by many vendors, so this parser
@@ -5824,6 +5904,7 @@ function parseForcepoint(line: string): NormalizedLog | null {
 //    devid=iSG type=traffic src= srcport= dst= dstport= proto= action=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseHillstone(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/hillstone|iSG\d|StoneOS|\bSGA:/i.test(line)
       || (!/src=\S+.*dst=/i.test(line) && !/src-ip=\S+.*dst-ip=/i.test(line))) return null;
   const kv: Record<string, string> = {};
@@ -5861,6 +5942,7 @@ function parseHillstone(line: string): NormalizedLog | null {
 //    date= time= action=Auth.Success username= src_ip= nas_ip= request_policy=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseArubaClearPass(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/aruba|clearpass|ArubaOS|HPE.*NAC|HPE.*ClearPass/i.test(line)) return null;
   const kv: Record<string, string> = {};
   const re = /(\w+)=([^\s,;]+)/g;
@@ -5887,6 +5969,7 @@ function parseArubaClearPass(line: string): NormalizedLog | null {
 //    date time s-ip cs-method cs-uri-stem cs-uri-query s-port cs-username c-ip ... sc-status
 // ══════════════════════════════════════════════════════════════════════════════
 function parseIIS(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (line.startsWith("#")) return null; // IIS comment/header lines
   // W3C fields (default ordering, s-sitename omitted by the operator):
   //   date time s-ip cs-method cs-uri-stem cs-uri-query s-port cs-username c-ip cs(User-Agent) sc-status sc-substatus sc-win32-status time-taken
@@ -5948,6 +6031,7 @@ function parseIIS(line: string): NormalizedLog | null {
 //    <date> <level> [<thread>] <logger>: <message>
 // ══════════════════════════════════════════════════════════════════════════════
 function parseTomcat(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/^(\d{2}-\w+-\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+)\s+(SEVERE|WARNING|INFO|FINE|CONFIG)\s+\[([^\]]+)\]\s+(\S+):\s+(.*)/);
   if (!m) return null;
   return {
@@ -5971,6 +6055,7 @@ function parseTomcat(line: string): NormalizedLog | null {
 // Previously fell through to raw.
 // ══════════════════════════════════════════════════════════════════════════════
 function parseSpringBoot(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+)\s+(ERROR|WARN|INFO|DEBUG|TRACE)\s+(\d+)\s+---\s+\[([^\]]+)\]\s+([\w.$]+)\s*:\s+(.*)/);
   if (!m) return null;
   return {
@@ -5991,6 +6076,7 @@ function parseSpringBoot(line: string): NormalizedLog | null {
 //    'YYYY-MM-DD HH:MM:SS.fff [LEVEL] [ip:port-N#vhost] message'
 // ══════════════════════════════════════════════════════════════════════════════
 function parseLiteSpeedError(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+)\s+\[(ERROR|WARN|NOTICE|INFO|DEBUG)\]\s+\[([^\]]+)\]\s+(.*)/);
   if (!m) return null;
   const connM = m[3].match(/^(\d{1,3}(?:\.\d{1,3}){3}):(\d+)/);
@@ -6013,6 +6099,7 @@ function parseLiteSpeedError(line: string): NormalizedLog | null {
 //    '[YYYY-MM-DDTHH:MM:SS,mmm][LEVEL ][logger] [node-name] message'
 // ══════════════════════════════════════════════════════════════════════════════
 function parseElasticsearchLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/^\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}),(\d+)\]\[\s*(INFO|WARN|ERROR|DEBUG|TRACE|FATAL)\s*\]\[([^\]]+)\]\s*(?:\[([^\]]+)\]\s*)?(.*)/);
   if (!m) return null;
   const logger = m[4].trim();
@@ -6036,6 +6123,7 @@ function parseElasticsearchLog(line: string): NormalizedLog | null {
 //     "<user>" "<block-reason|- >"'
 // ══════════════════════════════════════════════════════════════════════════════
 function parseMcAfeeWebGateway(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/^\[(\d{2}\/\w{3}\/\d{4}:\d{2}:\d{2}:\d{2}\s+[+-]\d{4})\]\s+(\d{1,3}(?:\.\d{1,3}){3})\s+(\d{3})\s+"([A-Z]+)\s+(\S+)[^"]*"\s*(.*)/);
   if (!m) return null;
   const [, ts, clientIp, statusStr, method, url, rest] = m;
@@ -6071,6 +6159,7 @@ function parseMcAfeeWebGateway(line: string): NormalizedLog | null {
 //           "destination ip","content type","verdict","url",...
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCiscoUmbrellaCSV(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/^"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}","/.test(line)) return null;
   const fields = line.replace(/^"|"\s*$/g, "").split(/","/);
   if (fields.length < 8) return null;
@@ -6106,6 +6195,7 @@ function parseCiscoUmbrellaCSV(line: string): NormalizedLog | null {
 //    RSA_ACE_SERVER SYSTEM_AUTH_ATTEMPT user= node= status= server-node=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseRSASecurID(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/RSA.{0,20}(SecurID|ACE|Authentication Manager|AM)|SECURID/i.test(line)) return null;
   const kv: Record<string, string> = {};
   const re = /(\S+)=([^\s,;]+)/g;
@@ -6132,6 +6222,7 @@ function parseRSASecurID(line: string): NormalizedLog | null {
 //    action=SESSION_START user= target= protocol= client_ip= duration=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseBeyondTrust(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/BeyondTrust|beyondtrust|BT-PAM|PasswordSafe|Privilege\s+Management/i.test(line)) return null;
   const kv: Record<string, string> = {};
   const re = /(\w+)=([^\s,;"]+)/g;
@@ -6158,6 +6249,7 @@ function parseBeyondTrust(line: string): NormalizedLog | null {
 //    Action="SECRET - VIEW" ItemId= ItemName= UserId= UserName= IPAddress=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseDelinea(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/SecretServer|Delinea|Thycotic|Secret\s+Server/i.test(line) && !/Action="SECRET/i.test(line)) return null;
   const kv: Record<string, string> = {};
   const re = /(\w+)="([^"]*)"|(\w+)=(\S+)/g;
@@ -6183,6 +6275,7 @@ function parseDelinea(line: string): NormalizedLog | null {
 //    <ts> [LEVEL] <logger>: message
 // ══════════════════════════════════════════════════════════════════════════════
 function parseJenkins(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/hudson\.|jenkins\.|Jenkins/i.test(line)) return null;
   const m = line.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}[.,]\d+[+\-\d:Z]*)\s+\[(\w+)\]\s+([\w.$]+):\s+(.*)/);
   const msg = m ? m[4] : line;
@@ -6206,6 +6299,7 @@ function parseJenkins(line: string): NormalizedLog | null {
 //    Mon Mar 15 12:00:00 2023 Info: MID 123 ICID 456 From: <sender@example.com>
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCiscoESA(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bMID\s+\d+\b|\bICID\s+\d+\b|ironport|esa/i.test(line)) return null;
   const isThreat = /threat|virus|spam|graymail|outbreak|block|quarantine|reject/i.test(line);
   const emailM = line.match(/(?:From|To):\s*<?([^\s>]+@[^\s>]+)>?/i);
@@ -6274,6 +6368,7 @@ function _isMsgtrkRow(line: string): boolean {
 }
 
 function parseExchange(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (line.startsWith("#")) return null;
   // CSV: date,time,session-id,seq,local,remote,event,data,context
   const parts = line.split(",");
@@ -6358,6 +6453,7 @@ function parseExchange(line: string): NormalizedLog | null {
 //    2023-03-15 12:00:00 <msgid> => recipient@example.com ...
 // ══════════════════════════════════════════════════════════════════════════════
 function parseExim(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // Standard transaction line: "<ISO TS> <msg-id> <direction> <rest>"
   const m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(<=|=>|==|[*]{2}|@@)\s+(.*)/);
   if (m) {
@@ -6410,6 +6506,7 @@ function parseExim(line: string): NormalizedLog | null {
 //    <ts> dovecot: imap-login: Login: user=<u>, method=PLAIN, rip=x, lip=y
 // ══════════════════════════════════════════════════════════════════════════════
 function parseDovecot(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/dovecot:/i.test(line)) return null;
   const isFailure = /Aborted login|auth failed|no auth|disconnected/i.test(line);
   const userM = line.match(/user=<?([^\s,>]+)/i);
@@ -6435,6 +6532,7 @@ function parseDovecot(line: string): NormalizedLog | null {
 //    Syslog/Event: requestMethod, upn, clientIP, authType, result
 // ══════════════════════════════════════════════════════════════════════════════
 function parseADFS(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/ADFS|AD\s*FS|federation|adfs/i.test(line)) return null;
   const kv: Record<string, string> = {};
   const re = /(\w+)=([^\s,;]+)/g;
@@ -6461,6 +6559,7 @@ function parseADFS(line: string): NormalizedLog | null {
 //    %FEATURE-SEVERITY-MSGTYPE: message (same syntax as IOS, different products)
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCiscoNXOS(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/%(\w+)-(\d)-([\w_]+):\s*(.*)/);
   if (!m) return null;
   // Distinguish NX-OS by common module names
@@ -6484,6 +6583,7 @@ function parseCiscoNXOS(line: string): NormalizedLog | null {
 //    Mar 15 12:00:00 switch <module>: %CATEGORY-LEVEL-MSGTYPE: message
 // ══════════════════════════════════════════════════════════════════════════════
 function parseAristaEOS(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bArista\b|EOS|%SEC-|%BGP-|%OSPF-|%MLAG-|%VXLAN-|%ZTP-/i.test(line)) return null;
   const m = line.match(/%(\w+)-(\d+)-(\w+):\s*(.*)/);
   const msg = m ? m[4] : line;
@@ -6507,6 +6607,7 @@ function parseAristaEOS(line: string): NormalizedLog | null {
 //    Key-value: msg= src= dst= attack_type= action=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseA10Networks(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/A10|aXAPI|Thunder|TPS/i.test(line) || !/attack_type=|vip=|virtual_server=/i.test(line)) return null;
   const kv: Record<string, string> = {};
   const re = /(\w+)="([^"]*)"|(\w+)=([^\s]+)/g;
@@ -6534,6 +6635,7 @@ function parseA10Networks(line: string): NormalizedLog | null {
 //    [timestamp] HOST ALERT: host;state;statetype;attempt;output
 // ══════════════════════════════════════════════════════════════════════════════
 function parseNagios(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/\[(\d+)\]\s+(SERVICE|HOST)\s+ALERT:\s+(.*)/i);
   if (!m) return null;
   const parts = m[3].split(";");
@@ -6561,6 +6663,7 @@ function parseNagios(line: string): NormalizedLog | null {
 //    Problem: <host> <trigger_name> <description>
 // ══════════════════════════════════════════════════════════════════════════════
 function parseZabbix(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/zabbix|Zabbix/i.test(line) && !/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+(Problem|Recovery|Resolved|Trigger)/i.test(line)) return null;
   const isProblem = /problem|trigger|alert/i.test(line);
   const hostM = line.match(/host[:\s]+(\S+)/i) || line.match(/\[(\S+)\]/);
@@ -6583,6 +6686,7 @@ function parseZabbix(line: string): NormalizedLog | null {
 //    levels: . (debug), - (verbose), * (notice), # (warning)
 // ══════════════════════════════════════════════════════════════════════════════
 function parseRedis(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/^(\d+):([MCSX])\s+(\d{2}\s+\w+\s+\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+)\s+([.*#\-])\s+(.*)/);
   if (!m) return null;
   const lvlChar = m[4];
@@ -6603,6 +6707,7 @@ function parseRedis(line: string): NormalizedLog | null {
 //    LEVEL  [thread] YYYY-MM-DD HH:MM:SS,ms  logger.java:line - message
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCassandra(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/^(ERROR|WARN|INFO|DEBUG)\s+\[([^\]]+)\]\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+)\s+\S+\.java:\d+\s+-\s+(.*)/);
   if (!m) return null;
   return {
@@ -6622,6 +6727,7 @@ function parseCassandra(line: string): NormalizedLog | null {
 //    YYYY-MM-DD-HH.MM.SS.UUUUUU+TZ  instance/pid  LEVEL: category ... MSG=...
 // ══════════════════════════════════════════════════════════════════════════════
 function parseDB2(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/^\d{4}-\d{2}-\d{2}-\d{2}\.\d{2}\.\d{2}/.test(line) && !/DB2|db2diag|SQLCODE/i.test(line)) return null;
   const m = line.match(/^(\d{4}-\d{2}-\d{2}-\d{2}\.\d{2}\.\d{2}\.\d+[+\-\d]*)\s+(.+)/);
   const isError = /Error|SEVERE|CRITICAL|SQLCODE\s+-/i.test(line);
@@ -6641,6 +6747,7 @@ function parseDB2(line: string): NormalizedLog | null {
 //    date time [LEVEL] request_thread ip user action /repo:artifact status bytes
 // ══════════════════════════════════════════════════════════════════════════════
 function parseArtifactory(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/ACCEPTED\s+(DOWNLOAD|UPLOAD|DEPLOY)|\bDEPLOY\b.*libs-|REQUEST\s+DENIED|artifactory/i.test(line)) return null;
   const m = line.match(/(ACCEPTED\s+\w+|REQUEST\s+DENIED|DEPLOY|DOWNLOAD|UPLOAD)/i);
   const action = m ? m[1].toLowerCase().trim() : "access";
@@ -6669,6 +6776,7 @@ function parseArtifactory(line: string): NormalizedLog | null {
 //    [YYYY-MM-DD HH:MM:SS,ms] LEVEL logger (component): message
 // ══════════════════════════════════════════════════════════════════════════════
 function parseKafka(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // Two real-world shapes:
   //   A.  "[<ts>] LEVEL <logger> (thread-name): message"  (older log4j)
   //   B.  "[<ts>] LEVEL [thread-name] message (<logger>)"  (Confluent)
@@ -6700,6 +6808,7 @@ function parseKafka(line: string): NormalizedLog | null {
 //    YYYY-MM-DD HH:MM:SS.ms+TZ [level] <pid.nnn.nnn> message
 // ══════════════════════════════════════════════════════════════════════════════
 function parseRabbitMQ(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+[+\-\d:Z]*)\s+\[(warn|info|error|debug|crit)\]\s+<[^>]+>\s+(.*)/i);
   if (!m) return null;
   return {
@@ -6720,6 +6829,7 @@ function parseRabbitMQ(line: string): NormalizedLog | null {
 //    [date] "METHOD URI PROTO" STATUS - RBYTES SBYTES DURATION FLAGS "REFERER" "UA" "REQ-ID" "UPSTREAM" "UPSTREAM-HOST"
 // ══════════════════════════════════════════════════════════════════════════════
 function parseEnvoy(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/^\[(\d{4}-\d{2}-\d{2}T[\d:.]+Z)\]\s+"(\w+)\s+(\S+)\s+HTTP\/[\d.]+"?\s+(\d+)\s+\S+\s+\d+\s+\d+\s+\d+\s+/);
   if (!m) return null;
   const status = parseInt(m[4]);
@@ -6741,6 +6851,7 @@ function parseEnvoy(line: string): NormalizedLog | null {
 //   YYYY-MM-DD HH:MM:SS,ms INFO  [org.keycloak.events] ... type=LOGIN realm=... user=... ipAddress=...
 // ══════════════════════════════════════════════════════════════════════════════
 function parseKeycloak(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/keycloak|rhsso|org\.keycloak/i.test(line)) return null;
   const ts = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})/);
   const type = line.match(/type=(\S+)/)?.[1];
@@ -6767,6 +6878,7 @@ function parseKeycloak(line: string): NormalizedLog | null {
 //   HH:MM:SS,ms LEVEL  [logger.class] (thread) message
 // ══════════════════════════════════════════════════════════════════════════════
 function parseJBoss(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/jboss|wildfly|undertow|JBoss|WildFly|EAP/i.test(line)) return null;
   const m = line.match(/(\d{2}:\d{2}:\d{2},\d+)\s+(ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\s+\[([^\]]+)\]\s+\(([^)]*)\)\s+(.*)/);
   if (!m) return null;
@@ -6786,6 +6898,7 @@ function parseJBoss(line: string): NormalizedLog | null {
 //   ####<date> <level> <subsystem> <machine> <server> <thread> ... <msg>
 // ══════════════════════════════════════════════════════════════════════════════
 function parseWebLogic(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.startsWith("####")) return null;
   if (!/weblogic|WebLogic|WL-/i.test(line)) return null;
   const parts = line.split("><").map(p => p.replace(/[<>]/g, "").trim());
@@ -6811,6 +6924,7 @@ function parseWebLogic(line: string): NormalizedLog | null {
 //   [DD/Mon/YYYY HH:MM:SS:ms ZZZ] pid tid level class msg
 // ══════════════════════════════════════════════════════════════════════════════
 function parseWebSphere(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/websphere|WebSphere|IBM WAS|com\.ibm\.ws/i.test(line)) return null;
   const m = line.match(/\[(\d{2}\/\w+\/\d{4}\s+\d{2}:\d{2}:\d{2}:\d+\s+\S+)\]\s+\S+\s+\S+\s+(A|E|W|I|F)\s+\S+\s+(.*)/);
   if (!m) return null;
@@ -6831,6 +6945,7 @@ function parseWebSphere(line: string): NormalizedLog | null {
 //   Syslog: hostname tripwire[pid]: Integrity Check: file=/path policy=... status=modified|added|removed
 // ══════════════════════════════════════════════════════════════════════════════
 function parseTripwire(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/tripwire|aide|AIDE/i.test(line)) return null;
   if (!/integrity|modified|added|removed|violation/i.test(line)) return null;
   const file = line.match(/file[=:\s]+([/\\]\S+)/i)?.[1];
@@ -6852,6 +6967,7 @@ function parseTripwire(line: string): NormalizedLog | null {
 //   openvas: host=x.x.x.x  port=NN  severity=N  name=...  category=...
 // ══════════════════════════════════════════════════════════════════════════════
 function parseOpenVAS(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/openvas|greenbone|gvmd|gvm-/i.test(line)) return null;
   const host = line.match(/host[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
   const severity = parseFloat(line.match(/severity[=:\s]+([\d.]+)/i)?.[1] || "0");
@@ -6873,6 +6989,7 @@ function parseOpenVAS(line: string): NormalizedLog | null {
 //   <PRI>date time: <process>: <level>: <message>
 // ══════════════════════════════════════════════════════════════════════════════
 function parseExtremeXOS(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/extreme|ExtremeXOS|EXOS|Summit|BlackDiamond/i.test(line)) return null;
   if (!/\b(CRIT|ERROR|WARN|INFO|DEBUG)\b/i.test(line) && !/\b(Slot|Port|Link|AAA|Security)\b/i.test(line)) return null;
   const m = line.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}|\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2})/);
@@ -6895,6 +7012,7 @@ function parseExtremeXOS(line: string): NormalizedLog | null {
 //   <PRI>hostname Brocade: syslog message
 // ══════════════════════════════════════════════════════════════════════════════
 function parseRuckusBrocade(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/ruckus|brocade|Brocade|Ruckus|ICX\s*\d|FastIron|TurboIron/i.test(line)) return null;
   const m = line.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}|\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2})/);
   const src = line.match(/src[=\s]+([0-9.]+)/i)?.[1];
@@ -6915,6 +7033,7 @@ function parseRuckusBrocade(line: string): NormalizedLog | null {
 //   [PRTG] date Sensor "name" on device "host" status: Down/Up/Warning
 // ══════════════════════════════════════════════════════════════════════════════
 function parsePRTG(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bPRTG\b/i.test(line)) return null;
   const sensor = line.match(/[Ss]ensor\s+"([^"]+)"/)?.[1];
   const device = line.match(/(?:device|host)\s+"([^"]+)"/i)?.[1];
@@ -6936,6 +7055,7 @@ function parsePRTG(line: string): NormalizedLog | null {
 //   Syslog: ManageEngine|ADAudit|PAM360 with user= action= event_type=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseManageEngine(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/manageengine|ManageEngine|ADAudit|PAM360|EventLog\s*Analyzer|OpManager|ServiceDesk/i.test(line)) return null;
   const user = line.match(/user[=:\s]+"?([^"\s,]+)"?/i)?.[1];
   const action = line.match(/action[=:\s]+"?([^"\s,]+)"?/i)?.[1];
@@ -6962,6 +7082,7 @@ function parseManageEngine(line: string): NormalizedLog | null {
 //   Java log: HH:MM:SS.ms thread amInfo  ... "ipAddress":"..." "userId":"..."
 // ══════════════════════════════════════════════════════════════════════════════
 function parseForgeRock(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/forgerock|ForgeRock|openam|openidm|opendj|am\.audit|idm\.audit/i.test(line)) return null;
   const ts = line.match(/(\d{2}:\d{2}:\d{2}\.\d+)/)?.[1];
   const level = line.match(/\b(ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\b/i)?.[1] || "info";
@@ -6988,6 +7109,7 @@ function parseForgeRock(line: string): NormalizedLog | null {
 //   Java log: HH:MM:SS,ms - edu.internet2.middleware.shibboleth.idp... message
 // ══════════════════════════════════════════════════════════════════════════════
 function parseShibboleth(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/shibboleth|edu\.internet2\.middleware|Shibboleth/i.test(line)) return null;
   const m = line.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+)\s+-\s+(ERROR|WARN(?:ING)?|INFO|DEBUG)\s+/i);
   const principal = line.match(/principal[=:\s]+'?([^',\s]+)/i)?.[1];
@@ -7014,6 +7136,7 @@ function parseShibboleth(line: string): NormalizedLog | null {
 //   Syslog from RouterOS: <PRI>hostname firewall,info forward: in:eth0 out:eth1 src-mac=...
 // ══════════════════════════════════════════════════════════════════════════════
 function parseMikrotik(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/mikrotik|RouterOS|/i.test(line) && !/\b(forward|input|output):.*in:\S+.*out:\S+/i.test(line)) return null;
   if (!/\b(firewall|ipsec|l2tp|pppoe|dhcp|radius|hotspot|vpn|bridge|interface)\b/i.test(line)) return null;
   // RouterOS firewall log lines carry the flow inline:
@@ -7045,6 +7168,7 @@ function parseMikrotik(line: string): NormalizedLog | null {
 //   Severity int: 0 = info-ish in the OSD subsystem, higher = noisier.
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCeph(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // Need both a ts prefix and a ceph subsystem marker.
   const m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}[.\d]*)\s+\S+\s+\d+\s+(osd\.\d+|mon\.\d+|mds\.\S+|rgw\.\S+|client\.\S+)\b(.*)/);
   if (!m) return null;
@@ -7069,6 +7193,7 @@ function parseCeph(line: string): NormalizedLog | null {
 //   Subsystem is reverse-DNS-ish ('com.apple.security.authd').
 // ══════════════════════════════════════════════════════════════════════════════
 function parseMacosASL(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+[+\-]\d{4}\s+([\w.\-]+):\s+(.*)/);
   if (!m) return null;
   const subsystem = m[2];
@@ -7108,6 +7233,7 @@ function parseMacosASL(line: string): NormalizedLog | null {
 //   collector flattens them — our gate fires on the leading '** Alert '.
 // ══════════════════════════════════════════════════════════════════════════════
 function parseOSSECAlert(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // Wazuh archives / syslog-forwarded alert:
   //   '2026 Jun 30 12:10:22 (endpoint-42) 10.0.9.5->/var/log/auth.log
   //    Rule: 5710 (level 5) -> 'Attempt to login...' Src IP: 1.2.3.4 User: admin ...'
@@ -7160,6 +7286,7 @@ function parseOSSECAlert(line: string): NormalizedLog | null {
 //   The JSON-shaped access log is handled by parseTraefik in the JSON path.
 // ══════════════════════════════════════════════════════════════════════════════
 function parseTraefikText(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s+(TRC|DBG|INF|WRN|ERR|FTL|PNC)\s+(.*)/);
   if (!m) return null;
   const lvlTok = m[2];
@@ -7190,6 +7317,7 @@ function parseTraefikText(line: string): NormalizedLog | null {
 //   '2026-06-02T22:00:00Z 1 Killing pod default/nginx-abc Container nginx failed liveness probe'
 // ══════════════════════════════════════════════════════════════════════════════
 function parseK8sEvent(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const m = line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s+(\d+)\s+([A-Z][A-Za-z]+)\s+(\S+)\s+(.*)/);
   if (!m) return null;
   const reason = m[3];
@@ -7218,6 +7346,7 @@ function parseK8sEvent(line: string): NormalizedLog | null {
 // Worth pulling out for cost visibility + cold-start detection.
 // ══════════════════════════════════════════════════════════════════════════════
 function parseLambdaReport(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/^REPORT\s+RequestId:\s+/i.test(line)) return null;
   const reqId = line.match(/RequestId:\s+(\S+)/i)?.[1];
   const dur = line.match(/Duration:\s+([\d.]+)\s*ms/i)?.[1];
@@ -7242,6 +7371,7 @@ function parseLambdaReport(line: string): NormalizedLog | null {
 // Surfaces auth attempts + the specific error codes the gate uses to score.
 // ══════════════════════════════════════════════════════════════════════════════
 function parseKerberos(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(krb5kdc|kdc|KRB5|TGS_REQ|AS_REQ)\b/.test(line)) return null;
   const principal = line.match(/principal=(\S+?)(?:\s|$)/i)?.[1];
   const fromIp = line.match(/\bfrom\s+(\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:]+\])/i)?.[1] ?? extractIPs(line)[0];
@@ -7273,6 +7403,7 @@ function parseKerberos(line: string): NormalizedLog | null {
 }
 
 function parseArubaOS(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/aruba|ArubaOS|ProCurve|HP\s*ProCurve|Aruba-WC|AOS-CX/i.test(line)) return null;
   if (/clearpass/i.test(line)) return null; // handled by parseArubaClearPass
   const m = line.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}|\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2})/);
@@ -7296,6 +7427,7 @@ function parseArubaOS(line: string): NormalizedLog | null {
 //   Text: HH:MM:SS.xxxxxxxxx: Priority EVT_TYPE ... (proc.name=... k8s.pod.name=...)
 // ══════════════════════════════════════════════════════════════════════════════
 function parseFalcoText(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(Emergency|Alert|Critical|Error|Warning|Notice|Informational|Debug)\b/.test(line)) return null;
   if (!/proc\.name=|container\.name=|k8s\.pod\.name=|falco/i.test(line)) return null;
   const m = line.match(/(\d{2}:\d{2}:\d{2}\.\d+):\s+(Emergency|Alert|Critical|Error|Warning|Notice|Informational|Debug)\s+(.*)/);
@@ -7320,6 +7452,7 @@ function parseFalcoText(line: string): NormalizedLog | null {
 //   Syslog: date time host librenms: alert triggered/recovered for device ...
 // ══════════════════════════════════════════════════════════════════════════════
 function parseLibreNMS(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/librenms|observium|LibreNMS|Observium/i.test(line)) return null;
   const device = line.match(/device[=:\s]+"?([^"',\s]+)"?/i)?.[1];
   const rule = line.match(/rule[=:\s]+"?([^"]+)"?/i)?.[1];
@@ -7341,6 +7474,7 @@ function parseLibreNMS(line: string): NormalizedLog | null {
 //   Syslog/text: SAP/R3 with AUW|AUF prefix, user=, tcode=, client=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseSAP(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bSAP\b|R\/3|ABAP|BASIS|SapIDS/i.test(line)) return null;
   if (!/\b(AU[A-Z]|Logon|Logoff|Failed|RFC|transaction|tcode|SU01)\b/i.test(line)) return null;
   const user = line.match(/user[=:\s]+"?([^"',\s]+)"?/i)?.[1];
@@ -7366,6 +7500,7 @@ function parseSAP(line: string): NormalizedLog | null {
 //   Syslog: hostname zyxel_fw: srcIp=x.x.x.x dstIp=y.y.y.y action=accept|block ...
 // ══════════════════════════════════════════════════════════════════════════════
 function parseZyxel(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/zyxel|ZyWALL|USG|ATP\d+|zyxel_fw/i.test(line)) return null;
   const srcIp = line.match(/srcIp[=:\s]+([0-9a-fA-F.:]+)/i)?.[1] || line.match(/src[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
   const dstIp = line.match(/dstIp[=:\s]+([0-9a-fA-F.:]+)/i)?.[1] || line.match(/dst[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
@@ -7395,6 +7530,7 @@ function parseZyxel(line: string): NormalizedLog | null {
 //   Or pure text: teleport: user=alice login=root addr=1.2.3.4 event=...
 // ══════════════════════════════════════════════════════════════════════════════
 function parseTeleport(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/teleport|gravitational/i.test(line)) return null;
   const user = line.match(/user[=:\s]+"?([^"',\s]+)/i)?.[1];
   const event = line.match(/event[=:\s]+"?([^"',\s]+)/i)?.[1];
@@ -7421,6 +7557,7 @@ function parseTeleport(line: string): NormalizedLog | null {
 //   or: [I YYYYMMDD time pid osquery.scheduler] Executing scheduled query ...
 // ══════════════════════════════════════════════════════════════════════════════
 function parseOsqueryText(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/osquery|osqueryd|osqueryi/i.test(line)) return null;
   const query = line.match(/(?:query|Executing scheduled query)[=:\s]+"?([^"',\n]+)/i)?.[1];
   const pid = line.match(/pid[=:\s]+(\d+)/i)?.[1];
@@ -7441,6 +7578,7 @@ function parseOsqueryText(line: string): NormalizedLog | null {
 //   Syslog text: usm|alienvault: event_type=... source=... risk=N message=...
 // ══════════════════════════════════════════════════════════════════════════════
 function parseAlienVault(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/alienvault|AlienVault|OSSIM|USM\s*Anywhere|at&t\s*usm/i.test(line)) return null;
   const risk = parseInt(line.match(/risk[=:\s]+(\d+)/i)?.[1] || "0");
   const evType = line.match(/event_type[=:\s]+"?([^"',\s]+)/i)?.[1];
@@ -7464,6 +7602,7 @@ function parseAlienVault(line: string): NormalizedLog | null {
 //   Java log: YYYY-MM-DD HH:MM:SS,ms | INFO | ... | org.apache.activemq...
 // ══════════════════════════════════════════════════════════════════════════════
 function parseActiveMQ(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/activemq|ActiveMQ|org\.apache\.activemq/i.test(line)) return null;
   const m = line.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+)\s*\|\s*(ERROR|WARN(?:ING)?|INFO|DEBUG)\s*\|\s*(.+)/i);
   if (!m) return null;
@@ -7483,6 +7622,7 @@ function parseActiveMQ(line: string): NormalizedLog | null {
 //   Log: date level[component] Job NNN|workflow|user: message
 // ══════════════════════════════════════════════════════════════════════════════
 function parseAnsibleTower(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/ansible.?tower|awx|AnsibleTower|AWX/i.test(line)) return null;
   const job = line.match(/\bJob[_\s]+(\d+)/i)?.[1];
   const user = line.match(/\buser[=:\s]+"?([^"',\s]+)/i)?.[1];
@@ -7504,6 +7644,7 @@ function parseAnsibleTower(line: string): NormalizedLog | null {
 //   JSON access log from nginx-ingress with "ingress" or "namespace" fields
 // ══════════════════════════════════════════════════════════════════════════════
 function parseNginxIngress(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/nginx.ingress|ingress.nginx|kubernetes.io\/ingress/i.test(line)) return null;
   if (!/\[nginx\]|nginx_ingress|ingress_nginx/i.test(line)) return null;
   const m = line.match(/^(\S+)\s+-\s+(\S+)\s+\[([^\]]+)\]\s+"(\S+)\s+(\S+)\s+\S+"\s+(\d+)\s+(\d+)/);
@@ -7530,6 +7671,7 @@ function parseNginxIngress(line: string): NormalizedLog | null {
 //   CSV syslog same as PAN-OS but with serial number and vsys in different positions
 // ══════════════════════════════════════════════════════════════════════════════
 function parsePanorama(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/PANORAMA|Panorama/i.test(line)) return null;
   if (!line.includes(",TRAFFIC,") && !line.includes(",THREAT,") && !line.includes(",SYSTEM,") && !line.includes(",CONFIG,")) return null;
   const fields = parseCsvLine(line);
@@ -7557,6 +7699,7 @@ function parsePanorama(line: string): NormalizedLog | null {
 //   Syslog: hostname nsxmgr/nsx-manager: [module] LEVEL message
 // ══════════════════════════════════════════════════════════════════════════════
 function parseNSXT(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/nsx|NSX-T|NSX\s*Manager|nsxmgr|nsx-manager|nsx-edge/i.test(line)) return null;
   const m = line.match(/(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}|\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2})/);
   const srcIp = line.match(/src[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
@@ -7582,6 +7725,7 @@ function parseNSXT(line: string): NormalizedLog | null {
 //   Syslog: vManage audit: user=... activity=... status=success|failure ip=...
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCiscoSDWAN(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/vManage|vmanage|SD.WAN|SDWAN|vedge|vbond|vsmart/i.test(line)) return null;
   const user = line.match(/user[=:\s]+"?([^"',\s]+)/i)?.[1];
   const activity = line.match(/activity[=:\s]+"?([^"',]+)"?/i)?.[1];
@@ -7607,6 +7751,7 @@ function parseCiscoSDWAN(line: string): NormalizedLog | null {
 //   Text log: YYYY/MM/DD HH:MM:SS [LEVEL] agent: message
 // ══════════════════════════════════════════════════════════════════════════════
 function parseConsul(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // Accept both the legacy syslog-style "YYYY/MM/DD HH:MM:SS [LEVEL] msg"
   // and modern hclog-style "YYYY-MM-DDTHH:MM:SS.fffZ [LEVEL]  agent: msg".
   // hclog is what Consul, Nomad, Vault, and Boundary all ship today.
@@ -7642,6 +7787,7 @@ function parseConsul(line: string): NormalizedLog | null {
 //   Text/Syslog: Veeam/VeeamAgent with Job|Task|Session + success/warning/failed
 // ══════════════════════════════════════════════════════════════════════════════
 function parseVeeam(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/veeam|Veeam|VeeamAgent/i.test(line)) return null;
   if (!/job|backup|restore|task|session|replication/i.test(line)) return null;
   const job = line.match(/[Jj]ob[=:\s]+"?([^"',\n]+)"?/)?.[1]?.trim();
@@ -7663,6 +7809,7 @@ function parseVeeam(line: string): NormalizedLog | null {
 //   Or: hostname slapd[pid]: conn=N op=N BIND dn="..." method=128
 // ══════════════════════════════════════════════════════════════════════════════
 function parseOpenLDAP(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/slapd|openldap|389-ds|dirsrv|LDAP/i.test(line)) return null;
   const ip = line.match(/IP=([0-9a-fA-F.:]+)/)?.[1] || line.match(/(?:from|ACCEPT\s+fd=\d+\s+IP=)([0-9a-fA-F.:]+)/)?.[1];
   const dn = line.match(/dn="([^"]+)"/)?.[1];
@@ -7689,6 +7836,7 @@ function parseOpenLDAP(line: string): NormalizedLog | null {
 //   Or: proftpd[pid]: hostname - hostname[ip] - USER user (Login failed):
 // ══════════════════════════════════════════════════════════════════════════════
 function parseFTP(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/vsftpd|proftpd|pure-ftpd|ftpd/i.test(line)) return null;
   const ip = line.match(/\b([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})\b/)?.[1];
   const user = line.match(/(?:USER|user)\s+"?([^"'\s,]+)/)?.[1];
@@ -7712,6 +7860,7 @@ function parseFTP(line: string): NormalizedLog | null {
 //   Syslog: smbd[pid]: ... smb_buf_len=N AUTHENTICATE_USER: user=... workstation=...
 // ══════════════════════════════════════════════════════════════════════════════
 function parseSamba(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bsmbd\b|\bsamba\b|\bnmbd\b|SAMBA|winbindd/i.test(line)) return null;
   const user = line.match(/user[=:\s]+"?([^"',\s]+)/i)?.[1];
   const ws = line.match(/workstation[=:\s]+"?([^"',\s]+)/i)?.[1] || line.match(/machine[=:\s]+"?([^"',\s]+)/i)?.[1];
@@ -7737,6 +7886,7 @@ function parseSamba(line: string): NormalizedLog | null {
 //   Text syslog: XSOAR: incident/playbook/task events
 // ══════════════════════════════════════════════════════════════════════════════
 function parseXSOAR(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/xsoar|XSOAR|demisto|Demisto|cortex.soar/i.test(line)) return null;
   const incident = line.match(/incident[=:\s]+"?([^"',\s]+)/i)?.[1];
   const playbook = line.match(/playbook[=:\s]+"?([^"',\n]+)"?/i)?.[1]?.trim();
@@ -7758,6 +7908,7 @@ function parseXSOAR(line: string): NormalizedLog | null {
 //   Syslog: <PRI>date time hostname LR-Process: message_class|priority|... msg
 // ══════════════════════════════════════════════════════════════════════════════
 function parseLogRhythm(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/logrhythm|LogRhythm|LR-|LRPM|LrAIE/i.test(line)) return null;
   const m = line.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}|\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2})/);
   const user = line.match(/user[=:\s]+"?([^"',\s]+)/i)?.[1];
@@ -7781,6 +7932,7 @@ function parseLogRhythm(line: string): NormalizedLog | null {
 //   Syslog: FMC exports eStreamer events with AC_BLOCKED_BY|AC_ALLOW etc.
 // ══════════════════════════════════════════════════════════════════════════════
 function parseFMC(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/FireSIGHT|FMC|NGFW|AC_BLOCKED\b|AC_ALLOW\b|firepower\s*management|\bSFIMS\b/i.test(line)) return null;
   // SFIMS intrusion-event syslog:
   //   'firepower SFIMS: Protocol: TCP, SrcIP: 192.168.1.100, DstIP: ...,
@@ -7820,6 +7972,7 @@ function parseFMC(line: string): NormalizedLog | null {
 //   Syslog: Ivanti/LANDesk/HEAT with device= user= patch= action= events
 // ══════════════════════════════════════════════════════════════════════════════
 function parseIvanti(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/ivanti|Ivanti|landesk|LANDesk|heat\s*itsm/i.test(line)) return null;
   if (/pulse|connect\s*secure/i.test(line)) return null; // handled by parsePulseSecure
   const device = line.match(/device[=:\s]+"?([^"',\s]+)/i)?.[1];
@@ -7845,6 +7998,7 @@ function parseIvanti(line: string): NormalizedLog | null {
 //   Text: pingone/PingOne with eventType= actor.userId= client.userAgent=
 // ══════════════════════════════════════════════════════════════════════════════
 function parsePingOne(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/pingone|PingOne|ping.identity|ping\s*one/i.test(line)) return null;
   const evType = line.match(/eventType[=:\s]+"?([^"',\s]+)/i)?.[1];
   const user = line.match(/(?:actor\.)?userId[=:\s]+"?([^"',\s]+)/i)?.[1];
@@ -7869,6 +8023,7 @@ function parsePingOne(line: string): NormalizedLog | null {
 //   Syslog KV: log_type=WF|AT|SG|AC srcIP=... dstPort=... action=LOG|DENY|ALLOW...
 // ══════════════════════════════════════════════════════════════════════════════
 function parseBarracudaWAF(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // Positional Web Firewall (WF) export — no key=value pairs:
   //   <date> <time> <tz> <unit-name> WF <attack-group> <ACTION> <status>
   //   <METHOD> <client-ip> <client-port> <service-ip> <service-port> <host> "<url>" ...
@@ -7920,6 +8075,7 @@ function parseBarracudaWAF(line: string): NormalizedLog | null {
 //   Syslog: %SW_MATM|%SPANNING_TREE|%PORT_SECURITY|%MAC_MOVE prefix
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCiscoCatalyst(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/%(SW_MATM|SPANNING_TREE|PORT_SECURITY|LINEPROTO|STORM_CONTROL|AUTHMGR|DOT1X|MAB|VLAN)/i.test(line)) return null;
   if (!/%(CISCO|catalyst|SW_MATM)/i.test(line) && !/%(SW_MATM|PORT_SECURITY)/i.test(line)) {
     if (!/\b(Gi|Fa|Te|Hu|Et)\d+\/\d+/i.test(line)) return null;
@@ -7948,6 +8104,7 @@ function parseCiscoCatalyst(line: string): NormalizedLog | null {
 //   Syslog/text: SplunkD[pid]: category=metrics|TcpOutputProc|... message
 // ══════════════════════════════════════════════════════════════════════════════
 function parseSplunk(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/splunk|splunkd|SplunkD|SplunkForwarder/i.test(line)) return null;
   const m = line.match(/(\d{2}-\d{2}-\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+|\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})/);
   const level = line.match(/\b(ERROR|WARN(?:ING)?|INFO|DEBUG)\b/i)?.[1] || "info";
@@ -7969,6 +8126,7 @@ function parseSplunk(line: string): NormalizedLog | null {
 //   Syslog/text: grafana[pid]: lvl=warn msg=... alertname=... state=alerting|ok
 // ══════════════════════════════════════════════════════════════════════════════
 function parseGrafana(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bgrafana\b|grafana-server|GF_/i.test(line)) return null;
   const level = line.match(/\blvl[=:\s]+(\S+)/i)?.[1] || line.match(/\b(error|warn|info|debug)\b/i)?.[1] || "info";
   const msg = line.match(/\bmsg[=:\s]+"?([^"'\n]+)"?/i)?.[1];
@@ -7990,6 +8148,7 @@ function parseGrafana(line: string): NormalizedLog | null {
 //   Text: alertmanager[pid]: ts=... caller=... msg=... alertname=... labels=...
 // ══════════════════════════════════════════════════════════════════════════════
 function parseAlertmanager(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/alertmanager|AlertManager|prometheus.alertmanager/i.test(line)) return null;
   const level = line.match(/level[=:\s]+"?(\S+)"?/i)?.[1] || "info";
   const msg = line.match(/\bmsg[=:\s]+"?([^"'\n]+)"?/i)?.[1];
@@ -8010,6 +8169,7 @@ function parseAlertmanager(line: string): NormalizedLog | null {
 //   Text: gitlab-runner[pid]: level=warning msg="Job failed" job=N project=...
 // ══════════════════════════════════════════════════════════════════════════════
 function parseGitlabRunner(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/gitlab.?runner|gitlab-runner/i.test(line)) return null;
   const level = line.match(/level[=:\s]+"?(\w+)"?/i)?.[1] || "info";
   const msg = line.match(/msg[=:\s]+"?([^"'\n]+)"?/i)?.[1];
@@ -8031,6 +8191,7 @@ function parseGitlabRunner(line: string): NormalizedLog | null {
 //   Syslog: SolarWinds|SWSIEM with EventSeverity= EventCategory= EventText=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseSolarWinds(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/solarwinds|SolarWinds|SWSIEM|LEM\b|ORION|SWEvent/i.test(line)) return null;
   const evText = line.match(/EventText[=:\s]+"?([^"',\n]+)"?/i)?.[1];
   const severity = line.match(/(?:EventSeverity|Severity)[=:\s]+"?(\S+)"?/i)?.[1];
@@ -8053,6 +8214,7 @@ function parseSolarWinds(line: string): NormalizedLog | null {
 //   Syslog CSV: same format as PAN-OS but type=WILDFIRE
 // ══════════════════════════════════════════════════════════════════════════════
 function parseWildFire(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes(",WILDFIRE,") && !line.includes(",WILDFIRE-VIRUS,")) return null;
   const fields = parseCsvLine(line);
   if (fields.length < 30) return null;
@@ -8083,6 +8245,7 @@ function parseWildFire(line: string): NormalizedLog | null {
 //   Syslog KV: vendor=Cato event_type=... src_ip=... dst_ip=... action=Allow|Block
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCatoNetworks(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bcato\b|CatoNetworks|vendor=Cato\b/i.test(line)) return null;
   const evType = line.match(/event_type[=:\s]+"?([^"',\s]+)/i)?.[1];
   const srcIp = line.match(/src_ip[=:\s]+"?([0-9a-fA-F.:]+)/i)?.[1];
@@ -8110,6 +8273,7 @@ function parseCatoNetworks(line: string): NormalizedLog | null {
 //   Syslog KV: versa/VOS with src-ip=/dst-ip= and action=permit|deny
 // ══════════════════════════════════════════════════════════════════════════════
 function parseVersa(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // Word-bounded: bare /versa/ matched 'traversal' in IPS signature names.
   if (!/\bversa\b|\bVOS\b|Versa\s*Networks/i.test(line)) return null;
   const srcIp = line.match(/src.ip[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
@@ -8137,6 +8301,7 @@ function parseVersa(line: string): NormalizedLog | null {
 //   Syslog: idrac|IDRAC|iDRAC with EventCode= Message= Severity=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseiDRAC(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/idrac|IDRAC|iDRAC|dell\s*emc|poweredge/i.test(line)) return null;
   const evCode = line.match(/EventCode[=:\s]+"?([^"',\s]+)/i)?.[1];
   const severity = line.match(/Severity[=:\s]+"?(\S+)"?/i)?.[1];
@@ -8157,6 +8322,7 @@ function parseiDRAC(line: string): NormalizedLog | null {
 //   Syslog: ilo|ILO|iLO with event_class= event_id= description=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseHPEiLO(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bilo\b|iLO|HP\s*iLO|hpe.ilo/i.test(line)) return null;
   const evClass = line.match(/event_class[=:\s]+"?([^"',\s]+)/i)?.[1];
   const desc = line.match(/description[=:\s]+"?([^"'\n]{1,200})/i)?.[1];
@@ -8177,6 +8343,7 @@ function parseHPEiLO(line: string): NormalizedLog | null {
 //   Syslog: nutanix|Nutanix with cluster_name= vm_name= operation= severity=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseNutanix(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/nutanix|Nutanix|NTNX|AOS\b/i.test(line)) return null;
   const op = line.match(/operation[=:\s]+"?([^"',\s]+)/i)?.[1];
   const vm = line.match(/vm_name[=:\s]+"?([^"',\s]+)/i)?.[1];
@@ -8198,6 +8365,7 @@ function parseNutanix(line: string): NormalizedLog | null {
 //   Syslog KV: x-forwarded-for= threat_name= category= confidence= action=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCortexAnalytics(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cortex.?analytics|XSIAM|XDR.?analytics|cortex_analytics/i.test(line)) return null;
   const threat = line.match(/threat_name[=:\s]+"?([^"',\n]+)"?/i)?.[1]?.trim();
   const confidence = parseFloat(line.match(/confidence[=:\s]+([\d.]+)/i)?.[1] || "0");
@@ -8222,6 +8390,7 @@ function parseCortexAnalytics(line: string): NormalizedLog | null {
 //   Syslog: dnac|DNAC|DNA\s*Center with severity= description= type=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCiscoDNAC(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/dnac|DNAC|DNA\s*Center|Cisco.*DNA/i.test(line)) return null;
   const desc = line.match(/description[=:\s]+"?([^"'\n]{1,200})/i)?.[1];
   const severity = line.match(/severity[=:\s]+"?(\S+)"?/i)?.[1];
@@ -8242,6 +8411,7 @@ function parseCiscoDNAC(line: string): NormalizedLog | null {
 //   Syslog: ApplicationGateway with category=ApplicationGatewayFirewallLog
 // ══════════════════════════════════════════════════════════════════════════════
 function parseAzureAppGW(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/ApplicationGateway|appGW|app-gateway/i.test(line)) return null;
   if (!/Firewall|WAF|Access|Performance/i.test(line)) return null;
   const ruleId = line.match(/ruleId[=:\s]+"?([^"',\s]+)/i)?.[1];
@@ -8267,6 +8437,7 @@ function parseAzureAppGW(line: string): NormalizedLog | null {
 //   Syslog: ACI|apic|APIC with fault code fltCode= severity= dn=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCiscoACI(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bACI\b|\bAPIC\b|cisco.aci|applicationPolicy|fltCode/i.test(line)) return null;
   const flt = line.match(/fltCode[=:\s]+"?([^"',\s]+)/i)?.[1];
   const severity = line.match(/severity[=:\s]+"?(\S+)"?/i)?.[1];
@@ -8287,6 +8458,7 @@ function parseCiscoACI(line: string): NormalizedLog | null {
 //   Syslog/text: commvault|CommServe with jobId= status= operation= client=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCommvault(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/commvault|CommServe|Commvault|CommCell/i.test(line)) return null;
   const jobId = line.match(/jobId[=:\s]+"?(\d+)/i)?.[1];
   const status = line.match(/status[=:\s]+"?(\S+)"?/i)?.[1];
@@ -8310,6 +8482,7 @@ function parseCommvault(line: string): NormalizedLog | null {
 //   Syslog/text: netbackup|NetBackup|nbpemreq with status=N client= policy=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseNetBackup(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/netbackup|NetBackup|nbpem|nbu\b/i.test(line)) return null;
   const status = line.match(/status[=:\s]+(\d+)/i)?.[1];
   const client = line.match(/client[=:\s]+"?([^"',\s]+)/i)?.[1];
@@ -8332,6 +8505,7 @@ function parseNetBackup(line: string): NormalizedLog | null {
 //   Syslog: webex|Webex with event_type= actor= target= action=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCiscoWebex(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bwebex\b|Webex|WEBEX|cisco.webex/i.test(line)) return null;
   const actor = line.match(/actor[=:\s]+"?([^"',\s]+)/i)?.[1];
   const evType = line.match(/event_type[=:\s]+"?([^"',\s]+)/i)?.[1];
@@ -8355,6 +8529,7 @@ function parseCiscoWebex(line: string): NormalizedLog | null {
 //   Text: zoom|Zoom with operation= user_id= account_id= action=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseZoom(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bzoom\b|Zoom|ZOOM/i.test(line)) return null;
   if (!/account_id=|user_id=|meeting_id=|operation=/i.test(line)) return null;
   const user = line.match(/user_?id[=:\s]+"?([^"',\s]+)/i)?.[1];
@@ -8377,6 +8552,7 @@ function parseZoom(line: string): NormalizedLog | null {
 //   Text: nomad|Nomad with EventType= Namespace= Job= Node= Stage=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseNomad(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bnomad\b|Nomad|NOMAD|hashicorp.nomad/i.test(line)) return null;
   if (!/EventType=|Namespace=|JobID=|Job\s*=/i.test(line)) return null;
   const evType = line.match(/EventType[=:\s]+"?([^"',\s]+)/i)?.[1];
@@ -8400,6 +8576,7 @@ function parseNomad(line: string): NormalizedLog | null {
 //   Text: stealthwatch|Stealthwatch|Cisco SNA with AlarmId= AlarmName= Subject=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCiscoSNA(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/stealthwatch|Stealthwatch|Cisco\s*SNA|SecureNetworkAnalytics/i.test(line)) return null;
   const alarm = line.match(/AlarmName[=:\s]+"?([^"'\n]+)"?/i)?.[1]?.trim();
   const subject = line.match(/Subject\s+IP\s+Address[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
@@ -8421,6 +8598,7 @@ function parseCiscoSNA(line: string): NormalizedLog | null {
 //   Text: bomgar|BeyondTrust.*Remote with session_type= customer= username=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseBomgar(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/bomgar|Bomgar|BeyondTrust.*Remote\s*Support/i.test(line)) return null;
   const user = line.match(/(?:username|rep_username)[=:\s]+"?([^"',\s]+)/i)?.[1];
   const customer = line.match(/customer[=:\s]+"?([^"',\s]+)/i)?.[1];
@@ -8448,6 +8626,7 @@ function parseBomgar(line: string): NormalizedLog | null {
 //   Text: trellix.nsp|McAfee IPS|NSP with AlertName= AttackId= SrcIP= DstIP=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseTrellixNSP(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/trellix.nsp|McAfee\s*IPS|McAfee\s*NSP|NetworkSecurityPlatform/i.test(line)) return null;
   const alertName = line.match(/AlertName[=:\s]+"?([^"'\n]+)"?/i)?.[1]?.trim();
   const srcIp = line.match(/SrcIP[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
@@ -8471,6 +8650,7 @@ function parseTrellixNSP(line: string): NormalizedLog | null {
 //   Text: zimperium|zIPS|MTDS with threat_name= device_id= severity=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseZimperium(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/zimperium|zIPS|MTDS|mobile\s*threat/i.test(line)) return null;
   const threat = line.match(/threat_name[=:\s]+"?([^"',\n]+)"?/i)?.[1]?.trim();
   const device = line.match(/device_id[=:\s]+"?([^"',\s]+)/i)?.[1];
@@ -8491,6 +8671,7 @@ function parseZimperium(line: string): NormalizedLog | null {
 //   Text: duo with eventType=auth result=ALLOW|DENY factor= username= ip=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseDuoText(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bduo\b|\bDuo\b/i.test(line)) return null;
   if (!/result=(?:ALLOW|DENY|FRAUD)|factor=|username=/i.test(line)) return null;
   const result = line.match(/result[=:\s]+"?(\S+)"?/i)?.[1];
@@ -8517,6 +8698,7 @@ function parseDuoText(line: string): NormalizedLog | null {
 //   Syslog CSV: type=AUTH fields with authnam= user= authprof= srcIP=
 // ══════════════════════════════════════════════════════════════════════════════
 function parsePaloAltoAuth(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes(",AUTH,") && !line.includes(",USERID,")) return null;
   if (!/PANOS|PAN-OS|vsys\d+/i.test(line) && !/\d+,\d{4}[\/-]\d{2}[\/-]\d{2}.*?,\w+,(?:AUTH|USERID),/i.test(line)) return null;
   const fields = parseCsvLine(line);
@@ -8547,6 +8729,7 @@ function parsePaloAltoAuth(line: string): NormalizedLog | null {
 //   Syslog: mist|MistSystems with site_name= ap_mac= event_type= client_mac=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseJuniperMist(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bmist\b|MistSystems|juniper.mist/i.test(line)) return null;
   if (!/site_name=|ap_mac=|event_type=/i.test(line)) return null;
   const evType = line.match(/event_type[=:\s]+"?([^"',\s]+)/i)?.[1];
@@ -8570,6 +8753,7 @@ function parseJuniperMist(line: string): NormalizedLog | null {
 //   Text: insightconnect|InsightConnect with workflow= step= status= error=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseInsightConnect(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/insightconnect|InsightConnect|rapid7.*soar/i.test(line)) return null;
   const workflow = line.match(/workflow[=:\s]+"?([^"',\n]+)"?/i)?.[1]?.trim();
   const status = line.match(/status[=:\s]+"?(\S+)"?/i)?.[1];
@@ -8591,6 +8775,7 @@ function parseInsightConnect(line: string): NormalizedLog | null {
 //   Syslog: forescout|CounterACT|CounterAct with action= policy= host= ip=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseForescout(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/forescout|Forescout|CounterACT|counteract/i.test(line)) return null;
   const ip = line.match(/ip[=:\s]+"?([0-9a-fA-F.:]+)/i)?.[1];
   const host = line.match(/host[=:\s]+"?([^"',\s]+)/i)?.[1];
@@ -8616,6 +8801,7 @@ function parseForescout(line: string): NormalizedLog | null {
 //   Syslog: GlobalProtect/globalprotect with user= ip= action= reason=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseGlobalProtect(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/GlobalProtect|global.protect|GLOBALPROTECT/i.test(line)) return null;
   // PAN-OS GLOBALPROTECT CSV log (Type column = GLOBALPROTECT):
   //   ...,serial,GLOBALPROTECT,subtype,...,vsys,event_id,stage,...,
@@ -8667,6 +8853,7 @@ function parseGlobalProtect(line: string): NormalizedLog | null {
 //   Distinct syslog that includes policy compliance events
 // ══════════════════════════════════════════════════════════════════════════════
 function parseIvantiVPN(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/ivanti.*(?:vpn|connect|pulse)|Ivanti\s*Connect/i.test(line)) return null;
   if (/pulse\s*secure|PulseSecure/i.test(line)) return null; // handled by parsePulseSecure
   const user = line.match(/user[=:\s]+"?([^"',\s]+)/i)?.[1];
@@ -8692,6 +8879,7 @@ function parseIvantiVPN(line: string): NormalizedLog | null {
 //   Text: broadcom.pam|CA PAM|CyberArk.CA with user= session= target= action=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseBroadcomPAM(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/broadcom.*pam|CA\s*PAM|CA\s*Privileged\s*Access|CAPAM/i.test(line)) return null;
   const user = line.match(/user[=:\s]+"?([^"',\s]+)/i)?.[1];
   const target = line.match(/target[=:\s]+"?([^"',\s]+)/i)?.[1];
@@ -8716,6 +8904,7 @@ function parseBroadcomPAM(line: string): NormalizedLog | null {
 //   Syslog: centrify|dzdo|dzsh with user= command= host= role=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCentrify(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/centrify|Centrify|dzdo|dzsh|delinea.*server/i.test(line)) return null;
   const user = line.match(/user[=:\s]+"?([^"',\s]+)/i)?.[1];
   const cmd = line.match(/command[=:\s]+"?([^"'\n]{1,200})/i)?.[1];
@@ -8741,6 +8930,7 @@ function parseCentrify(line: string): NormalizedLog | null {
 //   Syslog: %IPSEC-|%CRYPTO-|%OSPF-|%BGP- with IOS-XE router-specific codes
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCiscoIosXE(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/%(?:IPSEC|CRYPTO|BGP|OSPF|EIGRP|MPLS|QOS|PLATFORM|CPPOSLIB|RP_SPA)-/i.test(line)) return null;
   if (/%CISCO|%ASA|%FTD|%NXOS/i.test(line)) return null; // handled by other parsers
   const m = line.match(/%([A-Z0-9_]+)-([A-Z0-9_]+)-([A-Z0-9_]+):\s*(.*)/);
@@ -8768,6 +8958,7 @@ function parseCiscoIosXE(line: string): NormalizedLog | null {
 //   Syslog: SRX-specific flows with RT_FLOW_SESSION_CREATE/CLOSE and policy names
 // ══════════════════════════════════════════════════════════════════════════════
 function parseJuniperSRX(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/RT_FLOW_SESSION|SRX\d+|JUNOS_RT/i.test(line)) return null;
   const m = line.match(/session\s+created.*src=([0-9.]+)\/(\d+)->dst=([0-9.]+)\/(\d+).*service=(\S+)/i)
     || line.match(/session\s+closed.*src=([0-9.]+)\/(\d+)->dst=([0-9.]+)\/(\d+)/i);
@@ -8807,6 +8998,7 @@ function parseJuniperSRX(line: string): NormalizedLog | null {
 //   Space-separated: type timestamp elb client:port target:port request
 // ══════════════════════════════════════════════════════════════════════════════
 function parseAWSELB(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // ALB format starts with type (http, https, h2, ws, wss, grpcs)
   if (!/^(?:http|https|h2|ws|wss|grpcs)\s+\d{4}-\d{2}-\d{2}T/i.test(line)) return null;
   const fields = line.split(" ");
@@ -8845,6 +9037,7 @@ function parseAWSELB(line: string): NormalizedLog | null {
 //   Text: JSON-like structured CloudWatch events with logGroup logStream
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCloudWatchText(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/CloudWatch|cloudwatch|logGroup|LogGroup/i.test(line)) return null;
   if (!/logStream|LogStream|RequestId/i.test(line)) return null;
   const level = line.match(/\b(ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE|FATAL|CRITICAL)\b/i)?.[1] || "info";
@@ -8866,6 +9059,7 @@ function parseCloudWatchText(line: string): NormalizedLog | null {
 //   Text: packer|Packer with --| arrow prefix, Build 'builder' finished|failed
 // ══════════════════════════════════════════════════════════════════════════════
 function parsePacker(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bpacker\b|Packer|hashicorp.packer/i.test(line)) return null;
   if (!/Build|build|artifact|image/i.test(line)) return null;
   const build = line.match(/Build '([^']+)'/)?.[1] || line.match(/Build[=:\s]+"?([^"',\s]+)/i)?.[1];
@@ -8886,6 +9080,7 @@ function parsePacker(line: string): NormalizedLog | null {
 //   Text: datadog.agent with level= msg= component= source=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseDatadogAgent(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/datadog.agent|datadog-agent|ddagent|dd.agent/i.test(line)) return null;
   const level = line.match(/level[=:\s]+"?(\S+)"?/i)?.[1] || line.match(/\b(ERROR|WARN|INFO|DEBUG)\b/i)?.[1] || "info";
   const msg = line.match(/msg[=:\s]+"?([^"'\n]+)"?/i)?.[1];
@@ -8906,6 +9101,7 @@ function parseDatadogAgent(line: string): NormalizedLog | null {
 //   Text: HDFS/NameNode/DataNode/ResourceManager Java logs with security events
 // ══════════════════════════════════════════════════════════════════════════════
 function parseHadoop(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/hadoop|HDFS|NameNode|DataNode|ResourceManager|YARN|MapReduce/i.test(line)) return null;
   if (!/org\.apache\.hadoop/i.test(line) && !/\b(HDFS|YARN|MR)\b/i.test(line)) return null;
   const m = line.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+)\s+(ERROR|WARN(?:ING)?|INFO|DEBUG)\s+(\S+)\s+(.*)/i);
@@ -8926,6 +9122,7 @@ function parseHadoop(line: string): NormalizedLog | null {
 //   Text: SparkContext|SparkSession with WARN/ERROR + org.apache.spark
 // ══════════════════════════════════════════════════════════════════════════════
 function parseSpark(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bspark\b|SparkContext|SparkSession|org\.apache\.spark/i.test(line)) return null;
   const m = line.match(/(\d{2}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(ERROR|WARN(?:ING)?|INFO|DEBUG)\s+(.*)/i);
   if (!m) return null;
@@ -9026,6 +9223,7 @@ function parseTraefik(obj: any): NormalizedLog | null {
 //   named[pid]: client <ip>#<port> (<query>): query: <name> IN A NOERROR
 //   dhcpd[pid]: DHCPACK on <ip> to <mac> via <iface>
 function parseInfobloxNIOS(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/infoblox|NIOS|named|dhcpd/i.test(line)) return null;
   if (!/client\s+\S+#\d+|DHCPACK|DHCPREQUEST|DHCPOFFER|DHCPNAK|query:|RPZ|SERVFAIL|NXDOMAIN/i.test(line)) return null;
   const clientIp = line.match(/client\s+([\d.]+)#\d+/)?.[1] || line.match(/\bto\s+([\d.]+)\b/)?.[1];
@@ -9050,6 +9248,7 @@ function parseInfobloxNIOS(line: string): NormalizedLog | null {
 //   pdns_server[pid]: Remote X.X.X.X wants 'name'/A: allowed|denied
 //   pdns_recursor: question for 'name' from X.X.X.X
 function parsePowerDNS(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/pdns_server|pdns_recursor|PowerDNS/i.test(line)) return null;
   const remoteIp = line.match(/Remote\s+([\d.a-f:]+)/i)?.[1] || line.match(/from\s+([\d.a-f:]+)/i)?.[1];
   const name = line.match(/wants\s+'([^']+)'/)?.[1] || line.match(/question for\s+'([^']+)'/)?.[1];
@@ -9072,6 +9271,7 @@ function parsePowerDNS(line: string): NormalizedLog | null {
 //   named[pid]: client @0x... 1.2.3.4#53 (example.com): query (cache) 'example.com/A/IN' denied
 //   named[pid]: zone example.com/IN: loaded serial 2024010101
 function parseBINDNamed(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bnamed\[/i.test(line)) return null;
   if (!/query|zone|transfer|AXFR|IXFR|SERVFAIL|NXDOMAIN|denied|loading|loaded/i.test(line)) return null;
   const clientIp = line.match(/\b([\d.]+)#\d+\s+\(/)?.[1] || line.match(/from\s+([\d.]+)/)?.[1];
@@ -9094,6 +9294,7 @@ function parseBINDNamed(line: string): NormalizedLog | null {
 // Symantec / Blue Coat ProxySG access log (ELFF/W3C format)
 //   date time ip-address cs-username cs-auth-group cs-method cs-uri-stem sc-status cs-bytes sc-bytes s-action
 function parseBlueCoatProxySG(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // Gate ONLY on tokens unambiguous to Blue Coat ProxySG. Uppercase DENIED /
   // OBSERVED are NOT proxy-specific — AppArmor ("apparmor=DENIED"), SELinux AVC
   // and firewalls all emit them, so gating on them misattributed those logs to
@@ -9173,6 +9374,7 @@ function parseBlueCoatProxySG(line: string): NormalizedLog | null {
 // Acunetix Web Vulnerability Scanner syslog/export
 //   Acunetix WVS: [host] vulnerability=... severity=... uri=... param=...
 function parseAcunetix(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/acunetix|Acunetix|WVS/i.test(line)) return null;
   if (!/vulnerabilit|severity|scan|alert|finding/i.test(line)) return null;
   const host = line.match(/\bhost[=:\s]+([^\s,;]+)/i)?.[1];
@@ -9195,6 +9397,7 @@ function parseAcunetix(line: string): NormalizedLog | null {
 // Nikto web server scanner output
 //   + OSVDB-...: ...  or  + Server: Apache/... or  + /path: ...
 function parseNikto(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/nikto|OSVDB-\d+|Target IP:|Target Port:|Nikto/i.test(line)) return null;
   const osvdb = line.match(/OSVDB-(\d+)/i)?.[1];
   const targetIp = line.match(/Target IP:\s*([\d.]+)/i)?.[1];
@@ -9217,6 +9420,7 @@ function parseNikto(line: string): NormalizedLog | null {
 //   [date time] buildId=... agentName=... status=SUCCESS|FAILURE|ERROR
 //   TeamCity log4j: [... INFO  buildServer] ...
 function parseTeamCity(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/teamcity|TeamCity/i.test(line)) return null;
   if (!/buildId=|build status|agentName=|BUILD|ARTIFACT|DEPLOY|artifact/i.test(line)) return null;
   const buildId = line.match(/\bbuildId[=:\s]+(\d+)/i)?.[1];
@@ -9240,6 +9444,7 @@ function parseTeamCity(line: string): NormalizedLog | null {
 // CircleCI pipeline log
 //   circle-ci: workflow_id=... job=... status=success|failed|canceled pipeline=...
 function parseCircleCI(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/circleci|circle-ci|CircleCI/i.test(line)) return null;
   if (!/workflow|job|pipeline|status/i.test(line)) return null;
   const workflow = line.match(/\bworkflow_?id[=:\s]+([^\s,]+)/i)?.[1];
@@ -9262,6 +9467,7 @@ function parseCircleCI(line: string): NormalizedLog | null {
 //   nexus: user=... action=... type=... repository=... result=...
 //   IQ Server: applicationId=... policyName=... threatLevel=...
 function parseSonatypeNexus(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/nexus|Nexus|sonatype|Sonatype/i.test(line)) return null;
   if (!/applicationId=|policyName=|threatLevel=|repository=|action=|componentId=/i.test(line)) return null;
   const user = line.match(/\buser[=:\s]+([^\s,]+)/i)?.[1];
@@ -9287,6 +9493,7 @@ function parseSonatypeNexus(line: string): NormalizedLog | null {
 //   xray: component=... cve=... severity=... impacted_artifact=...
 //   artifactory audit: user=... action=... repo=... artifact=...
 function parseJFrogXray(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/jfrog|JFrog|xray|Xray|artifactory/i.test(line)) return null;
   if (!/cve=|severity=|impacted_artifact=|component=|violation|vulnerabilit/i.test(line)) return null;
   const cve = line.match(/\bcve[=:\s]+(CVE-[\d-]+)/i)?.[1];
@@ -9308,6 +9515,7 @@ function parseJFrogXray(line: string): NormalizedLog | null {
 // Venafi Trust Protection Platform certificate management
 //   venafi: CertDN=... Action=... Result=... CertExpiry=...
 function parseVenafi(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/venafi|Venafi|TrustAuthority|TrustProtect/i.test(line)) return null;
   if (!/CertDN=|CertExpiry=|PolicyDN=|Revoke|Renew|Provision|Action=/i.test(line)) return null;
   const certDN = line.match(/\bCertDN[=:\s]+([^\s,;]+)/i)?.[1];
@@ -9330,6 +9538,7 @@ function parseVenafi(line: string): NormalizedLog | null {
 // Trustwave Managed Security / SpiderLabs WAF syslog
 //   trustwave: src=<ip> dst=<ip> rule=... action=block|allow category=... reason=...
 function parseTrustwave(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/trustwave|Trustwave|SpiderLabs|TWIMS/i.test(line)) return null;
   const srcIp = line.match(/\bsrc[=:\s]+([\d.]+)/i)?.[1];
   const dstIp = line.match(/\bdst[=:\s]+([\d.]+)/i)?.[1];
@@ -9353,6 +9562,7 @@ function parseTrustwave(line: string): NormalizedLog | null {
 // WALLIX Bastion PAM session audit
 //   wallix: session_id=... user=... target=... protocol=SSH|RDP action=open|close|kill reason=...
 function parseWALLIX(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/wallix|WALLIX|Bastion/i.test(line)) return null;
   if (!/session_id=|target=|protocol=(SSH|RDP|TELNET|FTP)|action=(open|close|kill)/i.test(line)) return null;
   const sessionId = line.match(/\bsession_id[=:\s]+([^\s,;]+)/i)?.[1];
@@ -9379,6 +9589,7 @@ function parseWALLIX(line: string): NormalizedLog | null {
 // Sangfor Next-Gen Firewall / SSL VPN syslog
 //   SangforNGFW: src_ip=... dst_ip=... policy_id=... action=permit|deny service=... threat=...
 function parseSangfor(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/sangfor|SangFor|SANGFOR/i.test(line)) return null;
   const srcIp = line.match(/\bsrc_?ip[=:\s]+([\d.]+)/i)?.[1];
   const dstIp = line.match(/\bdst_?ip[=:\s]+([\d.]+)/i)?.[1];
@@ -9406,6 +9617,7 @@ function parseSangfor(line: string): NormalizedLog | null {
 // Alibaba Cloud ActionTrail / SLS audit event (text format)
 //   aliyun|ActionTrail: eventName=... eventTime=... userAgent=... sourceIpAddress=... userIdentity.accountId=...
 function parseAlibabaCloud(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/aliyun|alibaba|ActionTrail|AliyunLog|SLS/i.test(line)) return null;
   if (!/eventName=|eventTime=|sourceIpAddress=|userIdentity/i.test(line)) return null;
   const event = line.match(/\beventName[=:\s]+([^\s,;]+)/i)?.[1];
@@ -9432,6 +9644,7 @@ function parseAlibabaCloud(line: string): NormalizedLog | null {
 // Cisco Stealthwatch / Secure Network Analytics syslog
 //   stealthwatch: alarm_type=... source_ip=... target_ip=... severity=... host_groups=...
 function parseCiscoStealthwatch(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:stealthwatch|secure.network.analytics|SNA)\b/i.test(line)) return null;
   const alarmType = line.match(/\balarm_type=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
   const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
@@ -9457,6 +9670,7 @@ function parseCiscoStealthwatch(line: string): NormalizedLog | null {
 // DMARC aggregate report syslog line
 //   dmarc: domain=... source_ip=... disposition=... dkim=... spf=... count=...
 function parseDMARCReport(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bdmarc\b/i.test(line) && !/<feedback>|<record>|<policy_evaluated>/i.test(line)) return null;
   const domain = line.match(/\bdomain=([^\s,;]+)/i)?.[1] ?? line.match(/<domain>([^<]+)/)?.[1];
   const srcIp = line.match(/\bsource_ip=([^\s,;]+)/i)?.[1] ?? line.match(/<source_ip>([^<]+)/)?.[1] ?? extractIPs(line)[0];
@@ -9479,6 +9693,7 @@ function parseDMARCReport(line: string): NormalizedLog | null {
 // Microsoft Defender for IoT / Azure Defender for IoT syslog
 //   defender-iot: alert_type=... device_name=... source_ip=... severity=... protocol=...
 function parseMicrosoftDefenderIoT(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:defender.iot|azure.defender.*iot|defender.*for.*iot|iot.*security|iot.*hub.*alert)\b/i.test(line)) return null;
   const alertType = line.match(/\balert_type=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
   const deviceName = line.match(/\bdevice_name=([^\s,;]+)/i)?.[1];
@@ -9504,6 +9719,7 @@ function parseMicrosoftDefenderIoT(line: string): NormalizedLog | null {
 // Google Cloud IDS syslog
 //   cloud_ids: threat=... severity=... src_ip=... dst_ip=... direction=...
 function parseGoogleCloudIDSSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bcloud.ids\b/i.test(line)) return null;
   const threat = line.match(/\bthreat=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
   const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
@@ -9529,6 +9745,7 @@ function parseGoogleCloudIDSSyslog(line: string): NormalizedLog | null {
 // Snyk Open Source / Code syslog (CLI output)
 //   snyk: severity=... package=... version=... vulnerability_id=... project=...
 function parseSnykSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bsnyk\b/i.test(line)) return null;
   const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
   const pkg = line.match(/\bpackage=([^\s,;]+)/i)?.[1];
@@ -9554,6 +9771,7 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
 // Milvus Vector DB syslog
 //   milvus-server: collection=MLV-col001 operation=search top_k=20 src_ip=10.1.2.3 latency_ms=80 nprobe=16 milvus_version=2.3 milvus_alert=0
 function parseMilvusSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:milvus[.\-]server|milvus[.\-]node|milvus[.\-]standalone|milvus[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:collection=MLV-|milvus_alert=|operation=search|operation=insert|operation=delete|milvus_version=|nprobe=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -9572,6 +9790,7 @@ function parseMilvusSyslog(line: string): NormalizedLog | null {
 // Meilisearch syslog
 //   meilisearch-server: index=MEI-products-001 operation=search query_length=24 hits=15 latency_ms=12 src_ip=10.2.3.4 status=200 meilisearch_version=1.6 meilisearch_alert=0
 function parseMeilisearchSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:meilisearch[.\-]server|meilisearch[.\-]node|meilisearch[.\-]proxy|meilisearch[.\-]cloud)\b/i.test(line)) return null;
   if (!/\b(?:index=MEI-|meilisearch_alert=|operation=search|operation=add_documents|operation=update_index|meilisearch_version=|hits=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -9592,6 +9811,7 @@ function parseMeilisearchSyslog(line: string): NormalizedLog | null {
 // Typesense syslog
 //   typesense-server: collection=TYP-products operation=search q=laptop results=8 latency_ms=6 src_ip=10.3.4.5 status=200 typesense_version=0.25 typesense_alert=0
 function parseTypesenseSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:typesense[.\-]server|typesense[.\-]node|typesense[.\-]cluster|typesense[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:collection=TYP-|typesense_alert=|operation=search|operation=index|operation=delete|typesense_version=|results=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -9612,6 +9832,7 @@ function parseTypesenseSyslog(line: string): NormalizedLog | null {
 // ClickHouse syslog
 //   clickhouse-server: user=analyst src_ip=10.4.5.6 database=analytics table=events query_kind=SELECT rows_read=1000000 latency_ms=320 error=access_denied ch_version=23.8 clickhouse_alert=1
 function parseClickHouseSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:clickhouse[.\-]server|clickhouse[.\-]keeper|clickhouse[.\-]cluster|ch[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:clickhouse_alert=|query_kind=SELECT|query_kind=INSERT|rows_read=|error=access_denied|ch_version=|clickhouse_version=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -9634,6 +9855,7 @@ function parseClickHouseSyslog(line: string): NormalizedLog | null {
 // Apache Druid syslog
 //   druid-broker: user=etl_user src_ip=10.5.6.7 datasource=DRD-events query_type=topN latency_ms=450 rows_scanned=500000 error=query_timeout druid_version=28.0 druid_alert=1
 function parseApacheDruidSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:druid[.\-]broker|druid[.\-]coordinator|druid[.\-]overlord|druid[.\-]historical)\b/i.test(line)) return null;
   if (!/\b(?:datasource=DRD-|druid_alert=|query_type=topN|query_type=groupBy|error=query_timeout|druid_version=|rows_scanned=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -9655,6 +9877,7 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
 // ── Batch 141 — Bot/Fraud Detection (DataDome, HUMAN Security, PerimeterX, Kount, Riskified) ────
 
 function parseDataDomeSyslogB141(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/datadome|DATADOME/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -9675,6 +9898,7 @@ function parseDataDomeSyslogB141(line: string): NormalizedLog | null {
 }
 
 function parseHumanSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/human-security|HUMAN-SECURITY|PerimeterX/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -9695,6 +9919,7 @@ function parseHumanSecuritySyslog(line: string): NormalizedLog | null {
 }
 
 function parsePerimeterXSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/perimeterx/i.test(line)) return null;
   if (!/bot|attack|block/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -9716,6 +9941,7 @@ function parsePerimeterXSyslog(line: string): NormalizedLog | null {
 }
 
 function parseKountSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/kount/i.test(line)) return null;
   if (!/fraud|order|risk/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -9737,6 +9963,7 @@ function parseKountSyslog(line: string): NormalizedLog | null {
 }
 
 function parseRiskifiedSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/riskified/i.test(line)) return null;
   if (!/order|fraud|chargeback/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -9760,6 +9987,7 @@ function parseRiskifiedSyslog(line: string): NormalizedLog | null {
 // ── Batch 142 — DLP Extended (Forcepoint DLP, Digital Guardian, Nightfall, Cyberhaven, BigID) ──
 
 function parseForcepointDlpSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/forcepoint/i.test(line)) return null;
   if (!/dlp|policy|incident/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -9781,6 +10009,7 @@ function parseForcepointDlpSyslog(line: string): NormalizedLog | null {
 }
 
 function parseDigitalGuardianSyslogB142(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/digital-guardian|DIGITAL-GUARDIAN/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -9801,6 +10030,7 @@ function parseDigitalGuardianSyslogB142(line: string): NormalizedLog | null {
 }
 
 function parseNightfallSyslogB142(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/nightfall/i.test(line)) return null;
   if (!/detection|violation|sensitive/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -9822,6 +10052,7 @@ function parseNightfallSyslogB142(line: string): NormalizedLog | null {
 }
 
 function parseCybehavenSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cyberhaven/i.test(line)) return null;
   if (!/data|exfil|policy/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -9843,6 +10074,7 @@ function parseCybehavenSyslog(line: string): NormalizedLog | null {
 }
 
 function parseBigIdSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/bigid/i.test(line)) return null;
   if (!/data|privacy|risk/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -9866,6 +10098,7 @@ function parseBigIdSyslog(line: string): NormalizedLog | null {
 // ── Batch 143 — SD-WAN / SASE (Cisco Viptela, VMware VeloCloud, Palo Alto Prisma SD-WAN, Fortinet SD-WAN, Cato Networks) ──
 
 function parseViptelaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/viptela/i.test(line) && !/sdwan.*cisco|cisco.*sdwan/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -9886,6 +10119,7 @@ function parseViptelaSyslog(line: string): NormalizedLog | null {
 }
 
 function parseVeloCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/velocloud|VELOCLOUD/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -9906,6 +10140,7 @@ function parseVeloCloudSyslog(line: string): NormalizedLog | null {
 }
 
 function parsePrismaSdwanSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/prisma-sdwan|CloudGenix/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -9926,6 +10161,7 @@ function parsePrismaSdwanSyslog(line: string): NormalizedLog | null {
 }
 
 function parseFortisdwanSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/fortiswan/i.test(line) && !/fortinet.*sdwan|sdwan.*fortinet/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -9946,6 +10182,7 @@ function parseFortisdwanSyslog(line: string): NormalizedLog | null {
 }
 
 function parseCatoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bcato\b/i.test(line)) return null;
   if (!/sase|network|event/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -9969,6 +10206,7 @@ function parseCatoSyslog(line: string): NormalizedLog | null {
 // ── Batch 144 — PKI / Certificate Management (Venafi, DigiCert, Sectigo, AppViewX, cert-manager) ──
 
 function parseVenafiSyslogB144(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/venafi/i.test(line)) return null;
   if (!/cert|tls|ssl|expir/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -9990,6 +10228,7 @@ function parseVenafiSyslogB144(line: string): NormalizedLog | null {
 }
 
 function parseDigiCertSyslogB144(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/digicert/i.test(line)) return null;
   if (!/cert|issu|revok/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -10011,6 +10250,7 @@ function parseDigiCertSyslogB144(line: string): NormalizedLog | null {
 }
 
 function parseSectigoSyslogB144(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/sectigo/i.test(line)) return null;
   if (!/cert|ssl|order/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -10032,6 +10272,7 @@ function parseSectigoSyslogB144(line: string): NormalizedLog | null {
 }
 
 function parseAppViewXSyslogB144(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/appviewx|APP-VIEWX/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10052,6 +10293,7 @@ function parseAppViewXSyslogB144(line: string): NormalizedLog | null {
 }
 
 function parseCertManagerSyslogB144(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cert-manager/i.test(line)) return null;
   if (!/certificate|renew|issuer/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -10074,6 +10316,7 @@ function parseCertManagerSyslogB144(line: string): NormalizedLog | null {
 
 // ── Batch 161 — CDN / Edge Security (Akamai, Fastly WAF, AWS CloudFront, Azure CDN, Imperva CDN) ──────────────────────────────────────────────
 function parseAkamaiSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("akamai")) return null;
   if (!/waf|firewall|edge|event|denial/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -10095,6 +10338,7 @@ function parseAkamaiSyslog(line: string): NormalizedLog | null {
 }
 
 function parseFastlyWafSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("fastly")) return null;
   if (!/waf|signal|attack|request/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -10116,6 +10360,7 @@ function parseFastlyWafSyslog(line: string): NormalizedLog | null {
 }
 
 function parseCloudFrontSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("cloudfront")) return null;
   if (!/distribution|invalidation|request|edge/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -10137,6 +10382,7 @@ function parseCloudFrontSyslog(line: string): NormalizedLog | null {
 }
 
 function parseAzureCdnSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/azure-cdn/i.test(line) && !(/azure/i.test(line) && /cdn|endpoint|origin/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10157,6 +10403,7 @@ function parseAzureCdnSyslog(line: string): NormalizedLog | null {
 }
 
 function parseImpervaCdnSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("imperva")) return null;
   if (!/cdn|incapsula|ddos|bot/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -10179,6 +10426,7 @@ function parseImpervaCdnSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 162 — Runtime Application Self-Protection (Sqreen, Contrast Security, Datadog ASM, Signal Sciences, Jscrambler) ──────────────────────────────────────────────
 function parseSqreenSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("sqreen")) return null;
   if (!/attack|event|block|agent/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -10200,6 +10448,7 @@ function parseSqreenSyslog(line: string): NormalizedLog | null {
 }
 
 function parseContrastSecSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("contrast")) return null;
   if (!/attack|vuln|protect|assess/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -10221,6 +10470,7 @@ function parseContrastSecSyslog(line: string): NormalizedLog | null {
 }
 
 function parseDatadogAsmSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("datadog")) return null;
   if (!/asm|appsec|waf|attack/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -10242,6 +10492,7 @@ function parseDatadogAsmSyslog(line: string): NormalizedLog | null {
 }
 
 function parseSignalSciSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/signal-sciences|sigsci/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10262,6 +10513,7 @@ function parseSignalSciSyslog(line: string): NormalizedLog | null {
 }
 
 function parseJscramblerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("jscrambler")) return null;
   if (!/threat|tamper|script|protect/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -10284,6 +10536,7 @@ function parseJscramblerSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 163 — Browser / Endpoint Isolation (Menlo Security, Authentic8, Garrison, Ericom Shield, Broadcom Symantec RBI) ──────────────────────────────────────────────
 function parseMenloSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("menlo")) return null;
   if (!/isolation|browser|session|threat/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -10305,6 +10558,7 @@ function parseMenloSyslog(line: string): NormalizedLog | null {
 }
 
 function parseAuthentic8Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/authentic8|AUTHENTIC8/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10325,6 +10579,7 @@ function parseAuthentic8Syslog(line: string): NormalizedLog | null {
 }
 
 function parseGarrisonSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("garrison")) return null;
   if (!/browser|isolation|remote|session/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -10346,6 +10601,7 @@ function parseGarrisonSyslog(line: string): NormalizedLog | null {
 }
 
 function parseEricomSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ericom")) return null;
   if (!/shield|browser|isolation/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -10367,6 +10623,7 @@ function parseEricomSyslog(line: string): NormalizedLog | null {
 }
 
 function parseSymantecRbiSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("symantec")) return null;
   if (!/rbi|isolation|browser|proxy/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -10389,6 +10646,7 @@ function parseSymantecRbiSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 164 — AI / ML Security (Protect AI, HiddenLayer, Robust Intelligence, CalypsoAI, ModelScan) ──────────────────────────────────────────────
 function parseProtectAiSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/protect-ai|PROTECT-AI/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10409,6 +10667,7 @@ function parseProtectAiSyslog(line: string): NormalizedLog | null {
 }
 
 function parseHiddenLayerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("hiddenlayer")) return null;
   if (!/model|threat|attack|detect/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -10430,6 +10689,7 @@ function parseHiddenLayerSyslog(line: string): NormalizedLog | null {
 }
 
 function parseRobustIntelSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/robust-intelligence|ROBUST-INTEL/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10450,6 +10710,7 @@ function parseRobustIntelSyslog(line: string): NormalizedLog | null {
 }
 
 function parseCalypsoAiSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("calypsoai")) return null;
   if (!/model|guardrail|scan|risk/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -10471,6 +10732,7 @@ function parseCalypsoAiSyslog(line: string): NormalizedLog | null {
 }
 
 function parseModelScanSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("modelscan")) return null;
   if (!/model|scan|pickle|unsafe/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -10493,6 +10755,7 @@ function parseModelScanSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 166 — DevSecOps / Pipeline Security (Snyk IaC, Checkov, KICS, Terrascan, tfsec) ──────────────────────────────────────────────
 function parseSnykIacSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/snyk/i.test(line) && /iac|terraform|cloudformation|kubernetes/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10512,6 +10775,7 @@ function parseSnykIacSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseCheckovSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/checkov/i.test(line) && /check|policy|resource|terraform/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10531,6 +10795,7 @@ function parseCheckovSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseKicsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/kics/i.test(line) && /query|severity|file|terraform/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10550,6 +10815,7 @@ function parseKicsSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseTerrascanSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/terrascan/i.test(line) && /violation|policy|resource|scan/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10569,6 +10835,7 @@ function parseTerrascanSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseTfsecB166Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/tfsec/i.test(line) && /rule|severity|location|terraform/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10590,6 +10857,7 @@ function parseTfsecB166Syslog(line: string): NormalizedLog | null {
 
 // ── Batch 167 — Runtime Security Extended (Tracee, Tetragon, KubeArmor extended, Sysdig Secure, Falcosidekick) ──────────────────────────────────────────────
 function parseTraceeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/tracee/i.test(line) && /event|syscall|container|signature/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10609,6 +10877,7 @@ function parseTraceeSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseTetragonSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/tetragon/i.test(line) && /event|process|policy|network/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10628,6 +10897,7 @@ function parseTetragonSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseKubeArmorExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/kubearmor/i.test(line) && /alert|policy|block|audit/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10647,6 +10917,7 @@ function parseKubeArmorExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseSysdigSecureSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/sysdig/i.test(line) && /secure|policy|alert|runtime/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10666,6 +10937,7 @@ function parseSysdigSecureSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseFalcosidekickSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/falcosidekick/i.test(line) && /output|alert|rule|priority/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10687,6 +10959,7 @@ function parseFalcosidekickSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 168 — Privileged Session Management (CyberArk PSM, BeyondTrust PSM, Wallix Session Mgr, Centrify, SSH Bastion) ──────────────────────────────────────────────
 function parseCyberArkPsmSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/cyberark/i.test(line) && /psm|session|record|target/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10706,6 +10979,7 @@ function parseCyberArkPsmSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseBeyondTrustPsmSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/beyondtrust/i.test(line) && /psm|session|recording|access/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10725,6 +10999,7 @@ function parseBeyondTrustPsmSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseWallixSessionSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/wallix/i.test(line) && /session|recording|bastion|approval/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10744,6 +11019,7 @@ function parseWallixSessionSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseCentrifyB168Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/centrify/i.test(line) && /session|privilege|access|zone/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10763,6 +11039,7 @@ function parseCentrifyB168Syslog(line: string): NormalizedLog | null {
   };
 }
 function parseSshBastionSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/bastion/i.test(line) && /ssh|session|jump|user|target/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10784,6 +11061,7 @@ function parseSshBastionSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 169 — Network Detection / Traffic Analysis (Corelight extended, ExtraHop extended, Gigamon, Plixer Scrutinizer, NetFlow) ──────────────────────────────────────────────
 function parseCorelight2Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/corelight/i.test(line) && /sensor|notice|conn|dns|http/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10803,6 +11081,7 @@ function parseCorelight2Syslog(line: string): NormalizedLog | null {
   };
 }
 function parseExtraHopExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/extrahop/i.test(line) && /detection|record|device|protocol/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10822,6 +11101,7 @@ function parseExtraHopExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseGigamonSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/gigamon/i.test(line) && /application|metadata|flow|event/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10841,6 +11121,7 @@ function parseGigamonSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseScrutinizerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/scrutinizer/i.test(line) && /flow|alarm|report|netflow/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10860,6 +11141,7 @@ function parseScrutinizerSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseNetflowB169Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/netflow/i.test(line) && /flow|src|dst|protocol|bytes/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10881,6 +11163,7 @@ function parseNetflowB169Syslog(line: string): NormalizedLog | null {
 
 // ── Batch 171 — Security Orchestration Extended (Tines extended, Torq extended, Swimlane extended, Shuffle extended, D3 Security) ──────────────────────────────────────────────
 function parseTinesExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/tines/i.test(line) && /story|action|event|trigger/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10900,6 +11183,7 @@ function parseTinesExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseTorqExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/torq/i.test(line) && /workflow|step|trigger|action/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10919,6 +11203,7 @@ function parseTorqExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseSwimlaneSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/swimlane/i.test(line) && /case|record|workflow|playbook/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10938,6 +11223,7 @@ function parseSwimlaneSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseShuffleSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/shuffle/i.test(line) && /workflow|action|trigger|app/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10957,6 +11243,7 @@ function parseShuffleSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseD3SecurityB171Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/d3security|D3-SECURITY/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10978,6 +11265,7 @@ function parseD3SecurityB171Syslog(line: string): NormalizedLog | null {
 
 // ── Batch 172 — Data Loss Prevention Extended (Symantec DLP ext, McAfee DLP ext, Zscaler DLP, Netskope DLP, Broadcom DLP) ──────────────────────────────────────────────
 function parseSymantecDlpExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/symantec/i.test(line) && /dlp|prevent|detect|incident/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -10997,6 +11285,7 @@ function parseSymantecDlpExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseMcAfeeDlpExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/mcafee/i.test(line) && /dlp|prevent|monitor|endpoint/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11016,6 +11305,7 @@ function parseMcAfeeDlpExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseZscalerDlpSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/zscaler/i.test(line) && /dlp|policy|data|violation/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11035,6 +11325,7 @@ function parseZscalerDlpSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseNetskopesDlpSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/netskope/i.test(line) && /dlp|policy|violation|data/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11054,6 +11345,7 @@ function parseNetskopesDlpSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseBroadcomDlpSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/broadcom/i.test(line) && /dlp|symantec|prevent|data/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11075,6 +11367,7 @@ function parseBroadcomDlpSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 173 — Cyber Threat Intelligence Extended (Recorded Future ext, Mandiant Advantage, ThreatQ ext, Anomali ext, Cyware) ──────────────────────────────────────────────
 function parseRecordedFutureExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/recorded-future/i.test(line) && /alert|intel|ioc|risk/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11094,6 +11387,7 @@ function parseRecordedFutureExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseMandiantAdvSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/mandiant/i.test(line) && /advantage|intel|threat|ioc/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11113,6 +11407,7 @@ function parseMandiantAdvSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseThreatQExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/threatq/i.test(line) && /indicator|event|intel|source/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11132,6 +11427,7 @@ function parseThreatQExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseAnomaliExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/anomali/i.test(line) && /match|feed|ioc|intel/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11151,6 +11447,7 @@ function parseAnomaliExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseCywareB173Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/cyware/i.test(line) && /intel|threat|fusion|ioc/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11172,6 +11469,7 @@ function parseCywareB173Syslog(line: string): NormalizedLog | null {
 
 // ── Batch 174 — Retail / POS Security (Verifone, Ingenico, NCR, Toast POS, Square) ──────────────────────────────────────────────
 function parseVerifoneSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/verifone/i.test(line) && /terminal|transaction|payment|pos/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11191,6 +11489,7 @@ function parseVerifoneSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseIngenicoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/ingenico/i.test(line) && /terminal|payment|transaction|pos/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11210,6 +11509,7 @@ function parseIngenicoSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseNcrSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/\bncr\b/i.test(line) && /pos|terminal|transaction|aloha/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11229,6 +11529,7 @@ function parseNcrSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseToastPosSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/toast/i.test(line) && /pos|order|payment|restaurant/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11248,6 +11549,7 @@ function parseToastPosSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseSquareSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/\bsquare\b/i.test(line) && /payment|transaction|pos|reader/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11269,6 +11571,7 @@ function parseSquareSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 186 — HR / Insider Threat Platforms (Veriato, Teramind, Awareness Technologies, ObserveIT, Dtex Systems) ──────────────────────────────────────────────
 function parseVeriatoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/veriato/i.test(line) && /user|session|activity|alert/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11288,6 +11591,7 @@ function parseVeriatoSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseTeramindSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/teramind/i.test(line) && /activity|user|alert|policy/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11307,6 +11611,7 @@ function parseTeramindSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseAwarenessTechSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/awareness-tech/i.test(line) || /\bISPY\b/.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11326,6 +11631,7 @@ function parseAwarenessTechSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseObserveItSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/observeit/i.test(line) || /observe-it/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11345,6 +11651,7 @@ function parseObserveItSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseDtexSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/dtex/i.test(line) && /user|activity|threat|behavior/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11366,6 +11673,7 @@ function parseDtexSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 187 — Network Access Control Extended (Cisco ISE ext, Aruba ClearPass ext, Forescout ext, Bradford Networks, Pulse Policy Secure) ──────────────────────────────────────────────
 function parseCiscoIseExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/\bise\b/i.test(line) && /radius|posture|policy|endpoint|auth/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11385,6 +11693,7 @@ function parseCiscoIseExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseArubaClearPassExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/clearpass/i.test(line) && /radius|posture|guest|endpoint/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11404,6 +11713,7 @@ function parseArubaClearPassExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseForescoutExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/forescout/i.test(line) && /device|policy|compliance|segment/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11423,6 +11733,7 @@ function parseForescoutExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseBradfordNacSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/bradford/i.test(line) && /nac|network|sentry|guest/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11442,6 +11753,7 @@ function parseBradfordNacSyslog(line: string): NormalizedLog | null {
   };
 }
 function parsePulsePolicySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/pulse/i.test(line) && /secure|policy|access|radius/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11463,6 +11775,7 @@ function parsePulsePolicySyslog(line: string): NormalizedLog | null {
 
 // ── Batch 188 — Endpoint Detection Extended (Tanium extended, Carbon Black extended, Cybereason ext, ReaQta, Morphisec ext) ──────────────────────────────────────────────
 function parseTaniumExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/tanium/i.test(line) && /question|sensor|action|compliance/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11482,6 +11795,7 @@ function parseTaniumExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseCarbonBlackExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/carbonblack/i.test(line) && /watchlist|feed|process|alert/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11501,6 +11815,7 @@ function parseCarbonBlackExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseCybereasonExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/cybereason/i.test(line) && /malop|detection|process|connection/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11520,6 +11835,7 @@ function parseCybereasonExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseReaQtaExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/reaqta/i.test(line) && /event|process|alert|threat/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11539,6 +11855,7 @@ function parseReaQtaExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseMorphisecExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/morphisec/i.test(line) && /event|threat|process|memory/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11560,6 +11877,7 @@ function parseMorphisecExtSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 189 — Cloud Infrastructure Extended (Terraform Cloud, Pulumi, AWS CDK, Crossplane, Ansible Tower ext) ──────────────────────────────────────────────
 function parseTerraformCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/terraform/i.test(line) && /cloud|run|plan|apply|workspace/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11579,6 +11897,7 @@ function parseTerraformCloudSyslog(line: string): NormalizedLog | null {
   };
 }
 function parsePulumiSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/pulumi/i.test(line) && /stack|update|resource|event/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11598,6 +11917,7 @@ function parsePulumiSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseAwsCdkSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/aws-cdk/i.test(line) || (/\bcdk\b/i.test(line) && /stack|construct|deploy|synth/i.test(line)))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11617,6 +11937,7 @@ function parseAwsCdkSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseCrossplaneB189Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/crossplane/i.test(line) && /managed|composite|claim|provider/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11636,6 +11957,7 @@ function parseCrossplaneB189Syslog(line: string): NormalizedLog | null {
   };
 }
 function parseAnsibleTowerExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/\bawx\b/i.test(line) || (/ansible/i.test(line) && /tower|job|playbook|inventory/i.test(line)))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11657,6 +11979,7 @@ function parseAnsibleTowerExtSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 191 — Threat Hunting Platforms (Cyborg Security, EclecticIQ, Recorded Future Hunt, ThreatQuotient Hunt, MITRE ATT&CK Navigator) ──────────────────────────────────────────────
 function parseCyborgSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cyborg-security|CYBORG-SECURITY/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11676,6 +11999,7 @@ function parseCyborgSecuritySyslog(line: string): NormalizedLog | null {
   };
 }
 function parseEclecticIqSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/eclecticiq/i.test(line) && /intel|indicator|hunt|sighting/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11695,6 +12019,7 @@ function parseEclecticIqSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseRfHuntSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/recorded-future/i.test(line) && /hunt|detection|rule|yara/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11714,6 +12039,7 @@ function parseRfHuntSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseTqHuntSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/threatq/i.test(line) && /hunt|rule|sigma|yara/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11733,6 +12059,7 @@ function parseTqHuntSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseMitreNavSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/attack-navigator|MITRE-NAV/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11754,6 +12081,7 @@ function parseMitreNavSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 192 — Security Ratings / Risk (BitSight, SecurityScorecard, RiskRecon, Panorays, UpGuard) ──────────────────────────────────────────────
 function parseBitSightSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/bitsight/i.test(line) && /rating|risk|finding|alert/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11773,6 +12101,7 @@ function parseBitSightSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseSecurityScorecardB192Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/securityscorecard/i.test(line) && /score|finding|issue|grade/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11792,6 +12121,7 @@ function parseSecurityScorecardB192Syslog(line: string): NormalizedLog | null {
   };
 }
 function parseRiskReconB192Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/riskrecon/i.test(line) && /finding|risk|vendor|issue/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11811,6 +12141,7 @@ function parseRiskReconB192Syslog(line: string): NormalizedLog | null {
   };
 }
 function parsePanoraysSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/panorays/i.test(line) && /vendor|risk|questionnaire|score/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11830,6 +12161,7 @@ function parsePanoraysSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseUpGuardSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/upguard/i.test(line) && /risk|breach|finding|vendor/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11851,6 +12183,7 @@ function parseUpGuardSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 193 — Email Security Extended (Proofpoint TAP ext, Mimecast ext, Barracuda Email ext, Cisco Email ext, Agari ext) ──────────────────────────────────────────────
 function parseProofpointTapExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/proofpoint/i.test(line) && /tap|click|message|campaign/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11870,6 +12203,7 @@ function parseProofpointTapExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseMimecastExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/mimecast/i.test(line) && /ttp|url|attachment|impersonation/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11889,6 +12223,7 @@ function parseMimecastExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseBarracudaEmailExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/barracuda/i.test(line) && /email|spam|phish|quarantine/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11908,6 +12243,7 @@ function parseBarracudaEmailExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseCiscoEmailExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/ironport/i.test(line) || (/cisco/i.test(line) && /email|asyncos|spam|quarantine/i.test(line)))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11927,6 +12263,7 @@ function parseCiscoEmailExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseAgariExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/agari/i.test(line) && /dmarc|spf|dkim|brand/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11948,6 +12285,7 @@ function parseAgariExtSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 194 — Kubernetes Security Extended (kube-bench, kube-hunter, Polaris, OPA Gatekeeper, Kyverno) ──────────────────────────────────────────────
 function parseKubeBenchSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/kube-bench/i.test(line) && /check|test|cis|benchmark/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11967,6 +12305,7 @@ function parseKubeBenchSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseKubeHunterB194Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/kube-hunter/i.test(line) && /vulnerability|test|hunter|cluster/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -11986,6 +12325,7 @@ function parseKubeHunterB194Syslog(line: string): NormalizedLog | null {
   };
 }
 function parsePolarisSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/polaris/i.test(line) && /check|score|workload|policy/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12005,6 +12345,7 @@ function parsePolarisSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseOpaGatekeeperSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/gatekeeper/i.test(line) && /constraint|violation|policy|audit/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12024,6 +12365,7 @@ function parseOpaGatekeeperSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseKyvernoB194Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/kyverno/i.test(line) && /policy|validate|mutate|generate/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12045,6 +12387,7 @@ function parseKyvernoB194Syslog(line: string): NormalizedLog | null {
 
 // ── Batch 196 — Cloud Workload Protection (Sysdig extended, Lacework extended, Prisma Cloud Compute, Aqua Wave, Orca extended) ──────────────────────────────────────────────
 function parseSysdigB196Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/sysdig/i.test(line) && /falco|runtime|workload|cwpp/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12064,6 +12407,7 @@ function parseSysdigB196Syslog(line: string): NormalizedLog | null {
   };
 }
 function parseLaceworkB196Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/lacework/i.test(line) && /workload|cwpp|agent|runtime/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12083,6 +12427,7 @@ function parseLaceworkB196Syslog(line: string): NormalizedLog | null {
   };
 }
 function parsePrismaComputeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/prisma/i.test(line) && /compute|twistlock|container|defender/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12102,6 +12447,7 @@ function parsePrismaComputeSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseAquaWaveB196Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/aqua/i.test(line) && /wave|trivy|sbom|image/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12121,6 +12467,7 @@ function parseAquaWaveB196Syslog(line: string): NormalizedLog | null {
   };
 }
 function parseOrcaB196Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/orca/i.test(line) && /cwpp|workload|runtime|scan/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12142,6 +12489,7 @@ function parseOrcaB196Syslog(line: string): NormalizedLog | null {
 
 // ── Batch 197 — Backup / Disaster Recovery Extended (Veeam ext, Cohesity ext, Rubrik ext, Druva, Acronis) ──────────────────────────────────────────────
 function parseVeeamExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/veeam/i.test(line) && /restore|replica|job|agent/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12161,6 +12509,7 @@ function parseVeeamExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseCohesityExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/cohesity/i.test(line) && /protection|snapshot|restore|cluster/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12180,6 +12529,7 @@ function parseCohesityExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseRubrikExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/rubrik/i.test(line) && /cluster|slm|protect|recover/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12199,6 +12549,7 @@ function parseRubrikExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseDruvaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/druva/i.test(line) && /backup|cloud|endpoint|inSync/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12218,6 +12569,7 @@ function parseDruvaSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseAcronisB197Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/acronis/i.test(line) && /backup|protection|cyber|agent/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12239,6 +12591,7 @@ function parseAcronisB197Syslog(line: string): NormalizedLog | null {
 
 // ── Batch 198 — DNS Security (Infoblox ext, BlueCat, Men&Mice, EfficientIP, Cisco Umbrella ext) ──────────────────────────────────────────────
 function parseInfobloxExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/infoblox/i.test(line) && /dns|dhcp|ipam|threat|dossier/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12258,6 +12611,7 @@ function parseInfobloxExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseBlueCatSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/bluecat/i.test(line) && /dns|dhcp|ipam|gateway/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12277,6 +12631,7 @@ function parseBlueCatSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseMenAndMiceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/menandmice|men-and-mice/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12296,6 +12651,7 @@ function parseMenAndMiceSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseEfficientIpSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/efficientip/i.test(line) && /dns|dhcp|ipam|smart/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12315,6 +12671,7 @@ function parseEfficientIpSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseUmbrellaExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/umbrella/i.test(line) && /dns|proxy|block|category/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12336,6 +12693,7 @@ function parseUmbrellaExtSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 199 — Vulnerability Intelligence (Vulners, VulnDB, NVD feeds, EPSS, AttackerKB) ──────────────────────────────────────────────
 function parseVulnersSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/vulners/i.test(line) && /cve|exploit|score|bulletin/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12355,6 +12713,7 @@ function parseVulnersSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseVulnDbSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/vulndb/i.test(line) && /vulnerability|cve|cvss|patch/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12374,6 +12733,7 @@ function parseVulnDbSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseNvdFeedSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/\bnvd\b/i.test(line) && /cve|cvss|cpe|vulnerability/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12393,6 +12753,7 @@ function parseNvdFeedSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseEpssSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/\bepss\b/i.test(line) && /score|probability|exploit|cve/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12412,6 +12773,7 @@ function parseEpssSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseAttackerKbSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/attackerkb/i.test(line) && /topic|weakness|exploit|score/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12433,6 +12795,7 @@ function parseAttackerKbSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 200 — MILESTONE: Extended Cloud Native (AWS Security Lake, Azure Sentinel ext, GCP Chronicle, Google SecOps, Elastic Security ext) ──────────────────────────────────────────────
 function parseAwsSecLakeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/security-lake/i.test(line) || (/amazon/i.test(line) && /security-lake|ocsf|parquet/i.test(line)))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12452,6 +12815,7 @@ function parseAwsSecLakeSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseAzureSentinelExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/sentinel/i.test(line) && /analytics|workbook|hunting|playbook/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12471,6 +12835,7 @@ function parseAzureSentinelExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseGcpChronicleSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/chronicle/i.test(line) && /udm|rule|alert|detection|retrohunt/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12490,6 +12855,7 @@ function parseGcpChronicleSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseGoogleSecOpsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/google-secops|GOOGLE-SECOPS/.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12509,6 +12875,7 @@ function parseGoogleSecOpsSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseElasticSecExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/elastic/i.test(line) && /rule|alert|signal|endpoint|hunt/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12530,6 +12897,7 @@ function parseElasticSecExtSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 195 — Cryptomining / Malware Detection (Minerva Labs, Deep Instinct ext, Malwarebytes ext, Bitdefender ext, GridinSoft) ──────────────────────────────────────────────
 function parseMinervaLabsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/minerva/i.test(line) && /threat|process|prevent|vaccinate/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12549,6 +12917,7 @@ function parseMinervaLabsSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseDeepInstinctExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/deepinstinct/i.test(line) && /prediction|malware|ransomware|file/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12568,6 +12937,7 @@ function parseDeepInstinctExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseMalwarebytesExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/malwarebytes/i.test(line) && /detection|quarantine|threat|block/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12587,6 +12957,7 @@ function parseMalwarebytesExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseBitdefenderExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/bitdefender/i.test(line) && /detection|quarantine|threat|event/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12606,6 +12977,7 @@ function parseBitdefenderExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseGridinSoftSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/gridinsoft/i.test(line) && /threat|detect|malware|trojan/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12627,6 +12999,7 @@ function parseGridinSoftSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 190 — Privacy / Consent Management (OneTrust ext, TrustArc, Privitar, BigID ext, Securiti.ai ext) ──────────────────────────────────────────────
 function parseOneTrustExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/onetrust/i.test(line) && /consent|dsar|privacy|cookie/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12646,6 +13019,7 @@ function parseOneTrustExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseTrustArcSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/trustarc/i.test(line) && /consent|cookie|privacy|dsar/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12665,6 +13039,7 @@ function parseTrustArcSyslog(line: string): NormalizedLog | null {
   };
 }
 function parsePrivitarSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/privitar/i.test(line) && /privacy|data|policy|pipeline/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12684,6 +13059,7 @@ function parsePrivitarSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseBigIdExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/bigid/i.test(line) && /scan|risk|data|consent/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12703,6 +13079,7 @@ function parseBigIdExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseSecuritiAiSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/securiti/i.test(line) && /consent|dsar|risk|privacy/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12724,6 +13101,7 @@ function parseSecuritiAiSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 185 — Physical Security / Access Control (Lenel, Software House, Genetec, Milestone XProtect, Bosch Video) ──────────────────────────────────────────────
 function parseLenelSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/lenel/i.test(line) && /access|alarm|door|badge|event/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12743,6 +13121,7 @@ function parseLenelSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseSoftwareHouseSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/software-house/i.test(line) || /CCURE/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12762,6 +13141,7 @@ function parseSoftwareHouseSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseGenetecSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/genetec/i.test(line) && /access|camera|alarm|event|door/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12781,6 +13161,7 @@ function parseGenetecSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseMilestoneXprotectSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/milestone/i.test(line) && /xprotect|camera|alarm|event|video/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12800,6 +13181,7 @@ function parseMilestoneXprotectSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseBoschVideoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/bosch/i.test(line) && /video|camera|alarm|event|vms/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12821,6 +13203,7 @@ function parseBoschVideoSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 184 — Storage Security (NetApp ONTAP ext, Pure Storage, Dell PowerStore, HPE Nimble, IBM Spectrum) ──────────────────────────────────────────────
 function parseNetAppOntapExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/ontap/i.test(line) && /volume|snapshot|event|audit/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12840,6 +13223,7 @@ function parseNetAppOntapExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parsePureStorageSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/pure-storage/i.test(line) || (/purestorage/i.test(line) && /array|volume|alert|event/i.test(line)))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12859,6 +13243,7 @@ function parsePureStorageSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseDellPowerStoreSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/powerstore/i.test(line) && /volume|snapshot|alert|event/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12878,6 +13263,7 @@ function parseDellPowerStoreSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseHpeNimbleSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/nimble/i.test(line) && /storage|volume|snapshot|alert/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12897,6 +13283,7 @@ function parseHpeNimbleSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseIbmSpectrumSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/spectrum/i.test(line) && /protect|storage|scale|backup/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12918,6 +13305,7 @@ function parseIbmSpectrumSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 183 — Application Delivery Controller (Citrix ADC/NetScaler, F5 BIG-IP ext, Radware, A10 Networks, Avi Networks) ──────────────────────────────────────────────
 function parseCitrixAdcSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/citrix/i.test(line) && /adc|netscaler|lb|ssl|vpn/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12937,6 +13325,7 @@ function parseCitrixAdcSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseF5BigIpExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/bigip/i.test(line) && /asm|apm|ltm|dns|gtm/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12959,6 +13348,7 @@ function parseF5BigIpExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseRadwareSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/radware/i.test(line) && /alteon|ddos|waf|appwall/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12978,6 +13368,7 @@ function parseRadwareSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseA10NetworksSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/\ba10\b/i.test(line) && /thunder|acos|slb|waf|ddos/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -12997,6 +13388,7 @@ function parseA10NetworksSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseAviNetworksSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/\bavi\b/i.test(line) && /networks|nsx|vs|pool|waf/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13018,6 +13410,7 @@ function parseAviNetworksSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 182 — Mainframe Security (IBM z/OS, IBM RACF ext, CA ACF2, Top Secret, Broadcom zSecure) ──────────────────────────────────────────────
 function parseZosSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/z\/os|zos/i.test(line) && /saf|racf|syslog|smf/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13037,6 +13430,7 @@ function parseZosSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseRacfExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/racf/i.test(line) && /userid|group|resource|access/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13056,6 +13450,7 @@ function parseRacfExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseCaAcf2Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/acf2/i.test(line) && /logon|resource|rule|audit/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13075,6 +13470,7 @@ function parseCaAcf2Syslog(line: string): NormalizedLog | null {
   };
 }
 function parseTopSecretSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/top-secret|TOPSECRET/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13094,6 +13490,7 @@ function parseTopSecretSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseZSecureSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/zsecure|z-secure/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13115,6 +13512,7 @@ function parseZSecureSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 181 — Database Activity Monitoring (Imperva DAM, IBM Guardium ext, Oracle Audit Vault, McAfee DAM, Trustwave DbProtect) ──────────────────────────────────────────────
 function parseImpervaDamSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/imperva/i.test(line) && /dam|database|query|alert|audit/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13134,6 +13532,7 @@ function parseImpervaDamSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseGuardiumExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/guardium/i.test(line) && /session|policy|alert|database/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13153,6 +13552,7 @@ function parseGuardiumExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseOracleAuditVaultSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/oracle/i.test(line) && /audit-vault|avdf|database|policy/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13172,6 +13572,7 @@ function parseOracleAuditVaultSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseMcAfeeDamB181Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/mcafee/i.test(line) && /dam|database|monitor|audit/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13191,6 +13592,7 @@ function parseMcAfeeDamB181Syslog(line: string): NormalizedLog | null {
   };
 }
 function parseTrustwaveDbSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/trustwave/i.test(line) && /database|dbprotect|audit|policy/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13212,6 +13614,7 @@ function parseTrustwaveDbSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 180 — Telecommunications (Ericsson OSS, Nokia NetAct, Huawei U2000, Cisco IOS XR, Juniper JunOS extended) ──────────────────────────────────────────────
 function parseEricssonOssSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/ericsson/i.test(line) && /oss|bss|alarm|network/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13231,6 +13634,7 @@ function parseEricssonOssSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseNokiaNetActSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/nokia/i.test(line) && /netact|network|alarm|bts/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13250,6 +13654,7 @@ function parseNokiaNetActSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseHuaweiU2000Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/huawei/i.test(line) && /u2000|oss|ne|alarm/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13269,6 +13674,7 @@ function parseHuaweiU2000Syslog(line: string): NormalizedLog | null {
   };
 }
 function parseCiscoIosXrSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/iosxr/i.test(line) || (/ios-xr/i.test(line) && /alarm|syslog|ospf|bgp/i.test(line)))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13288,6 +13694,7 @@ function parseCiscoIosXrSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseJunosExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/junos/i.test(line) && /alarm|commit|interface|bgp/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13309,6 +13716,7 @@ function parseJunosExtSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 179 — Gaming / Esports Security (Akamai Game Shield, AWS GameLift, Cloudflare Gaming, Riot Games Vanguard, Steam Guard) ──────────────────────────────────────────────
 function parseGameShieldSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/game-shield/i.test(line) || (/akamai/i.test(line) && /game|ddos|gaming/i.test(line)))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13328,6 +13736,7 @@ function parseGameShieldSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseGameLiftSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/gamelift/i.test(line) && /session|fleet|player|game/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13347,6 +13756,7 @@ function parseGameLiftSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseCfGamingSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/cloudflare/i.test(line) && /gaming|spectral|ddos|game/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13366,6 +13776,7 @@ function parseCfGamingSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseVanguardSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/vanguard/i.test(line) && /anti-cheat|kernel|driver|detect/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13385,6 +13796,7 @@ function parseVanguardSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseSteamGuardSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/steam/i.test(line) && /guard|auth|trade|account/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13406,6 +13818,7 @@ function parseSteamGuardSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 178 — Smart Building / BMS (Johnson Controls, Siemens Desigo, Honeywell BMS, Schneider BMS, Delta Controls) ──────────────────────────────────────────────
 function parseJohnsonCtrlSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/johnson-controls/i.test(line) || (/johnsoncontrols/i.test(line) && /building|hvac|access|alarm/i.test(line)))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13425,6 +13838,7 @@ function parseJohnsonCtrlSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseSiemensDesigoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/desigo/i.test(line) && /cc|building|hvac|trend/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13444,6 +13858,7 @@ function parseSiemensDesigoSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseHoneywellBmsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/honeywell/i.test(line) && /bms|building|hvac|niagara/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13463,6 +13878,7 @@ function parseHoneywellBmsSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseSchneiderBmsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/schneider/i.test(line) && /bms|building|smartstruxure|niagara/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13482,6 +13898,7 @@ function parseSchneiderBmsSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseDeltaControlsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/delta-controls/i.test(line) || (/deltacontrols/i.test(line) && /bms|building|hvac/i.test(line)))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13503,6 +13920,7 @@ function parseDeltaControlsSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 177 — Automotive / Connected Vehicle (Argus Cyber, GuardKnox, Upstream, C2A Security, AUTOCRYPT) ──────────────────────────────────────────────
 function parseArgusCyberSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/argus-cyber/i.test(line) || /ARGUS-CYBER/.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13522,6 +13940,7 @@ function parseArgusCyberSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseGuardKnoxSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/guardknox/i.test(line) && /vehicle|ecu|network|attack/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13541,6 +13960,7 @@ function parseGuardKnoxSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseUpstreamSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/upstream/i.test(line) && /vehicle|fleet|anomaly|cyber/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13560,6 +13980,7 @@ function parseUpstreamSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseC2ASecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/c2a-security/i.test(line) || /C2A-SECURITY/.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13579,6 +14000,7 @@ function parseC2ASecuritySyslog(line: string): NormalizedLog | null {
   };
 }
 function parseAutocryptSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/autocrypt/i.test(line) && /v2x|vehicle|tls|cert/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13600,6 +14022,7 @@ function parseAutocryptSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 176 — Energy / Utilities SCADA (GE Grid Solutions, Siemens Energy, Schneider Electric, ABB, Honeywell Forge Energy) ──────────────────────────────────────────────
 function parseGeGridSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/ge-grid/i.test(line) || (/emark|powerlink|grid/i.test(line) && /ge/i.test(line)))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13619,6 +14042,7 @@ function parseGeGridSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseSiemensEnergySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/siemens/i.test(line) && /energy|grid|substation|scada/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13638,6 +14062,7 @@ function parseSiemensEnergySyslog(line: string): NormalizedLog | null {
   };
 }
 function parseSchneiderElecSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/schneider/i.test(line) && /electric|ecostruxure|modbus|scada/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13657,6 +14082,7 @@ function parseSchneiderElecSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseAbbSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/abb/i.test(line) && /ability|scada|substation|event/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13676,6 +14102,7 @@ function parseAbbSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseHoneywellEnergySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/honeywell/i.test(line) && /forge|energy|grid|pmax/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13697,6 +14124,7 @@ function parseHoneywellEnergySyslog(line: string): NormalizedLog | null {
 
 // ── Batch 175 — Legal / eDiscovery / Compliance (Relativity, Nuix, Exterro, ZL Technologies, Veritas eDiscovery) ──────────────────────────────────────────────
 function parseRelativitySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/relativity/i.test(line) && /matter|workspace|user|audit/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13716,6 +14144,7 @@ function parseRelativitySyslog(line: string): NormalizedLog | null {
   };
 }
 function parseNuixSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/nuix/i.test(line) && /case|evidence|audit|process/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13735,6 +14164,7 @@ function parseNuixSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseExterroSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/exterro/i.test(line) && /legal|hold|collect|matter/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13754,6 +14184,7 @@ function parseExterroSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseZlTechSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/zl-tech/i.test(line) || (/zltech/i.test(line) && /archive|ediscovery|policy/i.test(line)))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13773,6 +14204,7 @@ function parseZlTechSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseVeritasEdiscSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/veritas/i.test(line) && /ediscovery|archive|collect|matter/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13794,6 +14226,7 @@ function parseVeritasEdiscSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 170 — Satellite / IoT Extended (Iridium, Inmarsat, SpaceX Starlink, AWS IoT Core, Azure IoT Hub) ──────────────────────────────────────────────
 function parseIridiumSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/iridium/i.test(line) && /satellite|session|terminal|message/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13813,6 +14246,7 @@ function parseIridiumSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseInmarsatSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/inmarsat/i.test(line) && /terminal|satellite|session|broadband/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13832,6 +14266,7 @@ function parseInmarsatSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseStarlinkSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/starlink/i.test(line) && /satellite|terminal|latency|obstruction/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13851,6 +14286,7 @@ function parseStarlinkSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseAwsIotSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/iot-core/i.test(line) || (/aws/i.test(line) && /iot|thing|shadow|mqtt/i.test(line)))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13870,6 +14306,7 @@ function parseAwsIotSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseAzureIotSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!(/iothub/i.test(line) || (/azure/i.test(line) && /iot|device|telemetry|twin/i.test(line)))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13891,6 +14328,7 @@ function parseAzureIotSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 165 — Quantum-Safe / Post-Quantum Crypto (IBM Quantum-Safe, Thales, Entrust PQC, Palo Alto PQC, AWS KMS PQC) ──────────────────────────────────────────────
 function parseIbmQuantumSafeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/quantum-safe|ibm-pqc/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13911,6 +14349,7 @@ function parseIbmQuantumSafeSyslog(line: string): NormalizedLog | null {
 }
 
 function parseThalesPqcSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("thales")) return null;
   if (!/pqc|kyber|dilithium|quantum/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -13932,6 +14371,7 @@ function parseThalesPqcSyslog(line: string): NormalizedLog | null {
 }
 
 function parseEntrustPqcSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("entrust")) return null;
   if (!/pqc|quantum|hybrid|cert/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -13953,6 +14393,7 @@ function parseEntrustPqcSyslog(line: string): NormalizedLog | null {
 }
 
 function parsePaloPqcSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/palo-pqc/i.test(line) && !(/paloalto/i.test(line) && /quantum|pqc/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -13973,6 +14414,7 @@ function parsePaloPqcSyslog(line: string): NormalizedLog | null {
 }
 
 function parseKmsPqcSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("kms")) return null;
   if (!/pqc|quantum|ml-kem|hybrid/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -13996,6 +14438,7 @@ function parseKmsPqcSyslog(line: string): NormalizedLog | null {
 // ── Batch 160 — Serverless / FaaS Security (AWS Lambda, Azure Functions, GCP Cloud Functions, Cloudflare Workers, Fastly Compute) ──────────────────────────────────────────────
 
 function parseLambdaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("lambda")) return null;
   if (!/function|invoke|cold|timeout|error/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14016,6 +14459,7 @@ function parseLambdaSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseAzureFuncSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/azure-functions|Functions/i.test(line)) return null;
   if (/azure-functions/i.test(line) ? false : !/host|trigger|binding/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14036,6 +14480,7 @@ function parseAzureFuncSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseGcpFuncSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cloudfunctions/i.test(line)) return null;
   if (!/execution|function|trigger/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14056,6 +14501,7 @@ function parseGcpFuncSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseCfWorkersSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cloudflare/i.test(line)) return null;
   if (!/worker|script|request|cpu/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14076,6 +14522,7 @@ function parseCfWorkersSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseFastlyComputeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/fastly/i.test(line)) return null;
   if (!/compute|wasm|service|request/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14099,6 +14546,7 @@ function parseFastlyComputeSyslog(line: string): NormalizedLog | null {
 // ── Batch 159 — Service Mesh Security (Istio, Envoy, Linkerd, Consul Connect, AWS App Mesh) ──────────────────────────────────────────────
 
 function parseIstioSyslogB159(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/istio/i.test(line)) return null;
   if (!/policy|authz|access|mixer|pilot/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14119,6 +14567,7 @@ function parseIstioSyslogB159(line: string): NormalizedLog | null {
   };
 }
 function parseEnvoySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/envoy/i.test(line)) return null;
   if (!/upstream|downstream|route|cluster|filter/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14139,6 +14588,7 @@ function parseEnvoySyslog(line: string): NormalizedLog | null {
   };
 }
 function parseLinkerdSyslogB159(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/linkerd/i.test(line)) return null;
   if (!/proxy|tap|route|retry/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14159,6 +14609,7 @@ function parseLinkerdSyslogB159(line: string): NormalizedLog | null {
   };
 }
 function parseConsulConnectSyslogB159(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/consul/i.test(line)) return null;
   if (!/connect|intention|service|mesh/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14179,6 +14630,7 @@ function parseConsulConnectSyslogB159(line: string): NormalizedLog | null {
   };
 }
 function parseAppMeshSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/appmesh|app-mesh/i.test(line)) return null;
   if (/app-mesh/i.test(line) ? !/virtual|route|envoy/i.test(line) : false) return null;
   const ts = extractTimestamp(line);
@@ -14202,6 +14654,7 @@ function parseAppMeshSyslog(line: string): NormalizedLog | null {
 // ── Batch 158 — Messaging / Event Streaming Security (Kafka, RabbitMQ, ActiveMQ, NATS, Apache Pulsar) ──────────────────────────────────────────────
 
 function parseKafkaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/kafka/i.test(line)) return null;
   if (!/topic|consumer|producer|broker|partition/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14222,6 +14675,7 @@ function parseKafkaSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseRabbitMqSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/rabbitmq/i.test(line)) return null;
   if (!/queue|exchange|channel|connection/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14242,6 +14696,7 @@ function parseRabbitMqSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseActiveMqSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/activemq/i.test(line)) return null;
   if (!/broker|queue|topic|destination/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14262,6 +14717,7 @@ function parseActiveMqSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseNatsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bnats\b/i.test(line)) return null;
   if (!/server|subject|client|publish/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14282,6 +14738,7 @@ function parseNatsSyslog(line: string): NormalizedLog | null {
   };
 }
 function parsePulsarSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/pulsar/i.test(line)) return null;
   if (!/broker|topic|subscription|namespace/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14305,6 +14762,7 @@ function parsePulsarSyslog(line: string): NormalizedLog | null {
 // ── Batch 157 — Git / SCM Security (GitHub Advanced Security, GitLab SAST, Bitbucket, Azure DevOps, Gerrit) ──────────────────────────────────────────────
 
 function parseGithubAdvSecSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/github/i.test(line)) return null;
   if (!/secret|code-scan|dependabot|advisory/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14325,6 +14783,7 @@ function parseGithubAdvSecSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseGitlabSastSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/gitlab/i.test(line)) return null;
   if (!/sast|dast|scan|finding|secret/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14345,6 +14804,7 @@ function parseGitlabSastSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseBitbucketSyslogB157(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/bitbucket/i.test(line)) return null;
   if (!/push|repo|branch|pr|access/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14365,6 +14825,7 @@ function parseBitbucketSyslogB157(line: string): NormalizedLog | null {
   };
 }
 function parseAzureDevOpsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/azure-devops|devops/i.test(line)) return null;
   if (/azure-devops/i.test(line) ? false : !/pipeline|repo|release/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14385,6 +14846,7 @@ function parseAzureDevOpsSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseGerritSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/gerrit/i.test(line)) return null;
   if (!/change|review|merge|push/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14408,6 +14870,7 @@ function parseGerritSyslog(line: string): NormalizedLog | null {
 // ── Batch 156 — Supply Chain Security (SLSA, Sigstore, in-toto, FOSSA, Dependency-Track) ──────────────────────────────────────────────
 
 function parseSlsaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/slsa/i.test(line)) return null;
   if (!/provenance|build|attestation/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14428,6 +14891,7 @@ function parseSlsaSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseSigstoreSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/sigstore/i.test(line)) return null;
   if (!/cosign|rekor|fulcio|sign/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14448,6 +14912,7 @@ function parseSigstoreSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseInTotoSyslogB156(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/in-toto|INTOTO/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -14467,6 +14932,7 @@ function parseInTotoSyslogB156(line: string): NormalizedLog | null {
   };
 }
 function parseFossaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/fossa/i.test(line)) return null;
   if (!/license|vuln|dependency|scan/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14487,6 +14953,7 @@ function parseFossaSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseDepTrackSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/dependency-track|DEPTRACK/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -14509,6 +14976,7 @@ function parseDepTrackSyslog(line: string): NormalizedLog | null {
 // ── Batch 155 — Social Engineering / Phishing Platforms (KnowBe4, Proofpoint SA, Cofense, Infosec IQ, Mimecast Awareness) ──────────────────────────────────────────────
 
 function parseKnowBe4SyslogB155(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/knowbe4/i.test(line)) return null;
   if (!/phish|training|click|campaign/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14529,6 +14997,7 @@ function parseKnowBe4SyslogB155(line: string): NormalizedLog | null {
   };
 }
 function parseProofpointSaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/proofpoint/i.test(line)) return null;
   if (!/awareness|simulation|phish|training/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14549,6 +15018,7 @@ function parseProofpointSaSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseCofenseB155Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cofense/i.test(line)) return null;
   if (!/phish|report|click|reporter/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14569,6 +15039,7 @@ function parseCofenseB155Syslog(line: string): NormalizedLog | null {
   };
 }
 function parseInfosecIqSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/infoseciq|INFOSECIQ/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -14588,6 +15059,7 @@ function parseInfosecIqSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseMimecastAwareSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/mimecast/i.test(line)) return null;
   if (!/awareness|training|phish/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14611,6 +15083,7 @@ function parseMimecastAwareSyslog(line: string): NormalizedLog | null {
 // ── Batch 154 — Data Warehouse / Analytics Security (Snowflake ext, Databricks, BigQuery ext, Redshift ext, Palantir) ──────────────────────────────────────────────
 
 function parseSnowflakeExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/snowflake/i.test(line)) return null;
   if (!/query|login|grant|role|warehouse/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14631,6 +15104,7 @@ function parseSnowflakeExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseDatabricksExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/databricks/i.test(line)) return null;
   if (!/cluster|notebook|job|workspace/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14651,6 +15125,7 @@ function parseDatabricksExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseBigQueryExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/bigquery/i.test(line)) return null;
   if (!/query|dataset|table|job/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14671,6 +15146,7 @@ function parseBigQueryExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseRedshiftExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/redshift/i.test(line)) return null;
   if (!/query|user|group|copy/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14691,6 +15167,7 @@ function parseRedshiftExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parsePalantirSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/palantir/i.test(line)) return null;
   if (!/foundry|apollo|dataset|pipeline/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14714,6 +15191,7 @@ function parsePalantirSyslog(line: string): NormalizedLog | null {
 // ── Batch 153 — Observability / APM Extended (Datadog APM, New Relic extended, Dynatrace extended, AppDynamics, Elastic APM) ──────────────────────────────────────────────
 
 function parseDatadogApmSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/datadog/i.test(line)) return null;
   if (!/apm|trace|span|service/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14734,6 +15212,7 @@ function parseDatadogApmSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseNewRelicExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/newrelic|new-relic/i.test(line)) return null;
   if (!/apm|trace|error|alert/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14754,6 +15233,7 @@ function parseNewRelicExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseDynatraceExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/dynatrace/i.test(line)) return null;
   if (!/problem|event|entity|trace/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14774,6 +15254,7 @@ function parseDynatraceExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseAppDynamicsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/appdynamics/i.test(line)) return null;
   if (!/event|alert|violation|tier/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14794,6 +15275,7 @@ function parseAppDynamicsSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseElasticApmSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/elastic/i.test(line)) return null;
   if (!/apm|trace|transaction|error/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14817,6 +15299,7 @@ function parseElasticApmSyslog(line: string): NormalizedLog | null {
 // ── Batch 152 — Cloud Security Posture (Wiz extended, Orca extended, Lacework extended, Prisma Cloud extended, Aqua Wave) ──────────────────────────────────────────────
 
 function parseWizExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bwiz\b/i.test(line)) return null;
   if (!/issue|finding|cloud|risk|cspm/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14837,6 +15320,7 @@ function parseWizExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseOrcaExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\borca\b/i.test(line)) return null;
   if (!/alert|risk|asset|shift/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14857,6 +15341,7 @@ function parseOrcaExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseLaceworkExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/lacework/i.test(line)) return null;
   if (!/event|policy|alert|anomaly/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14877,6 +15362,7 @@ function parseLaceworkExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parsePrismaExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/prisma/i.test(line)) return null;
   if (!/alert|policy|compliance|runtime/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14897,6 +15383,7 @@ function parsePrismaExtSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseAquaWaveSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\baqua\b/i.test(line)) return null;
   if (!/wave|shift|supply|sbom/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14920,6 +15407,7 @@ function parseAquaWaveSyslog(line: string): NormalizedLog | null {
 // ── Batch 151 — SCADA / Industrial Protocols (OSIsoft PI, GE Proficy, Honeywell Experion, Emerson DeltaV, Yokogawa Centum) ──────────────────────────────────────────────
 
 function parseOsiSoftPiSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/osisoft|pi-server/i.test(line)) return null;
   if (!/tag|data|asset/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14940,6 +15428,7 @@ function parseOsiSoftPiSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseGeProficySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/proficy|GE-PROFICY/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -14959,6 +15448,7 @@ function parseGeProficySyslog(line: string): NormalizedLog | null {
   };
 }
 function parseHoneywellExperionSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/experion/i.test(line)) return null;
   if (!/dcs|controller|alarm/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14979,6 +15469,7 @@ function parseHoneywellExperionSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseEmersonDeltaVSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/deltav/i.test(line)) return null;
   if (!/dcs|controller|batch/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -14999,6 +15490,7 @@ function parseEmersonDeltaVSyslog(line: string): NormalizedLog | null {
   };
 }
 function parseYokogawaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/yokogawa/i.test(line)) return null;
   if (!/centum|dcs|plant/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15022,6 +15514,7 @@ function parseYokogawaSyslog(line: string): NormalizedLog | null {
 // ── Batch 150 — Healthcare / HIPAA (Epic EHR, Cerner, Meditech, Imprivata, Nuance) ────────────────
 
 function parseEpicEhrSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bepic\b/i.test(line)) return null;
   if (!/ehr|patient|access|audit/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15043,6 +15536,7 @@ function parseEpicEhrSyslog(line: string): NormalizedLog | null {
 }
 
 function parseCernerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bcerner\b/i.test(line)) return null;
   if (!/powerchart|patient|access|audit/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15064,6 +15558,7 @@ function parseCernerSyslog(line: string): NormalizedLog | null {
 }
 
 function parseMeditechSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bmeditech\b/i.test(line)) return null;
   if (!/patient|access|audit|ehr/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15085,6 +15580,7 @@ function parseMeditechSyslog(line: string): NormalizedLog | null {
 }
 
 function parseImprivataSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bimprivata\b/i.test(line)) return null;
   if (!/sso|access|clinical|auth/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15106,6 +15602,7 @@ function parseImprivataSyslog(line: string): NormalizedLog | null {
 }
 
 function parseNuanceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bnuance\b/i.test(line)) return null;
   if (!/dragon|clinical|voice|transcription/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15129,6 +15626,7 @@ function parseNuanceSyslog(line: string): NormalizedLog | null {
 // ── Batch 149 — Financial Services / PCI (Actimize, NICE Actimize, Bottomline, Featurespace, BioCatch) ──
 
 function parseActimizeSyslogB149(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bactimize\b/i.test(line)) return null;
   if (!/alert|case|risk|fraud/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15150,6 +15648,7 @@ function parseActimizeSyslogB149(line: string): NormalizedLog | null {
 }
 
 function parseNiceActimizeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/nice-actimize|NICE-ACTIMIZE/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -15170,6 +15669,7 @@ function parseNiceActimizeSyslog(line: string): NormalizedLog | null {
 }
 
 function parseBottomlineSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bbottomline\b/i.test(line)) return null;
   if (!/payment|fraud|transaction/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15191,6 +15691,7 @@ function parseBottomlineSyslog(line: string): NormalizedLog | null {
 }
 
 function parseFeaturespaceSyslogB149(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bfeaturespace\b/i.test(line)) return null;
   if (!/aric|adaptive|risk/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15212,6 +15713,7 @@ function parseFeaturespaceSyslogB149(line: string): NormalizedLog | null {
 }
 
 function parseBioCatchSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bbiocatch\b/i.test(line)) return null;
   if (!/session|behavior|risk/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15235,6 +15737,7 @@ function parseBioCatchSyslog(line: string): NormalizedLog | null {
 // ── Batch 148 — Zero Trust / Identity (BeyondCorp, Cloudflare Access, Zscaler ZPA, Netskope ZTNA, Illumio) ──
 
 function parseBeyondCorpSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/beyondcorp|BEYONDCORP/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -15255,6 +15758,7 @@ function parseBeyondCorpSyslog(line: string): NormalizedLog | null {
 }
 
 function parseCfAccessSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bcloudflare\b/i.test(line)) return null;
   if (!/access|gateway|identity|zero/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15276,6 +15780,7 @@ function parseCfAccessSyslog(line: string): NormalizedLog | null {
 }
 
 function parseZscalerZpaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bzscaler\b/i.test(line)) return null;
   if (!/zpa|private|access|connector/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15297,6 +15802,7 @@ function parseZscalerZpaSyslog(line: string): NormalizedLog | null {
 }
 
 function parseNetskopeB148Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bnetskope\b/i.test(line)) return null;
   if (!/ztna|private|tunnel|connector/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15318,6 +15824,7 @@ function parseNetskopeB148Syslog(line: string): NormalizedLog | null {
 }
 
 function parseIllumioSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\billumio\b/i.test(line)) return null;
   if (!/flow|traffic|workload|policy/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15341,6 +15848,7 @@ function parseIllumioSyslog(line: string): NormalizedLog | null {
 // ── Batch 147 — Log Management / SIEM Aggregators (Logstash, Fluentd, Vector, Cribl Stream, Graylog extended) ──
 
 function parseLogstashSyslogB147(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\blogstash\b/i.test(line)) return null;
   if (!/pipeline|event|filter|input/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15362,6 +15870,7 @@ function parseLogstashSyslogB147(line: string): NormalizedLog | null {
 }
 
 function parseFluentdSyslogB147(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bfluentd\b/i.test(line)) return null;
   if (!/tag|record|buffer|plugin/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15383,6 +15892,7 @@ function parseFluentdSyslogB147(line: string): NormalizedLog | null {
 }
 
 function parseVectorSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bvector\b/i.test(line)) return null;
   if (!/component|source|sink|transform/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15404,6 +15914,7 @@ function parseVectorSyslog(line: string): NormalizedLog | null {
 }
 
 function parseCriblSyslogB147(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bcribl\b/i.test(line)) return null;
   if (!/pipeline|route|pack|source/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15425,6 +15936,7 @@ function parseCriblSyslogB147(line: string): NormalizedLog | null {
 }
 
 function parseGraylogExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bgraylog\b/i.test(line)) return null;
   if (!/stream|alert|search|input/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15448,6 +15960,7 @@ function parseGraylogExtSyslog(line: string): NormalizedLog | null {
 // ── Batch 146 — Container/K8s Runtime Security (Falco extended, Sysdig, Aqua Security, Anchore, Snyk Container) ──
 
 function parseFalcoExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bfalco\b/i.test(line)) return null;
   if (!/syscall|container|k8s|audit/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15469,6 +15982,7 @@ function parseFalcoExtSyslog(line: string): NormalizedLog | null {
 }
 
 function parseSysdigB146Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bsysdig\b/i.test(line)) return null;
   if (!/event|container|syscall/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15490,6 +16004,7 @@ function parseSysdigB146Syslog(line: string): NormalizedLog | null {
 }
 
 function parseAquaSecuritySyslogB146(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\baqua\b/i.test(line)) return null;
   if (!/container|scan|runtime|policy/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15511,6 +16026,7 @@ function parseAquaSecuritySyslogB146(line: string): NormalizedLog | null {
 }
 
 function parseAnchoreSyslogB146(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\banchore\b/i.test(line)) return null;
   if (!/image|vuln|policy|scan/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15532,6 +16048,7 @@ function parseAnchoreSyslogB146(line: string): NormalizedLog | null {
 }
 
 function parseSnykContainerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bsnyk\b/i.test(line)) return null;
   if (!/container|image|layer|base/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15555,6 +16072,7 @@ function parseSnykContainerSyslog(line: string): NormalizedLog | null {
 // ── Batch 145 — Wireless / WiFi Security (Cisco WLC ext, Aruba ClearPass, Ruckus ext, Juniper Mist ext, FortiAP) ──
 
 function parseCiscoWlcExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bwlc\b/i.test(line)) return null;
   if (!/station|client|assoc|auth/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15576,6 +16094,7 @@ function parseCiscoWlcExtSyslog(line: string): NormalizedLog | null {
 }
 
 function parseArubaClpSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/clearpass|CLEARPASS/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -15596,6 +16115,7 @@ function parseArubaClpSyslog(line: string): NormalizedLog | null {
 }
 
 function parseRuckusExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/ruckus/i.test(line)) return null;
   if (!/\bap\b|client|wlan|radius/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15617,6 +16137,7 @@ function parseRuckusExtSyslog(line: string): NormalizedLog | null {
 }
 
 function parseJuniperMistExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bmist\b/i.test(line)) return null;
   if (!/wifi|client|event|anomaly/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15638,6 +16159,7 @@ function parseJuniperMistExtSyslog(line: string): NormalizedLog | null {
 }
 
 function parseFortiApSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/fortiap/i.test(line) && !/fortinet.*(fortiap|wireless-controller)/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -15660,6 +16182,7 @@ function parseFortiApSyslog(line: string): NormalizedLog | null {
 // ── Batch 140 — API Security (Salt Security, Noname, Traceable AI, Apigee, Cequence) ────────────
 
 function parseSaltSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/salt-security|SALT-SECURITY/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -15680,6 +16203,7 @@ function parseSaltSecuritySyslog(line: string): NormalizedLog | null {
 }
 
 function parseNonameSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bnoname\b/i.test(line)) return null;
   if (!/\b(?:api|attack|anomaly)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15701,6 +16225,7 @@ function parseNonameSyslog(line: string): NormalizedLog | null {
 }
 
 function parseTraceableSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\btraceable\b/i.test(line)) return null;
   if (!/\b(?:api|threat|trace)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15722,6 +16247,7 @@ function parseTraceableSyslog(line: string): NormalizedLog | null {
 }
 
 function parseApigeeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bapigee\b/i.test(line)) return null;
   if (!/\b(?:api|proxy|quota|spike)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15743,6 +16269,7 @@ function parseApigeeSyslog(line: string): NormalizedLog | null {
 }
 
 function parseCequenceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cequence|CEQUENCE/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -15765,6 +16292,7 @@ function parseCequenceSyslog(line: string): NormalizedLog | null {
 // ── Batch 139 — Backup/DR (Veeam, Cohesity, Rubrik, Commvault Extended, Zerto) ─────────────────
 
 function parseVeeamSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bveeam\b/i.test(line)) return null;
   if (!/\b(?:backup|restore|job|vm)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15786,6 +16314,7 @@ function parseVeeamSyslog(line: string): NormalizedLog | null {
 }
 
 function parseCohesitySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cohesity|COHESITY/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -15806,6 +16335,7 @@ function parseCohesitySyslog(line: string): NormalizedLog | null {
 }
 
 function parseRubrikSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\brubrik\b/i.test(line)) return null;
   if (!/\b(?:backup|snapshot|archive)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15827,6 +16357,7 @@ function parseRubrikSyslog(line: string): NormalizedLog | null {
 }
 
 function parseCommvaultExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bcommvault\b/i.test(line)) return null;
   if (!/\b(?:subclient|job|media|library)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15848,6 +16379,7 @@ function parseCommvaultExtSyslog(line: string): NormalizedLog | null {
 }
 
 function parseZertoB139Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/zerto|ZERTO-DR/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -15870,6 +16402,7 @@ function parseZertoB139Syslog(line: string): NormalizedLog | null {
 // ── Batch 138 — SAST/Code Security (Checkmarx SAST, Veracode, Semgrep, GitGuardian, Snyk SAST) ──
 
 function parseCheckmarxSastSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bcheckmarx\b/i.test(line)) return null;
   if (!/\b(?:sast|scan|vulnerability|high|critical)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15891,6 +16424,7 @@ function parseCheckmarxSastSyslog(line: string): NormalizedLog | null {
 }
 
 function parseVeracodeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/veracode|VERACODE/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -15911,6 +16445,7 @@ function parseVeracodeSyslog(line: string): NormalizedLog | null {
 }
 
 function parseSemgrepB138Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bsemgrep\b/i.test(line)) return null;
   if (!/\b(?:finding|rule|severity)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15932,6 +16467,7 @@ function parseSemgrepB138Syslog(line: string): NormalizedLog | null {
 }
 
 function parseGitGuardianSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/gitguardian|GIT-GUARDIAN/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -15952,6 +16488,7 @@ function parseGitGuardianSyslog(line: string): NormalizedLog | null {
 }
 
 function parseSnykSastSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bsnyk\b/i.test(line)) return null;
   if (!/\b(?:sast|code|vulnerability)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -15975,6 +16512,7 @@ function parseSnykSastSyslog(line: string): NormalizedLog | null {
 // ── Batch 137 — Deception/Honeypot Extended (Attivo, TrapX, Illusive, Cymmetria, CounterCraft) ──
 
 function parseAttivoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/attivo|ATTIVO/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -15995,6 +16533,7 @@ function parseAttivoSyslog(line: string): NormalizedLog | null {
 }
 
 function parseTrapXSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/trapx|TRAPX-DECEPTION/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -16015,6 +16554,7 @@ function parseTrapXSyslog(line: string): NormalizedLog | null {
 }
 
 function parseIllusiveSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/illusive|ILLUSIVE-NETWORKS/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -16035,6 +16575,7 @@ function parseIllusiveSyslog(line: string): NormalizedLog | null {
 }
 
 function parseCymmetriaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cymmetria|MazeHunter/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -16055,6 +16596,7 @@ function parseCymmetriaSyslog(line: string): NormalizedLog | null {
 }
 
 function parseCounterCraftSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/countercraft|COUNTERCRAFT/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -16077,6 +16619,7 @@ function parseCounterCraftSyslog(line: string): NormalizedLog | null {
 // ── Batch 136 — PAM/Secrets Extended (HashiCorp Vault, Senhasegura, Wallix, Arcon PAM, CyberArk PTA) ──
 
 function parseVaultExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bvault\b/i.test(line)) return null;
   if (!/\b(?:secret|token|lease|auth)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16098,6 +16641,7 @@ function parseVaultExtSyslog(line: string): NormalizedLog | null {
 }
 
 function parseSenhaseguraB136Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/senhasegura|SENHASEGURA/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -16118,6 +16662,7 @@ function parseSenhaseguraB136Syslog(line: string): NormalizedLog | null {
 }
 
 function parseWallixSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/wallix|WALLIX-BASTION/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -16138,6 +16683,7 @@ function parseWallixSyslog(line: string): NormalizedLog | null {
 }
 
 function parseArconSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\barcon\b/i.test(line)) return null;
   if (!/\b(?:pam|session|privilege)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16159,6 +16705,7 @@ function parseArconSyslog(line: string): NormalizedLog | null {
 }
 
 function parseCyberarkPtaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bcyberark\b/i.test(line)) return null;
   if (!/\b(?:pta|threat|analytics)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16183,6 +16730,7 @@ function parseCyberarkPtaSyslog(line: string): NormalizedLog | null {
 
 // Cisco Nexus syslog
 function parseCiscoNexusSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:cisco[.\-]nexus|nexus[.\-]switch|nxos[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:nxos_version=|vpc_id=|vlan=|module=|interface=Eth)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16200,6 +16748,7 @@ function parseCiscoNexusSyslog(line: string): NormalizedLog | null {
 
 // Arista EOS syslog
 function parseAristaEOSSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:arista[.\-]eos|arista[.\-]switch|eos[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:eos_version=|mlag_id=|bgp_peer=|vxlan_vni=|interface=Ethernet)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16217,6 +16766,7 @@ function parseAristaEOSSyslog(line: string): NormalizedLog | null {
 
 // Juniper EX Series syslog
 function parseJuniperEXSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:juniper[.\-]ex|juniper[.\-]switch|ex[.\-]series)\b/i.test(line)) return null;
   if (!/\b(?:junos_version=|rstp_root=|vlan_id=|ae_interface=|interface=ge-)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16233,6 +16783,7 @@ function parseJuniperEXSyslog(line: string): NormalizedLog | null {
 
 // HPE Aruba syslog
 function parseHPEArubaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:hpe[.\-]aruba|aruba[.\-]nac|aruba[.\-]clearpass|aruba[.\-]ap)\b/i.test(line)) return null;
   if (!/\b(?:aruba_version=|client_mac=|ssid=|auth_method=|radius_server=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16250,6 +16801,7 @@ function parseHPEArubaSyslog(line: string): NormalizedLog | null {
 
 // Extreme Networks syslog
 function parseExtremeNetworksSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:extreme[.\-]networks|extremexos|exos[.\-]agent|extreme[.\-]switch)\b/i.test(line)) return null;
   if (!/\b(?:exos_version=|stacking_slot=|vlan_name=|elsm_state=|port=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16268,6 +16820,7 @@ function parseExtremeNetworksSyslog(line: string): NormalizedLog | null {
 
 // Devo Security Data Platform syslog
 function parseDevoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:devo[.\-]platform|devo[.\-]relay|devo[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:devo_version=|table_name=|domain=|relay_id=|ingest_rate=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16284,6 +16837,7 @@ function parseDevoSyslog(line: string): NormalizedLog | null {
 
 // Exabeam syslog
 function parseExabeamSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:exabeam[.\-]siem|exabeam[.\-]server|exabeam[.\-]collector)\b/i.test(line)) return null;
   if (!/\b(?:exabeam_version=|session_id=|risk_score=|sequence_id=|anomaly_type=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16301,6 +16855,7 @@ function parseExabeamSyslog(line: string): NormalizedLog | null {
 
 // LogSentinel SIEM syslog
 function parseLogSentinelSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:logsentinel[.\-]siem|logsentinel[.\-]server|logsentinel[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:logsentinel_version=|actor_id=|action=|application_id=|signature=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16318,6 +16873,7 @@ function parseLogSentinelSyslog(line: string): NormalizedLog | null {
 
 // AT&T USM Anywhere (AlienVault) syslog
 function parseATTUSMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:att[.\-]usm|alienvault[.\-]usm|usm[.\-]anywhere|otx[.\-]sensor)\b/i.test(line)) return null;
   if (!/\b(?:usm_version=|alarm_id=|event_name=|otx_pulse=|sensor_id=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16335,6 +16891,7 @@ function parseATTUSMSyslog(line: string): NormalizedLog | null {
 
 // FortiSIEM (Fortinet) syslog
 function parseFortiSIEMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:fortisiem[.\-]server|fortisiem[.\-]collector|fortisiem[.\-]worker)\b/i.test(line)) return null;
   if (!/\b(?:fortisiem_version=|incident_id=|rule_name=|device_group=|phCustId=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16353,6 +16910,7 @@ function parseFortiSIEMSyslog(line: string): NormalizedLog | null {
 
 // Rapid7 InsightVM syslog
 function parseRapid7InsightVMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:rapid7[.\-]insightvm|insightvm[.\-]agent|rapid7[.\-]nexpose)\b/i.test(line)) return null;
   if (!/\b(?:insightvm_version=|scan_id=|vuln_id=|asset_id=|cvss_score=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16370,6 +16928,7 @@ function parseRapid7InsightVMSyslog(line: string): NormalizedLog | null {
 
 // Tenable.sc (SecurityCenter) syslog
 function parseTenableSCSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:tenable[.\-]sc|securitycenter[.\-]agent|tsc[.\-]scanner)\b/i.test(line)) return null;
   if (!/\b(?:tsc_version=|plugin_id=|scan_policy=|repository_id=|severity=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16387,6 +16946,7 @@ function parseTenableSCSyslog(line: string): NormalizedLog | null {
 
 // Qualys VMDR syslog
 function parseQualysVMDRSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:qualys[.\-]vmdr|qualys[.\-]agent|qualys[.\-]scanner)\b/i.test(line)) return null;
   if (!/\b(?:qualys_version=|qid=|detection_status=|subscription_id=|cloud_agent=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16403,6 +16963,7 @@ function parseQualysVMDRSyslog(line: string): NormalizedLog | null {
 
 // OpenVAS/Greenbone syslog
 function parseOpenVASSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:openvas[.\-]scanner|greenbone[.\-]gvm|gvmd[.\-]server|ospd[.\-]openvas)\b/i.test(line)) return null;
   if (!/\b(?:openvas_version=|nvt_oid=|task_id=|report_id=|threat=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16420,6 +16981,7 @@ function parseOpenVASSyslog(line: string): NormalizedLog | null {
 
 // Axonius syslog
 function parseAxoniusSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:axonius[.\-]platform|axonius[.\-]adapter|axonius[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:axonius_version=|device_id=|adapter_name=|enforcement_id=|query_id=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16438,6 +17000,7 @@ function parseAxoniusSyslog(line: string): NormalizedLog | null {
 
 // Microsoft Intune syslog
 function parseMicrosoftIntuneSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:microsoft[.\-]intune|intune[.\-]agent|intune[.\-]mdm)\b/i.test(line)) return null;
   if (!/\b(?:intune_version=|device_id=|compliance_state=|enrollment_type=|policy_name=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16455,6 +17018,7 @@ function parseMicrosoftIntuneSyslog(line: string): NormalizedLog | null {
 
 // Jamf Pro syslog
 function parseJamfProSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:jamf[.\-]pro|jamf[.\-]server|jamfpro[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:jamf_version=|computer_id=|policy_id=|checkin_frequency=|mdm_command=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16472,6 +17036,7 @@ function parseJamfProSyslog(line: string): NormalizedLog | null {
 
 // VMware Workspace ONE (AirWatch) syslog
 function parseVMwareWorkspaceONESyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:vmware[.\-]workspace[.\-]one|airwatch[.\-]agent|workspace[.\-]one[.\-]uem)\b/i.test(line)) return null;
   if (!/\b(?:airwatch_version=|device_uuid=|enrollment_status=|profile_id=|aw_command=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16489,6 +17054,7 @@ function parseVMwareWorkspaceONESyslog(line: string): NormalizedLog | null {
 
 // BlackBerry UEM syslog
 function parseBlackBerryUEMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:blackberry[.\-]uem|bb[.\-]uem[.\-]server|blackberry[.\-]mdm)\b/i.test(line)) return null;
   if (!/\b(?:uem_version=|device_pin=|activation_type=|container_id=|uem_policy=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16505,6 +17071,7 @@ function parseBlackBerryUEMSyslog(line: string): NormalizedLog | null {
 
 // Ivanti MobileIron syslog
 function parseIvantiMobileIronSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:ivanti[.\-]mobileiron|mobileiron[.\-]core|mobileiron[.\-]sentry)\b/i.test(line)) return null;
   if (!/\b(?:mobileiron_version=|device_uuid=|registration_state=|space_id=|mi_command=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16524,6 +17091,7 @@ function parseIvantiMobileIronSyslog(line: string): NormalizedLog | null {
 
 // Jira Service Management syslog
 function parseJiraServiceManagementSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:jira[.\-]service[.\-]management|jira[.\-]sm[.\-]server|jsm[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:jsm_version=|ticket_id=|queue_id=|sla_breach=|request_type=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16541,6 +17109,7 @@ function parseJiraServiceManagementSyslog(line: string): NormalizedLog | null {
 
 // Zendesk syslog
 function parseZendeskSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:zendesk[.\-]server|zendesk[.\-]agent|zendesk[.\-]support)\b/i.test(line)) return null;
   if (!/\b(?:zendesk_version=|ticket_id=|channel=|assignee_id=|satisfaction_rating=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16557,6 +17126,7 @@ function parseZendeskSyslog(line: string): NormalizedLog | null {
 
 // Salesforce Service Cloud syslog
 function parseSalesforceServiceCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:salesforce[.\-]service[.\-]cloud|sfdc[.\-]service|salesforce[.\-]crm[.\-]service)\b/i.test(line)) return null;
   if (!/\b(?:sfsc_version=|case_id=|org_id=|record_type=|entitlement_id=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16573,6 +17143,7 @@ function parseSalesforceServiceCloudSyslog(line: string): NormalizedLog | null {
 
 // SAP Solution Manager syslog
 function parseSAPSolutionManagerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:sap[.\-]solution[.\-]manager|sapsolman[.\-]agent|solman[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:solman_version=|system_id=|client_id=|transport_id=|incident_id=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16590,6 +17161,7 @@ function parseSAPSolutionManagerSyslog(line: string): NormalizedLog | null {
 
 // ManageEngine ServiceDesk Plus syslog
 function parseManageEngineServiceDeskSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:manageengine[.\-]servicedesk|servicedesk[.\-]plus[.\-]server|sdp[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:sdp_version=|request_id=|technician_id=|category_id=|site_id=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16609,6 +17181,7 @@ function parseManageEngineServiceDeskSyslog(line: string): NormalizedLog | null 
 
 // Stamus Networks NDR syslog
 function parseStamusNetworksSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:stamus[.\-]networks|stamus[.\-]ndr|stamus[.\-]probe)\b/i.test(line)) return null;
   if (!/\b(?:stamus_version=|threat_signature=|kill_chain=|proto=|alert\.signature=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16628,6 +17201,7 @@ function parseStamusNetworksSyslog(line: string): NormalizedLog | null {
 
 // Gatewatcher NDR syslog
 function parseGatewatcherSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:gatewatcher[.\-]ndr|gcap[.\-]probe|gatewatcher[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:gatewatcher_version=|malcore_score=|retrohunt=|engine=malcore|engine=codebreaker)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16646,6 +17220,7 @@ function parseGatewatcherSyslog(line: string): NormalizedLog | null {
 
 // Awake Security (Arista) NDR syslog
 function parseAwakeSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:awake[.\-]security|awake[.\-]ndr|arista[.\-]awake)\b/i.test(line)) return null;
   if (!/\b(?:awake_version=|device_id=|threat_score=|activity_id=|model_id=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16664,6 +17239,7 @@ function parseAwakeSecuritySyslog(line: string): NormalizedLog | null {
 
 // Lastline (VMware) NDR syslog
 function parseLastlineSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:lastline[.\-]ndr|lastline[.\-]analyst|vmware[.\-]lastline)\b/i.test(line)) return null;
   if (!/\b(?:lastline_version=|analysis_score=|task_uuid=|threat_class=|malware_name=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16682,6 +17258,7 @@ function parseLastlineSyslog(line: string): NormalizedLog | null {
 
 // Stellar Cyber Open XDR syslog
 function parseStellarCyberSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:stellar[.\-]cyber|stellarcyber[.\-]xdr|stellar[.\-]xdr)\b/i.test(line)) return null;
   if (!/\b(?:stellar_version=|xdr_event_type=|fidelity=|story_id=|kill_chain_stage=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16702,6 +17279,7 @@ function parseStellarCyberSyslog(line: string): NormalizedLog | null {
 
 // Abnormal Security AI email syslog
 function parseAbnormalSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:abnormal[.\-]security|abnormal[.\-]email|abnormalsecurity)\b/i.test(line)) return null;
   if (!/\b(?:abnormal_version=|threat_id=|attack_type=|remediation_status=|sender_ip=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16720,6 +17298,7 @@ function parseAbnormalSecuritySyslog(line: string): NormalizedLog | null {
 
 // Area 1 (Cloudflare Email Security) phishing detection syslog
 function parseArea1EmailSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:area1[.\-]security|area1[.\-]email|cloudflare[.\-]email)\b/i.test(line)) return null;
   if (!/\b(?:area1_version=|disposition=|phish_score=|campaign_id=|final_disposition=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16738,6 +17317,7 @@ function parseArea1EmailSyslog(line: string): NormalizedLog | null {
 
 // Agari email fraud protection syslog
 function parseAgariEmailSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:agari[.\-]email|agari[.\-]dfp|agari[.\-]dmarc)\b/i.test(line)) return null;
   if (!/\b(?:agari_version=|policy_action=|auth_results=|dmarc_result=|policy_evaluated=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16756,6 +17336,7 @@ function parseAgariEmailSyslog(line: string): NormalizedLog | null {
 
 // IRONSCALES email security syslog
 function parseIronscalesSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:ironscales[.\-]email|ironscales[.\-]server|ironscales)\b/i.test(line)) return null;
   if (!/\b(?:ironscales_version=|incident_id=|simulation_id=|threat_verdict=|mailbox=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16774,6 +17355,7 @@ function parseIronscalesSyslog(line: string): NormalizedLog | null {
 
 // Vade Secure email AI security syslog
 function parseVadeSecureSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:vade[.\-]secure|vadesecure[.\-]email|vade[.\-]email)\b/i.test(line)) return null;
   if (!/\b(?:vade_version=|filter_verdict=|threat_category=|message_id=|spam_score=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16794,6 +17376,7 @@ function parseVadeSecureSyslog(line: string): NormalizedLog | null {
 
 // Netskope CASB/SSE syslog
 function parseNetskopeSSESyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:netskope[.\-]cloud|netskope[.\-]casb|netskope[.\-]sse)\b/i.test(line)) return null;
   if (!/\b(?:netskope_version=|app_session_id=|traffic_type=|dlp_profile=|cloud_app=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16813,6 +17396,7 @@ function parseNetskopeSSESyslog(line: string): NormalizedLog | null {
 
 // Zscaler ZIA internet access syslog
 function parseZscalerZIASyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:zscaler[.\-]zia|zia[.\-]service|zscaler[.\-]internet)\b/i.test(line)) return null;
   if (!/\b(?:zia_version=|url_category=|cloud_name=|threat_name=|policy_name=|tunneltype=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16832,6 +17416,7 @@ function parseZscalerZIASyslog(line: string): NormalizedLog | null {
 
 // McAfee MVISION Cloud CASB syslog
 function parseMcAfeeMVISIONCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:mcafee[.\-]mvision|mvision[.\-]cloud|mvision[.\-]casb)\b/i.test(line)) return null;
   if (!/\b(?:mvision_version=|policy_id=|dlp_incident_id=|cloud_service=|anomaly_type=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16851,6 +17436,7 @@ function parseMcAfeeMVISIONCloudSyslog(line: string): NormalizedLog | null {
 
 // Symantec CloudSOC CASB syslog
 function parseSymantecCloudSOCSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:symantec[.\-]cloudsoc|cloudsoc[.\-]casb|symantec[.\-]casb)\b/i.test(line)) return null;
   if (!/\b(?:cloudsoc_version=|gatelet=|application_id=|threat_id=|audit_event=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16870,6 +17456,7 @@ function parseSymantecCloudSOCSyslog(line: string): NormalizedLog | null {
 
 // Microsoft Defender for Cloud Apps CASB syslog
 function parseMSDefenderCloudAppsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:defender[.\-]cloud[.\-]apps|mdca[.\-]casb|mcas[.\-]casb)\b/i.test(line)) return null;
   if (!/\b(?:mcas_version=|alert_id=|app_id=|investigation_priority=|policy_id=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16891,6 +17478,7 @@ function parseMSDefenderCloudAppsSyslog(line: string): NormalizedLog | null {
 
 // ServiceNow GRC risk & compliance syslog
 function parseServiceNowGRCSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:servicenow[.\-]grc|snow[.\-]grc|servicenow[.\-]risk)\b/i.test(line)) return null;
   if (!/\b(?:snow_grc_version=|risk_id=|control_id=|assessment_id=|policy_id=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16910,6 +17498,7 @@ function parseServiceNowGRCSyslog(line: string): NormalizedLog | null {
 
 // MetricStream GRC platform syslog
 function parseMetricStreamSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:metricstream[.\-]grc|metricstream[.\-]server|metricstream)\b/i.test(line)) return null;
   if (!/\b(?:metricstream_version=|object_id=|workflow_id=|risk_score=|audit_id=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16929,6 +17518,7 @@ function parseMetricStreamSyslog(line: string): NormalizedLog | null {
 
 // Archer (RSA) GRC platform syslog
 function parseArcherGRCSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:rsa[.\-]archer|archer[.\-]grc|archer[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:archer_version=|record_id=|application_id=|workflow_stage=|content_id=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16948,6 +17538,7 @@ function parseArcherGRCSyslog(line: string): NormalizedLog | null {
 
 // LogicGate risk cloud platform syslog
 function parseLogicGateSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:logicgate[.\-]risk|logicgate[.\-]server|logicgate)\b/i.test(line)) return null;
   if (!/\b(?:logicgate_version=|process_id=|step_id=|record_id=|workflow_id=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16967,6 +17558,7 @@ function parseLogicGateSyslog(line: string): NormalizedLog | null {
 
 // OneTrust privacy & compliance platform syslog
 function parseOneTrustSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:onetrust[.\-]privacy|onetrust[.\-]server|onetrust)\b/i.test(line)) return null;
   if (!/\b(?:onetrust_version=|assessment_id=|dsr_id=|consent_id=|incident_id=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -16988,6 +17580,7 @@ function parseOneTrustSyslog(line: string): NormalizedLog | null {
 
 // Dragos Platform industrial cybersecurity syslog
 function parseDragosPlatformSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:dragos[.\-]platform|dragos[.\-]server|dragos[.\-]ot)\b/i.test(line)) return null;
   if (!/\b(?:dragos_version=|indicator_id=|threat_group=|asset_id=|detection_id=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17006,6 +17599,7 @@ function parseDragosPlatformSyslog(line: string): NormalizedLog | null {
 
 // Nozomi Networks OT/ICS syslog
 function parseNozomiNetworksSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:nozomi[.\-]networks|nozomi[.\-]guardian|nozomi[.\-]arc)\b/i.test(line)) return null;
   if (!/\b(?:nozomi_version=|node_id=|protocol=(?:modbus|dnp3|s7|profinet)|alert_id=|ics_event=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17025,6 +17619,7 @@ function parseNozomiNetworksSyslog(line: string): NormalizedLog | null {
 
 // Claroty industrial security platform syslog
 function parseClarotyPlatformSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:claroty[.\-]platform|claroty[.\-]cti|claroty[.\-]edge)\b/i.test(line)) return null;
   if (!/\b(?:claroty_version=|alert_id=|asset_type=(?:plc|hmi|scada|rtu)|network_id=|policy_id=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17044,6 +17639,7 @@ function parseClarotyPlatformSyslog(line: string): NormalizedLog | null {
 
 // Armis asset intelligence & IoT syslog
 function parseArmisPlatformSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:armis[.\-]platform|armis[.\-]centrix|armis[.\-]agentless)\b/i.test(line)) return null;
   if (!/\b(?:armis_version=|device_id=|alert_id=|risk_score=|activity_uuid=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17062,6 +17658,7 @@ function parseArmisPlatformSyslog(line: string): NormalizedLog | null {
 
 // Medigate (Claroty Health) medical IoT syslog
 function parseMedigateHealthSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:medigate[.\-]health|medigate[.\-]platform|claroty[.\-]health)\b/i.test(line)) return null;
   if (!/\b(?:medigate_version=|device_id=|alert_id=|phi_risk=|medical_device_type=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17083,6 +17680,7 @@ function parseMedigateHealthSyslog(line: string): NormalizedLog | null {
 // HashiCorp Consul service mesh security syslog
 //   consul-server: event=acl.login token=tok-abc123 accessor=acc-abc123 ip=10.1.2.3 status=success consul_version=1.18.0
 function parseConsulAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:consul[.\-]server|consul[.\-]agent|consul[.\-]audit)\b/i.test(line)) return null;
   if (!/\b(?:consul_version=|event=acl\.login|event=acl\.policy|event=acl\.token|token=tok-|accessor=acc-)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17102,6 +17700,7 @@ function parseConsulAuditSyslog(line: string): NormalizedLog | null {
 // Puppet agent audit syslog
 //   puppet-agent: node=webserver-01 catalog_version=1234 resources_changed=3 resources_failed=1 environment=production puppet_version=7.30.0
 function parsePuppetAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:puppet[.\-]agent|puppet[.\-]server|puppet[.\-]master)\b/i.test(line)) return null;
   if (!/\b(?:puppet_version=|catalog_version=|resources_changed=|resources_failed=|environment=production|environment=staging)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17121,6 +17720,7 @@ function parsePuppetAuditSyslog(line: string): NormalizedLog | null {
 // Chef Infra client audit syslog
 //   chef-client: node=dbserver-01 run_status=failed resources_updated=5 cookbook=security-hardening chef_version=18.4.12 environment=production
 function parseChefAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:chef[.\-]client|chef[.\-]server|chef[.\-]infra[.\-]client)\b/i.test(line)) return null;
   if (!/\b(?:chef_version=|run_status=|resources_updated=|cookbook=|node=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17140,6 +17740,7 @@ function parseChefAuditSyslog(line: string): NormalizedLog | null {
 // SysAid ITSM syslog
 //   sysaid-server: user=alice action=incident_create ticket=INC-20241 category=Security priority=High ip=10.1.2.3 sysaid_version=23.2.0
 function parseSysAidSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:sysaid[.\-]server|sysaid[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:sysaid_version=|action=incident_create|action=change_approve|action=user_login|ticket=INC-|ticket=CHG-)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17160,6 +17761,7 @@ function parseSysAidSyslog(line: string): NormalizedLog | null {
 // HaloITSM syslog
 //   haloitsm-server: user=bob@corp.com action=ticket_escalated ticket=TKT-4521 team=SecurityOps priority=P1 halo_version=2.155.0
 function parseHaloITSMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:haloitsm[.\-]server|haloitsm[.\-]agent|halo[.\-]itsm)\b/i.test(line)) return null;
   if (!/\b(?:halo_version=|action=ticket_escalated|action=ticket_created|action=user_login|ticket=TKT-)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17181,6 +17783,7 @@ function parseHaloITSMSyslog(line: string): NormalizedLog | null {
 // Freshdesk customer support syslog
 //   freshdesk-agent: user=alice@corp.com action=ticket_export tickets=1200 ip=203.0.113.42 freshdesk_version=2024.1
 function parseFreshdeskSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:freshdesk[.\-]agent|freshdesk[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:freshdesk_version=|action=ticket_export|action=agent_login|action=ticket_deleted|tickets=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17200,6 +17803,7 @@ function parseFreshdeskSyslog(line: string): NormalizedLog | null {
 // Intercom customer engagement syslog
 //   intercom-audit: user=bob@corp.com action=user_data_export workspace=Corp records=2500 ip=10.1.2.3 intercom_version=2024.1
 function parseIntercomSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:intercom[.\-]audit|intercom[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:intercom_version=|action=user_data_export|action=admin_login|action=conversation_export|workspace=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17220,6 +17824,7 @@ function parseIntercomSyslog(line: string): NormalizedLog | null {
 // Ivanti ITSM (formerly Cherwell) syslog
 //   ivanti-itsm: user=alice action=change_approve change_id=CHG-20451 risk=High ip=10.1.2.3 ivanti_itsm_version=2024.2
 function parseIvantiITSMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:ivanti[.\-]itsm|ivanti[.\-]service[.\-]manager|ivanti[.\-]cherwell)\b/i.test(line)) return null;
   if (!/\b(?:ivanti_itsm_version=|action=change_approve|action=incident_create|change_id=CHG-|risk=High|risk=Critical)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17240,6 +17845,7 @@ function parseIvantiITSMSyslog(line: string): NormalizedLog | null {
 // Matrix42 workspace management syslog
 //   matrix42-server: user=admin action=software_install package=TeamViewer version=15.x device=laptop-07 matrix42_version=10.4.0
 function parseMatrix42Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:matrix42[.\-]server|matrix42[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:matrix42_version=|action=software_install|action=device_quarantine|action=policy_change|package=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17261,6 +17867,7 @@ function parseMatrix42Syslog(line: string): NormalizedLog | null {
 // Asterisk PBX security syslog
 //   asterisk-pbx: event=FAILED_CALL src=203.0.113.42 exten=1000 channel=SIP/anonymous proto=SIP reason=UNAUTHORIZED asterisk_version=20.6.0
 function parseAsteriskSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:asterisk[.\-]pbx|asterisk[.\-]server|asterisk[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:asterisk_version=|event=FAILED_CALL|event=INVALID_PASSWORD|event=REJECTED|proto=SIP|exten=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17281,6 +17888,7 @@ function parseAsteriskSyslog(line: string): NormalizedLog | null {
 // FreeSWITCH syslog
 //   freeswitch-server: event=SECURITY_EVENT src=203.0.113.42 type=INVALID_PASSWORD user=bob realm=pbx.corp.com freeswitch_version=1.10.11
 function parseFreeSWITCHSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:freeswitch[.\-]server|freeswitch[.\-]agent|freeswitch[.\-]mod)\b/i.test(line)) return null;
   if (!/\b(?:freeswitch_version=|event=SECURITY_EVENT|event=CHANNEL_CREATE|event=CHANNEL_HANGUP|type=INVALID_PASSWORD|realm=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17301,6 +17909,7 @@ function parseFreeSWITCHSyslog(line: string): NormalizedLog | null {
 // Kamailio SIP proxy syslog
 //   kamailio-proxy: method=REGISTER src=203.0.113.42 from=sip:bob@corp.com to=sip:bob@corp.com status=401 reason=Unauthorized kamailio_version=5.7.0
 function parseKamailioSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:kamailio[.\-]proxy|kamailio[.\-]server|kamailio[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:kamailio_version=|method=REGISTER|method=INVITE|method=BYE|status=401|status=403|from=sip:|to=sip:)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17321,6 +17930,7 @@ function parseKamailioSyslog(line: string): NormalizedLog | null {
 // Twilio API syslog
 //   twilio-api: account=ACabc123 resource=calls method=POST status=400 error_code=21215 ip=10.1.2.3 twilio_version=2024-01
 function parseTwilioSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:twilio[.\-]api|twilio[.\-]agent|twilio[.\-]webhook)\b/i.test(line)) return null;
   if (!/\b(?:twilio_version=|account=AC|resource=calls|resource=messages|error_code=|status=4)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17341,6 +17951,7 @@ function parseTwilioSyslog(line: string): NormalizedLog | null {
 // Vonage (Nexmo) Communications API syslog
 //   vonage-api: account=abc123key resource=sms from=15551234567 to=15559876543 status=failed error=InvalidNumber vonage_version=v2
 function parseVonageSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:vonage[.\-]api|nexmo[.\-]api|vonage[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:vonage_version=|resource=sms|resource=voice|status=failed|from=1555|error=InvalidNumber)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17363,6 +17974,7 @@ function parseVonageSyslog(line: string): NormalizedLog | null {
 // Mattermost audit syslog
 //   mattermost-server: user=alice team=security-ops channel=alerts action=post_message ip=10.1.2.3 mattermost_version=9.4.0
 function parseMattermostSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:mattermost[.\-]server|mattermost[.\-]audit|mm[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:mattermost_version=|team=|action=post_message|action=login|action=logout|action=channel_deleted|channel=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17383,6 +17995,7 @@ function parseMattermostSyslog(line: string): NormalizedLog | null {
 // Notion audit syslog
 //   notion-audit: user=bob@corp.com workspace=Corp action=page_exported page=Sensitive_Report ip=203.0.113.42 notion_version=2024.1
 function parseNotionSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:notion[.\-]audit|notion[.\-]agent|notion[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:notion_version=|workspace=|action=page_exported|action=page_deleted|action=member_removed|action=page_shared)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17403,6 +18016,7 @@ function parseNotionSyslog(line: string): NormalizedLog | null {
 // Trello audit syslog
 //   trello-audit: user=alice@corp.com board=Security-Roadmap action=addMemberToBoard ip=10.1.2.3 trello_version=2024.1
 function parseTrelloSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:trello[.\-]audit|trello[.\-]agent|atlassian[.\-]trello)\b/i.test(line)) return null;
   if (!/\b(?:trello_version=|board=|action=addMemberToBoard|action=deleteCard|action=removeMemberFromBoard|action=makeAdminOfBoard)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17422,6 +18036,7 @@ function parseTrelloSyslog(line: string): NormalizedLog | null {
 // Asana audit syslog
 //   asana-audit: user=bob@corp.com workspace=Corp event=task_deleted task=Incident-Response-Checklist ip=10.1.2.3 asana_version=2024.1
 function parseAsanaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:asana[.\-]audit|asana[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:asana_version=|workspace=|event=task_deleted|event=project_deleted|event=member_removed|event=workspace_export)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17442,6 +18057,7 @@ function parseAsanaSyslog(line: string): NormalizedLog | null {
 // HubSpot CRM audit syslog
 //   hubspot-audit: user=alice@corp.com portal=corp-crm action=contact_export records=5000 ip=10.1.2.3 hubspot_version=2024.1
 function parseHubspotSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:hubspot[.\-]audit|hubspot[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:hubspot_version=|portal=|action=contact_export|action=deal_deleted|action=user_removed|records=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17464,6 +18080,7 @@ function parseHubspotSyslog(line: string): NormalizedLog | null {
 // Azure Container Registry syslog
 //   azure-container-registry: registry=corpacr01 repo=exsiem/server tag=v1.2.3 action=push user=ci-svc@corp.onmicrosoft.com acr_version=2024-01 status=success
 function parseAzureContainerRegistrySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:azure[.\-]container[.\-]registry|azure[.\-]acr|acr[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:acr_version=|registry=|repo=|action=push|action=pull|action=delete|status=success|status=failed)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17485,6 +18102,7 @@ function parseAzureContainerRegistrySyslog(line: string): NormalizedLog | null {
 // Azure Monitor alert syslog
 //   azure-monitor: alert=High_CPU resource=vm-prod-01 condition="CPU > 90%" fired_at=2024-03-15T10:23:44Z severity=2 monitor_version=2024-01
 function parseAzureMonitorSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:azure[.\-]monitor|azure[.\-]alertmanager|azmon[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:monitor_version=|alert=|resource=|condition=|severity=|fired_at=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17504,6 +18122,7 @@ function parseAzureMonitorSyslog(line: string): NormalizedLog | null {
 // GCP Pub/Sub syslog
 //   gcp-pubsub: project=corp-prod-01 topic=security-events subscription=siem-sub message_id=msg-abc123 status=ack pubsub_version=v1
 function parseGCPPubSubSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:gcp[.\-]pubsub|gcp[.\-]pub[.\-]sub|googlecloud[.\-]pubsub)\b/i.test(line)) return null;
   if (!/\b(?:pubsub_version=|topic=|subscription=|message_id=msg-|status=ack|status=nack)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17524,6 +18143,7 @@ function parseGCPPubSubSyslog(line: string): NormalizedLog | null {
 // GCP Dataflow syslog
 //   gcp-dataflow: project=corp-prod-01 job=df-etl-security-events state=JOB_STATE_FAILED error="Out of quota" dataflow_version=2.55.0 region=us-central1
 function parseGCPDataflowSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:gcp[.\-]dataflow|googlecloud[.\-]dataflow|dataflow[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:dataflow_version=|job=|state=JOB_STATE_FAILED|state=JOB_STATE_DONE|state=JOB_STATE_RUNNING)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17543,6 +18163,7 @@ function parseGCPDataflowSyslog(line: string): NormalizedLog | null {
 // GCP Spanner audit syslog
 //   gcp-spanner: project=corp-prod-01 instance=corp-spanner-01 db=appdb user=svc@corp.iam.gserviceaccount.com method=spanner.databases.read spanner_version=v1
 function parseGCPSpannerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:gcp[.\-]spanner|googlecloud[.\-]spanner|spanner[.\-]audit)\b/i.test(line)) return null;
   if (!/\b(?:spanner_version=|instance=|method=spanner|db=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17565,6 +18186,7 @@ function parseGCPSpannerSyslog(line: string): NormalizedLog | null {
 // AWS Glue ETL job syslog
 //   aws-glue: job=etl-customer-sync run=jr_abc123 state=FAILED error="Exceeded memory limit" glue_version=4.0 duration_s=1245
 function parseAWSGlueSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:aws[.\-]glue|glue[.\-]job[.\-]log|aws[.\-]glue[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:glue_version=|job=|run=jr_|state=FAILED|state=SUCCEEDED|state=RUNNING|error=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17585,6 +18207,7 @@ function parseAWSGlueSyslog(line: string): NormalizedLog | null {
 // AWS ElastiCache syslog
 //   aws-elasticache: cluster=cache-prod-01 node=cache-prod-01-0001-001 event=FailoverComplete engine=redis version=7.0.7 elasticache_version=2024.1
 function parseAWSElastiCacheSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:aws[.\-]elasticache|elasticache[.\-]agent|aws[.\-]elasticache[.\-]log)\b/i.test(line)) return null;
   if (!/\b(?:elasticache_version=|cluster=|event=FailoverComplete|event=NodeReplacement|event=SlowLog|engine=redis|engine=memcached)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17604,6 +18227,7 @@ function parseAWSElastiCacheSyslog(line: string): NormalizedLog | null {
 // AWS SNS notification syslog
 //   aws-sns: topic=SecurityAlerts message_id=msg-abc123 status=Delivered endpoint=https://webhook.corp.com protocol=https sns_version=2024.1
 function parseAWSSNSSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:aws[.\-]sns|sns[.\-]agent|aws[.\-]sns[.\-]log)\b/i.test(line)) return null;
   if (!/\b(?:sns_version=|topic=|message_id=msg-|status=Delivered|status=Failed|protocol=https|protocol=sqs)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17623,6 +18247,7 @@ function parseAWSSNSSyslog(line: string): NormalizedLog | null {
 // AWS SQS syslog
 //   aws-sqs: queue=security-events-dlq sender=arn:aws:iam::123456789012:role/SecurityRole messages=47 oldest_age_s=86400 sqs_version=2024.1
 function parseAWSSQSSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:aws[.\-]sqs|sqs[.\-]agent|aws[.\-]sqs[.\-]log)\b/i.test(line)) return null;
   if (!/\b(?:sqs_version=|queue=|sender=arn:|messages=|oldest_age_s=|ApproximateNumberOfMessagesNotVisible=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17641,6 +18266,7 @@ function parseAWSSQSSyslog(line: string): NormalizedLog | null {
 // AWS Kinesis Data Streams syslog
 //   aws-kinesis: stream=security-events shard=shardId-000000000001 iterator_age_ms=45000 status=ThrottlingException kinesis_version=2024.1
 function parseAWSKinesisSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:aws[.\-]kinesis|kinesis[.\-]agent|aws[.\-]kinesis[.\-]log)\b/i.test(line)) return null;
   if (!/\b(?:kinesis_version=|stream=|shard=shardId|iterator_age_ms=|status=ThrottlingException|status=ProvisionedThroughputExceeded)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17662,6 +18288,7 @@ function parseAWSKinesisSyslog(line: string): NormalizedLog | null {
 // AWS Lambda function log syslog
 //   aws-lambda: function=SecurityAuditFn version=$LATEST request=req-abc123 duration_ms=245 error=null lambda_version=2024.1 status=200
 function parseAWSLambdaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:aws[.\-]lambda|lambda[.\-]agent|aws[.\-]lambda[.\-]log)\b/i.test(line)) return null;
   if (!/\b(?:lambda_version=|function=|request=req-|duration_ms=|status=200|error=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17682,6 +18309,7 @@ function parseAWSLambdaSyslog(line: string): NormalizedLog | null {
 // AWS RDS audit syslog
 //   aws-rds-audit: instance=mysql-prod-01 db=appdb user=admin@10.1.2.3 query_type=SELECT object=users rds_version=8.0.36 status=success
 function parseAWSRDSSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:aws[.\-]rds[.\-]audit|aws[.\-]rds[.\-]log|rds[.\-]audit[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:rds_version=|instance=|query_type=|object=|db=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17702,6 +18330,7 @@ function parseAWSRDSSyslog(line: string): NormalizedLog | null {
 // AWS EKS audit syslog
 //   aws-eks: cluster=prod-cluster-01 user=system:admin verb=delete resource=pods namespace=production eks_version=1.29
 function parseAWSEKSSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:aws[.\-]eks|aws[.\-]eks[.\-]audit|eks[.\-]audit[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:eks_version=|cluster=|verb=delete|verb=create|resource=pods|resource=secrets|namespace=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17722,6 +18351,7 @@ function parseAWSEKSSyslog(line: string): NormalizedLog | null {
 // AWS Cognito authentication syslog
 //   aws-cognito: user=bob@corp.com pool=corp-users-prod event=SignIn ip=203.0.113.42 device=iPhone status=Success cognito_version=2024.1
 function parseAWSCognitoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:aws[.\-]cognito|cognito[.\-]agent|cognito[.\-]audit)\b/i.test(line)) return null;
   if (!/\b(?:cognito_version=|pool=|event=SignIn|event=ForgotPassword|event=SignUp|status=Success|status=Failure)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17742,6 +18372,7 @@ function parseAWSCognitoSyslog(line: string): NormalizedLog | null {
 // AWS Redshift audit syslog
 //   aws-redshift: cluster=corp-dw-01 db=analytics user=analyst01 query_type=SELECT bytes_scanned=8589934592 duration_ms=12450 redshift_version=1.0.75
 function parseAWSRedshiftSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:aws[.\-]redshift|redshift[.\-]audit|aws[.\-]redshift[.\-]log)\b/i.test(line)) return null;
   if (!/\b(?:redshift_version=|cluster=|bytes_scanned=|query_type=|duration_ms=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17765,6 +18396,7 @@ function parseAWSRedshiftSyslog(line: string): NormalizedLog | null {
 // Microsoft Teams audit syslog
 //   microsoft-teams: user=alice@corp.com operation=MessageCreated channel=security-alerts team=SecOps ip=10.1.2.3 teams_version=2024.1
 function parseMicrosoftTeamsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:microsoft[.\-]teams|teams[.\-]audit|msteams[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:teams_version=|operation=MessageCreated|operation=MemberAdded|operation=FileAccessed|operation=MeetingStarted|channel=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17785,6 +18417,7 @@ function parseMicrosoftTeamsSyslog(line: string): NormalizedLog | null {
 // Azure Storage audit syslog
 //   azure-storage-audit: account=corpsa01 container=backups operation=GetBlob status=200 ip=203.0.113.5 storage_version=2024-01 bytes=5242880
 function parseAzureStorageSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:azure[.\-]storage[.\-]audit|azure[.\-]blob[.\-]audit|azure[.\-]storage[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:storage_version=|account=|container=|operation=GetBlob|operation=PutBlob|operation=DeleteBlob|operation=ListBlobs)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17806,6 +18439,7 @@ function parseAzureStorageSyslog(line: string): NormalizedLog | null {
 // Azure Event Hub syslog
 //   azure-eventhub: namespace=corp-eh01 hub=security-events operation=SendMessage status=Accepted partition=0 ip=10.1.2.3 eventhub_version=2024-01
 function parseAzureEventHubSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:azure[.\-]eventhub|azure[.\-]event[.\-]hub|eventhub[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:eventhub_version=|namespace=|hub=|operation=SendMessage|operation=ReceiveMessage|operation=ManageEventHub)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17826,6 +18460,7 @@ function parseAzureEventHubSyslog(line: string): NormalizedLog | null {
 // GCP IAM Admin Activity syslog
 //   gcp-iam-audit: project=corp-prod-01 principal=svc-account@corp.iam.gserviceaccount.com method=SetIamPolicy resource=projects/corp-prod-01 status=OK gcp_version=v1
 function parseGCPIAMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:gcp[.\-]iam[.\-]audit|gcp[.\-]admin[.\-]activity|googlecloud[.\-]iam)\b/i.test(line)) return null;
   if (!/\b(?:gcp_version=|method=SetIamPolicy|method=CreateServiceAccount|method=DeleteServiceAccount|principal=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17846,6 +18481,7 @@ function parseGCPIAMSyslog(line: string): NormalizedLog | null {
 // GCP Cloud SQL audit syslog
 //   gcp-cloudsql-audit: project=corp-prod-01 instance=mysql-prod-01 user=db-admin@corp.com method=cloudsql.instances.export ip=10.1.2.3 status=OK cloudsql_version=v1
 function parseGCPCloudSQLSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:gcp[.\-]cloudsql[.\-]audit|gcp[.\-]cloud[.\-]sql|googlecloud[.\-]cloudsql)\b/i.test(line)) return null;
   if (!/\b(?:cloudsql_version=|instance=|method=cloudsql|method=database|method=Users)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17869,6 +18505,7 @@ function parseGCPCloudSQLSyslog(line: string): NormalizedLog | null {
 // Palo Alto Prisma Access (SASE) syslog
 //   prisma-access-gateway: src=10.0.5.12 dst=203.0.113.99 proto=TCP dport=443 action=allow tenant=corp-tenant app=ssl prisma_version=2024.1
 function parsePrismaAccessSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:prisma[.\-]access[.\-]gateway|prisma[.\-]access[.\-]service|gpcs[.\-]gw)\b/i.test(line)) return null;
   if (!/\b(?:prisma_version=|tenant=|url_cat=|app=ssl|app=web-browsing|action=allow|action=deny)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17892,6 +18529,7 @@ function parsePrismaAccessSyslog(line: string): NormalizedLog | null {
 // KubeArmor Kubernetes runtime security syslog
 //   kubearmor-relay-server: namespace=production pod=api-server-xyz process=/bin/bash file=/etc/passwd action=Block severity=5 kubearmor_version=1.3.0
 function parseKubeArmorSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:kubearmor[.\-]relay[.\-]server|kubearmor[.\-]agent|kubearmor[.\-]daemon)\b/i.test(line)) return null;
   if (!/\b(?:kubearmor_version=|action=Block|action=Allow|action=Audit|severity=|namespace=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17913,6 +18551,7 @@ function parseKubeArmorSyslog(line: string): NormalizedLog | null {
 // Security Onion NSM syslog alert
 //   securityonion-server: alert=ET_MALWARE_CNC sensor=so-sensor-01 src=10.1.2.3 dst=203.0.113.45 proto=TCP dport=4444 severity=high so_version=2.4.60
 function parseSecurityOnionSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:securityonion[.\-]server|securityonion[.\-]agent|so[.\-]sensor|so[.\-]manager)\b/i.test(line)) return null;
   if (!/\b(?:so_version=|alert=ET_|alert=GPL_|sensor=so-sensor|severity=high|severity=critical)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17935,6 +18574,7 @@ function parseSecurityOnionSyslog(line: string): NormalizedLog | null {
 // Elastic Packetbeat network flow syslog
 //   packetbeat-agent: type=flow src=10.1.2.3 dst=203.0.113.45 sport=55123 dport=443 proto=tcp status=Error beat_version=8.12.0
 function parsePacketbeatSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:packetbeat[.\-]agent|packetbeat[.\-]server|elastic[.\-]packetbeat)\b/i.test(line)) return null;
   if (!/\b(?:beat_version=|type=flow|type=http|type=dns|status=Error|status=OK)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17957,6 +18597,7 @@ function parsePacketbeatSyslog(line: string): NormalizedLog | null {
 // Rancher cluster management syslog
 //   rancher-server: cluster=prod-eks-01 namespace=kube-system event=NodeNotReady reason=KubeletNotReady rancher_version=2.8.0
 function parseRancherSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:rancher[.\-]server|rancher[.\-]agent|cattle[.\-]cluster[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:rancher_version=|cluster=|event=NodeNotReady|event=CrashLoop|reason=|namespace=kube-system)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -17978,6 +18619,7 @@ function parseRancherSyslog(line: string): NormalizedLog | null {
 // VMware NSX network security syslog
 //   vmware-nsx-manager: rule=Block_East_West src=10.1.2.3 dst=10.1.4.5 proto=TCP sport=55231 dport=445 action=DROP nsx_version=4.1.0
 function parseVMwareNSXSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:vmware[.\-]nsx[.\-]manager|vmware[.\-]nsx[.\-]edge|nsx[.\-]manager|nsx[.\-]edge)\b/i.test(line)) return null;
   if (!/\b(?:nsx_version=|rule=|action=DROP|action=ALLOW|action=REJECT|dfw[._]rule=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -18000,6 +18642,7 @@ function parseVMwareNSXSyslog(line: string): NormalizedLog | null {
 // HarfangLab EDR syslog alert
 //   harfanglab-agent: hostname=workstation-42 alert_id=HFL-2024-00812 type=MaliciousProcess process=powershell.exe hash=4de8...ba1c severity=high harfanglab_version=2.5.0
 function parseHarfangLabSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:harfanglab[.\-]agent|harfanglab[.\-]server|harfanglab[.\-]edr)\b/i.test(line)) return null;
   if (!/\b(?:harfanglab_version=|alert_id=HFL-|type=MaliciousProcess|type=Ransomware|type=Exploit|severity=high|severity=critical)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -18021,6 +18664,7 @@ function parseHarfangLabSyslog(line: string): NormalizedLog | null {
 // Centreon network monitoring syslog
 //   centreon-engine: host=server-db-01 service=CPU check_result=CRITICAL output="CPU Usage: 99.1%" centreon_version=24.04.0
 function parsecentreonSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:centreon[.\-]engine|centreon[.\-]server|centreon[.\-]broker|centreon[.\-]poller)\b/i.test(line)) return null;
   if (!/\b(?:centreon_version=|check_result=CRITICAL|check_result=WARNING|check_result=OK|host=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -18040,6 +18684,7 @@ function parsecentreonSyslog(line: string): NormalizedLog | null {
 // Cylance OPTICS (threat detection engine) syslog
 //   cylance-optics: hostname=endpoint-07 threat=DETECTED artifact=calc.exe threat_class=Malware optics_version=3.3.0 score=100
 function parseCylanceOPTICSSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:cylance[.\-]optics|cylance[.\-]agent|cylanceOPTICS)\b/i.test(line)) return null;
   if (!/\b(?:optics_version=|threat=DETECTED|threat=BLOCKED|threat_class=|score=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -18060,6 +18705,7 @@ function parseCylanceOPTICSSyslog(line: string): NormalizedLog | null {
 // Cisco Secure Endpoint (formerly AMP for Endpoints) syslog
 //   cisco-secure-endpoint: hostname=laptop-07 event=Threat_Detected file=invoice.exe sha256=abc...def disposition=Malicious connector_version=8.2.0
 function parseCiscoSecureEndpointSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:cisco[.\-]secure[.\-]endpoint|cisco[.\-]amp[.\-]endpoint|amp[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:connector_version=|event=Threat_Detected|event=Quarantine|event=Cloud_IOC|disposition=Malicious|disposition=Unknown)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -18082,6 +18728,7 @@ function parseCiscoSecureEndpointSyslog(line: string): NormalizedLog | null {
 // WhatsUp Gold network monitoring syslog
 //   whatsupgold-server: device=switch-core-01 monitor=Ping state=Down threshold_ms=200 wug_version=23.1.0
 function parseWhatsUpGoldSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:whatsupgold[.\-]server|whatsupgold[.\-]agent|wug[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:wug_version=|monitor=Ping|monitor=HTTP|state=Down|state=Up|state=Warning|threshold_ms=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -18100,6 +18747,7 @@ function parseWhatsUpGoldSyslog(line: string): NormalizedLog | null {
 // SevOne NMS performance syslog
 //   sevone-nms: device=core-router-01 object=CPU_Utilization indicator=avgUtil value=97.3 severity=Critical sevone_version=5.7.8
 function parseSevOneSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:sevone[.\-]nms|sevone[.\-]server|sevone[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:sevone_version=|indicator=|object=CPU|object=Memory|severity=Critical|severity=Major|value=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -18120,6 +18768,7 @@ function parseSevOneSyslog(line: string): NormalizedLog | null {
 // Cisco Crosswork Network Automation syslog
 //   cisco-crosswork: device=PE-router-01 workflow=Provision-LSP status=FAILED error="BGP policy conflict" crosswork_version=7.0.0
 function parseCiscoCrossworkSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:cisco[.\-]crosswork|crosswork[.\-]server|crosswork[.\-]nso)\b/i.test(line)) return null;
   if (!/\b(?:crosswork_version=|workflow=|status=FAILED|status=SUCCESS|device=PE-|error=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -18139,6 +18788,7 @@ function parseCiscoCrossworkSyslog(line: string): NormalizedLog | null {
 // Cisco ThousandEyes syslog alert
 //   thousandeyes-collector: test=Corp_VPN_Health agent=te-agent-nyc01 type=End-to-End_Network loss=18 latency=340 thousandeyes_version=2024.03
 function parseCiscoThousandEyesSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:thousandeyes[.\-]collector|thousandeyes[.\-]agent|te[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:thousandeyes_version=|type=End-to-End|type=HTTP|loss=|latency=|agent=te-agent)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -18159,6 +18809,7 @@ function parseCiscoThousandEyesSyslog(line: string): NormalizedLog | null {
 // Riverbed SteelCentral / AppResponse syslog
 //   riverbed-appresponse: app=Salesforce client=10.1.2.3 server=203.0.113.45 response_time=4500 throughput=12.5 riverbed_version=11.11.0
 function parseRiverbedSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:riverbed[.\-]appresponse|riverbed[.\-]steelcentral|riverbed[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:riverbed_version=|response_time=|throughput=|app=Salesforce|app=SAP|app=Office365)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -18180,6 +18831,7 @@ function parseRiverbedSyslog(line: string): NormalizedLog | null {
 // Icinga 2 monitoring syslog
 //   icinga2: host.name=webserver01 service.name=HTTP check_result=CRITICAL output="HTTP CRITICAL - unable to connect" icinga_version=2.14.0
 function parseIcingaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:icinga2|icinga[.\-]server|icinga[.\-]master|icinga[.\-]satellite)\b/i.test(line)) return null;
   if (!/\b(?:host\.name=|icinga_version=|check_result=|service\.name=|check_result=CRITICAL|check_result=WARNING|check_result=OK)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -18199,6 +18851,7 @@ function parseIcingaSyslog(line: string): NormalizedLog | null {
 // LogicMonitor syslog alert
 //   logicmonitor-collector: datasource=HTTP device=webserver01.corp.com instance=Port_443 datapoint=ResponseTime alert_type=Warning threshold=5000 logicmonitor_version=5.8.0
 function parseLogicMonitorSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:logicmonitor[.\-]collector|logicmonitor[.\-]agent|logicmonitor[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:logicmonitor_version=|datasource=|datapoint=|alert_type=|device=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -18218,6 +18871,7 @@ function parseLogicMonitorSyslog(line: string): NormalizedLog | null {
 // ManageEngine OpManager syslog
 //   opmanager-server: device=router-edge-01 ifIndex=2 alarm=LinkDown severity=Critical category=Availability opmanager_version=12.7.0
 function parseOpManagerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:opmanager[.\-]server|opmanager[.\-]agent|manage[.\-]engine[.\-]opm)\b/i.test(line)) return null;
   if (!/\b(?:opmanager_version=|alarm=|ifIndex=|category=Availability|category=Performance|severity=Critical)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -18237,6 +18891,7 @@ function parseOpManagerSyslog(line: string): NormalizedLog | null {
 // NetCrunch syslog alert
 //   netcrunch-server: node=switch-core-01 condition="CPU Usage > 90%" state=Alarm severity=Major netcrunch_version=11.4.0
 function parseNetCrunchSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:netcrunch[.\-]server|netcrunch[.\-]agent|netcrunch[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:netcrunch_version=|node=|condition=|state=Alarm|state=Warning|state=OK|severity=Major|severity=Critical)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -18256,6 +18911,7 @@ function parseNetCrunchSyslog(line: string): NormalizedLog | null {
 // Observium network monitoring syslog
 //   observium-poller: device=router01 entity_type=port entity_descr=GigabitEthernet0/0 alert_rule=High_Traffic state=FAIL observium_version=24.3.0
 function parseObserviumSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:observium[.\-]poller|observium[.\-]server|observium[.\-]alerter)\b/i.test(line)) return null;
   if (!/\b(?:observium_version=|entity_type=|alert_rule=|state=FAIL|state=WARN|state=OK|entity_descr=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -18278,6 +18934,7 @@ function parseObserviumSyslog(line: string): NormalizedLog | null {
 // SwimLane SOAR case/playbook syslog
 //   swimlane-server: case=SWL-2024-001 app=Phishing playbook=IR-Triage action=assign user=soc@corp.com swimlane_version=10.8.0
 function parseSwimLaneSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:swimlane[.\-]server|swimlane[.\-]agent|swimlane[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:case=SWL-|swimlane_version=|playbook=|app=Phishing|app=Malware|action=assign|action=close|action=escalate)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -18299,6 +18956,7 @@ function parseSwimLaneSyslog(line: string): NormalizedLog | null {
 // Shuffle SOAR workflow syslog
 //   shuffle-server: workflow=wf-ir-001 exec=exec-abc123 action=HTTP step=2 status=success result=200 shuffle_version=1.4.0
 function parseShuffleSOARSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:shuffle[.\-]server|shuffle[.\-]worker|shuffle[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:workflow=wf-|shuffle_version=|exec=exec-|action=HTTP|action=SubFlow|status=success|status=failure)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -18319,6 +18977,7 @@ function parseShuffleSOARSyslog(line: string): NormalizedLog | null {
 // D3 SOAR SecureOps syslog
 //   d3soar-server: incident=INC-2024-007 playbook=PB-Ransomware stage=Contain action=isolate asset=ws01.corp.com d3_version=9.3.1
 function parseD3SOARSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:d3soar[.\-]server|d3soar[.\-]agent|d3[.\-]secureops)\b/i.test(line)) return null;
   if (!/\b(?:incident=INC-|d3_version=|playbook=PB-|stage=Contain|stage=Detect|action=isolate|action=block|action=escalate)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -18339,6 +18998,7 @@ function parseD3SOARSyslog(line: string): NormalizedLog | null {
 // Alert Logic MDR syslog
 //   alertlogic-collector: incident=ALI-20240315-001 class=Network:Intrusion severity=high src_ip=203.0.113.45 dst_ip=10.1.2.3 alertlogic_version=4.2.0
 function parseAlertLogicSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:alertlogic[.\-]collector|alertlogic[.\-]agent|alertlogic[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:incident=ALI-|alertlogic_version=|class=Network:|class=Log:|class=WAF:|severity=high|severity=critical)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -18359,6 +19019,7 @@ function parseAlertLogicSyslog(line: string): NormalizedLog | null {
 // LogPoint SIEM syslog
 //   logpoint-server: event_id=LPT-2024-00112 repo=security-repo user=admin@corp.com src_ip=10.1.2.3 norm_id=14000 logpoint_version=7.4.0
 function parseLogPointSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:logpoint[.\-]server|logpoint[.\-]agent|logpoint[.\-]collector)\b/i.test(line)) return null;
   if (!/\b(?:event_id=LPT-|logpoint_version=|norm_id=|repo=|logpoint_alert=|priority=high)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -18382,6 +19043,7 @@ function parseLogPointSyslog(line: string): NormalizedLog | null {
 // Featurespace ARIC fraud detection syslog
 //   featurespace-server: entity=FSP-customer-001 src_ip=10.1.2.3 event=payment risk_score=0.92 action=block featurespace_version=8.2.0
 function parseFeaturespaceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:featurespace[.\-]server|featurespace[.\-]proxy|aric[.\-]server|featurespace[.\-]engine)\b/i.test(line)) return null;
   if (!/\b(?:entity=FSP-|featurespace_alert=|risk_score=|featurespace_version=|event=payment|event=login|action=block)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18401,6 +19063,7 @@ function parseFeaturespaceSyslog(line: string): NormalizedLog | null {
 // NICE Actimize financial crime syslog
 //   actimize-server: account=ACT-acct-001 user=customer src_ip=10.2.3.4 alert_type=AML_suspicious amount=50000 actimize_version=9.3.0
 function parseActimizeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:actimize[.\-]server|actimize[.\-]proxy|nice[.\-]actimize|actimize[.\-]engine)\b/i.test(line)) return null;
   if (!/\b(?:account=ACT-|actimize_alert=|alert_type=AML|alert_type=SAR|actimize_version=|amount=|case_id=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18421,6 +19084,7 @@ function parseActimizeSyslog(line: string): NormalizedLog | null {
 // Jumio identity verification syslog
 //   jumio-server: transaction=JUM-tx-001 user=JUM-user@corp.com src_ip=10.3.4.5 doc_type=passport result=APPROVED jumio_version=4.2.0
 function parseJumioSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:jumio[.\-]server|jumio[.\-]proxy|jumio[.\-]netverify|jumio[.\-]api)\b/i.test(line)) return null;
   if (!/\b(?:transaction=JUM-|jumio_alert=|doc_type=|jumio_version=|result=APPROVED|result=REJECTED|result=WARNING)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18440,6 +19104,7 @@ function parseJumioSyslog(line: string): NormalizedLog | null {
 // Sumsub KYC/AML verification syslog
 //   sumsub-server: applicant=SMB-applicant-001 src_ip=10.4.5.6 check_type=KYC result=GREEN level=basic sumsub_version=1.8.0
 function parseSumsubSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:sumsub[.\-]server|sumsub[.\-]proxy|sumsub[.\-]api|sumsub[.\-]webhook)\b/i.test(line)) return null;
   if (!/\b(?:applicant=SMB-|sumsub_alert=|check_type=KYC|check_type=AML|sumsub_version=|result=GREEN|result=RED|result=YELLOW)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18458,6 +19123,7 @@ function parseSumsubSyslog(line: string): NormalizedLog | null {
 // DataDome bot protection syslog
 //   datadome-server: endpoint=DDM-/api/login src_ip=10.5.6.7 bot_score=0.95 action=block bot_type=credential_stuffing datadome_version=3.8.0
 function parseDataDomeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:datadome[.\-]server|datadome[.\-]proxy|datadome[.\-]agent|datadome[.\-]module)\b/i.test(line)) return null;
   if (!/\b(?:endpoint=DDM-|datadome_alert=|bot_score=|datadome_version=|action=block|bot_type=|action=challenge)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18479,6 +19145,7 @@ function parseDataDomeSyslog(line: string): NormalizedLog | null {
 // Medigate healthcare IoT security syslog
 //   medigate-server: device=MDG-infusion-pump-001 src_ip=10.1.2.3 dst_ip=10.4.5.6 risk_score=85 alert=unauthorized_access medigate_version=3.4.0
 function parseMedigateSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:medigate[.\-]server|medigate[.\-]sensor|medigate[.\-]proxy|medigate[.\-]cloud)\b/i.test(line)) return null;
   if (!/\b(?:device=MDG-|medigate_alert=|risk_score=|medigate_version=|protocol=HL7|protocol=DICOM|device_type=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18498,6 +19165,7 @@ function parseMedigateSyslog(line: string): NormalizedLog | null {
 // Ordr IoT security syslog
 //   ordr-server: device=ORD-camera-lobby src_ip=10.2.3.4 dst_ip=10.5.6.7 classification=IoT-Camera risk=HIGH ordr_version=7.2.0
 function parseOrdrSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:ordr[.\-]server|ordr[.\-]sensor|ordr[.\-]proxy|ordr[.\-]fabric)\b/i.test(line)) return null;
   if (!/\b(?:device=ORD-|ordr_alert=|classification=|ordr_version=|risk=HIGH|risk=CRITICAL|flow_score=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18517,6 +19185,7 @@ function parseOrdrSyslog(line: string): NormalizedLog | null {
 // CyberX industrial security (now Microsoft Defender for IoT) syslog
 //   cyberx-server: asset=CXS-plc-line1 src_ip=10.3.4.5 dst_ip=10.6.7.8 protocol=Modbus alert=PLC_programming_download cyberx_version=22.1.3
 function parseCyberXSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:cyberx[.\-]server|cyberx[.\-]sensor|cyberx[.\-]proxy|defender[.\-]iot)\b/i.test(line)) return null;
   if (!/\b(?:asset=CXS-|cyberx_alert=|protocol=Modbus|protocol=DNP3|protocol=S7|cyberx_version=|alert=PLC|firmware_change=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18536,6 +19205,7 @@ function parseCyberXSyslog(line: string): NormalizedLog | null {
 // Indegy / Tenable OT Security syslog
 //   indegy-server: device=IDG-hmi-control src_ip=10.4.5.6 dst_ip=10.7.8.9 protocol=EtherNet/IP event=config_change severity=HIGH indegy_version=3.8.0
 function parseIndegySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:indegy[.\-]server|indegy[.\-]sensor|tenable[.\-]ot|indegy[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:device=IDG-|indegy_alert=|protocol=EtherNet\/IP|protocol=Profinet|indegy_version=|event=config_change|severity=HIGH)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18556,6 +19226,7 @@ function parseIndegySyslog(line: string): NormalizedLog | null {
 // Zingbox / Palo Alto IoT Security syslog
 //   zingbox-server: device=ZBX-smart-tv-conf src_ip=10.5.6.7 dst_ip=10.8.9.0 category=smart-device threat=lateral_movement zingbox_version=21.1.0
 function parseZingboxSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:zingbox[.\-]server|zingbox[.\-]sensor|palo[.\-]alto[.\-]iot|iot[.\-]security[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:device=ZBX-|zingbox_alert=|category=smart|category=medical|zingbox_version=|threat=|anomaly_score=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18577,6 +19248,7 @@ function parseZingboxSyslog(line: string): NormalizedLog | null {
 // FreeRADIUS syslog
 //   freeradius-server: user=FRD-jsmith@corp.com src_ip=10.1.2.3 nas_ip=10.0.0.1 auth_result=Access-Accept realm=corp.com freeradius_version=3.2.3
 function parseFreeRADIUSSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:freeradius[.\-]server|freeradius[.\-]proxy|radiusd|freeradius[.\-]auth)\b/i.test(line)) return null;
   if (!/\b(?:user=FRD-|freeradius_alert=|nas_ip=|freeradius_version=|auth_result=Access-Accept|auth_result=Access-Reject|realm=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18596,6 +19268,7 @@ function parseFreeRADIUSSyslog(line: string): NormalizedLog | null {
 // PacketFence NAC syslog
 //   packetfence-server: mac=PFN-aa:bb:cc:dd:ee:ff user=guest src_ip=10.2.3.4 vlan=quarantine status=registered packetfence_version=13.1.0
 function parsePacketFenceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:packetfence[.\-]server|packetfence[.\-]proxy|packetfence[.\-]api|pf[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:mac=PFN-|packetfence_alert=|vlan=|packetfence_version=|status=registered|status=unregistered|role=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18615,6 +19288,7 @@ function parsePacketFenceSyslog(line: string): NormalizedLog | null {
 // Cisco WLC (Wireless LAN Controller) syslog
 //   cisco-wlc: ap=CWL-ap-floor2 client_mac=aa:bb:cc:dd:ee:01 src_ip=10.3.4.5 ssid=CorpWiFi auth=802.1x result=associated wlc_version=8.10.185
 function parseCiscoWLCSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:cisco[.\-]wlc|wlc[.\-]server|cisco[.\-]wireless|aireos[.\-]controller)\b/i.test(line)) return null;
   if (!/\b(?:ap=CWL-|wlc_alert=|ssid=|wlc_version=|auth=802\.1x|result=associated|client_mac=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18635,6 +19309,7 @@ function parseCiscoWLCSyslog(line: string): NormalizedLog | null {
 // Microsoft NPS (Network Policy Server) syslog
 //   microsoft-nps: user=NPS-jdoe@corp.com src_ip=10.4.5.6 nas_ip=10.0.0.2 policy=VPN-Users result=Access-Accept nps_version=6.3.9600
 function parseMicrosoftNPSSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:microsoft[.\-]nps|nps[.\-]server|windows[.\-]nps|ias[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:user=NPS-|nps_alert=|policy=|nps_version=|result=Access-Accept|result=Access-Reject|nas_ip=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18654,6 +19329,7 @@ function parseMicrosoftNPSSyslog(line: string): NormalizedLog | null {
 // Ruckus SmartZone syslog
 //   ruckus-smartzone: ap=RSZ-ap-lobby client=aa:bb:cc:dd:ee:02 src_ip=10.5.6.7 ssid=GuestWiFi event=client_associated smartzone_version=6.1.2
 function parseRuckusSmartZoneSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:ruckus[.\-]smartzone|smartzone[.\-]server|sz[.\-]controller|ruckus[.\-]controller)\b/i.test(line)) return null;
   if (!/\b(?:ap=RSZ-|smartzone_alert=|ssid=|smartzone_version=|event=client_associated|event=client_disconnected|client=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18676,6 +19352,7 @@ function parseRuckusSmartZoneSyslog(line: string): NormalizedLog | null {
 // Notary v2 / TUF syslog
 //   notary-server: artifact=NTV-registry.io/myapp:v1.2.3 signer=ci-key src_ip=10.1.2.3 action=sign result=verified notary_version=1.1.0
 function parseNotarySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:notary[.\-]server|notary[.\-]signer|tuf[.\-]server|tuf[.\-]client)\b/i.test(line)) return null;
   if (!/\b(?:artifact=NTV-|notary_alert=|signer=|notary_version=|action=sign|action=verify|result=verified)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18696,6 +19373,7 @@ function parseNotarySyslog(line: string): NormalizedLog | null {
 // Docker Scout syslog
 //   docker-scout: image=DST-registry.io/app:latest cve_count=3 critical_count=1 src_ip=10.2.3.4 policy=allowed scout_version=1.2.0
 function parseDockerScoutSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:docker[.\-]scout|scout[.\-]server|scout[.\-]cli|scout[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:image=DST-|scout_alert=|cve_count=|scout_version=|critical_count=|policy=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18715,6 +19393,7 @@ function parseDockerScoutSyslog(line: string): NormalizedLog | null {
 // Clair vulnerability scanner syslog
 //   clair-server: image=CLR-quay.io/app:v2.0 layer=sha256:abc123 vulnerabilities=8 high_count=2 src_ip=10.3.4.5 clair_version=4.7.0
 function parseClairSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:clair[.\-]server|clair[.\-]indexer|clair[.\-]matcher|clair[.\-]notifier)\b/i.test(line)) return null;
   if (!/\b(?:image=CLR-|clair_alert=|layer=sha256:|clair_version=|vulnerabilities=|high_count=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18734,6 +19413,7 @@ function parseClairSyslog(line: string): NormalizedLog | null {
 // Zarf (DoD supply chain) syslog
 //   zarf-agent: package=ZRF-my-app-package component=nginx src_ip=10.4.5.6 action=deploy result=success zarf_version=0.32.0
 function parseZarfSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:zarf[.\-]agent|zarf[.\-]server|zarf[.\-]cli|zarf[.\-]registry)\b/i.test(line)) return null;
   if (!/\b(?:package=ZRF-|zarf_alert=|component=|zarf_version=|action=deploy|action=publish|result=success)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18754,6 +19434,7 @@ function parseZarfSyslog(line: string): NormalizedLog | null {
 // OpenSSF Scorecard syslog
 //   scorecard-server: repo=OSS-github.com/org/myrepo score=7.5 src_ip=10.5.6.7 checks_passed=14 checks_failed=3 scorecard_version=5.0.0
 function parseOpenSSFScorecardSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:scorecard[.\-]server|scorecard[.\-]agent|scorecard[.\-]cli|openssf[.\-]scorecard)\b/i.test(line)) return null;
   if (!/\b(?:repo=OSS-|scorecard_alert=|score=|scorecard_version=|checks_passed=|checks_failed=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18775,6 +19456,7 @@ function parseOpenSSFScorecardSyslog(line: string): NormalizedLog | null {
 // Senhasegura PAM syslog
 //   senhasegura-pam: credential=SHG-root@webserver01 user=admin src_ip=10.1.2.3 action=checkout duration_ms=300 senhasegura_version=3.32.0
 function parseSenhaseguraSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:senhasegura[.\-]pam|senhasegura[.\-]server|senhasegura[.\-]proxy|senhasegura[.\-]auditor)\b/i.test(line)) return null;
   if (!/\b(?:credential=SHG-|senhasegura_alert=|action=checkout|action=checkin|senhasegura_version=|session_id=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18795,6 +19477,7 @@ function parseSenhaseguraSyslog(line: string): NormalizedLog | null {
 // ARCON PAM syslog
 //   arcon-pam: account=ARC-admin@dbserver02 user=operator src_ip=10.2.3.4 action=login privilege=elevated arcon_version=5.2.0
 function parseArconPAMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:arcon[.\-]pam|arcon[.\-]server|arcon[.\-]proxy|arcon[.\-]gateway)\b/i.test(line)) return null;
   if (!/\b(?:account=ARC-|arcon_alert=|action=login|action=logout|arcon_version=|privilege=|session_id=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18815,6 +19498,7 @@ function parseArconPAMSyslog(line: string): NormalizedLog | null {
 // IBM Security Verify syslog
 //   ibm-verify-proxy: user=ISV-user001@corp.com tenant=verify-tenant src_ip=10.3.4.5 event=login_success mfa_type=totp verify_version=10.0.5
 function parseIBMVerifySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:ibm[.\-]verify[.\-]proxy|ibm[.\-]security[.\-]verify|verify[.\-]access|isam[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:user=ISV-|ibm_verify_alert=|tenant=|verify_version=|event=login|mfa_type=|app_id=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18835,6 +19519,7 @@ function parseIBMVerifySyslog(line: string): NormalizedLog | null {
 // RSA Authentication Manager syslog
 //   rsa-auth-manager: user=RSA-jsmith@corp.com src_ip=10.4.5.6 agent=rsa-agent-01 auth_result=ACCESS_GRANTED token_type=SecurID rsa_version=8.7.0
 function parseRSAAuthManagerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:rsa[.\-]auth[.\-]manager|rsa[.\-]authentication|rsa[.\-]server|rsa[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:user=RSA-|rsa_alert=|auth_result=|rsa_version=|token_type=SecurID|agent=|realm=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18854,6 +19539,7 @@ function parseRSAAuthManagerSyslog(line: string): NormalizedLog | null {
 // Duo Security syslog
 //   duo-auth-proxy: user=DUO-jdoe@corp.com src_ip=10.5.6.7 factor=push result=ALLOW integration=vpn-ssl duo_version=6.3.0
 function parseDuoSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:duo[.\-]auth[.\-]proxy|duo[.\-]security|duo[.\-]mfa|duo[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:user=DUO-|duo_alert=|factor=push|factor=phone|factor=passcode|duo_version=|integration=|result=ALLOW|result=DENY)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18875,6 +19561,7 @@ function parseDuoSecuritySyslog(line: string): NormalizedLog | null {
 // Gravwell log management syslog
 //   gravwell-indexer: well=GRV-default query_id=qry-001 user=analyst src_ip=10.1.2.3 entries_indexed=50000 gravwell_version=5.3.0
 function parseGravwellSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:gravwell[.\-]indexer|gravwell[.\-]frontend|gravwell[.\-]webserver|gravwell[.\-]ingest)\b/i.test(line)) return null;
   if (!/\b(?:well=GRV-|gravwell_alert=|query_id=|gravwell_version=|entries_indexed=|ingest_rate=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18895,6 +19582,7 @@ function parseGravwellSyslog(line: string): NormalizedLog | null {
 // OpenObserve syslog
 //   openobserve-server: org=OOB-myorg stream=logs_default src_ip=10.2.3.4 records_ingested=15000 query_id=q-abc openobserve_version=0.10.5
 function parseOpenObserveSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:openobserve[.\-]server|openobserve[.\-]node|openobserve[.\-]ingester|openobserve[.\-]querier)\b/i.test(line)) return null;
   if (!/\b(?:org=OOB-|openobserve_alert=|stream=|openobserve_version=|records_ingested=|query_id=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18914,6 +19602,7 @@ function parseOpenObserveSyslog(line: string): NormalizedLog | null {
 // SigNoz observability syslog
 //   signoz-server: service=SNZ-frontend trace_id=tr-001 src_ip=10.3.4.5 spans_received=200 signoz_version=0.40.0 status=ok
 function parseSigNozSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:signoz[.\-]server|signoz[.\-]collector|signoz[.\-]query|signoz[.\-]frontend)\b/i.test(line)) return null;
   if (!/\b(?:service=SNZ-|signoz_alert=|trace_id=|signoz_version=|spans_received=|error_rate=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18933,6 +19622,7 @@ function parseSigNozSyslog(line: string): NormalizedLog | null {
 // HyperDX observability syslog
 //   hyperdx-server: team=HDX-engineering session_id=sess-abc src_ip=10.4.5.6 events_ingested=8000 hyperdx_version=1.5.0 status=active
 function parseHyperDXSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:hyperdx[.\-]server|hyperdx[.\-]collector|hyperdx[.\-]aggregator|hyperdx[.\-]ingest)\b/i.test(line)) return null;
   if (!/\b(?:team=HDX-|hyperdx_alert=|session_id=|hyperdx_version=|events_ingested=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18952,6 +19642,7 @@ function parseHyperDXSyslog(line: string): NormalizedLog | null {
 // Better Stack (Logtail) syslog
 //   betterstack-ingest: source=BTK-production token=btk-tok-001 src_ip=10.5.6.7 lines_ingested=12000 betterstack_version=2.1.0
 function parseBetterStackSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:betterstack[.\-]ingest|betterstack[.\-]server|logtail[.\-]ingest|logtail[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:source=BTK-|betterstack_alert=|token=|betterstack_version=|lines_ingested=|uptime_check=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18973,6 +19664,7 @@ function parseBetterStackSyslog(line: string): NormalizedLog | null {
 // Gloo Gateway syslog
 //   gloo-proxy: upstream=GLO-payment-svc src_ip=10.1.2.3 dst_ip=10.4.5.6 port=9080 method=POST status=200 latency_ms=30 gloo_version=1.17.0
 function parseGlooGatewaySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:gloo[.\-]proxy|gloo[.\-]gateway|gloo[.\-]edge|gloo[.\-]mesh)\b/i.test(line)) return null;
   if (!/\b(?:upstream=GLO-|gloo_alert=|virtual_host=|gloo_version=|route=|cluster=gloo)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -18995,6 +19687,7 @@ function parseGlooGatewaySyslog(line: string): NormalizedLog | null {
 // Ambassador / Emissary-Ingress syslog
 //   ambassador-edge: mapping=AMB-api-v2 src_ip=10.2.3.4 dst_ip=10.5.6.7 method=GET path=/api/v2/orders status=200 latency_ms=18 ambassador_version=3.9.0
 function parseAmbassadorSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:ambassador[.\-]edge|ambassador[.\-]proxy|emissary[.\-]ingress|emissary[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:mapping=AMB-|ambassador_alert=|service=|ambassador_version=|path=|host=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19015,6 +19708,7 @@ function parseAmbassadorSyslog(line: string): NormalizedLog | null {
 // Kuma service mesh syslog
 //   kuma-dp: policy=KUM-allow-frontend src_ip=10.3.4.5 dst_ip=10.6.7.8 port=5000 proto=TCP action=ALLOW kuma_version=2.6.0
 function parseKumaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:kuma[.\-]dp|kuma[.\-]cp|kuma[.\-]control[.\-]plane|kuma[.\-]ingress)\b/i.test(line)) return null;
   if (!/\b(?:policy=KUM-|kuma_alert=|mesh=|kuma_version=|action=ALLOW|action=DENY|dataplane=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19036,6 +19730,7 @@ function parseKumaSyslog(line: string): NormalizedLog | null {
 // Consul Connect / Consul Service Mesh syslog
 //   consul-connect: service=CSL-payment-v2 src_ip=10.4.5.6 dst_ip=10.7.8.9 port=8080 intention=allow consul_version=1.18.0
 function parseConsulConnectSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:consul[.\-]connect|consul[.\-]agent|consul[.\-]proxy|consul[.\-]sidecar)\b/i.test(line)) return null;
   if (!/\b(?:service=CSL-|consul_alert=|intention=|consul_version=|datacenter=|namespace=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19058,6 +19753,7 @@ function parseConsulConnectSyslog(line: string): NormalizedLog | null {
 // NGINX Plus API Gateway syslog
 //   nginx-plus-api: upstream=NPL-orders-pool src_ip=10.5.6.7 method=POST path=/v1/orders status=201 bytes=1024 latency_ms=22 nginx_plus_version=R31
 function parseNGINXPlusAPISyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:nginx[.\-]plus[.\-]api|nginx[.\-]plus[.\-]proxy|nginx[.\-]plus[.\-]gateway)\b/i.test(line)) return null;
   if (!/\b(?:upstream=NPL-|nginx_plus_alert=|zone=|nginx_plus_version=|active_connections=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19080,6 +19776,7 @@ function parseNGINXPlusAPISyslog(line: string): NormalizedLog | null {
 // Cilium CNI syslog
 //   cilium-agent: policy=CIL-allow-web src_ip=10.1.2.3 dst_ip=10.4.5.6 port=443 proto=TCP action=ALLOW cilium_version=1.15.3
 function parseCiliumSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:cilium[.\-]agent|cilium[.\-]operator|cilium[.\-]node|cilium[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:policy=CIL-|cilium_alert=|endpoint_id=|cilium_version=|action=ALLOW|action=DENY|verdict=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19101,6 +19798,7 @@ function parseCiliumSyslog(line: string): NormalizedLog | null {
 // Hubble (Cilium observability) syslog
 //   hubble-relay: flow_id=HBL-abc123 src_ip=10.2.3.4 dst_ip=10.5.6.7 port=8080 proto=TCP verdict=FORWARDED hubble_version=1.15.3
 function parseHubbleSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:hubble[.\-]relay|hubble[.\-]ui|hubble[.\-]server|hubble[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:flow_id=HBL-|hubble_alert=|verdict=FORWARDED|verdict=DROPPED|hubble_version=|l7_type=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19122,6 +19820,7 @@ function parseHubbleSyslog(line: string): NormalizedLog | null {
 // Pixie eBPF observability syslog
 //   pixie-vizier: script=PXL-http-data src_ip=10.3.4.5 dst_ip=10.6.7.8 latency_ms=25 status=200 pixie_version=0.11.4
 function parsePixieSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:pixie[.\-]vizier|pixie[.\-]agent|pixie[.\-]cloud|pem[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:script=PXL-|pixie_alert=|cluster_id=|pixie_version=|latency_ms=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19142,6 +19841,7 @@ function parsePixieSyslog(line: string): NormalizedLog | null {
 // Falco syslog text format
 //   falco-runtime: rule=FAL-WriteEtc priority=WARNING proc_name=bash user=root container_id=abc123 src_ip=10.4.5.6 falco_version=0.37.0
 function parseFalcoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:falco[.\-]runtime|falco[.\-]agent|falco[.\-]engine|falco[.\-]daemonset)\b/i.test(line)) return null;
   if (!/\b(?:rule=FAL-|falco_alert=|proc_name=|falco_version=|priority=WARNING|priority=CRITICAL|container_id=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19162,6 +19862,7 @@ function parseFalcoSyslog(line: string): NormalizedLog | null {
 // Sysdig Enterprise syslog
 //   sysdig-agent: policy=SDG-container-escape container=sysdig-agent-pod proc=nsenter user=root src_ip=10.5.6.7 sysdig_version=13.2.1
 function parseSysdigEnterpriseSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:sysdig[.\-]agent|sysdig[.\-]backend|sysdig[.\-]collector|sysdig[.\-]monitor)\b/i.test(line)) return null;
   if (!/\b(?:policy=SDG-|sysdig_alert=|container=|sysdig_version=|syscall=|proc=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19184,6 +19885,7 @@ function parseSysdigEnterpriseSyslog(line: string): NormalizedLog | null {
 // Temporal workflow engine syslog
 //   temporal-frontend: namespace=TMP-myapp workflow_id=wf-001 run_id=run-123 activity=ProcessOrder src_ip=10.1.2.3 latency_ms=45 temporal_version=1.23.0
 function parseTemporalSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:temporal[.\-]frontend|temporal[.\-]history|temporal[.\-]matching|temporal[.\-]worker)\b/i.test(line)) return null;
   if (!/\b(?:namespace=TMP-|temporal_alert=|workflow_id=|temporal_version=|activity=|run_id=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19204,6 +19906,7 @@ function parseTemporalSyslog(line: string): NormalizedLog | null {
 // Netflix Conductor syslog
 //   conductor-server: workflow=CDR-orderFlow taskId=task-456 src_ip=10.2.3.4 status=COMPLETED conductor_version=3.15.0
 function parseConductorSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:conductor[.\-]server|conductor[.\-]worker|conductor[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:workflow=CDR-|conductor_alert=|taskId=|conductor_version=|status=COMPLETED|status=FAILED)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19223,6 +19926,7 @@ function parseConductorSyslog(line: string): NormalizedLog | null {
 // Zeebe / Camunda Platform 8 syslog
 //   zeebe-broker: process=ZBE-order-process instance_key=2251799814 job_type=payment src_ip=10.3.4.5 partition=1 zeebe_version=8.4.0
 function parseZeebeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:zeebe[.\-]broker|zeebe[.\-]gateway|zeebe[.\-]node|camunda[.\-]zeebe)\b/i.test(line)) return null;
   if (!/\b(?:process=ZBE-|zeebe_alert=|instance_key=|zeebe_version=|job_type=|partition=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19242,6 +19946,7 @@ function parseZeebeSyslog(line: string): NormalizedLog | null {
 // Camunda BPM (v7) syslog
 //   camunda-engine: process=CBP-invoiceProcess task=approveInvoice assignee=user1 src_ip=10.4.5.6 duration_ms=2000 camunda_version=7.21.0
 function parseCamundaBPMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:camunda[.\-]engine|camunda[.\-]server|camunda[.\-]bpm|camunda[.\-]platform)\b/i.test(line)) return null;
   if (!/\b(?:process=CBP-|camunda_alert=|task=|camunda_version=|assignee=|duration_ms=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19262,6 +19967,7 @@ function parseCamundaBPMSyslog(line: string): NormalizedLog | null {
 // Apache Camel syslog
 //   camel-route: route=CAM-orderRoute exchange_id=exc-789 src_ip=10.5.6.7 elapsed_ms=120 camel_version=4.4.0 status=Completed
 function parseApacheCamelSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:camel[.\-]route|camel[.\-]context|camel[.\-]server|apache[.\-]camel)\b/i.test(line)) return null;
   if (!/\b(?:route=CAM-|camel_alert=|exchange_id=|camel_version=|elapsed_ms=|status=Completed|status=Failed)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19284,6 +19990,7 @@ function parseApacheCamelSyslog(line: string): NormalizedLog | null {
 // Redpanda syslog
 //   redpanda-broker: topic=RPD-orders partition=3 producer_id=rpd-prod-1 src_ip=10.2.3.4 offset=18500 latency_ms=12 redpanda_version=23.3.1
 function parseRedpandaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:redpanda[.\-]broker|redpanda[.\-]node|redpanda[.\-]cluster|redpanda[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:topic=RPD-|redpanda_alert=|partition=|redpanda_version=|producer_id=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19304,6 +20011,7 @@ function parseRedpandaSyslog(line: string): NormalizedLog | null {
 // Apache Pulsar syslog
 //   pulsar-broker: topic=persistent://PPL-tenant/namespace/orders subscription=sub-1 src_ip=10.3.4.5 msg_throughput=1500 pulsar_version=3.2.0
 function parseApachePulsarSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:pulsar[.\-]broker|pulsar[.\-]proxy|pulsar[.\-]bookkeeper|pulsar[.\-]zookeeper)\b/i.test(line)) return null;
   if (!/\b(?:topic=persistent:\/\/PPL-|pulsar_alert=|subscription=|pulsar_version=|msg_throughput=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19323,6 +20031,7 @@ function parseApachePulsarSyslog(line: string): NormalizedLog | null {
 // NATS Server syslog
 //   nats-server: subject=NTS-orders.created client_id=nts-client-1 src_ip=10.4.5.6 msgs_sent=2500 nats_version=2.10.4
 function parseNATSServerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:nats[.\-]server|nats[.\-]cluster|nats[.\-]gateway|nats[.\-]leaf)\b/i.test(line)) return null;
   if (!/\b(?:subject=NTS-|nats_alert=|client_id=|nats_version=|msgs_sent=|jetstream_enabled=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19342,6 +20051,7 @@ function parseNATSServerSyslog(line: string): NormalizedLog | null {
 // Kafka Connect syslog
 //   kafka-connect: connector=KFC-jdbc-sink task=0 src_ip=10.5.6.7 records_sent=5000 connect_version=3.6.0 status=RUNNING
 function parseKafkaConnectSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:kafka[.\-]connect|connect[.\-]worker|connect[.\-]distributed|connect[.\-]standalone)\b/i.test(line)) return null;
   if (!/\b(?:connector=KFC-|connect_alert=|task=|connect_version=|records_sent=|status=RUNNING|status=FAILED)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19362,6 +20072,7 @@ function parseKafkaConnectSyslog(line: string): NormalizedLog | null {
 // Debezium syslog
 //   debezium-engine: connector=DBZ-postgres-orders table=public.orders src_ip=10.6.7.8 events_captured=1200 debezium_version=2.5.0
 function parseDebeziumSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:debezium[.\-]engine|debezium[.\-]connector|debezium[.\-]server|dbz[.\-]engine)\b/i.test(line)) return null;
   if (!/\b(?:connector=DBZ-|debezium_alert=|table=|debezium_version=|events_captured=|snapshot_mode=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19383,6 +20094,7 @@ function parseDebeziumSyslog(line: string): NormalizedLog | null {
 // AWS Bedrock syslog
 //   aws-bedrock-gateway: account_id=BDR-acct001 user=dev@corp.com model_id=anthropic.claude-3-sonnet input_tokens=800 output_tokens=400 latency_ms=1200 status=200 bedrock_version=2024-02 bedrock_alert=0
 function parseAWSBedrockSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:aws[.\-]bedrock[.\-]gateway|aws[.\-]bedrock[.\-]proxy|aws[.\-]bedrock[.\-]audit|bedrock[.\-]runtime)\b/i.test(line)) return null;
   if (!/\b(?:account_id=BDR-|bedrock_alert=|model_id=anthropic\.|model_id=amazon\.|model_id=meta\.|input_tokens=|bedrock_version=|status=429|status=403)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19409,6 +20121,7 @@ function parseAWSBedrockSyslog(line: string): NormalizedLog | null {
 // Azure OpenAI syslog
 //   azure-openai-gateway: resource_id=AOA-res001 user=engineer@corp.com deployment=gpt-4o-prod model=gpt-4o tokens_used=1500 region=eastus status=200 aoai_version=2024-02 azure_openai_alert=0
 function parseAzureOpenAISyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:azure[.\-]openai[.\-]gateway|azure[.\-]openai[.\-]proxy|azure[.\-]openai[.\-]audit|aoai[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:resource_id=AOA-|azure_openai_alert=|deployment=|aoai_version=|tokens_used=|region=eastus|region=westus|status=429)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19435,6 +20148,7 @@ function parseAzureOpenAISyslog(line: string): NormalizedLog | null {
 // Google Vertex AI syslog
 //   vertex-ai-gateway: project_id=VAI-proj001 user=ml@corp.com model=gemini-1.5-pro input_tokens=600 output_tokens=200 latency_ms=900 region=us-central1 status=200 vertex_version=v1 vertex_alert=0
 function parseVertexAISyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:vertex[.\-]ai[.\-]gateway|vertex[.\-]ai[.\-]proxy|vertex[.\-]ai[.\-]audit|vertexai[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:project_id=VAI-|vertex_alert=|model=gemini|model=text-bison|model=chat-bison|vertex_version=|input_tokens=|region=us-central)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19462,6 +20176,7 @@ function parseVertexAISyslog(line: string): NormalizedLog | null {
 // Hugging Face Inference API syslog
 //   huggingface-inference: org_id=HF-org001 user=researcher@corp.com model=mistralai/Mistral-7B-Instruct input_tokens=400 latency_ms=2100 endpoint=dedicated status=200 hf_version=2024-01 huggingface_alert=0
 function parseHuggingFaceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:huggingface[.\-]inference|huggingface[.\-]api|hf[.\-]inference[.\-]server|huggingface[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:org_id=HF-|huggingface_alert=|model=mistralai\/|model=meta-llama\/|endpoint=dedicated|hf_version=|input_tokens=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19488,6 +20203,7 @@ function parseHuggingFaceSyslog(line: string): NormalizedLog | null {
 // Cohere API syslog
 //   cohere-api-gateway: org_id=COH-org001 user=nlp@corp.com model=command-r-plus input_tokens=500 output_tokens=250 latency_ms=800 endpoint=chat status=200 cohere_version=2024-02 cohere_alert=0
 function parseCohereSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:cohere[.\-]api[.\-]gateway|cohere[.\-]proxy|cohere[.\-]inference|cohere[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:org_id=COH-|cohere_alert=|model=command-r|model=command-light|endpoint=chat|endpoint=embed|cohere_version=|input_tokens=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19517,6 +20233,7 @@ function parseCohereSyslog(line: string): NormalizedLog | null {
 // OpenAI API Gateway syslog
 //   openai-api-gateway: org_id=OAI-org001 user=alice@corp.com model=gpt-4o tokens_used=2500 cost_usd=0.05 status=200 error=none openai_version=2024-01 openai_alert=0
 function parseOpenAIAPISyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:openai[.\-]api[.\-]gateway|openai[.\-]proxy|openai[.\-]audit|openai[.\-]router)\b/i.test(line)) return null;
   if (!/\b(?:org_id=OAI-|openai_alert=|model=gpt-|model=text-|tokens_used=|openai_version=|status=429|status=401)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19542,6 +20259,7 @@ function parseOpenAIAPISyslog(line: string): NormalizedLog | null {
 // LangSmith (LangChain) syslog
 //   langsmith-server: run_id=LSM-run001 project=customer-support chain=qa-chain model=gpt-4o latency_ms=1250 tokens=1800 feedback_score=0.85 langsmith_version=0.1 langsmith_alert=0
 function parseLangSmithSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:langsmith[.\-]server|langsmith[.\-]api|langchain[.\-]server|langsmith[.\-]tracer)\b/i.test(line)) return null;
   if (!/\b(?:run_id=LSM-|langsmith_alert=|project=|chain=|feedback_score=|langsmith_version=|latency_ms=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19566,6 +20284,7 @@ function parseLangSmithSyslog(line: string): NormalizedLog | null {
 // Pinecone Vector DB syslog
 //   pinecone-server: index_id=PIN-idx001 index_name=embeddings-prod namespace=default operation=upsert vectors_count=1000 latency_ms=120 api_key_prefix=pc-abc pinecone_version=3.0 pinecone_alert=0
 function parsePineconeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:pinecone[.\-]server|pinecone[.\-]api|pinecone[.\-]index|pinecone[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:index_id=PIN-|pinecone_alert=|operation=upsert|operation=query|operation=delete|pinecone_version=|api_key_prefix=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19589,6 +20308,7 @@ function parsePineconeSyslog(line: string): NormalizedLog | null {
 // Weaviate Vector DB syslog
 //   weaviate-server: class=Document operation=batch_import objects_count=500 latency_ms=300 src_ip=10.2.3.4 auth_required=true weaviate_version=1.23 weaviate_alert=0
 function parseWeaviateSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:weaviate[.\-]server|weaviate[.\-]node|weaviate[.\-]cluster|weaviate[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:weaviate_alert=|operation=batch_import|operation=graphql|operation=near_vector|weaviate_version=|auth_required=|objects_count=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19613,6 +20333,7 @@ function parseWeaviateSyslog(line: string): NormalizedLog | null {
 // Qdrant Vector DB syslog
 //   qdrant-server: collection=QDR-col001 operation=search top_k=10 filter_applied=true latency_ms=45 src_ip=10.3.4.5 api_key_used=true qdrant_version=1.7 qdrant_alert=0
 function parseQdrantSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:qdrant[.\-]server|qdrant[.\-]node|qdrant[.\-]cluster|qdrant[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:collection=QDR-|qdrant_alert=|operation=search|operation=upsert|operation=delete|qdrant_version=|top_k=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19639,6 +20360,7 @@ function parseQdrantSyslog(line: string): NormalizedLog | null {
 // ProxySQL syslog
 //   proxysql-admin: user=app_user src_ip=10.1.2.3 query_digest=SELECT FROM users query_time_ms=250 hostgroup=10 error=1045 access_denied=true proxysql_version=2.5 proxysql_alert=1
 function parseProxySQLSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:proxysql[.\-]admin|proxysql[.\-]server|proxysql[.\-]monitor|proxysql[.\-]cluster)\b/i.test(line)) return null;
   if (!/\b(?:proxysql_alert=|query_digest=|hostgroup=|error=1045|access_denied=true|proxysql_version=|query_time_ms=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19665,6 +20387,7 @@ function parseProxySQLSyslog(line: string): NormalizedLog | null {
 // PgBouncer syslog
 //   pgbouncer: user=app_user database=production client_addr=10.1.2.3 pool_mode=transaction login_failed=yes reason=auth_failed pgbouncer_version=1.21 pgbouncer_alert=1
 function parsePgBouncerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:pgbouncer[.\-]pool|pgbouncer[.\-]server|pgbouncer[.\-]admin|pgbouncer[.\-]stats)\b/i.test(line)) return null;
   if (!/\b(?:pgbouncer_alert=|pool_mode=|login_failed=yes|reason=auth_failed|pgbouncer_version=|client_addr=|database=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19691,6 +20414,7 @@ function parsePgBouncerSyslog(line: string): NormalizedLog | null {
 // CockroachDB syslog
 //   cockroachdb-node: node_id=CRDB-node001 user=root src_ip=10.5.6.7 event_type=client_authentication_failed reason=password_invalid database=defaultdb crdb_version=23.2 cockroachdb_alert=1
 function parseCockroachDBSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:cockroachdb[.\-]node|cockroachdb[.\-]server|cockroachdb[.\-]cluster|crdb[.\-]node)\b/i.test(line)) return null;
   if (!/\b(?:node_id=CRDB-|cockroachdb_alert=|event_type=client_authentication_failed|event_type=slow_query|crdb_version=|reason=password_invalid)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19717,6 +20441,7 @@ function parseCockroachDBSyslog(line: string): NormalizedLog | null {
 // TiDB syslog
 //   tidb-server: conn_id=TDB-conn001 user=root src_ip=10.2.3.4 event=slow_query duration_ms=5000 query=SELECT db=tidb_test tidb_version=7.5 tidb_alert=1
 function parseTiDBSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:tidb[.\-]server|tidb[.\-]cluster|tidb[.\-]monitor|tidb[.\-]dashboard)\b/i.test(line)) return null;
   if (!/\b(?:conn_id=TDB-|tidb_alert=|event=slow_query|event=auth_failed|tidb_version=|duration_ms=\d{4})\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19743,6 +20468,7 @@ function parseTiDBSyslog(line: string): NormalizedLog | null {
 // ScyllaDB syslog
 //   scylladb-node: node_id=SDB-node001 keyspace=prod_ks table=orders operation=READ latency_ms=450 src_ip=10.3.4.5 error=read_timeout scylladb_version=5.4 scylladb_alert=1
 function parseScyllaDBSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:scylladb[.\-]node|scylladb[.\-]server|scylladb[.\-]cluster|scylla[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:node_id=SDB-|scylladb_alert=|keyspace=|operation=READ|operation=WRITE|error=read_timeout|scylladb_version=|latency_ms=\d{3})\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19771,6 +20497,7 @@ function parseScyllaDBSyslog(line: string): NormalizedLog | null {
 // Pingdom syslog
 //   pingdom-alert: check_id=PDM-check001 check_name=api-health check_type=HTTP status=DOWN response_time=0 location=us-east alert_type=outage pingdom_version=3.1 pingdom_alert=1
 function parsePingdomSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:pingdom[.\-]alert|pingdom[.\-]server|pingdom[.\-]monitor|pingdom[.\-]probe)\b/i.test(line)) return null;
   if (!/\b(?:check_id=PDM-|pingdom_alert=|status=DOWN|status=UP|alert_type=outage|check_type=HTTP|pingdom_version=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19795,6 +20522,7 @@ function parsePingdomSyslog(line: string): NormalizedLog | null {
 // Uptime Robot syslog
 //   uptimerobot-alert: monitor_id=UTR-mon001 monitor_name=main-website status=down alert_type=2 reason=Connection_timed_out response_code=0 uptime_robot_version=2.0 uptimerobot_alert=1
 function parseUptimeRobotSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:uptimerobot[.\-]alert|uptimerobot[.\-]server|uptimerobot[.\-]monitor|uptime[.\-]robot)\b/i.test(line)) return null;
   if (!/\b(?:monitor_id=UTR-|uptimerobot_alert=|status=down|status=up|alert_type=2|reason=Connection_timed|uptime_robot_version=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19818,6 +20546,7 @@ function parseUptimeRobotSyslog(line: string): NormalizedLog | null {
 // Checkly syslog
 //   checkly-runner: check_id=CHK-check001 check_name=api-create-user check_type=API location=eu-central-1 status=FAILED error=assertion_failed duration_ms=450 checkly_version=4.5 checkly_alert=1
 function parseChecklySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:checkly[.\-]runner|checkly[.\-]agent|checkly[.\-]monitor|checkly[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:check_id=CHK-|checkly_alert=|status=FAILED|status=PASSED|error=assertion_failed|check_type=API|checkly_version=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19843,6 +20572,7 @@ function parseChecklySyslog(line: string): NormalizedLog | null {
 // Better Uptime syslog
 //   betteruptime-alert: monitor_id=BUT-mon001 monitor_name=prod-api url=https://api.corp.com status=down incident_id=INC-123 acknowledged=false betteruptime_version=2.1 betteruptime_alert=1
 function parseBetterUptimeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:betteruptime[.\-]alert|betteruptime[.\-]server|better[.\-]uptime[.\-]monitor|betteruptime[.\-]worker)\b/i.test(line)) return null;
   if (!/\b(?:monitor_id=BUT-|betteruptime_alert=|status=down|status=up|incident_id=INC-|acknowledged=false|betteruptime_version=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19867,6 +20597,7 @@ function parseBetterUptimeSyslog(line: string): NormalizedLog | null {
 // Robusta Kubernetes Alert Manager syslog
 //   robusta-runner: alert_name=KubePodCrashLooping namespace=production pod=frontend-xyz severity=critical fingerprint=ROB-fp001 generator=prometheusrule robusta_version=0.10 robusta_alert=1
 function parseRobustaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:robusta[.\-]runner|robusta[.\-]relay|robusta[.\-]forwarder|robusta[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:fingerprint=ROB-|robusta_alert=|alert_name=KubePod|alert_name=KubeNode|severity=critical|severity=warning|robusta_version=|generator=prometheusrule)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19892,6 +20623,7 @@ function parseRobustaSyslog(line: string): NormalizedLog | null {
 // Menlo Security syslog
 //   menlo-security: user=alice@corp.com src_ip=10.1.2.3 dst_url=https://malware.example.com action=blocked threat=phishing isolation_mode=cloud_isolation menlo_version=8.2 menlo_alert=1
 function parseMenloSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:menlo[.\-]security|menlo[.\-]cloud|menlo[.\-]isolation|menlo[.\-]proxy)\b/i.test(line)) return null;
   if (!/\b(?:menlo_alert=|isolation_mode=|action=blocked|threat=phishing|threat=malware|menlo_version=|dst_url=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19918,6 +20650,7 @@ function parseMenloSecuritySyslog(line: string): NormalizedLog | null {
 // Perimeter 81 / NordLayer syslog
 //   perimeter81-gateway: user=bob@corp.com src_ip=192.168.1.100 network=Engineering tunnel_id=P81-tun001 action=connected vpn_protocol=WireGuard p81_version=5.3 perimeter81_alert=0
 function parsePerimeter81Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:perimeter81[.\-]gateway|perimeter81[.\-]agent|nordlayer[.\-]gateway|p81[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:tunnel_id=P81-|perimeter81_alert=|network=|vpn_protocol=WireGuard|vpn_protocol=OpenVPN|action=connected|action=disconnected|p81_version=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19943,6 +20676,7 @@ function parsePerimeter81Syslog(line: string): NormalizedLog | null {
 // Appgate SDP syslog
 //   appgate-controller: user=carol@corp.com src_ip=10.5.6.7 entitlement=production-servers action=authorized policy=least_privilege device_id=AG-dev001 appgate_version=6.3 appgate_alert=0
 function parseAppgateSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:appgate[.\-]controller|appgate[.\-]gateway|appgate[.\-]client|appgate[.\-]sdp)\b/i.test(line)) return null;
   if (!/\b(?:device_id=AG-|appgate_alert=|entitlement=|action=authorized|action=denied|policy=least_privilege|appgate_version=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19969,6 +20703,7 @@ function parseAppgateSyslog(line: string): NormalizedLog | null {
 // Versa Networks SASE syslog
 //   versa-director: tenant=corp site=branch-ny user=dave@corp.com action=deny src_ip=192.168.2.10 dst_ip=8.8.8.8 app=youtube category=streaming versa_version=22.1 versa_alert=1
 function parseVersaNetworksSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:versa[.\-]director|versa[.\-]analytics|versa[.\-]gateway|versa[.\-]flexvnf)\b/i.test(line)) return null;
   if (!/\b(?:versa_alert=|tenant=|site=|action=deny|action=allow|category=streaming|versa_version=|app=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -19998,6 +20733,7 @@ function parseVersaNetworksSyslog(line: string): NormalizedLog | null {
 // Akamai Enterprise Threat Protector (ETP) syslog
 //   akamai-etp: user=eve@corp.com src_ip=10.0.0.50 domain=malware.badactor.com threat_id=AKM-threat001 threat_type=botnet action=blocked confidence=high etp_version=24.1 akamai_etp_alert=1
 function parseAkamaiETPSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:akamai[.\-]etp|akamai[.\-]enterprise|akamai[.\-]threat[.\-]protector|etp[.\-]gateway)\b/i.test(line)) return null;
   if (!/\b(?:akamai_etp_alert=|threat_id=AKM-|threat_type=botnet|threat_type=phishing|action=blocked|confidence=high|etp_version=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20027,6 +20763,7 @@ function parseAkamaiETPSyslog(line: string): NormalizedLog | null {
 // FleetDM syslog
 //   fleetdm-server: host_id=FDM-host001 hostname=laptop01.corp policy_name=cis_level1 policy_result=fail platform=darwin fleet_version=4.45 fleetdm_alert=1
 function parseFleetDMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:fleetdm[.\-]server|fleetdm[.\-]agent|fleet[.\-]osquery|fleetdm[.\-]orbit)\b/i.test(line)) return null;
   if (!/\b(?:host_id=FDM-|policy_name=|fleetdm_alert=|policy_result=fail|policy_result=pass|fleet_version=|osquery_version=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20051,6 +20788,7 @@ function parseFleetDMSyslog(line: string): NormalizedLog | null {
 // MobileIron / Ivanti Neurons MDM syslog
 //   mobileiron-core: device_id=MI-dev001 device_name=iPhone-john user=john@corp.com policy_violation=non_compliant action=quarantine mdm_version=11.9 mobileiron_alert=1
 function parseMobileIronSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:mobileiron[.\-]core|mobileiron[.\-]sentry|ivanti[.\-]neurons[.\-]mdm|mobileiron[.\-]cloud)\b/i.test(line)) return null;
   if (!/\b(?:device_id=MI-|mobileiron_alert=|policy_violation=|action=quarantine|action=wipe|action=lock|mdm_version=|compliance_status=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20075,6 +20813,7 @@ function parseMobileIronSyslog(line: string): NormalizedLog | null {
 // VMware Workspace ONE (AirWatch) syslog
 //   workspace-one-uem: device_id=WS1-dev002 device_model=Samsung_Galaxy user=jane@corp.com event_type=compliance_check compliance_status=non_compliant enrollment_status=enrolled ws1_alert=1
 function parseWorkspaceONESyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:workspace[.\-]one[.\-]uem|airwatch[.\-]server|workspace[.\-]one[.\-]intelligence|airwatch[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:device_id=WS1-|ws1_alert=|event_type=compliance|compliance_status=non_compliant|enrollment_status=|airwatch_version=|action=enterprise_wipe)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20100,6 +20839,7 @@ function parseWorkspaceONESyslog(line: string): NormalizedLog | null {
 // IBM MaaS360 syslog
 //   maas360-server: device_id=M360-dev003 device_name=iPad-hr user=hr@corp.com event=policy_violation policy=encrypt_storage severity=high maas360_version=10.80 maas360_alert=1
 function parseMaaS360Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:maas360[.\-]server|maas360[.\-]agent|ibm[.\-]maas360|maas360[.\-]gateway)\b/i.test(line)) return null;
   if (!/\b(?:device_id=M360-|maas360_alert=|event=policy_violation|event=device_wipe|event=compliance_fail|maas360_version=|severity=high)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20129,6 +20869,7 @@ function parseMaaS360Syslog(line: string): NormalizedLog | null {
 // CodeQL syslog
 //   codeql-runner: repo=myorg/myapp language=javascript alert_id=CQL-js-001 rule_id=js/sql-injection severity=high status=new codeql_version=2.15 codeql_alert=1
 function parseCodeQLSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:codeql[.\-]runner|codeql[.\-]cli|codeql[.\-]action|codeql[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:alert_id=CQL-|codeql_alert=|rule_id=|language=javascript|language=python|severity=high|severity=critical|status=new|codeql_version=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20153,6 +20894,7 @@ function parseCodeQLSyslog(line: string): NormalizedLog | null {
 // GitHub Advanced Security (GHAS) syslog
 //   ghas-action: repo=myorg/myapp alert_type=code_scanning tool=CodeQL rule_id=js/sql-injection severity=high alert_number=42 state=open ghas_alert=1
 function parseGHASSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:ghas[.\-]action|github[.\-]advanced[.\-]security|ghas[.\-]server|github[.\-]advsec)\b/i.test(line)) return null;
   if (!/\b(?:ghas_alert=|alert_type=code_scanning|alert_type=secret_scanning|alert_type=dependabot|alert_number=|state=open|state=dismissed)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20178,6 +20920,7 @@ function parseGHASSyslog(line: string): NormalizedLog | null {
 // Horusec syslog
 //   horusec-cli: repo=myapp language=Go severity=CRITICAL rule_id=HS-GOLANG-1 file_path=cmd/server/main.go line=42 commit=abc123 horusec_version=2.9 horusec_alert=1
 function parseHorusecSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:horusec[.\-]cli|horusec[.\-]runner|horusec[.\-]manager|horusec[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:horusec_alert=|rule_id=HS-|severity=CRITICAL|severity=HIGH|horusec_version=|file_path=|language=Go|language=Java|language=Python)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20202,6 +20945,7 @@ function parseHorusecSyslog(line: string): NormalizedLog | null {
 // Gosec syslog
 //   gosec-runner: repo=myapp package=./cmd/server rule_id=G401 severity=HIGH confidence=HIGH issue=use_of_weak_cryptographic_primitive gosec_version=2.18 gosec_alert=1
 function parseGosecSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:gosec[.\-]runner|gosec[.\-]cli|go[.\-]security|gosec[.\-]scan)\b/i.test(line)) return null;
   if (!/\b(?:gosec_alert=|rule_id=G\d{3}|gosec_version=|severity=HIGH|severity=MEDIUM|confidence=HIGH|issue=use_of_weak)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20226,6 +20970,7 @@ function parseGosecSyslog(line: string): NormalizedLog | null {
 // Brakeman syslog
 //   brakeman-scanner: app=myapp warning_type=SQL_Injection file=app/models/user.rb line=45 confidence=High check_name=SQL brakeman_version=6.1 brakeman_alert=1
 function parseBrakemanSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:brakeman[.\-]scanner|brakeman[.\-]cli|brakeman[.\-]runner|brakeman[.\-]report)\b/i.test(line)) return null;
   if (!/\b(?:brakeman_alert=|warning_type=SQL|warning_type=Cross-Site|check_name=|brakeman_version=|confidence=High|confidence=Medium|file=app\/)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20252,6 +20997,7 @@ function parseBrakemanSyslog(line: string): NormalizedLog | null {
 // Syft SBOM syslog
 //   syft-scanner: image=nginx:1.25.3 sbom_format=spdx packages_count=142 vuln_count=3 syft_version=1.1 scan_status=completed syft_alert=1
 function parseSyftSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:syft[.\-]scanner|syft[.\-]sbom|anchore[.\-]syft|syft[.\-]cli)\b/i.test(line)) return null;
   if (!/\b(?:sbom_format=|packages_count=|syft_alert=|scan_status=|syft_version=|vuln_count=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20275,6 +21021,7 @@ function parseSyftSyslog(line: string): NormalizedLog | null {
 // Cosign/Sigstore syslog
 //   cosign-verify: image=registry.corp.com/app:v1.2.3@sha256:abc123 signature_status=verified keyless=true issuer=https://token.actions.githubusercontent.com subject=repo:myorg/myapp cosign_alert=0
 function parseCosignSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:cosign[.\-]verify|cosign[.\-]sign|sigstore[.\-]verify|cosign[.\-]cli)\b/i.test(line)) return null;
   if (!/\b(?:signature_status=|cosign_alert=|keyless=|issuer=https|subject=repo:|verification_failed|cosign_version=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20298,6 +21045,7 @@ function parseCosignSyslog(line: string): NormalizedLog | null {
 // In-Toto syslog
 //   in-toto-verify: layout=root.layout link_name=build-product functionary=alice@corp.com status=PASS threshold=1 intoto_alert=0
 function parseInTotoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:in[.\-]toto[.\-]verify|in[.\-]toto[.\-]run|intoto[.\-]cli|in[.\-]toto[.\-]record)\b/i.test(line)) return null;
   if (!/\b(?:layout=|link_name=|intoto_alert=|functionary=|threshold=|status=PASS|status=FAIL|in_toto_version=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20322,6 +21070,7 @@ function parseInTotoSyslog(line: string): NormalizedLog | null {
 // Rekor Transparency Log syslog
 //   rekor-server: log_id=REK-abc123 artifact_type=hashedrekord status=entry_added entry_index=12345678 artifact_hash=sha256:def456 rekor_alert=0
 function parseRekorSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:rekor[.\-]server|rekor[.\-]cli|sigstore[.\-]rekor|rekor[.\-]transparency)\b/i.test(line)) return null;
   if (!/\b(?:log_id=REK-|artifact_type=|rekor_alert=|status=entry_added|entry_index=|artifact_hash=sha256:|rekor_version=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20344,6 +21093,7 @@ function parseRekorSyslog(line: string): NormalizedLog | null {
 // Chainguard Enforce syslog
 //   chainguard-enforce: cluster=prod-cluster policy=require-signed-images image=nginx:1.25 status=VIOLATION reason=unsigned_image severity=high chainguard_alert=1
 function parseChainguardEnforceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:chainguard[.\-]enforce|chainguard[.\-]agent|chainctl[.\-]enforce|chainguard[.\-]policy)\b/i.test(line)) return null;
   if (!/\b(?:chainguard_alert=|policy=require|status=VIOLATION|status=PASS|reason=unsigned|reason=unverified|chainguard_version=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20370,6 +21120,7 @@ function parseChainguardEnforceSyslog(line: string): NormalizedLog | null {
 // Flux CD syslog
 //   flux-source-controller: namespace=production name=podinfo-kustomization kind=Kustomization revision=main/abc123 status=reconciliation_failed error=context_deadline_exceeded flux_alert=1
 function parseFluxCDSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:flux[.\-]source[.\-]controller|flux[.\-]kustomize[.\-]controller|flux[.\-]helm[.\-]controller|flux[.\-]notification[.\-]controller)\b/i.test(line)) return null;
   if (!/\b(?:flux_alert=|revision=|kind=Kustomization|kind=HelmRelease|status=reconciliation_failed|status=reconciled|error=context_deadline)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20394,6 +21145,7 @@ function parseFluxCDSyslog(line: string): NormalizedLog | null {
 // Argo Rollouts syslog
 //   argo-rollouts-controller: namespace=production rollout=frontend phase=Degraded message=bluegreen_promotion_failed canary_weight=50 step_index=2 argo_rollout_alert=1
 function parseArgoRolloutsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:argo[.\-]rollouts[.\-]controller|argo[.\-]rollouts[.\-]manager|rollouts[.\-]controller)\b/i.test(line)) return null;
   if (!/\b(?:argo_rollout_alert=|rollout=|phase=Degraded|phase=Healthy|phase=Paused|canary_weight=|bluegreen_promotion|step_index=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20417,6 +21169,7 @@ function parseArgoRolloutsSyslog(line: string): NormalizedLog | null {
 // OpenShift syslog
 //   openshift-apiserver: user=system:serviceaccount:production:deployer namespace=production verb=create resource=deploymentconfigs name=frontend status=403 reason=Forbidden openshift_alert=1
 function parseOpenShiftSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:openshift[.\-]apiserver|openshift[.\-]controller[.\-]manager|openshift[.\-]oauth|openshift[.\-]ingress)\b/i.test(line)) return null;
   if (!/\b(?:openshift_alert=|openshift_user=|verb=create|verb=delete|verb=patch|status=403|status=401|reason=Forbidden|deploymentconfigs)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20444,6 +21197,7 @@ function parseOpenShiftSyslog(line: string): NormalizedLog | null {
 // Crossplane syslog
 //   crossplane-rbac-manager: compositeresource=XDatabase/prod-db provider=provider-aws claim=Database/mydb-claim status=NotReady reason=ReconcileError crossplane_alert=1
 function parseCrossplaneSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:crossplane[.\-]rbac[.\-]manager|crossplane[.\-]controller|crossplane[.\-]provider|provider[.\-]aws|provider[.\-]gcp|provider[.\-]azure)\b/i.test(line)) return null;
   if (!/\b(?:crossplane_alert=|compositeresource=|claim=|provider=provider-|status=NotReady|status=Synced|reason=ReconcileError|condition=Ready=False)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20468,6 +21222,7 @@ function parseCrossplaneSyslog(line: string): NormalizedLog | null {
 // Apache Airflow syslog
 //   airflow-scheduler: dag_id=etl_pipeline task_id=extract_data execution_date=2024-01-15T10:00:00 state=failed try_number=3 operator=PythonOperator airflow_host=airflow01.corp
 function parseAirflowSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:airflow[.\-]scheduler|airflow[.\-]worker|airflow[.\-]webserver|airflow[.\-]triggerer)\b/i.test(line)) return null;
   if (!/\b(?:dag_id=|task_id=|execution_date=|airflow_alert=|state=failed|state=success|try_number=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20493,6 +21248,7 @@ function parseAirflowSyslog(line: string): NormalizedLog | null {
 // Prefect syslog
 //   prefect-server: flow_run_id=PRF-abc123 flow_name=data-ingestion state=Failed task_run_id=PRF-task456 prefect_version=2.14 env=production prefect_alert=1
 function parsePrefectSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:prefect[.\-]server|prefect[.\-]agent|prefect[.\-]worker|prefect[.\-]orion)\b/i.test(line)) return null;
   if (!/\b(?:flow_run_id=PRF-|flow_name=|prefect_alert=|state=Failed|state=Completed|state=Crashed|prefect_version=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20516,6 +21272,7 @@ function parsePrefectSyslog(line: string): NormalizedLog | null {
 // Dagster syslog
 //   dagster-daemon: run_id=DGS-789xyz pipeline=data_lake op=transform_assets status=FAILURE partition=2024-01-15 dagster_alert=1
 function parseDagsterSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:dagster[.\-]daemon|dagster[.\-]webserver|dagster[.\-]grpc|dagit[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:run_id=DGS-|pipeline=|dagster_alert=|status=FAILURE|status=SUCCESS|op=|asset_key=|dagster_version=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20540,6 +21297,7 @@ function parseDagsterSyslog(line: string): NormalizedLog | null {
 // Kubeflow Pipelines syslog
 //   kubeflow-pipelines: run_id=KFP-run001 pipeline_name=training-pipeline component=model-train status=Failed experiment_id=exp-abc kubeflow_alert=1
 function parseKubeflowPipelinesSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:kubeflow[.\-]pipelines|kubeflow[.\-]ml|kfp[.\-]server|kubeflow[.\-]central)\b/i.test(line)) return null;
   if (!/\b(?:run_id=KFP-|pipeline_name=|kubeflow_alert=|status=Failed|status=Succeeded|component=|experiment_id=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20564,6 +21322,7 @@ function parseKubeflowPipelinesSyslog(line: string): NormalizedLog | null {
 // MLflow syslog
 //   mlflow-server: run_id=MLF-run789 experiment_id=exp001 experiment_name=churn-model status=FAILED metric_key=accuracy metric_value=0.72 mlflow_alert=1
 function parseMLflowSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:mlflow[.\-]server|mlflow[.\-]tracking|mlflow[.\-]models|mlflow[.\-]registry)\b/i.test(line)) return null;
   if (!/\b(?:run_id=MLF-|experiment_name=|mlflow_alert=|status=FAILED|status=FINISHED|metric_key=|model_name=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -20591,6 +21350,7 @@ function parseMLflowSyslog(line: string): NormalizedLog | null {
 // Puppet Enterprise syslog
 //   puppet-enterprise: node=webserver01.corp catalog_type=apply status=failed resource=File[/etc/ssh/sshd_config] error=permission_denied environment=production puppet_version=7.24
 function parsePuppetEnterpriseSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:puppet[.\-]enterprise|puppet[.\-]server|puppet[.\-]agent|puppetlabs)\b/i.test(line)) return null;
   if (!/\b(?:catalog_type=|puppet_version=|status=failed|status=changed|resource=File|resource=Exec|puppet_alert=)\b/i.test(line)) return null;
   const node = line.match(/\bnode=([^\s,]+)/i)?.[1];
@@ -20615,6 +21375,7 @@ function parsePuppetEnterpriseSyslog(line: string): NormalizedLog | null {
 // SaltStack / Salt Master syslog
 //   saltstack: master=salt-master01 minion=db01.corp function=state.apply jid=20240415120030123456 result=False error=dependency_failed duration_ms=4512 salt_env=prod
 function parseSaltStackSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:saltstack[.\-]master|salt[.\-]master|salt[.\-]minion|saltstack[.\-]cloud)\b/i.test(line)) return null;
   if (!/\b(?:jid=\d|minion=|function=state|function=cmd|salt_env=|result=False|result=True|saltstack_alert=)\b/i.test(line)) return null;
   const minion = line.match(/\bminion=([^\s,]+)/i)?.[1];
@@ -20639,6 +21400,7 @@ function parseSaltStackSyslog(line: string): NormalizedLog | null {
 // Harness CI/CD syslog
 //   harness-cicd: pipeline_id=HRN-5523 stage=Deploy service=payment-api status=FAILED step=k8s_rolling_deploy error=image_pull_failed environment=prod account=mycompany
 function parseHarnessCICDSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:harness[.\-]cicd|harness[.\-]io|harness[.\-]platform|harness[.\-]cd)\b/i.test(line)) return null;
   if (!/\b(?:pipeline_id=HRN-|harness_action=|status=FAILED|status=SUCCESS|stage=Deploy|harness_alert=|error=image_pull)\b/i.test(line)) return null;
   const pipelineId = line.match(/\bpipeline_id=([^\s,]+)/i)?.[1];
@@ -20663,6 +21425,7 @@ function parseHarnessCICDSyslog(line: string): NormalizedLog | null {
 // Spinnaker CD syslog
 //   spinnaker-cd: pipeline=Deploy_to_Prod application=order-service stage=DeployManifest status=TERMINAL cause=Deploy_Timed_Out account=k8s-prod spinnaker_alert=true
 function parseSpinnakerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:spinnaker[.\-]cd|spinnaker[.\-]io|spinnaker[.\-]gate|orca[.\-]spinnaker)\b/i.test(line)) return null;
   if (!/\b(?:status=TERMINAL|status=SUCCEEDED|spinnaker_alert=|stage=DeployManifest|spinnaker_action=|cause=Deploy)\b/i.test(line)) return null;
   const pipeline = line.match(/\bpipeline=([^\s,]+)/i)?.[1];
@@ -20687,6 +21450,7 @@ function parseSpinnakerSyslog(line: string): NormalizedLog | null {
 // Tekton Pipelines syslog
 //   tekton-pipelines: pipeline=build-and-deploy taskrun=build-image step=build-step namespace=ci-cd status=Failed reason=CreateContainerError container=build tekton_alert=true
 function parseTektonSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:tekton[.\-]pipelines|tekton[.\-]cd|tekton[.\-]triggers)\b/i.test(line)) return null;
   if (!/\b(?:taskrun=|pipelinerun=|tekton_alert=|status=Failed|status=Succeeded|reason=CreateContainerError|tekton_action=)\b/i.test(line)) return null;
   const pipeline = line.match(/\bpipeline=([^\s,]+)/i)?.[1];
@@ -20712,6 +21476,7 @@ function parseTektonSyslog(line: string): NormalizedLog | null {
 // RSA Archer GRC syslog
 //   rsa-archer: record_id=ARC-88123 module=Incidents risk_rating=Critical owner=security_team status=Open finding=Unauthorized_Access archer_alert=true
 function parseRSAArcherSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:rsa[.\-]archer|archer[.\-]grc|rsa[.\-]grc)\b/i.test(line)) return null;
   if (!/\b(?:record_id=ARC-|module=|archer_alert=|risk_rating=|finding=|archer_action=|archer_policy=)\b/i.test(line)) return null;
   const recordId = line.match(/\brecord_id=([^\s,]+)/i)?.[1];
@@ -20739,6 +21504,7 @@ function parseRSAArcherSyslog(line: string): NormalizedLog | null {
 // Styra DAS (Open Policy Agent / OPA) syslog
 //   styra-das: decision_id=SDA-7741 policy=rbac/allow system=payment-api input_user=alice result=deny reason=missing_role styra_alert=true
 function parseStyraDASSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:styra[.\-]das|styra[.\-]opa|open[.\-]policy[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:decision_id=SDA-|result=deny|result=allow|styra_alert=|opa_policy=|opa_decision=|reason=missing_role)\b/i.test(line)) return null;
   const decisionId = line.match(/\bdecision_id=([^\s,]+)/i)?.[1];
@@ -20764,6 +21530,7 @@ function parseStyraDASSyslog(line: string): NormalizedLog | null {
 // Cloud Custodian policy violation syslog
 //   cloud-custodian: policy=s3-public-access-block resource=arn:aws:s3:::my-bucket violation=public_acl action=notify account=123456789 region=us-east-1
 function parseCloudCustodianSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:cloud[.\-]custodian|c7n[.\-]policy|custodian[.\-]cloud)\b/i.test(line)) return null;
   if (!/\b(?:violation=|c7n_action=|policy=s3|policy=ec2|policy=iam|policy=vpc|resource=arn:|custodian_alert=)\b/i.test(line)) return null;
   const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
@@ -20787,6 +21554,7 @@ function parseCloudCustodianSyslog(line: string): NormalizedLog | null {
 // Fugue Cloud Security Posture syslog
 //   fugue: rule_id=FBP-1234 resource_type=aws_s3_bucket resource_id=my-public-bucket status=FAIL severity=Critical family=FBP environment=prod fugue_alert=true
 function parseFugueCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:fugue[.\-]io|fugue[.\-]cloud|fugue[.\-]security|fugue[.\-]platform)\b/i.test(line)) return null;
   if (!/\b(?:rule_id=FBP-|status=FAIL|status=PASS|fugue_alert=|family=FBP|fugue_action=|severity=Critical)\b/i.test(line)) return null;
   const ruleId = line.match(/\brule_id=([^\s,]+)/i)?.[1];
@@ -20813,6 +21581,7 @@ function parseFugueCloudSyslog(line: string): NormalizedLog | null {
 // D3 Security SOAR syslog
 //   d3-soar: incident_id=D3-7752 playbook=Phishing_Response action=Contain_Endpoint status=COMPLETED severity=High analyst=jsmith resolution=True_Positive
 function parseD3SecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:d3[.\-]soar|d3[.\-]security|d3[.\-]smart[.\-]soar)\b/i.test(line)) return null;
   if (!/\b(?:incident_id=D3-|playbook=|d3_action=|resolution=True_Positive|d3_soar=|status=COMPLETED|status=IN_PROGRESS)\b/i.test(line)) return null;
   const incidentId = line.match(/\bincident_id=([^\s,]+)/i)?.[1];
@@ -20838,6 +21607,7 @@ function parseD3SecuritySyslog(line: string): NormalizedLog | null {
 // Cyware SOAR (Cyber Fusion) syslog
 //   cyware-soar: case_id=CW-4419 type=Malware_Infection workflow=Malware_Response phase=Containment action=Isolate_Host automation=true cyware_severity=Critical
 function parseCywareSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:cyware[.\-]soar|cyware[.\-]fusion|cyware[.\-]ctix|cyware[.\-]csap)\b/i.test(line)) return null;
   if (!/\b(?:case_id=CW-|workflow=|cyware_severity=|cyware_action=|automation=true|phase=Containment|phase=Eradication)\b/i.test(line)) return null;
   const caseId = line.match(/\bcase_id=([^\s,]+)/i)?.[1];
@@ -20864,6 +21634,7 @@ function parseCywareSyslog(line: string): NormalizedLog | null {
 // Randori Attack Surface Management syslog
 //   randori-asm: target_id=RAN-3312 hostname=vpn.corp.com ip=203.0.113.44 exposure=Critical service=SSL_VPN cve=CVE-2021-20016 temptation_score=8.5 randori_alert=true
 function parseRandoriSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:randori[.\-]asm|randori[.\-]platform|randori[.\-]recon)\b/i.test(line)) return null;
   if (!/\b(?:target_id=RAN-|temptation_score=|randori_alert=|exposure=Critical|exposure=High|randori_action=)\b/i.test(line)) return null;
   const targetId = line.match(/\btarget_id=([^\s,]+)/i)?.[1];
@@ -20891,6 +21662,7 @@ function parseRandoriSyslog(line: string): NormalizedLog | null {
 // RiskRecon (Mastercard) Third-Party Risk syslog
 //   riskrecon: company=Vendor_Corp domain=vendor.com issue_type=Open_Database_Port severity=Critical asset_ip=198.51.100.77 risk_score=3.1 finding_id=RR-8821
 function parseRiskReconSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:riskrecon[.\-]com|riskrecon[.\-]platform|mastercard[.\-]riskrecon)\b/i.test(line)) return null;
   if (!/\b(?:finding_id=RR-|issue_type=|risk_score=|riskrecon_alert=|riskrecon_action=|asset_ip=)\b/i.test(line)) return null;
   const findingId = line.match(/\bfinding_id=([^\s,]+)/i)?.[1];
@@ -20918,6 +21690,7 @@ function parseRiskReconSyslog(line: string): NormalizedLog | null {
 // Cymulate Breach and Attack Simulation syslog
 //   cymulate-bas: assessment_id=CYM-5521 vector=Email simulation_type=APT campaign=Ransomware_Campaign outcome=BLOCKED mitigation_gap=false score=95
 function parseCymulateSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:cymulate[.\-]bas|cymulate[.\-]platform|cymulate[.\-]io)\b/i.test(line)) return null;
   if (!/\b(?:assessment_id=CYM-|simulation_type=|cymulate_action=|mitigation_gap=|vector=Email|vector=Web|vector=Lateral)\b/i.test(line)) return null;
   const assessmentId = line.match(/\bassessment_id=([^\s,]+)/i)?.[1];
@@ -20942,6 +21715,7 @@ function parseCymulateSyslog(line: string): NormalizedLog | null {
 // Pentera Automated Penetration Testing syslog
 //   pentera-bas: operation_id=PNT-8834 technique=T1566.001 tactic=Initial_Access target=mail_gateway result=BYPASSED severity=High pentera_policy=Red_Team
 function parsePenteraSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:pentera[.\-]bas|pentera[.\-]platform|pcysys[.\-]pentera)\b/i.test(line)) return null;
   if (!/\b(?:operation_id=PNT-|technique=T\d|result=BYPASSED|result=BLOCKED|pentera_policy=|pentera_action=|tactic=)\b/i.test(line)) return null;
   const operationId = line.match(/\boperation_id=([^\s,]+)/i)?.[1];
@@ -20966,6 +21740,7 @@ function parsePenteraSyslog(line: string): NormalizedLog | null {
 // XM Cyber Attack Path Management syslog
 //   xm-cyber: scenario_id=XMC-2291 entity=DC01 attack_path_length=4 technique=T1078 risk=Critical choke_point=true remediation=Patch_KB5012345
 function parseXMCyberSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:xm[.\-]cyber|xmcyber[.\-]platform|xm[.\-]cyber[.\-]io)\b/i.test(line)) return null;
   if (!/\b(?:scenario_id=XMC-|choke_point=|attack_path_length=|xmcyber_action=|technique=T\d|xm_cyber_risk=)\b/i.test(line)) return null;
   const scenarioId = line.match(/\bscenario_id=([^\s,]+)/i)?.[1];
@@ -20991,6 +21766,7 @@ function parseXMCyberSyslog(line: string): NormalizedLog | null {
 // SecurityScorecard risk assessment syslog
 //   securityscorecard: company=AcmeCorp domain=acmecorp.com score=62 grade=C issue_type=Exposed_Credentials factor=Network_Security score_change=-8 securityscorecard_alert=true
 function parseSecurityScorecardSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:securityscorecard[.\-]io|securityscorecard[.\-]platform|ssc[.\-]report)\b/i.test(line)) return null;
   if (!/\b(?:score=\d|grade=[ABCDF]|issue_type=|securityscorecard_alert=|ssc_factor=|score_change=)\b/i.test(line)) return null;
   const company = line.match(/\bcompany=([^\s,]+)/i)?.[1];
@@ -21015,6 +21791,7 @@ function parseSecurityScorecardSyslog(line: string): NormalizedLog | null {
 // Instana APM security/anomaly syslog
 //   instana-apm: service=payment-api call_type=HTTP error_rate=12.5 latency_p99=4500 anomaly=true issue=Slow_Downstream_Dependency instana_alert=true
 function parseInstanaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:instana[.\-]apm|instana[.\-]observability|ibm[.\-]instana)\b/i.test(line)) return null;
   if (!/\b(?:error_rate=|latency_p99=|anomaly=true|instana_alert=|instana_issue=|call_type=)\b/i.test(line)) return null;
   const service = line.match(/\bservice=([^\s,]+)/i)?.[1];
@@ -21040,6 +21817,7 @@ function parseInstanaSyslog(line: string): NormalizedLog | null {
 // Cisco Secure Email (formerly IronPort) syslog
 //   cisco-secure-email: mid=12345 icid=9876 to=<user@corp.com> from=<attacker@evil.com> verdict=MALICIOUS threat=Phishing action=DROP policy=InboundAV
 function parseCiscoSecureEmailSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:cisco[.\-]secure[.\-]email|cisco[.\-]esa|cisco[.\-]ironport|ironport[.\-]esa)\b/i.test(line)) return null;
   if (!/\b(?:mid=\d|icid=\d|verdict=MALICIOUS|verdict=SPAM|action=DROP|action=QUARANTINE|esa_policy=|cisco_esa=)\b/i.test(line)) return null;
   const mid = line.match(/\bmid=(\d+)/i)?.[1];
@@ -21065,6 +21843,7 @@ function parseCiscoSecureEmailSyslog(line: string): NormalizedLog | null {
 // Broadcom (Symantec) Email Security syslog
 //   broadcom-email: msg_id=SYM-99821 sender=phish@evil.net recipient=cfo@corp.com verdict=MALWARE threat=Emotet action=DELETE policy=Inbound_Security
 function parseBroadcomEmailSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:broadcom[.\-]email|symantec[.\-]email|symantec[.\-]messaging)\b/i.test(line)) return null;
   if (!/\b(?:msg_id=SYM-|verdict=MALWARE|verdict=SPAM|action=DELETE|action=QUARANTINE|broadcom_email=|symantec_email=)\b/i.test(line)) return null;
   const msgId = line.match(/\bmsg_id=([^\s,]+)/i)?.[1];
@@ -21092,6 +21871,7 @@ function parseBroadcomEmailSyslog(line: string): NormalizedLog | null {
 // Avanan (Check Point Cloud Email Security) syslog
 //   avanan-email: event_id=AV-78812 from=ceo@spoof.biz to=finance@corp.com verdict=malicious type=BEC confidence_score=0.97 action=quarantine avanan_policy=BEC_Protection
 function parseAvananSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:avanan[.\-]email|avanan[.\-]cloud|checkpoint[.\-]avanan)\b/i.test(line)) return null;
   if (!/\b(?:event_id=AV-|verdict=malicious|type=BEC|type=Phishing|avanan_policy=|avanan_action=|confidence_score=)\b/i.test(line)) return null;
   const eventId = line.match(/\bevent_id=([^\s,]+)/i)?.[1];
@@ -21117,6 +21897,7 @@ function parseAvananSyslog(line: string): NormalizedLog | null {
 // Tessian Human Layer Security (email DLP/phishing) syslog
 //   tessian-hls: event_id=TSS-34219 from=attacker@domain.com to=cfo@corp.com threat_type=Spear_Phishing risk_score=92 action=block tessian_policy=Executive_Protection
 function parseTessianSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:tessian[.\-]hls|tessian[.\-]email|tessian[.\-]platform)\b/i.test(line)) return null;
   if (!/\b(?:event_id=TSS-|threat_type=|risk_score=\d|tessian_policy=|tessian_action=|tessian_alert=)\b/i.test(line)) return null;
   const eventId = line.match(/\bevent_id=([^\s,]+)/i)?.[1];
@@ -21144,6 +21925,7 @@ function parseTessianSyslog(line: string): NormalizedLog | null {
 // Gurucul UEBA / SIEM syslog
 //   gurucul-ueba: risk_score=85 user=john.doe entity_type=user threat_model=Insider_Threat anomaly=unusual_login_time case_id=GU-9988
 function parseGuruculsyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:gurucul[.\-]ueba|gurucul[.\-]siem|gurucul[.\-]platform)\b/i.test(line)) return null;
   if (!/\b(?:risk_score=\d|threat_model=|case_id=GU-|anomaly=|gurucul_alert=|gurucul_action=)\b/i.test(line)) return null;
   const riskScore = line.match(/\brisk_score=(\d+)/i)?.[1];
@@ -21168,6 +21950,7 @@ function parseGuruculsyslog(line: string): NormalizedLog | null {
 // DTEX Systems UEBA syslog
 //   dtex-systems: event_type=Data_Exfiltration user=jane.smith endpoint=LAPTOP-55 risk_level=HIGH destination=USB bytes_transferred=524288 dtex_alert=true
 function parseDTEXSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:dtex[.\-]systems|dtex[.\-]ueba|dtex[.\-]inTERCEPT)\b/i.test(line)) return null;
   if (!/\b(?:event_type=|dtex_alert=|risk_level=|dtex_action=|bytes_transferred=|dtex_policy=)\b/i.test(line)) return null;
   const eventType = line.match(/\bevent_type=([^\s,]+)/i)?.[1];
@@ -21193,6 +21976,7 @@ function parseDTEXSyslog(line: string): NormalizedLog | null {
 // ObserveIT (Fortra) UEBA syslog
 //   observeit-fortra: session_id=OIT-77213 user=admin action=File_Copy destination=\\share\finance risk_score=90 policy=Sensitive_File_Access blocked=false
 function parseObserveITSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:observeit[.\-]fortra|observeit[.\-]ueba|fortra[.\-]observeit|observe[.\-]it)\b/i.test(line)) return null;
   if (!/\b(?:session_id=OIT-|observeit_action=|policy=|risk_score=\d|observeit_alert=|action=File_Copy|action=Screen_Capture)\b/i.test(line)) return null;
   const user = line.match(/\buser=([^\s,]+)/i)?.[1];
@@ -21217,6 +22001,7 @@ function parseObserveITSyslog(line: string): NormalizedLog | null {
 // Lumu Networks Compromise Assessment syslog
 //   lumu-networks: incident_id=LUMU-4432 collector=main_fw threat=C2_Communication compromise_type=command_and_control src_ip=10.0.5.88 dst_ip=198.51.100.200 confidence=high
 function parseLumuNetworksSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:lumu[.\-]networks|lumu[.\-]io|lumu[.\-]platform)\b/i.test(line)) return null;
   if (!/\b(?:incident_id=LUMU-|compromise_type=|lumu_alert=|threat=C2|threat=Malware|confidence=high|lumu_action=)\b/i.test(line)) return null;
   const incidentId = line.match(/\bincident_id=([^\s,]+)/i)?.[1];
@@ -21241,6 +22026,7 @@ function parseLumuNetworksSyslog(line: string): NormalizedLog | null {
 // Gigamon ThreatINSIGHT (Insight IQ) syslog
 //   gigamon-ti: detection_id=GIG-8812 src_ip=10.1.2.34 dst_ip=185.220.101.7 threat_category=Botnet confidence=0.95 rule=C2_Beacon sensor=TAP-CORE
 function parseGigamonThreatInsightSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:gigamon[.\-]ti|gigamon[.\-]insight|gigamon[.\-]threatinsight|insightiq[.\-]gigamon)\b/i.test(line)) return null;
   if (!/\b(?:detection_id=GIG-|threat_category=|sensor=TAP|gigamon_alert=|gigamon_action=|rule=C2|rule=Malware)\b/i.test(line)) return null;
   const detectionId = line.match(/\bdetection_id=([^\s,]+)/i)?.[1];
@@ -21267,6 +22053,7 @@ function parseGigamonThreatInsightSyslog(line: string): NormalizedLog | null {
 // DataSunrise Database Security syslog
 //   datasunrise: db_type=Oracle db_host=db01.corp session_id=DS-44321 user=app_user query_type=SELECT blocked=true rule=Sensitive_Data_Access
 function parseDataSunriseSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:datasunrise[.\-]db|datasunrise[.\-]security|datasunrise[.\-]audit)\b/i.test(line)) return null;
   if (!/\b(?:session_id=DS-|query_type=|blocked=true|rule=|datasunrise_action=|db_host=)\b/i.test(line)) return null;
   const dbHost = line.match(/\bdb_host=([^\s,]+)/i)?.[1];
@@ -21293,6 +22080,7 @@ function parseDataSunriseSyslog(line: string): NormalizedLog | null {
 // Imperva SecureSphere DB syslog
 //   imperva-securesphere: site=Prod service=Oracle_DB client_ip=10.1.0.5 db_user=SYS sql_verb=DROP policy=DDL_Block action=BLOCK severity=High
 function parseImpervaSecureSphereSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:imperva[.\-]securesphere|securesphere[.\-]db|imperva[.\-]dam)\b/i.test(line)) return null;
   if (!/\b(?:sql_verb=|db_user=|securesphere_action=|policy=|action=BLOCK|action=ALLOW|severity=High|severity=Critical)\b/i.test(line)) return null;
   const clientIp = line.match(/\bclient_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
@@ -21319,6 +22107,7 @@ function parseImpervaSecureSphereSyslog(line: string): NormalizedLog | null {
 // Oracle Audit Vault and Database Firewall syslog
 //   oracle-avdf: db_user=SYSTEM client_ip=192.168.1.100 sql_text="ALTER USER admin IDENTIFIED BY" alert_name=DDL_Priv_Grant policy=Priv_DDL_Block
 function parseOracleAVDFSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:oracle[.\-]avdf|oracle[.\-]audit[.\-]vault|oracle[.\-]dbfw|oracle[.\-]database[.\-]firewall)\b/i.test(line)) return null;
   if (!/\b(?:alert_name=|db_user=|sql_text=|avdf_action=|avdf_policy=|oracle_avdf=|db_firewall=)\b/i.test(line)) return null;
   const alertName = line.match(/\balert_name=([^\s,]+)/i)?.[1];
@@ -21343,6 +22132,7 @@ function parseOracleAVDFSyslog(line: string): NormalizedLog | null {
 // McAfee (Trellix) DAM syslog
 //   mcafee-dam: db_type=MSSQL db_host=sqlsrv01 user=sa client_ip=172.16.0.55 sql_verb=EXEC statement_risk=High policy=High_Risk_SQL action=Terminate
 function parseMcAfeeDamSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:mcafee[.\-]dam|trellix[.\-]dam|mcafee[.\-]database[.\-]security)\b/i.test(line)) return null;
   if (!/\b(?:statement_risk=|db_host=|sql_verb=|mcafee_dam=|action=Terminate|action=Alert|db_policy=)\b/i.test(line)) return null;
   const dbHost = line.match(/\bdb_host=([^\s,]+)/i)?.[1];
@@ -21370,6 +22160,7 @@ function parseMcAfeeDamSyslog(line: string): NormalizedLog | null {
 // SolarWinds Database Performance Analyzer / Security syslog
 //   solarwinds-dam: instance=PROD-SQL01 db_type=MSSQL user=dbo event=Permission_Change severity=Warning policy=Sensitive_Object_Access
 function parseSolarWindsDAMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:solarwinds[.\-]dam|solarwinds[.\-]db|solarwinds[.\-]dpa|swdam[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:instance=|event=Permission|event=Login_Fail|solarwinds_dam=|swdam_policy=|swdam_action=)\b/i.test(line)) return null;
   const instance = line.match(/\binstance=([^\s,]+)/i)?.[1];
@@ -21397,6 +22188,7 @@ function parseSolarWindsDAMSyslog(line: string): NormalizedLog | null {
 // Apigee API Gateway syslog
 //   apigee-edge: org=myorg env=prod apiproxy=CustomerAPI client_ip=198.51.100.5 status=403 fault=RaiseFault policy=Spike-Arrest latency_ms=12
 function parseApigeeGatewaySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:apigee[.\-]edge|apigee[.\-]x|apigee[.\-]hybrid|apigee[.\-]api)\b/i.test(line)) return null;
   if (!/\b(?:apiproxy=|fault=|apigee_proxy=|spike_arrest=|oauth_error=|apigee_env=)\b/i.test(line)) return null;
   const apiProxy = line.match(/\bapiproxy=([^\s,]+)/i)?.[1];
@@ -21422,6 +22214,7 @@ function parseApigeeGatewaySyslog(line: string): NormalizedLog | null {
 // Tyk API Gateway syslog
 //   tyk-gateway: api_id=abc123 api_name=PetStore org_id=default client_ip=203.0.113.7 status=429 error=rate_limit_exceeded key_id=xyz
 function parseTykGatewaySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:tyk[.\-]gateway|tyk[.\-]api|tyk[.\-]dashboard)\b/i.test(line)) return null;
   if (!/\b(?:api_id=|org_id=|tyk_error=|error=rate_limit|key_id=|tyk_api=|quota_exceeded=)\b/i.test(line)) return null;
   const apiName = line.match(/\bapi_name=([^\s,]+)/i)?.[1];
@@ -21446,6 +22239,7 @@ function parseTykGatewaySyslog(line: string): NormalizedLog | null {
 // MuleSoft API Gateway syslog
 //   mulesoft-gw: app=customer-api worker=mule-worker-1 status=401 message="Unauthorized" client_ip=10.1.2.3 api_version=v2 policy=client-id-enforcement
 function parseMuleSoftGatewaySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:mulesoft[.\-]gw|mulesoft[.\-]api|anypoint[.\-]gw|mule[.\-]gateway)\b/i.test(line)) return null;
   if (!/\b(?:policy=|mule_worker|api_version=|anypoint_policy=|mulesoft_action=|mule_app=)\b/i.test(line)) return null;
   const app = line.match(/\bapp=([^\s,]+)/i)?.[1];
@@ -21470,6 +22264,7 @@ function parseMuleSoftGatewaySyslog(line: string): NormalizedLog | null {
 // AWS API Gateway syslog (CloudWatch exported)
 //   aws-apigw: requestId=abc-123 apiId=xyz789 stage=prod resourcePath=/users method=POST status=403 ip=198.51.100.9 latency=45
 function parseAWSAPIGatewaySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:aws[.\-]apigw|aws[.\-]api[.\-]gateway|apigateway[.\-]aws|awsapigateway)\b/i.test(line)) return null;
   if (!/\b(?:requestId=|apiId=|resourcePath=|aws_apigw=|apigw_stage=|restApiId=)\b/i.test(line)) return null;
   const apiId = line.match(/\bapiId=([^\s,]+)/i)?.[1];
@@ -21495,6 +22290,7 @@ function parseAWSAPIGatewaySyslog(line: string): NormalizedLog | null {
 // Azure API Management syslog
 //   azure-apim: service=my-apim-instance api=EcommerceAPI operation=GetProduct client_ip=203.0.113.12 status=401 subscription_key=REDACTED
 function parseAzureAPIManagementSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:azure[.\-]apim|azure[.\-]api[.\-]management|apim[.\-]azure|microsoft[.\-]apim)\b/i.test(line)) return null;
   if (!/\b(?:subscription_key=|apim_service=|operation=|apim_product=|azure_apim=|apim_api=)\b/i.test(line)) return null;
   const api = line.match(/\bapi=([^\s,]+)/i)?.[1];
@@ -21521,6 +22317,7 @@ function parseAzureAPIManagementSyslog(line: string): NormalizedLog | null {
 // Imperva Cloud WAF syslog
 //   incapsula: site_id=12345 src_ip=198.51.100.7 rule_id=37 action=REQ_BLOCKED attack_type=SQL_Injection url=/login.php
 function parseImpervaCloudWAFSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:incapsula|imperva[.\-]cloud|imperva[.\-]waf|imperva[.\-]cwaf)\b/i.test(line)) return null;
   if (!/\b(?:rule_id=\d|action=REQ_BLOCKED|action=REQ_ALLOW|attack_type=|imperva_waf=|incapsula_action=)\b/i.test(line)) return null;
   const siteId = line.match(/\bsite_id=(\d+)/i)?.[1];
@@ -21546,6 +22343,7 @@ function parseImpervaCloudWAFSyslog(line: string): NormalizedLog | null {
 // Barracuda WAF syslog
 //   barracuda-waf: log_type=WF transaction_id=abc123 src_ip=203.0.113.9 severity=5 attack_detail=SQL_Injection rule_id=R1200 action=DENY
 function parseBarracudaWAFSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:barracuda[.\-]waf|barracuda[.\-]networks|barracuda[.\-]web[.\-]app)\b/i.test(line)) return null;
   if (!/\b(?:log_type=WF|attack_detail=|rule_id=R\d|barracuda_waf=|action=DENY|action=ALLOW|barracuda_action=)\b/i.test(line)) return null;
   const attackDetail = line.match(/\battack_detail=([^\s,]+)/i)?.[1];
@@ -21570,6 +22368,7 @@ function parseBarracudaWAFSyslog(line: string): NormalizedLog | null {
 // DenyAll WAF syslog
 //   denyall-waf: event_id=DA-9876 client_ip=10.0.1.22 method=POST uri=/api/v1/login threat=SQLI score=75 decision=BLOCKED
 function parseDenyAllWAFSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:denyall[.\-]waf|denyall[.\-]seclabs|denyall[.\-]platform)\b/i.test(line)) return null;
   if (!/\b(?:event_id=DA-|threat=SQLI|threat=XSS|threat=LFI|decision=BLOCKED|denyall_action=|denyall_waf=)\b/i.test(line)) return null;
   const threat = line.match(/\bthreat=([^\s,]+)/i)?.[1];
@@ -21594,6 +22393,7 @@ function parseDenyAllWAFSyslog(line: string): NormalizedLog | null {
 // Radware AppWall WAF syslog
 //   radware-appwall: policy=Default_Policy src_ip=192.0.2.88 violation_type=SQL_Injection severity=Critical action=Block transaction_id=TXN-5678
 function parseRadwareAppWallSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:radware[.\-]appwall|radware[.\-]waf|appwall[.\-]radware)\b/i.test(line)) return null;
   if (!/\b(?:violation_type=|radware_waf=|action=Block|action=Allow|appwall_action=|transaction_id=TXN-)\b/i.test(line)) return null;
   const violationType = line.match(/\bviolation_type=([^\s,]+)/i)?.[1];
@@ -21618,6 +22418,7 @@ function parseRadwareAppWallSyslog(line: string): NormalizedLog | null {
 // Fortinet FortiWeb WAF syslog
 //   fortiweb: type=attack main_type="SQL Injection" sub_type=blind src=198.51.100.44 action=Alert_&_Deny policy=main_policy
 function parseFortiWebSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:fortiweb|fortinet[.\-]web|forti[.\-]waf|fortiweb[.\-]cloud)\b/i.test(line)) return null;
   if (!/\b(?:main_type=|sub_type=|fortiweb_action=|action=Alert|action=Deny|action=Block|fortiweb_waf=)\b/i.test(line)) return null;
   const mainType = line.match(/\bmain_type="?([^",\n]+)"?/i)?.[1];
@@ -21643,6 +22444,7 @@ function parseFortiWebSyslog(line: string): NormalizedLog | null {
 // Fastly Next-Gen WAF syslog
 //   fastly-ngwaf: host=myapp.com client_ip=203.0.113.5 rule_id=996 type=sqli request_id=abc123 response=406 anomaly_score=40
 function parseFastlyNGWAFSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:fastly[.\-]ngwaf|fastly[.\-]waf|signal[.\-]sciences)\b/i.test(line)) return null;
   if (!/\b(?:rule_id=\d|anomaly_score=|type=sqli|type=xss|type=rce|fastly_waf=|response=406)\b/i.test(line)) return null;
   const ruleId = line.match(/\brule_id=(\d+)/i)?.[1];
@@ -21670,6 +22472,7 @@ function parseFastlyNGWAFSyslog(line: string): NormalizedLog | null {
 // Akamai Kona Site Defender syslog
 //   akamai-kona: clientIp=203.0.113.5 host=myapp.com ruleId=950001 ruleGroup=SQL_Injection action=deny alert=true geo=CN
 function parseAkamaiKonaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:akamai[.\-]kona|akamai[.\-]waf|kona[.\-]site[.\-]defender)\b/i.test(line)) return null;
   if (!/\b(?:ruleId=\d|ruleGroup=|action=deny|kona_rule=|akamai_waf=|alert=true)\b/i.test(line)) return null;
   const ruleId = line.match(/\bruleId=(\d+)/i)?.[1];
@@ -21697,6 +22500,7 @@ function parseAkamaiKonaSyslog(line: string): NormalizedLog | null {
 // F5 Silverline WAF syslog
 //   f5-silverline: src_ip=203.0.113.5 dst_host=myapp.com violation=SQL_injection severity=high policy=AppProtect action=blocked sig_id=200001
 function parseF5SilverlineSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:f5[.\-]silverline|silverline[.\-]waf|f5[.\-]distributed[.\-]cloud)\b/i.test(line)) return null;
   if (!/\b(?:violation=|sig_id=\d|silverline_waf=|f5_policy=|action=blocked|action=mitigated)\b/i.test(line)) return null;
   const violation = line.match(/\bviolation=([^\s,]+)/i)?.[1];
@@ -21724,6 +22528,7 @@ function parseF5SilverlineSyslog(line: string): NormalizedLog | null {
 // Sucuri WAF/CDN syslog
 //   sucuri-waf: clientIP=203.0.113.5 domain=myapp.com attack=SQLI block=true rule=1010 country=CN ua=curl/7.64
 function parseSucuriWAFSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:sucuri[.\-]waf|sucuri[.\-]cdn|sucuri[.\-]cloudproxy)\b/i.test(line)) return null;
   if (!/\b(?:attack=|block=true|sucuri_block=|rule=\d|sucuri_alert=)\b/i.test(line)) return null;
   const clientIp = line.match(/\bclientIP=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
@@ -21751,6 +22556,7 @@ function parseSucuriWAFSyslog(line: string): NormalizedLog | null {
 // Reblaze WAF syslog
 //   reblaze: ip=203.0.113.5 site=myapp.com reason=SQLi action=block status=403 request_id=xyz789 tags=bot,sqli
 function parseReblazeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:reblaze[.\-]io|reblaze[.\-]waf|reblaze[.\-]platform)\b/i.test(line)) return null;
   if (!/\b(?:reason=|action=block|reblaze_action=|tags=bot|tags=sqli|status=403|reblaze_alert=)\b/i.test(line)) return null;
   const srcIp = line.match(/\bip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
@@ -21780,6 +22586,7 @@ function parseReblazeSyslog(line: string): NormalizedLog | null {
 // Symantec DLP (Broadcom) policy violation syslog
 //   symantec-dlp: policy_name=Confidential_Data_Block severity=HIGH incident_id=12345 user=jdoe endpoint=LAPTOP01 action=BLOCKED protocol=HTTP
 function parseSymantecDLPSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:symantec[.\-]dlp|symantec[.\-]data[.\-]loss|broadcom[.\-]dlp)\b/i.test(line)) return null;
   if (!/\b(?:policy_name=|incident_id=\d|dlp_severity=|action=BLOCKED|action=DETECTED|endpoint_dlp=)\b/i.test(line)) return null;
   const policy = line.match(/\bpolicy_name=([^\s,]+)/i)?.[1];
@@ -21809,6 +22616,7 @@ function parseSymantecDLPSyslog(line: string): NormalizedLog | null {
 // Digital Guardian endpoint DLP syslog
 //   digital-guardian: rule_name=Sensitive_File_Copy operation=COPY classification=PII user=jdoe src=LAPTOP01 dst=USB_Drive bytes=204800
 function parseDigitalGuardianSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:digital[.\-]guardian|dg[.\-]agent|fortra[.\-]dg)\b/i.test(line)) return null;
   if (!/\b(?:rule_name=|operation=COPY|operation=PRINT|operation=EMAIL|classification=|dg_alert=)\b/i.test(line)) return null;
   const rule = line.match(/\brule_name=([^\s,]+)/i)?.[1];
@@ -21836,6 +22644,7 @@ function parseDigitalGuardianSyslog(line: string): NormalizedLog | null {
 // Nightfall AI cloud DLP syslog
 //   nightfall: finding_id=NF-67890 detector=CREDIT_CARD confidence=VERY_LIKELY service=Slack channel=#finance user=jdoe action=REDACTED
 function parseNightfallSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:nightfall[.\-]ai|nightfall[.\-]dlp|nightfall[.\-]cloud)\b/i.test(line)) return null;
   if (!/\b(?:finding_id=NF-|detector=|confidence=VERY_LIKELY|confidence=LIKELY|nightfall_alert=)\b/i.test(line)) return null;
   const findingId = line.match(/\bfinding_id=(NF-\S+)/i)?.[1];
@@ -21861,6 +22670,7 @@ function parseNightfallSyslog(line: string): NormalizedLog | null {
 // QNAP NAS security audit syslog
 //   qnap: user=admin src_ip=203.0.113.5 action=login result=success device=TS-453E app=FileStation path=/Share/Finance
 function parseQNAPSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:qnap[.\-]nas|qts[.\-]os|qnap[.\-]qts)\b/i.test(line)) return null;
   if (!/\b(?:app=FileStation|app=QuTS|result=success|result=failure|qnap_event=|action=login|action=logout)\b/i.test(line)) return null;
   const user = line.match(/\buser=([^\s,]+)/i)?.[1];
@@ -21887,6 +22697,7 @@ function parseQNAPSyslog(line: string): NormalizedLog | null {
 // Synology NAS security audit syslog
 //   synology: user=admin src_ip=203.0.113.5 action=login result=success app=DSM path=/volume1/Data
 function parseSynologySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:synology[.\-]nas|synology[.\-]dsm|synology[.\-]diskstation)\b/i.test(line)) return null;
   if (!/\b(?:app=DSM|app=FileStation|app=SynologyDrive|result=success|result=failed|synology_event=)\b/i.test(line)) return null;
   const user = line.match(/\buser=([^\s,]+)/i)?.[1];
@@ -21915,6 +22726,7 @@ function parseSynologySyslog(line: string): NormalizedLog | null {
 // Zerto IT Resilience Platform (DR) syslog
 //   zerto: vpg_name=Corp_DR zvm=zerto01 event=VPG_ENTER_ERROR rpo_alert=true alert_type=RPO site=DR_SITE
 function parseZertoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:zerto[.\-]io|zerto[.\-]dr|zerto[.\-]replication)\b/i.test(line)) return null;
   if (!/\b(?:vpg_name=|zvm=|event=VPG_|rpo_alert=|alert_type=RPO|zerto_alert=)\b/i.test(line)) return null;
   const vpg = line.match(/\bvpg_name=([^\s,]+)/i)?.[1];
@@ -21938,6 +22750,7 @@ function parseZertoSyslog(line: string): NormalizedLog | null {
 // Arcserve Backup syslog
 //   arcserve: job_id=12345 job_type=Backup status=Failed node=server01 session=Full error_code=E3215 message=MediaError
 function parseArcserveSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:arcserve[.\-]backup|arcserve[.\-]udp|arcserve[.\-]replication)\b/i.test(line)) return null;
   if (!/\b(?:job_id=\d|job_type=Backup|status=Failed|status=Succeeded|arcserve_job=|error_code=E)\b/i.test(line)) return null;
   const jobId = line.match(/\bjob_id=(\d+)/i)?.[1];
@@ -21962,6 +22775,7 @@ function parseArcserveSyslog(line: string): NormalizedLog | null {
 // Veritas Backup Exec syslog
 //   backup-exec: job_name=DailyBackup_Server01 status=FAILED selection=SERVER01 media=Tape1 error_code=0xe000844c
 function parseBackupExecSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:backup[.\-]exec|backupexec[.\-]veritas|bex[.\-]job)\b/i.test(line)) return null;
   if (!/\b(?:job_name=|status=FAILED|status=COMPLETED|status=CANCELLED|media=|backup_exec_job=|error_code=0x)\b/i.test(line)) return null;
   const jobName = line.match(/\bjob_name=([^\s,]+)/i)?.[1];
@@ -21986,6 +22800,7 @@ function parseBackupExecSyslog(line: string): NormalizedLog | null {
 // Druva inSync endpoint backup syslog
 //   druva-insync: user=jdoe@corp.com device_name=LAPTOP01 profile=Corporate event=BACKUP_FAILED data_loss=true quota_exceeded=false
 function parseDruvaInSyncSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:druva[.\-]insync|druva[.\-]phoenix|druva[.\-]cloud)\b/i.test(line)) return null;
   if (!/\b(?:event=BACKUP_|device_name=|druva_event=|data_loss=|quota_exceeded=|admin_action=)\b/i.test(line)) return null;
   const user = line.match(/\buser=([^\s,]+)/i)?.[1];
@@ -22010,6 +22825,7 @@ function parseDruvaInSyncSyslog(line: string): NormalizedLog | null {
 // Egnyte content collaboration security syslog
 //   egnyte: user=jdoe@corp.com action=PERMISSION_CHANGE path=/Shared/Finance file=Q4_Results.xlsx ip=203.0.113.5 target_user=external@partner.com
 function parseEgnyteSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:egnyte[.\-]com|egnyte[.\-]security|egnyte[.\-]audit)\b/i.test(line)) return null;
   if (!/\b(?:action=PERMISSION_|action=DOWNLOAD|action=DELETE|action=SHARE_LINK|egnyte_action=|path=\/)\b/i.test(line)) return null;
   const user = line.match(/\buser=([^\s,]+)/i)?.[1];
@@ -22037,6 +22853,7 @@ function parseEgnyteSyslog(line: string): NormalizedLog | null {
 // Cisco AnyConnect VPN syslog
 //   cisco-anyconnect: user=jdoe group=CORP src=203.0.113.5 dst=10.1.1.1 action=VPN_session_started duration=3600 bytes=1048576
 function parseCiscoAnyConnectSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:cisco[.\-]anyconnect|anyconnect[.\-]vpn|asa.*anyconnect|asdm.*anyconnect)\b/i.test(line)) return null;
   if (!/\b(?:VPN_session_started|VPN_session_ended|anyconnect_login|anyconnect_logout|GROUP=|DAP_select)\b/i.test(line)) return null;
   const user = line.match(/\buser(?:name)?=([^\s,]+)/i)?.[1];
@@ -22063,6 +22880,7 @@ function parseCiscoAnyConnectSyslog(line: string): NormalizedLog | null {
 // FortiClient VPN syslog
 //   forticlient-vpn: user=jdoe srcip=203.0.113.5 tunnel_type=SSL action=tunnel-up group=CORP_VPN vpntype=ssl
 function parseFortiClientVPNSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:forticlient[.\-]vpn|fortigate.*vpn|fct[.\-]vpn|ems[.\-]vpn)\b/i.test(line)) return null;
   if (!/\b(?:tunnel_type=|action=tunnel[.\-]up|action=tunnel[.\-]down|vpntype=ssl|vpntype=ipsec|action=ssl-login)\b/i.test(line)) return null;
   const user = line.match(/\buser=([^\s,]+)/i)?.[1];
@@ -22089,6 +22907,7 @@ function parseFortiClientVPNSyslog(line: string): NormalizedLog | null {
 // Check Point VPN Gateway syslog
 //   checkpoint-vpn: user=jdoe client_ip=203.0.113.5 product=VPN-1 message=IKE_success method=IKEv2 encryption=AES-256
 function parseCheckPointVPNSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:checkpoint[.\-]vpn|check[.\-]point.*vpn|cp[.\-]vpn|smartdashboard.*vpn)\b/i.test(line)) return null;
   if (!/\b(?:product=VPN-1|IKE_success|IKE_fail|message=IKE|encryption=AES|method=IKEv|SmartDefense)\b/i.test(line)) return null;
   const user = line.match(/\buser=([^\s,]+)/i)?.[1];
@@ -22115,6 +22934,7 @@ function parseCheckPointVPNSyslog(line: string): NormalizedLog | null {
 // Citrix Gateway (NetScaler Gateway) syslog
 //   citrix-gateway: user=jdoe clientip=203.0.113.5 vserver=GW_vserver policy=Default_VPN action=LOGIN_PASS sessionid=abc123
 function parseCitrixGatewaySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:citrix[.\-]gateway|netscaler[.\-]gateway|cag[.\-]vpn|ns[.\-]vpn)\b/i.test(line)) return null;
   if (!/\b(?:action=LOGIN_PASS|action=LOGIN_FAIL|action=LOGOUT|vserver=|sessionid=|Gateway.*user=)\b/i.test(line)) return null;
   const user = line.match(/\buser=([^\s,]+)/i)?.[1];
@@ -22141,6 +22961,7 @@ function parseCitrixGatewaySyslog(line: string): NormalizedLog | null {
 // ZeroTier SDN network syslog
 //   zerotier: network_id=abc1234567890123 member_id=def456789012 action=ACCEPT src=203.0.113.5 dst=10.144.1.5 rule=allow_corp
 function parseZeroTierSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:zerotier[.\-]one|zerotier[.\-]net|zt[.\-]network)\b/i.test(line)) return null;
   if (!/\b(?:network_id=|member_id=|zerotier_network=|zt_action=|flow_action=)\b/i.test(line)) return null;
   const networkId = line.match(/\bnetwork_id=([a-f0-9]+)/i)?.[1];
@@ -22168,6 +22989,7 @@ function parseZeroTierSyslog(line: string): NormalizedLog | null {
 // Kyverno Kubernetes policy engine syslog
 //   kyverno: kind=ClusterPolicy policy=restrict-privileged-containers rule=restrict-privileged action=Blocked resource=pod/web-deploy ns=production
 function parseKyvernoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:kyverno[.\-]io|kyverno[.\-]policy|kyverno[.\-]engine)\b/i.test(line)) return null;
   if (!/\b(?:kind=ClusterPolicy|kind=Policy|action=Blocked|action=Allowed|resource=pod|policy=)\b/i.test(line)) return null;
   const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
@@ -22191,6 +23013,7 @@ function parseKyvernoSyslog(line: string): NormalizedLog | null {
 // KubeHunter Kubernetes penetration testing syslog
 //   kube-hunter: vulnerability=PodPrivilegeEscalation severity=high category=PrivilegeEscalation location=10.1.1.5:10250 evidence=CAP_NET_ADMIN
 function parseKubeHunterSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:kube[.\-]hunter|kubehunter[.\-]io|aquasec[.\-]kubehunter)\b/i.test(line)) return null;
   if (!/\b(?:vulnerability=|kube_hunter_vuln=|severity=high|severity=medium|category=)\b/i.test(line)) return null;
   const vuln = line.match(/\bvulnerability=([^\s,]+)/i)?.[1];
@@ -22214,6 +23037,7 @@ function parseKubeHunterSyslog(line: string): NormalizedLog | null {
 // Linkerd service mesh security syslog
 //   linkerd: src=10.1.1.5:56789 dst=10.2.2.6:8080 tls=true identity=web.default.serviceaccount.identity.linkerd.cluster.local status=200
 function parseLinkerdSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:linkerd[.\-]io|linkerd[.\-]proxy|linkerd[.\-]control)\b/i.test(line)) return null;
   if (!/\b(?:identity=.*linkerd|tls=true|tls=false|linkerd_proxy=|l5d-proxy=)\b/i.test(line)) return null;
   const src = line.match(/\bsrc=(\d{1,3}(?:\.\d{1,3}){3})(?::(\d+))?/i);
@@ -22241,6 +23065,7 @@ function parseLinkerdSyslog(line: string): NormalizedLog | null {
 // SPIRE (SPIFFE Runtime Environment) certificate management syslog
 //   spire: bundle_id=spiffe://example.org/ns/default/sa/web action=AttestSuccess trust_domain=example.org spiffe_id=spiffe://...
 function parseSpireSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:spire[.\-]server|spire[.\-]agent|spiffe[.\-]org)\b/i.test(line)) return null;
   if (!/\b(?:trust_domain=|spiffe_id=spiffe:|action=Attest|attestation_data=|svid=spiffe:)\b/i.test(line)) return null;
   const action = line.match(/\baction=([^\s,]+)/i)?.[1];
@@ -22262,6 +23087,7 @@ function parseSpireSyslog(line: string): NormalizedLog | null {
 // KubeScore Kubernetes security scoring syslog
 //   kube-score: check=container-security-context score=0 file=deployment.yaml kind=Deployment name=web-app result=CRITICAL comment=privileged
 function parseKubeScoreSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:kube[.\-]score|kubescore[.\-]io|zegl[.\-]kube[.\-]score)\b/i.test(line)) return null;
   if (!/\b(?:check=|score=\d|result=CRITICAL|result=WARNING|result=OK|kube_score=)\b/i.test(line)) return null;
   const check = line.match(/\bcheck=([^\s,]+)/i)?.[1];
@@ -22288,6 +23114,7 @@ function parseKubeScoreSyslog(line: string): NormalizedLog | null {
 // Fluentd log collector syslog (td-agent)
 //   fluentd: worker_id=0 plugin_id=out_elasticsearch type=elasticsearch level=warn message="Connection refused" host=es01:9200
 function parseFluentdSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:fluentd|td[.\-]agent|fluent[.\-]package)\b/i.test(line)) return null;
   if (!/\b(?:plugin_id=|worker_id=|fluentd_worker=|type=elasticsearch|type=kafka|type=s3|level=)\b/i.test(line)) return null;
   const pluginId = line.match(/\bplugin_id=([^\s,]+)/i)?.[1];
@@ -22312,6 +23139,7 @@ function parseFluentdSyslog(line: string): NormalizedLog | null {
 // Fluent Bit lightweight log processor syslog
 //   fluent-bit: level=error name=output_elasticsearch message="Failed to write records" attempts=3 workers=1
 function parseFluentBitSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:fluent[.\-]bit|fluentbit[.\-]io)\b/i.test(line)) return null;
   if (!/\b(?:name=output_|name=input_|name=filter_|fluent_bit_version=|attempts=\d)\b/i.test(line)) return null;
   const name = line.match(/\bname=([^\s,]+)/i)?.[1];
@@ -22333,6 +23161,7 @@ function parseFluentBitSyslog(line: string): NormalizedLog | null {
 // Logstash ELK pipeline syslog
 //   logstash: pipeline.id=main plugin.id=elasticsearch plugin.type=output message="Connection error" retrying_in=3
 function parseLogstashSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:logstash[.\-]pipeline|logstash[.\-]agent|logstash\.io)\b/i.test(line)) return null;
   if (!/\b(?:pipeline\.id=|plugin\.id=|plugin\.type=|logstash_version=|retrying_in=)\b/i.test(line)) return null;
   const pipelineId = line.match(/\bpipeline\.id=([^\s,]+)/i)?.[1];
@@ -22355,6 +23184,7 @@ function parseLogstashSyslog(line: string): NormalizedLog | null {
 // Telegraf metrics agent syslog (with security plugin output)
 //   telegraf: input=nmap host=10.1.1.0/24 measurement=open_ports value=443 tags="host=server01"
 function parseTelegrafSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:telegraf[.\-]agent|telegraf[.\-]io|influxdata[.\-]telegraf)\b/i.test(line)) return null;
   if (!/\b(?:input=|measurement=|telegraf_version=|plugin_name=|metric_name=)\b/i.test(line)) return null;
   const input = line.match(/\binput=([^\s,]+)/i)?.[1];
@@ -22378,6 +23208,7 @@ function parseTelegrafSyslog(line: string): NormalizedLog | null {
 // Apache NiFi data pipeline syslog
 //   nifi: component.id=proc-12345 component.type=PutElasticsearchRecord level=ERROR message="FlowFile processing failed" bulletinLevel=ERROR
 function parseApacheNiFiSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:apache[.\-]nifi|nifi[.\-]registry|nifi[.\-]stateless)\b/i.test(line)) return null;
   if (!/\b(?:component\.id=|component\.type=|bulletinLevel=|nifi_version=|processor\.class=)\b/i.test(line)) return null;
   const compId = line.match(/\bcomponent\.id=([^\s,]+)/i)?.[1];
@@ -22401,6 +23232,7 @@ function parseApacheNiFiSyslog(line: string): NormalizedLog | null {
 // Cuckoo Sandbox malware analysis syslog
 //   cuckoo: task_id=1234 status=reported verdict=malicious family=Emotet score=8.5 sha256=abc123... target=invoice.exe
 function parseCuckooSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:cuckoo[.\-]sandbox|cuckoo[.\-]analysis|cuckoo[.\-]mist)\b/i.test(line)) return null;
   if (!/\b(?:task_id=\d|verdict=|cuckoo_score=|cuckoo_report=|family=)\b/i.test(line)) return null;
   const taskId = line.match(/\btask_id=(\d+)/i)?.[1];
@@ -22425,6 +23257,7 @@ function parseCuckooSyslog(line: string): NormalizedLog | null {
 // TheHive SOAR incident response syslog
 //   thehive: case_id=THV-5678 title=Phishing_Campaign severity=3 status=InProgress assignee=analyst1 tlp=2
 function parseTheHiveSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:thehive[.\-]io|the[.\-]hive[.\-]soar|thehive[.\-]case)\b/i.test(line)) return null;
   if (!/\b(?:case_id=THV-|thehive_case=|hive_alert=|severity=\d|tlp=\d)\b/i.test(line)) return null;
   const caseId = line.match(/\bcase_id=(THV-\S+)/i)?.[1];
@@ -22449,6 +23282,7 @@ function parseTheHiveSyslog(line: string): NormalizedLog | null {
 // ANY.RUN interactive malware sandbox syslog
 //   anyrun: task_id=AR-9012 verdict=Malicious threat_name=AgentTesla score=100 network_activity=true sha256=abc...
 function parseAnyRunSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:any[.\-]run|anyrun[.\-]io|any[.\-]run[.\-]sandbox)\b/i.test(line)) return null;
   if (!/\b(?:task_id=AR-|anyrun_verdict=|anyrun_score=|threat_name=)\b/i.test(line)) return null;
   const taskId = line.match(/\btask_id=(AR-\S+)/i)?.[1];
@@ -22471,6 +23305,7 @@ function parseAnyRunSyslog(line: string): NormalizedLog | null {
 // Hybrid Analysis malware sandbox syslog
 //   hybrid-analysis: sha256=abc123 threat_score=100 verdict=malicious environment=Windows10 family=Ryuk
 function parseHybridAnalysisSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:hybrid[.\-]analysis|hybridanalysis[.\-]com|ha[.\-]sandbox)\b/i.test(line)) return null;
   if (!/\b(?:threat_score=\d|ha_verdict=|hybrid_verdict=|environment=Windows|environment=Linux)\b/i.test(line)) return null;
   const threatScore = line.match(/\bthreat_score=(\d+)/i)?.[1];
@@ -22494,6 +23329,7 @@ function parseHybridAnalysisSyslog(line: string): NormalizedLog | null {
 // Palo Alto Cortex XSOAR automation platform syslog
 //   cortex-xsoar: incident_id=XSOAR-3456 type=Phishing severity=high status=Active playbook=Auto_Remediate owner=soc_team
 function parseCortexXSOARSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:cortex[.\-]xsoar|xsoar[.\-]demisto|cortex[.\-]soar)\b/i.test(line)) return null;
   if (!/\b(?:incident_id=XSOAR-|xsoar_alert=|playbook=|demisto_incident=)\b/i.test(line)) return null;
   const incId = line.match(/\bincident_id=(XSOAR-\S+)/i)?.[1];
@@ -22521,6 +23357,7 @@ function parseCortexXSOARSyslog(line: string): NormalizedLog | null {
 // Cowrie SSH/Telnet honeypot syslog
 //   cowrie: src_ip=192.168.1.5 username=root password=admin123 eventid=cowrie.login.failed sensor=honeypot01
 function parseCowrieSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:cowrie|cowrie\.login|cowrie\.session|cowrie\.command)\b/i.test(line)) return null;
   if (!/\b(?:eventid=cowrie\.|sensor=|cowrie_session=|ssh[.\-]honeypot)\b/i.test(line)) return null;
   const eventId = line.match(/\beventid=(cowrie\.\S+)/i)?.[1];
@@ -22548,6 +23385,7 @@ function parseCowrieSyslog(line: string): NormalizedLog | null {
 // Thinkst OpenCanary honeypot syslog
 //   opencanary: src_ip=10.1.1.5 dst_port=445 logtype=5000 node_id=oc01 logdata={"USERNAME":"admin"}
 function parseOpenCanarySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:opencanary|open[.\-]canary|thinkst[.\-]canary)\b/i.test(line)) return null;
   if (!/\b(?:logtype=|node_id=|oc[._]sensor=|canary_token=)\b/i.test(line)) return null;
   const logtype = line.match(/\blogtype=(\d+)/i)?.[1];
@@ -22575,6 +23413,7 @@ function parseOpenCanarySyslog(line: string): NormalizedLog | null {
 // Glastopf web application honeypot syslog
 //   glastopf: attack_type=rfi src=192.168.1.5:54321 request="GET /shell.php?cmd=id HTTP/1.1" sensor=glast01
 function parseGlastopfSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:glastopf|glast[.\-]honey|web[.\-]honeypot)\b/i.test(line)) return null;
   if (!/\b(?:attack_type=|glastopf_event=|honey_req=|emulator=glastopf)\b/i.test(line)) return null;
   const attackType = line.match(/\battack_type=([^\s,]+)/i)?.[1];
@@ -22602,6 +23441,7 @@ function parseGlastopfSyslog(line: string): NormalizedLog | null {
 // T-Pot honeypot platform syslog (aggregated honeypots via ELK)
 //   tpot: type=honeytrap src_ip=10.5.5.5 dst_port=23 proto=tcp country_code=CN sensor=tpot01 attacks=3
 function parseTPotSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:tpot|t[.\-]pot[.\-]honey|honeynet[.\-]tpot)\b/i.test(line)) return null;
   if (!/\b(?:type=honeytrap|type=dionaea|type=heralding|type=suricata|attacks=\d|honeypot_type=)\b/i.test(line)) return null;
   const hType = line.match(/\btype=([^\s,]+)/i)?.[1];
@@ -22630,6 +23470,7 @@ function parseTPotSyslog(line: string): NormalizedLog | null {
 // Vector observability pipeline syslog output
 //   vector: component_id=parse_syslog level=warn message="Failed to parse log" host=collector01 source_type=syslog
 function parseVectorPipelineSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:vector[.\-]dev|vector[.\-]io|vector[.\-]pipeline)\b/i.test(line)) return null;
   if (!/\b(?:component_id=|component_type=|source_type=|vector_version=|pipeline_id=)\b/i.test(line)) return null;
   const componentId = line.match(/\bcomponent_id=([^\s,]+)/i)?.[1];
@@ -22655,6 +23496,7 @@ function parseVectorPipelineSyslog(line: string): NormalizedLog | null {
 // Red Canary MDR threat detection syslog
 //   red-canary: detection_id=RC-11223 headline=Suspicious_PowerShell_Execution severity=high endpoint=workstation01 user=jdoe
 function parseRedCanarySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:red[.\-]canary|redcanary|rc[.\-]mdr)\b/i.test(line)) return null;
   if (!/\b(?:detection_id=RC-|headline=|rc_detection=|canary_alert=)\b/i.test(line)) return null;
   const detId = line.match(/\bdetection_id=(RC-\S+)/i)?.[1];
@@ -22680,6 +23522,7 @@ function parseRedCanarySyslog(line: string): NormalizedLog | null {
 // Expel Managed Security investigation syslog
 //   expel: investigation_id=EXP-33445 type=Incident status=Remediated risk=high org=MyOrg endpoint=dc01.corp.com
 function parseExpelSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:expel[.\-]io|expel[.\-]security|expel[.\-]mdr)\b/i.test(line)) return null;
   if (!/\b(?:investigation_id=EXP-|expel_alert=|remediation_status=|expel_risk=)\b/i.test(line)) return null;
   const invId = line.match(/\binvestigation_id=(EXP-\S+)/i)?.[1];
@@ -22704,6 +23547,7 @@ function parseExpelSyslog(line: string): NormalizedLog | null {
 // Deepwatch MDR platform syslog
 //   deepwatch: event_id=DW-55667 threat_name=Ransomware_Precursor severity=critical src_ip=192.168.1.5 asset=server02 tactic=Execution
 function parseDeepwatchSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:deepwatch[.\-]io|deepwatch[.\-]mdr|dw[.\-]platform)\b/i.test(line)) return null;
   if (!/\b(?:event_id=DW-|dw_threat=|deepwatch_alert=|managed_soc=)\b/i.test(line)) return null;
   const eventId = line.match(/\bevent_id=(DW-\S+)/i)?.[1];
@@ -22730,6 +23574,7 @@ function parseDeepwatchSyslog(line: string): NormalizedLog | null {
 // ConnectWise SIEM (Perch Security) syslog
 //   connectwise-siem: alert_id=CW-77889 indicator_type=Malware severity=high src_ip=10.0.0.5 dst_port=4444 signature=Emotet
 function parseConnectWiseSIEMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:connectwise[.\-]siem|perch[.\-]security|cw[.\-]siem|connectwise\.mdr)\b/i.test(line)) return null;
   if (!/\b(?:alert_id=CW-|cw_alert=|perch_alert=|indicator_type=|signature=)\b/i.test(line)) return null;
   const alertId = line.match(/\balert_id=(CW-\S+)/i)?.[1];
@@ -22756,6 +23601,7 @@ function parseConnectWiseSIEMSyslog(line: string): NormalizedLog | null {
 // BlueVoyant Cyber MDR syslog
 //   bluevoyant: incident_id=BV-99001 type=ExternalAttack severity=critical src_ip=1.2.3.4 victim=myorg.com campaign=APT41
 function parseBlueVoyantSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:bluevoyant[.\-]io|blue[.\-]voyant|bv[.\-]mdr)\b/i.test(line)) return null;
   if (!/\b(?:incident_id=BV-|bv_incident=|cyber_intel=|victim=|campaign=)\b/i.test(line)) return null;
   const incId = line.match(/\bincident_id=(BV-\S+)/i)?.[1];
@@ -22784,6 +23630,7 @@ function parseBlueVoyantSyslog(line: string): NormalizedLog | null {
 // Hunters.ai SOC Platform syslog
 //   hunters: lead_id=HNT-56789 rule=Lateral_Movement_via_SMB severity=critical src=10.1.1.5 entity=jdoe@corp.com
 function parseHuntersSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:hunters[.\-]ai|hunters\.soc|hnt[.\-]platform)\b/i.test(line)) return null;
   if (!/\b(?:lead_id=HNT-|hunter_rule=|entity_type=|soc_lead=)\b/i.test(line)) return null;
   const leadId = line.match(/\blead_id=(HNT-\S+)/i)?.[1];
@@ -22809,6 +23656,7 @@ function parseHuntersSyslog(line: string): NormalizedLog | null {
 // Code42 Incydr insider threat syslog
 //   code42: event_id=C42-78901 type=FILE_EXFILTRATION risk_score=85 user=jdoe@corp.com file_name=Q4_strategy.xlsx dest=Dropbox
 function parseCode42IncydrSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:code42|incydr|c42[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:event_id=C42-|type=FILE_EXFILTRATION|risk_score=\d|dest_category=|file_name=)\b/i.test(line)) return null;
   const eventId = line.match(/\bevent_id=(C42-\S+)/i)?.[1];
@@ -22834,6 +23682,7 @@ function parseCode42IncydrSyslog(line: string): NormalizedLog | null {
 // ThreatConnect threat intelligence platform syslog
 //   threatconnect: indicator_id=TC-11223 type=Address value=192.168.1.1 rating=5 confidence=75 owner=MyOrg threat=APT28
 function parseThreatConnectSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:threatconnect|threat[.\-]connect|tc[.\-]platform)\b/i.test(line)) return null;
   if (!/\b(?:indicator_id=TC-|tc_indicator=|rating=\d|confidence=\d|owner=)\b/i.test(line)) return null;
   const indicatorId = line.match(/\bindicator_id=(TC-\S+)/i)?.[1];
@@ -22859,6 +23708,7 @@ function parseThreatConnectSyslog(line: string): NormalizedLog | null {
 // Arctic Wolf Networks MDR syslog
 //   arctic-wolf: observation_id=AW-44556 type=Escalation severity=critical tactic=Persistence src_ip=10.5.5.5 user=admin
 function parseArcticWolfSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:arctic[.\-]wolf|arcticwolf|aw[.\-]mdr)\b/i.test(line)) return null;
   if (!/\b(?:observation_id=AW-|aw_observation=|managed_detection=|triage_state=|mdr_alert=)\b/i.test(line)) return null;
   const obsId = line.match(/\bobservation_id=(AW-\S+)/i)?.[1];
@@ -22887,6 +23737,7 @@ function parseArcticWolfSyslog(line: string): NormalizedLog | null {
 // Splunk Enterprise Security (ES) notable event syslog
 //   splunk-es: notable_id=SA-ThreatIntel-1234 search_name=Suspicious_File_Access risk_score=68 status=New host=server01 user=jdoe
 function parseSplunkESSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:splunk[.\-]es|splunk.*enterprise.*security)\b/i.test(line)) return null;
   if (!/\b(?:notable_id=|search_name=|risk_score=\d|status=New|splunk.*notable|ES_Alert)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -22914,6 +23765,7 @@ function parseSplunkESSyslog(line: string): NormalizedLog | null {
 // Microsoft Defender XDR (formerly M365 Defender) syslog
 //   mdefender-xdr: alert_id=da1234567890 title=SuspiciousPowerShellExec category=Execution severity=High device=WORKST-01 user=jdoe mitre_technique=T1059
 function parseMSDefenderXDRSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:m365[.\-]defender|mdefender[.\-]xdr|microsoft.*defender.*xdr|defender.*xdr)\b/i.test(line)) return null;
   if (!/\b(?:alert_id=da|mitre_technique=T\d{4}|category=Execution|category=Persistence|mdefender)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -22941,6 +23793,7 @@ function parseMSDefenderXDRSyslog(line: string): NormalizedLog | null {
 // SentinelOne EDR syslog
 //   sentinelone: threat_id=S1-THREAT-7890 threat_name=Ransomware.WannaCry device=LAPTOP-05 confidence_level=Malicious mitigation_status=Quarantined analyst_verdict=True_Positive
 function parseSentinelOneSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bsentinelone\b/i.test(line)) return null;
   if (!/\b(?:threat_id=S1-|confidence_level=|mitigation_status=|threat_name=|analyst_verdict=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -22966,6 +23819,7 @@ function parseSentinelOneSyslog(line: string): NormalizedLog | null {
 // Trellix (formerly McAfee ePolicy Orchestrator) syslog
 //   trellix: event_id=TRELLIX-5000 threat_name=Generic.Trojan device=PC-001 severity=High rule=DetectTrojan action=Quarantined user=jdoe
 function parseTrellixSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:trellix|epo[.\-]server|mcafee.*epo)\b/i.test(line)) return null;
   if (!/\b(?:event_id=TRELLIX-|threat_name=|rule=Detect|action=Quarantined|EPO_Agent|epo.*threat)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -22992,6 +23846,7 @@ function parseTrellixSyslog(line: string): NormalizedLog | null {
 // Tanium endpoint management syslog
 //   tanium: computer=WORKST-01 event=ThreatDetected finding_id=TAN-12345 severity=Critical indicator=RansomwareActivity os=Windows user=jdoe
 function parseTaniumSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\btanium\b/i.test(line)) return null;
   if (!/\b(?:finding_id=TAN-|event=ThreatDetected|indicator=|TaniumDetect|computer=.*os=Windows)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23020,6 +23875,7 @@ function parseTaniumSyslog(line: string): NormalizedLog | null {
 // IBM QRadar SIEM syslog
 //   qradar: offense_id=12345 event_name=MultipleLoginFailures category=Authentication magnitude=8 source_ip=10.0.0.5 offense_source=10.0.0.5
 function parseIBMQRadarSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:qradar|ibm.*qradar)\b/i.test(line)) return null;
   if (!/\b(?:offense_id=|magnitude=\d|event_name=|offense_source=|qradar.*offense)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23045,6 +23901,7 @@ function parseIBMQRadarSyslog(line: string): NormalizedLog | null {
 // LogRhythm SIEM syslog
 //   logrhythm: alarm_id=LR-78910 rule_name=Brute_Force_SSH risk_priority=High source_ip=203.0.113.5 entity=PROD_DC ai_engine=true
 function parseLogRhythmSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\blogrhythm\b/i.test(line)) return null;
   if (!/\b(?:alarm_id=LR-|rule_name=|risk_priority=|ai_engine=|entity=|LogRhythm)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23071,6 +23928,7 @@ function parseLogRhythmSyslog(line: string): NormalizedLog | null {
 // Securonix SIEM/UEBA syslog
 //   securonix: spotter_id=SEC-4567 threat_model=AccountCompromise risk_score=92 user=jdoe violator_ip=10.0.0.5 policy=RareActivity
 function parseSecuronixSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bsecuronix\b/i.test(line)) return null;
   if (!/\b(?:spotter_id=SEC-|threat_model=|risk_score=\d|violator_ip=|policy=\w|Securonix)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23100,6 +23958,7 @@ function parseSecuronixSyslog(line: string): NormalizedLog | null {
 // ServiceNow ITSM syslog
 //   servicenow: incident_id=INC0012345 event=IncidentCreated priority=1 category=Security assignment_group=SOC_Team user=jsmith
 function parseServiceNowSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bservicenow\b/i.test(line)) return null;
   if (!/\b(?:incident_id=INC|event=IncidentCreated|event=IncidentResolved|change_request=CHG|sys_id=|assignment_group=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23125,6 +23984,7 @@ function parseServiceNowSyslog(line: string): NormalizedLog | null {
 // Jira Service Management (JSM) syslog
 //   jira-service-management: issue_key=ITSEC-1234 event=IssueCreated priority=Critical reporter=jdoe assignee=soc_team project=ITSEC
 function parseJiraSMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:jira[.\-]service[.\-]management|jira[.\-]sm|jiraservice)\b/i.test(line)) return null;
   if (!/\b(?:issue_key=[A-Z]+-\d+|event=IssueCreated|event=Issue|project=[A-Z]+|reporter=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23150,6 +24010,7 @@ function parseJiraSMSyslog(line: string): NormalizedLog | null {
 // BMC Remedy ITSM syslog
 //   bmc-remedy: ticket_id=INC000000001234 event=TicketCreated priority=High category=Security summary="Failed logins" assignee=jdoe
 function parseBMCRemedySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:bmc[.\-]remedy|remedy[.\-]itsm|bmc.*itsm)\b/i.test(line)) return null;
   if (!/\b(?:ticket_id=INC|event=Ticket|category=Security|assignee=|bmc.*remedy)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23174,6 +24035,7 @@ function parseBMCRemedySyslog(line: string): NormalizedLog | null {
 // PagerDuty incident syslog
 //   pagerduty: incident_id=Q1234ABCD5678 event=trigger service=SecurityAlert urgency=high user=jdoe escalation_policy=SOC_OnCall
 function parsePagerDutySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bpagerduty\b/i.test(line)) return null;
   if (!/\b(?:incident_id=[A-Z0-9]{12}|event=trigger|event=resolve|service=|escalation_policy=|pagerduty)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23201,6 +24063,7 @@ function parsePagerDutySyslog(line: string): NormalizedLog | null {
 // CyberArk EPM (Endpoint Privilege Manager) syslog
 //   cyberark-epm: agent_id=EPM-1234 event=ElevationRequest app=cmd.exe user=jdoe policy=Elevate_Approved machine=WORKST-01 justification=IT_Ticket
 function parseCyberArkEPMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:cyberark[.\-]epm|epm[.\-]agent)\b/i.test(line)) return null;
   if (!/\b(?:agent_id=EPM-|ElevationRequest|event=Elevation|policy=Elevate|endpoint_agent=|justification=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23227,6 +24090,7 @@ function parseCyberArkEPMSyslog(line: string): NormalizedLog | null {
 // Thales Luna HSM audit syslog
 //   thales-luna: hsm_serial=12345678 event=KeyGeneration key_type=RSA-2048 user=crypto_officer partition=PROD_KEYS result=success
 function parseThalesLunaHSMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:thales[.\-]luna|luna[.\-]hsm|safenet.*hsm)\b/i.test(line)) return null;
   if (!/\b(?:hsm_serial=|KeyGeneration|partition=|key_type=|user=crypto_officer|LunaAudit)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23252,6 +24116,7 @@ function parseThalesLunaHSMSyslog(line: string): NormalizedLog | null {
 // AWS Secrets Manager CloudTrail syslog
 //   aws-secrets-manager: eventName=GetSecretValue secretId=arn:aws:secretsmanager:us-east-1:123456789:secret:myapp/prod userAgent=aws-sdk-python user=arn:aws:iam::123:role/AppRole ip=10.0.0.5
 function parseAWSSecretsManagerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:aws[.\-]secrets[.\-]manager|secretsmanager)\b/i.test(line)) return null;
   if (!/\b(?:eventName=GetSecretValue|eventName=PutSecretValue|secretId=arn:aws:secretsmanager|DeleteSecret|RotateSecret)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23276,6 +24141,7 @@ function parseAWSSecretsManagerSyslog(line: string): NormalizedLog | null {
 // Azure Key Vault diagnostic syslog
 //   azure-keyvault: operationName=SecretGet vaultName=myvault-prod keyId=https://myvault.vault.azure.net/secrets/dbpassword objectId=abc123 ip=10.0.0.5 resultType=Success
 function parseAzureKeyVaultSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:azure[.\-]keyvault|key[.\-]vault)\b/i.test(line)) return null;
   if (!/\b(?:operationName=Secret|operationName=Key|vaultName=|keyId=https:\/\/.*\.vault\.azure\.net|KeyVault)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23305,6 +24171,7 @@ function parseAzureKeyVaultSyslog(line: string): NormalizedLog | null {
 //   %LINEPROTO-5-UPDOWN: Line protocol on Interface GigabitEthernet0/1, changed state to down
 //   %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: admin] [Source: 192.168.1.1] [localport: 22]
 function parseCiscoIOSSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/^%[A-Z_]+-\d-[A-Z_]+:/i.test(line.trim()) && !/\b(?:ios|ios-xe|cisco.*router|cisco.*switch)\b/i.test(line)) return null;
   if (!/^%[A-Z]/.test(line.trim())) return null;
   const ts = extractTimestamp(line);
@@ -23337,6 +24204,7 @@ function parseCiscoIOSSyslog(line: string): NormalizedLog | null {
 // Brocade / Broadcom SAN switch syslog
 //   brocade: raslog ZONE-1003 zone=Zone-A zoning_operation=ZoneActivate switch=FC-SW-01 fabric=PROD
 function parseBrocadeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:brocade|broadcom.*san|FOS)\b/i.test(line)) return null;
   if (!/\b(?:raslog|ZONE-|zone=|switch=FC-|fabric=|ZoneActivate|portstate=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23360,6 +24228,7 @@ function parseBrocadeSyslog(line: string): NormalizedLog | null {
 // Dell EMC PowerScale (Isilon) NAS syslog
 //   powerscale: audit_type=protocol event=write path=/ifs/data/finance.xlsx user=jdoe client_ip=10.0.0.5 bytes=102400 success=true
 function parseDellEMCPowerScaleSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:powerscale|isilon|dell.*ifs)\b/i.test(line)) return null;
   if (!/\b(?:audit_type=protocol|path=\/ifs\/|smb_share=|quota_exceeded|zone_name=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23386,6 +24255,7 @@ function parseDellEMCPowerScaleSyslog(line: string): NormalizedLog | null {
 // NetApp ONTAP storage syslog
 //   ontap: sv_type=audit event=file_create path=/vol/vol0/data/report.xlsx user=jdoe@corp client_ip=10.0.0.5 result=success
 function parseNetAppONTAPSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:ontap|netapp|cluster-mode)\b/i.test(line)) return null;
   if (!/\b(?:sv_type=audit|path=\/vol\/|cifs_share=|snapshot_create|aggregate=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23413,6 +24283,7 @@ function parseNetAppONTAPSyslog(line: string): NormalizedLog | null {
 // VMware vSphere / vCenter syslog
 //   vpxd: task=vim.VirtualMachine.powerOff user=VSPHERE.LOCAL\admin vm=WebServer-01 dc=Datacenter1 host=esx-01.corp
 function parseVMwarevSphereSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:vpxd|vcenter|vsphere|vmware)\b/i.test(line)) return null;
   if (!/\b(?:task=vim\.|vm=|host=esx|LoginFailure|vim\.event\.|UserLoggedIn|UserLoggedOut)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23439,6 +24310,7 @@ function parseVMwarevSphereSyslog(line: string): NormalizedLog | null {
 // Nutanix AHV/AOS cluster syslog
 //   nutanix: cluster=CX-PROD-01 vm=AppServer-3 event=LiveMigration source_host=node-01 target_host=node-02 reason=HostMaintenance
 function parseNutanixSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bnutanix\b/i.test(line)) return null;
   if (!/\b(?:cluster=|LiveMigration|snapshot=|source_host=|AHV|CVM|NCC|prism)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23469,6 +24341,7 @@ function parseNutanixSyslog(line: string): NormalizedLog | null {
 // Claroty ICS/OT security syslog
 //   claroty: asset=Historian-01 ip=10.20.1.5 AlertType=CriticalProtocol protocol=EtherNet/IP zone=OT severity=high session_id=CLA-9842
 function parseClarotySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bclaroty\b/i.test(line)) return null;
   if (!/\b(?:AlertType=|zone=OT|protocol=EtherNet|CriticalProtocol|BaselineViolation|InsiderThreat|claroty)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23495,6 +24368,7 @@ function parseClarotySyslog(line: string): NormalizedLog | null {
 // Dragos ICS/OT threat detection syslog
 //   dragos: activity_group=ELECTRUM indicator_type=command-and-control asset=SCADA-01 ip=192.168.100.5 confidence=high severity=critical tag=ICS
 function parseDragosSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bdragos\b/i.test(line)) return null;
   if (!/\b(?:activity_group=|indicator_type=|confidence=|tag=ICS|ThreatDetected|playbook=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23521,6 +24395,7 @@ function parseDragosSyslog(line: string): NormalizedLog | null {
 // Veritas NetBackup backup job syslog
 //   netbackup: job_id=NB-10042 client=server01.corp policy=DailyBackup schedule=Full status=FAILED exit_code=196 kbytes=0 elapsed=120
 function parseVeritasNetBackupSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:netbackup|veritas.*backup|NBU)\b/i.test(line)) return null;
   if (!/\b(?:job_id=NB-|policy=|schedule=Full|schedule=Incremental|exit_code=|kbytes=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23546,6 +24421,7 @@ function parseVeritasNetBackupSyslog(line: string): NormalizedLog | null {
 // Commvault backup/data protection syslog
 //   commvault: job_id=CV-98765 client=fileserver02 subclient=Default operation=Backup level=Full status=Completed reason=OK bytes_transferred=10737418240
 function parseCommvaultSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bcommvault\b/i.test(line)) return null;
   if (!/\b(?:job_id=CV-|subclient=|operation=Backup|operation=Restore|commcell=|bytes_transferred=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23573,6 +24449,7 @@ function parseCommvaultSyslog(line: string): NormalizedLog | null {
 // Tenable.ot OT security syslog
 //   tenable.ot: asset=PLC-01 ip=192.168.10.5 VulnerabilityDetected cve=CVE-2021-34527 severity=High vendor=Siemens model=S7-300 protocol=S7
 function parseTenableOTSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:tenable[.\-]ot|tenableot)\b/i.test(line)) return null;
   if (!/\b(?:asset=|VulnerabilityDetected|protocol=S7|protocol=Modbus|vendor=Siemens|function_code=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23600,6 +24477,7 @@ function parseTenableOTSyslog(line: string): NormalizedLog | null {
 // Nozomi Networks OT/IoT security syslog
 //   nozomi: alert_type=Modbus_Anomaly src_zone=OT dst_zone=IT src=192.168.1.10 dst=10.0.0.1 function_code=0x01 severity=medium
 function parseNozomiSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bnozomi\b/i.test(line)) return null;
   if (!/\b(?:alert_type=|src_zone=|dst_zone=|function_code=|protocol=Modbus|VantageAlert)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23627,6 +24505,7 @@ function parseNozomiSyslog(line: string): NormalizedLog | null {
 // ForeScout NAC syslog
 //   forescout: DeviceQuarantined mac=AA:BB:CC:DD:EE:FF ip=10.0.0.55 switch_ip=192.168.1.254 vlan=100 reason=NoAgent user=DOMAIN\jdoe
 function parseForeScoutSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bforescout\b/i.test(line)) return null;
   if (!/\b(?:DeviceQuarantined|DeviceCompliant|DeviceNonCompliant|mac=|switch_ip=|reason=NoAgent|CounterACT)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23654,6 +24533,7 @@ function parseForeScoutSyslog(line: string): NormalizedLog | null {
 // PassiveTotal/RiskIQ threat intelligence syslog
 //   passivetotal: indicator=evil.example.com indicator_type=domain osint_tags=malware,c2 first_seen=2024-01-10 ProjectAlerted score=85
 function parsePassiveTotalSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:passivetotal|riskiq)\b/i.test(line)) return null;
   if (!/\b(?:indicator=|osint_tags=|first_seen=|ProjectAlerted|indicator_type=|threat_score=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23679,6 +24559,7 @@ function parsePassiveTotalSyslog(line: string): NormalizedLog | null {
 // Suricata IDS/IPS alert syslog (fast.log format)
 //   suricata: [1:2100498:7] GPL ATTACK_RESPONSE id check returned root [Classification: Potentially Bad Traffic] [Priority: 2] {TCP} 203.0.113.5:4444 -> 10.0.0.5:12345
 function parseSuricataSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bsuricata\b/i.test(line)) return null;
   if (!/\b(?:\[\d+:\d+:\d+\]|Classification:|Priority:|ALERT|suricata.*alert)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23713,6 +24594,7 @@ function parseSuricataSyslog(line: string): NormalizedLog | null {
 // MISP threat intel syslog
 //   misp: event_id=12345 event_title="APT29 Campaign IoCs" attribute_type=ip-dst value=203.0.113.5 category=Network_activity threat_level=High org=CERT-EU
 function parseMISPSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bmisp\b/i.test(line)) return null;
   if (!/\b(?:event_id=|attribute_type=|threat_level=|event_title=|ioc=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23738,6 +24620,7 @@ function parseMISPSyslog(line: string): NormalizedLog | null {
 // OpenCTI threat intelligence platform syslog
 //   opencti: event=IndicatorCreated indicator_type=ipv4-addr value=203.0.113.5 confidence=85 tlp=amber threat_actor="APT28" kill_chain=command-and-control
 function parseOpenCTISyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bopencti\b/i.test(line)) return null;
   if (!/\b(?:indicator_type=|IndicatorCreated|confidence=|tlp=|threat_actor=|kill_chain=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -23764,6 +24647,7 @@ function parseOpenCTISyslog(line: string): NormalizedLog | null {
 // RSA NetWitness syslog
 //   netwitness: device_class=Network action=blocked src_ip=203.0.113.5 dst_ip=10.0.0.1 dport=443 alert_name="Suspicious Outbound TLS" score=92 session_id=NW-001
 function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:netwitness|rsa.*netwitness)\b/i.test(line)) return null;
   if (!/\b(?:device_class=|device_type=|alert_name=|session_id=NW|score=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -36784,6 +37668,7 @@ function parseRSANetWitnessJson(obj: any): NormalizedLog | null {
 // Kubernetes API server audit log syslog
 //   kube-apiserver: verb=create resource=pods namespace=default user=system:serviceaccount:kube-system:coredns srcip=10.0.0.1 code=201 name=nginx-pod
 function parseKubeAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:kube[.\-]apiserver|kube-audit|k8s-audit)\b/i.test(line)) return null;
   if (!/\b(?:verb=|resource=|namespace=|code=\d{3}|user=system:)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -36813,6 +37698,7 @@ function parseKubeAuditSyslog(line: string): NormalizedLog | null {
 // containerd runtime syslog
 //   containerd: event=ContainerStarted id=abc123def456 image=nginx:1.25-alpine namespace=production pod=web-7d4f9b-xxxx runtime=runc pid=12345
 function parseContainerdSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bcontainerd\b/i.test(line)) return null;
   if (!/\b(?:ContainerStart|ContainerStop|ContainerKill|image=|runtime=runc|pid=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -36839,6 +37725,7 @@ function parseContainerdSyslog(line: string): NormalizedLog | null {
 // Istio service mesh syslog
 //   istio: response_code=403 method=POST path=/api/v1/admin src_workload=frontend dst_workload=admin-svc src_ip=10.0.1.5
 function parseIstioSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bistio\b/i.test(line)) return null;
   if (!/\b(?:src_workload=|dst_workload=|response_code=|x-forwarded-for=|istio.*policy)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -36865,6 +37752,7 @@ function parseIstioSyslog(line: string): NormalizedLog | null {
 // Aqua Security container security syslog
 //   aqua-security: event=BlockedExec container_id=abc123 image=nginx:latest user=nobody cmd="curl http://attacker.com" action=blocked risk=critical
 function parseAquaSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:aqua[.\-]security|aqua.*policy|aqua.*runtime)\b/i.test(line)) return null;
   if (!/\b(?:BlockedExec|container_id=|image=|policy=.*Policy|action=blocked)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -36997,6 +37885,7 @@ function parseAquaSecurityJson(obj: any): NormalizedLog | null {
 // AWS S3 CloudTrail audit syslog
 //   aws-s3: event=GetObject bucket=finance-data key=reports/q4-2024.xlsx requester=alice@corp.com src_ip=203.0.113.5 status=200 bytes=524288 region=us-east-1
 function parseAWSS3Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\baws[.\-]s3\b/i.test(line)) return null;
   if (!/\b(?:bucket=|GetObject|PutObject|DeleteObject|ListBucket|key=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37025,6 +37914,7 @@ function parseAWSS3Syslog(line: string): NormalizedLog | null {
 // Azure Blob Storage diagnostic log syslog
 //   azure-blob: operation=GetBlob container=financial-data blob=reports/q4.xlsx ip=10.0.1.5 user=alice@corp.com status=200 bytes=524288 account=storageacct01
 function parseAzureBlobSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:azure[.\-]blob|StorageBlobLogs)\b/i.test(line)) return null;
   if (!/\b(?:container=|blob=|operation=GetBlob|operation=PutBlob|operation=DeleteBlob|account=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37053,6 +37943,7 @@ function parseAzureBlobSyslog(line: string): NormalizedLog | null {
 // Databricks audit log syslog
 //   databricks: event=runCreate workspace_id=1234567890 user=data-engineer@corp.com cluster_id=0101-abc123 job_id=JOB-42 notebook_path=/Shared/ETL/pipeline src_ip=10.0.1.5
 function parseDatabricksSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bdatabricks\b/i.test(line)) return null;
   if (!/\b(?:workspace_id=|cluster_id=|notebook_path=|runCreate|job_id=|mlflow)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37080,6 +37971,7 @@ function parseDatabricksSyslog(line: string): NormalizedLog | null {
 // Snowflake query audit syslog
 //   snowflake: event=QUERY_COMPLETED user=analyst@corp.com database=PROD_DB warehouse=COMPUTE_WH query_type=SELECT rows_produced=150000 execution_ms=4200 query_id=01a2b3c4
 function parseSnowflakeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bsnowflake\b/i.test(line)) return null;
   if (!/\b(?:database=|warehouse=|query_id=|QUERY_COMPLETED|rows_produced=|execution_ms=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37107,6 +37999,7 @@ function parseSnowflakeSyslog(line: string): NormalizedLog | null {
 // Amazon Redshift audit syslog
 //   redshift: event=Query cluster=prod-cluster database=analytics user=etl-user query_type=COPY rows=1000000 execution_s=45 src_ip=10.0.1.5 table=events
 function parseRedshiftSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bredshift\b/i.test(line)) return null;
   if (!/\b(?:cluster=|database=|query_type=|rows=|table=|connection_id=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37139,6 +38032,7 @@ function parseRedshiftSyslog(line: string): NormalizedLog | null {
 // Confluence audit log syslog
 //   confluence: event=PageCreated space=SECURITY title="Incident Response Runbook" author=bob@corp.com page_id=98765 ip=10.0.1.5
 function parseConfluenceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bconfluence\b/i.test(line)) return null;
   if (!/\b(?:space=|page_id=|PageCreated|SpacePermission|UserLogin|author=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37166,6 +38060,7 @@ function parseConfluenceSyslog(line: string): NormalizedLog | null {
 // Bitbucket Server/Cloud audit syslog
 //   bitbucket: event=RepoPushForce repo=security-tools branch=main user=dave@corp.com commits=5 ip=10.0.2.3 project=INFRA
 function parseBitbucketSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bbitbucket\b/i.test(line)) return null;
   if (!/\b(?:repo=|RepoPush|PullRequest|branch=|project=|commits=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37193,6 +38088,7 @@ function parseBitbucketSyslog(line: string): NormalizedLog | null {
 // AWS IAM policy/key event syslog
 //   aws-iam: event=CreateAccessKey user=svc-deploy key_id=AKIAIOSFODNN7EXAMPLE account=123456789 region=us-east-1 source_ip=10.0.1.5 status=Success
 function parseAWSIAMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\baws[.\-]iam\b/i.test(line)) return null;
   if (!/\b(?:CreateAccessKey|DeleteUser|AttachPolicy|PutRolePolicy|CreateRole|key_id=AKIA)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37221,6 +38117,7 @@ function parseAWSIAMSyslog(line: string): NormalizedLog | null {
 // Zoom meeting/security event syslog
 //   zoom: event=MeetingJoined meeting_id=123456789 user=carol@corp.com role=Attendee join_type=WebClient ip=203.0.113.5 recording=false password_protected=true
 function parseZoomSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bzoom\b/i.test(line)) return null;
   if (!/\b(?:meeting_id=|MeetingJoined|MeetingEnded|ScreenShared|RecordingStarted|join_type=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37473,6 +38370,7 @@ function parseRedshiftJson(obj: any): NormalizedLog | null {
 // Cisco ASA / ASAv firewall syslog (detailed %ASA- message format)
 //   %ASA-6-302013: Built outbound TCP connection 12345 for outside:203.0.113.5/443 to inside:10.0.1.5/58321
 function parseCiscoASASyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/%ASA-\d-\d{6}/.test(line)) return null;
   const ts = extractTimestamp(line);
   const msgCode = /%ASA-(\d)-(\d{6})/.exec(line);
@@ -37507,6 +38405,7 @@ function parseCiscoASASyslog(line: string): NormalizedLog | null {
 // FortiGate NGFW syslog (key=value log format)
 //   date=2024-01-15 time=10:30:00 devname=FG-CORP-01 logid=0000000013 type=traffic subtype=forward action=deny srcip=10.0.1.5 dstip=8.8.8.8 dstport=853 proto=17 policyname=BlockDNS-over-TLS
 function parseFortiGateSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:devname=FG|type=traffic|type=utm|logid=\d{10})\b/i.test(line)) return null;
   if (!/\b(?:srcip=|dstip=|action=|policyid=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37540,6 +38439,7 @@ function parseFortiGateSyslog(line: string): NormalizedLog | null {
 // Azure NSG Flow Log syslog forwarded
 //   azure-nsg: resourceGroup=prod nsg=NSG-EAST rule=DenyAll action=D direction=I srcip=203.0.113.1 dstip=10.0.0.5 srcport=54321 dstport=22 protocol=T
 function parseAzureNSGFlowSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:azure[.\-]nsg|nsg.*flow|NetworkSecurityGroupFlowEvent)\b/i.test(line)) return null;
   if (!/\b(?:resourceGroup=|nsg=|action=[DA]|direction=[IO])\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37705,6 +38605,7 @@ function parseGCPVPCFlowJson(obj: any): NormalizedLog | null {
 // Sectigo Certificate Manager syslog
 //   sectigo: event=CertificateIssued cn="app.corp.com" serial=0A1B2C3D validTo=2025-12-31 template=WebServer requester=alice@corp.com ca=Sectigo-SubCA
 function parseSectigoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bsectigo\b/i.test(line)) return null;
   if (!/\b(?:CertificateIssued|CertificateRevoked|cn=|serial=|validTo=|template=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37731,6 +38632,7 @@ function parseSectigoSyslog(line: string): NormalizedLog | null {
 // DigiCert CertCentral syslog
 //   digicert: event=OrderApproved order_id=OD-12345 cn="api.corp.com" product_type=OV-SSL requester=bob@corp.com status=issued expiry=2025-06-30
 function parseDigiCertSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bdigicert\b/i.test(line)) return null;
   if (!/\b(?:order_id=|OrderApproved|OrderRevoked|product_type=|expiry=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37758,6 +38660,7 @@ function parseDigiCertSyslog(line: string): NormalizedLog | null {
 // AppViewX certificate lifecycle management syslog
 //   appviewx: event=CertRenewalTriggered cert_id=CRT-999 cn="db.corp.com" days_to_expiry=15 owner=sre@corp.com workflow=AutoRenew status=initiated
 function parseAppViewXSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bappviewx\b/i.test(line)) return null;
   if (!/\b(?:cert_id=|days_to_expiry=|CertRenewal|workflow=|owner=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37784,6 +38687,7 @@ function parseAppViewXSyslog(line: string): NormalizedLog | null {
 // Kubernetes cert-manager syslog
 //   cert-manager: namespace=production name=api-tls issuer=letsencrypt-prod reason=Issued message="Certificate issued successfully" duration=30s not_after=2025-09-01
 function parseCertManagerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bcert[.\-]manager\b/i.test(line)) return null;
   if (!/\b(?:issuer=|not_after=|Certificate.*issued|CertificateRequest|namespace=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37809,6 +38713,7 @@ function parseCertManagerSyslog(line: string): NormalizedLog | null {
 // Let's Encrypt / ACME challenge syslog
 //   letsencrypt: domain=app.corp.com challenge_type=http-01 status=valid order_url=https://acme-v02... expiry=2025-07-15 renew_before=30
 function parseLetsEncryptSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:letsencrypt|let.*encrypt|acme[.\-]v\d|certbot)\b/i.test(line)) return null;
   if (!/\b(?:challenge_type=|order_url=|renew_before=|acme.*challenge|certbot.*renew)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37835,6 +38740,7 @@ function parseLetsEncryptSyslog(line: string): NormalizedLog | null {
 // Sumo Logic SIEM syslog
 //   sumologic: _collector=prod-collector _source=apache category=security_alerts event=AlertFired alertName="Brute Force Login" severity=High srcip=10.0.5.1
 function parseSumoLogicSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:sumologic|sumo[.\-]logic)\b/i.test(line)) return null;
   if (!/\b(?:_collector=|_source=|alertName=|_view=|logReduce)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37861,6 +38767,7 @@ function parseSumoLogicSyslog(line: string): NormalizedLog | null {
 // Coralogix log management platform syslog
 //   coralogix: applicationName=payments subsystemName=checkout severity=4 category=security text="SQL injection attempt detected" computerName=app-server-1
 function parseCoralogixSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bcoralogix\b/i.test(line)) return null;
   if (!/\b(?:applicationName=|subsystemName=|computerName=|coralogix.*severity)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37887,6 +38794,7 @@ function parseCoralogixSyslog(line: string): NormalizedLog | null {
 // Cribl Stream log pipeline syslog
 //   cribl: pipeline=security_enrichment worker_id=W-001 event_type=RouteBlocked source=syslog-tcp dest=splunk bytes_in=1024 bytes_out=0 reason=PolicyDrop
 function parseCriblSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bcribl\b/i.test(line)) return null;
   if (!/\b(?:pipeline=|worker_id=|RouteBlocked|bytes_in=|dest=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37916,6 +38824,7 @@ function parseCriblSyslog(line: string): NormalizedLog | null {
 // Rapid7 InsightIDR (SIEM/UEBA) syslog
 //   rapid7-insightidr: event_type=Authentication user=alice src_ip=192.168.5.10 hostname=CORP-PC1 asset_id=AS-001 result=Failed rule=Brute_Force
 function parseRapid7InsightIDRSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:rapid7[.\-]insightidr|insightidr|rapid7.*idr)\b/i.test(line)) return null;
   if (!/\b(?:event_type=|asset_id=|rule=|attacker=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37944,6 +38853,7 @@ function parseRapid7InsightIDRSyslog(line: string): NormalizedLog | null {
 // Carbon Black App Control (allowlisting) syslog
 //   cb-appcontrol: event=FileBlocked computer=WS-BOB file="C:\Temp\exploit.exe" rule="Block Unapproved Software" user=bob hash=abc123 policy=LockDown
 function parseCarbonBlackAppControlSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:cb[.\-]appcontrol|carbonblack.*app.*control|cb.*bit9)\b/i.test(line)) return null;
   if (!/\b(?:FileBlocked|FileApproved|rule=|policy=|hash=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37972,6 +38882,7 @@ function parseCarbonBlackAppControlSyslog(line: string): NormalizedLog | null {
 // Ivanti EPMM (Endpoint and Mobile Management, formerly MobileIron) syslog
 //   ivanti-epmm: event=DeviceBlocked device_id=DEV-001 platform=iOS user=carol@corp.com policy=MDM-Baseline reason=JailbreakDetected compliance=false
 function parseIvantiEPMMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:ivanti[.\-]epmm|mobileiron|ivanti.*epmm)\b/i.test(line)) return null;
   if (!/\b(?:device_id=|platform=|compliance=|JailbreakDetected|enrollment)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -37998,6 +38909,7 @@ function parseIvantiEPMMSyslog(line: string): NormalizedLog | null {
 // Jamf Pro MDM (Apple device management) syslog
 //   jamf: event=PolicyCompleted computer=MacBook-Alice serial=C02XY1234 policy="Security Baseline" user=alice status=success category=Security
 function parseJamfSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bjamf\b/i.test(line)) return null;
   if (!/\b(?:serial=|policy=|mdm.*command|device_enrollment|management_id=|computer=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38025,6 +38937,7 @@ function parseJamfSyslog(line: string): NormalizedLog | null {
 // Absolute Security (Persistence / Device Control) syslog
 //   absolute: event=DeviceFreezeIssued device_id=ABS-001 user=dave@corp.com os=Windows10 freeze_reason=DataBreach location=Unknown status=sent
 function parseAbsoluteSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:absolute[.\-]security|absolute.*dds|computrace)\b/i.test(line)) return null;
   if (!/\b(?:DeviceFreeze|freeze_reason=|device_id=|computrace|firmware_persistence)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38057,6 +38970,7 @@ function parseAbsoluteSecuritySyslog(line: string): NormalizedLog | null {
 // Nessus vulnerability scanner syslog output
 //   nessus: host=10.0.0.5 port=443 protocol=TCP plugin_id=51192 severity=CRITICAL name="SSL Certificate Cannot Be Trusted" family=General cvss_base_score=6.4
 function parseNessusScanSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bnessus\b/i.test(line)) return null;
   if (!/\b(?:plugin_id=|severity=|cvss_base_score=|plugin_name=|name=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38083,6 +38997,7 @@ function parseNessusScanSyslog(line: string): NormalizedLog | null {
 // ESET Endpoint Security / ESET Protect syslog
 //   eset: THREAT_FOUND computer=WS-ALICE user=alice threat="Win32/Filecoder.AO" object="C:\Temp\bad.exe" action=cleaned scanner=OnAccess
 function parseEsetEndpointSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:eset|nod32|eset.*protect|eset.*endpoint)\b/i.test(line)) return null;
   if (!/\b(?:threat=|THREAT_FOUND|scanner=|computer=|action=cleaned|action=quarantined)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38110,6 +39025,7 @@ function parseEsetEndpointSyslog(line: string): NormalizedLog | null {
 // KnowBe4 Security Awareness Training syslog
 //   knowbe4: event=PhishingSimulation user=bob@corp.com campaign="Q2 Phish Test" result=clicked_link risk_score=85 training_assigned=true
 function parseKnowBe4Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bknowbe4\b/i.test(line)) return null;
   if (!/\b(?:campaign=|phish|training_assigned=|risk_score=|result=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38138,6 +39054,7 @@ function parseKnowBe4Syslog(line: string): NormalizedLog | null {
 // SailPoint IdentityNow (cloud IGA) syslog
 //   identitynow: event=ProvisioningComplete identity=bob.smith entitlement=SalesforceAdmin approver=alice action=granted
 function parseSailPointINowSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:identitynow|sailpoint.*cloud|SailPoint.*IdentityNow)\b/i.test(line)) return null;
   if (!/\b(?:event=|identity=|entitlement=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38164,6 +39081,7 @@ function parseSailPointINowSyslog(line: string): NormalizedLog | null {
 // BeyondTrust PAM / Privileged Remote Access syslog
 //   beyondtrust: session_id=S123 user=alice target=PROD-DB-01 protocol=RDP duration=30m action=recorded policy=PrivAccess
 function parseBeyondTrustSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:beyondtrust|BeyondTrust|BT-PAM)\b/i.test(line)) return null;
   if (!/\b(?:session_id=|target=|protocol=RDP|protocol=SSH)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38192,6 +39110,7 @@ function parseBeyondTrustSyslog(line: string): NormalizedLog | null {
 // One Identity Safeguard / Active Roles syslog
 //   oneidentity: event_type=PasswordRequest user=alice asset=WIN-SRV01 account=Administrator ticket=TKT-42 result=approved
 function parseOneIdentitySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:oneidentity|one.*identity|safeguard|active.*roles)\b/i.test(line)) return null;
   if (!/\b(?:event_type=|asset=|account=|ticket=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38219,6 +39138,7 @@ function parseOneIdentitySyslog(line: string): NormalizedLog | null {
 // Entrust HSM / nShield syslog
 //   entrust-hsm: module=nShield operation=KeyGeneration key_id=KEY-001 user=hsm-admin status=success audit_log=enabled
 function parseEntrustHSMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:entrust.*hsm|nshield|nShield|luna.*hsm|thales.*luna)\b/i.test(line)) return null;
   if (!/\b(?:operation=|key_id=|module=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38246,6 +39166,7 @@ function parseEntrustHSMSyslog(line: string): NormalizedLog | null {
 // Cisco Meraki MX/MR syslog
 //   meraki: flows src=10.1.2.3 dst=8.8.8.8 port=443 proto=tcp pattern=deny mac=aa:bb:cc:dd:ee:ff
 function parseCiscoMerakiSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:meraki|cisco.*meraki)\b/i.test(line)) return null;
   if (!/\b(?:src=|dst=|pattern=|flows)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38276,6 +39197,7 @@ function parseCiscoMerakiSyslog(line: string): NormalizedLog | null {
 // Palo Alto Panorama / NGFW aggregate syslog
 //   panorama: type=THREAT subtype=vulnerability serial=PA-001 src=1.2.3.4 dst=5.6.7.8 rule=DenyAll severity=critical
 function parsePaloAltoPanoramaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:panorama|palo.*alto.*panorama|PANORAMA)\b/i.test(line)) return null;
   if (!/\b(?:type=THREAT|type=TRAFFIC|serial=|subtype=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38305,6 +39227,7 @@ function parsePaloAltoPanoramaSyslog(line: string): NormalizedLog | null {
 // Check Point Infinity / SmartConsole syslog
 //   checkpoint: action=Drop src=1.2.3.4 dst=5.6.7.8 proto=6 dport=22 rule_name=BlockSSH blade=Firewall policy=Corporate
 function parseCheckPointInfinitySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:checkpoint|check.*point|SmartConsole|blade=)\b/i.test(line)) return null;
   if (!/\b(?:blade=|policy=|rule_name=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38334,6 +39257,7 @@ function parseCheckPointInfinitySyslog(line: string): NormalizedLog | null {
 // Juniper Mist (wireless/SD-WAN) syslog
 //   juniper-mist: event_type=CLIENT_SESSION user=alice mac=aa:bb:cc ssid=Corp ap=AP001 site=HQ vlan=100 auth=802.1X
 function parseJuniperMistSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:juniper.*mist|mist.*juniper|mist.*wireless|mist.*ai)\b/i.test(line)) return null;
   if (!/\b(?:event_type=|ssid=|ap=|site=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38361,6 +39285,7 @@ function parseJuniperMistSyslog(line: string): NormalizedLog | null {
 // New Relic NRQL security syslog
 //   newrelic: alert_name=HighErrorRate policy=Production condition=ErrorRate threshold=5 actual=12 account_id=123456
 function parseNewRelicSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:newrelic|new.*relic|NRQL)\b/i.test(line)) return null;
   if (!/\b(?:alert_name=|condition=|threshold=|account_id=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38388,6 +39313,7 @@ function parseNewRelicSecuritySyslog(line: string): NormalizedLog | null {
 // Falco runtime security syslog
 //   falco: rule=Write+below+etc priority=WARNING output="File below /etc opened for writing. user=root" proc.name=bash
 function parseFalcoRuntimeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bfalco\b/i.test(line)) return null;
   if (!/\b(?:rule=|priority=|proc\.name=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38414,6 +39340,7 @@ function parseFalcoRuntimeSyslog(line: string): NormalizedLog | null {
 // Trivy container / IaC scan syslog
 //   trivy: target=nginx:latest severity=CRITICAL vuln_id=CVE-2023-1234 pkg=openssl installed=1.0.2k fixed=1.1.1q
 function parseTrivySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\btrivy\b/i.test(line)) return null;
   if (!/\b(?:vuln_id=|severity=CRITICAL|severity=HIGH|pkg=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38439,6 +39366,7 @@ function parseTrivySyslog(line: string): NormalizedLog | null {
 // OWASP ZAP dynamic scan syslog
 //   zap: alert=SQL+Injection risk=High url=http://target/login param=id evidence=1%27 cweid=89 wascid=19
 function parseOWASPZAPSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:zap|owasp.*zap|zaproxy)\b/i.test(line)) return null;
   if (!/\b(?:alert=|risk=|cweid=|evidence=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38464,6 +39392,7 @@ function parseOWASPZAPSyslog(line: string): NormalizedLog | null {
 // Datadog Security Monitoring / CSPM syslog
 //   datadog: rule_name=BruteForce severity=high signal_id=AQ123 service=auth host=web01 env=prod tags=attacker
 function parseDatadogSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bdatadog\b/i.test(line)) return null;
   if (!/\b(?:signal_id=|rule_name=|service=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38492,6 +39421,7 @@ function parseDatadogSecuritySyslog(line: string): NormalizedLog | null {
 // Juniper SRX / EX firewall syslog (JunOS)
 //   juniper: FIREWALL_DENY src_ip=1.2.3.4 dst_ip=5.6.7.8 src_port=54321 dst_port=443 proto=TCP zone=untrust policy=deny-all
 function parseJuniperSRXSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:juniper|JunOS|juniper.*srx|juniper.*ex|juniper.*qfx)\b/i.test(line)) return null;
   if (!/\b(?:FIREWALL_|RT_FLOW|zone=|policy=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38522,6 +39452,7 @@ function parseJuniperSRXSyslog(line: string): NormalizedLog | null {
 // Fortinet FortiNAC syslog
 //   fortinac: user=alice mac=aa:bb:cc:dd:ee:ff ip=10.1.2.3 vlan=100 policy=Corp action=PERMIT event=UserAuth
 function parseFortiNACSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:fortinac|fortiNAC|FortiNAC)\b/i.test(line)) return null;
   if (!/\b(?:mac=|vlan=|policy=|event=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38552,6 +39483,7 @@ function parseFortiNACSyslog(line: string): NormalizedLog | null {
 // Okta Workforce Identity syslog (system log)
 //   okta: actor=alice@corp.com event_type=user.session.start outcome=SUCCESS target=VPN app=Okta ip=1.2.3.4 geo=US
 function parseOktaWorkforceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:okta|okta.*identity)\b/i.test(line)) return null;
   if (!/\b(?:event_type=|outcome=|actor=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38579,6 +39511,7 @@ function parseOktaWorkforceSyslog(line: string): NormalizedLog | null {
 // Ping Identity / PingFederate syslog
 //   pingfed: event=OAuthAuthzCode client_id=myapp user=bob@corp.com result=success grant_type=code ip=1.2.3.4
 function parsePingIdentitySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:pingfederate|pingidentity|ping.*federation|PingFed)\b/i.test(line)) return null;
   if (!/\b(?:client_id=|grant_type=|event=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38606,6 +39539,7 @@ function parsePingIdentitySyslog(line: string): NormalizedLog | null {
 // SailPoint IdentityIQ (IIQ) syslog
 //   sailpoint: task=AccessRequest identity=bob.smith entitlement=FinanceRead approver=alice action=approved policy=SoD
 function parseSailPointIIQSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:sailpoint|identityiq|IIQ\b)\b/i.test(line)) return null;
   if (!/\b(?:identity=|entitlement=|task=|policy=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38632,6 +39566,7 @@ function parseSailPointIIQSyslog(line: string): NormalizedLog | null {
 // CyberArk PAM syslog
 //   cyberark: vault=ProdVault safe=Finance account=svc-oracle user=alice session_id=S123 activity=Retrieve action=success
 function parseCyberArkSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:cyberark|CyberArk|EPM\b)\b/i.test(line)) return null;
   if (!/\b(?:vault=|safe=|account=|session_id=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38659,6 +39594,7 @@ function parseCyberArkSyslog(line: string): NormalizedLog | null {
 // Delinea (Thycotic) Secret Server syslog
 //   delinea: user=alice event=SecretView secret_id=42 secret_name=ProdDB folder=Servers ip=10.1.2.3 result=success
 function parseDelineaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:delinea|thycotic|secret.*server|SecretServer)\b/i.test(line)) return null;
   if (!/\b(?:secret_id=|secret_name=|event=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38689,6 +39625,7 @@ function parseDelineaSyslog(line: string): NormalizedLog | null {
 // HashiCorp Vault audit syslog
 //   vault: path=secret/data/prod op=read client_token=s.abc123 remote_addr=10.1.2.3 user=app-service auth_type=token
 function parseHashiCorpVaultSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:vault|hashicorp.*vault)\b/i.test(line)) return null;
   if (!/\b(?:path=|op=|client_token=|auth_type=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38716,6 +39653,7 @@ function parseHashiCorpVaultSyslog(line: string): NormalizedLog | null {
 // Prisma Cloud (CSPM/CWPP) syslog
 //   prisma: policy_name=S3BucketPublic severity=high resource_id=arn:aws:s3:::my-bucket account_id=123456 status=open
 function parsePrismaCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:prisma.*cloud|palo.*prisma|twistlock)\b/i.test(line)) return null;
   if (!/\b(?:policy_name=|resource_id=|account_id=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38740,6 +39678,7 @@ function parsePrismaCloudSyslog(line: string): NormalizedLog | null {
 // F5 BIG-IP ASM / LTM syslog
 //   bigip: unit_hostname=bigip01 attack_type=SQL+Injection severity=critical src_ip=1.2.3.4 uri=/login support_id=12345
 function parseF5BIGIPSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:bigip|f5.*bigip|BIG-IP|ltm\b|asm\b)\b/i.test(line)) return null;
   if (!/\b(?:unit_hostname=|attack_type=|support_id=|virtual_server=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38767,6 +39706,7 @@ function parseF5BIGIPSyslog(line: string): NormalizedLog | null {
 // Cisco Duo MFA syslog
 //   duo: user=alice@corp.com result=SUCCESS factor=Duo+Push application=VPN ip=1.2.3.4 reason=user_approved integration=Palo
 function parseCiscoDuoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:duo|cisco.*duo|Duo.*Security)\b/i.test(line)) return null;
   if (!/\b(?:result=|factor=|integration=|reason=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38794,6 +39734,7 @@ function parseCiscoDuoSyslog(line: string): NormalizedLog | null {
 // Lacework CSPM/CWPP syslog
 //   lacework: alert_id=LW-123 severity=high policy=LW_Policy_1 resource=i-abc123 account=123456 category=AWS_Config
 function parseLaceworkSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\blacework\b/i.test(line)) return null;
   if (!/\b(?:alert_id=|policy=|resource=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38821,6 +39762,7 @@ function parseLaceworkSyslog(line: string): NormalizedLog | null {
 // Elastic Security detection rule alert syslog
 //   elastic-security: rule_name=LateralMovement severity=high alert_id=ELK-001 host=SERVER01 user=admin mitre=T1570
 function parseElasticSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:elastic.*security|elastic.*siem|kibana.*alert|elasticsearch.*alert)\b/i.test(line)) return null;
   if (!/\b(?:rule_name=|alert_id=|mitre=|host=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38848,6 +39790,7 @@ function parseElasticSecuritySyslog(line: string): NormalizedLog | null {
 // Splunk SIEM notable event syslog
 //   splunk: search_name=BruteForce rule_id=SPL-1234 severity=high src_ip=1.2.3.4 dest_ip=5.6.7.8 user=admin count=50
 function parseSplunkNotableSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:splunk|splunkd|splunk.*notable)\b/i.test(line)) return null;
   if (!/\b(?:search_name=|rule_id=|notable|risk_score=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38877,6 +39820,7 @@ function parseSplunkNotableSyslog(line: string): NormalizedLog | null {
 // Imperva WAF / DDoS Protection syslog
 //   imperva: attack_type=SQLi src_ip=1.2.3.4 url=/login action=blocked severity=critical country=CN
 function parseImpervaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:imperva|incapsula|Distil)\b/i.test(line)) return null;
   if (!/\b(?:attack_type=|action=blocked|action=allow|url=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38903,6 +39847,7 @@ function parseImpervaSyslog(line: string): NormalizedLog | null {
 // Aruba ClearPass Network Access Control syslog
 //   aruba: user=alice mac=aa:bb:cc:dd:ee:ff role=Employee vlan=100 policy=CorpAccess auth_method=802.1X result=Allow
 function parseArubaClearPassSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:aruba|clearpass|ClearPass)\b/i.test(line)) return null;
   if (!/\b(?:mac=|role=|auth_method=|policy=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38933,6 +39878,7 @@ function parseArubaClearPassSyslog(line: string): NormalizedLog | null {
 // Microsoft Sentinel analytics rule alert syslog
 //   sentinel: rule_name=SuspiciousLogin severity=High alert_id=ALT-001 workspace=ws-prod tactics=InitialAccess
 function parseMSSentinelSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:microsoft.*sentinel|azure.*sentinel|sentinel.*alert)\b/i.test(line)) return null;
   if (!/\b(?:rule_name=|alert_id=|workspace=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38957,6 +39903,7 @@ function parseMSSentinelSyslog(line: string): NormalizedLog | null {
 // Azure Firewall threat intelligence / network rule syslog
 //   azfw: rule_collection=CoreNetworkRules rule=BlockMalware action=Deny src_ip=1.2.3.4 dst_ip=5.6.7.8 protocol=TCP port=443
 function parseAzureFirewallSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:azure.*firewall|azfw|AzureFirewall)\b/i.test(line)) return null;
   if (!/\b(?:rule_collection=|rule=|action=Deny|action=Allow)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -38987,6 +39934,7 @@ function parseAzureFirewallSyslog(line: string): NormalizedLog | null {
 // Microsoft Defender for Identity (MDI) alert syslog
 //   mdi: alert_name=PassTheHash domain=corp.com targeted_user=alice severity=High dc=DC01 evidence=LateralMovement
 function parseMDISyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:defender.*identity|MDI\b|azure.*atp|AzureATP)\b/i.test(line)) return null;
   if (!/\b(?:alert_name=|targeted_user=|dc=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -39014,6 +39962,7 @@ function parseMDISyslog(line: string): NormalizedLog | null {
 // Microsoft Entra ID (formerly Azure AD) sign-in syslog
 //   entra: user=alice@corp.com ip=1.2.3.4 status=Failure reason=InvalidPassword app=Office365 ca_policy=RequireMFA country=RU
 function parseMSEntraIDSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:entra.*id|microsoft.*entra|azure.*active.*directory|AAD\b)\b/i.test(line)) return null;
   if (!/\b(?:ca_policy=|status=Failure|status=Success|reason=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -39046,6 +39995,7 @@ function parseMSEntraIDSyslog(line: string): NormalizedLog | null {
 // Microsoft Intune — device compliance & MDM enrollment syslog
 //   intune: device_id=DEV123 user=alice@corp.com compliance=NonCompliant policy=RequireBitLocker action=block
 function parseMSIntuneSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:intune|mdm.*microsoft|microsoft.*mdm)\b/i.test(line)) return null;
   if (!/\b(?:device_id=|compliance=|enrollment=|policy=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -39073,6 +40023,7 @@ function parseMSIntuneSyslog(line: string): NormalizedLog | null {
 // Microsoft Defender for Cloud (MDFC) syslog
 //   defender-for-cloud: alert_id=ALT123 severity=High threat=BruteForce resource=/subscriptions/... recommendation=EnableMFA
 function parseMSDefenderForCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:defender.*cloud|azure.*defender|ASC\b|MDFC)\b/i.test(line)) return null;
   if (!/\b(?:alert_id=|recommendation=|threat=|resource=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -39097,6 +40048,7 @@ function parseMSDefenderForCloudSyslog(line: string): NormalizedLog | null {
 // SentinelOne Ranger IoT Discovery syslog
 //   sentinelone-ranger: device_ip=10.1.2.3 mac=aa:bb:cc device_type=Printer risk=high open_ports=80,443 os=EmbeddedLinux
 function parseSentinelOneRangerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:sentinelone.*ranger|ranger.*sentinelone|s1.*ranger)\b/i.test(line)) return null;
   if (!/\b(?:device_ip=|mac=|device_type=|risk=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -39123,6 +40075,7 @@ function parseSentinelOneRangerSyslog(line: string): NormalizedLog | null {
 // Tanium Threat Response syslog
 //   tanium: computer=WORKSTATION01 threat_name=Mimikatz severity=critical process=lsass.exe action=killed intel_id=TAN-42
 function parseTaniumThreatSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\btanium\b/i.test(line)) return null;
   if (!/\b(?:threat_name=|intel_id=|computer=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -39149,6 +40102,7 @@ function parseTaniumThreatSyslog(line: string): NormalizedLog | null {
 // Sophos Intercept X syslog
 //   sophos: device=LAPTOP01 user=bob type=ransomware file=C:\Users\bob\doc.docx action=blocked sha256=abc123
 function parseSophosInterceptXSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bsophos\b/i.test(line)) return null;
   if (!/\b(?:type=ransomware|type=malware|type=exploit|type=pua|type=web)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -39178,6 +40132,7 @@ function parseSophosInterceptXSyslog(line: string): NormalizedLog | null {
 // Google Workspace Admin Audit syslog
 //   google-workspace-admin: actor=admin@corp.com event_type=CREATE_USER target_user=new@corp.com domain=corp.com
 function parseGoogleWorkspaceAdminSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:google.workspace.*admin|gsuite.*admin|workspace.*admin.*audit)\b/i.test(line)) return null;
   const actor = line.match(/\bactor=([^\s,;]+)/i)?.[1];
   const evtType = line.match(/\bevent(?:_type)?=([^\s,;]+)/i)?.[1];
@@ -39200,6 +40155,7 @@ function parseGoogleWorkspaceAdminSyslog(line: string): NormalizedLog | null {
 // Google Workspace Login Audit syslog
 //   google-workspace-login: event_type=login_success|login_failure user=alice@corp.com ip=1.2.3.4 country=US
 function parseGoogleWorkspaceLoginSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:google.workspace.*login|gsuite.*login|workspace.*login.*audit)\b/i.test(line)) return null;
   const evtType = line.match(/\bevent(?:_type)?=([^\s,;]+)/i)?.[1];
   const user = line.match(/\buser=([^\s,;]+)/i)?.[1];
@@ -39224,6 +40180,7 @@ function parseGoogleWorkspaceLoginSyslog(line: string): NormalizedLog | null {
 // Google Workspace Token / OAuth Audit syslog
 //   google-workspace-token: event_type=authorize|revoke client_id=... scope=... actor=... app_name=...
 function parseGoogleWorkspaceTokenSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:google.workspace.*token|gsuite.*oauth|workspace.*token.*audit)\b/i.test(line)) return null;
   const evtType = line.match(/\bevent(?:_type)?=([^\s,;]+)/i)?.[1];
   const clientId = line.match(/\bclient(?:_id)?=([^\s,;]+)/i)?.[1];
@@ -39249,6 +40206,7 @@ function parseGoogleWorkspaceTokenSyslog(line: string): NormalizedLog | null {
 // AWS Detective finding syslog
 //   aws-detective: finding_type=... severity=... entity_arn=... account_id=... description=...
 function parseAWSDetectiveSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\baws.detective\b/i.test(line)) return null;
   const findingType = line.match(/\bfinding(?:_type)?=([^\s,;]+)/i)?.[1];
   const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
@@ -39272,6 +40230,7 @@ function parseAWSDetectiveSyslog(line: string): NormalizedLog | null {
 // AWS Shield Advanced syslog
 //   aws-shield: attack_type=... vector=... bps=... pps=... resource_arn=... action=...
 function parseAWSShieldSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\baws.shield\b/i.test(line)) return null;
   const attackType = line.match(/\battack(?:_type)?=([^\s,;]+)/i)?.[1];
   const vector = line.match(/\bvector=([^\s,;]+)/i)?.[1];
@@ -39292,6 +40251,7 @@ function parseAWSShieldSyslog(line: string): NormalizedLog | null {
 // AWS Systems Manager (SSM) Session Manager syslog
 //   aws-ssm: session_id=... target=... user=... started=... command=...
 function parseAWSSSMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:aws.ssm|systems.manager|ssm.session)\b/i.test(line)) return null;
   const sessionId = line.match(/\bsession(?:_id)?=([^\s,;]+)/i)?.[1];
   const target = line.match(/\btarget=([^\s,;]+)/i)?.[1];
@@ -39314,6 +40274,7 @@ function parseAWSSSMSyslog(line: string): NormalizedLog | null {
 // AWS Route53 Resolver DNS query log syslog
 //   aws-route53: query_name=... query_type=A src_ip=... answer=... vpc_id=...
 function parseAWSRoute53ResolverSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:aws.route53|route53.*resolver|r53.resolver)\b/i.test(line)) return null;
   const queryName = line.match(/\bquery(?:_name)?=([^\s,;]+)/i)?.[1];
   const queryType = line.match(/\bquery(?:_type)?=([^\s,;]+)/i)?.[1];
@@ -39339,6 +40300,7 @@ function parseAWSRoute53ResolverSyslog(line: string): NormalizedLog | null {
 // Exchange Online transport/mail flow rule syslog
 //   Exchange: event_type=MessageBlocked sender=... recipient=... subject=... rule_name=... action=...
 function parseExchangeOnlineSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:exchange.*online|exchange.*transport|ExchangeOnline)\b/i.test(line)) return null;
   const evtType = line.match(/\bevent(?:_type)?=([^\s,;]+)/i)?.[1];
   const sender = line.match(/\bsender=([^\s,;]+)/i)?.[1];
@@ -39364,6 +40326,7 @@ function parseExchangeOnlineSyslog(line: string): NormalizedLog | null {
 // Azure AD Privileged Identity Management (PIM) syslog
 //   AzureAD-PIM: category=RoleManagement operation=Add member eligible user=... role=... requestor=...
 function parseAzureADPIMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:azure.*pim|pim.*azure|privileged.*identity|AzurePIM)\b/i.test(line)) return null;
   const operation = line.match(/\boperation=([^\s,;]+)/i)?.[1];
   const user = line.match(/\buser=([^\s,;]+)/i)?.[1];
@@ -39387,6 +40350,7 @@ function parseAzureADPIMSyslog(line: string): NormalizedLog | null {
 // Microsoft Teams audit syslog
 //   MicrosoftTeams: operation=MemberAdded team=... user=... initiator=... channel=...
 function parseMSTeamsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:microsoft.teams|MicrosoftTeams|MSTeams)\b/i.test(line)) return null;
   const operation = line.match(/\boperation=([^\s,;]+)/i)?.[1];
   const team = line.match(/\bteam=([^\s,;]+)/i)?.[1];
@@ -39412,6 +40376,7 @@ function parseMSTeamsSyslog(line: string): NormalizedLog | null {
 // Sysmon enhanced syslog (enriched beyond basic parseSysmon)
 //   Sysmon: EventID=1 ProcessCreate Image=C:\Windows\System32\cmd.exe CommandLine=... ParentImage=... User=... Hashes=SHA256=...
 function parseSysmonEnhanced(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bSysmon\b/i.test(line)) return null;
   const eid = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
   if (!eid) return null;
@@ -39468,6 +40433,7 @@ function parseSysmonEnhanced(line: string): NormalizedLog | null {
 // Windows PowerShell Operational event syslog (EID 4103/4104/4105/4106)
 //   PowerShell: EventID=4104 Path=... ScriptBlockText=... UserName=... HostName=...
 function parseWindowsPowerShellEvent(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bPowerShell\b/i.test(line) && !/\bPSEventLog\b/i.test(line)) return null;
   // EVTX/WEF exports carry the id and the payload as XML elements, not key=value.
   // Matching only the key=value form meant the XML shape — which is what Windows
@@ -39506,6 +40472,7 @@ function parseWindowsPowerShellEvent(line: string): NormalizedLog | null {
 // Windows lateral movement detection syslog (composite: 4648 + 4624 logon type 3 + net use)
 //   Pattern: EventID=4648 TargetServerName=... TargetUserName=... SubjectUserName=... IpAddress=...
 function parseWindowsLateralMovement(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const eid = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
   if (!["4648","4624","4768","4769"].includes(eid ?? "")) return null;
   const logonType = line.match(/\bLogonType[=:\s]+(\d+)/i)?.[1];
@@ -39539,6 +40506,7 @@ function parseWindowsLateralMovement(line: string): NormalizedLog | null {
 // Windows credential access events syslog (LSASS, SAM, vault, mimikatz indicators)
 //   Sysmon EID 10 (ProcessAccess lsass) or EventID=4661 (SAM access)
 function parseWindowsCredentialAccess(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const eid = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
   if (!["10","4661","4662","5379","5381","5382"].includes(eid ?? "")) return null;
   const targetImage = line.match(/\bTargetImage[=:\s]+([^\s,;]+)/i)?.[1];
@@ -39585,6 +40553,7 @@ function parseWindowsCredentialAccess(line: string): NormalizedLog | null {
 // Windows persistence mechanisms syslog (services, scheduled tasks, startup)
 //   EventID=4697 (service install), 4698/4702 (scheduled task create/update), 4720 (account create)
 function parseWindowsPersistence(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const eid = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
   if (!["4697","4698","4699","4700","4701","4702","7045","7040"].includes(eid ?? "")) return null;
   const serviceName = line.match(/\bServiceName[=:\s]+([^\s,;]+)/i)?.[1];
@@ -39614,6 +40583,7 @@ function parseWindowsPersistence(line: string): NormalizedLog | null {
 // CrowdStrike Falcon Device Control syslog
 //   CrowdStrikeFalconDeviceControl: DeviceId=... Policy=... USBVendorId=... ProductId=... Action=allowed|blocked
 function parseCrowdStrikeDeviceControl(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bcrowdstrike\b/i.test(line) && !/\bFalconDeviceControl\b/.test(line)) return null;
   if (!/\b(?:USB|DeviceControl|device.control)\b/i.test(line)) return null;
   const deviceId = line.match(/\bDeviceId=([^\s,;]+)/i)?.[1];
@@ -39641,6 +40611,7 @@ function parseCrowdStrikeDeviceControl(line: string): NormalizedLog | null {
 // CrowdStrike Falcon Real Time Response (RTR) syslog
 //   CrowdStrikeRTR: SessionId=... SessionType=... CommandName=... CommandLine=... Operator=... Status=...
 function parseCrowdStrikeRTR(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:crowdstrike|falcon)\b/i.test(line)) return null;
   if (!/\b(?:RTR|RealTimeResponse|real.time.response|SessionId=)\b/i.test(line)) return null;
   const sessionId = line.match(/\bSessionId=([^\s,;]+)/i)?.[1];
@@ -39666,6 +40637,7 @@ function parseCrowdStrikeRTR(line: string): NormalizedLog | null {
 // CrowdStrike Falcon OverWatch managed threat hunting syslog
 //   CrowdStrikeOverWatch: ActivityType=... ThreatName=... Severity=... Hostname=... TacticName=... TechniqueName=...
 function parseCrowdStrikeOverWatch(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:crowdstrike|falcon)\b/i.test(line)) return null;
   if (!/\b(?:OverWatch|overwatch|ThreatName=|ActivityType=)\b/i.test(line)) return null;
   const activity = line.match(/\bActivityType=([^\s,;]+)/i)?.[1];
@@ -39693,6 +40665,7 @@ function parseCrowdStrikeOverWatch(line: string): NormalizedLog | null {
 // Trellix (McAfee) DLP syslog
 //   McAfeeDLP: PolicyName=... RuleName=... Severity=... SourceUser=... DestinationHost=... Action=...
 function parseTrellixDLP(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:trellix|mcafee)\b/i.test(line)) return null;
   if (!/\b(?:DLP|data.loss|data.leak|PolicyName=|RuleName=)\b/i.test(line)) return null;
   const policy = line.match(/\bPolicyName=([^\s,;]+)/i)?.[1];
@@ -39723,6 +40696,7 @@ function parseTrellixDLP(line: string): NormalizedLog | null {
 // Microsoft Defender for Endpoint (MDE) syslog streaming
 //   MicrosoftDefenderATP: DeviceId=... AlertId=... Category=... Severity=... Title=... ProcessName=...
 function parseMSDefenderATPSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:Microsoft.Defender|MicrosoftDefender|DefenderATP|MDE)\b/i.test(line)) return null;
   const alertId = line.match(/\bAlertId=([^\s,;]+)/i)?.[1];
   const title = line.match(/\bTitle=([^;]+?)(?:;|$)/i)?.[1]?.trim();
@@ -39750,6 +40724,7 @@ function parseMSDefenderATPSyslog(line: string): NormalizedLog | null {
 // SentinelOne Deep Visibility syslog
 //   SentinelOne DeepViz: event_type=... src_ip=... dst_ip=... process_name=... file_path=... sha256=...
 function parseSentinelOneDeepVizSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bsentinelone\b/i.test(line)) return null;
   if (!/\b(?:deep.viz|DeepVisibility|deep_visibility|telemetry)\b/i.test(line)) return null;
   const evtType = line.match(/\bevent(?:_type)?=([^\s,;]+)/i)?.[1];
@@ -39777,6 +40752,7 @@ function parseSentinelOneDeepVizSyslog(line: string): NormalizedLog | null {
 // OSSEC / OSSEC+ host-based IDS syslog
 //   OSSEC: Rule: 5712 fired (level 7) -> "SSHD authentication failed." Src IP: 192.168.1.5, User: root
 function parseOSSEC(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bossec\b/i.test(line)) return null;
   const rule = line.match(/Rule:\s*(\d+)/i)?.[1];
   const level = line.match(/level\s+(\d+)/i)?.[1];
@@ -39803,6 +40779,7 @@ function parseOSSEC(line: string): NormalizedLog | null {
 // AIDE (Advanced Intrusion Detection Environment) syslog
 //   AIDE: Entry /etc/passwd in database inode differs from filesystem
 function parseAIDE(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\baide\b/i.test(line)) return null;
   const changed = line.match(/Entry\s+([^\s]+)\s+in/i)?.[1];
   const diffType = line.match(/\b(inode|mtime|size|checksum|permissions|owner)\s+differs?\b/i)?.[1];
@@ -39822,6 +40799,7 @@ function parseAIDE(line: string): NormalizedLog | null {
 // Lynis security auditing syslog
 //   Lynis: 2024-01-15 12:00:00 Result: found issue in test AUTH-9283 (Suggestion: ...)
 function parseLynis(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\blynis\b/i.test(line)) return null;
   const testId = line.match(/\b([A-Z]{2,6}-\d{4,6})\b/)?.[1];
   const result = line.match(/Result:\s*([^\(]+?)(?:\(|$)/i)?.[1]?.trim();
@@ -39843,6 +40821,7 @@ function parseLynis(line: string): NormalizedLog | null {
 // rkhunter (Rootkit Hunter) syslog
 //   rkhunter: Warning: The file /usr/bin/passwd has been changed  or  rkhunter: Checking for rootkits... [ NONE FOUND ]
 function parseRkhunter(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\brkhunter\b/i.test(line)) return null;
   const warning = line.match(/Warning:\s*(.+?)(?:$)/i)?.[1]?.trim();
   const check = line.match(/Checking\s+(.+?)\.\.\./i)?.[1]?.trim();
@@ -39863,6 +40842,7 @@ function parseRkhunter(line: string): NormalizedLog | null {
 // Signal Sciences / Fastly NGWAF syslog
 //   sigsci: type=BLOCK from=1.2.3.4 to=https://example.com/api tags=SQLI,XSS useragent="Mozilla/..."
 function parseSignalSciencesSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:sigsci|signal.sciences|ngwaf)\b/i.test(line)) return null;
   const type = line.match(/\btype=([^\s,;]+)/i)?.[1];
   const from = line.match(/\bfrom=([^\s,;]+)/i)?.[1];
@@ -39887,6 +40867,7 @@ function parseSignalSciencesSyslog(line: string): NormalizedLog | null {
 // Twingate ZTNA syslog
 //   twingate: event_type=access_attempt user=... resource=... result=allowed|denied connector=...
 function parseTwingateSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\btwingate\b/i.test(line)) return null;
   const evtType = line.match(/\bevent(?:_type)?=([^\s,;]+)/i)?.[1];
   const user = line.match(/\buser=([^\s,;]+)/i)?.[1];
@@ -39910,6 +40891,7 @@ function parseTwingateSyslog(line: string): NormalizedLog | null {
 // Tailscale network access syslog
 //   tailscale: nodeKey=... action=accept|drop srcIP=... dstIP=... proto=...
 function parseTailscaleSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\btailscale\b/i.test(line)) return null;
   const nodeKey = line.match(/\bnodeKey=([^\s,;]+)/i)?.[1];
   const action = line.match(/\baction=([^\s,;]+)/i)?.[1];
@@ -39934,6 +40916,7 @@ function parseTailscaleSyslog(line: string): NormalizedLog | null {
 // tfsec / Trivy IaC configuration scan syslog
 //   tfsec: CRITICAL [aws-s3-block-public-acls] S3 bucket has public access block disabled — main.tf line 10
 function parseTfsecSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:tfsec|trivy.*config)\b/i.test(line)) return null;
   const severity = line.match(/\b(CRITICAL|HIGH|MEDIUM|LOW|INFO)\b/)?.[1];
   const ruleId = line.match(/\[([a-z0-9-]+\/[a-z0-9-]+)\]/i)?.[1];
@@ -39958,6 +40941,7 @@ function parseTfsecSyslog(line: string): NormalizedLog | null {
 // KICS (Keeping Infrastructure as Code Secure) syslog
 //   kics: [HIGH] AWS S3 Bucket Not Encrypted — terraform/main.tf:15 (query_id=...)
 function parseKICSSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bkics\b/i.test(line)) return null;
   const severity = line.match(/\[(CRITICAL|HIGH|MEDIUM|LOW|INFO|TRACE)\]/i)?.[1];
   const desc = line.match(/\]\s+(.+?)(?:\s+—|\s+-{2}|$)/i)?.[1]?.trim();
@@ -39982,6 +40966,7 @@ function parseKICSSyslog(line: string): NormalizedLog | null {
 // Anchore Enterprise / Grype container security syslog
 //   anchore: image=... vulnerability=CVE-2023-1234 package=openssl severity=HIGH fix=1.2.3
 function parseAnchoreSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\banchore\b/i.test(line)) return null;
   const image = line.match(/\bimage=([^\s,;]+)/i)?.[1];
   const vuln = line.match(/\bvulnerability=([^\s,;]+)/i)?.[1];
@@ -40008,6 +40993,7 @@ function parseAnchoreSyslog(line: string): NormalizedLog | null {
 // Invicti (formerly Netsparker) DAST scanner syslog
 //   invicti: vulnerability_type=... severity=... url=... cvss_score=...
 function parseInvictiNetsparker(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:invicti|netsparker)\b/i.test(line)) return null;
   const vulnType = line.match(/\bvulnerability_type=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
   const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
@@ -40031,6 +41017,7 @@ function parseInvictiNetsparker(line: string): NormalizedLog | null {
 // Nuclei vulnerability scanner syslog
 //   nuclei: [template-id] [type] [severity] matched [url] [host]
 function parseNucleiSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bnuclei\b/i.test(line)) return null;
   const templateId = line.match(/\[([a-z0-9_-]+(?::[a-z0-9_-]+)?)\]/i)?.[1];
   const severity = line.match(/\b(?:critical|high|medium|low|info|unknown)\b/i)?.[0];
@@ -40055,6 +41042,7 @@ function parseNucleiSyslog(line: string): NormalizedLog | null {
 // Bandit Python SAST syslog
 //   bandit: test_id=B105 severity=HIGH confidence=MEDIUM filename=... line_number=... issue_text=...
 function parseBanditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bbandit\b/i.test(line)) return null;
   const testId = line.match(/\btest_id=([^\s,;]+)/i)?.[1];
   const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
@@ -40079,6 +41067,7 @@ function parseBanditSyslog(line: string): NormalizedLog | null {
 // TruffleHog secrets scanner syslog
 //   trufflehog: detector=... verified=true|false source_metadata=... raw_v2=...
 function parseTruffleHogSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\btrufflehog\b/i.test(line)) return null;
   const detector = line.match(/\bdetector(?:_name)?=([^\s,;]+)/i)?.[1];
   const verified = line.match(/\bverified=([^\s,;]+)/i)?.[1];
@@ -40099,6 +41088,7 @@ function parseTruffleHogSyslog(line: string): NormalizedLog | null {
 // NetScout / Arbor DDoS protection syslog
 //   netscout: alert_id=... type=... source_ip=... dest_ip=... bandwidth=... pps=... action=...
 function parseNetScoutArbor(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:netscout|arbor(?:networks)?|sightline|peakflow)\b/i.test(line)) return null;
   const alertId = line.match(/\balert(?:_id)?=([^\s,;]+)/i)?.[1];
   const type = line.match(/\btype=([^\s,;]+)/i)?.[1];
@@ -40124,6 +41114,7 @@ function parseNetScoutArbor(line: string): NormalizedLog | null {
 // Acronis Cyber Protect / Backup syslog
 //   acronis: event_type=... task_type=... status=... machine_name=... plan_name=...
 function parseAcronisSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bacronis\b/i.test(line)) return null;
   const eventType = line.match(/\bevent(?:_type)?=([^\s,;]+)/i)?.[1];
   const taskType = line.match(/\btask(?:_type)?=([^\s,;]+)/i)?.[1];
@@ -40149,6 +41140,7 @@ function parseAcronisSyslog(line: string): NormalizedLog | null {
 // Datto RMM / BCDR syslog
 //   datto: alert_type=... device_name=... site_name=... severity=... description=...
 function parseDattoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bdatto\b/i.test(line)) return null;
   const alertType = line.match(/\balert(?:_type)?=([^\s,;]+)/i)?.[1];
   const device = line.match(/\bdevice(?:_name)?=([^\s,;]+)/i)?.[1];
@@ -40176,6 +41168,7 @@ function parseDattoSyslog(line: string): NormalizedLog | null {
 // OpsGenie alert syslog
 //   opsgenie: alert_id=... alias=... priority=... status=... message=...
 function parseOpsGenieSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bopsgenie\b/i.test(line)) return null;
   const alertId = line.match(/\balert_id=([^\s,;]+)/i)?.[1];
   const priority = line.match(/\bpriority=([^\s,;]+)/i)?.[1];
@@ -40199,6 +41192,7 @@ function parseOpsGenieSyslog(line: string): NormalizedLog | null {
 // ntopng network traffic analysis syslog
 //   ntopng: alert_type=... severity=... src_ip=... dst_ip=... proto=... info=...
 function parseNtopngSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bntopng\b/i.test(line)) return null;
   const alertType = line.match(/\balert_type=([^\s,;]+)/i)?.[1];
   const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
@@ -40226,6 +41220,7 @@ function parseNtopngSyslog(line: string): NormalizedLog | null {
 // Semgrep SAST syslog
 //   semgrep: rule_id=... severity=... file=... line=... message=...
 function parseSemgrepSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bsemgrep\b/i.test(line)) return null;
   const ruleId = line.match(/\brule_id=([^\s,;]+)/i)?.[1];
   const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
@@ -40248,6 +41243,7 @@ function parseSemgrepSyslog(line: string): NormalizedLog | null {
 // GitLab security scan syslog
 //   gitlab: scan_type=... severity=... vulnerability=... project=... branch=...
 function parseGitLabSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bgitlab\b/i.test(line)) return null;
   const scanType = line.match(/\bscan_type=([^\s,;]+)/i)?.[1];
   const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
@@ -40273,6 +41269,7 @@ function parseGitLabSyslog(line: string): NormalizedLog | null {
 // xMatters flow designer syslog
 //   xmatters: event_id=... event_type=... priority=... status=... recipient=...
 function parseXMatters(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bxmatters\b/i.test(line)) return null;
   const eventId = line.match(/\bevent_id=([^\s,;]+)/i)?.[1];
   const eventType = line.match(/\bevent_type=([^\s,;]+)/i)?.[1];
@@ -40299,6 +41296,7 @@ function parseXMatters(line: string): NormalizedLog | null {
 // Prowler CSPM syslog
 //   prowler: check_id=... account_id=... region=... severity=... service=... status=...
 function parseProwler(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bprowler\b/i.test(line)) return null;
   const checkId = line.match(/\bcheck_id=([^\s,;]+)/i)?.[1];
   const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
@@ -40324,6 +41322,7 @@ function parseProwler(line: string): NormalizedLog | null {
 // Avast / AVG Business antivirus syslog
 //   avast: threat=... file=... action=... severity=... user=...
 function parseAvastAVG(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:avast|avg)\b/i.test(line)) return null;
   const threat = line.match(/\bthreat=([^\s,;]+)/i)?.[1];
   const file = line.match(/\bfile=([^\s,;]+)/i)?.[1];
@@ -40347,6 +41346,7 @@ function parseAvastAVG(line: string): NormalizedLog | null {
 // Webroot SecureAnywhere / Business Endpoint Protection syslog
 //   webroot: threat=... classification=... host=... action=... md5=...
 function parseWebroot(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bwebroot\b/i.test(line)) return null;
   const threat = line.match(/\bthreat=([^\s,;]+)/i)?.[1];
   const classification = line.match(/\bclassification=([^\s,;]+)/i)?.[1];
@@ -40368,6 +41368,7 @@ function parseWebroot(line: string): NormalizedLog | null {
 // Conjur secrets management syslog
 //   conjur: operation=... role=... resource=... result=... client_ip=...
 function parseConjur(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bconjur\b/i.test(line)) return null;
   const operation = line.match(/\boperation=([^\s,;]+)/i)?.[1];
   const role = line.match(/\brole=([^\s,;]+)/i)?.[1];
@@ -40392,6 +41393,7 @@ function parseConjur(line: string): NormalizedLog | null {
 // Chef InSpec compliance check syslog
 //   inspec: profile=... control=... status=... impact=... title=...
 function parseChefInSpec(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:inspec|chef.*compliance|inspec.*profile)\b/i.test(line)) return null;
   const profile = line.match(/\bprofile=([^\s,;]+)/i)?.[1];
   const control = line.match(/\bcontrol=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
@@ -40415,6 +41417,7 @@ function parseChefInSpec(line: string): NormalizedLog | null {
 // NeuVector container runtime security syslog
 //   neuvector: category=... threat=... from=... to=... action=... severity=...
 function parseNeuVector(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bneuvector\b/i.test(line)) return null;
   const category = line.match(/\bcategory=([^\s,;]+)/i)?.[1];
   const threat = line.match(/\bthreat=([^\s,;]+)/i)?.[1];
@@ -40440,6 +41443,7 @@ function parseNeuVector(line: string): NormalizedLog | null {
 // Nmap port scan result (grepable or text summary line)
 //   Nmap scan report for host / open|filtered|closed port
 function parseNmapText(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bnmap\b/i.test(line) && !/Nmap scan report/i.test(line)) return null;
   const host = line.match(/Nmap scan report for (.+)/i)?.[1]?.trim();
   const openPorts = line.match(/(\d+) open port/i)?.[1];
@@ -40465,6 +41469,7 @@ function parseNmapText(line: string): NormalizedLog | null {
 // StrongSwan / charon IKEv2 IPsec syslog
 //   charon: IKE_SA... established / failed / deleting
 function parseStrongSwan(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:strongswan|charon|IKE_SA|CHILD_SA|ike-sa|charon-systemd)\b/i.test(line)) return null;
   const event = line.match(/\b(established|failed|deleting|rekeying|retransmit|timeout)\b/i)?.[1];
   const remoteIp = line.match(/(\d+\.\d+\.\d+\.\d+)\[%any\]|(\d+\.\d+\.\d+\.\d+)\]/)?.[1];
@@ -40486,6 +41491,7 @@ function parseStrongSwan(line: string): NormalizedLog | null {
 // Masscan fast port scanner text output
 //   Discovered open port 443/tcp on 1.2.3.4
 function parseMasscan(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bDiscovered open port\b/i.test(line) && !/\bmasscan\b/i.test(line)) return null;
   const port = line.match(/\bDiscovered open port (\d+)\/(tcp|udp)/i)?.[1];
   const proto = line.match(/\bDiscovered open port \d+\/(tcp|udp)/i)?.[1];
@@ -40508,6 +41514,7 @@ function parseMasscan(line: string): NormalizedLog | null {
 // Checkmarx SAST syslog
 //   checkmarx: project=... query=... severity=... language=... status=...
 function parseCheckmarxSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bcheckmarx\b/i.test(line)) return null;
   const project = line.match(/\bproject=([^\s,;]+)/i)?.[1];
   const query = line.match(/\bquery=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
@@ -40532,6 +41539,7 @@ function parseCheckmarxSyslog(line: string): NormalizedLog | null {
 // Gitleaks secrets detection syslog
 //   gitleaks: rule=... file=... commit=... secret=... author=...
 function parseGitLeaks(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bgitleaks\b/i.test(line)) return null;
   const rule = line.match(/\brule=([^\s,;]+)/i)?.[1];
   const file = line.match(/\bfile=([^\s,;]+)/i)?.[1];
@@ -40553,6 +41561,7 @@ function parseGitLeaks(line: string): NormalizedLog | null {
 // Fortify SSC syslog
 //   fortify: kingdom=... issue_type=... confidence=... severity=... analyzer=...
 function parseFortifySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:fortify|ssc\.microfocus|microfocus.*ssc)\b/i.test(line)) return null;
   const kingdom = line.match(/\bkingdom=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
   const issueType = line.match(/\bissue_type=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
@@ -40576,6 +41585,7 @@ function parseFortifySyslog(line: string): NormalizedLog | null {
 // Dynatrace syslog problem event
 //   dynatrace: problem_id=... severity=... title=... status=... entity=...
 function parseDynatraceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bdynatrace\b/i.test(line)) return null;
   const problemId = line.match(/\bproblem_id=([^\s,;]+)/i)?.[1];
   const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
@@ -40603,6 +41613,7 @@ function parseDynatraceSyslog(line: string): NormalizedLog | null {
 // Proofpoint TAP syslog/KV (distinct from existing JSON parseProofpointTAP)
 //   proofpoint_tap: msg_id=... threat_type=... disposition=... sender=... recipient=...
 function parseProofpointTAPSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/proofpoint.tap|proofpointTAP/i.test(line)) return null;
   if (line.trimStart().startsWith("{")) return null;
   const threatType = line.match(/\bthreat_type=([^\s,;]+)/i)?.[1];
@@ -40628,6 +41639,7 @@ function parseProofpointTAPSyslog(line: string): NormalizedLog | null {
 // CyberArk PAS / EPV syslog
 //   CyberArk: Safe=... Activity=... Requester=... Target Account=... Address=...
 function parseCyberArkPAS(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bcyberark\b/i.test(line)) return null;
   const safe = line.match(/\bSafe=([^\s,;]+)/i)?.[1];
   const activity = line.match(/\bActivity=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
@@ -40652,6 +41664,7 @@ function parseCyberArkPAS(line: string): NormalizedLog | null {
 // BeyondTrust Privilege Management syslog
 //   BeyondTrust: program=... authority=... status=... user=...
 function parseBeyondTrustPM(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bbeyondtrust\b/i.test(line)) return null;
   const program = line.match(/\bprogram=([^\s,;]+)/i)?.[1];
   const authority = line.match(/\bauthority=([^\s,;]+)/i)?.[1];
@@ -40676,6 +41689,7 @@ function parseBeyondTrustPM(line: string): NormalizedLog | null {
 // Thycotic / Delinea Secret Server syslog
 //   thycotic: secretname=... action=... user=... result=...
 function parseThycotic(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:thycotic|delinea|secret.server)\b/i.test(line)) return null;
   const secretName = line.match(/\bsecretname=([^\s,;]+)/i)?.[1];
   const action = line.match(/\baction=([^\s,;]+)/i)?.[1];
@@ -40699,6 +41713,7 @@ function parseThycotic(line: string): NormalizedLog | null {
 // Ping Identity / PingFederate syslog
 //   PingFederate: trackingId=... event=... status=... subject=... clientId=...
 function parsePingIdentity(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\b(?:pingfederate|pingidentity|ping.identity)\b/i.test(line)) return null;
   const trackingId = line.match(/\btrackingId=([^\s,;]+)/i)?.[1];
   const event = line.match(/\bevent=([^\s,;]+)/i)?.[1];
@@ -40723,6 +41738,7 @@ function parsePingIdentity(line: string): NormalizedLog | null {
 // OneLogin syslog/KV (distinct from existing JSON parseOneLogin)
 //   onelogin: event_type=... user_name=... ipaddr=... app_name=...
 function parseOneLoginSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bonelogin\b/i.test(line)) return null;
   if (line.trimStart().startsWith("{")) return null;
   const eventType = line.match(/\bevent_type=([^\s,;]+)/i)?.[1];
@@ -40749,6 +41765,7 @@ function parseOneLoginSyslog(line: string): NormalizedLog | null {
 // Siemplify / Chronicle SOAR case creation syslog
 //   siemplify: case_id=... severity=... rule_name=... environment=... analyst=...
 function parseSiemplifySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/siemplify|Siemplify|chronicle.*soar|Chronicle.*SOAR/i.test(line)) return null;
   if (!/case_id=|rule_name=|siemplify_id=|alert_identifier=/i.test(line)) return null;
   const caseId = line.match(/\b(?:case_id|siemplify_id)[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -40774,6 +41791,7 @@ function parseSiemplifySyslog(line: string): NormalizedLog | null {
 // Torq security automation workflow syslog
 //   torq: workflow=... trigger=... status=... action_taken=... entity=...
 function parseTorqSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/torq|Torq/i.test(line)) return null;
   if (!/workflow=|trigger=|torq_id=|workflow_name=/i.test(line)) return null;
   const workflow = line.match(/\b(?:workflow|workflow_name)[=:\s]+([^\s,;<>;"]+)/i)?.[1];
@@ -40796,6 +41814,7 @@ function parseTorqSyslog(line: string): NormalizedLog | null {
 // IBM Resilient (IBM Security QRadar SOAR) incident syslog
 //   resilient: incident_id=... severity=... type=... status=... owner=... summary=...
 function parseIBMResilientSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/resilient|Resilient|ibm.*soar|IBM.*SOAR|qradar.*soar/i.test(line)) return null;
   if (!/incident_id=|resilient_id=|incident.*type=|incident.*status=/i.test(line)) return null;
   const incidentId = line.match(/\b(?:incident_id|resilient_id)[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -40820,6 +41839,7 @@ function parseIBMResilientSyslog(line: string): NormalizedLog | null {
 // RSA Archer GRC platform syslog
 //   archer: record_id=... application=... field_name=... value=... modified_by=...
 function parseArcherRSA(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/archer|Archer|RSA.*Archer/i.test(line)) return null;
   if (!/record_id=|application=|archer_id=|tracking_id=/i.test(line)) return null;
   const recordId = line.match(/\b(?:record_id|archer_id|tracking_id)[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -40842,6 +41862,7 @@ function parseArcherRSA(line: string): NormalizedLog | null {
 // Flashpoint threat intelligence syslog alert
 //   flashpoint: alert_type=... community=... keyword=... source=... severity=...
 function parseFlashpoint(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/flashpoint|Flashpoint/i.test(line)) return null;
   if (!/alert_type=|community=|flashpoint_id=|source_site=/i.test(line)) return null;
   const alertType = line.match(/\balert_type[=:\s]+([^\s,;<>+"]+)/i)?.[1];
@@ -40865,6 +41886,7 @@ function parseFlashpoint(line: string): NormalizedLog | null {
 // Cybersixgill dark web intelligence syslog alert
 //   cybersixgill: alert_name=... actor=... site=... keyword=... severity=... type=...
 function parseCybersixgill(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cybersixgill|Cybersixgill|sixgill/i.test(line)) return null;
   if (!/alert_name=|actor=|sixgill_id=|site_type=/i.test(line)) return null;
   const alertName = line.match(/\balert_name[=:\s]+([^\s,;<>;"]+)/i)?.[1];
@@ -40887,6 +41909,7 @@ function parseCybersixgill(line: string): NormalizedLog | null {
 // Anomali ThreatStream intelligence platform syslog
 //   anomali: intelligence_type=... indicator=... confidence=... severity=... tags=...
 function parseAnomaili(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/anomali|Anomali|threatstream|ThreatStream/i.test(line)) return null;
   if (!/intelligence_type=|indicator=|anomali_id=|tlp=|confidence=/i.test(line)) return null;
   const intelType = line.match(/\bintelligence_type[=:\s]+([^\s,;<>+"]+)/i)?.[1];
@@ -40909,6 +41932,7 @@ function parseAnomaili(line: string): NormalizedLog | null {
 // ThreatQ threat intelligence platform syslog
 //   threatq: event_type=... indicator=... score=... status=... source=...
 function parseThreatQ(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/threatq|ThreatQ|threat.*quotient/i.test(line)) return null;
   if (!/event_type=|indicator=|threatq_id=|indicator_type=/i.test(line)) return null;
   const eventType = line.match(/\bevent_type[=:\s]+([^\s,;<>+"]+)/i)?.[1];
@@ -40934,6 +41958,7 @@ function parseThreatQ(line: string): NormalizedLog | null {
 // Armis Asset Intelligence & Security Platform syslog
 //   armis: alert_title=... severity=... device_name=... ip=... category=...
 function parseArmisSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\barmis\b|Armis/i.test(line)) return null;
   if (!/alert_title=|device_name=|armis_id=|device_type=/i.test(line)) return null;
   const title = line.match(/\balert_title[=:\s]+([^\s,;<>"]+)/i)?.[1];
@@ -40959,6 +41984,7 @@ function parseArmisSyslog(line: string): NormalizedLog | null {
 // Asimily Medical IoT Security syslog alert
 //   asimily: alert_type=... device=... department=... ip=... cve=... severity=...
 function parseAsimilySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/asimily|Asimily/i.test(line)) return null;
   if (!/alert_type=|device_category=|asimily_id=|device_class=/i.test(line)) return null;
   const alertType = line.match(/\balert_type[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -40984,6 +42010,7 @@ function parseAsimilySyslog(line: string): NormalizedLog | null {
 // FortiNAC Network Access Control syslog event
 //   fortinac: event_type=... host=... mac=... ip=... user=... action=...
 function parseFortinac(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/fortinac|FortiNAC/i.test(line)) return null;
   if (!/event_type=|mac=|host_name=|fortinac.*id=|nac.*event/i.test(line)) return null;
   const eventType = line.match(/\bevent_type[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -41012,6 +42039,7 @@ function parseFortinac(line: string): NormalizedLog | null {
 // Trellix Network Security (formerly FireEye NX) IPS/malware syslog
 //   trellix-nx: alert_type=... severity=... src_ip=... dst_ip=... malware=... action=...
 function parseTrellixNX(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/trellix.*nx|trellix.*network|FireEye.*NX|fireeye.*network/i.test(line)) return null;
   if (!/alert_type=|malware=|cnc_host=|protocol=|signature=/i.test(line)) return null;
   const alertType = line.match(/\balert_type[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -41040,6 +42068,7 @@ function parseTrellixNX(line: string): NormalizedLog | null {
 // Trellix Email Threat Prevention (formerly FireEye ETP) syslog
 //   trellix-etp: from=... to=... subject=... url=... threat=... action=... sender_ip=...
 function parseTrellixETP(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/trellix.*etp|trellix.*email|FireEye.*ETP|fireeye.*email/i.test(line)) return null;
   if (!/from=|to=|threat=|smtp.*threat|mail.*threat|etp.*alert/i.test(line)) return null;
   const from = line.match(/\bfrom[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -41066,6 +42095,7 @@ function parseTrellixETP(line: string): NormalizedLog | null {
 // AttackIQ Breach & Attack Simulation syslog result
 //   attackiq: scenario=... technique=... result=pass|fail test_id=... severity=...
 function parseAttackIQ(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/attackiq|AttackIQ|attack.*simulation|breach.*attack/i.test(line)) return null;
   if (!/scenario=|technique=|test_id=|attackiq_id=|result=/i.test(line)) return null;
   const scenario = line.match(/\bscenario[=:\s]+([^\s,;<>;"]+)/i)?.[1];
@@ -41089,6 +42119,7 @@ function parseAttackIQ(line: string): NormalizedLog | null {
 // SafeBreach Security Control Validation syslog result
 //   safebreach: test_name=... tactic=... attack_vector=... result=blocked|passed|not_blocked
 function parseSafeBreach(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/safebreach|SafeBreach/i.test(line)) return null;
   if (!/test_name=|attack_vector=|safebreach_id=|result=/i.test(line)) return null;
   const testName = line.match(/\btest_name[=:\s]+([^\s,;<>;"]+)/i)?.[1];
@@ -41112,6 +42143,7 @@ function parseSafeBreach(line: string): NormalizedLog | null {
 // Mandiant Advantage / Google Threat Intelligence syslog alert
 //   mandiant: alert_type=... indicator=... confidence=... severity=... threat_actor=...
 function parseMandiantSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/mandiant|Mandiant|google.*threat.*intel/i.test(line)) return null;
   if (!/alert_type=|indicator=|threat_actor=|mandiant_id=|confidence=/i.test(line)) return null;
   const alertType = line.match(/\balert_type[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -41137,6 +42169,7 @@ function parseMandiantSyslog(line: string): NormalizedLog | null {
 // Varonis DatAdvantage / DatAlert syslog alert
 //   varonis: alert_name=... severity=... user=... path=... action=... ip=...
 function parseVaronisSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/varonis|Varonis|DatAlert|DatAdvantage/i.test(line)) return null;
   if (!/alert_name=|alert_id=|varonis.*alert|DatAlert:/i.test(line)) return null;
   const alertName = line.match(/\balert_name[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -41163,6 +42196,7 @@ function parseVaronisSyslog(line: string): NormalizedLog | null {
 // Netwrix Auditor syslog event
 //   netwrix: object_type=... action=... where=... who=... object_name=... what=...
 function parseNetwrixSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/netwrix|Netwrix/i.test(line)) return null;
   if (!/object_type=|action=|who=|object_name=|where=/i.test(line)) return null;
   const objectType = line.match(/\bobject_type[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -41189,6 +42223,7 @@ function parseNetwrixSyslog(line: string): NormalizedLog | null {
 // IBM z/OS RACF mainframe security audit syslog
 //   RACF: IRR... USER=JDOE RACF 0A4 JOB(JDOE123) APPL=CICS ACCESS=READ RESOURCE=FILE.PROD
 function parseIBMRACF(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bRACF\b|ICH70001I|ICH408I|IRR010I|RACF.*VIOLATION|RACF.*ATTEMPT/i.test(line)) return null;
   if (!/\bUSER=|\bRESSOURCE=|\bRESOURCE=|\bACCESS=|RACF/i.test(line)) return null;
   const user = line.match(/\bUSER=([^\s,;<>]+)/i)?.[1];
@@ -41214,6 +42249,7 @@ function parseIBMRACF(line: string): NormalizedLog | null {
 // IBM Guardium Database Activity Monitoring syslog policy violation
 //   guardium: PolicyViolation: policy=... category=... user=... db=... server=... query_hash=...
 function parseIBMGuardiumSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/guardium|Guardium|IBM.*Guardium/i.test(line)) return null;
   if (!/PolicyViolation|policy_name=|category_name=|server_hostname=|db_user=/i.test(line)) return null;
   const policy = line.match(/\b(?:policy_name|PolicyViolation)[=:\s]+([^\s,;<>"]+)/i)?.[1];
@@ -41240,6 +42276,7 @@ function parseIBMGuardiumSyslog(line: string): NormalizedLog | null {
 // ArcSight CEF (Common Event Format) syslog — generic CEF parser
 //   CEF:0|Vendor|Product|Version|SignatureId|Name|Severity| key=value key2=value2 ...
 function parseArcSightCEF(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/^(?:\w+\s+\d+\s+[\d:]+\s+\S+\s+)?CEF:\d+\|/i.test(line)) return null;
   const cefMatch = line.match(/CEF:\d+\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(\d+)\|(.*)/);
   if (!cefMatch) return null;
@@ -41273,6 +42310,7 @@ function parseArcSightCEF(line: string): NormalizedLog | null {
 // Silverfort zero trust MFA / risk-based auth syslog
 //   silverfort: user=... resource=... protocol=... risk=... action=... reason=...
 function parseSilverfortSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/silverfort|Silverfort/i.test(line)) return null;
   if (!/resource=|risk=|mfa_required=|silverfort_policy=/i.test(line)) return null;
   const user = line.match(/\buser[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -41300,6 +42338,7 @@ function parseSilverfortSyslog(line: string): NormalizedLog | null {
 // Saviynt Identity Governance & Administration syslog
 //   saviynt: task_type=... endpoint=... status=... username=... access_name=... risk_score=...
 function parseSaviyntSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/saviynt|Saviynt/i.test(line)) return null;
   if (!/task_type=|endpoint=|access_name=|saviynt_id=|certificationid=/i.test(line)) return null;
   const taskType = line.match(/\btask_type[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -41325,6 +42364,7 @@ function parseSaviyntSyslog(line: string): NormalizedLog | null {
 // Oracle Database Unified Audit syslog (SQL*Plus / Audit Trail)
 //   oracle: AUDIT_TYPE=STANDARD DB_USER=SCOTT OS_USER=oracle ACTION=SELECT OBJECT_NAME=EMPLOYEES
 function parseOracleDBAudit(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bORACLE\b|ORA-\d{5}|AUDIT.*ORACLE|db_type=oracle|oracle.*audit/i.test(line)) return null;
   if (!/AUDIT_TYPE=|DB_USER=|OBJECT_NAME=|ACTION_NAME=|ACTION=/i.test(line)) return null;
   const auditType = line.match(/\bAUDIT_TYPE[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -41353,6 +42393,7 @@ function parseOracleDBAudit(line: string): NormalizedLog | null {
 // Windows PowerShell Script Block Logging (EventID 4103/4104/4105/4106) syslog text
 //   EventID=4104 Computer=HOST01 ScriptBlockText=<base64 or powershell code>
 function parseWindowsPowerShell(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bEventID[=:\s]+\d+/i.test(line)) return null;
   const eidStr = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
   if (!eidStr) return null;
@@ -41381,6 +42422,7 @@ function parseWindowsPowerShell(line: string): NormalizedLog | null {
 // Windows AMSI (Antimalware Scan Interface) detection syslog (EventID 1116 in AMSI provider)
 //   EventID=1116 ContentName=Trojan:Script/... Content=<script> ScanResult=1 Computer=HOST01
 function parseWindowsAMSI(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bEventID[=:\s]+\d+/i.test(line)) return null;
   const eidStr = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
   if (!eidStr) return null;
@@ -41409,6 +42451,7 @@ function parseWindowsAMSI(line: string): NormalizedLog | null {
 // Windows AppLocker application control syslog (EventID 8003/8004/8006/8007)
 //   EventID=8004 PolicyName=EXE Computer=HOST01 TargetUser=DOMAIN\user FilePath=C:\...
 function parseWindowsAppLocker(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bEventID[=:\s]+\d+/i.test(line)) return null;
   const eidStr = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
   if (!eidStr) return null;
@@ -41438,6 +42481,7 @@ function parseWindowsAppLocker(line: string): NormalizedLog | null {
 // Windows BitLocker Drive Encryption event syslog (EventID 768/769/770/784/785)
 //   EventID=784 VolumeMountPoint=C: KeyProtectorType=RecoveryPassword Computer=HOST01
 function parseWindowsBitLocker(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bEventID[=:\s]+\d+/i.test(line)) return null;
   const eidStr = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
   if (!eidStr) return null;
@@ -41465,6 +42509,7 @@ function parseWindowsBitLocker(line: string): NormalizedLog | null {
 // Windows WMI activity / subscription events (EventID 19/20/21 - persistence indicator)
 //   EventID=19 Namespace=root\subscription Operation=WMI ActivityId=... Consumer=CommandLineEvent
 function parseWindowsWMI(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bEventID[=:\s]+\d+/i.test(line)) return null;
   const eidStr = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
   if (!eidStr) return null;
@@ -41493,6 +42538,7 @@ function parseWindowsWMI(line: string): NormalizedLog | null {
 // Microsoft SCCM / Configuration Manager client log (syslog text)
 //   SCCM: CcmMessaging: Outgoing message ... PackageID=ABC00001 ProgramID=...
 function parseSCCM(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/sccm|SCCM|configmgr|ConfigMgr|CcmExec|CcmMessaging|SMS_EXECUTIVE|SMSCM/i.test(line)) return null;
   if (!/PackageID=|DeploymentID=|ContentID=|PolicyAgentID=|CcmMessaging|SMSCM/i.test(line)) return null;
   const packageId = line.match(/\bPackageID[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -41516,6 +42562,7 @@ function parseSCCM(line: string): NormalizedLog | null {
 // Windows Server Update Services (WSUS) event syslog text
 //   WSUS: approved ApprovedUpdates=12 DeclinedUpdates=3 NotApprovedUpdates=5
 function parseWSUS(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/wsus|WSUS|SoftwareDistribution|wuauserv|Windows Update|WindowsUpdate/i.test(line)) return null;
   if (!/ApprovedUpdates=|UpdateID=|ClientId=|TargetGroupId=|superseded/i.test(line)) return null;
   const updateId = line.match(/\bUpdateID[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -41539,6 +42586,7 @@ function parseWSUS(line: string): NormalizedLog | null {
 // Windows Remote Desktop Services (RDS/Terminal Services) event log (syslog text)
 //   RDS: EventID=4778 Computer=RDSH01 SessionName=RDP-Tcp AccountName=user IpAddress=1.2.3.4
 function parseWindowsRDS(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bRDS|TerminalServices|Remote Desktop Services|TSClient|TermServDevices/i.test(line)) return null;
   if (!/SessionName=|ClientName=|RDP-Tcp|Remote Desktop|EventID=/i.test(line)) return null;
   const eidStr = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
@@ -41572,6 +42620,7 @@ function parseWindowsRDS(line: string): NormalizedLog | null {
 // Windows Logon / Logoff security event (4624/4625/4648/4740 etc.) KV / XML text
 //   Format: EventID=4625 TargetUserName=john TargetDomainName=CORP IpAddress=1.2.3.4 LogonType=3
 function parseWinSecurityLogon(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
   const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
@@ -41608,6 +42657,7 @@ function parseWinSecurityLogon(line: string): NormalizedLog | null {
 
 // Windows Account Management security events (4720-4799 range) KV / XML text
 function parseWinAccountManagement(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
   const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
@@ -41641,6 +42691,7 @@ function parseWinAccountManagement(line: string): NormalizedLog | null {
 
 // Windows Kerberos / NTLM authentication events (4768-4777, 4821-4825) KV / XML text
 function parseWinKerberosNTLM(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
   const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
@@ -41672,6 +42723,7 @@ function parseWinKerberosNTLM(line: string): NormalizedLog | null {
 
 // Windows Object Access events (4656-4663, 5140-5145, 5146-5149) KV / XML text
 function parseWinObjectAccess(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
   const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
@@ -41703,6 +42755,7 @@ function parseWinObjectAccess(line: string): NormalizedLog | null {
 
 // Windows Policy Change events (4700-4719, 4865-4912, 4944-4958, 6144-6145) KV / XML text
 function parseWinPolicyChange(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
   const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
@@ -41732,6 +42785,7 @@ function parseWinPolicyChange(line: string): NormalizedLog | null {
 
 // Windows Privilege Use events (4672-4674) KV / XML text
 function parseWinPrivilegeUse(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
   const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
@@ -41758,6 +42812,7 @@ function parseWinPrivilegeUse(line: string): NormalizedLog | null {
 
 // Windows Firewall audit events (4944-4958, 5024-5037, 5146-5149, 5447) KV / XML text
 function parseWinFirewallAudit(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
   const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
@@ -41786,6 +42841,7 @@ function parseWinFirewallAudit(line: string): NormalizedLog | null {
 
 // Windows Process Tracking events (4688, 4689, 4696) — rich command-line extraction
 function parseWinProcessEvent(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
   const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
@@ -41819,6 +42875,7 @@ function parseWinProcessEvent(line: string): NormalizedLog | null {
 //   crowdstrike: aid=... event_simpleName=ProcessRollup2|DnsRequest|NetworkConnect...
 //   ComputerName=... UserName=... FileName=... CommandLine=...
 function parseCrowdStrikeFalcon(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/crowdstrike|CrowdStrike|falcon.*sensor|event_simpleName=|CustomerIdHash=/i.test(line)) return null;
   if (!/event_simpleName=|ComputerName=|aid=|cid=/i.test(line)) return null;
   const eventName = line.match(/\bevent_simpleName[=:\s]+([^\s,;]+)/i)?.[1];
@@ -41846,6 +42903,7 @@ function parseCrowdStrikeFalcon(line: string): NormalizedLog | null {
 // CrowdStrike Spotlight vulnerability syslog
 //   spotlight: aid=... CVE=CVE-... severity=CRITICAL|HIGH product=... version=... status=open|closed
 function parseCrowdStrikeSpotlight(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/crowdstrike.*spotlight|spotlight.*crowdstrike|CrowdStrike.*CVE/i.test(line)) return null;
   if (!/CVE=|severity=|product=|remediationStatus=|hostInfo=/i.test(line)) return null;
   const cve = line.match(/\bCVE[=:\s]+(CVE-[\d-]+)/i)?.[1];
@@ -41870,6 +42928,7 @@ function parseCrowdStrikeSpotlight(line: string): NormalizedLog | null {
 // CrowdStrike Identity Protection (Falcon Identity) syslog
 //   falcon_identity: user=... riskScore=... alertType=BruteForce|PasswordSpray|GoldenTicket... host=...
 function parseCrowdStrikeIdentity(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/falcon.*identity|identity.*falcon|CrowdStrike.*identity|identity.*protection.*crowdstrike/i.test(line)) return null;
   if (!/riskScore=|alertType=|identity.*attack|identity.*threat/i.test(line)) return null;
   const user = line.match(/\buser[=:\s]+([^\s,;]+)/i)?.[1];
@@ -41897,6 +42956,7 @@ function parseCrowdStrikeIdentity(line: string): NormalizedLog | null {
 //   cortex_xdr: alert_id=... name=... severity=high|medium|low host_ip=... endpoint_name=...
 //   description=... action_country=... actor_process_image_name=...
 function parseCortexXDRSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cortex.*xdr|CortexXDR|xdr.*palo.*alto|Cortex XDR/i.test(line)) return null;
   if (!/alert_id=|severity=|endpoint_name=|host_ip=|actor_process/i.test(line)) return null;
   const alertId = line.match(/\balert_id[=:\s]+([^\s,;]+)/i)?.[1];
@@ -41925,6 +42985,7 @@ function parseCortexXDRSyslog(line: string): NormalizedLog | null {
 //   trellix_epo: ThreatName=... ThreatSeverity=... SystemName=... TaskName=... ThreatAction=...
 //   ProductName=... DetectedDate=...
 function parseTrellixePOEvent(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/trellix|Trellix|McAfee/i.test(line)) return null;
   if (!/ThreatName=|ThreatSeverity=|ThreatAction=|ThreatCategory=|AnalyzerName=/i.test(line)) return null;
   const threat = line.match(/\bThreatName[=:\s]+"?([^",;]+)"?/i)?.[1];
@@ -41951,6 +43012,7 @@ function parseTrellixePOEvent(line: string): NormalizedLog | null {
 // Trellix Helix / Trellix XDR alert syslog
 //   trellix_helix: rule_name=... severity=... src_ip=... dst_ip=... event_type=... action=block|allow
 function parseTrellixHelix(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/trellix.*helix|helix.*trellix|Trellix.*XDR|helix.*xdr/i.test(line)) return null;
   if (!/rule_name=|event_type=|src_ip=|dst_ip=|severity=/i.test(line)) return null;
   const ruleName = line.match(/\brule_name[=:\s]+"?([^",;]+)"?/i)?.[1];
@@ -41977,6 +43039,7 @@ function parseTrellixHelix(line: string): NormalizedLog | null {
 // Morphisec Moving Target Defense (MTD) endpoint alert syslog
 //   morphisec: alert_type=... process=... technique=... host=... severity=... status=blocked|detected
 function parseMorphisec(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/morphisec|Morphisec|MTD.*alert|moving.*target/i.test(line)) return null;
   if (!/alert_type=|technique=|process=|host=|severity=|status=/i.test(line)) return null;
   const alertType = line.match(/\balert_type[=:\s]+([^\s,;]+)/i)?.[1];
@@ -42002,6 +43065,7 @@ function parseMorphisec(line: string): NormalizedLog | null {
 // Velociraptor DFIR / Hunt endpoint syslog
 //   velociraptor: client_id=... hunt_id=... flow_id=... artifact=... timestamp=...
 function parseVelociraptor(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/velociraptor|Velociraptor/i.test(line)) return null;
   if (!/client_id=|hunt_id=|flow_id=|artifact=|ClientId=/i.test(line)) return null;
   const clientId = line.match(/\bclient_id[=:\s]+([^\s,;]+)/i)?.[1];
@@ -42027,6 +43091,7 @@ function parseVelociraptor(line: string): NormalizedLog | null {
 // Harfanglab EDR agent syslog event
 //   harfanglab: agent_id=... hostname=... rule_name=... process_name=... threat_score=...
 function parseHarfanglab(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/harfanglab|HarfangLab|harfang/i.test(line)) return null;
   if (!/agent_id=|rule_name=|threat_score=|process_name=/i.test(line)) return null;
   const ruleName = line.match(/\brule_name[=:\s]+([^\s,;]+)/i)?.[1];
@@ -42055,6 +43120,7 @@ function parseHarfanglab(line: string): NormalizedLog | null {
 // Cynet 360 autonomous breach protection syslog alert
 //   cynet: alert_type=... host=... threat_name=... status=... severity=...
 function parseCynet360(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cynet|Cynet/i.test(line)) return null;
   if (!/alert_type=|threat_name=|cynet_id=|endpoint_name=/i.test(line)) return null;
   const alertType = line.match(/\balert_type[=:\s]+([^\s,;]+)/i)?.[1];
@@ -42083,6 +43149,7 @@ function parseCynet360(line: string): NormalizedLog | null {
 // Blackpoint Cyber MDR syslog alert
 //   blackpoint: incident_id=... threat_type=... endpoint=... status=... severity=...
 function parseBlackpointCyber(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/blackpoint|Blackpoint/i.test(line)) return null;
   if (!/incident_id=|threat_type=|endpoint=|blackpoint_id=/i.test(line)) return null;
   const incidentId = line.match(/\b(?:incident_id|blackpoint_id)[=:\s]+([^\s,;]+)/i)?.[1];
@@ -42109,6 +43176,7 @@ function parseBlackpointCyber(line: string): NormalizedLog | null {
 // Check Point Harmony Endpoint (SandBlast Agent) syslog alert
 //   cp_harmony: blade=ThreatEmulation|AntiBot|AntiVirus severity=... protection_name=... host=...
 function parseCheckPointHarmony(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/harmony.*endpoint|Harmony.*Endpoint|SandBlast.*Agent|check.*point.*harmony|checkpoint.*harmony/i.test(line)) return null;
   if (!/blade=|protection_name=|confidence_level=|malware_action=/i.test(line)) return null;
   const blade = line.match(/\bblade[=:\s]+([^\s,;]+)/i)?.[1];
@@ -42137,6 +43205,7 @@ function parseCheckPointHarmony(line: string): NormalizedLog | null {
 // Sublime Security email platform syslog alert
 //   sublime: message_id=... rule=... action=... from=... to=...
 function parseSublimeSecurity(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/sublime.*security|Sublime.*Security|sublimesecurity/i.test(line)) return null;
   if (!/message_id=|rule=|from_address=|sublime_score=/i.test(line)) return null;
   const rule = line.match(/\brule[=:\s]+([^\s,;"]+)/i)?.[1];
@@ -42162,6 +43231,7 @@ function parseSublimeSecurity(line: string): NormalizedLog | null {
 // Cofense Phishing Intelligence / Triage syslog report
 //   cofense: report_id=... category=... reporter=... subject=... threat_type=...
 function parseCofense(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cofense|Cofense|PhishMe/i.test(line)) return null;
   if (!/report_id=|threat_type=|reporter=|phish_score=/i.test(line)) return null;
   const reportId = line.match(/\breport_id[=:\s]+([^\s,;]+)/i)?.[1];
@@ -42187,6 +43257,7 @@ function parseCofense(line: string): NormalizedLog | null {
 // Ironscales anti-phishing platform syslog incident
 //   ironscales: incident_id=... threat_type=... mailbox=... status=... severity=...
 function parseIronscales(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/ironscales|IRONSCALES/i.test(line)) return null;
   if (!/incident_id=|threat_type=|mailbox=|ironscales_id=/i.test(line)) return null;
   const incidentId = line.match(/\b(?:incident_id|ironscales_id)[=:\s]+([^\s,;]+)/i)?.[1];
@@ -42211,6 +43282,7 @@ function parseIronscales(line: string): NormalizedLog | null {
 // Sekoia.io XDR/SIEM intelligence center syslog alert
 //   sekoia: rule_uuid=... severity=... name=... source_ip=... intake_key=...
 function parseSekoiaIO(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/sekoia|Sekoia/i.test(line)) return null;
   if (!/rule_uuid=|intake_key=|sekoiaio|sekoia\.io/i.test(line)) return null;
   const ruleName = line.match(/\b(?:rule_name|name)[=:\s]+([^\s,;"]+)/i)?.[1];
@@ -42240,6 +43312,7 @@ function parseSekoiaIO(line: string): NormalizedLog | null {
 // GCP Cloud Armor WAF syslog (httpRequest + securityPolicy in Cloud Logging text export)
 //   GCP Cloud Armor: securityPolicy=... outcomeReason=DENY|ALLOW adaptiveProtection=...
 function parseGCPCloudArmor(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cloud.*armor|CloudArmor|securityPolicy.*DENY|securityPolicy.*ALLOW/i.test(line)) return null;
   if (!/securityPolicy=|outcomeReason=|previewAction=|enforcedEdgeSecurityPolicy/i.test(line)) return null;
   const policy = line.match(/\bsecurityPolicy[=:\s]+([^\s,;]+)/i)?.[1];
@@ -42262,6 +43335,7 @@ function parseGCPCloudArmor(line: string): NormalizedLog | null {
 // GCP Cloud Load Balancer access log (text export)
 //   GCP LB: statusCode=200 method=GET url=... latency=... remoteIp=... userAgent=...
 function parseGCPLoadBalancer(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/gcp.*loadbalanc|gcp.*lb|cloud.*load.*balanc|httpRequest.*statusCode|forwarding.*rule/i.test(line)) return null;
   if (!/statusCode=|remoteIp=|method=|urlPath=|latency=/i.test(line)) return null;
   const status = line.match(/\bstatusCode[=:\s]+(\d+)/i)?.[1];
@@ -42286,6 +43360,7 @@ function parseGCPLoadBalancer(line: string): NormalizedLog | null {
 // MongoDB audit log syslog (mongod audit log text format)
 //   mongod: atype=authenticate result=0 param={"user":"...","db":"admin","mechanism":"SCRAM-SHA-256"}
 function parseMongoDBSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/mongod|MongoDB|mongos/i.test(line)) return null;
   if (!/atype=|"atype":|authenticate|createCollection|dropDatabase|find|update|delete.*"db":/i.test(line)) return null;
   const atype = line.match(/\batype[=:\s]+"?([^"\s,;]+)"?/i)?.[1];
@@ -42310,6 +43385,7 @@ function parseMongoDBSyslog(line: string): NormalizedLog | null {
 //   mysql: [Audit] user@host querytext="..." status=0|1 timestamp=...
 //   mysqld: 2024-01-01T12:00:00Z ... [Note] [MY-011292] [Server] ... Execution of event ...
 function parseMySQLAudit(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/mysql|MySQL/i.test(line)) return null;
   if (!/\[Audit\]|\[Note\]|\[Warning\]|\[Error\]|audit_log|querytext=|CONNECT|QUERY|TABLE|FAILED CONNECTION/i.test(line)) return null;
   const user = line.match(/user[=@:\s]+([^\s@\[\],;]+)/i)?.[1];
@@ -42366,6 +43442,7 @@ function _pgCsvSplit(line: string): string[] | null {
 const _PG_CSV_SEVERITY = /^(?:DEBUG[1-5]|INFO|NOTICE|WARNING|ERROR|LOG|FATAL|PANIC)$/;
 
 function parsePostgreSQLCsvlog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(line)) return null;
   const f = _pgCsvSplit(line);
   if (!f) return null;
@@ -42402,6 +43479,7 @@ function parsePostgreSQLCsvlog(line: string): NormalizedLog | null {
 }
 
 function parsePostgreSQLAudit(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   const csv = parsePostgreSQLCsvlog(line);
   if (csv) return csv;
   if (!/postgres|PostgreSQL|psql/i.test(line) && !/AUDIT:\s+(SESSION|OBJECT|STATEMENT|RELATION)/i.test(line)) return null;
@@ -42427,6 +43505,7 @@ function parsePostgreSQLAudit(line: string): NormalizedLog | null {
 // MSSQL Server Extended Events / Audit syslog (from Windows Event Log or XEL text export)
 //   sqlserver: event_name=sql_statement_completed|login|logout statement=... username=... result=...
 function parseMSSQLExtEvents(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/sqlserver|mssql|SQLServer|SQL Server/i.test(line)) return null;
   if (!/event_name=|sql_statement_|audit_login|audit_logout|login_failed|object_permission/i.test(line)) return null;
   const eventName = line.match(/\bevent_name[=:\s]+([^\s,;]+)/i)?.[1];
@@ -42451,6 +43530,7 @@ function parseMSSQLExtEvents(line: string): NormalizedLog | null {
 // Grafana Loki structured log (LogQL push / query result text line)
 //   {job="nginx", instance="server1"} 2024-01-01T12:00:00Z level=error msg="..."
 function parseGrafanaLoki(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\{[^}]*job="[^"]*"[^}]*\}|\{[^}]*service_name="[^"]*"[^}]*\}/i.test(line)) return null;
   const labelsM = line.match(/^\{([^}]+)\}/);
   if (!labelsM) return null;
@@ -42475,6 +43555,7 @@ function parseGrafanaLoki(line: string): NormalizedLog | null {
 // OpenTelemetry trace span syslog (OTLP text export / collector log)
 //   otelcol: traceId=... spanId=... parentSpanId=... name=... status=OK|ERROR duration=...
 function parseOpenTelemetry(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/opentelemetry|otelcol|otlp|OTLP|otel\./i.test(line)) return null;
   if (!/traceId=|spanId=|trace_id|span_id|service\.name/i.test(line)) return null;
   const traceId = line.match(/\btraceId[=:\s]+([a-f0-9]{32})/i)?.[1] || line.match(/\btrace_id[=:\s]+([a-f0-9]{32})/i)?.[1];
@@ -42500,6 +43581,7 @@ function parseOpenTelemetry(line: string): NormalizedLog | null {
 //   KES: host=... event=... severity=... threat=... result=Blocked|Allowed|Cleaned
 //   KSC: Computer=... Event=... TaskName=... Description=...
 function parseKaspersky(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/kaspersky|Kaspersky|KES\d*|KSC\d*|KLMS|KATA/i.test(line)) return null;
   if (!/event=|threat=|result=|TaskName=|Computer=|malware|detection/i.test(line)) return null;
   const computer = line.match(/\bComputer[=:\s]+([^\s,;]+)/i)?.[1] || line.match(/\bhost[=:\s]+([^\s,;]+)/i)?.[1];
@@ -42525,6 +43607,7 @@ function parseKaspersky(line: string): NormalizedLog | null {
 // AWS Macie security finding syslog (CloudWatch Logs text export)
 //   AWS Macie: accountId=... region=... type=SensitiveData:S3Object/Multiple severity=HIGH bucket=...
 function parseAWSMacieSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/macie|Macie|SensitiveData.*S3|AWS.*data.*classification/i.test(line)) return null;
   if (!/accountId=|severity=|bucket=|SensitiveData|policyType|classificationJobId/i.test(line)) return null;
   const account = line.match(/\baccountId[=:\s]+([^\s,;]+)/i)?.[1];
@@ -42548,6 +43631,7 @@ function parseAWSMacieSyslog(line: string): NormalizedLog | null {
 // AWS Inspector v2 finding syslog (EventBridge / CloudWatch Logs text)
 //   AWSInspector: findingArn=... packageVulnerabilityDetails.cvss=... severity=CRITICAL|HIGH|MEDIUM
 function parseAWSInspectorSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/inspector|Inspector|aws.*inspector/i.test(line)) return null;
   if (!/findingArn=|packageVulnerabilityDetails|cvss|severity=|cve.*inspector/i.test(line)) return null;
   const severity = line.match(/\bseverity[=:\s]+(\w+)/i)?.[1];
@@ -42570,6 +43654,7 @@ function parseAWSInspectorSyslog(line: string): NormalizedLog | null {
 // AWS Network Firewall stateful/stateless rule action syslog
 //   AWSNetworkFirewall: firewall-name=... type=alert|drop src=... dst=... action=PASS|DROP|ALERT
 function parseAWSNetworkFirewallSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/aws.*network.*firewall|AWSNetworkFirewall|Network Firewall/i.test(line)) return null;
   if (!/firewall.name=|type=alert|type=drop|action=PASS|action=DROP/i.test(line)) return null;
   const srcIp = line.match(/\bsrc[=:\s]+([\d.]+)/i)?.[1] || line.match(/\bsrcaddr[=:\s]+([\d.]+)/i)?.[1];
@@ -42595,6 +43680,7 @@ function parseAWSNetworkFirewallSyslog(line: string): NormalizedLog | null {
 //   AzureKeyVault: operationName=VaultGet|SecretGet|CertificateGet resultType=Success|Failed
 //   callerIpAddress=... userId=... resourceId=...
 function parseAzureKeyVault(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/azure.*key.*vault|AzureKeyVault|vaults\/[^/]+\//i.test(line)) return null;
   if (!/operationName=|resultType=|SecretGet|CertificateGet|KeyGet|VaultGet/i.test(line)) return null;
   const operation = line.match(/\boperationName[=:\s]+([^\s,;]+)/i)?.[1];
@@ -42619,6 +43705,7 @@ function parseAzureKeyVault(line: string): NormalizedLog | null {
 // Azure Front Door WAF policy syslog
 //   AzureFrontDoor-WAF: clientIP=... requestUri=... action=Block|Detect|Allow ruleName=... ruleGroupName=...
 function parseAzureFrontDoor(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/azure.*front.*door|AzureFrontDoor|FrontDoor.*WAF/i.test(line)) return null;
   if (!/action=(Block|Detect|Allow)|clientIP=|ruleName=|trackingReference=/i.test(line)) return null;
   const srcIp = line.match(/\bclientIP[=:\s]+([\d.]+)/i)?.[1];
@@ -42642,6 +43729,7 @@ function parseAzureFrontDoor(line: string): NormalizedLog | null {
 // Cisco Firepower Management Center (FMC) event syslog
 //   FMC: Priority=<N> DeviceUUID=... EventType=... Classification=... SrcIP=... DstIP=...
 function parseCiscoFMC(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cisco.*fmc|FirepowerManagement|FMC\b/i.test(line)) return null;
   if (!/DeviceUUID=|EventType=|Classification=|Priority=|SrcIP=|DstIP=/i.test(line)) return null;
   const srcIp = line.match(/\bSrcIP[=:\s]+([\d.]+)/i)?.[1];
@@ -42669,6 +43757,7 @@ function parseCiscoFMC(line: string): NormalizedLog | null {
 //   date time x-edge-location sc-bytes c-ip cs-method cs-host cs-uri-stem sc-status
 //   cs-referer cs-ua cs-query-string x-edge-result-type x-edge-request-id
 function parseCloudFrontAccessLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (/^#/.test(line.trim())) return null;
   const parts = line.split(/\t/);
   if (parts.length < 12) return null;
@@ -42696,6 +43785,7 @@ function parseCloudFrontAccessLog(line: string): NormalizedLog | null {
 // OPNsense (FreeBSD-based open-source firewall/router) filterlog
 //   <priority>timestamp hostname filterlog[...]: rule,subrule,anchor,tracker,int,dir,proto,src,dst,sport,dport,flags
 function parseOPNsense(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/opnsense|OPNsense|filterlog/i.test(line)) return null;
   if (!/\bfilterlog\b|ruleset=|in\b.*\bout\b|\bpass\b|\bblock\b/i.test(line)) return null;
   const parts = line.split(",");
@@ -42726,6 +43816,7 @@ function parseOPNsense(line: string): NormalizedLog | null {
 // Stormshield Network Security (NETASQ) syslog
 //   id=... time=... fw=... pri=... src=... dst=... srcport=... dstport=... proto=... action=pass|block
 function parseStormshield(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/stormshield|Stormshield|NETASQ|netasq/i.test(line)) return null;
   const kv: Record<string, string> = {};
   line.replace(/(\w+)="([^"]*?)"/g, (_, k, v) => { kv[k] = v; return ""; });
@@ -42752,6 +43843,7 @@ function parseStormshield(line: string): NormalizedLog | null {
 // Tufin SecureTrack / SecureChange firewall policy management syslog
 //   Tufin: policy_name=... rule_change=... device=... user=... action=approve|deny|create|delete
 function parseTufin(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/tufin|Tufin|SecureTrack|SecureChange/i.test(line)) return null;
   if (!/policy|rule_change=|device=|change_request|ticket/i.test(line)) return null;
   const user = line.match(/\buser[=:\s]+([^\s,;]+)/i)?.[1];
@@ -42777,6 +43869,7 @@ function parseTufin(line: string): NormalizedLog | null {
 //   keystone: User <user> authenticated successfully from <ip>
 //   keystone.common.wsgi ERROR ... Unauthorized ...
 function parseOpenStackKeystone(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/keystone|Keystone/i.test(line)) return null;
   if (!/authenticated|Unauthorized|token|user_id|project_id|ERROR|WARNING|audit/i.test(line)) return null;
   const user = line.match(/\buser(?:_id)?\s*[=:]\s*([^\s,;]+)/i)?.[1] || line.match(/User\s+([^\s]+)\s+authenticated/i)?.[1];
@@ -42800,6 +43893,7 @@ function parseOpenStackKeystone(line: string): NormalizedLog | null {
 //   pve: cluster: corosync|pveproxy|pvedaemon|pvenetcommit log entries
 //   pvedaemon[pid]: user <user>@pve: authentication failure
 function parseProxmoxVE(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/proxmox|Proxmox|pveproxy|pvedaemon|pvenetcommit|pve-manager|corosync.*proxmox/i.test(line)) return null;
   if (!/authentication|task|backup|migration|create|delete|start|stop|shutdown|qemu|lxc/i.test(line)) return null;
   const user = line.match(/user\s+([^\s@]+@\w+)/i)?.[1] || line.match(/\buser[=:\s]+([^\s,;]+)/i)?.[1];
@@ -42823,6 +43917,7 @@ function parseProxmoxVE(line: string): NormalizedLog | null {
 //   hostd: Hostd: verbose ... or vpxa: VpxaHalVmPowerOpHandler ...
 //   esxi: <pid> <sev> <daemon>: <message>
 function parseVMwareESXi(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/vmware|esxi|ESXi|hostd|vpxa|vmkernel|vobd|vpxd|vmx\[/i.test(line)) return null;
   if (!/hostd|vpxa|vmkernel|vobd|vpxd|vmx\[|esxcfg|esxcli|esxi/i.test(line)) return null;
   const vm = line.match(/\bvm[:\s]+"([^"]+)"/i)?.[1] || line.match(/\bvmx[=:\s]+([^\s,;]+)/i)?.[1];
@@ -42843,6 +43938,7 @@ function parseVMwareESXi(line: string): NormalizedLog | null {
 // Microsoft Hyper-V / Windows Server virtualization event (from Windows Event Log text export)
 //   Hyper-V-Worker event id=... VirtualMachineName=... GuestOSType=... Result=...
 function parseHyperV(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/hyper.?v|Hyper-V|VMMS|VirtualMachine/i.test(line)) return null;
   if (!/VirtualMachineName=|EventID=|vmid=|GuestOS|checkpoint|snapshot|migration|start|stop|fail/i.test(line)) return null;
   const vmName = line.match(/\bVirtualMachineName[=:\s]+([^\s,;]+)/i)?.[1];
@@ -42865,6 +43961,7 @@ function parseHyperV(line: string): NormalizedLog | null {
 // Cohesity DataProtect backup/recovery platform syslog
 //   cohesity: cluster=... policy=... job_name=... status=Success|Failed|Canceled bytes_transferred=...
 function parseCohesity(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cohesity|Cohesity/i.test(line)) return null;
   if (!/job_name=|policy=|backup|recovery|cluster=|status=|protection/i.test(line)) return null;
   const cluster = line.match(/\bcluster[=:\s]+([^\s,;]+)/i)?.[1];
@@ -42891,6 +43988,7 @@ function parseCohesity(line: string): NormalizedLog | null {
 //   type=AVC msg=audit(1704067200.123:456): avc: denied { read } for pid=1234 comm="bash"
 //   path="/etc/shadow" dev="sda1" ino=12345 scontext=... tcontext=...
 function parseSELinuxAVC(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/type=AVC/i.test(line) || !/avc:\s+(denied|granted)/i.test(line)) return null;
   const action = line.match(/avc:\s+(denied|granted)/i)?.[1];
   const pid = line.match(/\bpid=(\d+)/)?.[1];
@@ -42941,6 +44039,7 @@ function parseSELinuxAVC(line: string): NormalizedLog | null {
 //   kernel: apparmor="DENIED" operation="open" profile="/usr/sbin/apache2" name="/etc/shadow"
 //   pid=1234 comm="apache2" requested_mask="r" denied_mask="r" fsuid=33 ouid=0
 function parseAppArmor(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/apparmor=/i.test(line)) return null;
   if (!/"(?:DENIED|AUDIT|ALLOWED)"/i.test(line)) return null;
   const verdict = line.match(/apparmor="(\w+)"/i)?.[1];
@@ -42964,6 +44063,7 @@ function parseAppArmor(line: string): NormalizedLog | null {
 // Microsoft Windows DNS Server debug/analytical log (text export)
 //   DNS Server log: PACKET client=<ip> query=<name> type=A result=NOERROR|NXDOMAIN|SERVFAIL
 function parseMicrosoftDNS(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bDNS\b.*\bServer\b|W-DNS|microsoft.*dns/i.test(line)) return null;
   if (!/PACKET|query=|QNAME|NXDOMAIN|SERVFAIL|NOERROR|QueryLogging/i.test(line)) return null;
   const clientIp = line.match(/client[=:\s]+([\d.]+)/i)?.[1] || line.match(/ClientIP[=:\s]+([\d.]+)/i)?.[1];
@@ -42987,6 +44087,7 @@ function parseMicrosoftDNS(line: string): NormalizedLog | null {
 //   ID,Date,Time,Description,IP Address,Host Name,MAC Address,...
 //   10,01/01/2024,12:00:00,Assign,192.168.1.100,client-pc,00-11-22-33-44-55
 function parseMicrosoftDHCP(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/dhcp.*\d+,\d{2}\/\d{2}\/\d{4}|DhcpSrv|DHCP.*Assign|DHCP.*Release|DHCP.*Deny/i.test(line)) return null;
   const parts = line.split(",");
   if (parts.length < 5) return null;
@@ -43017,6 +44118,7 @@ function parseMicrosoftDHCP(line: string): NormalizedLog | null {
 // Kandji Apple MDM platform audit / event syslog
 //   kandji: device_id=... blueprint=... event_type=... user=... compliance_status=...
 function parseKandji(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/kandji|Kandji/i.test(line)) return null;
   if (!/device_id=|blueprint=|event_type=|compliance_status=|managed_device/i.test(line)) return null;
   const deviceId = line.match(/\bdevice_id[=:\s]+([^\s,;]+)/i)?.[1];
@@ -43041,6 +44143,7 @@ function parseKandji(line: string): NormalizedLog | null {
 // Hexnode UEM (Unified Endpoint Management) syslog
 //   hexnode: device=... user=... action=lock|wipe|enroll policy=... platform=... status=...
 function parseHexnode(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/hexnode|Hexnode/i.test(line)) return null;
   if (!/action=|policy=|device=|platform=|enrollment|compliance/i.test(line)) return null;
   const device = line.match(/\bdevice[=:\s]+([^\s,;]+)/i)?.[1];
@@ -43065,6 +44168,7 @@ function parseHexnode(line: string): NormalizedLog | null {
 // FortiSIEM (Fortinet SIEM) correlation alert / incident syslog
 //   FortiSIEM: incidentId=... ruleName=... severity=... srcIp=... dstIp=... action=...
 function parseFortiSIEMAlert(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/fortisiem|FortiSIEM|FSM\d+/i.test(line)) return null;
   if (!/incidentId=|ruleName=|correlation|incident|alert/i.test(line)) return null;
   const incId = line.match(/\bincidentId[=:\s]+([^\s,;]+)/i)?.[1];
@@ -43091,6 +44195,7 @@ function parseFortiSIEMAlert(line: string): NormalizedLog | null {
 // Cisco Umbrella DNS Security / WLAN syslog
 //   umbrella: identity=... identities=... categories=... verdict=Allowed|Blocked url=... domain=...
 function parseCiscoUmbrellaDNS(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/umbrella|Umbrella/i.test(line)) return null;
   if (!/verdict=|categories=|domain=|identity=/i.test(line)) return null;
   const domain = line.match(/\bdomain[=:\s]+([^\s,;]+)/i)?.[1];
@@ -43118,6 +44223,7 @@ function parseCiscoUmbrellaDNS(line: string): NormalizedLog | null {
 //   date=2024-01-01 time=12:00:00 devname=FML device_id=... type=event subtype=smtp
 //   action=pass|block|quarantine sender=... recipient=... subject=...
 function parseFortiMail(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // FortiMail device_ids start with FE; those lines carry client_ip= /
   // disposition= instead of the 'FortiMail' keyword.
   if (!/fortimail|FortiMail|FML\d+/i.test(line)
@@ -43148,6 +44254,7 @@ function parseFortiMail(line: string): NormalizedLog | null {
 //   date=... time=... devname=... type=event subtype=submitfile|result
 //   filename=... checksum=... verdict=clean|malicious|suspicious rating=...
 function parseFortiSandbox(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/fortisandbox|FortiSandbox|FSA\d+/i.test(line)) return null;
   if (!/verdict=|checksum=|filename=|submitfile|malicious|suspicious/i.test(line)) return null;
   const kv: Record<string, string> = {};
@@ -43170,6 +44277,7 @@ function parseFortiSandbox(line: string): NormalizedLog | null {
 // FortiEDR (Fortinet endpoint detection & response) syslog
 //   FortiEDR: DeviceName=... Classification=Ransomware|Malware|... RuleName=... Action=block|log
 function parseFortiEDR(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/fortiedr|FortiEDR/i.test(line)) return null;
   if (!/Classification=|RuleName=|EventType=|Action=/i.test(line)) return null;
   const host = line.match(/\bDeviceName[=:\s]+([^\s,;]+)/i)?.[1];
@@ -43194,6 +44302,7 @@ function parseFortiEDR(line: string): NormalizedLog | null {
 // FortiAnalyzer (Fortinet log management platform) forwarded syslog
 //   FAZ-... devid=... type=traffic|event|utm subtype=... sessionid=... action=...
 function parseFortiAnalyzer(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/fortianalyzer|FortiAnalyzer|FAZ\d+/i.test(line)) return null;
   if (!/devid=|devname=|type=|subtype=/i.test(line)) return null;
   const kv: Record<string, string> = {};
@@ -43218,6 +44327,7 @@ function parseFortiAnalyzer(line: string): NormalizedLog | null {
 // Oracle Cloud Infrastructure (OCI) audit log (text/syslog format)
 //   oci: eventType=com.oraclecloud... resourceName=... compartmentName=... principalId=...
 function parseOCIAudit(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\boci\b|oraclecloud|OracleCloud|com\.oraclecloud/i.test(line)) return null;
   if (!/eventType=|compartmentName=|principalId=|resourceName=|requestId=/i.test(line)) return null;
   const event = line.match(/\beventType[=:\s]+([^\s,;]+)/i)?.[1];
@@ -43243,6 +44353,7 @@ function parseOCIAudit(line: string): NormalizedLog | null {
 // Tencent Cloud CloudAudit / CLS syslog/text event
 //   tencent: eventName=... secretId=... sourceIPAddress=... errorCode=... region=...
 function parseTencentCloud(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/tencent|Tencent|qcloud|CloudAudit|tencentyun/i.test(line)) return null;
   if (!/eventName=|secretId=|sourceIPAddress=|region=|errorCode=/i.test(line)) return null;
   const event = line.match(/\beventName[=:\s]+([^\s,;]+)/i)?.[1];
@@ -43268,6 +44379,7 @@ function parseTencentCloud(line: string): NormalizedLog | null {
 // IBM Cloud Activity Tracker (AT/LogDNA) syslog event
 //   IBM Cloud: action=... outcome=success|failure initiator.id=... requestData.resource=...
 function parseIBMCloud(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/ibm.*cloud|ibmcloud|IBM Cloud|activity.?tracker|logdna.*ibm/i.test(line)) return null;
   if (!/action=|outcome=|initiator\.|requestData\.|target\./i.test(line)) return null;
   const action = line.match(/\baction[=:\s]+([^\s,;]+)/i)?.[1];
@@ -43293,6 +44405,7 @@ function parseIBMCloud(line: string): NormalizedLog | null {
 // iboss Cloud SASE / SWG syslog
 //   iboss: src=... dst=... url=... action=Allow|Block|Bypass category=... user=... policy=...
 function parseIboss(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/iboss|iBoss/i.test(line)) return null;
   if (!/action=(Allow|Block|Bypass|Monitor)|category=|policy=/i.test(line)) return null;
   const srcIp = line.match(/\bsrc[=:\s]+([\d.]+)/i)?.[1];
@@ -51806,6 +52919,7 @@ function parsePantherSIEM(obj: any): NormalizedLog | null {
 // Prometheus alerting (text format from Alertmanager)
 //   alertmanager: alert=... state=firing|resolved labels=... annotations=...
 function parsePrometheusAlert(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/prometheus|alertmanager|Alertmanager/i.test(line)) return null;
   if (!/alert=|alertname=|state=/i.test(line)) return null;
   const alertName = line.match(/\balert(?:name)?="?([^"\s,]+)"?/i)?.[1];
@@ -51829,6 +52943,7 @@ function parsePrometheusAlert(line: string): NormalizedLog | null {
 // Tripwire Enterprise FIM syslog
 //   tripwire: ObjectName=... RuleAction=... Severity=... ElementType=...
 function parseTripwireSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/tripwire|Tripwire Enterprise/i.test(line)) return null;
   const obj = line.match(/\bObjectName="?([^"\s,]+)"?/i)?.[1] || line.match(/\bobject=([^\s,]+)/i)?.[1];
   const action = line.match(/\bRuleAction=(\S+)/i)?.[1] || line.match(/\baction=(\S+)/i)?.[1];
@@ -51850,6 +52965,7 @@ function parseTripwireSyslog(line: string): NormalizedLog | null {
 // Carbon Black Response (EDR) syslog (legacy on-prem)
 //   cb_response: type=ingress|sensor_events watchlist_hit=... process_name=... md5=...
 function parseCarbonBlackResponse(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/carbon.?black|carbonblack|cb.response|CB Response/i.test(line)) return null;
   if (/CEF:|CloudSOC/i.test(line)) return null;
   const cbType = line.match(/\btype=([^\s,]+)/i)?.[1];
@@ -51873,6 +52989,7 @@ function parseCarbonBlackResponse(line: string): NormalizedLog | null {
 // Elastic Endpoint (formerly Endgame) EDR syslog
 //   elastic_endpoint: type=alert rule=... host=... severity=...
 function parseElasticEndpoint(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/elastic.endpoint|Elastic Endpoint|endgame|Endgame/i.test(line)) return null;
   const rule = line.match(/\brule="?([^"\s,]+)"?/i)?.[1] || line.match(/\brule_name="?([^"\s,]+)"?/i)?.[1];
   const host = line.match(/\bhost(?:\.name)?=([^\s,]+)/i)?.[1];
@@ -51895,6 +53012,7 @@ function parseElasticEndpoint(line: string): NormalizedLog | null {
 // Trellix ePolicy Orchestrator (ePO) / McAfee ePO syslog
 //   TrellixEPO: ProductID=... ComputerName=... EventID=... ThreatName=...
 function parseTrellixEPO(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/McAfee.*ePolicy|Trellix.*ePO|TrellixEPO|McAfeeEPO/i.test(line)) return null;
   const eventId = line.match(/\bEventID=(\d+)/i)?.[1];
   const threat = line.match(/\bThreatName=([^\s,]+)/i)?.[1];
@@ -51919,6 +53037,7 @@ function parseTrellixEPO(line: string): NormalizedLog | null {
 // BlackBerry CylancePROTECT / Optics syslog (text)
 //   cylance: ThreatName=... SHA256=... Status=Allowed|Quarantined|Removed DeviceName=...
 function parseCylanceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cylance|Cylance|BlackBerry Protect|CylancePROTECT/i.test(line)) return null;
   const threat = line.match(/\bThreatName=([^\s,]+)/i)?.[1];
   const status = line.match(/\bStatus=([^\s,]+)/i)?.[1];
@@ -51940,6 +53059,7 @@ function parseCylanceSyslog(line: string): NormalizedLog | null {
 // Qualys VMDR vulnerability text export (syslog)
 //   qualys: IP=... QID=... CVE=... Severity=... Title=...
 function parseQualysSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/qualys|Qualys|VMDR|qualysvulnerability/i.test(line)) return null;
   const qid = line.match(/\bQID=(\d+)/i)?.[1];
   const ip = line.match(/\bIP=([0-9.]+)/)?.[1];
@@ -51963,6 +53083,7 @@ function parseQualysSyslog(line: string): NormalizedLog | null {
 // Rapid7 AppSpider / InsightAppSec web app scan syslog
 //   appsec: vulnerability=... severity=... url=... parameter=...
 function parseInsightAppSec(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/appsider|AppSpider|insightappsec|InsightAppSec/i.test(line)) return null;
   const vuln = line.match(/\bvulnerability=([^\s,]+)/i)?.[1] || line.match(/\bvuln=([^\s,]+)/i)?.[1];
   const sev = line.match(/\bseverity=([^\s,]+)/i)?.[1];
@@ -51982,6 +53103,7 @@ function parseInsightAppSec(line: string): NormalizedLog | null {
 // Burp Suite enterprise web app scan syslog
 //   burpsuite: issue_type=... severity=... confidence=... url=...
 function parseBurpSuite(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/burpsuite|BurpSuite|Burp Suite|burp\.enterprise/i.test(line)) return null;
   const issue = line.match(/\bissue_type=([^\s,]+)/i)?.[1] || line.match(/\bissue=([^\s,]+)/i)?.[1];
   const sev = line.match(/\bseverity=([^\s,]+)/i)?.[1];
@@ -52002,6 +53124,7 @@ function parseBurpSuite(line: string): NormalizedLog | null {
 // this is the TACACS accounting / device admin variant
 //   CISE_TACACS_Accounting: user=... device=... cmd=... priv-lvl=...
 function parseCiscoISETACACS(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/CISE_TACACS|ISE.*TACACS|cisco.*tacacs/i.test(line)) return null;
   const user = line.match(/\bUserName=([^\s,]+)/i)?.[1] || line.match(/\buser=([^\s,]+)/i)?.[1];
   const device = line.match(/\bDeviceIP=([0-9.]+)/i)?.[1] || line.match(/\bNAS-IP-Address=([0-9.]+)/i)?.[1];
@@ -52024,6 +53147,7 @@ function parseCiscoISETACACS(line: string): NormalizedLog | null {
 // NetBox IPAM / DCIM audit syslog
 //   netbox: action=created|updated|deleted object_type=... object=... user=...
 function parseNetBox(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/netbox|NetBox/i.test(line)) return null;
   if (!/action=|object_type=|object=/i.test(line)) return null;
   const action = line.match(/\baction=(\S+)/i)?.[1];
@@ -52047,6 +53171,7 @@ function parseNetBox(line: string): NormalizedLog | null {
 // Rapid7 Metasploit / AttackerKB syslog (pentest)
 //   metasploit: module=... target=... result=success|failure port=...
 function parseMetasploit(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/metasploit|Metasploit|msf/i.test(line)) return null;
   const module = line.match(/\bmodule=([^\s,]+)/i)?.[1] || line.match(/\buse\s+(\S+)/)?.[1];
   const target = line.match(/\btarget=([^\s,]+)/i)?.[1] || line.match(/\bRHOSTS=([^\s,]+)/i)?.[1];
@@ -52070,6 +53195,7 @@ function parseMetasploit(line: string): NormalizedLog | null {
 // Cisco Meraki syslog (non-CEF, MX/MR/MS/MV events)
 //   <PRI>1 ts fw_src flows src=... dst=... proto=... decision=allow|drop
 function parseCiscoMeraki(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/meraki|Meraki/i.test(line)) return null;
   if (!/\bflows\b|\bsecurity_event\b|\bvpn_connectivity_change\b/i.test(line)) return null;
   const src = line.match(/\bsrc=([0-9a-fA-F.:]+)/)?.[1];
@@ -52095,6 +53221,7 @@ function parseCiscoMeraki(line: string): NormalizedLog | null {
 // Ubiquiti UniFi controller syslog (text/iptables)
 //   kernel: IN=... OUT=... SRC=... DST=... PROTO=... [ACCEPT|DROP]
 function parseUniFiSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/ubiquiti|UniFi|unifi|ubnt/i.test(line) &&
       !(/\bkernel:.*\bIN=.*\bSRC=/i.test(line) && /ubnt/i.test(line))) return null;
   const src = line.match(/\bSRC=([0-9a-fA-F.:]+)/)?.[1];
@@ -52120,6 +53247,7 @@ function parseUniFiSyslog(line: string): NormalizedLog | null {
 // Azure Active Directory / Entra ID sign-in syslog
 //   AzureAD: UPN=user@domain Operation=Sign-in Status=Success|Failure IP=... AppName=...
 function parseAzureADSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/AzureAD|Azure AD|Entra ID|AAD\b/i.test(line)) return null;
   if (!/Sign-in|signin|UserLoggedIn|PasswordReset|RoleAssigned/i.test(line)) return null;
   const upn = line.match(/\bUPN=([^\s,]+)/)?.[1] || line.match(/\buser(?:PrincipalName)?=([^\s,]+)/i)?.[1];
@@ -52144,6 +53272,7 @@ function parseAzureADSyslog(line: string): NormalizedLog | null {
 // Keeper Security PAM syslog
 //   keeper: type=audit action=login|share|delete user=... ip=...
 function parseKeeperSecurity(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/keeper|Keeper Security|KeeperPAM/i.test(line)) return null;
   const action = line.match(/\baction=(\S+)/i)?.[1];
   const user = line.match(/\buser=([^\s,]+)/i)?.[1] || line.match(/\busername=([^\s,]+)/i)?.[1];
@@ -52167,6 +53296,7 @@ function parseKeeperSecurity(line: string): NormalizedLog | null {
 // ManageEngine ADAudit Plus / ADManager syslog
 //   ADAudit: EventID=... Domain=... Username=... Status=Success|Failure From=... On=...
 function parseManageEngineAD(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/ADAudit|ADManager|ManageEngine.*AD|ADAP/i.test(line)) return null;
   const eventId = line.match(/\bEventID=(\d+)/i)?.[1];
   const domain = line.match(/\bDomain=([^\s,]+)/i)?.[1];
@@ -52191,6 +53321,7 @@ function parseManageEngineAD(line: string): NormalizedLog | null {
 // BigFix / HCL BigFix endpoint management syslog
 //   BigFix: action=... site=... computer=... message=...
 function parseBigFix(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/bigfix|BigFix|HCL BigFix|BESAPI/i.test(line)) return null;
   const action = line.match(/\baction=([^\s,]+)/i)?.[1];
   const computer = line.match(/\bcomputer=([^\s,]+)/i)?.[1] || line.match(/\bdevice=([^\s,]+)/i)?.[1];
@@ -52212,6 +53343,7 @@ function parseBigFix(line: string): NormalizedLog | null {
 // Telos Automated Information Systems (AISAP) / XACTA syslog
 //   telos: control=... status=compliant|non-compliant system=... date=...
 function parseTelos(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/telos|Telos|xacta|XACTA/i.test(line)) return null;
   const control = line.match(/\bcontrol=([^\s,]+)/i)?.[1];
   const status = line.match(/\bstatus=([^\s,]+)/i)?.[1];
@@ -52232,6 +53364,7 @@ function parseTelos(line: string): NormalizedLog | null {
 // IronNet IronDefense NDR syslog
 //   ironnet: alert_name=... severity=... src_ip=... dst_ip=... confidence=...
 function parseIronNet(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/ironnet|IronNet|IronDefense/i.test(line)) return null;
   const alertName = line.match(/\balert_name=([^\s,]+)/i)?.[1] || line.match(/\balert="?([^"\n]+)"?/i)?.[1];
   const sev = line.match(/\bseverity=(\S+)/i)?.[1];
@@ -52256,6 +53389,7 @@ function parseIronNet(line: string): NormalizedLog | null {
 // Cloudflare Access / Zero Trust syslog
 //   Cloudflare Access: timestamp=... user_email=... app_domain=... action=allow|deny ...
 function parseCloudflareAccess(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cloudflare.access|Cloudflare Access|cf-access|cf_access/i.test(line)) return null;
   const user = line.match(/\buser_email=([^\s,]+)/i)?.[1] || line.match(/\bemail=([^\s,]+)/i)?.[1];
   const app = line.match(/\bapp_domain=([^\s,]+)/i)?.[1] || line.match(/\bapp=([^\s,]+)/i)?.[1];
@@ -52279,6 +53413,7 @@ function parseCloudflareAccess(line: string): NormalizedLog | null {
 // Cloudflare WAF / Firewall Events syslog
 //   cloudflare: RayID=... rule=... action=block|challenge src=... uri=...
 function parseCloudflareWAF(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cloudflare|Cloudflare/i.test(line)) return null;
   if (!/rule=|RayID=|cf-ray|waf/i.test(line)) return null;
   if (/cloudflare.access|cf-access/i.test(line)) return null;
@@ -52304,6 +53439,7 @@ function parseCloudflareWAF(line: string): NormalizedLog | null {
 // HashiCorp Boundary (zero trust network access) syslog
 //   boundary: event_type=auth.token.lookup|session.connect addr=... user_id=... target_id=...
 function parseBoundary(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bboundary\b|hashicorp.boundary/i.test(line)) return null;
   if (!/event_type=|session|target/i.test(line)) return null;
   const eventType = line.match(/\bevent_type=(\S+)/i)?.[1];
@@ -52328,6 +53464,7 @@ function parseBoundary(line: string): NormalizedLog | null {
 // AWS GuardDuty syslog-style alert (text export)
 //   guardduty: Finding: type=... severity=... accountId=... region=... resource=...
 function parseGuardDutySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/guardduty|GuardDuty|guard.duty/i.test(line)) return null;
   // v13 QA #13: real GuardDuty syslog exports come in two flavours:
   //   Structured: "guardduty: type=Recon:EC2/Portscan severity=8.0 accountId=…"
@@ -52368,6 +53505,7 @@ function parseGuardDutySyslog(line: string): NormalizedLog | null {
 // AWS Config compliance syslog
 //   aws-config: configurationItem rule=... complianceType=COMPLIANT|NON_COMPLIANT resource=...
 function parseAWSConfig(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/aws.config|AWS Config|configurationItem/i.test(line)) return null;
   const rule = line.match(/\brule=([^\s,]+)/i)?.[1];
   const compliance = line.match(/\bcomplianceType=([^\s,]+)/i)?.[1] || line.match(/\bcompliance[=:]\s*([^\s,]+)/i)?.[1];
@@ -52388,6 +53526,7 @@ function parseAWSConfig(line: string): NormalizedLog | null {
 // GCP Cloud Audit Logs syslog/structured text
 //   protoPayload: methodName=... principalEmail=... resourceName=...
 function parseGCPAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/protoPayload|GCP|google.cloud|cloudaudit/i.test(line)) return null;
   if (!/methodName=|principalEmail=|resourceName=/i.test(line)) return null;
   const method = line.match(/methodName=([^\s,]+)/)?.[1];
@@ -52412,6 +53551,7 @@ function parseGCPAuditSyslog(line: string): NormalizedLog | null {
 // Elastic Stack (Logstash / Beats) pipeline syslog
 //   logstash: [INFO] ... | elastic-agent: ... | filebeat: ...
 function parseElasticStack(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/logstash|Logstash|filebeat|Filebeat|metricbeat|elastic.agent|elasticagent/i.test(line)) return null;
   if (!/\[(INFO|WARN|ERROR|DEBUG|FATAL)\]|level=|msg=/i.test(line)) return null;
   const levelStr = line.match(/\[(INFO|WARN|ERROR|DEBUG|FATAL)\]/i)?.[1] || line.match(/\blevel=(\w+)/i)?.[1];
@@ -52431,6 +53571,7 @@ function parseElasticStack(line: string): NormalizedLog | null {
 // Graylog (GELF source identifier — text export)
 //   graylog: source=... message=... level=... facility=...
 function parseGraylogSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bgraylog\b|Graylog/i.test(line)) return null;
   if (!/message=|facility=|full_message=/i.test(line)) return null;
   const msg = line.match(/\bmessage="([^"]+)"/)?.[1] || line.match(/\bfull_message="([^"]+)"/)?.[1];
@@ -52454,6 +53595,7 @@ function parseGraylogSyslog(line: string): NormalizedLog | null {
 // Mimecast email security syslog (non-JSON)
 //   MTA accept/reject log: Mon DD HH:MM:SS mta1 mimecast[PID]: ... from=<...> to=<...> status=...
 function parseMimecastSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/mimecast|MIMECAST|MC_LOG/i.test(line)) return null;
   const from = line.match(/\bfrom=<([^>]+)>/)?.[1] || line.match(/\bsender=([^\s,]+)/i)?.[1];
   const to = line.match(/\bto=<([^>]+)>/)?.[1] || line.match(/\brecipient=([^\s,]+)/i)?.[1];
@@ -52476,6 +53618,7 @@ function parseMimecastSyslog(line: string): NormalizedLog | null {
 // Forcepoint Web / DLP syslog
 //   forcepoint: user=... category=... action=permitted|denied url=...
 function parseForcepointWeb(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/forcepoint|Forcepoint|websense|WEBSENSE/i.test(line)) return null;
   const user = line.match(/\buser=([^\s,]+)/i)?.[1];
   const url = line.match(/\burl=([^\s,]+)/i)?.[1] || line.match(/\bURI=([^\s,]+)/)?.[1];
@@ -52498,6 +53641,7 @@ function parseForcepointWeb(line: string): NormalizedLog | null {
 // Symantec Endpoint Protection (SEP) syslog
 //   Symantec Endpoint: Site: ... Server: ... Risk name: ... File: ...
 function parseSymantecSEP(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/symantec.endpoint|Symantec Endpoint|SEP\b|norton.*endpoint/i.test(line)) return null;
   const risk = line.match(/Risk name:\s*([^,\n]+)/)?.[1]?.trim();
   const file = line.match(/File:\s*([^,\n]+)/)?.[1]?.trim();
@@ -52520,6 +53664,7 @@ function parseSymantecSEP(line: string): NormalizedLog | null {
 // Trend Micro Deep Security / Apex One syslog (text/non-CEF)
 //   Plain syslog with TM_OPP, DS_ event codes
 function parseTrendMicroSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/trend.?micro|TrendMicro|Deep Security|Apex One|DS_/i.test(line)) return null;
   if (/CEF:/i.test(line)) return null;
   const eventCode = line.match(/\bDS_[A-Z_]+\b/)?.[0] || line.match(/\bTM_[A-Z_]+\b/)?.[0];
@@ -52543,6 +53688,7 @@ function parseTrendMicroSyslog(line: string): NormalizedLog | null {
 // ESET endpoint security syslog (text)
 //   ESET: Threat detected: ... / User: ... / Object: ...
 function parseESETSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\beset\b|nod32/i.test(line)) return null;
   const threat = line.match(/Threat detected:\s*([^,\n]+)/)?.[1]?.trim() || line.match(/\bthreat[=:]\s*([^\s,]+)/i)?.[1];
   const object = line.match(/Object:\s*([^,\n]+)/)?.[1]?.trim() || line.match(/\bfile[=:]\s*([^\s,]+)/i)?.[1];
@@ -52574,6 +53720,7 @@ function parseESETSyslog(line: string): NormalizedLog | null {
 // IBM QRadar SIEM syslog (native, non-LEEF events)
 //   QRadar: qid=... category=... sourceIP=... destinationIP=... username=...
 function parseQRadarSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/qradar|QRadar|IBM QRadar/i.test(line) && !/\bqid=\d+/i.test(line)) return null;
   if (/LEEF:/i.test(line)) return null;
   const qid = line.match(/\bqid=(\d+)/i)?.[1];
@@ -52600,6 +53747,7 @@ function parseQRadarSyslog(line: string): NormalizedLog | null {
 // Claroty / Dragos ICS/OT text syslog (newer format)
 //   claroty: asset=... protocol=... alert_type=... severity=...
 function parseClarotyDragosSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/claroty|Claroty|dragos|Dragos/i.test(line)) return null;
   if (!/alert|threat|anomaly|policy/i.test(line)) return null;
   const asset = line.match(/\basset[=:]\s*([^\s,]+)/i)?.[1] || line.match(/\bdevice[=:]\s*([^\s,]+)/i)?.[1];
@@ -52621,6 +53769,7 @@ function parseClarotyDragosSyslog(line: string): NormalizedLog | null {
 // Rapid7 InsightVM / Nexpose vulnerability syslog
 //   r7-insight|nexpose: scan_start|scan_end|vulnerability_found asset=... vuln=...
 function parseInsightVMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/insightvm|InsightVM|nexpose|Nexpose|rapid7.*scan/i.test(line)) return null;
   const asset = line.match(/\basset[=:]\s*([^\s,]+)/i)?.[1] || line.match(/\bhost[=:]\s*([^\s,]+)/i)?.[1];
   const vuln = line.match(/\bvuln(?:erability)?[=:]\s*"?([^"\s,]+)"?/i)?.[1];
@@ -52644,6 +53793,7 @@ function parseInsightVMSyslog(line: string): NormalizedLog | null {
 // Sophos XG / SFOS firewall syslog
 //   device="SFW" date=... log_type="Firewall" log_component="Firewall Rule" ...
 function parseSophosXG(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/device="SFW"|sophos.*xg|SFOS|SophosFirewall/i.test(line)) return null;
   const ts = line.match(/date=(\d{4}-\d{2}-\d{2})\s+time=(\d{2}:\d{2}:\d{2})/);
   const logType = line.match(/log_type="([^"]+)"/)?.[1];
@@ -52688,6 +53838,7 @@ function parseSophosXG(line: string): NormalizedLog | null {
 
 // Sophos UTM / SG syslog (id="0001" severity="warn" sys="SecureWeb" sub="http" ...)
 function parseSophosUTM(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   // Accept the classic UTM cues (id="0001" / sys="Secure...") plus the
   // Sophos Email Gateway form: a sophos-tagged syslog line with sys="Email"
   // sub="smtp" srcip="..." action="accept|reject" kv fields.
@@ -52734,6 +53885,7 @@ function parseSophosUTM(line: string): NormalizedLog | null {
 // Check Point syslog (native, non-CEF)
 //   action="Accept" src: 10.0.0.1 dst: 192.168.1.1 proto: TCP ...
 function parseCheckPointSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/check.?point|CheckPoint|SmartCenter|fw_mgmt/i.test(line) &&
       !/\baction="(?:Accept|Drop|Reject|Block)"/i.test(line)) return null;
   if (/CEF:|LEEF:/i.test(line)) return null;
@@ -52769,6 +53921,7 @@ function parseCheckPointSyslog(line: string): NormalizedLog | null {
 // Fortinet FortiProxy / FortiManager syslog
 //   devname="FortiProxy" type=traffic subtype=forward action=accept srcip=...
 function parseFortiProxy(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/FortiProxy|fortiproxy|FortiManager|fortimanager|FortiAnalyzer/i.test(line)) return null;
   const ts = line.match(/date=(\d{4}-\d{2}-\d{2})\s+time=(\d{2}:\d{2}:\d{2})/);
   const action = line.match(/\baction=(\S+)/i)?.[1];
@@ -52795,6 +53948,7 @@ function parseFortiProxy(line: string): NormalizedLog | null {
 // F5 BIG-IP ASM / WAF syslog
 //   unit_hostname=... management_ip_address=... policy_name=... violations=...
 function parseF5ASM(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/unit_hostname=.*policy_name=|ASM:|f5.*asm|bigip.*asm/i.test(line)) return null;
   const host = line.match(/\bunit_hostname=([^\s,]+)/)?.[1];
   const policy = line.match(/\bpolicy_name="?([^",\s]+)"?/i)?.[1];
@@ -52819,6 +53973,7 @@ function parseF5ASM(line: string): NormalizedLog | null {
 // ExtraHop Reveal(x) network detection (syslog/text)
 //   ExtraHop: alert_id=... type=... title=... src_addr=...
 function parseExtraHopSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/extrahop|ExtraHop|reveal.?x/i.test(line)) return null;
   const title = line.match(/\btitle="?([^"\n]+)"?/i)?.[1] || line.match(/\bdetection="?([^"\n]+)"?/i)?.[1];
   const src = line.match(/\bsrc_addr=([0-9a-fA-F.:]+)/)?.[1] || line.match(/\bsrc[=:]([0-9a-fA-F.:]+)/)?.[1];
@@ -52841,6 +53996,7 @@ function parseExtraHopSyslog(line: string): NormalizedLog | null {
 // Vectra AI network threat detection (syslog/text)
 //   vectra: threat=... certainty=... src_ip=... account=... category=...
 function parseVectraSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/vectra|Vectra|cognito.*detect/i.test(line)) return null;
   const threat = line.match(/\bthreat=(\d+)/i)?.[1];
   const certainty = line.match(/\bcertainty=(\d+)/i)?.[1];
@@ -59237,6 +60393,7 @@ function parseJSON(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseOktaB201Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("okta") && !line.includes("Okta")) return null;
   if (!line.includes("policy_id=") && !line.includes("risk_score=")) return null;
   const ts = extractTimestamp(line);
@@ -59278,6 +60435,7 @@ function parseOktaB201Json(line: string): NormalizedLog | null {
 }
 
 function parseAzureADB201Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AzureAD") && !line.includes("azure_ad")) return null;
   if (!line.includes("conditional_access=") && !line.includes("mfa_detail=")) return null;
   const ts = extractTimestamp(line);
@@ -59319,6 +60477,7 @@ function parseAzureADB201Json(line: string): NormalizedLog | null {
 }
 
 function parsePingIdentityB201Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("PingIdentity") && !line.includes("pingidentity") && !line.includes("PingOne")) return null;
   if (!line.includes("flow_id=") && !line.includes("policy_name=")) return null;
   const ts = extractTimestamp(line);
@@ -59366,6 +60525,7 @@ function parsePingIdentityB201Json(line: string): NormalizedLog | null {
 }
 
 function parseForgeRockB201Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ForgeRock") && !line.includes("openam") && !line.includes("forgerock")) return null;
   if (!line.includes("transactionId=") && !line.includes("realm=")) return null;
   const ts = extractTimestamp(line);
@@ -59407,6 +60567,7 @@ function parseForgeRockB201Json(line: string): NormalizedLog | null {
 }
 
 function parseOneLoginB201Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("OneLogin") && !line.includes("onelogin")) return null;
   if (!line.includes("risk_score=") && !line.includes("policy_id=")) return null;
   const ts = extractTimestamp(line);
@@ -59453,6 +60614,7 @@ function parseOneLoginB201Json(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseIBMQRadarB202Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("QRadar") && !line.includes("qradar")) return null;
   if (!line.includes("offense_id=") && !line.includes("flow_source=")) return null;
   const ts = extractTimestamp(line);
@@ -59495,6 +60657,7 @@ function parseIBMQRadarB202Json(line: string): NormalizedLog | null {
 }
 
 function parseSplunkB202Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Splunk") && !line.includes("splunk")) return null;
   if (!line.includes("search_id=") && !line.includes("savedsearch_name=")) return null;
   const ts = extractTimestamp(line);
@@ -59537,6 +60700,7 @@ function parseSplunkB202Json(line: string): NormalizedLog | null {
 }
 
 function parseArcSightB202Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ArcSight") && !line.includes("arcsight")) return null;
   if (!line.includes("deviceEventClassId=") && !line.includes("correlationId=")) return null;
   const ts = extractTimestamp(line);
@@ -59579,6 +60743,7 @@ function parseArcSightB202Json(line: string): NormalizedLog | null {
 }
 
 function parseLogRhythmB202Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("LogRhythm") && !line.includes("logrhythm")) return null;
   if (!line.includes("alarm_id=") && !line.includes("rule_id=")) return null;
   const ts = extractTimestamp(line);
@@ -59621,6 +60786,7 @@ function parseLogRhythmB202Json(line: string): NormalizedLog | null {
 }
 
 function parseSecuronixB202Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Securonix") && !line.includes("securonix")) return null;
   if (!line.includes("violationname=") && !line.includes("threatname=")) return null;
   const ts = extractTimestamp(line);
@@ -59668,6 +60834,7 @@ function parseSecuronixB202Json(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseZimperiumB203Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Zimperium") && !line.includes("zimperium") && !line.includes("zIPS")) return null;
   if (!line.includes("device_id=") && !line.includes("threat_vector=")) return null;
   const ts = extractTimestamp(line);
@@ -59709,6 +60876,7 @@ function parseZimperiumB203Json(line: string): NormalizedLog | null {
 }
 
 function parseLookoutMobileSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Lookout") && !line.includes("lookout")) return null;
   if (!line.includes("device_guid=") && !line.includes("protection_enabled=")) return null;
   const ts = extractTimestamp(line);
@@ -59750,6 +60918,7 @@ function parseLookoutMobileJson(line: string): NormalizedLog | null {
 }
 
 function parseMobileIronB203Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("MobileIron") && !line.includes("mobileiron")) return null;
   if (!line.includes("device_space=") && !line.includes("policy_violation=")) return null;
   const ts = extractTimestamp(line);
@@ -59791,6 +60960,7 @@ function parseMobileIronB203Json(line: string): NormalizedLog | null {
 }
 
 function parseWanderaJamfSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Wandera") && !line.includes("wandera") && !line.includes("Jamf Protect")) return null;
   if (!line.includes("threat_category=") && !line.includes("content_category=")) return null;
   const ts = extractTimestamp(line);
@@ -59833,6 +61003,7 @@ function parseWanderaJamfJson(line: string): NormalizedLog | null {
 }
 
 function parseIvantiNeuronsMDMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("IvantiNeurons") && !line.includes("ivanti_neurons") && !line.includes("Neurons MDM")) return null;
   if (!line.includes("enrollment_id=") && !line.includes("mdm_action=")) return null;
   const ts = extractTimestamp(line);
@@ -59879,6 +61050,7 @@ function parseIvantiNeuronsMDMJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseServiceNowGRCB204Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ServiceNow") && !line.includes("servicenow")) return null;
   if (!line.includes("control_id=") && !line.includes("audit_id=")) return null;
   const ts = extractTimestamp(line);
@@ -59920,6 +61092,7 @@ function parseServiceNowGRCB204Json(line: string): NormalizedLog | null {
 }
 
 function parseMetricStreamB204Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("MetricStream") && !line.includes("metricstream")) return null;
   if (!line.includes("risk_id=") && !line.includes("compliance_id=")) return null;
   const ts = extractTimestamp(line);
@@ -59961,6 +61134,7 @@ function parseMetricStreamB204Json(line: string): NormalizedLog | null {
 }
 
 function parseRSAArcherB204Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("RSAArcher") && !line.includes("rsa_archer") && !line.includes("Archer GRC")) return null;
   if (!line.includes("record_id=") && !line.includes("application_id=")) return null;
   const ts = extractTimestamp(line);
@@ -60002,6 +61176,7 @@ function parseRSAArcherB204Json(line: string): NormalizedLog | null {
 }
 
 function parseLogicGateB204Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("LogicGate") && !line.includes("logicgate")) return null;
   if (!line.includes("workflow_id=") && !line.includes("form_id=")) return null;
   const ts = extractTimestamp(line);
@@ -60043,6 +61218,7 @@ function parseLogicGateB204Json(line: string): NormalizedLog | null {
 }
 
 function parseRiskonnectSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Riskonnect") && !line.includes("riskonnect")) return null;
   if (!line.includes("claim_id=") && !line.includes("risk_event=")) return null;
   const ts = extractTimestamp(line);
@@ -60089,6 +61265,7 @@ function parseRiskonnectJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseArborDDoSB205Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Arbor") && !line.includes("NETSCOUT") && !line.includes("APS")) return null;
   if (!line.includes("alert_id=") && !line.includes("mitigation_id=")) return null;
   const ts = extractTimestamp(line);
@@ -60136,6 +61313,7 @@ function parseArborDDoSB205Json(line: string): NormalizedLog | null {
 }
 
 function parseRadwareDefenseProB205Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Radware") && !line.includes("radware") && !line.includes("DefensePro")) return null;
   if (!line.includes("attack_id=") && !line.includes("protection_name=")) return null;
   const ts = extractTimestamp(line);
@@ -60178,6 +61356,7 @@ function parseRadwareDefenseProB205Json(line: string): NormalizedLog | null {
 }
 
 function parseA10NetworksB205Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("A10") && !line.includes("Thunder") && !line.includes("ACOS")) return null;
   if (!line.includes("ddos_event=") && !line.includes("slb_event=")) return null;
   const ts = extractTimestamp(line);
@@ -60220,6 +61399,7 @@ function parseA10NetworksB205Json(line: string): NormalizedLog | null {
 }
 
 function parseF5AFMB205Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("F5") && !line.includes("BIG-IP AFM") && !line.includes("bigip_afm")) return null;
   if (!line.includes("acl_policy_id=") && !line.includes("rule_name=")) return null;
   const ts = extractTimestamp(line);
@@ -60268,6 +61448,7 @@ function parseF5AFMB205Json(line: string): NormalizedLog | null {
 }
 
 function parseImpervaWAFB205Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Imperva") && !line.includes("imperva") && !line.includes("SecureSphere")) return null;
   if (!line.includes("attack_type=") && !line.includes("violation_type=")) return null;
   const ts = extractTimestamp(line);
@@ -60312,6 +61493,7 @@ function parseImpervaWAFB205Json(line: string): NormalizedLog | null {
 // ── Batch 206: Cloud Access Security Extended — Netskope (extended), Skyhigh Security, McAfee MVISION CASB, Symantec CloudSOC, Microsoft Defender for Cloud Apps (extended) ──
 
 function parseNetskopeB206Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("netskope") && !line.includes("Netskope")) return null;
   if (!line.includes("dlp_profile=") && !line.includes("app_session_id=") && !line.includes("cci=")) return null;
   const ts = extractTimestamp(line);
@@ -60354,6 +61536,7 @@ function parseNetskopeB206Json(line: string): NormalizedLog | null {
 }
 
 function parseSkyhighSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("skyhigh") && !line.includes("Skyhigh")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -60394,6 +61577,7 @@ function parseSkyhighSecurityB206Json(line: string): NormalizedLog | null {
 }
 
 function parseMcAfeeMvisionCasbSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("mvision") && !line.includes("MVISION") && !line.includes("mcafee.*casb")) return null;
   if (!line.includes("casb_policy=") && !line.includes("cloud_app=") && !line.includes("mvision_casb")) return null;
   const ts = extractTimestamp(line);
@@ -60435,6 +61619,7 @@ function parseMcAfeeMvisionCasbJson(line: string): NormalizedLog | null {
 }
 
 function parseSymantecCloudSOCB206Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("cloudsoc") && !line.includes("CloudSOC") && !line.includes("symantec.*cloud")) return null;
   if (!line.includes("elastica") && !line.includes("cloudsoc_alert=") && !line.includes("cloud_app_risk=")) return null;
   const ts = extractTimestamp(line);
@@ -60476,6 +61661,7 @@ function parseSymantecCloudSOCB206Json(line: string): NormalizedLog | null {
 }
 
 function parseMicrosoftDefenderCloudAppsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("defender.*cloud") && !line.includes("mcas") && !line.includes("MCAS")) return null;
   if (!line.includes("policy_name=") && !line.includes("app_id=") && !line.includes("mcas_severity=")) return null;
   const ts = extractTimestamp(line);
@@ -60526,6 +61712,7 @@ function parseMicrosoftDefenderCloudAppsJson(line: string): NormalizedLog | null
 // ── Batch 207: Identity Analytics — Gurucul, Securonix UBA (extended), Exabeam (extended), Splunk UBA, Microsoft Entra ID Governance ──
 
 function parseGurucuB207Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("gurucul") && !line.includes("Gurucul")) return null;
   if (!line.includes("risk_score=") && !line.includes("behavior_id=") && !line.includes("gurucul_alert=")) return null;
   const ts = extractTimestamp(line);
@@ -60568,6 +61755,7 @@ function parseGurucuB207Json(line: string): NormalizedLog | null {
 }
 
 function parseSecuronixUbaB207Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("securonix") && !line.includes("Securonix")) return null;
   if (!line.includes("spotter") && !line.includes("threatmodel=") && !line.includes("securonix_uba")) return null;
   const ts = extractTimestamp(line);
@@ -60609,6 +61797,7 @@ function parseSecuronixUbaB207Json(line: string): NormalizedLog | null {
 }
 
 function parseExabeamB207Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("exabeam") && !line.includes("Exabeam")) return null;
   if (!line.includes("session_id=") && !line.includes("risk_reason=") && !line.includes("exabeam_smart_timeline")) return null;
   const ts = extractTimestamp(line);
@@ -60657,6 +61846,7 @@ function parseExabeamB207Json(line: string): NormalizedLog | null {
 }
 
 function parseSplunkUbaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("splunk.*uba") && !line.includes("SplunkUBA") && !line.includes("splunk_uba")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -60698,6 +61888,7 @@ function parseSplunkUbaJson(line: string): NormalizedLog | null {
 }
 
 function parseMicrosoftEntraIdGovSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("entra") && !line.includes("Entra")) return null;
   if (!line.includes("access_review=") && !line.includes("entitlement_mgmt=") && !line.includes("identity_governance")) return null;
   const ts = extractTimestamp(line);
@@ -60741,6 +61932,7 @@ function parseMicrosoftEntraIdGovJson(line: string): NormalizedLog | null {
 // ── Batch 208: Fraud Detection — TransUnion TruValidate, NICE Actimize, SAS Fraud Management, Featurespace ARIC, BioCatch ──
 
 function parseTransUnionTruValidateSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("truvalidate") && !line.includes("TruValidate") && !line.includes("transunion")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -60782,6 +61974,7 @@ function parseTransUnionTruValidateJson(line: string): NormalizedLog | null {
 }
 
 function parseNiceActimizeB208Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("actimize") && !line.includes("Actimize") && !line.includes("NICE.*fraud")) return null;
   if (!line.includes("case_id=") && !line.includes("alert_score=") && !line.includes("actimize_model=")) return null;
   const ts = extractTimestamp(line);
@@ -60823,6 +62016,7 @@ function parseNiceActimizeB208Json(line: string): NormalizedLog | null {
 }
 
 function parseSasFraudMgmtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("sas.*fraud") && !line.includes("SAS.*fraud") && !line.includes("sas_fraud")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -60863,6 +62057,7 @@ function parseSasFraudMgmtJson(line: string): NormalizedLog | null {
 }
 
 function parseFeaturespaceAricSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("featurespace") && !line.includes("Featurespace")) return null;
   if (!line.includes("aric") && !line.includes("ARIC") && !line.includes("adaptive_behavioral")) return null;
   const ts = extractTimestamp(line);
@@ -60904,6 +62099,7 @@ function parseFeaturespaceAricJson(line: string): NormalizedLog | null {
 }
 
 function parseBioCatchB208Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("biocatch") && !line.includes("BioCatch")) return null;
   if (!line.includes("behavioral_biometrics=") && !line.includes("bc_risk_score=") && !line.includes("biocatch_session=")) return null;
   const ts = extractTimestamp(line);
@@ -60947,6 +62143,7 @@ function parseBioCatchB208Json(line: string): NormalizedLog | null {
 // ── Batch 209: Industrial IoT / OT Extended — Honeywell Forge (extended), Yokogawa OpreX, ABB Ability, Emerson DeltaV, Schneider EcoStruxure (extended) ──
 
 function parseHoneywellForgeB209Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("honeywell") && !line.includes("Honeywell")) return null;
   if (!line.includes("forge") && !line.includes("Forge") && !line.includes("hf_alert=")) return null;
   const ts = extractTimestamp(line);
@@ -60988,6 +62185,7 @@ function parseHoneywellForgeB209Json(line: string): NormalizedLog | null {
 }
 
 function parseYokogawaOpreXSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("yokogawa") && !line.includes("Yokogawa")) return null;
   if (!line.includes("oprex") && !line.includes("OpreX") && !line.includes(" yokogawa_oprex")) return null;
   const ts = extractTimestamp(line);
@@ -61029,6 +62227,7 @@ function parseYokogawaOpreXJson(line: string): NormalizedLog | null {
 }
 
 function parseAbbAbilitySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("abb.*ability") && !line.includes("ABB.*Ability") && !line.includes("abb_ability")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -61069,6 +62268,7 @@ function parseAbbAbilityJson(line: string): NormalizedLog | null {
 }
 
 function parseEmersonDeltaVB209Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("emerson") && !line.includes("Emerson")) return null;
   if (!line.includes("deltav") && !line.includes("DeltaV") && !line.includes("emerson_deltav")) return null;
   if (!line.includes("controller_id=") && !line.includes("module_tag=") && !line.includes("process_alarm=")) return null;
@@ -61112,6 +62312,7 @@ function parseEmersonDeltaVB209Json(line: string): NormalizedLog | null {
 }
 
 function parseSchneiderEcoStruxureB209Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("schneider") && !line.includes("Schneider")) return null;
   if (!line.includes("ecostruxure") && !line.includes("EcoStruxure")) return null;
   if (!line.includes("power_event=") && !line.includes("building_mgmt=") && !line.includes("se_alert_id=")) return null;
@@ -61157,6 +62358,7 @@ function parseSchneiderEcoStruxureB209Json(line: string): NormalizedLog | null {
 // ── Batch 210: Container Runtime Security — Falco (extended), Aqua Runtime, Sysdig Falco, NeuVector, StackRox (extended) ──
 
 function parseFalcoB210Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("falco") && !line.includes("Falco")) return null;
   if (!line.includes("k8s_namespace=") && !line.includes("container_runtime=") && !line.includes("falco_rule_b210=")) return null;
   const ts = extractTimestamp(line);
@@ -61204,6 +62406,7 @@ function parseFalcoB210Json(line: string): NormalizedLog | null {
 }
 
 function parseAquaRuntimeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("aquasec") && !line.includes("Aqua") && !line.includes("aqua.*runtime")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -61245,6 +62448,7 @@ function parseAquaRuntimeJson(line: string): NormalizedLog | null {
 }
 
 function parseSysdigFalcoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("sysdig") && !line.includes("Sysdig")) return null;
   if (!line.includes("falco") && !line.includes("sysdig_falco")) return null;
   const ts = extractTimestamp(line);
@@ -61287,6 +62491,7 @@ function parseSysdigFalcoJson(line: string): NormalizedLog | null {
 }
 
 function parseNeuVectorB210Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("neuvector") && !line.includes("NeuVector")) return null;
   if (!line.includes("network_policy=") && !line.includes("dlp_sensor=") && !line.includes("neuvector_enforcer=")) return null;
   const ts = extractTimestamp(line);
@@ -61328,6 +62533,7 @@ function parseNeuVectorB210Json(line: string): NormalizedLog | null {
 }
 
 function parseStackRoxB210Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("stackrox") && !line.includes("StackRox") && !line.includes("rhacs")) return null;
   if (!line.includes("deployment_id=") && !line.includes("policy_id=") && !line.includes("stackrox_cluster=")) return null;
   const ts = extractTimestamp(line);
@@ -61371,6 +62577,7 @@ function parseStackRoxB210Json(line: string): NormalizedLog | null {
 // ── Batch 211: Privileged Access Workstation / PAW — BeyondTrust EPM (extended), CyberArk EPM (extended), Ivanti Application Control, Thycotic Secret Server (extended), Centrify Privilege Service (extended) ──
 
 function parseBeyondTrustEPMB211Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("BeyondTrust") && !line.includes("beyondtrust") && !line.includes("epm_agent")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -61417,6 +62624,7 @@ function parseBeyondTrustEPMB211Json(line: string): NormalizedLog | null {
 }
 
 function parseCyberArkEPMB211Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CyberArk") && !line.includes("cyberark") && !line.includes("epm_policy_id")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -61463,6 +62671,7 @@ function parseCyberArkEPMB211Json(line: string): NormalizedLog | null {
 }
 
 function parseIvantiAppControlSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Ivanti") && !line.includes("ivanti") && !line.includes("app_control_rule")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -61503,6 +62712,7 @@ function parseIvantiAppControlJson(line: string): NormalizedLog | null {
 }
 
 function parseThycoticSecretServerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Thycotic") && !line.includes("thycotic") && !line.includes("secret_server")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -61543,6 +62753,7 @@ function parseThycoticSecretServerJson(line: string): NormalizedLog | null {
 }
 
 function parseCentrifyPrivilegeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Centrify") && !line.includes("centrify") && !line.includes("privilege_service")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -61591,6 +62802,7 @@ function parseCentrifyPrivilegeJson(line: string): NormalizedLog | null {
 // ── Batch 212: Digital Risk Protection — Digital Shadows SearchLight, Recorded Future Digital Risk, ZeroFox, IntSights (Rapid7), Terbium Labs ──
 
 function parseDigitalShadowsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("DigitalShadows") && !line.includes("digital_shadows") && !line.includes("searchlight")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -61637,6 +62849,7 @@ function parseDigitalShadowsJson(line: string): NormalizedLog | null {
 }
 
 function parseRecordedFutureDigitalSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("RecordedFuture") && !line.includes("recorded_future") && !line.includes("rf_digital_risk")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -61659,7 +62872,12 @@ function parseRecordedFutureDigitalSyslog(line: string): NormalizedLog | null {
 function parseRecordedFutureDigitalJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.rf_digital_risk && !obj.risk_score && !obj.recorded_future_drp) return null;
+    // `risk_score` is a universal telemetry field, not a Recorded Future marker —
+    // it claimed a CyberArk PTA record ({vendor:"CyberArk", product:"CyberArkPTA",
+    // risk_score:95}) and filed a privileged-access alert as threat intel. Same
+    // class as the seventeen gates tightened in the previous round.
+    if (!obj.rf_digital_risk && !obj.recorded_future_drp
+        && !(obj.risk_score !== undefined && (obj.rf_id || obj.entity || obj.recorded_future || obj.drp_alert))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Recorded Future Digital Risk",
@@ -61677,6 +62895,7 @@ function parseRecordedFutureDigitalJson(line: string): NormalizedLog | null {
 }
 
 function parseZeroFoxB212Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ZeroFox") && !line.includes("zerofox") && !line.includes("zf_alert_id")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -61717,6 +62936,7 @@ function parseZeroFoxB212Json(line: string): NormalizedLog | null {
 }
 
 function parseIntSightsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("IntSights") && !line.includes("intsights") && !line.includes("rapid7_drp")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -61757,6 +62977,7 @@ function parseIntSightsJson(line: string): NormalizedLog | null {
 }
 
 function parseTerbiumLabsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Terbium") && !line.includes("terbium") && !line.includes("matchlight")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -61799,6 +63020,7 @@ function parseTerbiumLabsJson(line: string): NormalizedLog | null {
 // ── Batch 213: Asset Management / CMDB — ServiceNow CMDB (logs), Axonius, Armis (extended), Claroty (extended), Forescout eyeControl (extended) ──
 
 function parseServiceNowCMDBSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ServiceNow") && !line.includes("servicenow") && !line.includes("cmdb_ci")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -61839,6 +63061,7 @@ function parseServiceNowCMDBJson(line: string): NormalizedLog | null {
 }
 
 function parseAxoniusB213Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Axonius") && !line.includes("axonius") && !line.includes("axonius_asset_id")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -61879,6 +63102,7 @@ function parseAxoniusB213Json(line: string): NormalizedLog | null {
 }
 
 function parseArmisB213Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Armis") && !line.includes("armis") && !line.includes("armis_device_id")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -61919,6 +63143,7 @@ function parseArmisB213Json(line: string): NormalizedLog | null {
 }
 
 function parseClarotyB213Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Claroty") && !line.includes("claroty") && !line.includes("claroty_asset_id")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -61959,6 +63184,7 @@ function parseClarotyB213Json(line: string): NormalizedLog | null {
 }
 
 function parseForescoutEyeControlB213Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Forescout") && !line.includes("forescout") && !line.includes("eyecontrol")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62001,6 +63227,7 @@ function parseForescoutEyeControlB213Json(line: string): NormalizedLog | null {
 // ── Batch 214: Security Chaos Engineering — Gremlin, Chaos Monkey, Netflix Chaos Engineering, LitmusChaos, Steadybit ──
 
 function parseGremlinSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Gremlin") && !line.includes("gremlin") && !line.includes("attack_id=")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62041,6 +63268,7 @@ function parseGremlinJson(line: string): NormalizedLog | null {
 }
 
 function parseChaosMonkeySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ChaosMonkey") && !line.includes("chaos-monkey") && !line.includes("simianarmy")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62081,6 +63309,7 @@ function parseChaosMonkeyJson(line: string): NormalizedLog | null {
 }
 
 function parseNetflixChaosSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("NetflixChaos") && !line.includes("netflix_chaos") && !line.includes("chaos_experiment")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62121,6 +63350,7 @@ function parseNetflixChaosJson(line: string): NormalizedLog | null {
 }
 
 function parseLitmusChaosSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("LitmusChaos") && !line.includes("litmuschaos") && !line.includes("chaosresult=")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62161,6 +63391,7 @@ function parseLitmusChaosJson(line: string): NormalizedLog | null {
 }
 
 function parseSteadybitSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Steadybit") && !line.includes("steadybit") && !line.includes("experiment_key=")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62203,6 +63434,7 @@ function parseSteadybitJson(line: string): NormalizedLog | null {
 // ── Batch 215: Extended Endpoint — Tanium (extended), BigFix (HCL), Workspace ONE (VMware), Microsoft Intune (extended), Jamf Pro (extended) ──
 
 function parseTaniumB215Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Tanium") && !line.includes("tanium") && !line.includes("tanium_client_id")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62243,6 +63475,7 @@ function parseTaniumB215Json(line: string): NormalizedLog | null {
 }
 
 function parseBigFixB215Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("BigFix") && !line.includes("bigfix") && !line.includes("hcl_bigfix") && !line.includes("bes_client")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62283,6 +63516,7 @@ function parseBigFixB215Json(line: string): NormalizedLog | null {
 }
 
 function parseWorkspaceONEB215Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("WorkspaceONE") && !line.includes("workspace_one") && !line.includes("vmware_ws1")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62323,6 +63557,7 @@ function parseWorkspaceONEB215Json(line: string): NormalizedLog | null {
 }
 
 function parseMicrosoftIntuneB215Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Intune") && !line.includes("intune") && !line.includes("ms_intune_device_id")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62363,6 +63598,7 @@ function parseMicrosoftIntuneB215Json(line: string): NormalizedLog | null {
 }
 
 function parseJamfProB215Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Jamf") && !line.includes("jamf") && !line.includes("jamfpro_device_id")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62405,6 +63641,7 @@ function parseJamfProB215Json(line: string): NormalizedLog | null {
 // ── Batch 216: Extended Cloud Workload — Wiz, Orca Security, Lacework, Prisma Cloud, Sysdig Cloud ──
 
 function parseWizB216Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("wiz") && !line.includes("Wiz")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62445,6 +63682,7 @@ function parseWizB216Json(line: string): NormalizedLog | null {
 }
 
 function parseOrcaB216Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("orca") && !line.includes("Orca")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62485,6 +63723,7 @@ function parseOrcaB216Json(line: string): NormalizedLog | null {
 }
 
 function parseLaceworkB216Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("lacework") && !line.includes("Lacework")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62525,6 +63764,7 @@ function parseLaceworkB216Json(line: string): NormalizedLog | null {
 }
 
 function parsePrismaCloudB216Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("prismacloud") && !line.includes("PrismaCloud") && !line.includes("prisma_cloud")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62565,6 +63805,7 @@ function parsePrismaCloudB216Json(line: string): NormalizedLog | null {
 }
 
 function parseSysdigB216Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("sysdig") && !line.includes("Sysdig")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62607,6 +63848,7 @@ function parseSysdigB216Json(line: string): NormalizedLog | null {
 // ── Batch 217: Threat Intelligence Extended — VirusTotal Enterprise, Shodan Monitor, Censys, BinaryEdge, GreyNoise Intelligence ──
 
 function parseVirusTotalEnterpriseSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("virustotal") && !line.includes("VirusTotal")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62647,6 +63889,7 @@ function parseVirusTotalEnterpriseJson(line: string): NormalizedLog | null {
 }
 
 function parseShodanMonitorSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("shodan") && !line.includes("Shodan")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62687,6 +63930,7 @@ function parseShodanMonitorJson(line: string): NormalizedLog | null {
 }
 
 function parseCensysSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("censys") && !line.includes("Censys")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62727,6 +63971,7 @@ function parseCensysJson(line: string): NormalizedLog | null {
 }
 
 function parseBinaryEdgeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("binaryedge") && !line.includes("BinaryEdge")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62767,6 +64012,7 @@ function parseBinaryEdgeJson(line: string): NormalizedLog | null {
 }
 
 function parseGreyNoiseIntelligenceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("greynoise") && !line.includes("GreyNoise")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62809,6 +64055,7 @@ function parseGreyNoiseIntelligenceJson(line: string): NormalizedLog | null {
 // ── Batch 218: Extended WAF / Bot — Cloudflare WAF, AWS WAF, Akamai Kona, Fastly WAF, Signal Sciences ──
 
 function parseCloudflareWafB218Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("cloudflare") && !line.includes("Cloudflare")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62849,6 +64096,7 @@ function parseCloudflareWafB218Json(line: string): NormalizedLog | null {
 }
 
 function parseAwsWafB218Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("aws_waf") && !line.includes("AWS WAF") && !line.includes("awswaf")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62889,6 +64137,7 @@ function parseAwsWafB218Json(line: string): NormalizedLog | null {
 }
 
 function parseAkamaiKonaB218Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("akamai") && !line.includes("Akamai") && !line.includes("kona")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62929,6 +64178,7 @@ function parseAkamaiKonaB218Json(line: string): NormalizedLog | null {
 }
 
 function parseFastlyWafB218Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("fastly") && !line.includes("Fastly")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -62969,6 +64219,7 @@ function parseFastlyWafB218Json(line: string): NormalizedLog | null {
 }
 
 function parseSignalSciencesB218Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("sigsci") && !line.includes("signal_sciences") && !line.includes("SignalSciences")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63011,6 +64262,7 @@ function parseSignalSciencesB218Json(line: string): NormalizedLog | null {
 // ── Batch 219: Security Metrics / KPI — Splunk ITSI, ServiceNow SecOps, Devo, Swimlane, Rapid7 InsightOps ──
 
 function parseSplunkItsiSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("itsi") && !line.includes("ITSI") && !line.includes("splunk_itsi")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63051,6 +64303,7 @@ function parseSplunkItsiJson(line: string): NormalizedLog | null {
 }
 
 function parseServiceNowSecOpsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("servicenow") && !line.includes("ServiceNow") && !line.includes("snow_secops")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63091,6 +64344,7 @@ function parseServiceNowSecOpsJson(line: string): NormalizedLog | null {
 }
 
 function parseDevoB219Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("devo") && !line.includes("Devo")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63131,6 +64385,7 @@ function parseDevoB219Json(line: string): NormalizedLog | null {
 }
 
 function parseSwimlaneB219Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("swimlane") && !line.includes("Swimlane")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63171,6 +64426,7 @@ function parseSwimlaneB219Json(line: string): NormalizedLog | null {
 }
 
 function parseRapid7InsightOpsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("insightops") && !line.includes("InsightOps") && !line.includes("rapid7.*ops")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63213,6 +64469,7 @@ function parseRapid7InsightOpsJson(line: string): NormalizedLog | null {
 // ── Batch 220: Extended Authentication — Duo Security, RSA SecurID, HYPR, Secret Double Octopus, Beyond Identity ──
 
 function parseDuoSecurityB220Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("duo") && !line.includes("Duo")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63253,6 +64510,7 @@ function parseDuoSecurityB220Json(line: string): NormalizedLog | null {
 }
 
 function parseRsaSecurIdSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("securid") && !line.includes("SecurID") && !line.includes("rsa_securid")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63293,6 +64551,7 @@ function parseRsaSecurIdJson(line: string): NormalizedLog | null {
 }
 
 function parseHyprSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("hypr") && !line.includes("HYPR")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63333,6 +64592,7 @@ function parseHyprJson(line: string): NormalizedLog | null {
 }
 
 function parseSecretDoubleOctopusSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("octopus") && !line.includes("Octopus") && !line.includes("double_octopus")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63373,6 +64633,7 @@ function parseSecretDoubleOctopusJson(line: string): NormalizedLog | null {
 }
 
 function parseBeyondIdentitySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("beyond_identity") && !line.includes("BeyondIdentity") && !line.includes("beyondidentity")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63415,6 +64676,7 @@ function parseBeyondIdentityJson(line: string): NormalizedLog | null {
 // ── Batch 221: API Gateway Security — Kong Gateway, Apigee (extended), AWS API Gateway (extended), Azure API Management, MuleSoft Anypoint ──
 
 function parseKongB221Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("kong")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63455,6 +64717,7 @@ function parseKongB221Json(line: string): NormalizedLog | null {
 }
 
 function parseApigeeB221Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("apigee") && !line.includes("Apigee")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63495,6 +64758,7 @@ function parseApigeeB221Json(line: string): NormalizedLog | null {
 }
 
 function parseAwsApiGatewayExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("aws-apigateway") && !line.includes("AWS_API_GW")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63541,6 +64805,7 @@ function parseAwsApiGatewayExtJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureApimSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("azure-apim") && !line.includes("AzureAPIM") && !line.includes("apim")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63581,6 +64846,7 @@ function parseAzureApimJson(line: string): NormalizedLog | null {
 }
 
 function parseMuleSoftB221Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("mulesoft") && !line.includes("MuleSoft") && !line.includes("anypoint")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63623,6 +64889,7 @@ function parseMuleSoftB221Json(line: string): NormalizedLog | null {
 // ── Batch 222: Database Activity Monitoring Extended — IBM Guardium (extended), McAfee Database Security, Imperva Sonar, Trustwave DbProtect, DataSunrise ──
 
 function parseIbmGuardiumExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("guardium") && !line.includes("Guardium")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63663,6 +64930,7 @@ function parseIbmGuardiumExtJson(line: string): NormalizedLog | null {
 }
 
 function parseMcAfeeDatabaseSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("mcafee-db") && !line.includes("McAfeeDB") && !line.includes("database_security")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63703,6 +64971,7 @@ function parseMcAfeeDatabaseJson(line: string): NormalizedLog | null {
 }
 
 function parseImpervaSonarSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("imperva-sonar") && !line.includes("ImpervaSonar") && !line.includes("sonar_db")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63743,6 +65012,7 @@ function parseImpervaSonarJson(line: string): NormalizedLog | null {
 }
 
 function parseTrustwaveDbProtectSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("dbprotect") && !line.includes("DbProtect") && !line.includes("trustwave-db")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63783,6 +65053,7 @@ function parseTrustwaveDbProtectJson(line: string): NormalizedLog | null {
 }
 
 function parseDataSunriseB222Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("datasunrise") && !line.includes("DataSunrise")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63825,6 +65096,7 @@ function parseDataSunriseB222Json(line: string): NormalizedLog | null {
 // ── Batch 223: Extended Firewall — Palo Alto Networks (extended analytics), Fortinet FortiGate (extended), Check Point (extended), Cisco Firepower (extended), Juniper SRX (extended) ──
 
 function parsePaloAltoAnalyticsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("paloalto-analytics") && !line.includes("PA-ANALYTICS") && !line.includes("panw-analytics")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63865,6 +65137,7 @@ function parsePaloAltoAnalyticsJson(line: string): NormalizedLog | null {
 }
 
 function parseFortiGateExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("fortigate-ext") && !line.includes("FGT-EXT") && !line.includes("fortinet-analytics")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63905,6 +65178,7 @@ function parseFortiGateExtJson(line: string): NormalizedLog | null {
 }
 
 function parseCheckPointExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("checkpoint-ext") && !line.includes("CP-EXT") && !line.includes("checkpoint-analytics")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63945,6 +65219,7 @@ function parseCheckPointExtJson(line: string): NormalizedLog | null {
 }
 
 function parseCiscoFirepowerExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("firepower-ext") && !line.includes("FTD-EXT") && !line.includes("cisco-fmc-analytics")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -63985,6 +65260,7 @@ function parseCiscoFirepowerExtJson(line: string): NormalizedLog | null {
 }
 
 function parseJuniperSrxExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("juniper-srx-ext") && !line.includes("JSRX-EXT") && !line.includes("srx-analytics")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64027,6 +65303,7 @@ function parseJuniperSrxExtJson(line: string): NormalizedLog | null {
 // ── Batch 224: Security Orchestration Extended — Cortex XSOAR (extended), Splunk SOAR (extended), Microsoft Sentinel SOAR, IBM SOAR (Resilient) (extended), ServiceNow ITSM Security ──
 
 function parseCortexXsoarExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("xsoar-ext") && !line.includes("XSOAR_EXT") && !line.includes("cortex-xsoar-analytics")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64067,6 +65344,7 @@ function parseCortexXsoarExtJson(line: string): NormalizedLog | null {
 }
 
 function parseSplunkSoarExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("splunk-soar-ext") && !line.includes("PHANTOM-EXT") && !line.includes("soar-analytics")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64107,6 +65385,7 @@ function parseSplunkSoarExtJson(line: string): NormalizedLog | null {
 }
 
 function parseMicrosoftSentinelSoarSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("sentinel-soar") && !line.includes("SentinelSOAR") && !line.includes("ms-sentinel-playbook")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64147,6 +65426,7 @@ function parseMicrosoftSentinelSoarJson(line: string): NormalizedLog | null {
 }
 
 function parseIbmSoarExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ibm-soar-ext") && !line.includes("resilient-ext") && !line.includes("IBM-SOAR-EXT")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64187,6 +65467,7 @@ function parseIbmSoarExtJson(line: string): NormalizedLog | null {
 }
 
 function parseServiceNowItsmSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("servicenow-itsm") && !line.includes("ServiceNow-Security") && !line.includes("snow-security")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64229,6 +65510,7 @@ function parseServiceNowItsmSecurityJson(line: string): NormalizedLog | null {
 // ── Batch 225: Extended Log Collection — Elastic Beats (extended), Fluentd (extended), Logstash (extended), Vector (Datadog), OpenTelemetry Collector ──
 
 function parseElasticBeatsExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("elastic-beats-ext") && !line.includes("BEATS-EXT") && !line.includes("filebeat-analytics")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64269,6 +65551,7 @@ function parseElasticBeatsExtJson(line: string): NormalizedLog | null {
 }
 
 function parseFluentdExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("fluentd-ext") && !line.includes("FLUENTD-EXT") && !line.includes("td-agent-analytics")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64309,6 +65592,7 @@ function parseFluentdExtJson(line: string): NormalizedLog | null {
 }
 
 function parseLogstashExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("logstash-ext") && !line.includes("LOGSTASH-EXT") && !line.includes("logstash-analytics")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64349,6 +65633,7 @@ function parseLogstashExtJson(line: string): NormalizedLog | null {
 }
 
 function parseVectorDatadogSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("vector-datadog") && !line.includes("VECTOR-DD") && !line.includes("vector-dd-sink")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64389,6 +65674,7 @@ function parseVectorDatadogJson(line: string): NormalizedLog | null {
 }
 
 function parseOpenTelemetryCollectorSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("otel-collector") && !line.includes("OTEL-COLLECTOR") && !line.includes("opentelemetry")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64431,6 +65717,7 @@ function parseOpenTelemetryCollectorJson(line: string): NormalizedLog | null {
 // ── Batch 226: Extended Network Detection — Corelight (ext), ExtraHop Reveal(x) (ext), Darktrace (ext), Vectra AI (ext), IronNet CyberDefense ──
 
 function parseCorelightB226Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("corelight") && !line.includes("Corelight")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64471,6 +65758,7 @@ function parseCorelightB226Json(line: string): NormalizedLog | null {
 }
 
 function parseExtraHopB226Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("extrahop") && !line.includes("ExtraHop") && !line.includes("reveal(x)")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64511,6 +65799,7 @@ function parseExtraHopB226Json(line: string): NormalizedLog | null {
 }
 
 function parseDarktraceB226Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("darktrace") && !line.includes("Darktrace") && !line.includes("DARKTRACE")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64551,6 +65840,7 @@ function parseDarktraceB226Json(line: string): NormalizedLog | null {
 }
 
 function parseVectraB226Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("vectra") && !line.includes("Vectra") && !line.includes("cognito")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64591,6 +65881,7 @@ function parseVectraB226Json(line: string): NormalizedLog | null {
 }
 
 function parseIronNetB226Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ironnet") && !line.includes("IronNet") && !line.includes("IRONNET")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64633,6 +65924,7 @@ function parseIronNetB226Json(line: string): NormalizedLog | null {
 // ── Batch 227: Cloud Storage Security — Varonis (ext), Digital Guardian (ext), Nightfall AI (ext), Polymer DLP, Elastica (Broadcom) ──
 
 function parseVaronisB227Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("varonis") && !line.includes("Varonis")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64673,6 +65965,7 @@ function parseVaronisB227Json(line: string): NormalizedLog | null {
 }
 
 function parseDigitalGuardianB227Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("digital_guardian") && !line.includes("DigitalGuardian") && !line.includes("digital guardian")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64713,6 +66006,7 @@ function parseDigitalGuardianB227Json(line: string): NormalizedLog | null {
 }
 
 function parseNightfallB227Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("nightfall") && !line.includes("Nightfall")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64753,6 +66047,7 @@ function parseNightfallB227Json(line: string): NormalizedLog | null {
 }
 
 function parsePolymerDlpSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("polymer") && !line.includes("Polymer") && !line.includes("polymer_dlp")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64793,6 +66088,7 @@ function parsePolymerDlpJson(line: string): NormalizedLog | null {
 }
 
 function parseElasticaBroadcomSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("elastica") && !line.includes("Elastica") && !line.includes("broadcom.*casb")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64835,6 +66131,7 @@ function parseElasticaBroadcomJson(line: string): NormalizedLog | null {
 // ── Batch 228: Extended VPN / Remote Access — Cisco AnyConnect (ext), GlobalProtect (ext), Pulse Secure (ext), Fortinet SSL-VPN (ext), Citrix Gateway (ext) ──
 
 function parseCiscoAnyConnectB228Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("anyconnect") && !line.includes("AnyConnect") && !line.includes("ASA-") ) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64875,6 +66172,7 @@ function parseCiscoAnyConnectB228Json(line: string): NormalizedLog | null {
 }
 
 function parseGlobalProtectB228Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("globalprotect") && !line.includes("GlobalProtect") && !line.includes("GP-") ) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64915,6 +66213,7 @@ function parseGlobalProtectB228Json(line: string): NormalizedLog | null {
 }
 
 function parsePulseSecureB228Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("pulsesecure") && !line.includes("PulseSecure") && !line.includes("pulse_secure") && !line.includes("ivanti.*vpn")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -64955,6 +66254,7 @@ function parsePulseSecureB228Json(line: string): NormalizedLog | null {
 }
 
 function parseFortinetSslVpnSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("sslvpn") && !line.includes("ssl-vpn") && !line.includes("SSLVPN") ) return null;
   if (!line.includes("fortigate") && !line.includes("FortiGate") && !line.includes("fortinet")) return null;
   const ts = extractTimestamp(line);
@@ -64997,6 +66297,7 @@ function parseFortinetSslVpnJson(line: string): NormalizedLog | null {
 }
 
 function parseCitrixGatewayB228Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("citrix") && !line.includes("Citrix") && !line.includes("netscaler")) return null;
   if (!line.includes("gateway") && !line.includes("Gateway") && !line.includes("vpn")) return null;
   const ts = extractTimestamp(line);
@@ -65040,6 +66341,7 @@ function parseCitrixGatewayB228Json(line: string): NormalizedLog | null {
 // ── Batch 229: HR / Workforce Systems — Workday Security, SAP SuccessFactors, Oracle HCM Cloud, ADP Workforce Now, UKG Pro ──
 
 function parseWorkdaySecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("workday") && !line.includes("Workday")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -65080,6 +66382,7 @@ function parseWorkdaySecurityJson(line: string): NormalizedLog | null {
 }
 
 function parseSapSuccessFactorsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("successfactors") && !line.includes("SuccessFactors") && !line.includes("sap.*hcm")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -65120,6 +66423,7 @@ function parseSapSuccessFactorsJson(line: string): NormalizedLog | null {
 }
 
 function parseOracleHcmSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("oracle_hcm") && !line.includes("OracleHCM") && !line.includes("oracle.*hcm")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -65160,6 +66464,7 @@ function parseOracleHcmJson(line: string): NormalizedLog | null {
 }
 
 function parseAdpWorkforceNowSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("adp_workforce") && !line.includes("ADP_Workforce") && !line.includes("adp.*workforce")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -65200,6 +66505,7 @@ function parseAdpWorkforceNowJson(line: string): NormalizedLog | null {
 }
 
 function parseUkgProSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ukg_pro") && !line.includes("UKGPro") && !line.includes("ukg.*pro") && !line.includes("kronos.*workforce")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -65242,6 +66548,7 @@ function parseUkgProJson(line: string): NormalizedLog | null {
 // ── Batch 230: Extended Compliance — Qualys Policy Compliance (ext), Tenable SC (ext), Rapid7 Nexpose (ext), Tripwire IP360 (ext), Nessus Network Monitor (ext) ──
 
 function parseQualysPolicyComplianceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("qualys") && !line.includes("Qualys")) return null;
   if (!line.includes("policy") && !line.includes("compliance") && !line.includes("PC_")) return null;
   const ts = extractTimestamp(line);
@@ -65283,6 +66590,7 @@ function parseQualysPolicyComplianceJson(line: string): NormalizedLog | null {
 }
 
 function parseTenableSCB230Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("tenable") && !line.includes("Tenable") && !line.includes("SecurityCenter")) return null;
   if (!line.includes("sc_") && !line.includes("SecurityCenter") && !line.includes("tsc_")) return null;
   const ts = extractTimestamp(line);
@@ -65326,6 +66634,7 @@ function parseTenableSCB230Json(line: string): NormalizedLog | null {
 }
 
 function parseRapid7NexposeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("nexpose") && !line.includes("Nexpose") && !line.includes("rapid7.*nexpose")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -65371,6 +66680,7 @@ function parseRapid7NexposeJson(line: string): NormalizedLog | null {
 }
 
 function parseTripwireIp360Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("tripwire") && !line.includes("Tripwire")) return null;
   if (!line.includes("ip360") && !line.includes("IP360") && !line.includes("nCircle")) return null;
   const ts = extractTimestamp(line);
@@ -65412,6 +66722,7 @@ function parseTripwireIp360Json(line: string): NormalizedLog | null {
 }
 
 function parseNessusNetworkMonitorSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("nessus") && !line.includes("Nessus")) return null;
   if (!line.includes("nnm") && !line.includes("NNM") && !line.includes("network_monitor") && !line.includes("passive")) return null;
   const ts = extractTimestamp(line);
@@ -65457,6 +66768,7 @@ function parseNessusNetworkMonitorJson(line: string): NormalizedLog | null {
 // ── Batch 231: Cloud Security Posture Extended — Wiz CSPM, Orca CSPM, Tenable Cloud Security, Lacework CSPM, Prisma Cloud CSPM ──
 
 function parseWizB231Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("WizCSPM") && !line.includes("wiz_cspm") && !line.includes("wiz.io")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -65497,6 +66809,7 @@ function parseWizB231Json(line: string): NormalizedLog | null {
 }
 
 function parseOrcaB231Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("OrcaCSPM") && !line.includes("orca_cspm") && !line.includes("orca.security")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -65537,6 +66850,7 @@ function parseOrcaB231Json(line: string): NormalizedLog | null {
 }
 
 function parseTenableCloudSecSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("TenableCS") && !line.includes("tenable_cloud") && !line.includes("tenable.cs")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -65577,6 +66891,7 @@ function parseTenableCloudSecJson(line: string): NormalizedLog | null {
 }
 
 function parseLaceworkB231Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("LaceworkCSPM") && !line.includes("lacework_cspm") && !line.includes("lacework.net/cspm")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -65617,6 +66932,7 @@ function parseLaceworkB231Json(line: string): NormalizedLog | null {
 }
 
 function parsePrismaCloudB231Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("PrismaCSPM") && !line.includes("prisma_cspm") && !line.includes("prismacloud.io/cspm")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -65659,6 +66975,7 @@ function parsePrismaCloudB231Json(line: string): NormalizedLog | null {
 // ── Batch 232: Microsegmentation — Illumio ASP, Guardicore (Akamai), Cisco TetrationAnalytics, ColorTokens Xshield, Edgewise Networks ──
 
 function parseIllumioB232Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("IllumioASP") && !line.includes("illumio_asp") && !line.includes("illumio.com/asp")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -65699,6 +67016,7 @@ function parseIllumioB232Json(line: string): NormalizedLog | null {
 }
 
 function parseGuardicoreSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Guardicore") && !line.includes("guardicore") && !line.includes("GUARDICORE")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -65739,6 +67057,7 @@ function parseGuardicoreJson(line: string): NormalizedLog | null {
 }
 
 function parseCiscoTetrationSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("TetrationAnalytics") && !line.includes("tetration") && !line.includes("Tetration")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -65779,6 +67098,7 @@ function parseCiscoTetrationJson(line: string): NormalizedLog | null {
 }
 
 function parseColorTokensSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ColorTokens") && !line.includes("Xshield") && !line.includes("colortokens")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -65819,6 +67139,7 @@ function parseColorTokensJson(line: string): NormalizedLog | null {
 }
 
 function parseEdgewiseSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Edgewise") && !line.includes("edgewise") && !line.includes("EDGEWISE")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -65861,6 +67182,7 @@ function parseEdgewiseJson(line: string): NormalizedLog | null {
 // ── Batch 233: Extended Email Security — Mimecast, Proofpoint, Abnormal Security, Barracuda Email Security, Ironscales ──
 
 function parseMimecastB233Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("MimecastSEG") && !line.includes("mimecast_seg") && !line.includes("mimecast.com/seg")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -65901,6 +67223,7 @@ function parseMimecastB233Json(line: string): NormalizedLog | null {
 }
 
 function parseProofpointB233Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ProofpointESSEG") && !line.includes("proofpoint_esseg") && !line.includes("proofpoint.com/esseg")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -65941,6 +67264,7 @@ function parseProofpointB233Json(line: string): NormalizedLog | null {
 }
 
 function parseAbnormalB233Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AbnormalSec") && !line.includes("abnormal_security_ext") && !line.includes("abnormalsecurity.com/ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -65981,6 +67305,7 @@ function parseAbnormalB233Json(line: string): NormalizedLog | null {
 }
 
 function parseBarracudaB233Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("BarracudaESS") && !line.includes("barracuda_ess") && !line.includes("barracudanetworks.com/ess")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66021,6 +67346,7 @@ function parseBarracudaB233Json(line: string): NormalizedLog | null {
 }
 
 function parseIronscalesB233Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("IronscalesExt") && !line.includes("ironscales_ext") && !line.includes("ironscales.com/ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66063,6 +67389,7 @@ function parseIronscalesB233Json(line: string): NormalizedLog | null {
 // ── Batch 234: Extended Cloud Identity — Google Cloud Identity, AWS IAM, Azure Entra, Okta Workflows, JumpCloud ──
 
 function parseGoogleCloudIdentitySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("GoogleCloudIdentity") && !line.includes("cloudidentity.google") && !line.includes("google_cloud_identity")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66103,6 +67430,7 @@ function parseGoogleCloudIdentityJson(line: string): NormalizedLog | null {
 }
 
 function parseAwsIamB234Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AWSIAMExt") && !line.includes("aws_iam_ext") && !line.includes("iam.amazonaws.com/ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66143,6 +67471,7 @@ function parseAwsIamB234Json(line: string): NormalizedLog | null {
 }
 
 function parseAzureEntraB234Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AzureEntraExt") && !line.includes("azure_entra_ext") && !line.includes("entra.microsoft.com/ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66183,6 +67512,7 @@ function parseAzureEntraB234Json(line: string): NormalizedLog | null {
 }
 
 function parseOktaWorkflowsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("OktaWorkflows") && !line.includes("okta_workflows") && !line.includes("workflows.okta.com")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66223,6 +67553,7 @@ function parseOktaWorkflowsJson(line: string): NormalizedLog | null {
 }
 
 function parseJumpCloudB234Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("JumpCloudExt") && !line.includes("jumpcloud_ext") && !line.includes("jumpcloud.com/ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66265,6 +67596,7 @@ function parseJumpCloudB234Json(line: string): NormalizedLog | null {
 // ── Batch 235: Industrial Control Systems — Siemens SINEC NMS, GE Digital APM, Honeywell OneWireless, Emerson Plantweb, Yokogawa CENTUM ──
 
 function parseSiemensSinecSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SINEC") && !line.includes("sinec") && !line.includes("siemens_nms")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66305,6 +67637,7 @@ function parseSiemensSinecJson(line: string): NormalizedLog | null {
 }
 
 function parseGeDigitalApmSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("GEDigitalAPM") && !line.includes("ge_digital_apm") && !line.includes("meridium")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66345,6 +67678,7 @@ function parseGeDigitalApmJson(line: string): NormalizedLog | null {
 }
 
 function parseHoneywellOneWirelessSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("OneWireless") && !line.includes("onewireless") && !line.includes("honeywell_ow")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66385,6 +67719,7 @@ function parseHoneywellOneWirelessJson(line: string): NormalizedLog | null {
 }
 
 function parseEmersonPlantwebSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Plantweb") && !line.includes("plantweb") && !line.includes("emerson_plantweb")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66425,6 +67760,7 @@ function parseEmersonPlantwebJson(line: string): NormalizedLog | null {
 }
 
 function parseYokogawaCentumSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CENTUM") && !line.includes("centum") && !line.includes("yokogawa_centum")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66467,6 +67803,7 @@ function parseYokogawaCentumJson(line: string): NormalizedLog | null {
 // ── Batch 236: Extended Threat Hunting — Cyborg Security (ext), EclecticIQ (ext), ThreatConnect (ext), MISP (ext), OpenCTI (ext) ──
 
 function parseCyborgSecurityB236Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cyborg-security|CYBORG_SECURITY|HuntPack/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66507,6 +67844,7 @@ function parseCyborgSecurityB236Json(line: string): NormalizedLog | null {
 }
 
 function parseEclecticIqB236Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/eclecticiq|ECLECTICIQ|EIQ-Platform/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66547,6 +67885,7 @@ function parseEclecticIqB236Json(line: string): NormalizedLog | null {
 }
 
 function parseThreatConnectB236Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/threatconnect|THREATCONNECT|TC-Platform/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66587,6 +67926,7 @@ function parseThreatConnectB236Json(line: string): NormalizedLog | null {
 }
 
 function parseMispB236Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/MISP-ext|misp_extended|MISP_FEED/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66627,6 +67967,7 @@ function parseMispB236Json(line: string): NormalizedLog | null {
 }
 
 function parseOpenCtiB236Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/opencti-ext|OPENCTI_EXT|opencti_platform/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66669,6 +68010,7 @@ function parseOpenCtiB236Json(line: string): NormalizedLog | null {
 // ── Batch 237: SASE Extended — Zscaler (ext), Netskope SSE (ext), Palo Alto Prisma SASE (ext), Cato Networks (ext), Versa Networks (ext) ──
 
 function parseZscalerB237Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/zscaler-ext|ZSCALER_EXT|ZIA-Extended/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66709,6 +68051,7 @@ function parseZscalerB237Json(line: string): NormalizedLog | null {
 }
 
 function parseNetskopeB237Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/netskope-sse-ext|NETSKOPE_SSE_EXT|netskope_extended/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66749,6 +68092,7 @@ function parseNetskopeB237Json(line: string): NormalizedLog | null {
 }
 
 function parsePrismaSaseB237Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/prisma-sase-ext|PRISMA_SASE_EXT|prisma_access_extended/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66789,6 +68133,7 @@ function parsePrismaSaseB237Json(line: string): NormalizedLog | null {
 }
 
 function parseCatoNetworksB237Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cato-networks-ext|CATO_NETWORKS_EXT|cato_extended/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66829,6 +68174,7 @@ function parseCatoNetworksB237Json(line: string): NormalizedLog | null {
 }
 
 function parseVersaNetworksB237Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/versa-networks-ext|VERSA_NETWORKS_EXT|versa_extended/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66871,6 +68217,7 @@ function parseVersaNetworksB237Json(line: string): NormalizedLog | null {
 // ── Batch 238: Vulnerability Prioritization — Vulcan Cyber, NopSec, Kenna Security (Cisco), RiskSense, Brinqa ──
 
 function parseVulcanCyberB238Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/vulcan-cyber|VULCAN_CYBER|vulcan_platform/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66911,6 +68258,7 @@ function parseVulcanCyberB238Json(line: string): NormalizedLog | null {
 }
 
 function parseNopSecB238Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/nopsec|NOPSEC|nopsec_unified_vrm/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66951,6 +68299,7 @@ function parseNopSecB238Json(line: string): NormalizedLog | null {
 }
 
 function parseKennaSecurityB238Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/kenna-security|KENNA_SECURITY|cisco-vulnerability-management/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -66991,6 +68340,7 @@ function parseKennaSecurityB238Json(line: string): NormalizedLog | null {
 }
 
 function parseRiskSenseB238Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/risksense|RISKSENSE|ivanti-neurons-rba/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67031,6 +68381,7 @@ function parseRiskSenseB238Json(line: string): NormalizedLog | null {
 }
 
 function parseBrinqaB238Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/brinqa|BRINQA|brinqa_platform/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67073,6 +68424,7 @@ function parseBrinqaB238Json(line: string): NormalizedLog | null {
 // ── Batch 239: Extended IDS/IPS — Snort (ext), Suricata (ext), Cisco IDS (ext), TippingPoint (ext), Palo Alto NGFW IPS (ext) ──
 
 function parseSnortB239Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/snort-ext|SNORT_EXT|snort3_extended/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67113,6 +68465,7 @@ function parseSnortB239Json(line: string): NormalizedLog | null {
 }
 
 function parseSuricataB239Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/suricata-ext|SURICATA_EXT|suricata_extended/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67153,6 +68506,7 @@ function parseSuricataB239Json(line: string): NormalizedLog | null {
 }
 
 function parseCiscoIdsB239Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cisco-ids-ext|CISCO_IDS_EXT|cisco_ips_extended/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67193,6 +68547,7 @@ function parseCiscoIdsB239Json(line: string): NormalizedLog | null {
 }
 
 function parseTippingPointB239Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/tippingpoint-ext|TIPPINGPOINT_EXT|tippingpoint_extended/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67233,6 +68588,7 @@ function parseTippingPointB239Json(line: string): NormalizedLog | null {
 }
 
 function parsePaloAltoNgfwIpsB239Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/paloalto-ngfw-ips-ext|PALOALTO_NGFW_IPS_EXT|panw_threat_extended/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67275,6 +68631,7 @@ function parsePaloAltoNgfwIpsB239Json(line: string): NormalizedLog | null {
 // ── Batch 240: Attack Surface Management — CyCognito, RiskIQ (Microsoft), Censys ASM, Mandiant Attack Surface, BitDiscovery ──
 
 function parseCyCognitoB240Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cycognito|CYCOGNITO|cycognito_platform/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67315,6 +68672,7 @@ function parseCyCognitoB240Json(line: string): NormalizedLog | null {
 }
 
 function parseRiskIqB240Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/riskiq|RISKIQ|microsoft-defender-easm/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67355,6 +68713,7 @@ function parseRiskIqB240Json(line: string): NormalizedLog | null {
 }
 
 function parseCensysAsmB240Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/censys-asm|CENSYS_ASM|censys_attack_surface/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67395,6 +68754,7 @@ function parseCensysAsmB240Json(line: string): NormalizedLog | null {
 }
 
 function parseMandiantAttackSurfaceB240Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/mandiant-attack-surface|MANDIANT_ATTACK_SURFACE|mandiant_asm/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67435,6 +68795,7 @@ function parseMandiantAttackSurfaceB240Json(line: string): NormalizedLog | null 
 }
 
 function parseBitDiscoveryB240Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/bitdiscovery|BITDISCOVERY|bit_discovery/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67479,6 +68840,7 @@ function parseBitDiscoveryB240Json(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseCrowdStrikeFalconCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/CrowdStrike|falcon_cloud|FALCON_CLOUD|crowdstrike_cloud/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67519,6 +68881,7 @@ function parseCrowdStrikeFalconCloudJson(line: string): NormalizedLog | null {
 }
 
 function parseSentinelOneSingularityCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/SentinelOne|singularity_cloud|SINGULARITY_CLOUD|sentinelone_cloud/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67559,6 +68922,7 @@ function parseSentinelOneSingularityCloudJson(line: string): NormalizedLog | nul
 }
 
 function parseMicrosoftDefenderXdrCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/MicrosoftDefenderXDR|defender_xdr_cloud|DEFENDER_XDR_CLOUD|mdxdr_cloud/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67599,6 +68963,7 @@ function parseMicrosoftDefenderXdrCloudJson(line: string): NormalizedLog | null 
 }
 
 function parsePaloAltoCortexXdrCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/CortexXDR|cortex_xdr_cloud|CORTEX_XDR_CLOUD|paloalto_cortex_cloud/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67639,6 +69004,7 @@ function parsePaloAltoCortexXdrCloudJson(line: string): NormalizedLog | null {
 }
 
 function parseTrendMicroCloudOneWorkloadSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/TrendMicroCloudOne|cloud_one_workload|CLOUD_ONE_WORKLOAD|trendmicro_cloudone/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67683,6 +69049,7 @@ function parseTrendMicroCloudOneWorkloadJson(line: string): NormalizedLog | null
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseDevoPlatformExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/DevoPlatformExt|devo_platform_ext|DEVO_PLATFORM_EXT|devo_ext/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67723,6 +69090,7 @@ function parseDevoPlatformExtJson(line: string): NormalizedLog | null {
 }
 
 function parseSumoLogicCloudSiemExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/SumoLogicCloudSiemExt|sumo_cloud_siem_ext|SUMO_CLOUD_SIEM_EXT|sumologic_siem_ext/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67763,6 +69131,7 @@ function parseSumoLogicCloudSiemExtJson(line: string): NormalizedLog | null {
 }
 
 function parseSecuronixSnyprExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/SecuronixSnyprExt|securonix_snypr_ext|SECURONIX_SNYPR_EXT|snypr_ext/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67803,6 +69172,7 @@ function parseSecuronixSnyprExtJson(line: string): NormalizedLog | null {
 }
 
 function parseHuntersXdrSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/HuntersXDR|hunters_xdr|HUNTERS_XDR|hunters_ai/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67843,6 +69213,7 @@ function parseHuntersXdrJson(line: string): NormalizedLog | null {
 }
 
 function parsePantherLabsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/PantherLabs|panther_labs|PANTHER_LABS|panther_siem/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67887,6 +69258,7 @@ function parsePantherLabsJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseAppOmniSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/AppOmni|app_omni|APP_OMNI|appomni_sspm/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67927,6 +69299,7 @@ function parseAppOmniJson(line: string): NormalizedLog | null {
 }
 
 function parseAdaptiveShieldSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/AdaptiveShield|adaptive_shield|ADAPTIVE_SHIELD|adaptiveshield_sspm/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -67967,6 +69340,7 @@ function parseAdaptiveShieldJson(line: string): NormalizedLog | null {
 }
 
 function parseObsidianSecurityExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/ObsidianSecurityExt|obsidian_security_ext|OBSIDIAN_SECURITY_EXT|obsidian_ext/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68007,6 +69381,7 @@ function parseObsidianSecurityExtJson(line: string): NormalizedLog | null {
 }
 
 function parseValenceSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/ValenceSecurity|valence_security|VALENCE_SECURITY|valence_sspm/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68047,6 +69422,7 @@ function parseValenceSecurityJson(line: string): NormalizedLog | null {
 }
 
 function parseGripSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/GripSecurity|grip_security|GRIP_SECURITY|grip_sspm/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68091,6 +69467,7 @@ function parseGripSecurityJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseCadoSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/CadoSecurity|cado_security|CADO_SECURITY|cado_response/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68131,6 +69508,7 @@ function parseCadoSecurityJson(line: string): NormalizedLog | null {
 }
 
 function parseMagnetAxiomCyberSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/MagnetAxiomCyber|magnet_axiom_cyber|MAGNET_AXIOM_CYBER|axiom_cyber/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68171,6 +69549,7 @@ function parseMagnetAxiomCyberJson(line: string): NormalizedLog | null {
 }
 
 function parseEnCaseEDiscoverySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/EnCaseEDiscovery|encase_ediscovery|ENCASE_EDISCOVERY|encase_discovery/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68211,6 +69590,7 @@ function parseEnCaseEDiscoveryJson(line: string): NormalizedLog | null {
 }
 
 function parseAwsGuardDutyForensicsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/AwsGuardDutyForensics|guardduty_forensics|GUARDDUTY_FORENSICS|aws_guardduty_forensics/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68251,6 +69631,7 @@ function parseAwsGuardDutyForensicsJson(line: string): NormalizedLog | null {
 }
 
 function parseSumoLogicCloudSiemForensicsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/SumoLogicCloudSiemForensics|sumo_cloud_siem_forensics|SUMO_CLOUD_SIEM_FORENSICS|sumologic_siem_forensics/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68295,6 +69676,7 @@ function parseSumoLogicCloudSiemForensicsJson(line: string): NormalizedLog | nul
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSnykContainerExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/SnykContainerExt|snyk_container_ext|SNYK_CONTAINER_EXT|snyk_ext/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68335,6 +69717,7 @@ function parseSnykContainerExtJson(line: string): NormalizedLog | null {
 }
 
 function parseAquaTrivyExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/AquaTrivyExt|aqua_trivy_ext|AQUA_TRIVY_EXT|trivy_ext/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68375,6 +69758,7 @@ function parseAquaTrivyExtJson(line: string): NormalizedLog | null {
 }
 
 function parseAnchoreEnterpriseExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/AnchoreEnterpriseExt|anchore_enterprise_ext|ANCHORE_ENTERPRISE_EXT|anchore_ext/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68415,6 +69799,7 @@ function parseAnchoreEnterpriseExtJson(line: string): NormalizedLog | null {
 }
 
 function parseTwistlockPrismaExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/TwistlockPrismaExt|twistlock_prisma_ext|TWISTLOCK_PRISMA_EXT|prisma_ext/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68455,6 +69840,7 @@ function parseTwistlockPrismaExtJson(line: string): NormalizedLog | null {
 }
 
 function parseSysdigSecureExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/SysdigSecureExt|sysdig_secure_ext|SYSDIG_SECURE_EXT|sysdig_ext/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68499,6 +69885,7 @@ function parseSysdigSecureExtJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseLakeraSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("lakera")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68539,6 +69926,7 @@ function parseLakeraJson(line: string): NormalizedLog | null {
 }
 
 function parseRobustIntelligenceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("robust-intelligence") && !line.includes("robustintel")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68579,6 +69967,7 @@ function parseRobustIntelligenceJson(line: string): NormalizedLog | null {
 }
 
 function parseHiddenLayerB246Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("hiddenlayer-b246") && !line.includes("hl-mlsec")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68619,6 +70008,7 @@ function parseHiddenLayerB246Json(line: string): NormalizedLog | null {
 }
 
 function parseLassoSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("lasso-security") && !line.includes("lassosec")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68659,6 +70049,7 @@ function parseLassoSecurityJson(line: string): NormalizedLog | null {
 }
 
 function parsePromptSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("prompt-security") && !line.includes("promptsec")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68703,6 +70094,7 @@ function parsePromptSecurityJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseIBMQuantumSafeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ibm-quantum-safe") && !line.includes("ibmqsafe")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68743,6 +70135,7 @@ function parseIBMQuantumSafeJson(line: string): NormalizedLog | null {
 }
 
 function parseIDQExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("idq-ext") && !line.includes("idquantique-ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68783,6 +70176,7 @@ function parseIDQExtJson(line: string): NormalizedLog | null {
 }
 
 function parseToshibaQKDExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("toshiba-qkd-ext") && !line.includes("tosh-qkd-ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68823,6 +70217,7 @@ function parseToshibaQKDExtJson(line: string): NormalizedLog | null {
 }
 
 function parseQuintessenceLabsExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("qlabs-ext") && !line.includes("quintessencelabs-ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68863,6 +70258,7 @@ function parseQuintessenceLabsExtJson(line: string): NormalizedLog | null {
 }
 
 function parseCryptaLabsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("crypta-labs") && !line.includes("cryptalabs")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68907,6 +70303,7 @@ function parseCryptaLabsJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseChainalysisReactorExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("chainalysis-reactor-ext") && !line.includes("chainalysis-ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68947,6 +70344,7 @@ function parseChainalysisReactorExtJson(line: string): NormalizedLog | null {
 }
 
 function parseTRMLabsExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("trm-labs-ext") && !line.includes("trmlabs-ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -68987,6 +70385,7 @@ function parseTRMLabsExtJson(line: string): NormalizedLog | null {
 }
 
 function parseEllipticExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("elliptic-ext") && !line.includes("elliptic-extended")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69027,6 +70426,7 @@ function parseEllipticExtJson(line: string): NormalizedLog | null {
 }
 
 function parseCipherTraceExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ciphertrace-ext") && !line.includes("ciphertrace-extended")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69067,6 +70467,7 @@ function parseCipherTraceExtJson(line: string): NormalizedLog | null {
 }
 
 function parseCoinfirmSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("coinfirm")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69111,6 +70512,7 @@ function parseCoinfirmJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseIvantiPatchSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ivanti-patch") && !line.includes("ivantipatch")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69151,6 +70553,7 @@ function parseIvantiPatchJson(line: string): NormalizedLog | null {
 }
 
 function parseManageEnginePatchSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("manageengine-patch") && !line.includes("patchmanagerplus")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69191,6 +70594,7 @@ function parseManageEnginePatchJson(line: string): NormalizedLog | null {
 }
 
 function parseTaniumPatchExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("tanium-patch-ext") && !line.includes("tanium-patch-extended")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69231,6 +70635,7 @@ function parseTaniumPatchExtJson(line: string): NormalizedLog | null {
 }
 
 function parseWSUSSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("wsus") && !line.includes("WindowsUpdateServices")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69271,6 +70676,7 @@ function parseWSUSJson(line: string): NormalizedLog | null {
 }
 
 function parseRedHatSatelliteSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("redhat-satellite") && !line.includes("rhsatellite")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69315,6 +70721,7 @@ function parseRedHatSatelliteJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseCommvaultHyperScaleExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("commvault-hyperscale-ext") && !line.includes("cv-hs-ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69355,6 +70762,7 @@ function parseCommvaultHyperScaleExtJson(line: string): NormalizedLog | null {
 }
 
 function parseVeritasNetBackupExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("veritas-netbackup-ext") && !line.includes("nbu-ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69395,6 +70803,7 @@ function parseVeritasNetBackupExtJson(line: string): NormalizedLog | null {
 }
 
 function parseDellPowerProtectExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("dell-powerprotect-ext") && !line.includes("powerprotect-ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69435,6 +70844,7 @@ function parseDellPowerProtectExtJson(line: string): NormalizedLog | null {
 }
 
 function parseHYCUCloudNativeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("hycu-cloud-native") && !line.includes("hycu-r-cloud")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69475,6 +70885,7 @@ function parseHYCUCloudNativeJson(line: string): NormalizedLog | null {
 }
 
 function parseNAKIVOBackupSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("nakivo-backup") && !line.includes("nakivo")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69519,6 +70930,7 @@ function parseNAKIVOBackupJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseStreamSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("StreamSecurity") && !line.includes("stream-security") && !line.includes("StreamSec")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69559,6 +70971,7 @@ function parseStreamJson(line: string): NormalizedLog | null {
 }
 
 function parseMitigaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Mitiga") && !line.includes("mitiga-cdr")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69599,6 +71012,7 @@ function parseMitigaJson(line: string): NormalizedLog | null {
 }
 
 function parseSweetSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SweetSecurity") && !line.includes("sweet-security") && !line.includes("SweetSec")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69639,6 +71053,7 @@ function parseSweetJson(line: string): NormalizedLog | null {
 }
 
 function parsePermisoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Permiso") && !line.includes("permiso-security")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69679,6 +71094,7 @@ function parsePermisoJson(line: string): NormalizedLog | null {
 }
 
 function parseGemSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("GemSecurity") && !line.includes("gem-security") && !line.includes("GemCDR")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69723,6 +71139,7 @@ function parseGemJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseTenableOTB252Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("TenableOT") && !line.includes("tenable-ot") && !line.includes("Tenable.ot")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69763,6 +71180,7 @@ function parseTenableOTB252Json(line: string): NormalizedLog | null {
 }
 
 function parseDefenderIoTSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("DefenderForIoT") && !line.includes("defender-iot") && !line.includes("MDIoT")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69803,6 +71221,7 @@ function parseDefenderIoTJson(line: string): NormalizedLog | null {
 }
 
 function parseForescoutEyeInspectSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ForescoutEyeInspect") && !line.includes("eyeInspect") && !line.includes("forescout-eyeinspect")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69843,6 +71262,7 @@ function parseForescoutEyeInspectJson(line: string): NormalizedLog | null {
 }
 
 function parseDragosB252Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("DragosPlatform") && !line.includes("dragos-platform") && !line.includes("DragosICS")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69883,6 +71303,7 @@ function parseDragosB252Json(line: string): NormalizedLog | null {
 }
 
 function parseClarotyXDomeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ClarotyXDome") && !line.includes("claroty-xdome") && !line.includes("xDome")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69927,6 +71348,7 @@ function parseClarotyXDomeJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseProtectAISyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ProtectAI") && !line.includes("protect-ai")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -69967,6 +71389,7 @@ function parseProtectAIJson(line: string): NormalizedLog | null {
 }
 
 function parseCalypsoAISyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CalypsoAI") && !line.includes("calypso-ai")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70007,6 +71430,7 @@ function parseCalypsoAIJson(line: string): NormalizedLog | null {
 }
 
 function parseMLSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("MLSecurity") && !line.includes("ml-security-inc") && !line.includes("MLSecInc")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70047,6 +71471,7 @@ function parseMLSecurityJson(line: string): NormalizedLog | null {
 }
 
 function parseBlobAISyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("BlobAI") && !line.includes("blob-ai")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70087,6 +71512,7 @@ function parseBlobAIJson(line: string): NormalizedLog | null {
 }
 
 function parseAdversaAISyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AdversaAI") && !line.includes("adversa-ai")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70131,6 +71557,7 @@ function parseAdversaAIJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseVectraCognitoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("VectraCognito") && !line.includes("vectra-cognito") && !line.includes("CognitoNDR")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70171,6 +71598,7 @@ function parseVectraCognitoJson(line: string): NormalizedLog | null {
 }
 
 function parseDarktraceDetectSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("DarktraceDetect") && !line.includes("darktrace-detect")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70211,6 +71639,7 @@ function parseDarktraceDetectJson(line: string): NormalizedLog | null {
 }
 
 function parseExtraHopRevealxNDRSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ExtraHopRevealxNDR") && !line.includes("extrahop-revealx-ndr") && !line.includes("RevealxNDR")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70251,6 +71680,7 @@ function parseExtraHopRevealxNDRJson(line: string): NormalizedLog | null {
 }
 
 function parseCorelightNDRSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CorelightNDR") && !line.includes("corelight-ndr")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70291,6 +71721,7 @@ function parseCorelightNDRJson(line: string): NormalizedLog | null {
 }
 
 function parseStamusSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Stamus") && !line.includes("stamus-networks")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70335,6 +71766,7 @@ function parseStamusJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseCoalitionSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CoalitionInsurance") && !line.includes("coalition-insurance") && !line.includes("CoalitionCyber")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70375,6 +71807,7 @@ function parseCoalitionJson(line: string): NormalizedLog | null {
 }
 
 function parseAtBaySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AtBay") && !line.includes("at-bay") && !line.includes("AtBayInsurance")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70415,6 +71848,7 @@ function parseAtBayJson(line: string): NormalizedLog | null {
 }
 
 function parseResilienceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ResilienceInsurance") && !line.includes("resilience-insurance") && !line.includes("ResilienceCyber")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70455,6 +71889,7 @@ function parseResilienceJson(line: string): NormalizedLog | null {
 }
 
 function parseCorvusSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CorvusInsurance") && !line.includes("corvus-insurance") && !line.includes("CorvusCyber")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70495,6 +71930,7 @@ function parseCorvusJson(line: string): NormalizedLog | null {
 }
 
 function parseCowbellSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CowbellCyber") && !line.includes("cowbell-cyber") && !line.includes("Cowbell")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70539,6 +71975,7 @@ function parseCowbellJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSalesforceShieldSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SFDC_SHIELD")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70581,6 +72018,7 @@ function parseSalesforceShieldJson(line: string): NormalizedLog | null {
 }
 
 function parseServiceNowSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SNOW_SEC")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70623,6 +72061,7 @@ function parseServiceNowSecurityJson(line: string): NormalizedLog | null {
 }
 
 function parseWorkdayAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("WORKDAY_AUDIT")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70665,6 +72104,7 @@ function parseWorkdayAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseMicrosoftGraphAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("MSGRAPH_AUDIT")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70707,6 +72147,7 @@ function parseMicrosoftGraphAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseSlackEnterpriseAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SLACK_ENT_AUDIT")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70753,6 +72194,7 @@ function parseSlackEnterpriseAuditJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSnowflakeSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SNOWFLAKE_SEC")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70795,6 +72237,7 @@ function parseSnowflakeSecurityJson(line: string): NormalizedLog | null {
 }
 
 function parseDatabricksLakehouseSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("DATABRICKS_LAKEHOUSE")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70837,6 +72280,7 @@ function parseDatabricksLakehouseJson(line: string): NormalizedLog | null {
 }
 
 function parseAwsRedshiftAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("REDSHIFT_AUDIT")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70879,6 +72323,7 @@ function parseAwsRedshiftAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureSynapseAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SYNAPSE_AUDIT")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70921,6 +72366,7 @@ function parseAzureSynapseAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseGoogleBigQueryAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("BIGQUERY_AUDIT")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -70967,6 +72413,7 @@ function parseGoogleBigQueryAuditJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseTalonCyberSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("TALON_CYBER")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71009,6 +72456,7 @@ function parseTalonCyberJson(line: string): NormalizedLog | null {
 }
 
 function parseIslandBrowserSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ISLAND_BROWSER")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71051,6 +72499,7 @@ function parseIslandBrowserJson(line: string): NormalizedLog | null {
 }
 
 function parseSurfSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SURF_SECURITY")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71093,6 +72542,7 @@ function parseSurfSecurityJson(line: string): NormalizedLog | null {
 }
 
 function parseMenloSecurityB258Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("MENLO_SEC_EXT")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71135,6 +72585,7 @@ function parseMenloSecurityB258Json(line: string): NormalizedLog | null {
 }
 
 function parseLayerXSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("LAYERX_SEC")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71181,6 +72632,7 @@ function parseLayerXSecurityJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseTrustwaveVistaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("TRUSTWAVE_VISTA")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71223,6 +72675,7 @@ function parseTrustwaveVistaJson(line: string): NormalizedLog | null {
 }
 
 function parseTrendMicroIoTSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("TREND_IOT")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71265,6 +72718,7 @@ function parseTrendMicroIoTJson(line: string): NormalizedLog | null {
 }
 
 function parseFortinetFortiNACIoTSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("FORTINAC_IOT")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71307,6 +72761,7 @@ function parseFortinetFortiNACIoTJson(line: string): NormalizedLog | null {
 }
 
 function parseArmisCentrixSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ARMIS_CENTRIX")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71349,6 +72804,7 @@ function parseArmisCentrixJson(line: string): NormalizedLog | null {
 }
 
 function parseForescoutEyeSegmentIoTSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("FORESCOUT_EYESEGMENT_IOT")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71395,6 +72851,7 @@ function parseForescoutEyeSegmentIoTJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseAwsCloudTrailSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AWS_CLOUDTRAIL_EXT")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71437,6 +72894,7 @@ function parseAwsCloudTrailJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureActivityLogsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AZURE_ACTIVITY_EXT")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71479,6 +72937,7 @@ function parseAzureActivityLogsJson(line: string): NormalizedLog | null {
 }
 
 function parseGcpCloudAuditLogsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("GCP_AUDIT_EXT")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71521,6 +72980,7 @@ function parseGcpCloudAuditLogsJson(line: string): NormalizedLog | null {
 }
 
 function parseOracleCloudAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ORACLE_CLOUD_AUDIT")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71563,6 +73023,7 @@ function parseOracleCloudAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseIbmCloudActivityTrackerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("IBM_ACTIVITY_TRACKER")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71608,6 +73069,7 @@ function parseIbmCloudActivityTrackerJson(line: string): NormalizedLog | null {
 // Batch 261: Extended Sandboxing
 // ──────────────────────────────────────────────────────────────────────────────
 function parseJoeSandboxSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("JoeSandbox")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71648,6 +73110,7 @@ function parseJoeSandboxJson(line: string): NormalizedLog | null {
 }
 
 function parseHybridAnalysisB261Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("HybridAnalysis") && !line.includes("CrowdStrikeFalconSandbox")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71688,6 +73151,7 @@ function parseHybridAnalysisB261Json(line: string): NormalizedLog | null {
 }
 
 function parseAnyRunB261Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AnyRun") && !line.includes("Any.Run")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71728,6 +73192,7 @@ function parseAnyRunB261Json(line: string): NormalizedLog | null {
 }
 
 function parseFireEyeAXSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("FireEyeAX") && !line.includes("FE-AX")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71768,6 +73233,7 @@ function parseFireEyeAXJson(line: string): NormalizedLog | null {
 }
 
 function parseLastlineB261Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Lastline") && !line.includes("VMwareSandbox")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71811,6 +73277,7 @@ function parseLastlineB261Json(line: string): NormalizedLog | null {
 // Batch 262: Extended OT Compliance
 // ──────────────────────────────────────────────────────────────────────────────
 function parseIEC62443AuditorSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("IEC62443") && !line.includes("IEC-62443")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71851,6 +73318,7 @@ function parseIEC62443AuditorJson(line: string): NormalizedLog | null {
 }
 
 function parseNERCCIPAuditorSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("NERC-CIP") && !line.includes("NERCCIP")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71891,6 +73359,7 @@ function parseNERCCIPAuditorJson(line: string): NormalizedLog | null {
 }
 
 function parseNIS2AuditorSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("NIS2") && !line.includes("NIS-2")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71931,6 +73400,7 @@ function parseNIS2AuditorJson(line: string): NormalizedLog | null {
 }
 
 function parseISAIECConformanceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ISA-IEC") && !line.includes("ISAIEC")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -71971,6 +73441,7 @@ function parseISAIECConformanceJson(line: string): NormalizedLog | null {
 }
 
 function parseICSCERTComplianceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ICS-CERT") && !line.includes("ICSCERT")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72014,6 +73485,7 @@ function parseICSCERTComplianceJson(line: string): NormalizedLog | null {
 // Batch 263: Privileged Threat Analytics
 // ──────────────────────────────────────────────────────────────────────────────
 function parseCyberArkPTASyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CyberArkPTA") && !line.includes("CyberArk-PTA")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72054,6 +73526,7 @@ function parseCyberArkPTAJson(line: string): NormalizedLog | null {
 }
 
 function parseBeyondTrustPRASyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("BeyondTrustPRA") && !line.includes("BT-PRA")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72094,6 +73567,7 @@ function parseBeyondTrustPRAJson(line: string): NormalizedLog | null {
 }
 
 function parseCentrifyTASyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CentrifyTA") && !line.includes("Centrify-ThreatAnalytics")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72134,6 +73608,7 @@ function parseCentrifyTAJson(line: string): NormalizedLog | null {
 }
 
 function parseQuestTPAMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("QuestTPAM") && !line.includes("Quest-TPAM")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72174,6 +73649,7 @@ function parseQuestTPAMJson(line: string): NormalizedLog | null {
 }
 
 function parseWallixBastionSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("WallixBastion") && !line.includes("Wallix-Bastion")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72217,6 +73693,7 @@ function parseWallixBastionJson(line: string): NormalizedLog | null {
 // Batch 264: SOAR Orchestration Platforms
 // ──────────────────────────────────────────────────────────────────────────────
 function parseTinesB264Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Tines")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72257,6 +73734,7 @@ function parseTinesB264Json(line: string): NormalizedLog | null {
 }
 
 function parseTorqB264Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Torq") && !line.includes("HyperAutomation")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72297,6 +73775,7 @@ function parseTorqB264Json(line: string): NormalizedLog | null {
 }
 
 function parseMindflowSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Mindflow")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72337,6 +73816,7 @@ function parseMindflowJson(line: string): NormalizedLog | null {
 }
 
 function parseD3SmartSOARSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("D3SmartSOAR") && !line.includes("D3-SmartSOAR")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72377,6 +73857,7 @@ function parseD3SmartSOARJson(line: string): NormalizedLog | null {
 }
 
 function parseRapid7KomandSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Rapid7Komand") && !line.includes("Komand")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72420,6 +73901,7 @@ function parseRapid7KomandJson(line: string): NormalizedLog | null {
 // Batch 265: Extended Vulnerability Scanning
 // ──────────────────────────────────────────────────────────────────────────────
 function parseGreenboneOpenVASSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Greenbone") && !line.includes("OpenVAS")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72460,6 +73942,7 @@ function parseGreenboneOpenVASJson(line: string): NormalizedLog | null {
 }
 
 function parseTrivyVulnSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("TrivyVuln") && !line.includes("Trivy-Vuln")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72500,6 +73983,7 @@ function parseTrivyVulnJson(line: string): NormalizedLog | null {
 }
 
 function parseGrypeAnchoreSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Grype") && !line.includes("Anchore")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72540,6 +74024,7 @@ function parseGrypeAnchoreJson(line: string): NormalizedLog | null {
 }
 
 function parseAcunetixSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Acunetix")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72580,6 +74065,7 @@ function parseAcunetixJson(line: string): NormalizedLog | null {
 }
 
 function parseBurpSuiteEnterpriseSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("BurpSuiteEnterprise") && !line.includes("BurpEnterprise")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72624,6 +74110,7 @@ function parseBurpSuiteEnterpriseJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseAwsIamAccessAnalyzerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AccessAnalyzer")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72666,6 +74153,7 @@ function parseAwsIamAccessAnalyzerJson(line: string): NormalizedLog | null {
 }
 
 function parseAzurePimSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AzurePIM") && !line.includes("PrivilegedIdentityManagement")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72706,6 +74194,7 @@ function parseAzurePimJson(line: string): NormalizedLog | null {
 }
 
 function parseGcpIamRecommenderSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("iam-recommender") && !line.includes("IamRecommender")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72746,6 +74235,7 @@ function parseGcpIamRecommenderJson(line: string): NormalizedLog | null {
 }
 
 function parseOracleCloudIamSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("OCI") || !line.includes("IAM")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72788,6 +74278,7 @@ function parseOracleCloudIamJson(line: string): NormalizedLog | null {
 }
 
 function parseAkeylessVaultSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Akeyless")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72840,6 +74331,7 @@ function parseAkeylessVaultJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseGigamonB267Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Gigamon") && !line.includes("GigaVUE")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72880,6 +74372,7 @@ function parseGigamonB267Json(line: string): NormalizedLog | null {
 }
 
 function parseKeysightIxiaVisionSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("IxiaVision") && !line.includes("Keysight Vision")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72920,6 +74413,7 @@ function parseKeysightIxiaVisionJson(line: string): NormalizedLog | null {
 }
 
 function parseCubroSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Cubro")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -72960,6 +74454,7 @@ function parseCubroJson(line: string): NormalizedLog | null {
 }
 
 function parseNiagaraNetworksSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Niagara")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73000,6 +74495,7 @@ function parseNiagaraNetworksJson(line: string): NormalizedLog | null {
 }
 
 function parseNetscoutInfiniStreamNGSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("InfiniStreamNG") && !line.includes("ISNG")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73044,6 +74540,7 @@ function parseNetscoutInfiniStreamNGJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseCloudabilitySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Cloudability") && !line.includes("Apptio")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73084,6 +74581,7 @@ function parseCloudabilityJson(line: string): NormalizedLog | null {
 }
 
 function parseSpotIoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Spot.io") && !line.includes("Spotinst")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73124,6 +74622,7 @@ function parseSpotIoJson(line: string): NormalizedLog | null {
 }
 
 function parseDensifySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Densify")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73164,6 +74663,7 @@ function parseDensifyJson(line: string): NormalizedLog | null {
 }
 
 function parseProsperOpsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ProsperOps")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73204,6 +74704,7 @@ function parseProsperOpsJson(line: string): NormalizedLog | null {
 }
 
 function parseVantageSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("VantageCloudCost") && !line.includes("vantage.sh")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73248,6 +74749,7 @@ function parseVantageJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseKapeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("KAPE") && !line.includes("KrollArtifact")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73288,6 +74790,7 @@ function parseKapeJson(line: string): NormalizedLog | null {
 }
 
 function parseVelociraptorSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Velociraptor")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73328,6 +74831,7 @@ function parseVelociraptorB269Json(line: string): NormalizedLog | null {
 }
 
 function parseVolatilitySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Volatility")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73368,6 +74872,7 @@ function parseVolatilityJson(line: string): NormalizedLog | null {
 }
 
 function parsePlasoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Plaso") && !line.includes("log2timeline")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73408,6 +74913,7 @@ function parsePlasoJson(line: string): NormalizedLog | null {
 }
 
 function parseAutopsySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Autopsy") && !line.includes("SleuthKit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73452,6 +74958,7 @@ function parseAutopsyJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseIstioB270Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("istio") && !line.includes("Istio")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73492,6 +74999,7 @@ function parseIstioB270Json(line: string): NormalizedLog | null {
 }
 
 function parseLinkerdB270Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("linkerd") && !line.includes("Linkerd")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73532,6 +75040,7 @@ function parseLinkerdB270Json(line: string): NormalizedLog | null {
 }
 
 function parseConsulConnectB270Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("consul-connect") && !line.includes("ConsulConnect")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73572,6 +75081,7 @@ function parseConsulConnectB270Json(line: string): NormalizedLog | null {
 }
 
 function parseAwsAppMeshSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AppMesh") && !line.includes("aws-app-mesh")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73612,6 +75122,7 @@ function parseAwsAppMeshJson(line: string): NormalizedLog | null {
 }
 
 function parseOpenServiceMeshSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("OpenServiceMesh") && !line.includes("osm-controller")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73653,6 +75164,7 @@ function parseOpenServiceMeshJson(line: string): NormalizedLog | null {
 
 // ── Batch 271: Operational Technology Asset ─────────────────────────────────
 function parseTenableNessusOtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("NessusOT") && !line.includes("Tenable.ot") && !line.includes("Tenable OT")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73693,6 +75205,7 @@ function parseTenableNessusOtJson(line: string): NormalizedLog | null {
 }
 
 function parseClarotyCtdSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ClarotyCTD") && !line.includes("Claroty") && !line.includes("CTD")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73733,6 +75246,7 @@ function parseClarotyCtdJson(line: string): NormalizedLog | null {
 }
 
 function parseNozomiVantageSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("NozomiVantage") && !line.includes("Nozomi") && !line.includes("Vantage")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73773,6 +75287,7 @@ function parseNozomiVantageJson(line: string): NormalizedLog | null {
 }
 
 function parseDragosOtWatchSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("DragosOTWatch") && !line.includes("Dragos") && !line.includes("OT Watch")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73813,6 +75328,7 @@ function parseDragosOtWatchJson(line: string): NormalizedLog | null {
 }
 
 function parseScadaFenceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SCADAfence") && !line.includes("ScadaFence") && !line.includes("scadafence")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73854,6 +75370,7 @@ function parseScadaFenceJson(line: string): NormalizedLog | null {
 
 // ── Batch 272: Extended Memory Forensics ────────────────────────────────────
 function parseVolatility3Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Volatility3") && !line.includes("volatility3") && !line.includes("vol3")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73894,6 +75411,7 @@ function parseVolatility3Json(line: string): NormalizedLog | null {
 }
 
 function parseMemoryzeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Memoryze") && !line.includes("FireEyeMemoryze") && !line.includes("memoryze")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73934,6 +75452,7 @@ function parseMemoryzeJson(line: string): NormalizedLog | null {
 }
 
 function parseRekallSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Rekall") && !line.includes("rekall-forensic") && !line.includes("rekall")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -73974,6 +75493,7 @@ function parseRekallJson(line: string): NormalizedLog | null {
 }
 
 function parseMemProComaeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Comae") && !line.includes("MemProComae") && !line.includes("MagnetComae")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74014,6 +75534,7 @@ function parseMemProComaeJson(line: string): NormalizedLog | null {
 }
 
 function parseVolDiffSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("VolDiff") && !line.includes("voldiff") && !line.includes("vol-diff")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74055,6 +75576,7 @@ function parseVolDiffJson(line: string): NormalizedLog | null {
 
 // ── Batch 273: Distributed Tracing Security ─────────────────────────────────
 function parseJaegerTracingSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Jaeger") && !line.includes("jaeger-agent") && !line.includes("jaeger-collector")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74095,6 +75617,7 @@ function parseJaegerTracingJson(line: string): NormalizedLog | null {
 }
 
 function parseZipkinSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Zipkin") && !line.includes("zipkin-server") && !line.includes("zipkin")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74135,6 +75658,7 @@ function parseZipkinJson(line: string): NormalizedLog | null {
 }
 
 function parseAwsXRaySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AWS X-Ray") && !line.includes("AWSXRay") && !line.includes("xray-daemon")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74175,6 +75699,7 @@ function parseAwsXRayJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureAppInsightsTracingSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AppInsightsTracing") && !line.includes("ApplicationInsights") && !line.includes("AppInsights")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74215,6 +75740,7 @@ function parseAzureAppInsightsTracingJson(line: string): NormalizedLog | null {
 }
 
 function parseLightstepSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Lightstep") && !line.includes("ServiceNowLightstep") && !line.includes("lightstep")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74256,6 +75782,7 @@ function parseLightstepJson(line: string): NormalizedLog | null {
 
 // ── Batch 274: Extended IoT Device Management ───────────────────────────────
 function parseAzureIotHubSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AzureIoTHubSecurity") && !line.includes("IoTHubSecurity") && !line.includes("AzureIoTHub")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74296,6 +75823,7 @@ function parseAzureIotHubSecurityJson(line: string): NormalizedLog | null {
 }
 
 function parseAwsIotDeviceDefenderSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("IoTDeviceDefender") && !line.includes("AwsIotDeviceDefender") && !line.includes("AWS IoT Defender")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74336,6 +75864,7 @@ function parseAwsIotDeviceDefenderJson(line: string): NormalizedLog | null {
 }
 
 function parseGcpIotCoreSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("GcpIotCore") && !line.includes("CloudIoTCore") && !line.includes("GCP IoT Core")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74376,6 +75905,7 @@ function parseGcpIotCoreJson(line: string): NormalizedLog | null {
 }
 
 function parseCiscoKineticIotSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CiscoKinetic") && !line.includes("KineticIoT") && !line.includes("cisco-kinetic")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74416,6 +75946,7 @@ function parseCiscoKineticIotJson(line: string): NormalizedLog | null {
 }
 
 function parseIbmWatsonIotSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("WatsonIoT") && !line.includes("IbmWatsonIoT") && !line.includes("IBM Watson IoT")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74457,6 +75988,7 @@ function parseIbmWatsonIotJson(line: string): NormalizedLog | null {
 
 // ── Batch 275: Cloud Backup Security ────────────────────────────────────────
 function parseAwsBackupSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AWSBackup") && !line.includes("AwsBackup") && !line.includes("aws-backup")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74497,6 +76029,7 @@ function parseAwsBackupJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureBackupSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AzureBackup") && !line.includes("Azure Backup") && !line.includes("RecoveryServices")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74537,6 +76070,7 @@ function parseAzureBackupJson(line: string): NormalizedLog | null {
 }
 
 function parseGcpBackupDrSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("GcpBackupDr") && !line.includes("GCP Backup and DR") && !line.includes("BackupDR")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74577,6 +76111,7 @@ function parseGcpBackupDrJson(line: string): NormalizedLog | null {
 }
 
 function parseVeeamForAwsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("VeeamForAWS") && !line.includes("Veeam for AWS") && !line.includes("VeeamAWS")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74617,6 +76152,7 @@ function parseVeeamForAwsJson(line: string): NormalizedLog | null {
 }
 
 function parseDruvaCloudRangerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("DruvaCloudRanger") && !line.includes("CloudRanger") && !line.includes("Druva")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74659,6 +76195,7 @@ function parseDruvaCloudRangerJson(line: string): NormalizedLog | null {
 // ── Batch 276 — Extended Microsegmentation ──────────────────────────────────────
 
 function parseGuardicoreB276Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/guardicore|GUARDICORE|akamai-guardicore/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74701,6 +76238,7 @@ function parseGuardicoreB276Json(line: string): NormalizedLog | null {
 }
 
 function parseIllumioCoreSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/illumio|ILLUMIO|illumio-core|PCE/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74743,6 +76281,7 @@ function parseIllumioCoreJson(line: string): NormalizedLog | null {
 }
 
 function parseSecureWorkloadSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/secure-workload|SECURE-WORKLOAD|tetration|Tetration/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74785,6 +76324,7 @@ function parseSecureWorkloadJson(line: string): NormalizedLog | null {
 }
 
 function parseNSXATPSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/nsx-atp|NSX-ATP|nsx_atp|VMware NSX ATP/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74827,6 +76367,7 @@ function parseNSXATPJson(line: string): NormalizedLog | null {
 }
 
 function parseZscalerCloudConnectorSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/zscaler-cloud-connector|ZSCALER-CC|zcc-connector/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74871,6 +76412,7 @@ function parseZscalerCloudConnectorJson(line: string): NormalizedLog | null {
 // ── Batch 277 — Extended OT Network Monitoring ──────────────────────────────────
 
 function parseSCADAfenceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/scadafence|SCADAFENCE|scada-fence/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74911,6 +76453,7 @@ function parseSCADAfenceJson(line: string): NormalizedLog | null {
 }
 
 function parseVerveIndustrialSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/verve-industrial|VERVE-INDUSTRIAL|verve_protection/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74951,6 +76494,7 @@ function parseVerveIndustrialJson(line: string): NormalizedLog | null {
 }
 
 function parseMetaDefenderICSSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/metadefender-ics|METADEFENDER-ICS|opswat-ics/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -74991,6 +76535,7 @@ function parseMetaDefenderICSJson(line: string): NormalizedLog | null {
 }
 
 function parseIndegyB277Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/indegy|INDEGY|tenable-ot|tenable\.ot/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75031,6 +76576,7 @@ function parseIndegyB277Json(line: string): NormalizedLog | null {
 }
 
 function parseBayshoreSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/bayshore|BAYSHORE|bayshore-networks/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75073,6 +76619,7 @@ function parseBayshoreJson(line: string): NormalizedLog | null {
 // ── Batch 278 — Cloud Compliance Reporting ──────────────────────────────────────
 
 function parseDrataSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/drata|DRATA/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75113,6 +76660,7 @@ function parseDrataJson(line: string): NormalizedLog | null {
 }
 
 function parseVantaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bvanta\b|VANTA/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75153,6 +76701,7 @@ function parseVantaJson(line: string): NormalizedLog | null {
 }
 
 function parseSecureframeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/secureframe|SECUREFRAME/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75193,6 +76742,7 @@ function parseSecureframeJson(line: string): NormalizedLog | null {
 }
 
 function parseTugboatLogicSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/tugboat-logic|TUGBOAT-LOGIC|tugboatlogic|onetrust-tugboat/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75233,6 +76783,7 @@ function parseTugboatLogicJson(line: string): NormalizedLog | null {
 }
 
 function parseStrikeGraphSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/strikegraph|STRIKEGRAPH|strike-graph/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75275,6 +76826,7 @@ function parseStrikeGraphJson(line: string): NormalizedLog | null {
 // ── Batch 279 — Extended Threat Intelligence Platforms ──────────────────────────
 
 function parseRecordedFutureSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/recorded-future|RECORDED-FUTURE|recordedfuture/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75315,6 +76867,7 @@ function parseRecordedFutureJson(line: string): NormalizedLog | null {
 }
 
 function parseAnomaliThreatStreamSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/anomali|ANOMALI|threatstream|THREATSTREAM/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75355,6 +76908,7 @@ function parseAnomaliThreatStreamJson(line: string): NormalizedLog | null {
 }
 
 function parseThreatQuotientSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/threatq|THREATQ|threatquotient/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75395,6 +76949,7 @@ function parseThreatQuotientJson(line: string): NormalizedLog | null {
 }
 
 function parseFalconXSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/falcon-x|FALCON-X|falconx|crowdstrike-falcon-x/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75435,6 +76990,7 @@ function parseFalconXJson(line: string): NormalizedLog | null {
 }
 
 function parseMandiantAdvantageSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/mandiant-advantage|MANDIANT-ADVANTAGE|mandiantadvantage/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75477,6 +77033,7 @@ function parseMandiantAdvantageJson(line: string): NormalizedLog | null {
 // ── Batch 280 — Software Bill of Materials ──────────────────────────────────────
 
 function parseCycloneDXSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cyclonedx|CYCLONEDX|cyclone-dx/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75517,6 +77074,7 @@ function parseCycloneDXJson(line: string): NormalizedLog | null {
 }
 
 function parseSPDXSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bspdx\b|SPDX|SPDXVersion/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75557,6 +77115,7 @@ function parseSPDXJson(line: string): NormalizedLog | null {
 }
 
 function parseFOSSASyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bfossa\b|FOSSA|fossa-cli/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75597,6 +77156,7 @@ function parseFOSSAJson(line: string): NormalizedLog | null {
 }
 
 function parseSyftB280Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\bsyft\b|SYFT|anchore-syft/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75637,6 +77197,7 @@ function parseSyftB280Json(line: string): NormalizedLog | null {
 }
 
 function parseTernSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/\btern\b|TERN|tern-tools/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75679,6 +77240,7 @@ function parseTernJson(line: string): NormalizedLog | null {
 // ── Batch 281 — Extended File Integrity Monitoring ────────────────────────────
 
 function parseTripwireB281Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/tripwire|TRIPWIRE|TWE/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75719,6 +77281,7 @@ function parseTripwireJson(line: string): NormalizedLog | null {
 }
 
 function parseOSSECSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/ossec|OSSEC|ossec-hids/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75759,6 +77322,7 @@ function parseOSSECJson(line: string): NormalizedLog | null {
 }
 
 function parseWazuhFimSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/wazuh|WAZUH|syscheck|FIM/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75799,6 +77363,7 @@ function parseWazuhFimJson(line: string): NormalizedLog | null {
 }
 
 function parseQualysFimSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/qualys|QUALYS|qfim|qualys-fim/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75839,6 +77404,7 @@ function parseQualysFimJson(line: string): NormalizedLog | null {
 }
 
 function parseBeyondTrustFimSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/beyondtrust|BEYONDTRUST|bt-fim|BTFIM/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75881,6 +77447,7 @@ function parseBeyondTrustFimJson(line: string): NormalizedLog | null {
 // ── Batch 282 — Cloud Workload Identity ───────────────────────────────────────
 
 function parseSpiffeSpireSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/spiffe|SPIFFE|spire|SPIRE/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75921,6 +77488,7 @@ function parseSpiffeSpireJson(line: string): NormalizedLog | null {
 }
 
 function parseHashicorpBoundarySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/boundary|HashiCorp Boundary|hashicorp-boundary/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -75967,6 +77535,7 @@ function parseHashicorpBoundaryJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureWorkloadIdentitySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/azure-workload-identity|AzureWorkloadIdentity|azwi/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76007,6 +77576,7 @@ function parseAzureWorkloadIdentityJson(line: string): NormalizedLog | null {
 }
 
 function parseAwsIamRolesAnywhereSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/rolesanywhere|RolesAnywhere|iam-roles-anywhere/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76047,6 +77617,7 @@ function parseAwsIamRolesAnywhereJson(line: string): NormalizedLog | null {
 }
 
 function parseGcpWorkloadIdentityFederationSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/workload-identity-federation|WorkloadIdentityFederation|wif/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76089,6 +77660,7 @@ function parseGcpWorkloadIdentityFederationJson(line: string): NormalizedLog | n
 // ── Batch 283 — Database Encryption ───────────────────────────────────────────
 
 function parseVormetricSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/vormetric|VORMETRIC|ciphertrust|CipherTrust|thales-cipher/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76129,6 +77701,7 @@ function parseVormetricJson(line: string): NormalizedLog | null {
 }
 
 function parseVoltageSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/voltage|VOLTAGE|securedata|SecureData/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76169,6 +77742,7 @@ function parseVoltageJson(line: string): NormalizedLog | null {
 }
 
 function parseGuardiumDpeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/guardium|GUARDIUM|guardium-dpe|IBM Guardium DPE/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76209,6 +77783,7 @@ function parseGuardiumDpeJson(line: string): NormalizedLog | null {
 }
 
 function parseProtegritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/protegrity|PROTEGRITY/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76249,6 +77824,7 @@ function parseProtegrityJson(line: string): NormalizedLog | null {
 }
 
 function parseComforteSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/comforte|COMFORTE|securdps|SecurDPS/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76291,6 +77867,7 @@ function parseComforteJson(line: string): NormalizedLog | null {
 // ── Batch 284 — Extended Web Filtering ────────────────────────────────────────
 
 function parseForcepointWebSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/forcepoint|FORCEPOINT|websense|WEBSENSE/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76331,6 +77908,7 @@ function parseForcepointWebJson(line: string): NormalizedLog | null {
 }
 
 function parseSymantecWebSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/symantec-wss|SymantecWSS|web-security-service|symantec-web/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76371,6 +77949,7 @@ function parseSymantecWebJson(line: string): NormalizedLog | null {
 }
 
 function parseUmbrellaDnsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/umbrella|UMBRELLA|cisco-umbrella|opendns/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76411,6 +77990,7 @@ function parseUmbrellaDnsJson(line: string): NormalizedLog | null {
 }
 
 function parseSophosWebSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/sophos-web|SophosWeb|sophos-gateway|sophos-swg/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76451,6 +78031,7 @@ function parseSophosWebJson(line: string): NormalizedLog | null {
 }
 
 function parseInterScanSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/interscan|INTERSCAN|iwsva|IWSVA|trendmicro-iwsva/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76493,6 +78074,7 @@ function parseInterScanJson(line: string): NormalizedLog | null {
 // ── Batch 285 — Cloud Native Audit ────────────────────────────────────────────
 
 function parseFalcoAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/falco|FALCO|falco-audit/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76539,6 +78121,7 @@ function parseFalcoAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseKubeAuditB285Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/kubeaudit|KUBEAUDIT|kube-audit/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76579,6 +78162,7 @@ function parseKubeAuditB285Json(line: string): NormalizedLog | null {
 }
 
 function parseAudit2RbacSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/audit2rbac|AUDIT2RBAC/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76619,6 +78203,7 @@ function parseAudit2RbacJson(line: string): NormalizedLog | null {
 }
 
 function parseStackroxSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/stackrox|STACKROX|rhacs|RHACS/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76659,6 +78244,7 @@ function parseStackroxJson(line: string): NormalizedLog | null {
 }
 
 function parseTraceeB285Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/tracee|TRACEE|aqua-tracee/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76703,6 +78289,7 @@ function parseTraceeB285Json(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseCofenseTriageSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CofenseTriage") && !line.includes("cofense_triage")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76745,6 +78332,7 @@ function parseCofenseTriageJson(line: string): NormalizedLog | null {
 }
 
 function parseKnowBe4PhishERSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("PhishER") && !line.includes("KnowBe4")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76787,6 +78375,7 @@ function parseKnowBe4PhishERJson(line: string): NormalizedLog | null {
 }
 
 function parseIRONSCALESSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("IRONSCALES") && !line.includes("ironscales")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76829,6 +78418,7 @@ function parseIRONSCALESJson(line: string): NormalizedLog | null {
 }
 
 function parseAvananEmailSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Avanan") && !line.includes("avanan")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76871,6 +78461,7 @@ function parseAvananEmailSecurityJson(line: string): NormalizedLog | null {
 }
 
 function parseVadeSecureB286Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("VadeSecure") && !line.includes("vade_secure")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76917,6 +78508,7 @@ function parseVadeSecureB286Json(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSaltSecurityB287Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SaltSecurity") && !line.includes("salt_security")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -76959,6 +78551,7 @@ function parseSaltSecurityB287Json(line: string): NormalizedLog | null {
 }
 
 function parseNonameSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("NonameSecurity") && !line.includes("noname") && !line.includes("Akamai API")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77001,6 +78594,7 @@ function parseNonameSecurityJson(line: string): NormalizedLog | null {
 }
 
 function parseWallarmSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Wallarm") && !line.includes("wallarm")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77043,6 +78637,7 @@ function parseWallarmB287Json(line: string): NormalizedLog | null {
 }
 
 function parseTraceableAISyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("TraceableAI") && !line.includes("traceable_ai") && !line.includes("Traceable")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77085,6 +78680,7 @@ function parseTraceableAIJson(line: string): NormalizedLog | null {
 }
 
 function parseApiiroSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Apiiro") && !line.includes("apiiro")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77131,6 +78727,7 @@ function parseApiiroJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSigstoreCosignSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("cosign") && !line.includes("Sigstore")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77173,6 +78770,7 @@ function parseSigstoreCosignJson(line: string): NormalizedLog | null {
 }
 
 function parseNotaryV2Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("NotaryV2") && !line.includes("notary_v2") && !line.includes("notation")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77215,6 +78813,7 @@ function parseNotaryV2Json(line: string): NormalizedLog | null {
 }
 
 function parseDockerContentTrustSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("DockerContentTrust") && !line.includes("DCT") && !line.includes("docker_content_trust")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77257,6 +78856,7 @@ function parseDockerContentTrustJson(line: string): NormalizedLog | null {
 }
 
 function parseOPAConftestSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("conftest") && !line.includes("OPAConftest")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77299,6 +78899,7 @@ function parseOPAConftestJson(line: string): NormalizedLog | null {
 }
 
 function parseOpenPolicyAgentContainerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("OPA") && !line.includes("OpenPolicyAgent") && !line.includes("opa_container")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77345,6 +78946,7 @@ function parseOpenPolicyAgentContainerJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseCyberArkPSMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CyberArkPSM") && !line.includes("PSMSession") && !line.includes("cyberark_psm")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77387,6 +78989,7 @@ function parseCyberArkPSMJson(line: string): NormalizedLog | null {
 }
 
 function parseBeyondTrustPRAB289Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("BeyondTrustPRA") && !line.includes("PrivilegedRemoteAccess") && !line.includes("bt_pra")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77429,6 +79032,7 @@ function parseBeyondTrustPRAB289Json(line: string): NormalizedLog | null {
 }
 
 function parseCentrifyCloudSuiteSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CentrifyCloudSuite") && !line.includes("centrify_cloud") && !line.includes("CentrifyCS")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77471,6 +79075,7 @@ function parseCentrifyCloudSuiteJson(line: string): NormalizedLog | null {
 }
 
 function parseSenhaseguraCryptoApplianceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SenhaseguraCrypto") && !line.includes("senhasegura_crypto")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77513,6 +79118,7 @@ function parseSenhaseguraCryptoApplianceJson(line: string): NormalizedLog | null
 }
 
 function parseSaviyntPAMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SaviyntPAM") && !line.includes("saviynt_pam")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77559,6 +79165,7 @@ function parseSaviyntPAMJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parsePushSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("PushSecurity") && !line.includes("push_security")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77601,6 +79208,7 @@ function parsePushSecurityJson(line: string): NormalizedLog | null {
 }
 
 function parsePermisoIdentitySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Permiso") && !line.includes("permiso_identity")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77643,6 +79251,7 @@ function parsePermisoIdentityJson(line: string): NormalizedLog | null {
 }
 
 function parseAuthomizeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Authomize") && !line.includes("authomize")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77685,6 +79294,7 @@ function parseAuthomizeJson(line: string): NormalizedLog | null {
 }
 
 function parseSweetITDRSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SweetITDR") && !line.includes("Sweet Security") && !line.includes("sweet_itdr")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77727,6 +79337,7 @@ function parseSweetITDRJson(line: string): NormalizedLog | null {
 }
 
 function parseSperaIdentitySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Spera") && !line.includes("spera_identity")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77773,6 +79384,7 @@ function parseSperaIdentityJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSailPointIdentityNowSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("IdentityNow")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77815,6 +79427,7 @@ function parseSailPointIdentityNowJson(line: string): NormalizedLog | null {
 }
 
 function parseSailPointIdentityIQSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("IdentityIQ")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77857,6 +79470,7 @@ function parseSailPointIdentityIQJson(line: string): NormalizedLog | null {
 }
 
 function parseSaviyntEICSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Saviynt") && !line.includes("EIC")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77899,6 +79513,7 @@ function parseSaviyntEICJson(line: string): NormalizedLog | null {
 }
 
 function parseOmadaIdentitySuiteSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Omada")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77941,6 +79556,7 @@ function parseOmadaIdentitySuiteJson(line: string): NormalizedLog | null {
 }
 
 function parseIBMSecurityVerifyGovernanceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ISVG") && !line.includes("Verify Governance")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -77987,6 +79603,7 @@ function parseIBMSecurityVerifyGovernanceJson(line: string): NormalizedLog | nul
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseAWSS3AccessLogsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("S3AccessLog") && !line.includes("s3.amazonaws")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78029,6 +79646,7 @@ function parseAWSS3AccessLogsJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureBlobStorageAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("BlobStorage") && !line.includes("StorageBlob")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78071,6 +79689,7 @@ function parseAzureBlobStorageAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseGCPCloudStorageAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("storage.googleapis") && !line.includes("GCSAudit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78113,6 +79732,7 @@ function parseGCPCloudStorageAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseMinIOAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("MinIO") && !line.includes("minio")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78155,6 +79775,7 @@ function parseMinIOAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseWasabiObjectStorageAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Wasabi") && !line.includes("wasabisys")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78201,6 +79822,7 @@ function parseWasabiObjectStorageAuditJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseAtlassianCloudAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AtlassianCloud") && !line.includes("atlassian")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78243,6 +79865,7 @@ function parseAtlassianCloudAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseGitHubEnterpriseAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("GitHubEnterprise") && !line.includes("github-ee")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78285,6 +79908,7 @@ function parseGitHubEnterpriseAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseGitLabEnterpriseAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("GitLabEnterprise") && !line.includes("gitlab-ee")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78327,6 +79951,7 @@ function parseGitLabEnterpriseAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseBitbucketCloudAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("BitbucketCloud") && !line.includes("bitbucket")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78369,6 +79994,7 @@ function parseBitbucketCloudAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseLinearAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("LinearAudit") && !line.includes("linear.app")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78415,6 +80041,7 @@ function parseLinearAuditJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseHarborSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Harbor") && !line.includes("harbor-core")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78457,6 +80084,7 @@ function parseHarborJson(line: string): NormalizedLog | null {
 }
 
 function parseJFrogArtifactoryB294Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Artifactory") && !line.includes("jfrog")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78499,6 +80127,7 @@ function parseJFrogArtifactoryB294Json(line: string): NormalizedLog | null {
 }
 
 function parseSonatypeNexusSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SonatypeNexus") && !line.includes("nexus-repository")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78541,6 +80170,7 @@ function parseSonatypeNexusB294Json(line: string): NormalizedLog | null {
 }
 
 function parseGitHubContainerRegistrySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ghcr.io") && !line.includes("GitHubContainerRegistry")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78583,6 +80213,7 @@ function parseGitHubContainerRegistryJson(line: string): NormalizedLog | null {
 }
 
 function parseDockerHubAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("DockerHub") && !line.includes("hub.docker")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78629,6 +80260,7 @@ function parseDockerHubAuditJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseAWSVPCFlowLogsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("VPCFlow") && !line.includes("vpc-flow-logs")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78673,6 +80305,7 @@ function parseAWSVPCFlowLogsJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureNSGFlowLogsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("NSGFlow") && !line.includes("NetworkSecurityGroupFlow")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78717,6 +80350,7 @@ function parseAzureNSGFlowLogsJson(line: string): NormalizedLog | null {
 }
 
 function parseGCPVPCFlowLogsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("GCPVPCFlow") && !line.includes("compute.googleapis")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78761,6 +80395,7 @@ function parseGCPVPCFlowLogsJson(line: string): NormalizedLog | null {
 }
 
 function parseAWSNetworkFirewallB295Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("NetworkFirewall") && !line.includes("network-firewall")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78805,6 +80440,7 @@ function parseAWSNetworkFirewallB295Json(line: string): NormalizedLog | null {
 }
 
 function parseAzureFirewallB295Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AzureFirewall") && !line.includes("AZFW")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78853,6 +80489,7 @@ function parseAzureFirewallB295Json(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseAWSAuditManagerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AuditManager") && !line.includes("auditmanager")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78895,6 +80532,7 @@ function parseAWSAuditManagerJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureComplianceManagerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ComplianceManager") && !line.includes("AzureCompliance")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78937,6 +80575,7 @@ function parseAzureComplianceManagerJson(line: string): NormalizedLog | null {
 }
 
 function parseGCPSCCComplianceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SCCCompliance") && !line.includes("securitycenter") && !line.includes("SCC-Compliance")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -78977,6 +80616,7 @@ function parseGCPSCCComplianceJson(line: string): NormalizedLog | null {
 }
 
 function parseOracleCloudComplianceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("OCICompliance") && !line.includes("OracleCompliance") && !line.includes("oci-compliance")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79017,6 +80657,7 @@ function parseOracleCloudComplianceJson(line: string): NormalizedLog | null {
 }
 
 function parseIBMCloudSCCSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("IBMCloudSCC") && !line.includes("ibm-scc") && !line.includes("SCCenter")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79061,6 +80702,7 @@ function parseIBMCloudSCCJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseCyberArkAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CyberArk") && !line.includes("PVWA") && !line.includes("EPV")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79103,6 +80745,7 @@ function parseCyberArkAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseBeyondTrustSmartRulesSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("BeyondTrust") && !line.includes("SmartRule")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79145,6 +80788,7 @@ function parseBeyondTrustSmartRulesJson(line: string): NormalizedLog | null {
 }
 
 function parseCentrifyAuditTrailSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Centrify") && !line.includes("CentrifyAudit") && !line.includes("DirectAudit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79187,6 +80831,7 @@ function parseCentrifyAuditTrailJson(line: string): NormalizedLog | null {
 }
 
 function parseSenhaseguraAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Senhasegura") && !line.includes("senhasegura")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79229,6 +80874,7 @@ function parseSenhaseguraAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseWallixAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Wallix") && !line.includes("WAB") && !line.includes("BastionAudit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79275,6 +80921,7 @@ function parseWallixAuditJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseTenableLuminSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("TenableLumin") && !line.includes("Tenable Lumin") && !line.includes("Lumin")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79315,6 +80962,7 @@ function parseTenableLuminJson(line: string): NormalizedLog | null {
 }
 
 function parseQualysVMDRB298Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("QualysVMDR") && !line.includes("Qualys VMDR") && !line.includes("QUALYS_VMDR")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79355,6 +81003,7 @@ function parseQualysVMDRB298Json(line: string): NormalizedLog | null {
 }
 
 function parseRapid7InsightVMB298Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("InsightVM") && !line.includes("Rapid7VM") && !line.includes("Rapid7 InsightVM")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79395,6 +81044,7 @@ function parseRapid7InsightVMB298Json(line: string): NormalizedLog | null {
 }
 
 function parseTripwireIP360Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("TripwireIP360") && !line.includes("IP360") && !line.includes("Tripwire IP360")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79435,6 +81085,7 @@ function parseTripwireIP360Json(line: string): NormalizedLog | null {
 }
 
 function parseFrontlineCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("FrontlineCloud") && !line.includes("Frontline.Cloud") && !line.includes("DigitalDefense")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79479,6 +81130,7 @@ function parseFrontlineCloudJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseWizCNAPPSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("WizCNAPP") && !line.includes("Wiz.io") && !line.includes("WizSecurity")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79519,6 +81171,7 @@ function parseWizCNAPPJson(line: string): NormalizedLog | null {
 }
 
 function parseOrcaCNAPPSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("OrcaCNAPP") && !line.includes("OrcaSecurity") && !line.includes("Orca.Security")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79565,6 +81218,7 @@ function parseOrcaCNAPPJson(line: string): NormalizedLog | null {
 }
 
 function parseLaceworkCNAPPSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("LaceworkCNAPP") && !line.includes("Lacework") && !line.includes("LW-CNAPP")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79605,6 +81259,7 @@ function parseLaceworkCNAPPJson(line: string): NormalizedLog | null {
 }
 
 function parsePrismaCloudCNAPPSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("PrismaCloudCNAPP") && !line.includes("PrismaCloud") && !line.includes("Prisma Cloud")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79645,6 +81300,7 @@ function parsePrismaCloudCNAPPJson(line: string): NormalizedLog | null {
 }
 
 function parseSysdigSecureCNAPPSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SysdigSecure") && !line.includes("SysdigCNAPP") && !line.includes("Sysdig Secure")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79689,6 +81345,7 @@ function parseSysdigSecureCNAPPJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSuricataIDSAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SuricataIDS") && !line.includes("suricata-audit") && !line.includes("Suricata Audit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79733,6 +81390,7 @@ function parseSuricataIDSAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseZeekBroAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ZeekAudit") && !line.includes("BroAudit") && !line.includes("zeek-audit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79777,6 +81435,7 @@ function parseZeekBroAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseWazuhManagerAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("WazuhManager") && !line.includes("ossec-audit") && !line.includes("wazuh-manager")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79819,6 +81478,7 @@ function parseWazuhManagerAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseGraylogAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("GraylogAudit") && !line.includes("graylog-audit") && !line.includes("Graylog Audit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79861,6 +81521,7 @@ function parseGraylogAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseElasticStackAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ElasticStackAudit") && !line.includes("elastic-audit") && !line.includes("ElasticAudit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79905,6 +81566,7 @@ function parseElasticStackAuditJson(line: string): NormalizedLog | null {
 // ── Batch 301 — Extended Build Pipeline Security ────
 
 function parseJenkinsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("jenkins")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79945,6 +81607,7 @@ function parseJenkinsJson(line: string): NormalizedLog | null {
 }
 
 function parseCircleCIAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("circleci")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -79985,6 +81648,7 @@ function parseCircleCIAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseGitHubActionsAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("github-actions") && !line.includes("gh-actions")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80025,6 +81689,7 @@ function parseGitHubActionsAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseGitLabCIAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("gitlab-ci") && !line.includes("gitlab_ci")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80065,6 +81730,7 @@ function parseGitLabCIAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseBuildkiteAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("buildkite")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80107,6 +81773,7 @@ function parseBuildkiteAuditJson(line: string): NormalizedLog | null {
 // ── Batch 302 — Extended Secrets Management ────
 
 function parseHashiCorpVaultB302Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("vault-audit") && !line.includes("hashicorp-vault")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80147,6 +81814,7 @@ function parseHashiCorpVaultB302Json(line: string): NormalizedLog | null {
 }
 
 function parseAWSSecretsManagerB302Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("aws-secretsmanager-ext") && !line.includes("secretsmanager-extended")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80187,6 +81855,7 @@ function parseAWSSecretsManagerB302Json(line: string): NormalizedLog | null {
 }
 
 function parseAzureKeyVaultB302Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("azure-keyvault-ext") && !line.includes("keyvault-extended")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80227,6 +81896,7 @@ function parseAzureKeyVaultB302Json(line: string): NormalizedLog | null {
 }
 
 function parseGCPSecretManagerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("gcp-secretmanager") && !line.includes("secretmanager.googleapis")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80268,6 +81938,7 @@ function parseGCPSecretManagerJson(line: string): NormalizedLog | null {
 }
 
 function parseDopplerSecretsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("doppler")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80310,6 +81981,7 @@ function parseDopplerSecretsJson(line: string): NormalizedLog | null {
 // ── Batch 303 — Extended Threat Modeling ────
 
 function parseMicrosoftThreatModelingToolSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ms-threat-modeling") && !line.includes("microsoft-tmt")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80350,6 +82022,7 @@ function parseMicrosoftThreatModelingToolJson(line: string): NormalizedLog | nul
 }
 
 function parseOWASPThreatDragonSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("threat-dragon") && !line.includes("owasp-td")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80390,6 +82063,7 @@ function parseOWASPThreatDragonJson(line: string): NormalizedLog | null {
 }
 
 function parseIriusRiskSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("iriusrisk") && !line.includes("irius-risk")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80430,6 +82104,7 @@ function parseIriusRiskJson(line: string): NormalizedLog | null {
 }
 
 function parseThreatModelerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("threatmodeler") && !line.includes("threat-modeler")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80470,6 +82145,7 @@ function parseThreatModelerJson(line: string): NormalizedLog | null {
 }
 
 function parseSDElementsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("sd-elements") && !line.includes("sdelements") && !line.includes("security-compass")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80512,6 +82188,7 @@ function parseSDElementsJson(line: string): NormalizedLog | null {
 // ── Batch 304 — Extended Cloud Networking ────
 
 function parseAWSTransitGatewayLogsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("aws-tgw") && !line.includes("transit-gateway")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80552,6 +82229,7 @@ function parseAWSTransitGatewayLogsJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureVirtualWANLogsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("virtual-wan") && !line.includes("azure-vwan")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80592,6 +82270,7 @@ function parseAzureVirtualWANLogsJson(line: string): NormalizedLog | null {
 }
 
 function parseGCPCloudRouterLogsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("gcp-cloud-router") && !line.includes("cloudrouter")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80635,6 +82314,7 @@ function parseGCPCloudRouterLogsJson(line: string): NormalizedLog | null {
 }
 
 function parseAWSDirectConnectLogsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("direct-connect") && !line.includes("aws-dx")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80675,6 +82355,7 @@ function parseAWSDirectConnectLogsJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureExpressRouteLogsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("expressroute") && !line.includes("express-route")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80717,6 +82398,7 @@ function parseAzureExpressRouteLogsJson(line: string): NormalizedLog | null {
 // ── Batch 305 — Extended IAM Privilege ────
 
 function parseAWSPermissionBoundariesAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("permission-boundary") && !line.includes("permissions-boundary")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80757,6 +82439,7 @@ function parseAWSPermissionBoundariesAuditJson(line: string): NormalizedLog | nu
 }
 
 function parseAzureRBACAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("azure-rbac") && !line.includes("rbac-audit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80798,6 +82481,7 @@ function parseAzureRBACAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseGCPIAMConditionsAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("iam-conditions") && !line.includes("gcp-iam-cond")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80840,6 +82524,7 @@ function parseGCPIAMConditionsAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseCyclopsIdentityVerificationSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("cyclops") && !line.includes("cyclops-identity")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80880,6 +82565,7 @@ function parseCyclopsIdentityVerificationJson(line: string): NormalizedLog | nul
 }
 
 function parseVezaAuthorizationPlatformSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("veza")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80924,6 +82610,7 @@ function parseVezaAuthorizationPlatformJson(line: string): NormalizedLog | null 
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseCrystalBlockchainSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("crystal")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -80964,6 +82651,7 @@ function parseCrystalBlockchainJson(line: string): NormalizedLog | null {
 }
 
 function parseMerkleScienceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("merkle")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81004,6 +82692,7 @@ function parseMerkleScienceJson(line: string): NormalizedLog | null {
 }
 
 function parseCoinpathSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("coinpath")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81044,6 +82733,7 @@ function parseCoinpathJson(line: string): NormalizedLog | null {
 }
 
 function parseWhaleAlertSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("whale_alert")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81084,6 +82774,7 @@ function parseWhaleAlertJson(line: string): NormalizedLog | null {
 }
 
 function parseGlassnodeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("glassnode")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81128,6 +82819,7 @@ function parseGlassnodeJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseLookoutMTDExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("lookout_mtd_ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81168,6 +82860,7 @@ function parseLookoutMTDExtJson(line: string): NormalizedLog | null {
 }
 
 function parseZimperiumMTDExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("zimperium_mtd_ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81208,6 +82901,7 @@ function parseZimperiumMTDExtJson(line: string): NormalizedLog | null {
 }
 
 function parsePradeoMobileSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("pradeo")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81248,6 +82942,7 @@ function parsePradeoMobileJson(line: string): NormalizedLog | null {
 }
 
 function parseBetterMobileSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("better_mobile")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81288,6 +82983,7 @@ function parseBetterMobileJson(line: string): NormalizedLog | null {
 }
 
 function parseWanderaJamfMTDExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("wandera_jamf_mtd_ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81332,6 +83028,7 @@ function parseWanderaJamfMTDExtJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseDocuSignAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("docusign")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81372,6 +83069,7 @@ function parseDocuSignAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseBoxEnterpriseAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("box_enterprise")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81412,6 +83110,7 @@ function parseBoxEnterpriseAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseEgnyteAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("egnyte")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81452,6 +83151,7 @@ function parseEgnyteAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseCitrixShareFileAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("sharefile")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81492,6 +83192,7 @@ function parseCitrixShareFileAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseAsanaEnterpriseAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("asana_enterprise")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81536,6 +83237,7 @@ function parseAsanaEnterpriseAuditJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseDefenderIoTExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("defender_iot_ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81576,6 +83278,7 @@ function parseDefenderIoTExtJson(line: string): NormalizedLog | null {
 }
 
 function parseArmisExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("armis_ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81616,6 +83319,7 @@ function parseArmisExtJson(line: string): NormalizedLog | null {
 }
 
 function parseForescoutEyeInspectExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("forescout_eyeinspect_ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81656,6 +83360,7 @@ function parseForescoutEyeInspectExtJson(line: string): NormalizedLog | null {
 }
 
 function parseClarotyXDomeExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("claroty_xdome_ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81696,6 +83401,7 @@ function parseClarotyXDomeExtJson(line: string): NormalizedLog | null {
 }
 
 function parseNozomiVantageExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("nozomi_vantage_ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81740,6 +83446,7 @@ function parseNozomiVantageExtJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseHackerOneSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("hackerone")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81780,6 +83487,7 @@ function parseHackerOneJson(line: string): NormalizedLog | null {
 }
 
 function parseBugcrowdSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("bugcrowd")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81820,6 +83528,7 @@ function parseBugcrowdJson(line: string): NormalizedLog | null {
 }
 
 function parseSynackSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("synack")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81860,6 +83569,7 @@ function parseSynackJson(line: string): NormalizedLog | null {
 }
 
 function parseIntigritiSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("intigriti")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81900,6 +83610,7 @@ function parseIntigritiJson(line: string): NormalizedLog | null {
 }
 
 function parseYesWeHackSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("yeswehack")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81942,6 +83653,7 @@ function parseYesWeHackJson(line: string): NormalizedLog | null {
 // ── Batch 311: Extended Authentication Tokens ────────────────────────────────
 
 function parseJwtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("jwt_audit_ext") && !line.includes("jwt-extended")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -81982,6 +83694,7 @@ function parseJwtJson(line: string): NormalizedLog | null {
 }
 
 function parseOauthTokenSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("oauth_token_audit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82022,6 +83735,7 @@ function parseOauthTokenJson(line: string): NormalizedLog | null {
 }
 
 function parseOidcTokenSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("oidc_token_audit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82062,6 +83776,7 @@ function parseOidcTokenJson(line: string): NormalizedLog | null {
 }
 
 function parseSamlSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("saml_audit_ext") && !line.includes("saml-extended")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82102,6 +83817,7 @@ function parseSamlJson(line: string): NormalizedLog | null {
 }
 
 function parseKerberosSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("kerberos_audit_ext") && !line.includes("kerberos-extended")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82144,6 +83860,7 @@ function parseKerberosJson(line: string): NormalizedLog | null {
 // ── Batch 312: Extended Database Auditing ────────────────────────────────────
 
 function parseOracleDbVaultSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("oracle_db_vault") && !line.includes("dbvault")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82184,6 +83901,7 @@ function parseOracleDbVaultJson(line: string): NormalizedLog | null {
 }
 
 function parseMysqlEnterpriseAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("mysql_enterprise_audit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82224,6 +83942,7 @@ function parseMysqlEnterpriseAuditJson(line: string): NormalizedLog | null {
 }
 
 function parsePostgresqlAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("pgaudit_ext") && !line.includes("postgresql_audit_extended")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82264,6 +83983,7 @@ function parsePostgresqlAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseMongoDbAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("mongodb_audit_ext") && !line.includes("mongodb-extended")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82304,6 +84024,7 @@ function parseMongoDbAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseMssqlAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("mssql_audit_ext") && !line.includes("sqlserver-extended")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82346,6 +84067,7 @@ function parseMssqlAuditJson(line: string): NormalizedLog | null {
 // ── Batch 313: Extended Cloud Database Security ──────────────────────────────
 
 function parseSnowflakeAccessHistorySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("snowflake_access_history_ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82386,6 +84108,7 @@ function parseSnowflakeAccessHistoryJson(line: string): NormalizedLog | null {
 }
 
 function parseDatabricksUnityCatalogSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("databricks_unity_catalog_ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82426,6 +84149,7 @@ function parseDatabricksUnityCatalogJson(line: string): NormalizedLog | null {
 }
 
 function parseDynamoDbAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("dynamodb_audit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82466,6 +84190,7 @@ function parseDynamoDbAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseCosmosDbAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("cosmosdb_audit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82506,6 +84231,7 @@ function parseCosmosDbAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseSpannerAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("spanner_audit") && !line.includes("gcp_spanner")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82548,6 +84274,7 @@ function parseSpannerAuditJson(line: string): NormalizedLog | null {
 // ── Batch 314: Extended Browser Telemetry ────────────────────────────────────
 
 function parseChromeEnterpriseSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("chrome_enterprise_ext") && !line.includes("chrome-extended")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82588,6 +84315,7 @@ function parseChromeEnterpriseJson(line: string): NormalizedLog | null {
 }
 
 function parseEdgeForBusinessSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("edge_for_business_ext") && !line.includes("edge-business-extended")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82628,6 +84356,7 @@ function parseEdgeForBusinessJson(line: string): NormalizedLog | null {
 }
 
 function parseFirefoxEnterpriseSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("firefox_enterprise")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82668,6 +84397,7 @@ function parseFirefoxEnterpriseJson(line: string): NormalizedLog | null {
 }
 
 function parseBraveEnterpriseSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("brave_enterprise")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82708,6 +84438,7 @@ function parseBraveEnterpriseJson(line: string): NormalizedLog | null {
 }
 
 function parseVivaldiEnterpriseSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("vivaldi_enterprise")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82750,6 +84481,7 @@ function parseVivaldiEnterpriseJson(line: string): NormalizedLog | null {
 // ── Batch 315: Extended File Sharing Audit ───────────────────────────────────
 
 function parseOneDriveSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("onedrive_for_business_ext") && !line.includes("onedrive-extended")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82790,6 +84522,7 @@ function parseOneDriveJson(line: string): NormalizedLog | null {
 }
 
 function parseGoogleDriveEnterpriseSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("google_drive_enterprise_ext") && !line.includes("gdrive-extended")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82830,6 +84563,7 @@ function parseGoogleDriveEnterpriseJson(line: string): NormalizedLog | null {
 }
 
 function parseDropboxBusinessSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("dropbox_business_ext") && !line.includes("dropbox-extended")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82870,6 +84604,7 @@ function parseDropboxBusinessJson(line: string): NormalizedLog | null {
 }
 
 function parseBoxGovernanceSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("box_governance_ext") && !line.includes("box-governance-extended")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82910,6 +84645,7 @@ function parseBoxGovernanceJson(line: string): NormalizedLog | null {
 }
 
 function parseSharepointOnlineSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("sharepoint_online_audit_ext") && !line.includes("sharepoint-extended")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82954,6 +84690,7 @@ function parseSharepointOnlineJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSnykCodeB316Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SnykCode") && !line.includes("snyk-code")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -82996,6 +84733,7 @@ function parseSnykCodeB316Json(line: string): NormalizedLog | null {
 }
 
 function parseCheckmarxCxSASTB316Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CxSAST") && !line.includes("Checkmarx")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83038,6 +84776,7 @@ function parseCheckmarxCxSASTB316Json(line: string): NormalizedLog | null {
 }
 
 function parseVeracodeSASTB316Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("VeracodeSAST") && !line.includes("veracode-sast")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83080,6 +84819,7 @@ function parseVeracodeSASTB316Json(line: string): NormalizedLog | null {
 }
 
 function parseSonarQubeB316Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SonarQube") && !line.includes("sonarqube")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83122,6 +84862,7 @@ function parseSonarQubeB316Json(line: string): NormalizedLog | null {
 }
 
 function parseFortifyStaticCodeB316Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("FortifyStaticCode") && !line.includes("FortifySCA")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83168,6 +84909,7 @@ function parseFortifyStaticCodeB316Json(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseCobaltIoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CobaltIo") && !line.includes("cobalt.io")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83210,6 +84952,7 @@ function parseCobaltIoJson(line: string): NormalizedLog | null {
 }
 
 function parseSynackPentestSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SynackPentest") && !line.includes("synack-pentest")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83252,6 +84995,7 @@ function parseSynackPentestJson(line: string): NormalizedLog | null {
 }
 
 function parseNetSPIResolveSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("NetSPIResolve") && !line.includes("netspi-resolve")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83294,6 +85038,7 @@ function parseNetSPIResolveJson(line: string): NormalizedLog | null {
 }
 
 function parseBishopFoxCosmosSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("BishopFoxCosmos") && !line.includes("bishopfox-cosmos")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83336,6 +85081,7 @@ function parseBishopFoxCosmosJson(line: string): NormalizedLog | null {
 }
 
 function parsePenteraB317Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("PenteraAutomated") && !line.includes("pentera-automated")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83382,6 +85128,7 @@ function parsePenteraB317Json(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseHackerOneB318Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("HackerOneExt") && !line.includes("hackerone-ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83424,6 +85171,7 @@ function parseHackerOneB318Json(line: string): NormalizedLog | null {
 }
 
 function parseBugcrowdB318Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("BugcrowdExt") && !line.includes("bugcrowd-ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83466,6 +85214,7 @@ function parseBugcrowdB318Json(line: string): NormalizedLog | null {
 }
 
 function parseSynackBBSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SynackBB") && !line.includes("synack-bb")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83508,6 +85257,7 @@ function parseSynackBBJson(line: string): NormalizedLog | null {
 }
 
 function parseYesWeHackB318Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("YesWeHackExt") && !line.includes("yeswehack-ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83550,6 +85300,7 @@ function parseYesWeHackB318Json(line: string): NormalizedLog | null {
 }
 
 function parseOpenBugBountySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("OpenBugBounty") && !line.includes("open-bug-bounty")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83596,6 +85347,7 @@ function parseOpenBugBountyJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseTenableOTB319Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("TenableOTExt") && !line.includes("tenable-ot-ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83638,6 +85390,7 @@ function parseTenableOTB319Json(line: string): NormalizedLog | null {
 }
 
 function parseClarotyCTDB319Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ClarotyCTDExt") && !line.includes("claroty-ctd-ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83680,6 +85433,7 @@ function parseClarotyCTDB319Json(line: string): NormalizedLog | null {
 }
 
 function parseNozomiGuardianB319Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("NozomiGuardianExt") && !line.includes("nozomi-guardian-ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83722,6 +85476,7 @@ function parseNozomiGuardianB319Json(line: string): NormalizedLog | null {
 }
 
 function parseDragosSitestoreSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("DragosSitestore") && !line.includes("dragos-sitestore")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83764,6 +85519,7 @@ function parseDragosSitestoreJson(line: string): NormalizedLog | null {
 }
 
 function parseForescoutSilentDefenseB319Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ForescoutSilentDefenseExt") && !line.includes("forescout-silentdefense-ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83810,6 +85566,7 @@ function parseForescoutSilentDefenseB319Json(line: string): NormalizedLog | null
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseAWSKMSSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AWSKMSAudit") && !line.includes("aws-kms-audit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83852,6 +85609,7 @@ function parseAWSKMSJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureKeyVaultB320Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AzureKeyVaultExt") && !line.includes("azure-keyvault-ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83894,6 +85652,7 @@ function parseAzureKeyVaultB320Json(line: string): NormalizedLog | null {
 }
 
 function parseGCPCloudKMSSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("GCPCloudKMSAudit") && !line.includes("gcp-cloudkms-audit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83936,6 +85695,7 @@ function parseGCPCloudKMSJson(line: string): NormalizedLog | null {
 }
 
 function parseHashiCorpVaultTransitSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("VaultTransit") && !line.includes("vault-transit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -83978,6 +85738,7 @@ function parseHashiCorpVaultTransitJson(line: string): NormalizedLog | null {
 }
 
 function parseThalesCipherTrustB320Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ThalesCipherTrustExt") && !line.includes("thales-ciphertrust-ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84024,6 +85785,7 @@ function parseThalesCipherTrustB320Json(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parsePurviewDLPSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("PurviewDLP") && !line.includes("MicrosoftPurview")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84066,6 +85828,7 @@ function parsePurviewDLPJson(line: string): NormalizedLog | null {
 }
 
 function parseGoogleCloudDLPSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("GoogleCloudDLP") && !line.includes("gcp.dlp")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84106,6 +85869,7 @@ function parseGoogleCloudDLPJson(line: string): NormalizedLog | null {
 }
 
 function parseMacieSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AWSMacie") && !line.includes("macie")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84146,6 +85910,7 @@ function parseMacieJson(line: string): NormalizedLog | null {
 }
 
 function parseSymantecDLPCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SymantecDLPCloud") && !line.includes("SymcDLPCloud")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84186,6 +85951,7 @@ function parseSymantecDLPCloudJson(line: string): NormalizedLog | null {
 }
 
 function parseForcepointDLPCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ForcepointDLPCloud") && !line.includes("FpDLPCloud")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84230,6 +85996,7 @@ function parseForcepointDLPCloudJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseF5DistributedCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("F5XC") && !line.includes("F5DistributedCloud")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84270,6 +86037,7 @@ function parseF5DistributedCloudJson(line: string): NormalizedLog | null {
 }
 
 function parseImpervaDDoSSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ImpervaDDoS") && !line.includes("incapsula_ddos")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84310,6 +86078,7 @@ function parseImpervaDDoSJson(line: string): NormalizedLog | null {
 }
 
 function parseCloudflareBotSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CFBotMgmt") && !line.includes("cloudflare_bot")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84350,6 +86119,7 @@ function parseCloudflareBotJson(line: string): NormalizedLog | null {
 }
 
 function parseAWSShieldB322Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AWSShieldAdvanced") && !line.includes("ShieldAdv")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84390,6 +86160,7 @@ function parseAWSShieldB322Json(line: string): NormalizedLog | null {
 }
 
 function parseAzureDDoSSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AzureDDoS") && !line.includes("azure_ddos_protection")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84434,6 +86205,7 @@ function parseAzureDDoSJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseDefenderForIdentitySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("MDIExt") && !line.includes("DefenderForIdentity")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84474,6 +86246,7 @@ function parseDefenderForIdentityJson(line: string): NormalizedLog | null {
 }
 
 function parseQuestActiveRolesSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("QuestActiveRoles") && !line.includes("ARSExt")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84514,6 +86287,7 @@ function parseQuestActiveRolesJson(line: string): NormalizedLog | null {
 }
 
 function parseTenableADSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("TenableAD") && !line.includes("tenable.ad")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84554,6 +86328,7 @@ function parseTenableADJson(line: string): NormalizedLog | null {
 }
 
 function parseSemperisADFRSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SemperisADFR") && !line.includes("semperis_adfr")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84594,6 +86369,7 @@ function parseSemperisADFRJson(line: string): NormalizedLog | null {
 }
 
 function parseNetwrixADSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("NetwrixAuditorAD") && !line.includes("netwrix_ad")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84638,6 +86414,7 @@ function parseNetwrixADJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseGuardDutyB324Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("GuardDutyExt") && !line.includes("aws_guardduty_ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84678,6 +86455,7 @@ function parseGuardDutyB324Json(line: string): NormalizedLog | null {
 }
 
 function parseAzureDefenderSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AzureDefenderExt") && !line.includes("azure_defender_ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84718,6 +86496,7 @@ function parseAzureDefenderJson(line: string): NormalizedLog | null {
 }
 
 function parseGCPSCCSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("GCPSCCExt") && !line.includes("gcp_scc_ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84758,6 +86537,7 @@ function parseGCPSCCJson(line: string): NormalizedLog | null {
 }
 
 function parseFalcoCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("FalcoCloudProvider") && !line.includes("falco_cloud")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84798,6 +86578,7 @@ function parseFalcoCloudJson(line: string): NormalizedLog | null {
 }
 
 function parseSysdigCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SysdigCloudNativeExt") && !line.includes("sysdig_cn_ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84842,6 +86623,7 @@ function parseSysdigCloudJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseOpenShiftAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("OpenShiftAuditExt") && !line.includes("openshift_audit_ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84882,6 +86664,7 @@ function parseOpenShiftAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseRancherAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("RancherAuditExt") && !line.includes("rancher_audit_ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84922,6 +86705,7 @@ function parseRancherAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseTanzuAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("TanzuAudit") && !line.includes("vmware_tanzu_audit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -84962,6 +86746,7 @@ function parseTanzuAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseMirantisSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("MirantisContainerCloud") && !line.includes("mirantis_mcc")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85002,6 +86787,7 @@ function parseMirantisJson(line: string): NormalizedLog | null {
 }
 
 function parseNomadAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("NomadAudit") && !line.includes("hashicorp_nomad_audit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85046,6 +86832,7 @@ function parseNomadAuditJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseLunaHSMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("LunaHSM") && !line.includes("luna-hsm")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85086,6 +86873,7 @@ function parseLunaHSMJson(line: string): NormalizedLog | null {
 }
 
 function parseNShieldExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("nShield") && !line.includes("entrust-nshield")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85126,6 +86914,7 @@ function parseNShieldExtJson(line: string): NormalizedLog | null {
 }
 
 function parseCloudHSMExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CloudHSM") && !line.includes("aws-cloudhsm")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85166,6 +86955,7 @@ function parseCloudHSMExtJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureDedicatedHSMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AzureDedicatedHSM") && !line.includes("azure-dedicated-hsm")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85206,6 +86996,7 @@ function parseAzureDedicatedHSMJson(line: string): NormalizedLog | null {
 }
 
 function parseUtimacoSecurityServerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Utimaco") && !line.includes("SecurityServer")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85250,6 +87041,7 @@ function parseUtimacoSecurityServerJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseOneTrustDSARSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("OneTrust") && !line.includes("DSAR")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85290,6 +87082,7 @@ function parseOneTrustDSARJson(line: string): NormalizedLog | null {
 }
 
 function parseBigIDPrivacyExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("BigID") && !line.includes("bigid-privacy")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85330,6 +87123,7 @@ function parseBigIDPrivacyExtJson(line: string): NormalizedLog | null {
 }
 
 function parseTrustArcDSRSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("TrustArc") && !line.includes("trustarc-dsr")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85370,6 +87164,7 @@ function parseTrustArcDSRJson(line: string): NormalizedLog | null {
 }
 
 function parseDataGrailSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("DataGrail") && !line.includes("datagrail")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85410,6 +87205,7 @@ function parseDataGrailJson(line: string): NormalizedLog | null {
 }
 
 function parsePrivyaAISyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Privya") && !line.includes("privya-ai")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85454,6 +87250,7 @@ function parsePrivyaAIJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseFalconLogScaleSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("LogScale") && !line.includes("falcon-logscale")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85494,6 +87291,7 @@ function parseFalconLogScaleJson(line: string): NormalizedLog | null {
 }
 
 function parseSentinelOneStorylineSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Storyline") && !line.includes("s1-storyline")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85534,6 +87332,7 @@ function parseSentinelOneStorylineJson(line: string): NormalizedLog | null {
 }
 
 function parseDefenderXDRTelemetrySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("DefenderXDR") && !line.includes("defender-xdr-telemetry")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85574,6 +87373,7 @@ function parseDefenderXDRTelemetryJson(line: string): NormalizedLog | null {
 }
 
 function parseCortexXDRTelemetrySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CortexXDR") && !line.includes("cortex-xdr-telemetry")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85614,6 +87414,7 @@ function parseCortexXDRTelemetryJson(line: string): NormalizedLog | null {
 }
 
 function parseTrendVisionOneTelemetrySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("VisionOne") && !line.includes("trend-visionone-telemetry")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85658,6 +87459,7 @@ function parseTrendVisionOneTelemetryJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseDatadogLogsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("DatadogLogs") && !line.includes("datadog-logs")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85698,6 +87500,7 @@ function parseDatadogLogsJson(line: string): NormalizedLog | null {
 }
 
 function parseNewRelicLogsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("NewRelicLogs") && !line.includes("newrelic-logs")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85738,6 +87541,7 @@ function parseNewRelicLogsJson(line: string): NormalizedLog | null {
 }
 
 function parseLogzIoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Logz.io") && !line.includes("logzio")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85778,6 +87582,7 @@ function parseLogzIoJson(line: string): NormalizedLog | null {
 }
 
 function parseSumoLogicLogsExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SumoLogic") && !line.includes("sumologic-logs")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85818,6 +87623,7 @@ function parseSumoLogicLogsExtJson(line: string): NormalizedLog | null {
 }
 
 function parseBetterStackLogsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("BetterStack") && !line.includes("logtail")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85862,6 +87668,7 @@ function parseBetterStackLogsJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseAlienVaultOTXExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AlienVaultOTX") && !line.includes("alienvault-otx")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85902,6 +87709,7 @@ function parseAlienVaultOTXExtJson(line: string): NormalizedLog | null {
 }
 
 function parseMandiantThreatIntelExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Mandiant") && !line.includes("mandiant-intel")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85942,6 +87750,7 @@ function parseMandiantThreatIntelExtJson(line: string): NormalizedLog | null {
 }
 
 function parseFalconIntelSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("FalconIntel") && !line.includes("falcon-intel")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -85982,6 +87791,7 @@ function parseFalconIntelJson(line: string): NormalizedLog | null {
 }
 
 function parseRecordedFutureIntelExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("RecordedFuture") && !line.includes("recordedfuture-intel")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86022,6 +87832,7 @@ function parseRecordedFutureIntelExtJson(line: string): NormalizedLog | null {
 }
 
 function parseXForceExchangeExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("XForceExchange") && !line.includes("xforce-exchange")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86066,6 +87877,7 @@ function parseXForceExchangeExtJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseOktaWorkforceB331Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("OktaWorkforceExt")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86108,6 +87920,7 @@ function parseOktaWorkforceB331Json(line: string): NormalizedLog | null {
 }
 
 function parseEntraIdSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("EntraID")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86150,6 +87963,7 @@ function parseEntraIdJson(line: string): NormalizedLog | null {
 }
 
 function parseGoogleCloudIdentityB331Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CloudIdentityExt")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86192,6 +88006,7 @@ function parseGoogleCloudIdentityB331Json(line: string): NormalizedLog | null {
 }
 
 function parsePingDaVinciSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("DaVinci")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86233,6 +88048,7 @@ function parsePingDaVinciJson(line: string): NormalizedLog | null {
 }
 
 function parseAuth0AuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Auth0Audit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86279,6 +88095,7 @@ function parseAuth0AuditJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseRACFSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("RACF")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86321,6 +88138,7 @@ function parseRACFJson(line: string): NormalizedLog | null {
 }
 
 function parseACF2Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ACF2")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86363,6 +88181,7 @@ function parseACF2Json(line: string): NormalizedLog | null {
 }
 
 function parseTopSecretB332Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CATopSecret")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86405,6 +88224,7 @@ function parseTopSecretB332Json(line: string): NormalizedLog | null {
 }
 
 function parseZOSAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("zOSAudit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86447,6 +88267,7 @@ function parseZOSAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseBMCAMISecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("BMCAMI")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86493,6 +88314,7 @@ function parseBMCAMISecurityJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parsePureStorageAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("PureStorage")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86535,6 +88357,7 @@ function parsePureStorageAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseNetAppONTAPAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ONTAPAudit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86577,6 +88400,7 @@ function parseNetAppONTAPAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseDellEMCAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("DellEMCAudit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86619,6 +88443,7 @@ function parseDellEMCAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseHPE3PARAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("HPE3PAR")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86661,6 +88486,7 @@ function parseHPE3PARAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseHitachiVantaraAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("HitachiVantara")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86707,6 +88533,7 @@ function parseHitachiVantaraAuditJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseVeeamBackupVerifSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("VeeamVerif")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86748,6 +88575,7 @@ function parseVeeamBackupVerifJson(line: string): NormalizedLog | null {
 }
 
 function parseCohesityDataLockSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CohesityDataLock")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86790,6 +88618,7 @@ function parseCohesityDataLockJson(line: string): NormalizedLog | null {
 }
 
 function parseRubrikAirGapSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("RubrikAirGap")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86832,6 +88661,7 @@ function parseRubrikAirGapJson(line: string): NormalizedLog | null {
 }
 
 function parseCommvaultAirGapSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CommvaultAirGap")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86874,6 +88704,7 @@ function parseCommvaultAirGapJson(line: string): NormalizedLog | null {
 }
 
 function parseDruvaInviolableSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("DruvaInviolable")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86920,6 +88751,7 @@ function parseDruvaInviolableJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseGuardDutyNetworkSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("GuardDutyNetwork")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -86962,6 +88794,7 @@ function parseGuardDutyNetworkJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureNetworkWatcherSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("NetworkWatcherThreat")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87004,6 +88837,7 @@ function parseAzureNetworkWatcherJson(line: string): NormalizedLog | null {
 }
 
 function parseGCPVPCServiceControlsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("VPCServiceControlsExt")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87046,6 +88880,7 @@ function parseGCPVPCServiceControlsJson(line: string): NormalizedLog | null {
 }
 
 function parseAWSVPCLatticeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("VPCLattice")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87088,6 +88923,7 @@ function parseAWSVPCLatticeJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureAppGatewayWAFSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AppGatewayWAFExt")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87132,6 +88968,7 @@ function parseAzureAppGatewayWAFJson(line: string): NormalizedLog | null {
 // ── Batch 336 — Extended XDR (Falcon Insight XDR, SentinelOne XDR, MS Sentinel XDR, Cortex XDR ext, Trellix XDR) ──
 
 function parseFalconXDRSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("FalconInsightXDR")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87172,6 +89009,7 @@ function parseFalconXDRJson(line: string): NormalizedLog | null {
 }
 
 function parseSentinelOneXDRSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SentinelOneSingularityXDR")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87212,6 +89050,7 @@ function parseSentinelOneXDRJson(line: string): NormalizedLog | null {
 }
 
 function parseMicrosoftSentinelXDRSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("MicrosoftSentinelXDR")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87252,6 +89091,7 @@ function parseMicrosoftSentinelXDRJson(line: string): NormalizedLog | null {
 }
 
 function parseCortexXDRExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CortexXDRExt")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87292,6 +89132,7 @@ function parseCortexXDRExtJson(line: string): NormalizedLog | null {
 }
 
 function parseTrellixXDRSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("TrellixXDR")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87334,6 +89175,7 @@ function parseTrellixXDRJson(line: string): NormalizedLog | null {
 // ── Batch 337 — Extended Email Gateway (Proofpoint, Mimecast, Cisco Secure Email, Defender O365, Barracuda) ──
 
 function parseProofpointEmailExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ProofpointEmailExt")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87374,6 +89216,7 @@ function parseProofpointEmailExtJson(line: string): NormalizedLog | null {
 }
 
 function parseMimecastEmailExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("MimecastEmailExt")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87414,6 +89257,7 @@ function parseMimecastEmailExtJson(line: string): NormalizedLog | null {
 }
 
 function parseCiscoSecureEmailExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CiscoSecureEmailExt")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87454,6 +89298,7 @@ function parseCiscoSecureEmailExtJson(line: string): NormalizedLog | null {
 }
 
 function parseDefenderO365ExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("DefenderO365Ext")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87494,6 +89339,7 @@ function parseDefenderO365ExtJson(line: string): NormalizedLog | null {
 }
 
 function parseBarracudaEmailExtB337Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("BarracudaEmailGatewayExtB337")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87536,6 +89382,7 @@ function parseBarracudaEmailExtB337Json(line: string): NormalizedLog | null {
 // ── Batch 338 — Extended Cloud Audit Logs (CloudTrail Lake, Azure Monitor Activity, GCP Cloud Logging Audit, Oracle Cloud Activity, IBM Cloud Activity Tracker ext) ──
 
 function parseAWSCloudTrailLakeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AWSCloudTrailLake")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87576,6 +89423,7 @@ function parseAWSCloudTrailLakeJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureMonitorActivitySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AzureMonitorActivity")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87616,6 +89464,7 @@ function parseAzureMonitorActivityJson(line: string): NormalizedLog | null {
 }
 
 function parseGCPCloudLoggingAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("GCPCloudLoggingAudit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87656,6 +89505,7 @@ function parseGCPCloudLoggingAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseOracleCloudActivitySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("OracleCloudActivity")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87696,6 +89546,7 @@ function parseOracleCloudActivityJson(line: string): NormalizedLog | null {
 }
 
 function parseIBMCloudActivityExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("IBMCloudActivityTrackerExt")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87738,6 +89589,7 @@ function parseIBMCloudActivityExtJson(line: string): NormalizedLog | null {
 // ── Batch 339 — Extended Identity Threat Detection (Defender for Identity ext, Falcon Identity Protection, Silverfort, Authomize ITDR, Oort Identity) ──
 
 function parseDefenderForIdentityExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("DefenderForIdentityExt")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87778,6 +89630,7 @@ function parseDefenderForIdentityExtJson(line: string): NormalizedLog | null {
 }
 
 function parseFalconIdentityProtectionSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("FalconIdentityProtection")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87818,6 +89671,7 @@ function parseFalconIdentityProtectionJson(line: string): NormalizedLog | null {
 }
 
 function parseSilverfortB339Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SilverfortB339")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87858,6 +89712,7 @@ function parseSilverfortB339Json(line: string): NormalizedLog | null {
 }
 
 function parseAuthomizeITDRSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AuthomizeITDR")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87898,6 +89753,7 @@ function parseAuthomizeITDRJson(line: string): NormalizedLog | null {
 }
 
 function parseOortIdentitySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("OortIdentity")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87940,6 +89796,7 @@ function parseOortIdentityJson(line: string): NormalizedLog | null {
 // ── Batch 340 — Extended Public Cloud Native Security (AWS Inspector ext, AWS Detective ext, Azure Sentinel Fusion, GCP Chronicle ext, AWS Config Conformance Pack) ──
 
 function parseAWSInspectorExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AWSInspectorExt")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -87980,6 +89837,7 @@ function parseAWSInspectorExtJson(line: string): NormalizedLog | null {
 }
 
 function parseAWSDetectiveExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AWSDetectiveExt")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88020,6 +89878,7 @@ function parseAWSDetectiveExtJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureSentinelFusionSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AzureSentinelFusion")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88060,6 +89919,7 @@ function parseAzureSentinelFusionJson(line: string): NormalizedLog | null {
 }
 
 function parseGCPChronicleExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("GCPChronicleExt")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88100,6 +89960,7 @@ function parseGCPChronicleExtJson(line: string): NormalizedLog | null {
 }
 
 function parseAWSConfigConformancePackSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AWSConfigConformancePack")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88142,6 +90003,7 @@ function parseAWSConfigConformancePackJson(line: string): NormalizedLog | null {
 // ── Batch 341: Extended Email Encryption ─────────────────────────────────────
 
 function parseVirtruSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Virtru")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88182,6 +90044,7 @@ function parseVirtruJson(line: string): NormalizedLog | null {
 }
 
 function parseZixEncryptSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ZixEncrypt") && !line.includes("Zix Encrypt")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88222,6 +90085,7 @@ function parseZixEncryptJson(line: string): NormalizedLog | null {
 }
 
 function parseEchoworxSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Echoworx")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88262,6 +90126,7 @@ function parseEchoworxJson(line: string): NormalizedLog | null {
 }
 
 function parseVoltageSecureMailSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("VoltageSecureMail") && !line.includes("Voltage SecureMail")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88302,6 +90167,7 @@ function parseVoltageSecureMailJson(line: string): NormalizedLog | null {
 }
 
 function parseTrustifiSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("Trustifi")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88344,6 +90210,7 @@ function parseTrustifiJson(line: string): NormalizedLog | null {
 // ── Batch 342: Extended Threat Hunting Platforms ─────────────────────────────
 
 function parseHuntersAISyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("HuntersAI") && !line.includes("Hunters AI")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88384,6 +90251,7 @@ function parseHuntersAIJson(line: string): NormalizedLog | null {
 }
 
 function parseCyborgHunterSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CyborgHUNTER") && !line.includes("Cyborg HUNTER")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88424,6 +90292,7 @@ function parseCyborgHunterJson(line: string): NormalizedLog | null {
 }
 
 function parseRecordedFutureHuntingSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("RecordedFutureHunting") && !line.includes("RecordedFuture Hunting")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88464,6 +90333,7 @@ function parseRecordedFutureHuntingJson(line: string): NormalizedLog | null {
 }
 
 function parseVectraRecallSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("VectraRecall") && !line.includes("Vectra Recall")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88504,6 +90374,7 @@ function parseVectraRecallJson(line: string): NormalizedLog | null {
 }
 
 function parseSumoLogicHuntingSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SumoLogicHunting") && !line.includes("SumoLogic Hunting")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88546,6 +90417,7 @@ function parseSumoLogicHuntingJson(line: string): NormalizedLog | null {
 // ── Batch 343: Extended GDPR / DPIA Tools ────────────────────────────────────
 
 function parseOneTrustPrivacyAssessmentSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("OneTrustPrivacyAssessment") && !line.includes("OneTrust Privacy Assessment")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88586,6 +90458,7 @@ function parseOneTrustPrivacyAssessmentJson(line: string): NormalizedLog | null 
 }
 
 function parseTrustArcDPIASyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("TrustArcDPIA") && !line.includes("TrustArc DPIA")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88626,6 +90499,7 @@ function parseTrustArcDPIAJson(line: string): NormalizedLog | null {
 }
 
 function parseBigIDDPIASyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("BigIDDPIA") && !line.includes("BigID DPIA")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88666,6 +90540,7 @@ function parseBigIDDPIAJson(line: string): NormalizedLog | null {
 }
 
 function parsePrivyaDPIASyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("PrivyaDPIA") && !line.includes("Privya DPIA")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88706,6 +90581,7 @@ function parsePrivyaDPIAJson(line: string): NormalizedLog | null {
 }
 
 function parseIAPPPrivacyTemplatesSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("IAPPPrivacyTemplates") && !line.includes("IAPP Privacy Templates")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88748,6 +90624,7 @@ function parseIAPPPrivacyTemplatesJson(line: string): NormalizedLog | null {
 // ── Batch 344: Extended OT Asset Management ──────────────────────────────────
 
 function parseTenableOTAssetMgmtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("TenableOTAssetMgmt") && !line.includes("Tenable OT Asset")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88788,6 +90665,7 @@ function parseTenableOTAssetMgmtJson(line: string): NormalizedLog | null {
 }
 
 function parseClarotyXDomeAssetSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ClarotyxDomeAsset") && !line.includes("Claroty xDome Asset")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88828,6 +90706,7 @@ function parseClarotyXDomeAssetJson(line: string): NormalizedLog | null {
 }
 
 function parseNozomiAssetIntelSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("NozomiAssetIntel") && !line.includes("Nozomi Asset Intelligence")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88868,6 +90747,7 @@ function parseNozomiAssetIntelJson(line: string): NormalizedLog | null {
 }
 
 function parseForescoutOTAssetSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ForescoutOTAsset") && !line.includes("Forescout OT Asset")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88908,6 +90788,7 @@ function parseForescoutOTAssetJson(line: string): NormalizedLog | null {
 }
 
 function parseArmisOTAssetSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ArmisOTAsset") && !line.includes("Armis OT Asset")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88950,6 +90831,7 @@ function parseArmisOTAssetJson(line: string): NormalizedLog | null {
 // ── Batch 345: Extended Encryption-at-Rest ───────────────────────────────────
 
 function parseBitlockerAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("BitlockerAudit") && !line.includes("Bitlocker Audit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -88990,6 +90872,7 @@ function parseBitlockerAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseFileVaultAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("FileVaultAudit") && !line.includes("FileVault Audit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89030,6 +90913,7 @@ function parseFileVaultAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseLUKSAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("LUKSAudit") && !line.includes("LUKS Audit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89070,6 +90954,7 @@ function parseLUKSAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseVMwareVSANEncryptionSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("VMwarevSANEncryption") && !line.includes("VMware vSAN Encryption")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89110,6 +90995,7 @@ function parseVMwareVSANEncryptionJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureDiskEncryptionSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AzureDiskEncryption") && !line.includes("Azure Disk Encryption")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89152,6 +91038,7 @@ function parseAzureDiskEncryptionJson(line: string): NormalizedLog | null {
 // ── Batch 346: Extended Threat Detection ─────────────────────────────────────
 
 function parseVectraDetectSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("VectraDetect") && !line.includes("Vectra Detect")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89192,6 +91079,7 @@ function parseVectraDetectJson(line: string): NormalizedLog | null {
 }
 
 function parseDarktraceAntigenaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("DarktraceAntigena") && !line.includes("Darktrace Antigena")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89232,6 +91120,7 @@ function parseDarktraceAntigenaJson(line: string): NormalizedLog | null {
 }
 
 function parseCrowdStrikeFalconInsightSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CrowdStrikeFalconInsight") && !line.includes("CrowdStrike Falcon Insight")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89272,6 +91161,7 @@ function parseCrowdStrikeFalconInsightJson(line: string): NormalizedLog | null {
 }
 
 function parseMicrosoftSentinelDetectSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("MicrosoftSentinelDetect") && !line.includes("Microsoft Sentinel Detect")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89312,6 +91202,7 @@ function parseMicrosoftSentinelDetectJson(line: string): NormalizedLog | null {
 }
 
 function parseCortexXDRDetectSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CortexXDRDetect") && !line.includes("Cortex XDR Detect")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89354,6 +91245,7 @@ function parseCortexXDRDetectJson(line: string): NormalizedLog | null {
 // ── Batch 347: Extended Cloud Container Network ──────────────────────────────
 
 function parseCiliumNetworkPolicyAuditSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CiliumNetworkPolicyAudit") && !line.includes("Cilium NetworkPolicy Audit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89394,6 +91286,7 @@ function parseCiliumNetworkPolicyAuditJson(line: string): NormalizedLog | null {
 }
 
 function parseCalicoCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CalicoCloud") && !line.includes("Calico Cloud")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89434,6 +91327,7 @@ function parseCalicoCloudJson(line: string): NormalizedLog | null {
 }
 
 function parseAWSAppMeshControlPlaneSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AWSAppMeshControlPlane") && !line.includes("AWS App Mesh Control Plane")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89474,6 +91368,7 @@ function parseAWSAppMeshControlPlaneJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureServiceFabricMeshSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AzureServiceFabricMesh") && !line.includes("Azure Service Fabric Mesh")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89514,6 +91409,7 @@ function parseAzureServiceFabricMeshJson(line: string): NormalizedLog | null {
 }
 
 function parseGCPCloudServiceMeshSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("GCPCloudServiceMesh") && !line.includes("GCP Cloud Service Mesh")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89556,6 +91452,7 @@ function parseGCPCloudServiceMeshJson(line: string): NormalizedLog | null {
 // ── Batch 348: Extended Application Performance Security ─────────────────────
 
 function parseNewRelicVulnMgmtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("NewRelicVulnMgmt") && !line.includes("New Relic Vulnerability Management")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89596,6 +91493,7 @@ function parseNewRelicVulnMgmtJson(line: string): NormalizedLog | null {
 }
 
 function parseDatadogASMSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("DatadogASM") && !line.includes("Datadog ASM")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89636,6 +91534,7 @@ function parseDatadogASMJson(line: string): NormalizedLog | null {
 }
 
 function parseAppDynamicsCiscoSecureSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AppDynamicsCiscoSecure") && !line.includes("AppDynamics Cisco Secure")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89676,6 +91575,7 @@ function parseAppDynamicsCiscoSecureJson(line: string): NormalizedLog | null {
 }
 
 function parseDynatraceAppSecSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("DynatraceAppSec") && !line.includes("Dynatrace AppSec")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89716,6 +91616,7 @@ function parseDynatraceAppSecJson(line: string): NormalizedLog | null {
 }
 
 function parseSumoLogicAppObsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SumoLogicAppObs") && !line.includes("Sumo Logic Application Observability")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89758,6 +91659,7 @@ function parseSumoLogicAppObsJson(line: string): NormalizedLog | null {
 // ── Batch 349: Extended Cloud Multi-Cloud Posture ────────────────────────────
 
 function parseWizMultiCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("WizMultiCloud") && !line.includes("Wiz Multi-Cloud")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89798,6 +91700,7 @@ function parseWizMultiCloudJson(line: string): NormalizedLog | null {
 }
 
 function parseOrcaMultiCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("OrcaMultiCloud") && !line.includes("Orca Multi-Cloud")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89838,6 +91741,7 @@ function parseOrcaMultiCloudJson(line: string): NormalizedLog | null {
 }
 
 function parseLaceworkMultiCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("LaceworkMultiCloud") && !line.includes("Lacework Multi-Cloud")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89878,6 +91782,7 @@ function parseLaceworkMultiCloudJson(line: string): NormalizedLog | null {
 }
 
 function parsePrismaCloudMultiCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("PrismaCloudMultiCloud") && !line.includes("Prisma Cloud Multi-Cloud")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89918,6 +91823,7 @@ function parsePrismaCloudMultiCloudJson(line: string): NormalizedLog | null {
 }
 
 function parseCrowdStrikeFalconCloudSecSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CrowdStrikeFalconCloudSec") && !line.includes("CrowdStrike Falcon Cloud Security")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -89960,6 +91866,7 @@ function parseCrowdStrikeFalconCloudSecJson(line: string): NormalizedLog | null 
 // ── Batch 350: Universal Coverage Final Pass (MILESTONE) ─────────────────────
 
 function parseOpenSourceSIEMFedSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("OpenSourceSIEMFed") && !line.includes("Open Source SIEM Federation")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90000,6 +91907,7 @@ function parseOpenSourceSIEMFedJson(line: string): NormalizedLog | null {
 }
 
 function parseCrossCloudAuditAggSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CrossCloudAuditAgg") && !line.includes("Cross-Cloud Audit Aggregation")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90040,6 +91948,7 @@ function parseCrossCloudAuditAggJson(line: string): NormalizedLog | null {
 }
 
 function parseUnifiedIdentityRiskSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("UnifiedIdentityRisk") && !line.includes("Unified Identity Risk Score")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90080,6 +91989,7 @@ function parseUnifiedIdentityRiskJson(line: string): NormalizedLog | null {
 }
 
 function parseUniversalAssetTelemetrySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("UniversalAssetTelemetry") && !line.includes("Universal Asset Telemetry")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90120,6 +92030,7 @@ function parseUniversalAssetTelemetryJson(line: string): NormalizedLog | null {
 }
 
 function parseFederatedThreatIntelSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("FederatedThreatIntel") && !line.includes("Federated Threat Intelligence Mesh")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90164,6 +92075,7 @@ function parseFederatedThreatIntelJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseNistPqcSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("NistPqc") && !line.includes("NIST-PQC") && !line.includes("PQC-Audit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90204,6 +92116,7 @@ function parseNistPqcJson(line: string): NormalizedLog | null {
 }
 
 function parseCrystalsKyberSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CrystalsKyber") && !line.includes("CRYSTALS-Kyber") && !line.includes("Kyber-KEM")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90244,6 +92157,7 @@ function parseCrystalsKyberJson(line: string): NormalizedLog | null {
 }
 
 function parseFalconSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("FalconSig") && !line.includes("FALCON-Signature") && !line.includes("FALCON-PQC")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90284,6 +92198,7 @@ function parseFalconJson(line: string): NormalizedLog | null {
 }
 
 function parseSphincsPlusSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("SphincsPlus") && !line.includes("SPHINCS+") && !line.includes("SPHINCS-PLUS")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90324,6 +92239,7 @@ function parseSphincsPlusJson(line: string): NormalizedLog | null {
 }
 
 function parseBikeHqcSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("BikeHqc") && !line.includes("BIKE-HQC") && !line.includes("CodeBasedCrypto")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90368,6 +92284,7 @@ function parseBikeHqcJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseHyperledgerFabricSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("HyperledgerFabric") && !line.includes("Hyperledger-Fabric") && !line.includes("fabric-peer")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90408,6 +92325,7 @@ function parseHyperledgerFabricJson(line: string): NormalizedLog | null {
 }
 
 function parseR3CordaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("R3Corda") && !line.includes("R3-Corda") && !line.includes("CordaNode")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90448,6 +92366,7 @@ function parseR3CordaJson(line: string): NormalizedLog | null {
 }
 
 function parseEthereumEnterpriseSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("EthereumEnterprise") && !line.includes("Ethereum-Enterprise") && !line.includes("EthEnterprise")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90488,6 +92407,7 @@ function parseEthereumEnterpriseJson(line: string): NormalizedLog | null {
 }
 
 function parseQuorumSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("ConsenSysQuorum") && !line.includes("Quorum-ConsenSys") && !line.includes("GoQuorum")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90528,6 +92448,7 @@ function parseQuorumJson(line: string): NormalizedLog | null {
 }
 
 function parseHederaHashgraphSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("HederaHashgraph") && !line.includes("Hedera-Hashgraph") && !line.includes("HCS-Audit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90572,6 +92493,7 @@ function parseHederaHashgraphJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseIntelSgxSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("IntelSgx") && !line.includes("Intel-SGX") && !line.includes("SGX-Attestation")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90612,6 +92534,7 @@ function parseIntelSgxJson(line: string): NormalizedLog | null {
 }
 
 function parseAmdSevSnpSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AmdSevSnp") && !line.includes("AMD-SEV-SNP") && !line.includes("SEV-SNP-Audit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90652,6 +92575,7 @@ function parseAmdSevSnpJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureConfidentialVmSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AzureConfidentialVM") && !line.includes("Azure-Confidential-VM") && !line.includes("AzCvmAudit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90692,6 +92616,7 @@ function parseAzureConfidentialVmJson(line: string): NormalizedLog | null {
 }
 
 function parseAwsNitroEnclavesSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AwsNitroEnclaves") && !line.includes("AWS-Nitro-Enclaves") && !line.includes("NitroEnclaveAudit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90732,6 +92657,7 @@ function parseAwsNitroEnclavesJson(line: string): NormalizedLog | null {
 }
 
 function parseGcpConfidentialVmSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("GcpConfidentialVM") && !line.includes("GCP-Confidential-VM") && !line.includes("GcpCvmAudit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90776,6 +92702,7 @@ function parseGcpConfidentialVmJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseTxOneNetworksSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("TXOneNetworks") && !line.includes("TXOne-Networks") && !line.includes("TXOneEdgeIPS")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90816,6 +92743,7 @@ function parseTxOneNetworksJson(line: string): NormalizedLog | null {
 }
 
 function parseOtorioRam2Syslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("OtorioRam2") && !line.includes("Otorio-RAM2") && !line.includes("OtorioOTSec")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90856,6 +92784,7 @@ function parseOtorioRam2Json(line: string): NormalizedLog | null {
 }
 
 function parseMissionSecureSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("MissionSecure") && !line.includes("Mission-Secure") && !line.includes("MSiPlatform")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90896,6 +92825,7 @@ function parseMissionSecureJson(line: string): NormalizedLog | null {
 }
 
 function parseOpswatIndustrialSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("OpswatIndustrial") && !line.includes("OPSWAT-Industrial") && !line.includes("OpswatNeuralyzer")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90936,6 +92866,7 @@ function parseOpswatIndustrialJson(line: string): NormalizedLog | null {
 }
 
 function parseOwlCyberDefenseSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("OwlCyberDefense") && !line.includes("Owl-Cyber-Defense") && !line.includes("OwlDataDiode")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -90980,6 +92911,7 @@ function parseOwlCyberDefenseJson(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseAwsIotGreengrassSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AwsIotGreengrass") && !line.includes("AWS-IoT-Greengrass") && !line.includes("GreengrassCore")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91020,6 +92952,7 @@ function parseAwsIotGreengrassJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureIotEdgeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("AzureIotEdge") && !line.includes("Azure-IoT-Edge") && !line.includes("IotEdgeRuntime")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91060,6 +92993,7 @@ function parseAzureIotEdgeJson(line: string): NormalizedLog | null {
 }
 
 function parseGoogleEdgeCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("GoogleEdgeCloud") && !line.includes("Google-Distributed-Cloud-Edge") && !line.includes("GdceEdge")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91100,6 +93034,7 @@ function parseGoogleEdgeCloudJson(line: string): NormalizedLog | null {
 }
 
 function parseCiscoEdgeIntelSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CiscoEdgeIntelligence") && !line.includes("Cisco-Edge-Intelligence") && !line.includes("CiscoEdgeIntel")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91140,6 +93075,7 @@ function parseCiscoEdgeIntelJson(line: string): NormalizedLog | null {
 }
 
 function parseCloudflareWorkersSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!line.includes("CloudflareWorkers") && !line.includes("Cloudflare-Workers-Audit") && !line.includes("CfWorkerAudit")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91182,6 +93118,7 @@ function parseCloudflareWorkersJson(line: string): NormalizedLog | null {
 // ── Batch 356 — Extended Application Workload Protection ────────────────────────
 
 function parseAquaWorkloadSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/aqua[-_]?workload|AquaSec/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91222,6 +93159,7 @@ function parseAquaWorkloadJson(line: string): NormalizedLog | null {
 }
 
 function parseSysdigFalcoWorkloadSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/sysdig[-_]?falco[-_]?workload|falco[-_]?workload/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91269,6 +93207,7 @@ function parseSysdigFalcoWorkloadJson(line: string): NormalizedLog | null {
 }
 
 function parseCrowdStrikeFalconWorkloadSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/falcon[-_]?workload|crowdstrike[-_]?workload/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91309,6 +93248,7 @@ function parseCrowdStrikeFalconWorkloadJson(line: string): NormalizedLog | null 
 }
 
 function parseDefenderForServersSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/defender[-_]?for[-_]?servers|MDfS/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91349,6 +93289,7 @@ function parseDefenderForServersJson(line: string): NormalizedLog | null {
 }
 
 function parseTrendMicroWorkloadSecuritySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/trend[-_]?micro[-_]?workload|deep[-_]?security/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91391,6 +93332,7 @@ function parseTrendMicroWorkloadSecurityJson(line: string): NormalizedLog | null
 // ── Batch 357 — Extended Cloud SOAR ─────────────────────────────────────────────
 
 function parseSentinelSoarSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/sentinel[-_]?soar|MS[-_]?Sentinel[-_]?SOAR/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91431,6 +93373,7 @@ function parseSentinelSoarJson(line: string): NormalizedLog | null {
 }
 
 function parseSplunkSoarCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/splunk[-_]?soar[-_]?cloud|phantom[-_]?cloud/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91471,6 +93414,7 @@ function parseSplunkSoarCloudJson(line: string): NormalizedLog | null {
 }
 
 function parseCortexXsoarCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/cortex[-_]?xsoar[-_]?cloud|xsoar[-_]?cloud/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91511,6 +93455,7 @@ function parseCortexXsoarCloudJson(line: string): NormalizedLog | null {
 }
 
 function parseIbmSoarCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/ibm[-_]?soar[-_]?cloud|resilient[-_]?cloud/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91551,6 +93496,7 @@ function parseIbmSoarCloudJson(line: string): NormalizedLog | null {
 }
 
 function parseServiceNowSecOpsSoarCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/servicenow[-_]?secops[-_]?soar|SN[-_]?SecOps[-_]?SOAR/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91593,6 +93539,7 @@ function parseServiceNowSecOpsSoarCloudJson(line: string): NormalizedLog | null 
 // ── Batch 358 — Extended Public Cloud DLP ───────────────────────────────────────
 
 function parseAwsMacieExtSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/aws[-_]?macie[-_]?ext|macie[-_]?classification/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91633,6 +93580,7 @@ function parseAwsMacieExtJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureInfoProtCloudSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/azure[-_]?info[-_]?prot|AIP[-_]?Cloud/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91673,6 +93621,7 @@ function parseAzureInfoProtCloudJson(line: string): NormalizedLog | null {
 }
 
 function parseGcpDlpDiscoverySyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/gcp[-_]?dlp[-_]?discovery|cloud[-_]?dlp[-_]?discovery/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91713,6 +93662,7 @@ function parseGcpDlpDiscoveryJson(line: string): NormalizedLog | null {
 }
 
 function parseOracleCloudDataSafeSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/oracle[-_]?cloud[-_]?data[-_]?safe|data[-_]?safe[-_]?oci/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91753,6 +93703,7 @@ function parseOracleCloudDataSafeJson(line: string): NormalizedLog | null {
 }
 
 function parseIbmCpsDlpSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/ibm[-_]?cps[-_]?dlp|cloud[-_]?pak[-_]?security[-_]?dlp/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91795,6 +93746,7 @@ function parseIbmCpsDlpJson(line: string): NormalizedLog | null {
 // ── Batch 359 — Extended Cloud Container Build ──────────────────────────────────
 
 function parseSysdigImageScannerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/sysdig[-_]?image[-_]?scan|sysdig[-_]?secure[-_]?scan/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91835,6 +93787,7 @@ function parseSysdigImageScannerJson(line: string): NormalizedLog | null {
 }
 
 function parseAquaImageScannerSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/aqua[-_]?image[-_]?scan|aqua[-_]?trivy/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91875,6 +93828,7 @@ function parseAquaImageScannerJson(line: string): NormalizedLog | null {
 }
 
 function parseSnykContainerImageSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/snyk[-_]?container[-_]?image|snyk[-_]?image[-_]?scan/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91915,6 +93869,7 @@ function parseSnykContainerImageJson(line: string): NormalizedLog | null {
 }
 
 function parseAnchoreContainerImageSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/anchore[-_]?container|anchore[-_]?engine|anchore[-_]?image/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91955,6 +93910,7 @@ function parseAnchoreContainerImageJson(line: string): NormalizedLog | null {
 }
 
 function parseTwistlockImagePrismaSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/twistlock[-_]?image|prisma[-_]?image[-_]?scan/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -91997,6 +93953,7 @@ function parseTwistlockImagePrismaJson(line: string): NormalizedLog | null {
 // ── Batch 360 — Extended Cloud Audit Visualization ──────────────────────────────
 
 function parseAwsSecurityHubFindingsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/aws[-_]?security[-_]?hub[-_]?finding|securityhub[-_]?finding/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -92037,6 +93994,7 @@ function parseAwsSecurityHubFindingsJson(line: string): NormalizedLog | null {
 }
 
 function parseAzureDefenderRecommendationsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/azure[-_]?defender[-_]?recommendation|defender[-_]?recommendation/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -92077,6 +94035,7 @@ function parseAzureDefenderRecommendationsJson(line: string): NormalizedLog | nu
 }
 
 function parseGcpSccFindingsSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/gcp[-_]?scc[-_]?finding|security[-_]?command[-_]?center[-_]?finding/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -92117,6 +94076,7 @@ function parseGcpSccFindingsJson(line: string): NormalizedLog | null {
 }
 
 function parseFalcoSidekickVizSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/falco[-_]?sidekick[-_]?viz|falcosidekick[-_]?ui/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
@@ -92157,6 +94117,7 @@ function parseFalcoSidekickVizJson(line: string): NormalizedLog | null {
 }
 
 function parseWazuhDashboardVizSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
   if (!/wazuh[-_]?dashboard[-_]?viz|wazuh[-_]?kibana/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);

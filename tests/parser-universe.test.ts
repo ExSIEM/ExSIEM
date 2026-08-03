@@ -1741,6 +1741,61 @@ const covered = new Set<string>();
   if (nomsg.length === 0) console.log("  ✓ records lacking the conventional message keys render their own fields");
 }
 
+// ── 3a. A text parser must never claim a JSON document ─────────────────────
+{
+  console.log("\n=== text parsers decline JSON documents ===");
+  // A text/syslog parser's gate is usually a vendor-name substring, which the
+  // vendor's own JSON satisfies just as well as its syslog. The moment a
+  // `{`-leading line reaches the text chain, those parsers claim it AHEAD of the
+  // *Json parser written for it: parseAkeylessVaultSyslog and
+  // parseDigitalShadowsSyslog were each observed intercepting their own vendor's
+  // JSON record and emitting the raw blob as the message. parseJSON currently
+  // short-circuits `{`-leading lines at dispatch step 1, so this is
+  // defence-in-depth today — and the prerequisite for lifting that
+  // short-circuit, which is what makes 800 shadowed parsers reachable.
+  const bad: string[] = [];
+
+  // Every parser that takes a raw line and does not itself parse JSON must
+  // decline a JSON document. Verified structurally: the guard is present in each.
+  const lpSrc = src;
+  const fnRe = /^function (parse\w+)\(line: string\): NormalizedLog \| null \{$/gm;
+  const bodies: [string, string][] = [];
+  const idx: [number, string][] = [];
+  let fm: RegExpExecArray | null;
+  while ((fm = fnRe.exec(lpSrc)) !== null) idx.push([fm.index, fm[1]]);
+  for (let i = 0; i < idx.length; i++) {
+    const end = i + 1 < idx.length ? idx[i + 1][0] : lpSrc.length;
+    bodies.push([idx[i][1], lpSrc.slice(idx[i][0], end)]);
+  }
+  let textParsers = 0, guarded = 0;
+  for (const [name, body] of bodies) {
+    if (body.includes("_parseJsonMemo") || body.includes("JSON.parse")) continue;
+    textParsers++;
+    if (body.includes("_isJsonDoc(line)")) guarded++;
+    else bad.push(name);
+  }
+  ok(bad.length === 0,
+    `all ${textParsers} raw-line text parsers decline a JSON document${bad.length ? ` — ${bad.length} unguarded: ` + bad.slice(0, 6).join(", ") : ""}`);
+  if (bad.length === 0) console.log(`  ✓ ${guarded}/${textParsers} text parsers guarded`);
+
+  // `[` must NOT be treated as a JSON marker: bracketed-timestamp text logs are
+  // common, and guarding on it sent ten corpus lines to the raw fallback.
+  const P = (l: string) => { try { return parseLogLine(l) as any; } catch { return null; } };
+  const BRACKETED: [string, string][] = [
+    ["apache error", "[Wed Aug 03 10:00:00.123456 2026] [core:error] [pid 4242] [client 203.0.113.9:51515] AH00124: Request exceeded the limit of 10 internal redirects"],
+    ["elasticsearch", "[2026-08-03T10:00:00,123][WARN ][o.e.c.r.a.DiskThresholdMonitor] [es-node-1] high disk watermark exceeded"],
+    ["envoy access", '[2026-08-03T10:00:00.000Z] "GET /api/v1/login HTTP/1.1" 403 - 0 58 1 - "203.0.113.9" "sqlmap/1.7" "abc" "api.corp.com" "10.0.0.5:8080"'],
+  ];
+  const stillRaw: string[] = [];
+  for (const [n, l] of BRACKETED) {
+    const r = P(l);
+    if (!r || String(r.parserUsed) === "raw") stillRaw.push(n);
+  }
+  ok(stillRaw.length === 0,
+    `bracketed-timestamp text logs are not mistaken for JSON${stillRaw.length ? " — " + stillRaw.join(", ") + " fell to raw" : ""}`);
+  if (stillRaw.length === 0) console.log("  ✓ apache-error / elasticsearch / envoy bracketed logs still parse");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");
