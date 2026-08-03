@@ -259,6 +259,46 @@ export const RULE_FIXTURES: RuleFixture[] = [
     ],
   },
   {
+    // The noise here was a SYMPTOM: the Windows parser dropped the PrivilegeList,
+    // so the rule could only match the bare event id — and 4672 fires for every
+    // admin logon on every DC. With the privileges carried, the rule can key on
+    // the ones that actually matter.
+    rule: "Windows Event 4672 - Special Privileges Assigned",
+    technique: "T1078",
+    fire: [
+      "<13>Jul  2 12:00:00 DC01 Microsoft-Windows-Security-Auditing: EventID 4672 Special privileges assigned to new logon. Account Name: attacker Privileges: SeDebugPrivilege SeTcbPrivilege",
+    ],
+    nearMiss: [
+      // Routine service-account admin logon — no sensitive privilege in the grant.
+      "<13>Jul  2 12:00:00 DC01 Microsoft-Windows-Security-Auditing: 4672 Special privileges assigned to new logon. Account Name: svc_sql1",
+    ],
+  },
+  {
+    // Same shape: the parser dropped the status code, making a SUCCESSFUL NTLM
+    // validation byte-identical to a failed one after parsing.
+    rule: "Windows Event 4776 - NTLM Credential Validation",
+    technique: "T1110",
+    fire: [
+      "<13>Jul  2 12:00:00 DC01 Microsoft-Windows-Security-Auditing: EventID 4776 The computer attempted to validate the credentials for an account. Logon Account: admin Error Code: 0xC000006A",
+    ],
+    nearMiss: [
+      // Error Code 0x0 is SUCCESS — one of the highest-volume events a DC emits.
+      "<13>Jul  2 12:00:00 DC01 Microsoft-Windows-Security-Auditing: 4776 The computer attempted to validate the credentials for an account. Logon Account: jdoe Error Code: 0x0",
+    ],
+  },
+  {
+    rule: "Service Account Interactive Login",
+    technique: "T1078.003",
+    fire: [
+      "<13>Jul  2 12:00:00 DC01 Microsoft-Windows-Security-Auditing: 4624 An account was successfully logged on. Account Name: svc_backup Logon Type: 10 Source Network Address: 203.0.113.7",
+    ],
+    nearMiss: [
+      // 4672 is "special privileges assigned", NOT an interactive logon — a bare
+      // `svc_` branch used to make any service-account line match.
+      "<13>Jul  2 12:00:00 DC01 Microsoft-Windows-Security-Auditing: 4672 Special privileges assigned to new logon. Account Name: svc_sql1",
+    ],
+  },
+  {
     rule: "Protocol on Non-Standard Port (Protocol Anomaly)",
     technique: "T1571",
     fire: [

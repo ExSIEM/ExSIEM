@@ -1774,6 +1774,27 @@ function parseWindowsEventLog(line: string): NormalizedLog | null {
     push("targetAccount", dataOrKv("TargetUserName"));
     push("targetDomain", dataOrKv("TargetDomainName"));
   }
+  // 4672 — WHICH privileges were assigned is the entire signal. Without it the
+  // event is "an admin logged on", which happens thousands of times a day on every
+  // DC, so any rule on it is pure noise; with it, SeDebugPrivilege / SeTcbPrivilege
+  // separate a notable grant from routine administration. The list was being
+  // dropped, which is why the shipped 4672 rule could only match the bare event id.
+  if (eid === "4672") {
+    // The list is multi-token ("SeDebugPrivilege SeTcbPrivilege …"), and dataOrKv
+    // stops at the first whitespace, so take the whole run of Se*Privilege names.
+    const privs = line.match(/<Data\s+Name=["']PrivilegeList["']>([^<]+)<\/Data>/i)?.[1]
+      ?? line.match(/\bPrivileges?\s*[=:]?\s*((?:Se[A-Za-z]+Privilege[\s,]*)+)/i)?.[1];
+    push("privileges", privs?.trim().replace(/[\s,]+/g, ","));
+  }
+  // 4776 — the status code is the ONLY thing distinguishing a successful NTLM
+  // validation (0x0, one of the highest-volume events a DC emits) from a failed
+  // one (0xC000006A bad password, 0xC0000064 unknown user, 0xC0000234 locked out).
+  // Dropping it made success and failure byte-identical after parsing, so no rule
+  // could tell them apart.
+  if (eid === "4776") {
+    push("status", dataOrKv("Status") ?? dataOrKv("ErrorCode") ?? dataOrKv("Error Code"));
+    push("logonAccount", dataOrKv("TargetUserName") ?? dataOrKv("Logon Account"));
+  }
   const detail = bits.length ? ` | ${bits.join(" ")}` : "";
   const winTs = time && !isNaN(new Date(time).getTime()) ? new Date(time) : new Date();
 

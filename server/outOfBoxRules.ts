@@ -1015,7 +1015,13 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Service account used for interactive login (unusual behavior indicating compromise)",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(svc_|service.account|svc\\.|_svc).{0,60}(interactive|login|logon|session)" },
+      // "svc_ … logon" within 60 characters matched ANY line mentioning a service
+      // account and the word logon — including Windows 4672 (special privileges
+      // assigned), which is not an interactive logon at all. The detection is
+      // specifically about a service account being used at a CONSOLE/RDP, so it
+      // now requires an actual interactive logon type (2 console, 10/11 RDP and
+      // cached-interactive) or explicit interactive wording.
+      { field: "message", operator: "regex", value: "(?i)(svc_|service.account|svc\\.|_svc)[^\\n]{0,80}(logon\\s*type\\s*[:=]?\\s*(2|10|11)\\b|interactive\\s+logon|console\\s+logon|rdp\\s+logon)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2935,7 +2941,14 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects interactive console or RDP logins using service accounts, which should only be used for automated processes.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(svc_|service.*account.*interactive.*login|logon.*type.*2.*svc|ServiceAccount.*console.*login|sa_.*rdp.*login)" },
+      // A BARE `svc_` as the first alternation branch matched every line that so
+      // much as mentions a service account — the loosest possible pattern for a
+      // HIGH-severity rule. (This is the second definition of this rule name; the
+      // duplicate-name resolver unions same-shape copies, so one sloppy branch
+      // re-noises the merged rule even after the other copy is tightened — which
+      // is exactly how this survived the first fix.) Now every branch requires an
+      // actual interactive/console/RDP logon, matching the rule's name.
+      { field: "message", operator: "regex", value: "(?i)(svc_|sa_|service.account)[^\\n]{0,80}(logon\\s*type\\s*[:=]?\\s*(2|10|11)\\b|interactive\\s+log(on|in)|console\\s+log(on|in)|rdp\\s+log(on|in))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -14226,7 +14239,15 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects EventID 4672 (special privileges assigned to new logon) which indicates privileged or administrative sessions.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\b4672\\b|4672.*special.*priv|special.*privileges.*assigned.*new.*logon|\\[EventID 4672\\])" },
+      // Two problems, both fixed here. `\b4672\b` was a BARE NUMBER — it matched any
+      // log containing 4672 as a port, byte count or session id (the same defect as
+      // `\b1102\b` in Log Clearing Detected). And 4672 fires for EVERY admin and
+      // service logon on every domain controller, so alerting on its mere presence
+      // is pure fatigue. Mature use of 4672 keys on the SENSITIVE privileges in the
+      // assignment — SeDebug (process memory access), SeTcb (act as OS), SeBackup /
+      // SeRestore (bypass ACLs), SeLoadDriver — which is what actually distinguishes
+      // a notable privilege grant from routine administration.
+      { field: "message", operator: "regex", value: "(?i)(Event\\s?ID\\D{0,4}4672\\b|special\\s+privileges\\s+assigned)[^\\n]{0,200}(SeDebugPrivilege|SeTcbPrivilege|SeBackupPrivilege|SeRestorePrivilege|SeLoadDriverPrivilege|SeTakeOwnershipPrivilege)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -27326,7 +27347,13 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects NTLM credential validation failures (EventID 4776) indicating pass-the-hash or brute force.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\b4776\\b|\\b4776\\b|4776.*NTLM|TargetUserName.*ErrorCode.*0xC000|4776.*MICROSOFT_AUTHENTICATION|EventID=4776)" },
+      // `\b4776\b` (listed TWICE) was a bare number matching any log containing
+      // 4776, and it swallowed the rule's own precise branch: a SUCCESSFUL NTLM
+      // validation is Error Code 0x0 and is one of the highest-volume events a DC
+      // emits, so this alerted on every one of them. The security signal is the
+      // FAILURE status — 0xC000006A bad password, 0xC0000064 unknown user,
+      // 0xC0000234 locked out — which is what the rule now requires.
+      { field: "message", operator: "regex", value: "(?i)(Event\\s?ID\\D{0,4}4776\\b|4776[^\\n]{0,40}NTLM|MICROSOFT_AUTHENTICATION_PACKAGE)[^\\n]{0,200}(Error\\s*Code\\D{0,4}0xC0{2,6}[0-9A-F]{2,4}|Status\\D{0,4}0xC0{2,6}[0-9A-F]{2,4})" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
