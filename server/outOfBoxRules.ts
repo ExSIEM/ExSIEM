@@ -3168,7 +3168,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(deauth.*flood|802\\.11.*deauthentication.*storm|wireless.*client.*disconnect.*flood|aircrack|aireplay.*deauth|wIDS.*deauth)" },
     ],
-    ruleLogic: { threshold: 10, groupBy: "bssid" },
+    ruleLogic: { threshold: 10, groupBy: "source" },
     timeWindowMinutes: 2,
     outputSeverity: "high",
     outputCategory: "Denial of Service",
@@ -5710,7 +5710,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(incident.*escalat.*again|re-escalat|escalation.*no.*response|ticket.*reassign.*unresolved)" },
     ],
-    ruleLogic: { threshold: 3, groupBy: "incident_id" },
+    ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 240,
     outputSeverity: "medium",
     outputCategory: "Policy Violation",
@@ -9896,7 +9896,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(smishing.*SMS.*phishing|SMS.*malicious.*link.*corp.*device|text.*message.*phish.*MDM.*detect|SMS.*credential.*harvest.*corporate)" },
     ],
-    ruleLogic: { threshold: 3, groupBy: "src_phone" },
+    ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 60,
     outputSeverity: "medium",
     outputCategory: "Initial Access",
@@ -11060,7 +11060,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(CNP.*transaction.*high.*velocity|card.*not.*present.*rapid.*charge|ecommerce.*card.*velocity.*fraud|credit.*card.*multiple.*merchant.*fast|card.*fraud.*CNP.*detect)" },
     ],
-    ruleLogic: { threshold: 5, groupBy: "card_number" },
+    ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 10,
     outputSeverity: "high",
     outputCategory: "Fraud",
@@ -11325,7 +11325,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(container.*running.*root.*user|k8s.*pod.*user.*0.*root|docker.*run.*user.*root|container.*root.*uid.*0|securityContext.*runAsUser.*0)" },
     ],
-    ruleLogic: { threshold: 5, groupBy: "namespace" },
+    ruleLogic: { threshold: 5, groupBy: "host" },
     timeWindowMinutes: 30,
     outputSeverity: "medium",
     outputCategory: "Policy Violation",
@@ -11340,7 +11340,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(NetworkPolicy.*bypass.*detected|k8s.*pod.*communication.*unallowed|kubernetes.*network.*policy.*violation|pod.*egress.*unauthorized.*networkpolicy|calico.*policy.*violation)" },
     ],
-    ruleLogic: { threshold: 3, groupBy: "namespace" },
+    ruleLogic: { threshold: 3, groupBy: "host" },
     timeWindowMinutes: 10,
     outputSeverity: "high",
     outputCategory: "Lateral Movement",
@@ -11605,7 +11605,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(OpenAI.*API.*token.*excessive|LLM.*token.*usage.*spike|GPT.*API.*abuse.*detect|Anthropic.*API.*key.*misuse|LLM.*quota.*exceed.*unusual)" },
     ],
-    ruleLogic: { threshold: 1000, groupBy: "api_key" },
+    ruleLogic: { threshold: 1000, groupBy: "user" },
     timeWindowMinutes: 60,
     outputSeverity: "high",
     outputCategory: "Impact",
@@ -12706,7 +12706,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(access.*certification.*exception.*high|role.*recert.*rubber.*stamp|IGA.*certification.*bulk.*approve|access.*review.*mass.*approve.*unreviewed|certification.*campaign.*all.*approved)" },
     ],
-    ruleLogic: { threshold: 50, groupBy: "reviewer" },
+    ruleLogic: { threshold: 50, groupBy: "user" },
     timeWindowMinutes: 60,
     outputSeverity: "medium",
     outputCategory: "Policy Violation",
@@ -13258,7 +13258,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(alert.*storm.*rule.*false.*positive|rule.*alert.*storm.*high.*volume|SIEM.*rule.*excessive.*alert|alert.*volume.*spike.*same.*rule|SOC.*alert.*fatigue.*detect)" },
     ],
-    ruleLogic: { threshold: 100, groupBy: "rule_name" },
+    ruleLogic: { threshold: 100, groupBy: "source" },
     timeWindowMinutes: 60,
     outputSeverity: "low",
     outputCategory: "Policy Violation",
@@ -14709,7 +14709,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(VoIP.*toll.*fraud|PBX.*unauthorized.*international.*call|SIP.*brute.*force.*extension|VoIP.*call.*spike.*international|PBX.*fraud.*expensive.*destination)" },
     ],
-    ruleLogic: { threshold: 10, groupBy: "src_extension" },
+    ruleLogic: { threshold: 10, groupBy: "user" },
     timeWindowMinutes: 60,
     outputSeverity: "high",
     outputCategory: "Impact",
@@ -15182,7 +15182,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(AI.*generated.*phishing|LLM.*phish.*email.*detect|GenAI.*phishing.*no.*typo|AI.*assisted.*phish.*campaign|machine.*generated.*phishing.*email)" },
     ],
-    ruleLogic: { threshold: 3, groupBy: "src_domain" },
+    ruleLogic: { threshold: 3, groupBy: "source" },
     timeWindowMinutes: 60,
     outputSeverity: "high",
     outputCategory: "Initial Access",
@@ -15259,7 +15259,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(RADIUS.*auth.*anomaly|RADIUS.*access.*reject.*spike|RADIUS.*server.*attack.*detect|RADIUS.*shared.*secret.*mismatch.*multiple|FreeRADIUS.*attack.*detect)" },
     ],
-    ruleLogic: { threshold: 10, groupBy: "nas_ip" },
+    ruleLogic: { threshold: 10, groupBy: "sourceIp" },
     timeWindowMinutes: 5,
     outputSeverity: "high",
     outputCategory: "Credential Access",
@@ -15558,7 +15558,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(OAuth.*token.*refresh.*excessive|refresh.*token.*reuse.*high.*rate|OAuth.*token.*rotate.*rapid|access.*token.*refresh.*anomaly|OAuth.*refresh.*rate.*spike)" },
     ],
-    ruleLogic: { threshold: 20, groupBy: "client_id" },
+    ruleLogic: { threshold: 20, groupBy: "user" },
     timeWindowMinutes: 10,
     outputSeverity: "medium",
     outputCategory: "Credential Access",
