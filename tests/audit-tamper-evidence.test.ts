@@ -70,15 +70,34 @@ const TENANT = `audit-tamper-${crypto.randomBytes(4).toString("hex")}`;
 async function reset(): Promise<void> {
   await client.query("DELETE FROM audit_checkpoints");
   await client.query("DELETE FROM security_audit_events");
+  seedOffset = 0;
 }
 
+/**
+ * Seed SETTLED history — rows older than AUDIT_SEAL_SETTLE_MS.
+ *
+ * The sealer deliberately refuses to seal right up to "now" (see auditSeal.ts):
+ * row order is (created_at, id) with random UUIDs, so a row written a moment
+ * later that ties the boundary microsecond sorts earlier half the time and lands
+ * inside an already-sealed range — a false tamper alarm on an honest trail.
+ * Back-dating the fixtures models history that has settled, which is what a
+ * sealer actually operates on.
+ *
+ * The offset advances MONOTONICALLY across calls, including across reset(). Two
+ * batches that restart from the same base overlap in time, so the second
+ * checkpoint's range covers the first batch too and the row counts diverge —
+ * which shows up as a spurious "events were deleted or inserted" failure that
+ * masks whatever the test was actually trying to prove.
+ */
+let seedOffset = 0;
 async function seedEvents(n: number, tag: string): Promise<void> {
   for (let i = 0; i < n; i++) {
     await client.query(
       `INSERT INTO security_audit_events
-         (event_type, severity, source, description, user_id, tenant_id, ip_address, resource_type, resource_id, outcome)
-       VALUES ($1,'high','api',$2,$3,$4,'10.0.0.5','user',$5,'success')`,
-      [`user_deleted`, `${tag} deleted user ${i}`, `admin-${i}`, TENANT, `victim-${i}`]);
+         (event_type, severity, source, description, user_id, tenant_id, ip_address, resource_type, resource_id, outcome, created_at)
+       VALUES ($1,'high','api',$2,$3,$4,'10.0.0.5','user',$5,'success',
+               LOCALTIMESTAMP - INTERVAL '10 minutes' + ($6 * INTERVAL '1 second'))`,
+      [`user_deleted`, `${tag} deleted user ${i}`, `admin-${i}`, TENANT, `victim-${i}`, seedOffset++]);
   }
 }
 
@@ -198,6 +217,35 @@ const other: any = await import(`../server/auditSeal.ts?wrongkey=1`);
 const withWrongKey = await other.verifyAuditLog();
 ok(!withWrongKey.ok && withWrongKey.failures.some((f: any) => /signature invalid/.test(f.reason)),
   "the same trail FAILS under a different key — the signature is doing real work, not decoration");
+
+console.log("\n── 7b. An HONEST concurrent write must not raise a false alarm ──");
+// The bug this replaced: the checkpoint upper bound was a bare timestamp, so a
+// row written moments later that tied it fell INSIDE the verified range and the
+// count diverged — reporting tampering on a completely clean trail. A tamper
+// alarm that cries wolf is worse than none; it trains the operator to ignore it.
+await reset();
+await seedEvents(15, "honest");
+await sealAuditLog();
+ok((await verifyAuditLog()).ok, "settled history seals and verifies clean");
+for (let i = 0; i < 5; i++) {
+  await client.query(
+    `INSERT INTO security_audit_events (event_type, severity, source, description, tenant_id, outcome)
+     VALUES ('login','low','api','ordinary concurrent write',$1,'success')`, [TENANT]);
+}
+const honest = await verifyAuditLog();
+ok(honest.ok,
+  `ordinary NOW()-stamped writes arriving after a seal do NOT trip the alarm (${honest.failures.map((f) => f.reason).join("; ") || "no failures"})`);
+
+// …and the un-sealed tail is picked up by the NEXT seal rather than skipped, once
+// it has settled. The composite (created_at, id) resume is what guarantees this:
+// a bare `created_at > to` skipped any row tying the boundary, forever.
+await client.query(
+  `UPDATE security_audit_events SET created_at = LOCALTIMESTAMP - INTERVAL '5 minutes'
+   WHERE tenant_id = $1 AND event_type = 'login'`, [TENANT]);
+const cp2 = await sealAuditLog();
+ok(cp2 !== null && cp2.rowCount === 5,
+  `the tail is sealed by the next checkpoint once settled — nothing is stranded unsealed (sealed ${cp2?.rowCount ?? 0} of 5)`);
+ok((await verifyAuditLog()).ok, "and the whole two-checkpoint chain verifies");
 
 console.log("\n── 8. The admin verification route is wired and gated ──");
 {

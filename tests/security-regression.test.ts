@@ -9883,6 +9883,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/setInterval/.test(a) && !/security_audit_events[\s\S]{0,80}INSERT/.test(a),
     "…sealing runs out-of-band, so recording a security event is never serialized behind it");
 
+  // Boundary soundness. Rows order by (created_at, id) with RANDOM uuids, so a
+  // row written moments later that ties the boundary microsecond sorts earlier
+  // about half the time. With a bare-timestamp bound it landed INSIDE an already
+  // sealed range (false tamper alarm on an honest trail) and the next seal's
+  // `created_at > to` skipped it forever (permanently unsealed row).
+  ok(/\(created_at, id\) > \(/.test(a) && /\(created_at, id\) >= \(/.test(a) && /\(created_at, id\) <= \(/.test(a),
+    "…range bounds are the COMPOSITE (created_at, id), matching the ordering — no row is skipped at a boundary tie");
+  ok(/SETTLE_MS/.test(a) && /created_at <= LOCALTIMESTAMP/.test(a),
+    "…and only settled rows are sealed, so an honest concurrent write cannot fall into a closed range and cry wolf");
+  ok(/LOCALTIMESTAMP/.test(a) && !/created_at <= NOW\(\)/.test(a),
+    "…compared on the same clock basis as the column, so the settle lag cannot silently become a timezone offset");
+  ok(/EXSIEM-AUDIT-CHECKPOINT-v2/.test(a) && !/EXSIEM-AUDIT-CHECKPOINT-v1/.test(a),
+    "…with the payload version in the signed bytes, so a v1 signature can never be replayed as a v2 one");
+
   ok(/_stagger\(\(\) => startAuditSealer\(\)\)/.test(i) && /stopAuditSealer/.test(i),
     "index.ts: the sealer is a leader-gated singleton and stops on demotion (no overlapping checkpoint ranges)");
   ok(/app\.get\("\/api\/admin\/audit\/verify", apiLimiter, isAuthenticated, requireAdmin/.test(r),
