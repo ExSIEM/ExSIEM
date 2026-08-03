@@ -1,0 +1,246 @@
+/**
+ * False-positive benchmark — how much noise does the shipped rule library make
+ * on traffic that contains no attack at all?
+ *
+ * WHY THIS IS THE MISSING RECEIPT. Every other detection measurement in this repo
+ * asks "does an attack fire an alert?" (detection-efficacy, rule-fixtures). None
+ * asks the question a SOC actually lives with: how many alerts arrive on a normal
+ * Tuesday? Alert fatigue is what kills SOCs — a library that detects everything
+ * and pages 400 times a day is worse than one that detects slightly less and
+ * pages 4 times, because the analyst stops reading either way. Vendors publish
+ * detection coverage and never publish this number.
+ *
+ * WHAT IS MEASURED. Every template in tests/fixtures/benign-corpus.ts is expanded
+ * with per-event variation, parsed through the REAL parser (parseLogLine), and
+ * evaluated against the REAL loaded rule library. A CLEAN event that matches a
+ * rule is a false positive; the rate is FP-events / CLEAN-events.
+ *
+ * TWO DISTINCTIONS THAT DECIDE WHETHER THE NUMBER IS HONEST:
+ *
+ *  1. THRESHOLD RULES ARE NOT COUNTED AS ALERTS. A rule with threshold > 1
+ *     (`10 failed logins from one IP in 5 minutes`) matching ONE benign event has
+ *     not fired anything — it has contributed one count toward a window that will
+ *     never fill on benign traffic. Counting those as false positives would
+ *     manufacture a scary number out of rules behaving exactly as designed. They
+ *     are reported separately as "candidates".
+ *
+ *  2. POLICY-BUCKET LINES ARE NOT COUNTED AS FALSE POSITIVES. An admin running
+ *     sudo, a new IAM user, one mistyped password — whether those deserve an alert
+ *     is a judgement about a given org's risk appetite, not a defect. Calling them
+ *     FPs would let this benchmark report whatever number it wanted by choosing
+ *     the corpus. They are measured and shown, but never in the rate.
+ *
+ * The actionable output is the NOISIEST-RULES table: a named rule plus the routine
+ * template it fires on is a concrete tuning task, not a vague "too noisy" feeling.
+ *
+ *   DATABASE_URL=…  npx tsx tools/bench-false-positives.ts [eventsPerTemplate]
+ *
+ * #StumpIndustriesLLC;)
+ */
+
+import { randomBytes } from "crypto";
+import { readFileSync, writeFileSync, existsSync } from "fs";
+import { fileURLToPath } from "url";
+import { dirname, join } from "path";
+
+if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = randomBytes(48).toString("hex");
+if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = randomBytes(32).toString("hex");
+process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
+
+const PER_TEMPLATE = parseInt(process.argv[2] ?? "100", 10);
+const UPDATE = process.argv.includes("--update-baseline");
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const BASELINE_PATH = join(__dirname, "..", "tests", "fixtures", "false-positive-baseline.json");
+
+/** Deterministic per-event variation — no RNG, so a run is reproducible. */
+function expand(line: string, i: number): string {
+  const ip = `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`;
+  return line
+    .replace(/\{i\}/g, String(i))
+    .replace(/\{ip\}/g, ip)
+    .replace(/\{user\}/g, `user${i % 250}`)
+    .replace(/\{host\}/g, `HOST-${i % 120}`)
+    .replace(/\{port\}/g, String(1024 + (i % 60000)));
+}
+
+async function main(): Promise<void> {
+  if (!process.env.DATABASE_URL) {
+    console.log("⚠️  DATABASE_URL not set — skipping false-positive benchmark.");
+    return;
+  }
+
+  const rp = await import("../server/realtimePipeline");
+  const { parseLogLine } = await import("../server/logParsers");
+  const { BENIGN_TEMPLATES } = await import("../tests/fixtures/benign-corpus");
+
+  console.log("\n═══════════════════════════════════════════════════════════════");
+  console.log("  ExSIEM false-positive benchmark — alerts on traffic with NO attack");
+  console.log("═══════════════════════════════════════════════════════════════");
+
+  if (!(await rp.ensureRulesLoaded(60_000))) {
+    console.log("  ❌ rules did not load — is the DB seeded?"); process.exit(1);
+  }
+
+  // Rule metadata: name + threshold, so a threshold-rule match is never miscounted
+  // as a fired alert (see the header).
+  //
+  // SCOPED TO ONE TENANT. _fullScanMatchIds evaluates EVERY compiled rule
+  // regardless of tenant (it is a raw diagnostic hook), so on a multi-tenant
+  // database the same shipped rule exists once per tenant and every match would be
+  // counted N times — a 100-event template reporting 200 hits. The per-event FP
+  // rate is unaffected (it counts events, not matches), but the noisiest-rules
+  // table would be inflated by the tenant count, so restrict to the tenant whose
+  // events we are actually synthesising.
+  const TENANT = process.env.BENCH_TENANT ?? "default";
+  const meta = new Map<string, { name: string; threshold: number; severity: string }>();
+  let skippedOtherTenant = 0;
+  for (const r of rp._compiledRulesSnapshot()) {
+    if ((r.tenantId || "") !== TENANT) { skippedOtherTenant++; continue; }
+    meta.set(r.id, { name: r.name, threshold: r.threshold ?? 1, severity: r.severity ?? "?" });
+  }
+  console.log(`  rules loaded : ${meta.size} for tenant "${TENANT}"` +
+    (skippedOtherTenant ? `  (${skippedOtherTenant} other-tenant copies excluded)` : ""));
+  console.log(`  templates    : ${BENIGN_TEMPLATES.length}  ×  ${PER_TEMPLATE} events each`);
+
+  interface Tally { clean: number; fp: number; cand: number }
+  const perTemplate = new Map<string, Tally>();
+  const ruleHits = new Map<string, { count: number; templates: Set<string>; threshold: number; severity: string }>();
+  const policyHits = new Map<string, { count: number; templates: Set<string> }>();
+
+  let cleanEvents = 0, cleanFpEvents = 0, cleanCandidateEvents = 0;
+  let policyEvents = 0, policyAlertEvents = 0;
+
+  for (const tpl of BENIGN_TEMPLATES) {
+    const t: Tally = { clean: 0, fp: 0, cand: 0 };
+    perTemplate.set(tpl.id, t);
+
+    for (let i = 0; i < PER_TEMPLATE; i++) {
+      const raw = expand(tpl.line, i);
+      const p: any = parseLogLine(raw);
+      const ev: any = {
+        tenantId: "default",
+        source: p?.source ?? "unknown",
+        level: p?.level ?? "info",
+        category: p?.category ?? "general",
+        message: p?.message ?? "",
+        sourceIp: p?.sourceIp, destinationIp: p?.destinationIp,
+        user: p?.user, action: p?.action, protocol: p?.protocol,
+        application: p?.application, hostname: p?.hostname, port: p?.port,
+        rawPayload: { raw }, timestamp: new Date(),
+      };
+
+      const matched = rp._fullScanMatchIds(ev);
+      let firedHere = false, candidateHere = false;
+
+      for (const id of matched) {
+        const m = meta.get(id);
+        if (!m) continue;
+        const isAlert = m.threshold <= 1;   // single-event rule → this IS an alert
+        if (tpl.bucket === "policy") {
+          if (isAlert) {
+            const e = policyHits.get(m.name) ?? { count: 0, templates: new Set<string>() };
+            e.count++; e.templates.add(tpl.id); policyHits.set(m.name, e);
+          }
+          continue;
+        }
+        if (isAlert) {
+          firedHere = true;
+          const e = ruleHits.get(m.name) ?? { count: 0, templates: new Set<string>(), threshold: m.threshold, severity: m.severity };
+          e.count++; e.templates.add(tpl.id); ruleHits.set(m.name, e);
+        } else {
+          candidateHere = true;
+        }
+      }
+
+      if (tpl.bucket === "policy") {
+        policyEvents++;
+        // `meta.has` first: an id from another tenant must not be read as a
+        // threshold-1 alert via a defaulted lookup.
+        if ([...matched].some((id) => meta.has(id) && meta.get(id)!.threshold <= 1)) policyAlertEvents++;
+      } else {
+        cleanEvents++; t.clean++;
+        if (firedHere) { cleanFpEvents++; t.fp++; }
+        if (candidateHere) { cleanCandidateEvents++; t.cand++; }
+      }
+    }
+  }
+
+  const fpRate = cleanEvents ? (cleanFpEvents / cleanEvents) * 100 : 0;
+
+  console.log("───────────────────────────────────────────────────────────────");
+  console.log("  CLEAN traffic (must never alert)");
+  console.log(`    events                 : ${cleanEvents.toLocaleString()}`);
+  console.log(`    events that ALERTED    : ${cleanFpEvents.toLocaleString()}   ← false positives`);
+  console.log(`    FALSE-POSITIVE RATE    : ${fpRate.toFixed(2)}%`);
+  console.log(`    threshold-rule candidates: ${cleanCandidateEvents.toLocaleString()}  (NOT alerts — need N in window)`);
+  console.log("───────────────────────────────────────────────────────────────");
+  console.log("  POLICY traffic (alerting here is a tuning choice, not a defect)");
+  console.log(`    events                 : ${policyEvents.toLocaleString()}`);
+  console.log(`    events that ALERTED    : ${policyAlertEvents.toLocaleString()}` +
+    (policyEvents ? `   (${((policyAlertEvents / policyEvents) * 100).toFixed(1)}%)` : ""));
+
+  if (ruleHits.size > 0) {
+    console.log("───────────────────────────────────────────────────────────────");
+    console.log("  NOISIEST RULES ON CLEAN TRAFFIC  (each row is a tuning task)");
+    const rows = [...ruleHits.entries()].sort((a, b) => b[1].count - a[1].count);
+    for (const [name, e] of rows.slice(0, 20)) {
+      console.log(`    ${String(e.count).padStart(6)}  [${e.severity}] ${name}`);
+      console.log(`            fires on: ${[...e.templates].slice(0, 5).join(", ")}`);
+    }
+    if (rows.length > 20) console.log(`    … and ${rows.length - 20} more rule(s)`);
+  }
+
+  const noisyTemplates = [...perTemplate.entries()].filter(([, t]) => t.fp > 0);
+  if (noisyTemplates.length) {
+    console.log("───────────────────────────────────────────────────────────────");
+    console.log("  CLEAN TEMPLATES THAT ALERTED");
+    for (const [id, t] of noisyTemplates.sort((a, b) => b[1].fp - a[1].fp)) {
+      const tpl = BENIGN_TEMPLATES.find((x) => x.id === id)!;
+      console.log(`    ${id}  ${t.fp}/${t.clean}`);
+      console.log(`        why benign: ${tpl.why}`);
+    }
+  }
+
+  console.log("───────────────────────────────────────────────────────────────");
+  console.log("  Read before quoting:");
+  console.log("   · The corpus is CURATED, not captured production traffic. It");
+  console.log("     covers the dominant routine sources (web, DNS, firewall, auth,");
+  console.log("     endpoint, cloud, mail, DB, monitoring), but a real environment");
+  console.log("     has bespoke applications this cannot anticipate. Treat the rate");
+  console.log("     as a lower bound on noise, not a guarantee.");
+  console.log("   · Threshold/sequence rules are excluded from the rate by design:");
+  console.log("     one benign event cannot fire them. That makes this a measure of");
+  console.log("     SINGLE-EVENT rule precision specifically.");
+  console.log("   · No competitor was measured. This is ExSIEM's own noise floor.");
+  console.log("");
+
+  const prev = existsSync(BASELINE_PATH)
+    ? JSON.parse(readFileSync(BASELINE_PATH, "utf8"))
+    : null;
+
+  if (UPDATE) {
+    writeFileSync(BASELINE_PATH, JSON.stringify({
+      falsePositiveRatePct: Number(fpRate.toFixed(2)),
+      cleanEvents, cleanFpEvents,
+      noisyRules: [...ruleHits.keys()].sort(),
+    }, null, 2) + "\n");
+    console.log(`  baseline updated → FP rate ${fpRate.toFixed(2)}%, ${ruleHits.size} noisy rule(s)\n`);
+    process.exit(0);
+  }
+
+  // Ratchet: noise must never grow. Compared on the RATE (corpus-size independent)
+  // with a small tolerance so an added benign template cannot trip it spuriously.
+  if (prev && typeof prev.falsePositiveRatePct === "number") {
+    console.log(`  baseline FP rate: ${prev.falsePositiveRatePct}%   current: ${fpRate.toFixed(2)}%`);
+    if (fpRate > prev.falsePositiveRatePct + 0.01) {
+      console.log(`\n  ❌ FALSE POSITIVES INCREASED — a rule change made the library noisier on`);
+      console.log("     traffic containing no attack. Tune the rule, or if the new alert is");
+      console.log("     genuinely wanted, re-run with --update-baseline to accept it.");
+      process.exit(1);
+    }
+    console.log("  ✅ noise did not increase.\n");
+  }
+  process.exit(0);
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });

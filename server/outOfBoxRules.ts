@@ -281,7 +281,13 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Potential web shell access or upload detected",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(webshell|web\\s+shell|c99|r57|b374k|cmd=|exec=|passthru|shell_exec|eval\\s*\\()" },
+      // The shell FAMILY names are bare substrings no longer: `r57` matched the
+      // username "user57" and `c99` matches any id containing c99, so this
+      // CRITICAL rule paged on ordinary logons, VPN connects and Kerberos TGTs
+      // (measured: tools/bench-false-positives.ts). Word-bounded, and the
+      // generic PHP primitives now require the `(` that makes them a call rather
+      // than the word appearing in prose.
+      { field: "message", operator: "regex", value: "(?i)(webshell|web\\s+shell|\\bc99\\b|\\br57\\b|\\bb374k\\b|[?&](cmd|exec)=|passthru\\s*\\(|shell_exec\\s*\\(|eval\\s*\\()" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -345,7 +351,13 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "System or security logs were cleared — potential evidence destruction",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(audit log was cleared|log was cleared|\\b1102\\b|wevtutil\\s+cl|Clear-EventLog|auditpol.{0,10}clear|truncat.{0,20}/var/log|event\\s+log\\s+(clear|delet|purg))" },
+      // `\b1102\b` was a bare number: it matched TCP PORT 1102 and fired this
+      // CRITICAL rule on permitted firewall flows, VPN connects, SSH logons and
+      // SNMP polls (measured: tools/bench-false-positives.ts). A Windows event id
+      // is only an event id when something says so, so it now requires the
+      // EventID/Event ID prefix — the textual branches below already catch the
+      // message form that 1102 actually emits.
+      { field: "message", operator: "regex", value: "(?i)(audit log was cleared|log was cleared|Event\\s?ID\\D{0,4}1102\\b|wevtutil\\s+cl|Clear-EventLog|auditpol.{0,10}clear|truncat.{0,20}/var/log|event\\s+log\\s+(clear|delet|purg))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -442,7 +454,15 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Known ransomware family names or encryption patterns detected",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ransomware|wannacry|petya|ryuk|conti|lockbit|blackcat|revil|clop|hive|akira|play|ransom\\s+note|files\\s+encrypted)" },
+      // Every family name was an unbounded SUBSTRING, and several are ordinary
+      // English: `play` matched "displayName" — so this CRITICAL rule fired on
+      // EVERY successful Okta login (100/100, measured). `conti` is inside
+      // "container"/"continue", `hive` inside "archive", `clop` inside "cyclops".
+      // Word boundaries fix the containment cases; the families whose names are
+      // still common words on their own (play, hive, akira, conti) additionally
+      // require ransomware context, because a boundary alone would not save
+      // "the play button" or "archive hive".
+      { field: "message", operator: "regex", value: "(?i)(ransomware|\\bwannacry\\b|\\bpetya\\b|\\bryuk\\b|\\block ?bit\\b|\\bblackcat\\b|\\brevil\\b|ransom\\s*note|files\\s+encrypted|\\b(conti|clop|hive|akira|play)\\b[^\\n]{0,40}(ransom|encrypt|\\.onion|extortion|leak\\s*site))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -4298,7 +4318,15 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
       // analyst's write-up, never in a DNS log — so it could not fire on its
       // own. Now: a high VOLUME of long-label lookups from one host.
       { field: "message", operator: "regex", value: "(?i)(\\bdns\\b|named|\\bquery\\b|resolver|\\bin\\s+(a|aaaa|txt|cname)\\b)" },
-      { field: "message", operator: "regex", value: "(?i)\\b[a-z0-9]{10,}\\.(com|net|org|info|biz|ru|cn|top|xyz|cc|pw|tk|ml|ga|cf|gq|su)\\b" },
+      // LENGTH ALONE IS NOT RANDOMNESS. `[a-z0-9]{10,}` matched the registrable
+      // domain of ordinary providers — "cloudfront.net" is 10 characters — so this
+      // fired on 100/100 CDN lookups (measured). Real DGA labels mix digits into
+      // the alphabetic run; legitimate long labels (cloudfront, googleapis,
+      // sharepoint, salesforce, microsoftonline) essentially never do. Requiring
+      // TWO digits inside a 12+ character label keeps the algorithmic-domain
+      // signal and drops the provider names. Still a heuristic — the sound
+      // version needs entropy scoring, which a flat regex cannot express.
+      { field: "message", operator: "regex", value: "(?i)\\b(?=[a-z0-9]*[0-9][a-z0-9]*[0-9])[a-z0-9]{12,}\\.(com|net|org|info|biz|ru|cn|top|xyz|cc|pw|tk|ml|ga|cf|gq|su)\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -7169,7 +7197,20 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects well-known protocols running on unexpected ports, commonly used for C2 communication to evade port-based firewall rules.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HTTP.*port.*(8080|9090|4444|1337)|SSH.*port.*[^2][^2].?$|DNS.*port.*(?!53)|HTTPS.*port.*(8443|4443|9443)|smtp.*port.*[^2][^5])" },
+      // Three of the five branches were broken beyond tuning. `SSH.*port.*[^2][^2].?$`
+      // tried to express "port is not 22" as two non-'2' characters, which matches
+      // almost any sshd line — and worse, the port in "Accepted publickey … port
+      // 54321" is the CLIENT'S EPHEMERAL SOURCE PORT, which is random by design, so
+      // the rule was reading the wrong number entirely (72/100 benign key logons
+      // alerted). `DNS.*port.*(?!53)` is a negative lookahead that can always
+      // succeed one character later, so it never excluded anything. Now the rule
+      // keys only on explicit DESTINATION-port phrasing against an enumerated set
+      // of suspicious ports — no attempt to infer "non-standard" from free text.
+      // Only EXPLICIT destination-port phrasing. An earlier attempt also allowed a
+      // bare `:` or `->` before the port, which re-introduced the same class of
+      // bug: an ephemeral SOURCE port of 1080 in "10.0.0.5:1080" matched. If the
+      // log does not say which side the port belongs to, this rule must not guess.
+      { field: "message", operator: "regex", value: "(?i)(dport|dpt|dst[\\s_-]?port|destination[\\s_-]?port)\\s*[=:]?\\s*(4444|1337|31337|9090|8443|4443|9443|6667|1080)\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

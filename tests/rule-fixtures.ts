@@ -190,4 +190,74 @@ export const RULE_FIXTURES: RuleFixture[] = [
       "<134>Jul  2 12:01:00 fw01 snort: SNORT_PORTSCAN from 203.0.113.7 nmap scan detected",
     ],
   },
+
+  // ── Precision fixes (false-positive benchmark) ─────────────────────────────
+  // Each of these rules was MEASURED firing on ordinary traffic and was tightened.
+  // The `fire` line proves the detection SURVIVED the tightening; the `nearMiss` is
+  // the exact benign string that used to trip it. Both halves matter — without the
+  // fire line a future "fix" could silence the rule entirely and still pass.
+  {
+    rule: "Ransomware Indicator",
+    technique: "T1486",
+    fire: [
+      "<13>Jul  2 12:00:00 FS01 edr: LockBit ransomware detected encrypting C:\\Share\\Finance",
+      "<13>Jul  2 12:00:00 FS01 edr: conti ransom note dropped, files encrypted on volume D:",
+    ],
+    nearMiss: [
+      // "displayName" contains "play" — this fired on EVERY Okta login.
+      `{"published":"2026-07-02T12:00:00.000Z","eventType":"user.session.start","outcome":{"result":"SUCCESS"},"actor":{"alternateId":"jdoe@corp.example.com","displayName":"Jane Doe"}}`,
+      // "container" contains "conti"; "archive" contains "hive".
+      "<14>Jul  2 12:00:00 k8s01 kubelet: container archive extracted successfully for pod app-12",
+    ],
+  },
+  {
+    rule: "Web Shell Detection",
+    technique: "T1505.003",
+    fire: [
+      `<14>Jul  2 12:00:00 web01 nginx: 203.0.113.7 - - "GET /uploads/shell.php?cmd=whoami HTTP/1.1" 200 41`,
+      "<14>Jul  2 12:00:00 web01 php: eval(base64_decode($_POST['x'])) executed in /var/www/uploads/x.php",
+    ],
+    nearMiss: [
+      // "user57" contains "r57" — this fired on ordinary logons.
+      "<38>Jul  2 12:00:00 app01 sshd[41]: Accepted publickey for user57 from 10.0.0.57 port 1081 ssh2",
+      "<13>Jul  2 12:00:00 DC01 Microsoft-Windows-Security-Auditing: 4624 An account was successfully logged on. Account Name: user57 Logon Type: 3",
+    ],
+  },
+  {
+    rule: "Log Clearing Detected",
+    technique: "T1070.001",
+    fire: [
+      "<13>Jul  2 12:00:00 DC01 Microsoft-Windows-Eventlog: EventID 1102 The audit log was cleared. Account Name: attacker",
+      "<13>Jul  2 12:00:00 WIN01 Sysmon: Process Create: CommandLine: wevtutil cl Security",
+    ],
+    nearMiss: [
+      // TCP port 1102 — this fired on permitted firewall flows and VPN connects.
+      "<134>Jul  2 12:00:00 fw01 %ASA-6-302013: Built outbound TCP connection 55 for outside:52.113.194.132/443 to inside:10.0.0.78/1102",
+    ],
+  },
+  {
+    rule: "Domain Generation Algorithm (DGA) Traffic",
+    technique: "T1568.002",
+    fire: [
+      "<14>Jul  2 12:00:00 dns01 named[812]: client 10.0.0.5#54321 (k7x2m9q4z1p8.top): query: k7x2m9q4z1p8.top IN A + (10.0.0.53)",
+    ],
+    nearMiss: [
+      // "cloudfront.net" is exactly 10 alphabetic characters — the old length-only
+      // rule fired on 100% of CDN lookups.
+      "<14>Jul  2 12:00:00 dns01 named[812]: client 10.0.0.5#54321 (d1abc.cloudfront.net): query: d1abc.cloudfront.net IN A + (10.0.0.53)",
+      "<14>Jul  2 12:00:00 dns01 named[812]: client 10.0.0.5#54321 (login.microsoftonline.com): query: login.microsoftonline.com IN A + (10.0.0.53)",
+    ],
+  },
+  {
+    rule: "Protocol on Non-Standard Port (Protocol Anomaly)",
+    technique: "T1571",
+    fire: [
+      "<134>Jul  2 12:00:00 fw01 kernel: IPTABLES-ALLOW: IN=eth0 SRC=10.0.0.5 DST=203.0.113.7 PROTO=TCP SPT=44321 DPT=4444",
+    ],
+    nearMiss: [
+      // An EPHEMERAL SOURCE port of 1080 must not alert — the old rule could not
+      // tell which side of the connection the port belonged to.
+      "<38>Jul  2 12:00:00 app01 sshd[41]: Accepted publickey for jdoe from 10.0.0.5 port 1080 ssh2",
+    ],
+  },
 ];

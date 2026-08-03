@@ -1,0 +1,144 @@
+/**
+ * Benign traffic corpus — the input to the false-positive benchmark.
+ *
+ * WHY A SEPARATE CORPUS. tests/fixtures/parser-corpus/* is built to exercise
+ * PARSERS, so it is deliberately full of attacks and malformed lines; measuring
+ * false positives against it would be measuring true positives. This corpus is
+ * the opposite by construction: every template is routine enterprise activity
+ * that a SOC would be furious to be paged about.
+ *
+ * TWO BUCKETS, because "false positive" is a claim that has to be defensible:
+ *
+ *   CLEAN  — unambiguously routine. A successful login, a 200 on a health check,
+ *            an allowed firewall flow, a delivered email. If a rule fires on one
+ *            of these it is simply wrong, in any environment. These are the only
+ *            lines counted in the false-positive rate.
+ *
+ *   POLICY — real administrative activity that a REASONABLE org might or might
+ *            not want alerting on: an admin using sudo, a service restart, a new
+ *            IAM user. Calling an alert here a "false positive" would be a
+ *            judgement about someone else's risk appetite, so these are measured
+ *            and reported SEPARATELY and never counted against the FP rate. They
+ *            are the tuning conversation, not a defect.
+ *
+ * Each template is expanded with per-event variation (host, user, IP, port,
+ * timestamp) by the benchmark, so the measurement covers many distinct events
+ * rather than the same string N times.
+ */
+
+export interface BenignTemplate {
+  /** Short id used in the per-template report. */
+  id: string;
+  /** CLEAN = must never alert. POLICY = alerting here is a tuning choice. */
+  bucket: "clean" | "policy";
+  /** Why this is routine — the justification for calling any match a defect. */
+  why: string;
+  /** `{i}` `{ip}` `{user}` `{host}` `{port}` are substituted per event. */
+  line: string;
+}
+
+export const BENIGN_TEMPLATES: BenignTemplate[] = [
+  // ── Web / proxy: the highest-volume source in almost every deployment ──────
+  { id: "nginx-200-health", bucket: "clean", why: "Kubernetes liveness probe returning 200.",
+    line: `{ip} - - [03/Aug/2026:12:00:00 +0000] "GET /healthz HTTP/1.1" 200 612 "-" "kube-probe/1.29"` },
+  { id: "nginx-200-asset", bucket: "clean", why: "Static asset served successfully.",
+    line: `{ip} - - [03/Aug/2026:12:00:00 +0000] "GET /static/app.{i}.js HTTP/1.1" 200 84213 "https://portal.corp.example.com/" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0"` },
+  { id: "nginx-200-api", bucket: "clean", why: "Authenticated API read returning 200.",
+    line: `{ip} - - [03/Aug/2026:12:00:00 +0000] "GET /api/v2/orders?page={i} HTTP/1.1" 200 4213 "-" "corp-mobile/3.2.1"` },
+  { id: "nginx-304", bucket: "clean", why: "Cache revalidation — 304 with '-' bytes is normal CLF.",
+    line: `{ip} - - [03/Aug/2026:12:00:00 +0000] "GET /static/logo.png HTTP/1.1" 304 - "https://portal.corp.example.com/" "Mozilla/5.0 Chrome/126.0"` },
+  { id: "nginx-404-typo", bucket: "clean", why: "An ordinary missing favicon — every site serves these all day.",
+    line: `{ip} - - [03/Aug/2026:12:00:00 +0000] "GET /favicon.ico HTTP/1.1" 404 162 "-" "Mozilla/5.0 Chrome/126.0"` },
+  { id: "squid-allowed", bucket: "clean", why: "Proxy allowed a business SaaS domain.",
+    line: `<14>Aug  3 12:00:00 proxy01 squid: {ip} TCP_MISS/200 84213 GET https://teams.microsoft.com/api/csa/{i} - HIER_DIRECT/52.113.194.132 application/json` },
+
+  // ── DNS: second-highest volume ────────────────────────────────────────────
+  { id: "dns-query-saas", bucket: "clean", why: "Routine resolution of a corporate SaaS domain.",
+    line: `<14>Aug  3 12:00:00 dns01 named[812]: client @0x7f {ip}#54321 (outlook.office365.com): query: outlook.office365.com IN A + (10.0.0.53)` },
+  { id: "dns-query-internal", bucket: "clean", why: "Internal service discovery lookup.",
+    line: `<14>Aug  3 12:00:00 dns01 named[812]: client @0x7f {ip}#54321 (svc-{i}.internal.corp): query: svc-{i}.internal.corp IN A + (10.0.0.53)` },
+  { id: "dns-query-cdn", bucket: "clean", why: "CDN hostname — long-ish label but a legitimate provider.",
+    line: `<14>Aug  3 12:00:00 dns01 named[812]: client @0x7f {ip}#54321 (d1{i}abcdef.cloudfront.net): query: d1{i}abcdef.cloudfront.net IN A + (10.0.0.53)` },
+
+  // ── Firewall / network: allowed flows ─────────────────────────────────────
+  { id: "asa-allow", bucket: "clean", why: "Permitted outbound HTTPS session.",
+    line: `<134>Aug  3 12:00:00 fw01 %ASA-6-302013: Built outbound TCP connection {i} for outside:52.113.194.132/443 ({ip}/443) to inside:{ip}/{port}` },
+  { id: "asa-teardown", bucket: "clean", why: "Normal session teardown.",
+    line: `<134>Aug  3 12:00:00 fw01 %ASA-6-302014: Teardown TCP connection {i} for outside:52.113.194.132/443 to inside:{ip}/{port} duration 0:02:11 bytes 84213 TCP FINs` },
+  { id: "vpc-flow-accept", bucket: "clean", why: "AWS VPC flow log ACCEPT between internal subnets.",
+    line: `2 123456789012 eni-0a{i} {ip} 10.0.2.44 {port} 443 6 42 8452 1754222400 1754222460 ACCEPT OK` },
+  { id: "dhcp-lease", bucket: "clean", why: "Ordinary DHCP lease renewal.",
+    line: `<30>Aug  3 12:00:00 dhcp01 dhcpd: DHCPACK on {ip} to 00:1a:2b:3c:4d:{i} (LAPTOP-{i}) via eth0` },
+
+  // ── Authentication: successful, expected ──────────────────────────────────
+  { id: "win-4624-success", bucket: "clean", why: "Successful interactive logon — the most common security event there is.",
+    line: `<13>Aug  3 12:00:00 DC01 Microsoft-Windows-Security-Auditing: 4624 An account was successfully logged on. Account Name: {user} Logon Type: 3 Source Network Address: {ip}` },
+  { id: "sshd-accepted-key", bucket: "clean", why: "Key-based SSH login by a known user.",
+    line: `<38>Aug  3 12:00:00 app{i} sshd[{i}]: Accepted publickey for {user} from {ip} port {port} ssh2: RSA SHA256:8Xy2{i}` },
+  { id: "okta-login-success", bucket: "clean", why: "Successful SSO authentication.",
+    line: `{"published":"2026-08-03T12:00:00.000Z","eventType":"user.session.start","outcome":{"result":"SUCCESS"},"actor":{"alternateId":"{user}@corp.example.com","displayName":"User {i}"},"client":{"ipAddress":"{ip}"}}` },
+  { id: "win-4634-logoff", bucket: "clean", why: "Normal logoff.",
+    line: `<13>Aug  3 12:00:00 DC01 Microsoft-Windows-Security-Auditing: 4634 An account was logged off. Account Name: {user} Logon Type: 3` },
+  { id: "vpn-connect", bucket: "clean", why: "Employee VPN session established.",
+    line: `<38>Aug  3 12:00:00 vpn01 openvpn: user={user} CONNECTED from {ip}:{port} proto=UDP cipher=AES-256-GCM` },
+  { id: "kerberos-tgt-aes", bucket: "clean", why: "Normal TGT request with modern AES encryption (0x12), not the RC4 downgrade attackers force.",
+    line: `<13>Aug  3 12:00:00 DC01 Microsoft-Windows-Security-Auditing: 4768 A Kerberos authentication ticket (TGT) was requested. Account Name: {user} Ticket Encryption Type: 0x12 Client Address: {ip}` },
+
+  // ── Endpoint: legitimate software doing legitimate things ─────────────────
+  { id: "sysmon-office", bucket: "clean", why: "A user opening Excel.",
+    line: `<13>Aug  3 12:00:00 WKS-{i} Sysmon: Process Create: Image: C:\\Program Files\\Microsoft Office\\root\\Office16\\EXCEL.EXE CommandLine: EXCEL.EXE /dde User: CORP\\{user}` },
+  { id: "sysmon-chrome", bucket: "clean", why: "Browser launch.",
+    line: `<13>Aug  3 12:00:00 WKS-{i} Sysmon: Process Create: Image: C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe CommandLine: chrome.exe --type=renderer User: CORP\\{user}` },
+  { id: "sysmon-teams", bucket: "clean", why: "Collaboration client starting.",
+    line: `<13>Aug  3 12:00:00 WKS-{i} Sysmon: Process Create: Image: C:\\Users\\{user}\\AppData\\Local\\Microsoft\\Teams\\Teams.exe CommandLine: Teams.exe --system-initiated User: CORP\\{user}` },
+  { id: "linux-cron", bucket: "clean", why: "Scheduled log rotation — cron runs these constantly.",
+    line: `<85>Aug  3 12:00:00 app{i} CRON[{i}]: (root) CMD (/usr/sbin/logrotate /etc/logrotate.conf)` },
+  { id: "linux-systemd-start", bucket: "clean", why: "A service STARTING (the benign twin of the 'service stopped' evasion signal).",
+    line: `<85>Aug  3 12:00:00 app{i} systemd[1]: Started Session {i} of user {user}.` },
+
+  // ── Cloud control plane: read-only and routine ────────────────────────────
+  { id: "cloudtrail-describe", bucket: "clean", why: "Read-only EC2 describe from an autoscaler role.",
+    line: `{"eventVersion":"1.08","eventSource":"ec2.amazonaws.com","eventName":"DescribeInstances","userIdentity":{"type":"AssumedRole","userName":"autoscaler"},"sourceIPAddress":"{ip}","awsRegion":"us-east-1","readOnly":true}` },
+  { id: "cloudtrail-s3-get", bucket: "clean", why: "Application reading its own object.",
+    line: `{"eventVersion":"1.08","eventSource":"s3.amazonaws.com","eventName":"GetObject","userIdentity":{"type":"AssumedRole","userName":"app-svc"},"sourceIPAddress":"{ip}","requestParameters":{"bucketName":"corp-app-assets","key":"img/{i}.png"}}` },
+  { id: "cloudtrail-assumerole", bucket: "clean", why: "Standard cross-account role assumption by CI.",
+    line: `{"eventVersion":"1.08","eventSource":"sts.amazonaws.com","eventName":"AssumeRole","userIdentity":{"type":"AWSService"},"sourceIPAddress":"{ip}","requestParameters":{"roleArn":"arn:aws:iam::123456789012:role/ci-deploy"}}` },
+  { id: "k8s-pod-scheduled", bucket: "clean", why: "Normal pod scheduling event.",
+    line: `<14>Aug  3 12:00:00 k8s-master kubelet: Successfully pulled image "registry.corp/app:1.4.{i}" in 2.1s, pod default/app-{i}` },
+
+  // ── Email / SaaS ──────────────────────────────────────────────────────────
+  { id: "email-delivered", bucket: "clean", why: "Ordinary internal mail delivery.",
+    line: `<14>Aug  3 12:00:00 mx01 postfix/smtp[{i}]: A1B2C{i}: to=<{user}@corp.example.com>, relay=mail.corp.example.com[10.0.0.25]:25, delay=0.8, dsn=2.0.0, status=sent (250 2.0.0 OK)` },
+  { id: "o365-filedownload", bucket: "clean", why: "A user opening a document they own.",
+    line: `{"CreationTime":"2026-08-03T12:00:00","Operation":"FileAccessed","UserId":"{user}@corp.example.com","ClientIP":"{ip}","ObjectId":"https://corp.sharepoint.com/sites/team/Q3-plan-{i}.docx"}` },
+
+  // ── Database / storage ────────────────────────────────────────────────────
+  { id: "db-select-small", bucket: "clean", why: "A single-row application query.",
+    line: `<14>Aug  3 12:00:00 db01 mysqld: Query SELECT id, status FROM orders WHERE id = {i} rows_sent=1 user=app@10.0.0.55` },
+  { id: "db-connect", bucket: "clean", why: "Connection-pool connect from the app tier.",
+    line: `<14>Aug  3 12:00:00 db01 mysqld: Connect app@10.0.0.55 on orders using TCP/IP` },
+  { id: "backup-success", bucket: "clean", why: "Nightly backup completing normally.",
+    line: `<14>Aug  3 12:00:00 backup01 veeam: Job 'Daily-VM-Backup' finished with Success, {i} VMs processed, 0 errors` },
+
+  // ── Monitoring noise ──────────────────────────────────────────────────────
+  { id: "app-heartbeat", bucket: "clean", why: "Application heartbeat metric line.",
+    line: `<14>Aug  3 12:00:00 app{i} app: heartbeat ok queue_depth={i} latency_ms={i}` },
+  { id: "snmp-poll", bucket: "clean", why: "Monitoring system polling an interface counter.",
+    line: `<14>Aug  3 12:00:00 sw01 snmpd[{i}]: Connection from UDP: [{ip}]:{port}->[10.0.0.9]:161 GET ifInOctets.{i}` },
+  { id: "ntp-sync", bucket: "clean", why: "Clock synchronisation.",
+    line: `<30>Aug  3 12:00:00 app{i} ntpd[{i}]: synchronized to 10.0.0.10, stratum 2, offset 0.00{i} sec` },
+
+  // ── POLICY bucket — real admin activity; alerting is a tuning choice ───────
+  { id: "sudo-admin", bucket: "policy", why: "A sysadmin using sudo. Routine in most orgs, alertable in high-security ones.",
+    line: `<85>Aug  3 12:00:00 app{i} sudo: {user} : TTY=pts/0 ; PWD=/home/{user} ; USER=root ; COMMAND=/usr/bin/systemctl status nginx` },
+  { id: "service-restart", bucket: "policy", why: "Planned service restart during a maintenance window.",
+    line: `<85>Aug  3 12:00:00 app{i} systemd[1]: Stopping nginx.service - A high performance web server...` },
+  { id: "iam-create-user", bucket: "policy", why: "Provisioning a new IAM user — expected during onboarding, worth reviewing.",
+    line: `{"eventVersion":"1.08","eventSource":"iam.amazonaws.com","eventName":"CreateUser","userIdentity":{"type":"IAMUser","userName":"identity-automation"},"sourceIPAddress":"{ip}","requestParameters":{"userName":"svc-new-{i}"}}` },
+  { id: "win-4720-create", bucket: "policy", why: "AD account creation by the HR provisioning service.",
+    line: `<13>Aug  3 12:00:00 DC01 Microsoft-Windows-Security-Auditing: 4720 A user account was created. New Account Name: newhire{i} Creator: CORP\\svc_hr_provision` },
+  { id: "fw-rule-change", bucket: "policy", why: "Firewall change pushed through the approved change process.",
+    line: `<134>Aug  3 12:00:00 fw01 %ASA-5-111008: User '{user}' executed the 'access-list outside_access_in line {i} permit tcp any host 10.0.0.{i} eq 443' command.` },
+  { id: "failed-login-once", bucket: "policy", why: "ONE mistyped password. Only meaningful in volume — a single occurrence should not page anyone.",
+    line: `<38>Aug  3 12:00:00 app{i} sshd[{i}]: Failed password for {user} from {ip} port {port} ssh2` },
+];

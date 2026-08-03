@@ -435,6 +435,15 @@ const AWS_RULES: CloudRule[] = [
       { field: "message", operator: "contains", value: "AssumeRole" },
       // sts.amazonaws.com is the eventSource → normalized `source`, not the message.
       { field: "source", operator: "contains", value: "sts.amazonaws.com" },
+      // The name promises "by External Account" but nothing tested for externality,
+      // so EVERY AssumeRole fired this CRITICAL rule — including the routine
+      // same-account CI deploy role, which is one of the highest-volume events in
+      // any AWS estate (100/100 benign, measured by tools/bench-false-positives.ts).
+      // A flat rule cannot compare the caller's account id to the org's own, but it
+      // CAN require the markers that only appear on genuine cross-account or
+      // root-principal assumption: `externalId` is the actual third-party trust
+      // mechanism, and a root ARN is alertable regardless of account.
+      { field: "message", operator: "regex", value: "(?i)(\"externalId\"|\"type\"\\s*:\\s*\"Root\"|arn:aws:iam::\\d{12}:root)" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-023", threshold: 1 },
     ruleType: "pattern_match",
@@ -996,6 +1005,41 @@ export async function seedCloudDetectionRules(
     } catch (err: any) {
       log.warn("Failed to batch-insert cloud detection rules", { error: err.message });
     }
+  }
+
+  // ── Refresh built-in cloud rules on upgrade ────────────────────────────────
+  // Seeding was INSERT-only, keyed on sigmaId, so a fix to a shipped cloud rule's
+  // conditions reached NEW installs only — every existing customer kept the broken
+  // logic forever. That is the identical defect already fixed for the main library
+  // in outOfBoxRules.seedOutOfBoxRules, and it is how a critical AWS rule whose
+  // name promised "External Account" — but which fired on EVERY AssumeRole,
+  // including routine same-account CI deploys — would have stayed live in the field
+  // after being repaired in source.
+  //
+  // Same safety rule as the main library: only rows UNTOUCHED since creation
+  // (updatedAt within 2s of createdAt) are refreshed, so customer-tuned rules keep
+  // their own logic.
+  try {
+    let refreshed = 0;
+    for (const rule of ALL_CLOUD_RULES) {
+      if (!rule.ruleLogic?.sigmaId) continue;
+      const res: any = await db.execute(sql`
+        UPDATE correlation_rules
+           SET conditions = ${JSON.stringify(rule.conditions)}::jsonb,
+               is_enabled = ${rule.enabled ?? true},
+               output_severity = ${rule.outputSeverity},
+               description = ${rule.description},
+               updated_at = created_at
+         WHERE tenant_id = ${tenantId}
+           AND rule_logic->>'sigmaId' = ${rule.ruleLogic.sigmaId}
+           AND conditions::text IS DISTINCT FROM ${JSON.stringify(rule.conditions)}
+           AND EXTRACT(EPOCH FROM (COALESCE(updated_at, created_at) - created_at)) <= 2
+      `);
+      refreshed += res?.rowCount ?? 0;
+    }
+    if (refreshed > 0) log.info("Refreshed built-in cloud rules to current logic", { tenantId, refreshed });
+  } catch (err: any) {
+    log.warn("Cloud rule refresh failed", { error: err?.message });
   }
 
   // Self-heal already-seeded rows still carrying the dead source guards
