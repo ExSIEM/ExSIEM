@@ -408,7 +408,31 @@ async function postForward(logs: any[], tenantId: string): Promise<void> {
  * On the first failure it stops and leaves everything on disk for the next tick —
  * the manager is evidently still down, and hammering it would not help.
  */
-async function drainForwardSpool(): Promise<void> {
+let draining = false;
+
+export async function drainForwardSpool(): Promise<void> {
+  // NEVER concurrently with itself. nextBatch() reads at the cursor WITHOUT
+  // advancing it — only ack() advances — so two overlapping drains hand the SAME
+  // events to the manager twice, and then both ack, which jumps the cursor by two
+  // batch-widths and silently skips everything in between before the segment is
+  // deleted. Duplicate delivery AND data loss from one race.
+  //
+  // Not hypothetical: this is driven by two independent 30s timers (the retry
+  // interval and the heartbeat cycle), and a single drain can run for minutes
+  // (MAX_REPLAY_BATCHES_PER_TICK batches × a 10s request timeout each). Overlap is
+  // guaranteed during exactly the outage the spool exists for. Whichever call
+  // arrives second simply returns — the backlog is already being worked, and the
+  // next tick picks up whatever is left.
+  if (draining) return;
+  draining = true;
+  try {
+    await drainForwardSpoolInner();
+  } finally {
+    draining = false;
+  }
+}
+
+async function drainForwardSpoolInner(): Promise<void> {
   const spool = getForwardSpool();
   if (!spool || !spool.hasData()) return;
   // Nothing can be forwarded without an identity; the heartbeat cycle will
