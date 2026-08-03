@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.770.0] - 2026-08-03
+
+### Verified — the complete analyst value path, through to the OFFENSE
+
+`tools/e2e-ingest-to-detection.mjs` now proves one link further: **ingest → alert → offense**. After the correlation alert fires, the tool waits for the alert-stitching engine (60 s cycle) to promote it into an offense — the incident an analyst actually triages — and asserts it appears. Runs **7/7, deterministically, back-to-back, with zero residue.**
+
+What building the offense stage confirmed (product behavior, documented in the tool — no product code changed):
+
+- **Offense promotion is two-tier and correct.** Critical/high alerts get an offense *immediately* (`createOffenseFromAlert`); a lone medium alert (like "Failed Login Attempt") is promoted by the periodic **stitch engine** (~30 s observed), which groups related alerts into one incident. The test waits for that path rather than assuming instant promotion.
+- **The offense check must not read the cached API.** `/api/offenses` is cached (~15–30 s TTL), so an API poll could match a *prior* run's offense and pass on the wrong row — a false green that also left the real offense uncleaned. The check now queries the DB directly, gated on a per-run `created_at` cutoff, so it is authoritative and strictly this-run. With that fix the tool's own cleanup deletes its offense every run (`offenses -1`), confirmed by zero accumulation across repeated runs.
+- **Cleanup honors the FK graph** (null `alerts.offense_id` → delete offense children → offenses → alerts → logs → key, and reset the rule cooldown), so the tool leaves the database exactly as it found it.
+
+**Verified:** `tsc` clean · gate green · e2e ingest→alert→offense **7/7 ×2 consecutive** · zero residue (offenses/alerts/logs/keys all 0 after runs).
+
 ## [2.769.0] - 2026-08-03
 
 Suppression-rule and alert-dedup correctness audit. The dedup fingerprinting and the ReDoS/blind-all safety rails held; the value comparison underneath them did not.

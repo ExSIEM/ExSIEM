@@ -5,13 +5,15 @@
 // the same surfaces a real deployment uses:
 //
 //   mint a write:logs API key  →  POST a Windows 4625 brute-force burst to
-//   /api/logs/ingest with that key  →  poll /api/offenses + /api/siem/alerts
-//   until the correlation engine raises the "Failed Login Attempt" (T1110)
-//   detection  →  clean up (delete the events, the alert, and the key).
+//   /api/logs/ingest with that key  →  poll until the correlation engine raises
+//   the "Failed Login Attempt" (T1110) alert  →  wait for the alert-stitching
+//   engine to promote it into an OFFENSE (the analyst-facing incident)  →
+//   clean up (events, alert, offense, key).
 //
 // A green run proves ingest auth, the gate, persistence, the correlation
-// prefilter+match, and alert promotion are all wired end to end — not just that
-// each unit passes its own fixture.
+// prefilter+match, alert promotion, AND alert→offense stitching are all wired
+// end to end — the complete analyst value path, not just that each unit passes
+// its own fixture.
 //
 // Prereqs: server on :5000, an admin login (EXSIEM_UI_EMAIL/PASSWORD to override
 //          the default load-test admin), DATABASE_URL for the final cleanup.
@@ -28,6 +30,7 @@ const PASSWORD = process.env.EXSIEM_UI_PASSWORD ?? "VerifySweep123!";
 // IP per run is also how the rule behaves for a genuinely new attacker.
 const SRC_IP = `203.0.113.${(Date.now() % 250) + 1}`;
 const TAG = `e2e-detect-${Date.now()}`;
+const RUN_START_ISO = new Date().toISOString(); // authoritative per-run cutoff for the offense check
 
 let cookie = "";
 async function api(path, { method = "GET", body, key } = {}) {
@@ -126,6 +129,32 @@ for (let attempt = 0; attempt < 20 && !alert; attempt++) {
 }
 ok("correlation engine raised the brute-force detection", !!alert, alert?.title ?? "no alert after 30s");
 
+// 4b. Wait for the alert-stitching engine (60s cycle) to promote the alert into
+// an offense — the incident analysts actually triage. A lone medium alert is
+// promoted by the stitch engine (immediate promotion is reserved for
+// critical/high); observed ~30s. Poll the DB directly, gated on this run's start
+// time: /api/offenses is cached (~15-30s TTL), so an API poll can match a PRIOR
+// run's offense and pass on the wrong row — masking a real regression and
+// leaving this run's offense for a later cleanup. The DB is authoritative and
+// the created_at cutoff makes the check strictly per-run.
+let offenseTitle = null;
+if (alert && process.env.DATABASE_URL) {
+  const { Client } = await import("pg");
+  const oc = new Client({ connectionString: process.env.DATABASE_URL });
+  await oc.connect();
+  try {
+    for (let attempt = 0; attempt < 30 && !offenseTitle; attempt++) {
+      await sleep(3000);
+      const r = await oc.query(
+        "SELECT title FROM offenses WHERE title ILIKE '%failed login%' AND created_at >= $1 ORDER BY created_at DESC LIMIT 1",
+        [RUN_START_ISO],
+      );
+      if (r.rows.length) offenseTitle = r.rows[0].title;
+    }
+  } finally { await oc.end(); }
+}
+ok("alert promoted to an offense (analyst-facing incident)", !!offenseTitle, offenseTitle ?? "no offense after 90s");
+
 // 5. Clean up everything this test created — no probe residue (the tenant-leak lesson).
 const dbUrl = process.env.DATABASE_URL;
 let cleaned = "key revoked";
@@ -134,10 +163,22 @@ if (dbUrl) {
   const c = new Client({ connectionString: dbUrl });
   await c.connect();
   try {
-    const a = await c.query("DELETE FROM alerts WHERE title ILIKE '%Failed Login Attempt%' AND created_at > now() - interval '10 minutes'");
+    // FK order matters: alerts.offense_id and offense children reference offenses.
+    // Null the alert links, delete offense children, then offenses, then alerts.
+    const win = "created_at > now() - interval '15 minutes'";
+    await c.query(`UPDATE alerts SET offense_id = NULL WHERE title ILIKE '%Failed Login Attempt%' AND ${win}`);
+    const offIds = (await c.query(`SELECT id FROM offenses WHERE title ILIKE '%failed login%' AND ${win}`)).rows.map(r => r.id);
+    if (offIds.length) {
+      await c.query("DELETE FROM offense_activities WHERE offense_id = ANY($1)", [offIds]);
+      await c.query("DELETE FROM log_offense_mapping WHERE offense_id = ANY($1)", [offIds]).catch(() => {});
+      await c.query("DELETE FROM offense_artifacts WHERE offense_id = ANY($1)", [offIds]).catch(() => {});
+    }
+    const o = await c.query(`DELETE FROM offenses WHERE title ILIKE '%failed login%' AND ${win}`);
+    const a = await c.query(`DELETE FROM alerts WHERE title ILIKE '%Failed Login Attempt%' AND ${win}`);
     const l = await c.query("DELETE FROM security_logs WHERE source_ip = $1", [SRC_IP]);
     const k = await c.query("DELETE FROM api_keys WHERE name = $1", [TAG]);
-    cleaned = `alerts -${a.rowCount}, logs -${l.rowCount}, keys -${k.rowCount}`;
+    await c.query("UPDATE correlation_rules SET last_triggered = NULL WHERE name = $1", [RULE_NAME]);
+    cleaned = `offenses -${o.rowCount}, alerts -${a.rowCount}, logs -${l.rowCount}, keys -${k.rowCount}`;
   } finally { await c.end(); }
 } else if (keyId) {
   await api(`/api/api-keys/${keyId}`, { method: "DELETE" });
