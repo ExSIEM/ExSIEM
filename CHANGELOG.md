@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.754.0] - 2026-08-01
+
+Deliberate cross-tenant isolation + RBAC audit: two non-superadmin tenant admins in separate tenants, each seeded with distinctive data, then a systematic probe of the data and admin surfaces. Isolation itself held everywhere — but the *denial* leaked.
+
+### Security
+
+- **~123 by-id routes were a cross-tenant existence oracle** (`server/security.ts`, `assertTenantAccess`). The by-id routes fetch a resource WITHOUT a tenant filter (so a superadmin can legitimately read across tenants) and only then check access. `assertTenantAccess` denied with `403 "Access denied: <X> belongs to a different tenant"`, so for **any** id a caller could distinguish `404` (no such resource anywhere) from `403` (exists, in someone else's tenant). Verified live with two real tenant admins: `GET /api/offenses/<alpha's id>` as bravo-admin → **403**, `GET /api/offenses/<random id>` → **404**. This affected every by-id route using the helper — offenses, IOCs, agents, SOAR playbooks, webhooks, custom dashboards, UEBA profiles/anomalies/risk-rules, credential breaches, dark-web mentions, MISP configs, storage buckets, AI models, detection rules, report templates, attack paths, themes — **123 such sites in `routes.ts` alone**. In an MSSP deployment one client could enumerate another client's resource id space. The helper now denies with `404 { message: "<Label> not found" }`, byte-identical to the not-found its callers emit. The access **decision** is unchanged and still fail-closed (superadmin bypasses; an exact tenant match is required; a null/empty resource tenant is never public) — only the disclosure changes. `caseRoutes.getCaseWithAccessCheck` and `apiKeyRoutes.fetchKey` had already made exactly this correction for their own surfaces; this centralises it. Verified live after the fix: cross-tenant and nonexistent responses are byte-identical, and cross-tenant PATCH/DELETE/POST-tags all 404 with the row untouched.
+
+### Verified, not changed
+
+- List endpoints leak nothing cross-tenant (25 probed as a foreign tenant admin); `/api/users` and `/api/exports/users` are correctly superadmin-gated; an analyst is denied the admin config surfaces (`/api/users`, `/api/storage/buckets`, `/api/enterprise/*`, `/api/exports/*`, `/api/ip-access-rules`); and the config endpoints an analyst can reach return only its own tenant's rows.
+
+### Added
+
+- `tests/cross-tenant-existence-oracle-global.test.ts` — exercises the real helper (not a mirror); 6 assertions fail on revert.
+
 ## [2.753.0] - 2026-08-01
 
 Full serial-suite baseline over the day's merged work (mine + parallel sessions), plus the export/report paths. The baseline was the point: it caught one real product defect and five cross-session test-drift breaks that no single session's partial run would have surfaced.

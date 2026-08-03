@@ -377,8 +377,24 @@ export function getEffectiveTenantId(req: any): string | null {
 
 /**
  * Checks whether the authenticated user may access a resource owned by
- * resourceTenantId. On failure, sends a 403 response and returns false.
+ * resourceTenantId. On failure, sends a 404 response and returns false.
  * Call this after fetching a resource by ID when you need per-row tenant check.
+ *
+ * Why 404 and not 403: the by-id routes fetch WITHOUT a tenant filter (so a
+ * superadmin can legitimately read across tenants) and only then check access.
+ * A 403 that says "belongs to a different tenant" therefore answers a question
+ * the caller is not entitled to ask — it distinguishes "this id exists in
+ * another tenant" (403) from "no such id" (404), turning ~123 by-id routes into
+ * a cross-tenant existence oracle for offenses, IOCs, agents, playbooks,
+ * webhooks, dashboards, UEBA profiles, credential breaches and more. In an MSSP
+ * deployment one client could enumerate another client's resource id space.
+ * A resource the caller may not see is, to that caller, indistinguishable from
+ * one that does not exist. caseRoutes.getCaseWithAccessCheck and
+ * apiKeyRoutes.fetchKey already made exactly this correction for their own
+ * surfaces; centralising it here fixes every remaining call site at once.
+ *
+ * The access DECISION is unchanged and still fail-closed (a null/empty resource
+ * tenant is never public) — only the disclosure in the denial response changes.
  *
  * Usage:
  *   const offense = await storage.getOffense(id);
@@ -397,9 +413,9 @@ export function assertTenantAccess(
   // the caller's (always-concrete for a normal user) session tenant; superadmin
   // above already covers any legitimately global access.
   if (resourceTenantId && resourceTenantId === req.tenantId) return true;
-  res.status(403).json({
-    error: `Access denied: ${resourceLabel} belongs to a different tenant`,
-  });
+  // Mirror the not-found shape the callers themselves emit, so a cross-tenant id
+  // is byte-identical to a nonexistent one.
+  res.status(404).json({ message: `${resourceLabel} not found` });
   return false;
 }
 
