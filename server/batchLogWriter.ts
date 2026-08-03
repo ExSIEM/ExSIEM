@@ -722,6 +722,35 @@ class BatchLogWriter {
     writeBatch: (logs: BatchLogEntry[]) => Promise<void>,
     opts?: { batchSize?: number; maxBatches?: number },
   ): Promise<{ replayed: number }> {
+    // Serialized against itself. nextBatch() reads at the spool cursor WITHOUT
+    // advancing it — only ack() advances — so two overlapping replays hand the
+    // SAME events to the writer twice and then both ack, jumping the cursor by
+    // two batch-widths and skipping everything in between before the segment is
+    // deleted. The idempotent writer makes the duplicate harmless; the SKIP is
+    // silent data loss.
+    //
+    // The callers are independent and cannot see each other: boot replay
+    // (index.ts, unbounded) and the capacity monitor's freed-capacity edge
+    // (every CAPACITY_SAMPLE_MS, default 5s). A node recovering a large spool at
+    // boot is therefore all but guaranteed to have a capacity tick land mid-
+    // replay — precisely the crash-recovery path this spool exists to serve. The
+    // guard belongs here rather than in each caller, so a future third caller is
+    // safe by construction.
+    if (this.replayInFlight) return { replayed: 0 };
+    this.replayInFlight = true;
+    try {
+      return await this.replayFromSpoolInner(writeBatch, opts);
+    } finally {
+      this.replayInFlight = false;
+    }
+  }
+
+  private replayInFlight = false;
+
+  private async replayFromSpoolInner(
+    writeBatch: (logs: BatchLogEntry[]) => Promise<void>,
+    opts?: { batchSize?: number; maxBatches?: number },
+  ): Promise<{ replayed: number }> {
     const spool = this.getSpool();
     if (!spool || !spool.hasData()) return { replayed: 0 };
     const size = opts?.batchSize && opts.batchSize > 0 ? opts.batchSize : 5000;

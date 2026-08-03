@@ -9845,6 +9845,36 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…under a loop bound, so a policy bug degrades to under-enforcement rather than spinning in the ingest path");
 }
 
+// ── 641d. Spool replay never runs concurrently with itself ──
+{
+  console.log("\n[641d] Spool replay is serialized (overlap = duplicate delivery + skipped events)");
+  const fw = stripComments(read("server/ingestForwarder.ts"));
+  const bw = stripComments(read("server/batchLogWriter.ts"));
+
+  // IngestSpool.nextBatch() reads at the cursor but does NOT advance it — only
+  // ack() does, which is what makes replay at-least-once. So two overlapping
+  // replays hand the SAME events to the writer twice and then both ack, jumping
+  // the cursor by two batch-widths and skipping everything between before the
+  // segment is deleted. Duplicate delivery AND silent loss from one race.
+  //
+  // Both paths have independent, mutually-invisible callers: boot replay
+  // (unbounded) vs the capacity monitor's 5s tick; and the forwarder's 30s retry
+  // interval vs its 30s heartbeat, where one drain can run for minutes.
+  ok(/replayInFlight/.test(bw) && /replayFromSpoolInner/.test(bw),
+    "batchLogWriter.ts: replayFromSpool serializes against itself");
+  ok(/finally\s*\{\s*this\.replayInFlight = false;/.test(bw),
+    "…releasing the guard in a finally, so a throwing write cannot lock out every later replay");
+  ok(/let draining = false/.test(fw) && /drainForwardSpoolInner/.test(fw),
+    "ingestForwarder.ts: drainForwardSpool serializes against itself");
+  ok(/finally\s*\{\s*draining = false;/.test(fw),
+    "…also released in a finally, for the same reason");
+
+  // The guard belongs in the shared function, not in each caller — a future
+  // third caller must be safe by construction rather than by remembering.
+  ok(!/_replayInFlight/.test(stripComments(read("server/index.ts"))),
+    "index.ts: boot replay does not hand-roll its own guard — serialization lives in replayFromSpool");
+}
+
 // ── 642. A configured rate limit is the limit in force, not limit × workers ──
 {
   console.log("\n[642] Rate limits are cluster-wide, not per-worker");

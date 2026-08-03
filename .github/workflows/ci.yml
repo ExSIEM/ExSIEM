@@ -57,6 +57,8 @@ jobs:
         run: npx tsx tests/forward-spool-durability.test.ts
       - name: Forward buffer is bounded across all tenants (no multi-tenant OOM; max-min fair eviction)
         run: npx tsx tests/forward-buffer-global-cap.test.ts
+      - name: Spool replay is serialized (overlap duplicates deliveries and skips events)
+        run: npx tsx tests/spool-replay-reentrancy.test.ts
       - name: Cluster transport policy (IPv6 host normalization; mTLS gates nodes, not browser admins)
         run: npx tsx tests/cluster-tls-transport-policy.test.ts
 
