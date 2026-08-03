@@ -18,18 +18,36 @@ const logBufferByTenant = new Map<string, any[]>();
 let retryInterval: NodeJS.Timeout | null = null;
 let heartbeatInterval: NodeJS.Timeout | null = null;
 
+// Events discarded because the in-memory forward buffer was full. On an INGEST
+// node this is the only place valid security logs are lost, and it was visible
+// only as a log line: the node-wide SLO series `exsiem_ingest_dropped_total`
+// (documented "target: 0 — valid security logs are never dropped") is fed by the
+// batchLogWriter, which an ingest node does not use. So a node that could not
+// reach its manager silently shed telemetry while the metric that exists to prove
+// zero-drop kept reporting 0. Counted here and exported so the loss is alertable.
+let forwardBufferDropped = 0;
+
+/** Valid logs discarded by forward-buffer overflow on this worker. */
+export function getForwardBufferDropped(): number {
+  return forwardBufferDropped;
+}
+
+function noteForwardDrop(tid: string, n: number, why: string): void {
+  if (n <= 0) return;
+  forwardBufferDropped += n;
+  fwdLog.warn(`${why} for tenant ${tid}: dropped ${n} logs (forward-buffer total ${forwardBufferDropped})`);
+}
+
 // Re-buffer logs whose forward to the manager failed, prepending them ahead of
 // anything that arrived during the attempt. Clamps available room to >= 0 so a
-// full buffer drops (and logs) the overflow instead of silently discarding the
+// full buffer drops (and counts) the overflow instead of silently discarding the
 // entire retry batch via a negative slice length; uses concat rather than
 // unshift(...spread) to avoid a stack overflow on large batches.
 function requeueFailed(tid: string, toRetry: any[]): void {
   const existing = logBufferByTenant.get(tid) ?? [];
   const room = Math.max(0, MAX_BUFFER - existing.length);
   const keep = toRetry.slice(0, room);
-  if (keep.length < toRetry.length) {
-    fwdLog.warn(`Forward buffer full for tenant ${tid}: dropped ${toRetry.length - keep.length} logs`);
-  }
+  noteForwardDrop(tid, toRetry.length - keep.length, "Forward buffer full");
   logBufferByTenant.set(tid, keep.concat(existing));
 }
 let currentNodeId: string | null = null;
@@ -155,6 +173,10 @@ export async function forwardLogsToManager(
     // absolutely can reach during a write-amplification spike.
     const buf = logBufferByTenant.get(tenantId) ?? [];
     const next = buf.concat(logs);
+    // slice(-MAX_BUFFER) keeps the newest and silently discards the oldest —
+    // count what it sheds (this is the not-yet-registered path, i.e. exactly the
+    // enrollment outage EX25-001 described).
+    noteForwardDrop(tenantId, next.length - MAX_BUFFER, "Forward buffer overflow (unregistered)");
     logBufferByTenant.set(tenantId, next.slice(-MAX_BUFFER));
     return { forwarded: 0, error: "not yet registered with manager — buffered" };
   }
@@ -218,10 +240,10 @@ export async function forwardLogsToManager(
     const incoming = logs;
     const buf = logBufferByTenant.get(tenantId) ?? [];
     const next = buf.concat(incoming);
+    // noteForwardDrop already logs the overflow (with the running total), so the
+    // separate warn that used to sit here would double-report the same event.
+    noteForwardDrop(tenantId, next.length - MAX_BUFFER, "Forward buffer overflow");
     logBufferByTenant.set(tenantId, next.slice(-MAX_BUFFER));
-    if (next.length > MAX_BUFFER) {
-      fwdLog.warn(`Buffer overflow for tenant ${tenantId}: capped at ${MAX_BUFFER}`);
-    }
 
     // Start retry cycle if not already running
     if (!retryInterval) {

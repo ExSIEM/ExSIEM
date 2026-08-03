@@ -51,6 +51,8 @@ jobs:
         run: npx tsx tests/cluster-enrollment-lifecycle.test.ts
       - name: Cluster enrollment restart, functional (mock manager — restart heartbeats, never re-enrolls)
         run: npx tsx tests/cluster-enrollment-restart-functional.test.ts
+      - name: Ingest-node forward-buffer loss is counted in the zero-drop SLO (not just logged)
+        run: npx tsx tests/forward-buffer-drop-metric.test.ts
       - name: Cluster transport policy (IPv6 host normalization; mTLS gates nodes, not browser admins)
         run: npx tsx tests/cluster-tls-transport-policy.test.ts
 
