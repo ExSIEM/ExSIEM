@@ -3,6 +3,39 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.778.0] - 2026-08-03
+
+### Measuring gate distinctiveness instead of judging it by eye
+
+Two hand-built detectors for over-broad vendor gates failed before this one. A curated *"universal field names"* word list missed `risk_score` — and every word it missed turned out to be a live bug. A name-token-overlap heuristic returned **293 candidates, mostly false**: `aws_kms_audit_event`, `xrayTrace` and `webaclId` are distinctive but share no token with their parser's name.
+
+**What works is asking the file itself:** count how many *different* parsers read a key. A key only its own parser reads is distinctive; one that 30 parsers read is not, and gating on it alone means "claim any JSON that carries it".
+
+```
+severity        read by 1324 parsers        schemaVersion    read by 1
+src_ip          read by 1239 parsers        detectorId       read by 1
+event_type      read by   66 parsers        mandiant_id      read by 1
+risk_score      read by   32 parsers        threat_rating    read by 1
+```
+
+**The model matters as much as the measure.** Reading only a parser's *first* guard over-reports badly — 42 flagged, including GuardDuty and Mandiant, whose own markers are read by one parser each. A parser's guards are a **conjunction**, so it is over-broad only when *no* guard is a distinctive requirement, and a guard is distinctive only when *every* one of its OR'd alternatives is. That model gave **12, all genuine**.
+
+**Two were live mis-attributions that every previous sweep missed.**
+
+A Zeek `conn` record was claimed by `parseSuricataEVE` on `{event_type, proto}` and emitted as `"connection: undefined → undefined"` — wrong vendor, and a message made of undefined fields. `proto`, `src_ip` and `dest_ip` are universal network fields, not Suricata markers. What *is* distinctive is that EVE's `event_type` vocabulary is **closed**, so membership in it is now a hard requirement rather than one alternative among others — as an alternative it bought nothing, since a record carrying only a generic `alert` key still qualified. The Zeek record now reaches `parseZeekJson`.
+
+A Tenable vulnerability finding was claimed by `parseGitLabSecurityJson` on a bare string `scanner`, emitting `GitLab : [CRITICAL]  (CVE-2026-1234)` with GitLab's own fields empty. GitLab's security report nests `scanner` as an object and carries `location`/`identifiers` as structures; a bare string alongside a severity and a CVE is the shape of every scanner on the market.
+
+**Nine more were latent**, each gating on a widely-read key: Nozomi and Armis on `alert_id`, ntopng and Asimily on `alert_type`, ScoutSuite on `rule`, Nexpose on `severity`, BeyondTrust on `policy_name`, Tracee-B285 on `eventName`, Graylog on `actor`. Each now requires a vendor-specific companion.
+
+### Four synthetic fixtures were encoding the bug as a contract
+
+Each was generated from the parser's own guard — `{"category":"v1","severity":"high","cve":"v1"}` for GitLab, `{"rule":"v1","level":"v1","service":"v1"}` for ScoutSuite — so they failed the moment the gate was tightened. A guard-derived fixture cannot validate that guard. Replaced with realistic vendor records: a Gemnasium dependency finding, an ntopng remote-to-local alert, an Asimily infusion-pump alert, a ScoutSuite world-listable-bucket rule.
+
+**The measure is now a ratchet.** `parser-universe` block **3b** recomputes it from the source on every run and fails if any parser's entire guard conjunction can be satisfied by keys 20+ other parsers also read — so the class cannot regrow.
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **1,941 passed / 0 failed** (on the merged tree) · parser-universe 36/36 with the ratchet holding at 2,378 · parser-corpus 2,767/0 · parser-completeness 195/195 · health, affinity, microsoft-parsers, redos, count-consistency green. Source invariant **#692** pins the eleven gates and the ratchet.
+
 ## [2.777.0] - 2026-08-03
 
 Notification and alert-delivery audit. The senders are all present and hardened; two of them were never wired to the channels the UI creates.
