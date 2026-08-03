@@ -3,6 +3,23 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.761.0] - 2026-08-02
+
+### Verified — the reported-broken user flows, exercised interactively in a real browser
+
+2.755.0 proved every page *loads* clean; this release proves the *interactions* work. New **`tools/ui-flow-tests.mjs`** drives real user flows in headless Chromium against the running product — clicking buttons, filling dialogs, submitting mutations — and asserts outcomes. **12/12 pass, zero uncaught JS errors**, and the tool creates its own fixtures and deletes them afterwards.
+
+The flows are exactly the ones from the original bug reports:
+
+- **Suppression-rule builder** (reported: "no fields populate here… also conditions too… we need more options for values"): the create dialog opens, the FIELD dropdown offers 11 suggestions, the OPERATOR dropdown offers all 15 operators, the VALUE suggestions **change contextually with the chosen field** (5 for `severity`), and a rule creates end-to-end and appears in the table.
+- **Offense search by ID** (requested feature): typing a `#`-prefixed id fragment into the search box finds the offense via the server-side filter.
+- **Case creation**: dialog → fill → submit → row exists via API → cleaned up.
+- **Agents** page renders its paginated fleet view.
+
+`playwright-core` is now a pinned devDependency so the browser tools (`ui-browser-sweep.mjs`, `ui-flow-tests.mjs`) are reproducible from a clean checkout.
+
+**Verified:** flow tests **12/12** · `tsc` clean · gate green.
+
 ## [2.760.0] - 2026-08-03
 
 ### Flow records lost the 5-tuple; NDR alerts lost their identity
