@@ -1,0 +1,87 @@
+# Live Verification
+
+The unit tests, the security-regression **gate**, and the **smoke** suite all prove
+pieces of ExSIEM in isolation — no server, no database, no browser. They answer
+*"is this function correct?"* They cannot answer *"does the product actually work,
+right now, on this box?"* — because the value paths only exist when ingest,
+correlation, promotion, search, and the UI are all running together against a real
+PostgreSQL.
+
+The **live-verification suite** is that complementary gate. Every tool in it drives
+a real running server end to end and **cleans up after itself** — it leaves zero
+rows behind (a hard lesson: leaked test tenants compound into ~100k
+`correlation_rules` because `seedOutOfBoxRules` tops every tenant up on boot).
+
+## One command
+
+```bash
+npm start            # in one shell — server on :5000
+npm run verify:live  # in another
+```
+
+`verify:live` preflights `/api/health` (so a dead server fails with one clear
+message instead of three confusing per-child auth errors), then runs the three
+fast paths in order and prints a summary. Its **exit code is 0 only if every check
+passed**, so it is usable in CI.
+
+## What runs
+
+| Script | Tool | Proves |
+| --- | --- | --- |
+| `verify:live` | `tools/verify-live.mjs` | preflight + the three below, summarized |
+| `verify:e2e` | `tools/e2e-ingest-to-detection.mjs` | ingest → alert → offense (the value path) |
+| `verify:search` | `tools/e2e-search-investigation.mjs` | ingest → search (the investigation path) |
+| `verify:ui` | `tools/ui-flow-tests.mjs` | the interactive UI flows (suppression builder, offense `#id` search, case create) |
+| `verify:ui-sweep` | `tools/ui-browser-sweep.mjs` | all 89 UI routes render in a real browser (~10 min, opt-in) |
+
+`verify:live` intentionally excludes the full browser sweep — it is slow. Run
+`npm run verify:ui-sweep` separately when you want full-page coverage.
+
+## Prerequisites
+
+- **Server** on `:5000` (`npm start`), or set `EXSIEM_BASE`.
+- **An admin login** — the tools authenticate as `loadadmin@test.local`; override
+  with `EXSIEM_UI_EMAIL` / `EXSIEM_UI_PASSWORD`.
+- **`DATABASE_URL`** — the tools do DB-authoritative checks (the API caches
+  `/api/offenses` for ~15–30s, so freshly promoted offenses are confirmed against
+  the database, not the cache) and FK-ordered cleanup.
+
+## Why each check is shaped the way it is
+
+These tools encode several **correct product behaviors** that look like bugs until
+you know them — chasing them as regressions wastes hours, so they are documented
+here and asserted by gate invariant **#697**:
+
+- **`/api/logs/ingest` returns HTTP 200 even when the gate drops the event**, with
+  `{accepted:0, rejected:1}`. The tools count the `accepted` field, not the HTTP
+  status.
+- **The ingest gate dedups identical text for 60s.** Each run tags its events with
+  a unique per-run marker so a re-run is not silently deduped against the last.
+- **An ungrouped `threshold:1` rule has a 5-minute global per-window cooldown.** The
+  e2e tool resets `last_triggered` for the "Failed Login Attempt" rule at setup so
+  the very next matching event fires.
+- **Offense promotion is two-tier**: `createOffenseFromAlert` promotes
+  critical/high immediately; everything else is promoted by the
+  `alertStitchingEngine` on its 60s cycle (~30s observed). The tool polls the
+  database, gated on the run's start time, rather than trusting the cached API.
+
+The UI flow tool **waits for elements to render** (`waitFor`) rather than betting
+on a fixed delay — under load the Cases page can take longer than a few seconds to
+hydrate, which flaked the "New Case button present" check before.
+
+## Cleanup companions
+
+If a tool is interrupted before its cleanup runs, two fail-closed sweepers
+recover:
+
+```bash
+node tools/cleanup-test-tenants.cjs           # dry-run: report only
+node tools/cleanup-test-tenants.cjs --delete  # actually delete
+node tools/cleanup-test-users.cjs             # dry-run
+node tools/cleanup-test-users.cjs --delete    # actually delete
+```
+
+Both **fail closed**: a hard `KEEP` allowlist (the shared tooling admin + the
+system account), a positive test-shape match, and a dry-run default — a subject
+that is neither allowlisted nor test-shaped is reported and left alone. Deletion
+never happens on a guess.

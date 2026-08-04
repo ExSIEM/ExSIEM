@@ -10848,6 +10848,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…probed on the isolated interactive pool, so saturation can't fake an outage");
 }
 
+// ── 697. The live-verification suite is one command, self-cleaning, honest ───
+{
+  console.log("\n[697] verify:live chains the value paths, preflights the server, and fails loud");
+  // The unit/gate/smoke suites prove pieces in isolation with no live server.
+  // verify-live is the complementary "does the product actually work, right now,
+  // on this box" gate: it drives ingest→alert→offense, ingest→search, and the
+  // reported-broken UI flows against a running server. It must exist and be
+  // wired to npm so it is discoverable and runnable the same way as the others.
+  const pkg = JSON.parse(read("package.json"));
+  for (const s of ["verify:e2e", "verify:search", "verify:ui", "verify:ui-sweep", "verify:live"]) {
+    ok(!!pkg.scripts?.[s], `package.json exposes the ${s} script`);
+  }
+  const vl = read("tools/verify-live.mjs");
+  // Preflight: a dead server must fail with one clear message, not three
+  // confusing per-child auth errors — the failure mode observed before this.
+  ok(/\/api\/health/.test(vl) && /Server not reachable/.test(vl),
+    "verify-live preflights /api/health and says the server is down rather than letting each child mis-fail on login");
+  ok(/process\.exit\(allGreen \? 0 : 1\)/.test(vl),
+    "…and the runner's exit code reflects whether every live check passed (CI-usable)");
+  // Every step it runs must be a self-cleaning tool — the tenant-leak lesson.
+  // ui-flow-tests must wait for the Cases 'New Case' button to actually render
+  // rather than betting on a fixed delay, which flaked under load.
+  const uf = read("tools/ui-flow-tests.mjs");
+  ok(/newCaseBtn\.waitFor\(\{ state: "visible"/.test(uf),
+    "ui-flow-tests waits for the Cases create button to render (no fixed-delay race)");
+}
+
 // ── 675. Web proxies must keep the request AND the verdict ──────────────────
 {
   const lp = stripComments(read("server/logParsers.ts"));

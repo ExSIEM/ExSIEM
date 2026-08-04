@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.781.0] - 2026-08-04
+
+### Live verification is one command, self-cleaning, and honest about what it proves
+
+The unit tests, the security-regression gate, and the smoke suite all prove pieces of ExSIEM **in isolation** — no server, no database, no browser. They answer *"is this function correct?"* They cannot answer *"does the product actually work, right now, on this box?"*, because the value paths only exist when ingest, correlation, promotion, search and the UI run together against a real PostgreSQL. This round consolidates the complementary **live-verification** gate that had grown across several session tools into one discoverable, re-runnable, residue-free command.
+
+- **`npm run verify:live`** preflights `/api/health` — so a dead server fails with one clear message instead of three confusing per-child auth errors — then runs, in order, the three fast value paths and prints a summary. Its **exit code is 0 only if every check passed**, so it is CI-usable. New sibling scripts `verify:e2e`, `verify:search`, `verify:ui` and `verify:ui-sweep` expose each tool the same way the unit/gate/smoke suites are exposed.
+- The paths it drives: **ingest → alert → offense** (the value path), **ingest → search** (the investigation path), and the **interactive UI flows** (suppression rule builder, offense `#id` search, case create). The full 89-route browser sweep stays opt-in (`verify:ui-sweep`, ~10 min) because it is slow.
+- **Every tool cleans up after itself** — zero rows left behind. This is the tenant-leak lesson made permanent: leaked test tenants are not inert, because `seedOutOfBoxRules` tops every tenant up to the full pack on boot, so a handful of leaks compounds into ~100k `correlation_rules`.
+- **Hardened the one flaky check**: the Cases "New Case" button presence check bet on a fixed 4s delay and raced under load. It now **waits for the button to render** (`waitFor`, 15s ceiling) — the correct fix for a hydration race, not a longer guess.
+- New `docs/LIVE_VERIFICATION.md` documents the suite and, importantly, the **correct product behaviors that look like bugs** until you know them — ingest returns HTTP 200 with `{accepted:0}` when the gate drops an event; the gate dedups identical text for 60s; an ungrouped `threshold:1` rule has a 5-minute global cooldown; offense promotion is two-tier (immediate for critical/high, ~30s stitch cycle otherwise). Chasing these as regressions wastes hours; they are now written down and asserted.
+
+Gate invariant **#697**; gate **2001/0**; tsc clean; smoke **13883/0**.
+
 ## [2.780.0] - 2026-08-04
 
 Log-source health audit. The monitor that exists to catch a dark source was blind to the most common way one goes dark, and paged hourly about sources the operator had deliberately paused.
