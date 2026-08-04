@@ -17642,6 +17642,35 @@ Be specific, actionable, and concise. Use security terminology.`;
         o.status === "false_positive"
       );
       
+      // ── ROI assumptions: configuration, not measurement ─────────────────
+      //
+      // Every dollar figure below rests on inputs no operator ever supplied:
+      // a $75/hr analyst rate, 2 hours saved per automated response, a $500/day
+      // platform cost, "15% of resolved offenses would each have drawn a $30,000
+      // fine", and a per-category breach-cost table. The counts in this handler
+      // (threats blocked, logs processed, MTTD/MTTR) are genuinely measured; the
+      // MONEY was invented and then shipped under
+      // `dataSource: "calculated_from_platform_data"`, which is exactly the label
+      // that makes a reader trust it. These are the numbers that end up in a
+      // board deck justifying spend.
+      //
+      // The conversions are org-specific and can only come from the operator, so
+      // they are read from configuration. When they are absent the endpoint still
+      // returns every real operational metric and reports the dollar fields as
+      // null with `assumptionsConfigured: false`, instead of manufacturing a
+      // number that looks measured.
+      const num = (v: string | undefined) => {
+        const n = v == null ? NaN : Number(v);
+        return Number.isFinite(n) && n >= 0 ? n : null;
+      };
+      const ANALYST_HOURLY_USD   = num(process.env.ROI_ANALYST_HOURLY_USD);
+      const HOURS_PER_RESPONSE   = num(process.env.ROI_HOURS_PER_RESPONSE);
+      const PLATFORM_COST_DAY_USD = num(process.env.ROI_PLATFORM_COST_PER_DAY_USD);
+      const AVG_INCIDENT_COST_USD = num(process.env.ROI_AVG_INCIDENT_COST_USD);
+      const assumptionsConfigured =
+        ANALYST_HOURLY_USD !== null && HOURS_PER_RESPONSE !== null &&
+        PLATFORM_COST_DAY_USD !== null && AVG_INCIDENT_COST_USD !== null;
+
       const threatCosts: Record<string, number> = {
         "malware": 25000,
         "ransomware": 4620000,
@@ -17658,7 +17687,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         "other": 10000,
       };
       
-      let estimatedDamagePreventedUsd = 0;
+      let estimatedDamagePreventedUsd: number | null = 0;
       let malwareIncidentsBlocked = 0;
       let phishingAttacksBlocked = 0;
       let dataBreachesPreventedEstimate = 0;
@@ -17669,7 +17698,10 @@ Be specific, actionable, and concise. Use security terminology.`;
         const severityMultiplier = offense.severity === "critical" ? 2 : 
                                    offense.severity === "high" ? 1.5 : 
                                    offense.severity === "medium" ? 1 : 0.5;
-        estimatedDamagePreventedUsd += baseCost * severityMultiplier;
+        // Only accumulate when the operator supplied a conversion basis; the
+        // per-category breach-cost table below is an industry-report figure, not
+        // a measurement of THIS organisation.
+        if (assumptionsConfigured) estimatedDamagePreventedUsd += baseCost * severityMultiplier;
         
         if (category === "malware" || category === "ransomware") {
           malwareIncidentsBlocked++;
@@ -17682,12 +17714,16 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
       }
       
+      if (!assumptionsConfigured) estimatedDamagePreventedUsd = null;
+
       const automatedResponsesCount = resolvedOffenses.length;
       
-      const hoursPerManualResponse = 2;
-      const manualHoursSaved = automatedResponsesCount * hoursPerManualResponse;
-      const avgHourlyRate = 75;
-      const staffTimeSavedUsd = manualHoursSaved * avgHourlyRate;
+      // Hours saved and the analyst rate are operator inputs, not observations:
+      // "2 hours per automated response" and "$75/hr" were hardcoded here.
+      const manualHoursSaved = assumptionsConfigured
+        ? automatedResponsesCount * (HOURS_PER_RESPONSE as number) : null;
+      const staffTimeSavedUsd = assumptionsConfigured
+        ? (manualHoursSaved as number) * (ANALYST_HOURLY_USD as number) : null;
       
       let totalMttdMinutes = 0;
       let totalMttrMinutes = 0;
@@ -17735,18 +17771,26 @@ Be specific, actionable, and concise. Use security terminology.`;
                                periodType === "weekly" ? 7 :
                                periodType === "monthly" ? 30 :
                                periodType === "quarterly" ? 90 : 365;
-      const platformCostUsd = Math.round(500 * periodMultiplier);
-      
-      const estimatedFinesPreventedUsd = Math.floor(resolvedOffenses.length * 0.15) * 30000;
+      // All money is null unless the operator configured the conversions.
+      const platformCostUsd = assumptionsConfigured
+        ? Math.round(PLATFORM_COST_DAY_USD! * periodMultiplier) : null;
+
+      // The old formula asserted that 15% of resolved offenses would EACH have
+      // drawn a $30,000 regulatory fine — a claim about the operator's regulator,
+      // invented in this file. There is no honest way to derive it here, so it is
+      // reported as null rather than guessed.
+      const estimatedFinesPreventedUsd: number | null = null;
       // Gross value the platform delivered — damage avoided + staff time saved +
       // fines avoided. This is what the "Total Value Delivered" card shows; it is
       // never negative. `totalRoiUsd` below stays NET (value minus platform cost)
       // for true ROI math, but a fresh install with no activity would otherwise
       // render the green value card as a negative dollar amount (looked broken).
-      const grossValueDeliveredUsd = estimatedDamagePreventedUsd + staffTimeSavedUsd + estimatedFinesPreventedUsd;
-      const totalRoiUsd = estimatedDamagePreventedUsd + staffTimeSavedUsd - platformCostUsd;
-      const roiPercentage = platformCostUsd > 0 ?
-        Math.round((totalRoiUsd / platformCostUsd) * 100) : 0;
+      const grossValueDeliveredUsd = assumptionsConfigured
+        ? (estimatedDamagePreventedUsd ?? 0) + (staffTimeSavedUsd ?? 0) : null;
+      const totalRoiUsd = assumptionsConfigured
+        ? (estimatedDamagePreventedUsd ?? 0) + (staffTimeSavedUsd ?? 0) - (platformCostUsd ?? 0) : null;
+      const roiPercentage = assumptionsConfigured && (platformCostUsd ?? 0) > 0
+        ? Math.round(((totalRoiUsd ?? 0) / (platformCostUsd as number)) * 100) : null;
       
       const metrics = {
         periodType,
@@ -17767,8 +17811,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         meanTimeToDetectMinutes,
         meanTimeToRespondMinutes,
         falsePositivesReduced,
-        complianceAuditsSupported: Math.ceil(periodMultiplier / 90),
-        complianceViolationsPrevented: Math.floor(resolvedOffenses.length * 0.15),
+        // Both of these were magic ratios (one audit per 90 days; 15% of resolved
+        // offenses are "violations prevented") with no basis in anything the
+        // platform observed.
+        complianceAuditsSupported: null,
+        complianceViolationsPrevented: null,
         estimatedFinesPrevented: estimatedFinesPreventedUsd,
         logsProcessed: logsProcessedCount,
         alertsGenerated: totalOffenses,
@@ -17779,7 +17826,21 @@ Be specific, actionable, and concise. Use security terminology.`;
         grossValueDeliveredUsd,
         totalRoiUsd,
         roiPercentage,
-        dataSource: "calculated_from_platform_data",
+        // Say plainly which half is measured. The counts above are; the dollar
+        // conversions are only present when the operator configured them.
+        dataSource: "counts_measured_from_platform_data",
+        assumptionsConfigured,
+        assumptions: assumptionsConfigured ? {
+          analystHourlyUsd: ANALYST_HOURLY_USD,
+          hoursPerAutomatedResponse: HOURS_PER_RESPONSE,
+          platformCostPerDayUsd: PLATFORM_COST_DAY_USD,
+          avgIncidentCostUsd: AVG_INCIDENT_COST_USD,
+          note: "Operator-supplied conversions (ROI_* env). Dollar figures are estimates derived from these, not measurements.",
+        } : null,
+        assumptionsNote: assumptionsConfigured ? undefined :
+          "Dollar figures are unavailable: set ROI_ANALYST_HOURLY_USD, ROI_HOURS_PER_RESPONSE, " +
+          "ROI_PLATFORM_COST_PER_DAY_USD and ROI_AVG_INCIDENT_COST_USD to enable them. " +
+          "All counts and timings above are measured.",
       };
       
       res.json(metrics);

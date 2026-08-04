@@ -58,8 +58,11 @@ interface CostMetric {
   incidentsResolved: number;
   platformCostUsd: number;
   staffTimeSavedUsd: number;
-  grossValueDeliveredUsd?: number;
-  totalRoiUsd: number;
+  grossValueDeliveredUsd?: number | null;
+  totalRoiUsd: number | null;
+  /** false when ROI_* conversions are unset — every dollar field is then null. */
+  assumptionsConfigured?: boolean;
+  assumptionsNote?: string;
   roiPercentage: number;
   dataSource?: string;
 }
@@ -126,10 +129,19 @@ export default function RoiDashboardPage() {
     grossValueDeliveredUsd: 0,
     totalRoiUsd: 0,
     roiPercentage: 0,
+    // Present so the empty-state object matches the API shape; `true` here means
+    // the placeholder never triggers the "not configured" notice on its own.
+    assumptionsConfigured: true as boolean,
+    assumptionsNote: undefined as string | undefined,
   };
 
   // Guard every metric: a missing/NaN upstream value would otherwise print "$NaN".
-  const formatCurrency = (raw: number) => {
+  const formatCurrency = (raw: number | null | undefined) => {
+    // null means the operator has not supplied the ROI conversion assumptions
+    // (analyst rate, hours saved, platform cost). The server used to invent them,
+    // so this could never be null; now it can be, and rendering it as "$0" would
+    // read as a measured zero rather than "not calculated".
+    if (raw === null || raw === undefined) return "—";
     const value = safeNumber(raw);
     if (value >= 1000000) return `$${(value / 1000000).toFixed(1)}M`;
     if (value >= 1000) return `$${(value / 1000).toFixed(0)}K`;
@@ -207,6 +219,29 @@ export default function RoiDashboardPage() {
             </Card>
           )}
 
+          {latestMetric && latestMetric.assumptionsConfigured === false && (
+            // The dollar figures used to be generated from hardcoded constants
+            // ($75/hr, 2h per response, $500/day, a per-category breach-cost
+            // table) and shipped as "calculated_from_platform_data". They are now
+            // only shown when the operator supplies the conversions, so explain
+            // why the currency cards read "—".
+            <Card className="mb-6 border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20">
+              <CardContent className="p-4 flex items-start gap-3">
+                <BarChart3 className="h-5 w-5 text-amber-600 mt-0.5 shrink-0" />
+                <div>
+                  <h3 className="font-semibold text-amber-800 dark:text-amber-200 text-sm">
+                    Dollar values not configured
+                  </h3>
+                  <p className="text-sm text-amber-700 dark:text-amber-300">
+                    {latestMetric.assumptionsNote ??
+                      "Set ROI_ANALYST_HOURLY_USD, ROI_HOURS_PER_RESPONSE, ROI_PLATFORM_COST_PER_DAY_USD and ROI_AVG_INCIDENT_COST_USD to enable monetary estimates."}
+                    {" "}All counts and response times shown below are measured from your own platform data.
+                  </p>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
             <Card className="bg-gradient-to-br from-green-50 to-green-100 dark:from-green-900/20 dark:to-green-800/20 border-green-200 dark:border-green-800">
               <CardContent className="p-6">
@@ -216,7 +251,7 @@ export default function RoiDashboardPage() {
                     <p className="text-3xl font-bold text-green-800 dark:text-green-200">
                       {/* Gross value delivered is never negative; fall back to a
                           floored net for older payloads without the gross field. */}
-                      {formatCurrency(latestMetric.grossValueDeliveredUsd ?? Math.max(0, latestMetric.totalRoiUsd))}
+                      {formatCurrency(latestMetric.grossValueDeliveredUsd ?? (latestMetric.totalRoiUsd == null ? null : Math.max(0, latestMetric.totalRoiUsd)))}
                     </p>
                     <p className="text-sm text-green-600 dark:text-green-400 mt-1">
                       {Math.max(0, latestMetric.roiPercentage)}% ROI

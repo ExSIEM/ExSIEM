@@ -11661,6 +11661,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "productionSiem dashboard: health is no longer the literal string 'healthy'");
   ok(/dbHealthy \? "healthy" : "degraded"/.test(ps),
     "…it derives from a live database probe");
+
+  // Executive ROI dollars were invented from magic constants ($75/hr analyst,
+  // 2h saved per response, $500/day platform cost, "15% of resolved offenses
+  // each drew a $30,000 fine") and shipped as calculated_from_platform_data.
+  ok(!/const avgHourlyRate = 75/.test(rt) && !/Math\.floor\(resolvedOffenses\.length \* 0\.15\) \* 30000/.test(rt),
+    "routes ROI: the hardcoded analyst rate and fabricated fines-prevented formula are gone");
+  ok(/ROI_ANALYST_HOURLY_USD/.test(rt) && /assumptionsConfigured/.test(rt),
+    "…dollar conversions come from operator configuration, and the payload says whether they are set");
+  ok(!/dataSource: "calculated_from_platform_data"/.test(rt),
+    "…and the payload no longer labels invented money as calculated from platform data");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
