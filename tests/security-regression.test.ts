@@ -9929,6 +9929,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/tests\/audit-seal-live-wiring\.test\.ts/.test(read(".github/workflows/ci.yml")),
     "ci.yml: the live-wiring gate runs, so the sealer is proven to actually run rather than merely be referenced");
 
+  // Discoverability. A gate only reachable by typing a full tsx path is a gate
+  // nobody runs. These follow the verify:* convention main established.
+  const pkg = read("package.json");
+  ok(/"verify:db":/.test(pkg) && /"verify:audit":/.test(pkg) && /"verify:ingest-node":/.test(pkg),
+    "package.json: the database-backed gates are exposed as verify:* scripts, not just as CI-only paths");
+  const dbg = read("tools/verify-db-gates.mjs");
+  ok(/process\.exit\(2\)/.test(dbg) && /DATABASE_URL is not set/.test(dbg),
+    "verify-db-gates: a missing/unreachable DATABASE_URL fails FAST — three children each skipping and exiting 0 would look like a pass");
+  ok(/results\.every\(\(\[, p\]\) => p\)/.test(dbg),
+    "…and the runner exits 0 only if every gate passed, so it is CI-usable");
+
   ok(/_stagger\(\(\) => startAuditSealer\(\)\)/.test(i) && /stopAuditSealer/.test(i),
     "index.ts: the sealer is a leader-gated singleton and stops on demotion (no overlapping checkpoint ranges)");
   ok(/app\.get\("\/api\/admin\/audit\/verify", apiLimiter, isAuthenticated, requireAdmin/.test(r),
