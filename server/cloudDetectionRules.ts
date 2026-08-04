@@ -196,7 +196,15 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "high",
     conditions: [
       { field: "message", operator: "contains", value: "AuthorizeSecurityGroupIngress" },
-      { field: "message", operator: "contains", value: "22" },
+      // `contains "22"` matched the digits ANYWHERE in the CloudTrail record —
+      // an account id like 122334455667, an instance id, a timestamp. A benign
+      // rule opening 443 to 10.0.0.0/8 from account …22… raised a HIGH "SSH Port
+      // 22 Opened to Internet". The port has to be read as a PORT.
+      { field: "message", operator: "regex", value: "(?i)((from|to)Port\"?\\s*[:=]\\s*\"?22\\b|\\bport\\s*(22)\\b|:22\\b)" },
+      // …and "to the internet", which the rule's own name and description claim
+      // but nothing tested for: a scoped SSH grant to the office VPN range is
+      // routine administration, not an incident.
+      { field: "message", operator: "regex", value: "(?i)(0\\.0\\.0\\.0/0|::/0)" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-009", threshold: 1 },
     ruleType: "pattern_match",

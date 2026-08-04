@@ -11741,6 +11741,55 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and a behavioural block running the real check over six source states");
 }
 
+// ── 700. A generic result code is not a threat-actor attribution ───────────
+{
+  // Azure AD resultType 500121 is "strong authentication required/denied" — the
+  // GENERIC code emitted whenever anyone denies or times out an MFA prompt. TWO
+  // nation-state attribution rules listed it as a bare indicator, so one ordinary
+  // MFA denial raised two CRITICALs naming two unrelated actors: a small business
+  // told that Russian APT29 AND Scattered Spider were in their network because
+  // someone tapped "Deny" on their phone.
+  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  ok(!/500121/.test(ob.slice(ob.indexOf('name: "Midnight Blizzard Russia-Nexus Credential Attack"'),
+       ob.indexOf("\n  },", ob.indexOf('name: "Midnight Blizzard Russia-Nexus Credential Attack"')))),
+    "outOfBoxRules: the Midnight Blizzard rule no longer attributes a generic MFA-denial code");
+  ok(!/500121/.test(ob.slice(ob.indexOf('name: "Scattered Spider / UNC3944 Tactics"'),
+       ob.indexOf("\n  },", ob.indexOf('name: "Scattered Spider / UNC3944 Tactics"')))),
+    "…nor does the Scattered Spider rule");
+  // …and the signal is not lost: it moves to the rule whose THRESHOLD makes it
+  // meaningful. Removing it from the actor rules alone would have left Azure MFA
+  // fatigue undetected, because the fatigue rules could only read prose
+  // ("mfa denied") and every cloud IdP reports a denial as a numeric code.
+  const mfa = ob.slice(ob.indexOf('name: "MFA Bypass or OTP Fatigue Attack"'),
+                       ob.indexOf("\n  },", ob.indexOf('name: "MFA Bypass or OTP Fatigue Attack"')));
+  ok(/500121/.test(mfa) && /50074/.test(mfa),
+    "…the IdP result codes move to the MFA-fatigue threshold rule, where volume makes them meaningful");
+  ok(/threshold: 5, groupBy: "userId"/.test(mfa),
+    "…which counts per user, so one denial is never an alert");
+
+  // Consolidations from this round. Retiring "…Modified to Allow Inbound" also
+  // removed a false positive: it matched AuthorizeSecurityGroupIngress alone, so
+  // a routine grant of 443 to 10.0.0.0/8 raised a HIGH.
+  for (const n of ["Cloud Security Group Overly Permissive Inbound", "AWS Security Group Opened to Internet",
+                   "AWS Security Group Modified to Allow Inbound", "DNS Tunneling Detected",
+                   "DNS Tunneling or Exfiltration Detected", "Directory Traversal Attack Detected",
+                   "MFA Fatigue Attack (Push Bombing)"]) {
+    ok(!ob.includes(`name: "${n}",`), `outOfBoxRules: duplicate "${n}" is no longer shipped`);
+    ok(read("server/outOfBoxRules.ts").includes(`"${n}":`),
+      `…and "${n}" is declared in RETIRED_RULE_NAMES`);
+  }
+
+  // `contains "22"` matched the digits ANYWHERE in a CloudTrail record — an
+  // account id like 122334455667 made a benign 443-to-10.0.0.0/8 grant raise a
+  // HIGH "SSH Port 22 Opened to Internet".
+  const cd = stripComments(read("server/cloudDetectionRules.ts"));
+  ok(/\(from\|to\)Port/.test(cd),
+    "cloudDetectionRules: the port-22 rule reads the port as a PORT, not as a substring");
+  // Substring, not regex: this fragment is nothing but backslashes and slashes.
+  ok(cd.includes("(0\\\\.0\\\\.0\\\\.0/0|::/0)"),
+    "…and requires the 'to the internet' its own name claims");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
