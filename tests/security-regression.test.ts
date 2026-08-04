@@ -11932,6 +11932,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the limit of the frequency measure is recorded: rarity in THIS file is not distinctiveness in the world");
 }
 
+// ── 696. A parser must emit the payload its detection rules match on ────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // Zeek's per-log-type payload IS the detection value.
+  ok(/obj\.ja3 \? `ja3=\$\{String\(obj\.ja3\)/.test(lp)
+     && /obj\.server_name \? `sni=/.test(lp)
+     && /obj\.validation_status \? `validation=/.test(lp),
+    "logParsers corelight: an ssl record carries its JA3 fingerprint, SNI and certificate verdict");
+  ok(/obj\.query \? `query=/.test(lp) && /obj\.uri \? `uri=/.test(lp) && /obj\.sha256 \? `sha256=/.test(lp),
+    "…and dns queries, http host/URI and file hashes reach the message too");
+  ok(/the classic C2 indicator/.test(raw),
+    "…with the reason recorded, so the per-log-type payload is not dropped again");
+  // On a CASB the object and the recipient are the finding.
+  ok(/On a CASB the OBJECT and the RECIPIENT are the finding/.test(raw)
+     && /obj\.fileName \|\| obj\.file_name \? `file=/.test(lp),
+    "logParsers mvision-casb: the shared file, recipient, app and policy survive, not just the verdict");
+  // Generic MDM vocabulary must not attribute one vendor to another.
+  ok(/`complianceState` is generic MDM vocabulary/.test(raw)
+     && /!\(obj\?\.complianceState !== undefined && \(obj\?\.device\?\.udid \|\| obj\?\.billingId/.test(lp),
+    "logParsers maas360: a bare complianceState no longer claims another vendor's MDM record");
+  // An auth method name is not a principal.
+  ok(/is the AUTH METHOD for token auth/.test(raw)
+     && /\^\(\?:token\|approle\|cert\|userpass\|ldap\|aws\|kubernetes\|jwt\|oidc\)\$/.test(lp),
+    "logParsers vault: the auth method name is never stored as the principal");
+  ok(/zeek ssl\/dns\/http payloads, casb object\+recipient, mdm attribution, vault principal/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block covering all four, and the reverse check that a real MaaS360 record still lands");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

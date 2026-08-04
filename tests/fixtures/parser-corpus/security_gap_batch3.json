@@ -1,0 +1,46 @@
+[
+  {
+    "label": "mvision-casb-share",
+    "line": "{\"mvision_casb\": true, \"casb_policy\": \"External Sharing\", \"cloud_app\": \"Box\", \"actor\": \"mallory@corp.com\", \"target\": \"outside@evil.test\", \"fileName\": \"Q3-Forecast.xlsx\", \"action\": \"blocked\", \"severity\": \"high\", \"src_ip\": \"203.0.113.9\", \"timestamp\": \"2026-08-03T10:00:00Z\"}"
+  },
+  {
+    "label": "aws-guardduty-runtime",
+    "line": "{\"schemaVersion\": \"2.0\", \"detectorId\": \"d1\", \"type\": \"Execution:Runtime/NewBinaryExecuted\", \"severity\": 8, \"accountId\": \"111\", \"region\": \"us-east-1\", \"service\": {\"serviceName\": \"guardduty\", \"action\": {\"actionType\": \"RUNTIME_MONITORING\"}, \"runtimeDetails\": {\"process\": {\"executablePath\": \"/tmp/xmrig\", \"name\": \"xmrig\"}}}, \"resource\": {\"resourceType\": \"Instance\", \"instanceDetails\": {\"instanceId\": \"i-abc\"}}, \"title\": \"A new binary executed in a container\", \"updatedAt\": \"2026-08-03T10:00:00Z\"}"
+  },
+  {
+    "label": "okta-threatinsight",
+    "line": "{\"eventType\": \"security.threat.detected\", \"published\": \"2026-08-03T10:00:00Z\", \"severity\": \"WARN\", \"actor\": {\"alternateId\": \"unknown\", \"displayName\": \"unknown\"}, \"client\": {\"ipAddress\": \"203.0.113.9\", \"geographicalContext\": {\"country\": \"RU\"}}, \"outcome\": {\"result\": \"DENY\", \"reason\": \"Password spray attack detected\"}, \"securityContext\": {\"asNumber\": 12345, \"isProxy\": true}, \"displayMessage\": \"Okta ThreatInsight detected a password spray\"}"
+  },
+  {
+    "label": "tanium-threat-response",
+    "line": "{\"tanium_event\": \"IntelMatch\", \"intelDocName\": \"Cobalt Strike Beacon\", \"computerName\": \"FIN-WS-014\", \"userName\": \"CORP\\\\mallory\", \"processPath\": \"C:\\\\Windows\\\\Temp\\\\svchost.exe\", \"severity\": \"critical\", \"matchType\": \"process\", \"timestamp\": \"2026-08-03T10:00:00Z\"}"
+  },
+  {
+    "label": "corelight-ssl-ja3",
+    "line": "{\"_path\": \"ssl\", \"_system_name\": \"sensor01\", \"ts\": 1754216400.1, \"uid\": \"C9\", \"id.orig_h\": \"10.4.2.15\", \"id.resp_h\": \"45.77.12.9\", \"id.resp_p\": 443, \"ja3\": \"e7d705a3286e19ea42f587b344ee6865\", \"server_name\": \"evil.test\", \"validation_status\": \"self signed certificate\", \"established\": true}"
+  },
+  {
+    "label": "snowflake-security",
+    "line": "{\"snowflake_event\": \"LOGIN_HISTORY\", \"EVENT_TYPE\": \"LOGIN\", \"USER_NAME\": \"SVC_ETL\", \"CLIENT_IP\": \"203.0.113.9\", \"REPORTED_CLIENT_TYPE\": \"JDBC_DRIVER\", \"IS_SUCCESS\": \"NO\", \"ERROR_MESSAGE\": \"Incorrect username or password was specified\", \"FIRST_AUTHENTICATION_FACTOR\": \"PASSWORD\", \"EVENT_TIMESTAMP\": \"2026-08-03T10:00:00Z\"}"
+  },
+  {
+    "label": "databricks-audit",
+    "line": "{\"databricks_event\": \"workspace\", \"serviceName\": \"clusters\", \"actionName\": \"create\", \"userIdentity\": {\"email\": \"mallory@corp.com\"}, \"sourceIPAddress\": \"203.0.113.9\", \"requestParams\": {\"cluster_name\": \"exfil\", \"num_workers\": \"64\", \"spark_conf\": \"{}\"}, \"response\": {\"statusCode\": 200}, \"workspaceId\": \"12345\", \"timestamp\": 1754216400000}"
+  },
+  {
+    "label": "hashicorp-vault-audit",
+    "line": "{\"vault_audit\": true, \"type\": \"response\", \"auth\": {\"display_name\": \"token\", \"policies\": [\"root\"], \"token_type\": \"service\"}, \"request\": {\"operation\": \"read\", \"path\": \"secret/data/prod/db-root\", \"remote_address\": \"203.0.113.9\", \"client_token_accessor\": \"acc-1\"}, \"response\": {\"data\": {}}, \"time\": \"2026-08-03T10:00:00Z\"}"
+  },
+  {
+    "label": "teleport-session-exec",
+    "line": "{\"event\": \"exec\", \"uid\": \"u9\", \"code\": \"T3002I\", \"user\": \"mallory\", \"login\": \"root\", \"server_hostname\": \"prod-db-01\", \"addr.remote\": \"203.0.113.9:52000\", \"command\": \"cat /etc/shadow\", \"exitCode\": 0, \"cluster_name\": \"prod\", \"time\": \"2026-08-03T10:00:00Z\"}"
+  },
+  {
+    "label": "wiz-cloud-issue",
+    "line": "{\"wiz_issue_id\": \"wiz-9001\", \"severity\": \"CRITICAL\", \"status\": \"OPEN\", \"control\": {\"name\": \"Publicly exposed database with sensitive data\"}, \"entitySnapshot\": {\"type\": \"DATABASE\", \"name\": \"prod-pii\", \"cloudPlatform\": \"AWS\", \"region\": \"us-east-1\", \"subscriptionExternalId\": \"111\"}, \"createdAt\": \"2026-08-03T10:00:00Z\"}"
+  },
+  {
+    "label": "netskope-dlp-block",
+    "line": "{\"app\": \"Google Drive\", \"appcategory\": \"Cloud Storage\", \"type\": \"nspolicy\", \"action\": \"block\", \"user\": \"mallory@corp.com\", \"srcip\": \"203.0.113.9\", \"dstip\": \"142.250.1.1\", \"url\": \"drive.google.com/upload\", \"policy\": \"Block PII Upload\", \"dlp_rule\": \"SSN\", \"dlp_incident_id\": \"i-9001\", \"timestamp\": 1754216400}"
+  }
+]
