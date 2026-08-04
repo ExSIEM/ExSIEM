@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.787.0] - 2026-08-03
+
+### The field a detection rule matches on was dropped from the event
+
+Four defects, all found by writing realistic records for parsers the corpus never exercised.
+
+**Zeek/Corelight dropped every log type's payload.** An `ssl` record came out as:
+
+```
+[ssl] 10.4.2.15 -> 45.77.12.9 proto=
+```
+
+losing the **JA3 hash** — the TLS client fingerprint malware families are tracked by — the **SNI** (`evil.test`, the C2 domain the connection actually asked for), and **validation_status** (`self signed certificate`, the classic C2 indicator). The message template interpolated only the path, the addresses, the protocol and the service, so a `dns` record lost its query, `http` its host and URI, and `files` its hash and filename. `notice.log` had already been fixed this way earlier in the session; the rest of the log types had the same gap.
+
+**McAfee MVISION CASB reduced an external share to one word.** Its message was `obj.action || obj.policy_name || obj.threat_name`, so an external share of `Q3-Forecast.xlsx` to `outside@evil.test` was stored as `"blocked"` — the app, the file, the recipient, the policy and the actor all dropped. On a CASB the object and the recipient *are* the finding.
+
+**An Ivanti Neurons MDM jailbreak detection was filed as IBM MaaS360.** `complianceState` is generic MDM vocabulary — Ivanti, Intune, Workspace ONE and Jamf all emit it — and on its own it satisfied MaaS360's gate. MaaS360 now requires one of its own markers, or `complianceState` alongside a MaaS360 wrapper; a real MaaS360 record still lands, asserted in both directions.
+
+**HashiCorp Vault stored the auth method as the principal.** `auth.display_name` is literally `"token"` for token auth, so every token-authenticated Vault operation — including the root-policy read of `secret/data/prod/db-root` in the new fixture — collapsed onto one synthetic entity in UEBA and entity search. Same class as the BeyondTrust `"unknown"` principal fixed earlier this session.
+
+**Eleven more realistic records are now corpus fixtures** — MVISION CASB, GuardDuty runtime monitoring, Okta ThreatInsight, Tanium intel match, Corelight `ssl`, Snowflake login failure, Databricks cluster create, Vault audit, Teleport `exec`, Wiz issue, Netskope DLP block — taking the corpus to **2,798 lines**.
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **2,079 passed / 0 failed** (on the merged tree) · parser-universe 37/37 · parser-corpus **2,798/0** · parser-completeness 195/195 · health, affinity, microsoft-parsers, redos, count-consistency green. New behavioural block **3c**; source invariant **#696**; new corpus fixture set `security_gap_batch3.json`.
+
 ## [2.786.0] - 2026-08-04
 
 ### /device-register said "registered for push notifications" and threw the token away
