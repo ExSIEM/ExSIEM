@@ -477,7 +477,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Volume shadow copies deleted — common ransomware precursor",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vssadmin.{0,6}delete.{0,12}shadow|wmic.{0,6}shadowcopy.{0,6}delete|bcdedit.{0,24}recoveryenabled.{0,4}no|wbadmin.{0,6}delete.{0,14}(catalog|backup)|Remove-VolumeShadowCopy|Get-WmiObject.{0,20}Win32_ShadowCopy.{0,20}Delete)" },
+      { field: "message", operator: "regex", value: "(?i)(vssadmin.*delete.*shadow|wmic.*shadowcopy.*delete|bcdedit.*recoveryenabled.*no|wbadmin.*delete.*(catalog|backup)|Remove-VolumeShadowCopy|Get-WmiObject.*Win32_ShadowCopy.*Delete|vssadmin.*delete.*shadows|wbadmin.*delete.*catalog|diskshadow.*delete|shadow.*copy.*delet|vss.*delete.*all|shadowcopy.*delete.*quiet|DisableLastSuccessfulRecovery|vssadmin.*delete.*shadows.*all|wbadmin.*delete.*catalog.*quiet)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -646,21 +646,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "Registry Run Key Persistence",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1547.001"],
-  },
-  {
-    name: "New Service Installed",
-    description: "A new Windows or Linux service was installed, potentially for persistence",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sc\\.exe.*create|New-Service|Service.*installed|systemctl.*enable.*now|service.*start.*auto)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Persistence",
-    alertTitle: "New Service Installed for Persistence",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1543.003"],
   },
 
   // ── Defense Evasion ────────────────────────────────────────────────────
@@ -1392,7 +1377,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "New Windows service created pointing to temp directory or remote path",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sc.*create|New-Service|7045).*(temp|appdata|%public%|http:|\\\\\\\\|binpath.*cmd|binpath.*powershell)" },
+      { field: "message", operator: "regex", value: "(?i)((sc.*create|New-Service|7045).*(temp|appdata|%public%|http:|\\\\\\\\|binpath.*cmd|binpath.*powershell)|sc.*create.*binPath.*Temp|service.*install.*AppData.*exe|new.*service.*ProgramData.*suspicious|CreateService.*\\\\Temp\\\\|service.*binary.*random.*name)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2460,21 +2445,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "Ransomware File Encryption Activity Detected",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1486"],
-  },
-  {
-    name: "Shadow Copy Deletion Detected",
-    description: "Detects deletion of Windows Volume Shadow Copies, a primary ransomware tactic to prevent recovery.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vssadmin.*delete.*shadows|wmic.*shadowcopy.*delete|bcdedit.*recoveryenabled.*no|wbadmin.*delete.*catalog|DisableLastSuccessfulRecovery)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Shadow Copy Deletion Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1490"],
   },
   {
     name: "Ransomware Ransom Note Created",
@@ -8958,21 +8928,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTechniqueIds: ["T1486"],
   },
   {
-    name: "Volume Shadow Copy Mass Deletion",
-    description: "Detects deletion of all VSS shadow copies, a key ransomware pre-encryption step.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vssadmin.*delete.*shadows.*all|wmic.*shadowcopy.*delete|bcdedit.*recoveryenabled.*no|wbadmin.*delete.*catalog.*quiet|Get-WmiObject.*Win32_ShadowCopy.*Delete)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Volume Shadow Copy Deletion - Ransomware Pre-Encryption Activity",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1490"],
-  },
-  {
     name: "Master Boot Record Wiper Detected",
     description: "Detects write operations targeting MBR sectors indicative of wiper malware like WhisperGate or HermeticWiper.",
     ruleType: "pattern_match",
@@ -9264,21 +9219,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "COM Object Hijacking for Persistence Detected",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1546.015"],
-  },
-  {
-    name: "Windows Service Created with Suspicious Binary",
-    description: "Detects creation of Windows services pointing to non-standard or temp directory binaries.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sc.*create.*binPath.*Temp|service.*install.*AppData.*exe|new.*service.*ProgramData.*suspicious|CreateService.*\\\\Temp\\\\|service.*binary.*random.*name)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Suspicious Windows Service Created",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1543.003"],
   },
   {
     name: "Print Spooler Exploitation (PrintNightmare)",
@@ -12628,7 +12568,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects Volt Typhoon (Chinese APT) LOL techniques targeting US critical infrastructure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(netsh\\s+interface\\s+portproxy\\s+add|netsh\\s+.*portproxy.*v4tov4|\\bfrpc?\\.exe\\b|ntdsutil.*ifm|wmic\\s+process\\s+call\\s+create|reg\\s+save\\s+hklm\\\\sam)" },
+      { field: "message", operator: "regex", value: "(?i)(netsh\\s+interface\\s+portproxy\\s+add|netsh\\s+.*portproxy.*v4tov4|\\bfrpc?\\.exe\\b|ntdsutil.*ifm|wmic\\s+process\\s+call\\s+create|reg\\s+save\\s+hklm\\\\sam|volt.*typhoon|VANGUARD.*PANDA|netsh.*portproxy.*lolbas|wmic.*process.*call.*create.*volt|living.*off.*land.*critical.*infra|ntdsutil.*snapshot.*dc|manage-bde.*unusual|volt.*typhoon.*TTP|ntdsutil.*\\bifm\\b|reg\\s+save\\s+hklm|bronze.*silhouette.*detect|china.*nexus.*LOL.*critical.*infra|volt.*typhoon.*SOHO.*router|volt.*typhoon.*wmic.*recon)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -12667,21 +12607,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "Royal Ransomware Network Discovery Activity",
     mitreTactics: ["TA0007"],
     mitreTechniqueIds: ["T1046"],
-  },
-  {
-    name: "Scattered Spider / UNC3944 Social Engineering",
-    description: "Detects Scattered Spider (UNC3944) help desk social engineering and SIM swapping.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Scattered.*Spider.*detect|UNC3944.*social.*engineer|help.*desk.*reset.*sim.*swap|Okta.*MFA.*bypass.*social|Azure.*AD.*MFA.*help.*desk.*bypass|oktapus|resultType.{0,8}500121|strong.*authentication.*denied|anydesk|teamviewer|screenconnect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Initial Access",
-    alertTitle: "Scattered Spider/UNC3944 Social Engineering Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566"],
   },
 
   // ── DevSecOps Pipeline Security ───────────────────────────────────────────
@@ -18847,21 +18772,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1566.002"],
   },
-  {
-    name: "Scattered Spider Social Engineering Pattern",
-    description: "Detects Scattered Spider (UNC3944) social engineering patterns including SIM swapping and MFA bypass via help desk.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(scattered.*spider.*pattern|UNC3944.*activity|octo.*tempest.*TTP|sim.*swap.*corporate|help.*desk.*MFA.*social.*engineer|vishing.*IT.*support.*MFA.*reset|scattered.*spider.*ransomware|oktapus|resultType.{0,8}500121|anydesk|teamviewer|screenconnect|\\brclone\\b)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "critical",
-    outputCategory: "APT",
-    alertTitle: "Scattered Spider Social Engineering Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566"],
-  },
 
   // ── Threat Hunting Rules ──────────────────────────────────────────────────────
   {
@@ -20473,21 +20383,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTechniqueIds: ["T1110"],
   },
   {
-    name: "Windows EventID 7045 New Service Installed",
-    description: "Detects new service installations via Event ID 7045, commonly used by malware for persistence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})7045\\b.*service.*install|event.*7045.*new.*service|service.*installed.*7045.*anomaly|windows.*new.*service.*7045|7045.*service.*name.*suspicious|system.*new.*service.*register.*7045)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Persistence",
-    alertTitle: "New Windows Service Installed (EventID 7045)",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1543.003"],
-  },
-  {
     name: "Windows EventID 4779 Terminal Server Session Disconnected",
     description: "Detects suspicious patterns in RDP session disconnect events (EventID 4779) indicating session hijacking.",
     ruleType: "pattern_match",
@@ -21507,21 +21402,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
   },
 
   // ── Nation-State Advanced Persistent Threat ───────────────────────────────────
-  {
-    name: "Volt Typhoon China Nexus Living-Off-the-Land",
-    description: "Detects Volt Typhoon (Bronze Silhouette) China-nexus APT LOL techniques targeting critical infrastructure.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(volt.*typhoon.*TTP|bronze.*silhouette.*detect|china.*nexus.*LOL.*critical.*infra|volt.*typhoon.*netsh.*port.*proxy|volt.*typhoon.*SOHO.*router|volt.*typhoon.*wmic.*recon|netsh\\s+interface\\s+portproxy\\s+add|ntdsutil.*\\bifm\\b|reg\\s+save\\s+hklm|\\bfrpc?\\.exe\\b)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "critical",
-    outputCategory: "APT",
-    alertTitle: "Volt Typhoon China-Nexus APT Activity",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1218"],
-  },
   {
     name: "Midnight Blizzard Russia-Nexus Credential Attack",
     description: "Detects Midnight Blizzard (NOBELIUM/APT29) credential spray and OAuth abuse patterns.",
@@ -25706,21 +25586,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
 
   // ── Batch 86: Ransomware Advanced Patterns ────────────────────────────────────
   {
-    name: "Ransomware Shadow Copy Deletion",
-    description: "Detects deletion of VSS shadow copies to prevent recovery",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vssadmin.*delete.*shadows|wmic.*shadowcopy.*delete|bcdedit.*recoveryenabled.*no|wbadmin.*delete.*catalog|diskshadow.*delete|shadow.*copy.*delet|vss.*delete.*all|shadowcopy.*delete.*quiet)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Ransomware - Shadow Copy Deletion Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1490"],
-  },
-  {
     name: "Ransomware File Extension Mass Change",
     description: "Detects mass file renaming characteristic of ransomware encryption",
     ruleType: "pattern_match",
@@ -26377,26 +26242,11 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
 
   // ── Batch 99: Geopolitical/Nation-State Patterns ──────────────────────────────
   {
-    name: "Volt Typhoon (Chinese APT) Tactics",
-    description: "Detects TTPs associated with Volt Typhoon (Chinese state-sponsored)",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(volt.*typhoon|VANGUARD.*PANDA|netsh.*portproxy.*lolbas|wmic.*process.*call.*create.*volt|living.*off.*land.*critical.*infra|ntdsutil.*snapshot.*dc|manage-bde.*unusual|volt.*typhoon.*TTP|netsh\\s+interface\\s+portproxy\\s+add|ntdsutil.*\\bifm\\b|reg\\s+save\\s+hklm|\\bfrpc?\\.exe\\b)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "critical",
-    outputCategory: "Threat Intelligence",
-    alertTitle: "Volt Typhoon (Chinese APT) TTP Detected",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1599"],
-  },
-  {
     name: "Scattered Spider / UNC3944 Tactics",
     description: "Detects TTPs of Scattered Spider social engineering-focused group",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(scattered.*spider|UNC3944|sim.*swap.*social.*engineer|mfa.*fatigue.*attack|okta.*cross.*tenant.*impersonat|help.*desk.*vishing|identity.*provider.*pivot|scattered.*spider.*TTP|oktapus|resultType.{0,8}500121|anydesk|teamviewer|screenconnect|\\brclone\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(scattered.*spider|UNC3944|sim.*swap.*social.*engineer|mfa.*fatigue.*attack|okta.*cross.*tenant.*impersonat|help.*desk.*vishing|identity.*provider.*pivot|scattered.*spider.*TTP|oktapus|resultType.*500121|help.*desk.*reset.*sim.*swap|Okta.*MFA.*bypass.*social|Azure.*AD.*MFA.*help.*desk.*bypass|strong.*authentication.*denied|UNC3944.*activity|octo.*tempest.*TTP|sim.*swap.*corporate|help.*desk.*MFA.*social.*engineer|vishing.*IT.*support.*MFA.*reset)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -26405,6 +26255,31 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "Scattered Spider / UNC3944 TTP Detected",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1566"],
+  },
+  {
+    name: "Remote-Access Tool Deployed From an Unusual Location",
+    description: "A remote-management or data-transfer tool being INSTALLED or FETCHED from a user-writable path, or pushed silently — the way an intruder lands one, not the way a helpdesk runs one.",
+    ruleType: "pattern_match",
+    conditions: [
+      // These tools are dual-use, and the shipped Scattered Spider rule listed
+      // them as bare actor indicators — so every sanctioned AnyDesk/TeamViewer
+      // support session and every nightly rclone backup raised a CRITICAL
+      // "Scattered Spider" alert. Measured at 300/300 on routine traffic by
+      // tools/bench-false-positives.ts. An MSP or a small business's IT
+      // contractor runs these daily; their presence is not evidence of anything.
+      { field: "message", operator: "regex", value: "(?i)(\\banydesk\\b|\\bteamviewer\\b|\\bscreenconnect\\b|\\bconnectwise\\s*control\\b|\\batera\\b|\\bsplashtop\\b|\\bngrok\\b|\\brclone\\b|\\bfrpc?\\.exe\\b)" },
+      // What makes it suspicious is HOW it arrived: run from Temp/AppData/
+      // Downloads, installed unattended, or pulled down by a LOLBin. A licensed
+      // deployment lands in Program Files through the org's own installer.
+      { field: "message", operator: "regex", value: "(?i)(\\\\temp\\\\|/tmp/|\\\\appdata\\\\|\\\\downloads\\\\|%temp%|\\bsilent\\b|/verysilent|/qn\\b|--unattended|\\bunattended\\b|msiexec[^\\n]{0,40}/q|\\bdownload(ed|ing)?\\b|certutil|bitsadmin|Invoke-WebRequest|curl\\s|wget\\s)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "Command and Control",
+    alertTitle: "Remote-Access Tool Installed From a User-Writable Path",
+    mitreTactics: ["TA0011"],
+    mitreTechniqueIds: ["T1219"],
   },
   {
     name: "ALPHV/BlackCat Ransomware Group",
@@ -27429,11 +27304,11 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects new Windows service installation (EventID 7045) which may indicate malware.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})7045\\b|EventID=7045|ServiceFileName.*Temp|ServiceFileName.*Users.*Public|ServiceName.*7045)" },
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})7045\\b|EventID=7045|ServiceFileName.*Temp|ServiceFileName.*Users.*Public|ServiceName.*7045|sc\\.exe.*create|New-Service|Service.*installed|systemctl.*enable.*now|service.*start.*auto|(?:^|Event\\s?ID\\D{0,4})7045\\b.*service.*install|event.*7045.*new.*service|service.*installed.*7045.*anomaly|windows.*new.*service.*7045|7045.*service.*name.*suspicious|system.*new.*service.*register.*7045)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
-    outputSeverity: "high",
+    outputSeverity: "medium",
     outputCategory: "Persistence",
     alertTitle: "Windows Service Installed (7045)",
     mitreTactics: ["TA0003"],
@@ -28669,6 +28544,29 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   "Midnight Blizzard (Russian APT) Tactics": "APT29 Cozy Bear TTPs Detected",
   "Cobalt Strike Beacon Activity": "Cobalt Strike Beacon Indicator",
   "Cobalt Strike Beacon Detected": "Cobalt Strike Beacon Indicator",
+
+  // ── Co-firing families found by tools/bench-alert-multiplicity.ts ─────────
+  // That benchmark asks how many alerts ONE real attack raises, and reports rule
+  // pairs that fire together on ≥80% of their joint events. A pair at 100% is
+  // either the same detection written twice or one rule subsuming another. These
+  // families were all at 100%: one shadow-copy deletion raised 4 criticals, one
+  // 7045 raised 3 service alerts, one Volt Typhoon or Scattered Spider indicator
+  // raised 3 criticals apiece.
+  //
+  // Each survivor absorbed the UNION of its family's alternatives — deduplicated
+  // by canonical form, keeping the more general spelling of every equivalent pair
+  // — and the result was proven to still match a probe derived from every original
+  // alternative before the others were removed.
+  "Ransomware Shadow Copy Deletion": "Shadow Copy Deletion",
+  "Shadow Copy Deletion Detected": "Shadow Copy Deletion",
+  "Volume Shadow Copy Mass Deletion": "Shadow Copy Deletion",
+  "New Service Installed": "Windows Service Installed",
+  "Windows EventID 7045 New Service Installed": "Windows Service Installed",
+  "Windows Service Created with Suspicious Binary": "Service Installed - Suspicious Binary",
+  "Volt Typhoon (Chinese APT) Tactics": "Volt Typhoon Living-Off-the-Land Activity",
+  "Volt Typhoon China Nexus Living-Off-the-Land": "Volt Typhoon Living-Off-the-Land Activity",
+  "Scattered Spider / UNC3944 Social Engineering": "Scattered Spider / UNC3944 Tactics",
+  "Scattered Spider Social Engineering Pattern": "Scattered Spider / UNC3944 Tactics",
 };
 
 /**

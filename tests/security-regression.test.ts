@@ -11531,6 +11531,43 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
 }
 
+// ── 696. One attack must not fill the queue with duplicate alerts ───────────
+{
+  // bench-false-positives asks how often the library alerts on traffic with no
+  // attack. This is the other half: when a REAL attack lands, how many separate
+  // alerts must an analyst read and correlate before realising it is ONE thing?
+  // Measured at mean 2.52 / worst 6 before consolidation. A library that fires
+  // five criticals on one mimikatz has not detected five times better — it has
+  // made the queue five times deeper at the worst possible moment.
+  const bm = read("tools/bench-alert-multiplicity.ts");
+  ok(/const single = hits\.filter\(\(h\) => h\.thr <= 1\)/.test(bm),
+    "bench-alert-multiplicity counts only SINGLE-EVENT rules (a threshold rule has not fired from one event)");
+  ok(/seedOutOfBoxRules\(\)/.test(bm) && /seedCloudDetectionRules\(TENANT\)/.test(bm),
+    "…and it reseeds first, so the number describes the source tree and not a stale database");
+  ok(/if \(fewerDetected\)/.test(bm) && /never by detecting less/.test(bm),
+    "…and the ratchet pins DETECTED-event count too, so multiplicity cannot be bought by detecting less");
+  ok(/alert-multiplicity-baseline\.json/.test(bm),
+    "…against a committed baseline, so a new rule cannot quietly raise it");
+
+  // The corpus is shared with the efficacy gate: two numbers about ONE corpus,
+  // which cannot drift apart into flattering each other.
+  ok(/from "\.\/detection-efficacy\.scenarios"/.test(read("tests/detection-efficacy.test.ts")),
+    "detection-efficacy and the multiplicity bench measure the SAME scenario corpus");
+
+  // Dual-use tooling is not an actor indicator. The Scattered Spider rule listed
+  // anydesk/teamviewer/screenconnect/rclone as bare literals, so every sanctioned
+  // helpdesk session and nightly backup raised a CRITICAL — 300/300 measured.
+  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ss = ob.slice(ob.indexOf('name: "Scattered Spider / UNC3944 Tactics"'),
+                      ob.indexOf("\n  },", ob.indexOf('name: "Scattered Spider / UNC3944 Tactics"')));
+  ok(!/anydesk|teamviewer|screenconnect/i.test(ss),
+    "outOfBoxRules: the Scattered Spider rule no longer treats sanctioned RMM tools as actor indicators");
+  ok(ob.includes('name: "Remote-Access Tool Deployed From an Unusual Location"'),
+    "…the capability moves to a rule that also requires an unusual delivery path");
+  ok(/remote-support-anydesk/.test(read("tests/fixtures/benign-corpus.ts")),
+    "…and the benign corpus carries the routine support session that exposed it");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
