@@ -11999,6 +11999,50 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block requiring consecutive runs to tile the timeline");
 }
 
+// ── 706. A rule must not claim an attack it has no evidence for ────────────
+{
+  const ob = stripComments(read("server/outOfBoxRules.ts"));
+
+  // "Local File Inclusion (LFI) Attempt" listed /etc/shadow and /proc/self as
+  // BARE literals, so an auditd type=PATH record and a monitoring agent reading
+  // /proc/self/status raised a HIGH LFI alert — sending the analyst to hunt a web
+  // attack that never happened. `\.\.\\.` was equally loose: it matched "..\m"
+  // inside a rundll32 command line. An LFI needs a traversal SEQUENCE, an encoded
+  // one, a null byte, or the sensitive path arriving as a REQUEST PARAMETER.
+  const lfi = ob.slice(ob.indexOf('name: "Local File Inclusion (LFI) Attempt"'),
+                       ob.indexOf("\n  },", ob.indexOf('name: "Local File Inclusion (LFI) Attempt"')));
+  ok(!/\|\/etc\/shadow\|/.test(lfi) && !/\|\/proc\/self\|/.test(lfi),
+    "outOfBoxRules: the LFI rule no longer fires on a bare sensitive PATH with no traversal or parameter");
+  ok(lfi.includes("(file|page|template|include|path|doc|document|folder|root)="),
+    "…the parameter branch is present…");
+  ok(lfi.includes("=(\\\\.\\\\.|/[a-z]|%2e|%2f)"),
+    "…and anchors on the value's FIRST characters, so \"?page=2 HTTP/1.1\" cannot match it");
+
+  // Five IAM rules on one event; the survivor adds two cases none of them caught.
+  // Retiring "AWS IAM Privilege Escalation" also removed a false positive: it
+  // matched DetachUserPolicy, so REVOKING admin raised a CRITICAL "privilege
+  // escalation" — remediation paging the remediator.
+  for (const n of ["AWS IAM Policy Privilege Escalation via AttachUserPolicy", "AWS IAM Admin Policy Attached",
+                   "AWS IAM Privilege Escalation", "LOLBin - BITSAdmin Download",
+                   "BITS Job Used for Download/Persistence", "BITS Job Used for Download and Persistence",
+                   "LOLBin - Certutil Download", "CertUtil Used for Download or Decode"]) {
+    ok(!ob.includes(`name: "${n}",`), `outOfBoxRules: duplicate "${n}" is no longer shipped`);
+    ok(read("server/outOfBoxRules.ts").includes(`"${n}":`), `…and "${n}" is declared in RETIRED_RULE_NAMES`);
+  }
+  ok(ob.includes("CreatePolicyVersion|SetDefaultPolicyVersion"),
+    "…the surviving IAM rule covers every privesc API, not just AttachUserPolicy");
+  ok(ob.includes("New-BitsTransfer"),
+    "…the surviving BITS rule covers the PowerShell cmdlet none of its family matched");
+  ok(ob.includes("-verifyctl"),
+    "…and the surviving certutil rule covers a download primitive all three missed");
+
+  // The cloud IAM rule said "may grant elevated privileges" and tested for none,
+  // so attaching ReadOnlyAccess to a new hire raised a HIGH.
+  const cd = stripComments(read("server/cloudDetectionRules.ts"));
+  ok(cd.includes("AdministratorAccess|PowerUserAccess|IAMFullAccess"),
+    "cloudDetectionRules: policy attachment alerts require an actually-privileged policy");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
