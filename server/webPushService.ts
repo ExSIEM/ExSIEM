@@ -58,8 +58,16 @@ interface StoredSubscription {
   auth: string;
 }
 
-export async function broadcastToTenant(tenantId: string, payload: PushPayload): Promise<void> {
-  if (!initialized) return;
+/**
+ * Outcome of a push broadcast. Reported (rather than swallowed) because the
+ * alert-delivery path now routes UI-configured "Mobile Push" channels through
+ * here, and a channel that reaches nobody must leave a trace instead of looking
+ * like a successful page.
+ */
+export interface PushBroadcastResult { sent: number; failed: number; reason?: string }
+
+export async function broadcastToTenant(tenantId: string, payload: PushPayload): Promise<PushBroadcastResult> {
+  if (!initialized) return { sent: 0, failed: 0, reason: "web push not initialised (VAPID keys not configured)" };
 
   let subscriptions: StoredSubscription[] = [];
   try {
@@ -68,11 +76,11 @@ export async function broadcastToTenant(tenantId: string, payload: PushPayload):
       WHERE tenant_id = ${tenantId}
     `);
     subscriptions = rows.rows as StoredSubscription[];
-  } catch {
-    return;
+  } catch (err: any) {
+    return { sent: 0, failed: 0, reason: `subscription lookup failed: ${err?.message ?? String(err)}` };
   }
 
-  if (subscriptions.length === 0) return;
+  if (subscriptions.length === 0) return { sent: 0, failed: 0, reason: "no device has subscribed to push for this tenant" };
 
   const notification = JSON.stringify({
     title: payload.title,
@@ -85,6 +93,7 @@ export async function broadcastToTenant(tenantId: string, payload: PushPayload):
   });
 
   const stale: string[] = [];
+  let sent = 0, failed = 0;
 
   await Promise.allSettled(
     subscriptions.map(async (sub) => {
@@ -98,6 +107,7 @@ export async function broadcastToTenant(tenantId: string, payload: PushPayload):
         // — matching every other outbound sender (safeFetchJson / guardedFetch).
         if (!(await isPublicFetchUrlSafe(sub.endpoint))) {
           pushLog.warn(`Push endpoint failed SSRF re-validation, skipping: ${sub.endpoint.slice(0, 60)}`);
+          failed++;
           return;
         }
         await webPush.sendNotification(
@@ -105,7 +115,9 @@ export async function broadcastToTenant(tenantId: string, payload: PushPayload):
           notification,
           { TTL: 86400, agent: guardedHttpsAgent, timeout: 10000 }
         );
+        sent++;
       } catch (err: any) {
+        failed++;
         if (err?.statusCode === 410 || err?.statusCode === 404) {
           stale.push(sub.endpoint);
         } else {
@@ -123,4 +135,8 @@ export async function broadcastToTenant(tenantId: string, payload: PushPayload):
       `);
     } catch { /* non-fatal */ }
   }
+
+  return sent > 0
+    ? { sent, failed }
+    : { sent, failed, reason: `every subscription failed (${failed} endpoint(s))` };
 }

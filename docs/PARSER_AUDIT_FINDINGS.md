@@ -548,25 +548,60 @@ opinion.
   Envoy access, Elasticsearch, WebSphere) to the raw fallback. Invariant **#689**,
   universe block **3a**.
 
-### [structural] Re-measured after the guard: 4 of 5 now improve, 1 mis-attributes
+### [attribution] ~~The distinctiveness detector, third attempt — and the two live mis-attributions it found~~  **[FIXED]**
 
-- Re-running the deferred-generic reroute experiment **with** the text-parser
-  guard in place changed the earlier verdict: CyberArk PTA, Centrify, Akeyless,
-  HashiCorp Boundary and Digital Shadows now reach their own `*Json` parsers, and
-  **four of the five are better than the generic normalizer** — correct vendor
-  source and category, message preserved, and Boundary and Digital Shadows now
-  extract a user the generic path missed. The blocker was never that the shadowed
-  parsers are bad; it was that TEXT parsers were intercepting them.
-- **The fifth mis-attributed:** CyberArk PTA was claimed by
-  `parseRecordedFutureDigitalJson` on a bare `risk_score`, filing a
-  privileged-access alert as threat intel. That specific gate is now fixed (same
-  class as the seventeen in the previous round), but it proves the class is not
-  yet exhausted among the 801.
-- **Still not shipped.** A detector was built to bound the remaining risk — flag
-  any gate alternative that is a bare truthiness test on a key sharing no token
-  with the parser's own vendor name — and it returns **293 candidates with a high
-  false-positive rate** (`aws_kms_audit_event`, `xrayTrace`, `webaclId` are
-  distinctive but score as generic). That is too noisy to act on, and the corpus
-  cannot settle it: 2,767 lines route byte-identically under the reroute, but the
-  corpus is survivorship-biased on exactly this question. **Open — the next step
-  is a better distinctiveness detector, not another hand-written record.**
+- Two hand-built detectors failed first. A curated "universal field names" word
+  list missed `risk_score`, and every word it missed turned out to be a live bug.
+  A name-token-overlap heuristic returned **293 candidates, mostly false** —
+  `aws_kms_audit_event`, `xrayTrace` and `webaclId` are distinctive but share no
+  token with the parser's name.
+- **What works is asking the file itself:** count how many DIFFERENT parsers read
+  a key. A key only its own parser reads is distinctive; one 30 parsers read is
+  not, and gating on it alone means "claim any JSON that carries it". `severity`
+  is read by 1,324 parsers, `src_ip` by 1,239, `event_type` by 66, `risk_score`
+  by 32 — while `schemaVersion`, `detectorId`, `mandiant_id` and `threat_rating`
+  are read by exactly 1.
+- **The model matters as much as the measure.** Reading only a parser's FIRST
+  guard over-reports badly (42 flagged, including GuardDuty and Mandiant, whose
+  own markers are read by 1 parser each). A parser's guards are a CONJUNCTION, so
+  it is over-broad only when NO guard is a distinctive requirement — and a guard
+  is distinctive only when EVERY one of its OR'd alternatives is. That model gave
+  **12**, all genuine.
+- **Two were live mis-attributions that every previous sweep missed:** a Zeek
+  `conn` record claimed by `parseSuricataEVE` on `{event_type, proto}` and
+  emitted as `"connection: undefined → undefined"`, and a Tenable vulnerability
+  finding claimed by `parseGitLabSecurityJson` on a bare string `scanner`. Nine
+  more were latent (Nozomi, Armis, ntopng, ScoutSuite, Nexpose, BeyondTrust,
+  Asimily, Tracee-B285, Graylog). All eleven fixed; Suricata now requires
+  membership in EVE's closed `event_type` vocabulary as a HARD requirement.
+- **The measure is now a ratchet.** `parser-universe` block 3b recomputes it from
+  the source on every run, so the class cannot regrow. Invariant **#691**.
+
+### [structural] ~~The JSON short-circuit makes 800 parsers dead code~~  **[FIXED]**
+
+- `parseJSON` ends in an unconditional generic fallback, so dispatch step 1
+  short-circuited every `{`-leading line — and 800 parsers dispatched further
+  down `parseLogLineInternal` take a string and `JSON.parse` it internally,
+  making all 800 dead code for the only input shape they can ever receive.
+- **It took three attempts, and the first two were right to be rejected.**
+  1. Rerouting alone made all five test records WORSE, because TEXT parsers —
+     whose gates are vendor-name substrings — intercepted the JSON ahead of the
+     `*Json` parser written for it. Fixed by `_isJsonDoc` on 1,936 parsers.
+  2. With that guard, four of five improved but one mis-attributed, because gates
+     resting on a widely-read key became reachable. Fixed by measuring
+     distinctiveness as cross-parser key frequency, now a ratchet.
+- **Shipped with both in place.** 15 of 15 hand-written realistic vendor records
+  now reach their own parser (CyberArk PTA, Centrify, Akeyless, HashiCorp
+  Boundary, Digital Shadows, AWS KMS, IAM Access Analyzer, AppOmni, Adaptive
+  Shield, Orca, Nozomi, Armis, API Gateway, Beyond Identity, Azure PIM), where 10
+  of them previously reached only the generic normalizer. Corpus routing is
+  byte-identical, the adversarial battery is clean, and throughput is unchanged.
+  Coverage 2,379 → **2,389**; the 15 records are corpus fixtures, so reverting the
+  fix degrades them rather than silently un-fixing the class. Invariant **#693**.
+- **One interaction the reroute exposed, caught by an existing invariant:** the
+  text chain's 3-gram prefilter had no `\u`-escape guard. That was correct while
+  the chain only saw text — a text gate matches the same raw bytes the index is
+  built from — but a JSON document's `*Json` gates read the PARSED object, where
+  `"event\u004Eame"` is present though the raw-text index never saw it. The
+  guarded index is now used for JSON documents and the cheap one for text.
+

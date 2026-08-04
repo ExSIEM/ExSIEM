@@ -1,0 +1,62 @@
+[
+  {
+    "label": "pam-cyberark-pta",
+    "line": "{\"vendor\": \"CyberArk\", \"product\": \"CyberArkPTA\", \"cyberark_pta\": true, \"timestamp\": \"2026-08-03T10:00:00Z\", \"severity\": \"critical\", \"message\": \"Suspected credential theft detected\", \"account\": \"root\", \"target_machine\": \"db01.corp.local\", \"src_ip\": \"203.0.113.9\"}"
+  },
+  {
+    "label": "pam-centrify-privilege",
+    "line": "{\"privilege_service\": true, \"centrify_event\": \"PrivilegeElevation\", \"timestamp\": \"2026-08-03T10:00:00Z\", \"severity\": \"high\", \"message\": \"Privilege elevation granted for dzdo\", \"user\": \"mallory\", \"session_id\": \"s-9001\", \"system_name\": \"prod-app-01\", \"src_ip\": \"203.0.113.9\"}"
+  },
+  {
+    "label": "vault-akeyless",
+    "line": "{\"product\": \"Akeyless\", \"akeyless_event\": \"item-get-value\", \"timestamp\": \"2026-08-03T10:00:00Z\", \"itemName\": \"/prod/db/root\", \"itemType\": \"STATIC_SECRET\", \"akeylessUser\": \"mallory@corp.com\", \"clientIp\": \"203.0.113.9\", \"severity\": \"high\", \"message\": \"Static secret retrieved\"}"
+  },
+  {
+    "label": "ztna-hashicorp-boundary",
+    "line": "{\"boundary_event\": \"session:authorize\", \"product\": \"boundary\", \"timestamp\": \"2026-08-03T10:00:00Z\", \"session_id\": \"s_abc\", \"target_id\": \"ttcp_1234\", \"scope_id\": \"p_1234\", \"auth_method_id\": \"ampw_1\", \"user_id\": \"u_mallory\", \"message\": \"Session authorized to production database\", \"severity\": \"info\"}"
+  },
+  {
+    "label": "drp-digital-shadows",
+    "line": "{\"digital_shadows\": true, \"searchlight_risk_type\": \"exposed-credential\", \"alert_id\": \"ds-4411\", \"risk_type\": \"credential\", \"timestamp\": \"2026-08-03T10:00:00Z\", \"severity\": \"high\", \"message\": \"Corporate credentials found on paste site\", \"user\": \"jsmith@corp.com\"}"
+  },
+  {
+    "label": "kms-aws-key-audit",
+    "line": "{\"aws_kms_audit_event\": \"Decrypt\", \"kmsAudit\": true, \"timestamp\": \"2026-08-03T10:00:00Z\", \"keyId\": \"arn:aws:kms:us-east-1:111:key/abc\", \"principal\": \"arn:aws:iam::111:user/mallory\", \"src_ip\": \"203.0.113.9\", \"severity\": \"warning\", \"message\": \"KMS Decrypt on a restricted CMK\"}"
+  },
+  {
+    "label": "iam-aws-access-analyzer",
+    "line": "{\"findingId\": \"aa-9001\", \"aws_access_analyzer\": true, \"analyzedAt\": \"2026-08-03T10:00:00Z\", \"resourceType\": \"AWS::S3::Bucket\", \"resource\": \"arn:aws:s3:::acme-pii\", \"isPublic\": true, \"status\": \"ACTIVE\", \"severity\": \"high\", \"message\": \"Bucket policy grants public access\"}"
+  },
+  {
+    "label": "sspm-appomni",
+    "line": "{\"appomni_sspm\": true, \"timestamp\": \"2026-08-03T10:00:00Z\", \"severity\": \"high\", \"message\": \"MFA disabled on a privileged Salesforce account\", \"user\": \"admin@corp.com\", \"app\": \"Salesforce\", \"policy\": \"Require MFA\"}"
+  },
+  {
+    "label": "sspm-adaptive-shield",
+    "line": "{\"adaptiveshield_sspm\": true, \"timestamp\": \"2026-08-03T10:00:00Z\", \"severity\": \"medium\", \"message\": \"Public link sharing enabled tenant-wide\", \"app\": \"Google Workspace\", \"check\": \"Sharing.PublicLinks\"}"
+  },
+  {
+    "label": "cnapp-orca",
+    "line": "{\"product\": \"OrcaCNAPP\", \"orcaCnappEvent\": \"alert\", \"alert_id\": \"orca-9001\", \"asset_type\": \"s3_bucket\", \"orca_score\": 9.4, \"cloud_account_id\": \"111122223333\", \"timestamp\": \"2026-08-03T10:00:00Z\", \"severity\": \"critical\", \"message\": \"S3 bucket publicly readable and contains PII\"}"
+  },
+  {
+    "label": "ot-nozomi",
+    "line": "{\"nozomi_version\": \"23.1\", \"node_id\": \"n-14\", \"alert_id\": \"nz-771\", \"zone_name\": \"PLC-Zone-A\", \"ics_event\": \"unauthorized_write\", \"protocol\": \"modbus\", \"severity\": \"critical\", \"timestamp\": \"2026-08-03T10:00:00Z\", \"message\": \"Unauthorized write to PLC register\"}"
+  },
+  {
+    "label": "iot-armis",
+    "line": "{\"armis_version\": \"2.1\", \"device_id\": \"d-901\", \"activity_uuid\": \"a-77\", \"device_category\": \"Medical\", \"alert_id\": \"ar-55\", \"risk_score\": 9.1, \"severity\": \"high\", \"timestamp\": \"2026-08-03T10:00:00Z\", \"message\": \"Medical device communicating with an unknown external host\"}"
+  },
+  {
+    "label": "apigw-aws-ext",
+    "line": "{\"apiId\": \"a1b2c3\", \"requestId\": \"r-9001\", \"stage\": \"prod\", \"httpMethod\": \"POST\", \"resourcePath\": \"/v1/payments\", \"status\": 403, \"sourceIp\": \"203.0.113.9\", \"domainName\": \"api.corp.com\", \"timestamp\": \"2026-08-03T10:00:00Z\"}"
+  },
+  {
+    "label": "identity-beyond-identity",
+    "line": "{\"bi_tenant_id\": \"t-1\", \"bi_authenticator_id\": \"auth-9\", \"event_type\": \"authentication.failed\", \"timestamp\": \"2026-08-03T10:00:00Z\", \"severity\": \"warning\", \"user\": \"mallory@corp.com\", \"src_ip\": \"203.0.113.9\", \"message\": \"Passwordless authentication failed: device not enrolled\"}"
+  },
+  {
+    "label": "pim-azure",
+    "line": "{\"roleAssignmentRequest\": {\"roleDefinition\": \"Global Administrator\", \"type\": \"AdminAssign\"}, \"azure_pim\": true, \"timestamp\": \"2026-08-03T10:00:00Z\", \"severity\": \"high\", \"user\": \"mallory@contoso.com\", \"message\": \"Eligible role activated: Global Administrator\"}"
+  }
+]

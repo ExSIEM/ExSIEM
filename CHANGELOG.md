@@ -3,6 +3,88 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.779.0] - 2026-08-03
+
+### The JSON dispatch short-circuit made 800 parsers dead code — fixed, on the third attempt
+
+`parseJSON` runs hundreds of vendor-specific branches and then ends in an **unconditional generic fallback** that returns a value for any valid JSON. So dispatch step 1 short-circuited every `{`-leading line — and 800 parsers dispatched further down `parseLogLineInternal` take a string and `JSON.parse` it internally, making **all 800 dead code for the only input shape they can ever receive**.
+
+Only a *generic* result may now be displaced. A specific vendor branch still returns immediately, exactly as before; a bare fallback is held and the rest of the chain gets its turn, with the generic result used at the end if nothing more specific claims the line.
+
+**It took three attempts, and the first two were right to be rejected.**
+
+1. **Rerouting alone made all five test records worse.** The cause was not that the shadowed parsers are bad — it was that *text* parsers, whose gates are vendor-name substrings that a vendor's own JSON satisfies just as well as its syslog, intercepted the JSON ahead of the `*Json` parser written for it. Fixed by `_isJsonDoc` across 1,936 parsers.
+2. **With that guard, four of five improved but one mis-attributed** — gates resting on a widely-read key became reachable. Fixed by measuring gate distinctiveness as cross-parser key frequency, now a ratchet.
+
+**With both in place, the evidence base was widened from 5 records to 15**, spanning the shadowed families — CyberArk PTA, Centrify Privilege, Akeyless, HashiCorp Boundary, Digital Shadows, AWS KMS, IAM Access Analyzer, AppOmni, Adaptive Shield, Orca, Nozomi, Armis, AWS API Gateway, Beyond Identity, Azure PIM:
+
+```
+before   pam-cyberark-pta  → json                      cat=application
+after    pam-cyberark-pta  → parseCyberArkPTAJson      cat=security
+before   vault-akeyless    → json                      cat=application
+after    vault-akeyless    → parseAkeylessVaultJson    cat=security
+
+                            vendor-claimed: 5/15  →  15/15
+```
+
+Ten of the fifteen previously reached only the generic normalizer; all fifteen now reach their own parser with the message preserved and the correct category. Corpus routing is **byte-identical** over 2,767 lines, the 8,332-input adversarial battery is clean, the distinctiveness ratchet stays at zero, and throughput is unchanged — the cost falls only on unrecognised JSON. Coverage **2,379 → 2,389**, floor raised.
+
+The fifteen records are **corpus fixtures**, not a scratch probe, so reverting this degrades them rather than silently un-fixing the class — verified: 10 of the 15 fail with the reroute removed.
+
+### One interaction the reroute exposed — caught by an existing invariant
+
+The text chain's 3-gram prefilter had no `\u`-escape guard. That was *correct* while the chain only saw text: a text gate matches the same raw bytes the index is built from, so both fail alike on an escaped form. But a JSON document's `*Json` gates read the **parsed object**, where `"eventName"` is present though the raw-text index never saw it — and a prefilter that skips a parser which *would* have matched is the one unsound thing it can do. The `\u`-escape invariant failed within the same run that landed the reroute. The guarded index is now used for JSON documents and the cheap unguarded one for text; two invariants that pinned the older rule were updated to the refined one.
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **1,958 passed / 0 failed** · parser-universe 36/36 · parser-corpus **2,782/0** · parser-completeness 195/195 · health, affinity, microsoft-parsers, redos, count-consistency green. Source invariant **#693**; new corpus fixture set `shadowed_json_parsers.json`.
+
+## [2.778.0] - 2026-08-03
+
+### Measuring gate distinctiveness instead of judging it by eye
+
+Two hand-built detectors for over-broad vendor gates failed before this one. A curated *"universal field names"* word list missed `risk_score` — and every word it missed turned out to be a live bug. A name-token-overlap heuristic returned **293 candidates, mostly false**: `aws_kms_audit_event`, `xrayTrace` and `webaclId` are distinctive but share no token with their parser's name.
+
+**What works is asking the file itself:** count how many *different* parsers read a key. A key only its own parser reads is distinctive; one that 30 parsers read is not, and gating on it alone means "claim any JSON that carries it".
+
+```
+severity        read by 1324 parsers        schemaVersion    read by 1
+src_ip          read by 1239 parsers        detectorId       read by 1
+event_type      read by   66 parsers        mandiant_id      read by 1
+risk_score      read by   32 parsers        threat_rating    read by 1
+```
+
+**The model matters as much as the measure.** Reading only a parser's *first* guard over-reports badly — 42 flagged, including GuardDuty and Mandiant, whose own markers are read by one parser each. A parser's guards are a **conjunction**, so it is over-broad only when *no* guard is a distinctive requirement, and a guard is distinctive only when *every* one of its OR'd alternatives is. That model gave **12, all genuine**.
+
+**Two were live mis-attributions that every previous sweep missed.**
+
+A Zeek `conn` record was claimed by `parseSuricataEVE` on `{event_type, proto}` and emitted as `"connection: undefined → undefined"` — wrong vendor, and a message made of undefined fields. `proto`, `src_ip` and `dest_ip` are universal network fields, not Suricata markers. What *is* distinctive is that EVE's `event_type` vocabulary is **closed**, so membership in it is now a hard requirement rather than one alternative among others — as an alternative it bought nothing, since a record carrying only a generic `alert` key still qualified. The Zeek record now reaches `parseZeekJson`.
+
+A Tenable vulnerability finding was claimed by `parseGitLabSecurityJson` on a bare string `scanner`, emitting `GitLab : [CRITICAL]  (CVE-2026-1234)` with GitLab's own fields empty. GitLab's security report nests `scanner` as an object and carries `location`/`identifiers` as structures; a bare string alongside a severity and a CVE is the shape of every scanner on the market.
+
+**Nine more were latent**, each gating on a widely-read key: Nozomi and Armis on `alert_id`, ntopng and Asimily on `alert_type`, ScoutSuite on `rule`, Nexpose on `severity`, BeyondTrust on `policy_name`, Tracee-B285 on `eventName`, Graylog on `actor`. Each now requires a vendor-specific companion.
+
+### Four synthetic fixtures were encoding the bug as a contract
+
+Each was generated from the parser's own guard — `{"category":"v1","severity":"high","cve":"v1"}` for GitLab, `{"rule":"v1","level":"v1","service":"v1"}` for ScoutSuite — so they failed the moment the gate was tightened. A guard-derived fixture cannot validate that guard. Replaced with realistic vendor records: a Gemnasium dependency finding, an ntopng remote-to-local alert, an Asimily infusion-pump alert, a ScoutSuite world-listable-bucket rule.
+
+**The measure is now a ratchet.** `parser-universe` block **3b** recomputes it from the source on every run and fails if any parser's entire guard conjunction can be satisfied by keys 20+ other parsers also read — so the class cannot regrow.
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **1,941 passed / 0 failed** (on the merged tree) · parser-universe 36/36 with the ratchet holding at 2,378 · parser-corpus 2,767/0 · parser-completeness 195/195 · health, affinity, microsoft-parsers, redos, count-consistency green. Source invariant **#692** pins the eleven gates and the ratchet.
+
+## [2.777.0] - 2026-08-03
+
+Notification and alert-delivery audit. The senders are all present and hardened; two of them were never wired to the channels the UI creates.
+
+### Fixed
+
+- **An "Enabled" SMS or Mobile Push channel paged nobody, silently** (`server/realtimePipeline.ts`). `dispatchAlertNotifications`' per-channel switch handled slack / discord / teams / telegram / email / webhook and had **no `default` case**. `notification_channels.type` is an enum shared with the settings UI — whose dropdown offers **SMS** and **Mobile Push**, with a phone-number field for SMS — and neither had a case. `chResult` stayed `null`, and the outcome check below the switch only fires on an *explicit* failure, so the channel produced no delivery, no warning and no counter. Both senders already existed and were already hardened: `sendTwilioNotification` (SSRF-guarded, credential-validating) and `broadcastToTenant` (SSRF re-validation at send time, stale-subscription reaping) — they were wired only to the integration-connector path. Measured before the fix with five enabled channels and one critical alert: the Slack channel logged `Slack API error: 403`, while `sms-oncall`, `push-oncall`, `email-no-recipient` and `webhook-no-url` produced **nothing at all**. Fixed by routing sms → Twilio and push → web push, making the missing-recipient and missing-URL branches explicit failures, adding a `default` that fails loud on any unrouted type, treating a `null` sender result as a failure, and naming the channel in the warning. Verified after: all seven probe channels report a specific reason, and a fully configured SMS channel reaches Twilio (`Twilio API error: 403` against a bogus SID) — the request is genuinely attempted.
+- **`broadcastToTenant` returned `void`, so "delivered" was unfalsifiable** (`server/webPushService.ts`). It returned early when web push was uninitialised, when the subscription lookup threw, and when the tenant had no subscribed device — all indistinguishable from a successful broadcast. It now returns `{ sent, failed, reason? }`, naming which of those applied.
+- **"Send Test" certified email channels it never exercised** (`server/routes.ts`, `POST /api/notification-channels/:id/test`). The email case was a bare `result = { success: true, … }` literal with no send attempted and no condition that could make it false, so the endpoint reported *Test notification sent successfully* on a channel with **no recipient at all**, and on a deployment with no mail provider configured. It now performs a real send and reports the outcome, fails when no recipient is set, and gained sms/push cases so the test exercises the same senders the alert path uses.
+
+### Tests
+
+- `tests/notification-channel-silent-drop.test.ts` (new, 35 assertions) dispatches a real critical alert across seven channel types against a live database and asserts each leaves a specific, actionable trace — including that a **disabled** channel is still skipped silently, so the fix does not turn "Enabled: off" into noise. Reverting the three source files fails 25 assertions, 14 of them behavioural.
+- Security-regression gate grown to **1,926 assertions, 0 failures** (entry 693). Two entries whose pins my own edits invalidated (#26, #551) were re-anchored on the invariant rather than the old text, and #551 gained an assertion for the strengthened null-result check. Entry numbers that two parallel sessions had collided on were made unique.
+
 ## [2.776.0] - 2026-08-03
 
 ### Added — `tools/cleanup-test-users.cjs`, and purged the leaked test-user residue

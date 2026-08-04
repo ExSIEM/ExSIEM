@@ -2485,7 +2485,7 @@
   },
   {
     "label": "gen-asimily-json",
-    "line": "{\"alert_type\":\"v1\",\"device\":\"v1\",\"severity\":\"high\"}"
+    "line": "{\"alert_type\": \"Anomalous Device Behaviour\", \"device_class\": \"Infusion Pump\", \"device\": \"BD-Alaris-8015\", \"device_name\": \"BD-Alaris-8015\", \"device_type\": \"IV Pump\", \"severity\": \"high\", \"mds_score\": 78, \"src_ip\": \"10.30.4.11\", \"timestamp\": \"2026-08-03T10:00:00Z\", \"message\": \"Device contacted an unapproved external endpoint\"}"
   },
   {
     "label": "gen-avast-avg-json",
@@ -2589,7 +2589,7 @@
   },
   {
     "label": "gen-ntopng-json",
-    "line": "{\"alert_type\":\"v1\",\"severity\":\"high\",\"src_ip\":\"203.0.113.5\"}"
+    "line": "{\"alert_type\": \"remote_to_local_insecure_proto\", \"alert_entity\": \"host\", \"ifid\": 2, \"alert_id\": 41, \"severity\": \"high\", \"score\": 80, \"src_ip\": \"203.0.113.5\", \"cli_ip\": \"203.0.113.5\", \"srv_ip\": \"10.0.0.9\", \"tstamp\": 1754216400, \"msg\": \"Insecure protocol from remote host\"}"
   },
   {
     "label": "gen-oracle-avdf-json",
@@ -2797,7 +2797,7 @@
   },
   {
     "label": "gen-scoutsuite-json",
-    "line": "{\"rule\":\"v1\",\"level\":\"v1\",\"service\":\"v1\"}"
+    "line": "{\"rule\": \"s3-bucket-world-listable\", \"level\": \"danger\", \"service\": \"S3\", \"account_id\": \"111122223333\", \"flagged_items\": 3, \"checked_items\": 41, \"dashboard_name\": \"S3\", \"description\": \"Bucket is world-listable\", \"path\": \"s3.buckets.acme-pii\"}"
   },
   {
     "label": "gen-securityscorecard-json",
@@ -3661,7 +3661,7 @@
   },
   {
     "label": "gen-gitlab-security-json",
-    "line": "{\"category\":\"v1\",\"severity\":\"high\",\"cve\":\"v1\"}"
+    "line": "{\"id\": \"a1b2c3\", \"category\": \"dependency_scanning\", \"name\": \"Prototype Pollution in lodash\", \"message\": \"Prototype Pollution\", \"severity\": \"Critical\", \"confidence\": \"High\", \"scanner\": {\"id\": \"gemnasium\", \"name\": \"Gemnasium\"}, \"location\": {\"file\": \"package-lock.json\", \"dependency\": {\"package\": {\"name\": \"lodash\"}, \"version\": \"4.17.11\"}}, \"identifiers\": [{\"type\": \"cve\", \"name\": \"CVE-2019-10744\", \"value\": \"CVE-2019-10744\"}], \"cve\": \"CVE-2019-10744\", \"project_id\": 42}"
   },
   {
     "label": "gen-gloo-gateway-json",

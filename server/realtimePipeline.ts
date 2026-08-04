@@ -42,7 +42,7 @@ import { ClusterRateLimiter } from "./clusterRateLimiter";
 import { getSuppressionRules, shouldSuppress, recordSuppressionHit } from "./suppressionEngine";
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
 import { recordOffenseLogMappings, drainPendingOffenseMappings } from "./offenseEvidence";
-import { sendNotificationToAllIntegrations, sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification } from "./integrationService";
+import { sendNotificationToAllIntegrations, sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification, sendTwilioNotification } from "./integrationService";
 import { safeFetchJson } from "./lib/ssrfGuard";
 import { isSafeRegexShape } from "./customParserEngine";
 import { regexTest } from "./lib/regexPrefilter";
@@ -3097,8 +3097,49 @@ export async function dispatchAlertNotifications(alert: any, tenantId: string): 
             chResult = await sendTelegramNotification(config.botToken, config.chatId, payload as any);
             break;
           }
+          case "sms": {
+            // The notifications UI offers "SMS" (it is in the notification_channels
+            // type enum) and stores the number under config.phoneNumber — but this
+            // switch had no sms case at all, so an SMS channel created for critical
+            // alerts sat "Enabled" and delivered NOTHING, with no log line either
+            // (chResult stayed null and the check below only fires on an explicit
+            // failure). The Twilio sender has been here the whole time, wired only
+            // to the integration-connector path. Accept the UI's key and the
+            // connector's.
+            chResult = await sendTwilioNotification({
+              accountSid: config.accountSid,
+              authToken: config.authToken,
+              fromNumber: config.fromNumber || config.from,
+              toNumber: config.toNumber || config.to || config.phoneNumber,
+            }, payload as any);
+            break;
+          }
+          case "push": {
+            // Same story for "Mobile Push": offered in the UI, in the type enum,
+            // and with a complete sender in webPushService — but never reached from
+            // here. broadcastToTenant now reports whether anything was actually
+            // delivered, so a tenant with no subscribed device (or with VAPID keys
+            // unset) is logged instead of counting as a page that went out.
+            const { broadcastToTenant } = await import("./webPushService");
+            const push = await broadcastToTenant(tenantId, {
+              title: payload.title,
+              body: payload.message,
+              severity: payload.severity,
+              alertId: alert.id,
+            } as any);
+            chResult = push.sent > 0
+              ? { success: true }
+              : { success: false, error: push.reason ?? "no push delivered" };
+            break;
+          }
           case "email": {
             const to = config.to || config.email;
+            if (!to) {
+              // An email channel with no recipient used to fall straight through
+              // with chResult null — silently undeliverable, and indistinguishable
+              // from a successful send.
+              chResult = { success: false, error: "email channel has no recipient configured (config.to / config.email)" };
+            }
             if (to) {
               // Route through the shared sender, which HTML-escapes every
               // interpolated field, strips CRLF from the subject, truncates, and
@@ -3132,14 +3173,29 @@ export async function dispatchAlertNotifications(alert: any, tenantId: string): 
                 body: JSON.stringify(payload),
                 timeoutMs: 10000,
               });
+            } else {
+              chResult = { success: false, error: "webhook channel has no URL configured (config.webhookUrl / config.url)" };
             }
+            break;
+          }
+          default: {
+            // Fail LOUD on a type this switch cannot route. `notification_channels.type`
+            // is an open enum shared with the UI, so a type added to the form (or to the
+            // schema) without a case here would otherwise be an "Enabled" channel that
+            // silently pages nobody — exactly how sms and push behaved.
+            chResult = { success: false, error: `no sender is wired for channel type '${channelType || "(none)"}'` };
             break;
           }
         }
         // Non-throwing failure: sender returned {success:false} or safeFetchJson
         // returned {ok:false}. Without this the alert delivery failed with zero trace.
-        if (chResult && (chResult.success === false || chResult.ok === false)) {
-          plog.warn(`Notification channel ${channelType} delivery failed: ${chResult.error ?? chResult.status ?? "non-ok response"}`);
+        // A null chResult is now unreachable (every branch, including `default`,
+        // assigns one) — treat it as a failure anyway so a future branch that
+        // forgets cannot reintroduce a silent drop. The channel NAME is included
+        // because "type=webhook failed" is not actionable when a tenant has several.
+        if (!chResult || chResult.success === false || chResult.ok === false) {
+          const why = chResult ? (chResult.error ?? chResult.status ?? "non-ok response") : "sender produced no result";
+          plog.warn(`Notification channel "${(channel as any).name ?? channelType}" (${channelType}) delivery failed: ${why}`);
         }
       } catch (chErr: any) {
         plog.warn(`Notification channel ${channelType} delivery threw: ${chErr?.message ?? String(chErr)}`);

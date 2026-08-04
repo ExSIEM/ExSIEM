@@ -2448,11 +2448,32 @@ function parseIptables(line: string): NormalizedLog | null {
 // 17. Suricata EVE JSON
 // ══════════════════════════════════════════════════════════════════════════════
 
+// Suricata EVE's event_type vocabulary is closed — these are every record type
+// the eve.json writer emits. Membership is what distinguishes an EVE record
+// from the many other products that also carry `event_type` and an address.
+const _SURICATA_EVENT_TYPES = new Set(["alert", "anomaly", "http", "http2", "dns", "tls",
+  "flow", "netflow", "fileinfo", "ssh", "smtp", "email", "dhcp", "stats", "drop",
+  "smb", "ftp", "ftp_data", "ikev2", "ike", "krb5", "rdp", "snmp", "sip", "tftp",
+  "rfb", "mqtt", "dcerpc", "nfs", "quic", "pgsql", "arp", "websocket", "bittorrent-dht",
+  "modbus", "dnp3", "enip", "packet", "tcp", "engine", "frame"]);
+
 function parseSuricataEVE(obj: any): NormalizedLog | null {
   // Require Suricata-specific fields: event_type AND (src_ip or dest_ip or alert)
   // event_type alone is insufficient since other vendors (OneLogin, etc.) use it too
   if (!obj.event_type) return null;
-  if (!obj.src_ip && !obj.dest_ip && !obj.alert && !obj.proto && !obj.flow_id) return null;
+  // `proto`, `src_ip` and `dest_ip` are universal network fields, not Suricata
+  // markers — `event_type` plus any of them is the shape of most network
+  // telemetry, and a Zeek conn record matching on that pair came out as
+  // "connection: undefined → undefined" because Suricata's own fields were
+  // absent. What IS distinctive is that Suricata's event_type vocabulary is
+  // CLOSED: EVE emits exactly these record types and nothing else. Require the
+  // value to be one of them, or one of Suricata's own structures.
+  // A HARD requirement, not an alternative: every EVE record has an event_type
+  // from the closed set, alerts included. As one alternative among others it
+  // bought nothing, since a record carrying only a generic `alert` key still
+  // qualified.
+  if (!_SURICATA_EVENT_TYPES.has(String(obj.event_type).toLowerCase())) return null;
+  if (!obj.src_ip && !obj.dest_ip && !obj.alert && obj.flow_id === undefined) return null;
 
   const isAlert = obj.event_type === "alert";
   const severity = obj.alert?.severity;
@@ -31941,7 +31962,11 @@ function parseDragosPlatformJson(obj: any): NormalizedLog | null {
 }
 
 function parseNozomiNetworksJson(obj: any): NormalizedLog | null {
-  if (!obj?.nozomi_version && !obj?.node_id && !obj?.alert_id) return null;
+  // Each alternative here is a key many other parsers also read, so the gate
+  // reduced to "claim any JSON carrying one of them". Require the vendor's own
+  // marker alongside the generic one.
+  if (!obj?.nozomi_version && !obj?.node_id
+      && !(obj?.alert_id && (obj?.nozomi || obj?.zone_name || obj?.appliance_host || obj?.ics_event))) return null;
   if (!obj?.ics_event && !obj?.protocol) return null;
   const alertId = obj.alert_id;
   const protocol = obj.protocol;
@@ -31975,7 +32000,12 @@ function parseClarotyPlatformJson(obj: any): NormalizedLog | null {
 }
 
 function parseArmisPlatformJson(obj: any): NormalizedLog | null {
-  if (!obj?.armis_version && !obj?.device_id && !obj?.alert_id) return null;
+  // Each alternative here is a key many other parsers also read, so the gate
+  // reduced to "claim any JSON carrying one of them". Require the vendor's own
+  // marker alongside the generic one.
+  if (!obj?.armis_version
+      && !(obj?.device_id && (obj?.armis || obj?.activity_uuid || obj?.device_category))
+      && !(obj?.alert_id && (obj?.armis || obj?.activity_uuid || obj?.device_category))) return null;
   if (!obj?.risk_score && !obj?.activity_uuid) return null;
   const deviceId = obj.device_id;
   const alertId = obj.alert_id;
@@ -48411,7 +48441,11 @@ function parseBMCHelixJson(obj: any): NormalizedLog | null {
 //   { "alert_type": "...", "severity": "error|warning|notice", "src_ip": "...", "dst_ip": "...",
 //     "proto": "TCP", "info": "...", "cli_host": "...", "srv_host": "..." }
 function parseNtopngJson(obj: any): NormalizedLog | null {
-  if (!obj?.alert_type && !obj?.alert_entity) return null;
+  // Each alternative here is a key many other parsers also read, so the gate
+  // reduced to "claim any JSON carrying one of them". Require the vendor's own
+  // marker alongside the generic one.
+  if (!obj?.alert_entity
+      && !(obj?.alert_type && (obj?.ntopng || obj?.ifid !== undefined || obj?.alert_id !== undefined || obj?.cli_ip))) return null;
   if (!obj?.severity && !obj?.score) return null;
   if (!obj?.src_ip && !obj?.cli_ip && !obj?.cli_host) return null;
   const alertType = String(obj.alert_type ?? obj.alert_name ?? "");
@@ -48502,6 +48536,18 @@ function parseSemgrepJson(obj: any): NormalizedLog | null {
 //   { "category": "sast|dast|container_scanning|dependency_scanning", "severity": "critical|high|medium|low",
 //     "name": "...", "description": "...", "location": { "file": "..." }, "identifiers": [{ "name": "...", "type": "cwe" }] }
 function parseGitLabSecurityJson(obj: any): NormalizedLog | null {
+  // GitLab's security report format nests `scanner` as an OBJECT ({id, name}),
+  // and carries `identifiers[]` / `location{}` as structures. A bare string
+  // `scanner: "tenable"` alongside a severity and a CVE is the shape of every
+  // vulnerability scanner on the market — it claimed a Tenable finding and
+  // emitted "GitLab : [CRITICAL]  (CVE-2026-1234)", attributing another
+  // product's scan result to GitLab with its own fields empty.
+  const glScanner = obj?.scanner && typeof obj.scanner === "object" ? obj.scanner : null;
+  const glShape = glScanner
+    || (obj?.location && typeof obj.location === "object")
+    || Array.isArray(obj?.identifiers)
+    || obj?.gitlab_security || obj?.project_id || obj?.vulnerability_id;
+  if (!glShape) return null;
   if (!obj?.category && !obj?.scanner) return null;
   if (!obj?.severity && !obj?.name) return null;
   if (!obj?.location && !obj?.identifiers && !obj?.cve) return null;
@@ -48809,7 +48855,11 @@ function parseProwlerJson(obj: any): NormalizedLog | null {
 // ScoutSuite multi-cloud audit JSON
 //   { "service": "iam", "rule": "...", "flagged_items": 3, "level": "danger|warning|good", "account_id": "..." }
 function parseScoutSuite(obj: any): NormalizedLog | null {
-  if (!obj?.rule && !obj?.path) return null;
+  // Each alternative here is a key many other parsers also read, so the gate
+  // reduced to "claim any JSON carrying one of them". Require the vendor's own
+  // marker alongside the generic one.
+  if (!obj?.path
+      && !(obj?.rule && (obj?.flagged_items !== undefined || obj?.checked_items !== undefined || obj?.dashboard_name))) return null;
   if (!obj?.level && !obj?.flagged_items) return null;
   if (!obj?.service && !obj?.account_id) return null;
   const rule = String(obj.rule ?? obj.path ?? "");
@@ -48862,7 +48912,11 @@ function parseCheckovJson(obj: any): NormalizedLog | null {
 //   { "id": "vuln-id", "title": "...", "riskScore": 950, "severity": "Critical", "cvssScore": 9.8,
 //     "exploits": [...], "asset": { "hostName": "...", "ip": "..." } }
 function parseNexpose(obj: any): NormalizedLog | null {
-  if (!obj?.riskScore && !obj?.cvssScore && !obj?.severity) return null;
+  // Each alternative here is a key many other parsers also read, so the gate
+  // reduced to "claim any JSON carrying one of them". Require the vendor's own
+  // marker alongside the generic one.
+  if (!obj?.riskScore && !obj?.cvssScore
+      && !(obj?.severity && (obj?.vulnerability || obj?.solution || obj?.malwareKits !== undefined || obj?.exploits !== undefined))) return null;
   if (!obj?.title && !obj?.vulnerability?.title) return null;
   if (!obj?.asset && !obj?.hostName && !obj?.ip) return null;
   const title = String(obj.title ?? obj.vulnerability?.title ?? "");
@@ -49392,7 +49446,12 @@ function parseProofpointTAPJson(obj: any): NormalizedLog | null {
 // BeyondTrust Password Safe / Privilege Management JSON
 //   { "session_id": "...", "policy_name": "...", "status": "...", "user": "...", "application": "..." }
 function parseBeyondTrustJson(obj: any): NormalizedLog | null {
-  if (!obj?.policy_name && !obj?.PolicyName) return null;
+  // Each alternative here is a key many other parsers also read, so the gate
+  // reduced to "claim any JSON carrying one of them". Require the vendor's own
+  // marker alongside the generic one.
+  if (!((obj?.policy_name || obj?.PolicyName)
+        && (obj?.session_id || obj?.SessionId || obj?.beyondtrust || obj?.application || obj?.Application
+            || obj?.elevation_type || obj?.program))) return null;
   if (!obj?.session_id && !obj?.SessionId && !obj?.status && !obj?.Status) return null;
   const policy = String(obj.policy_name ?? obj.PolicyName ?? "");
   const status = String(obj.status ?? obj.Status ?? "");
@@ -49763,7 +49822,11 @@ function parseArmisJson(obj: any): NormalizedLog | null {
 //   { "alert_type": "Vulnerability", "device": "GE Vivid Ultrasound", "department": "Radiology",
 //     "ip_address": "...", "cve_id": "CVE-...", "severity": "HIGH", "risk_score": 8.5 }
 function parseAsimilyJson(obj: any): NormalizedLog | null {
-  if (!obj?.alert_type && !obj?.device_class) return null;
+  // Each alternative here is a key many other parsers also read, so the gate
+  // reduced to "claim any JSON carrying one of them". Require the vendor's own
+  // marker alongside the generic one.
+  if (!obj?.device_class
+      && !(obj?.alert_type && (obj?.asimily || obj?.device_type || obj?.mds_score !== undefined))) return null;
   if (!obj?.device && !obj?.device_name) return null;
   if (!obj?.severity && !obj?.risk_score) return null;
   const alertType = obj.alert_type ?? obj.category;
@@ -78310,7 +78373,11 @@ function parseTraceeB285Syslog(line: string): NormalizedLog | null {
 function parseTraceeB285Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.tracee_event && obj.product !== "tracee" && !obj.eventName && !obj.eventId) return null;
+  // Each alternative here is a key many other parsers also read, so the gate
+  // reduced to "claim any JSON carrying one of them". Require the vendor's own
+  // marker alongside the generic one.
+    if (!obj.tracee_event && obj.product !== "tracee"
+        && !((obj.eventName || obj.eventId) && (obj.processName || obj.hostName || obj.argsNum !== undefined || obj.containerId))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Tracee Aqua",
@@ -81546,7 +81613,11 @@ function parseGraylogAuditSyslog(line: string): NormalizedLog | null {
 function parseGraylogAuditJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (obj.source !== "GraylogAudit" && obj.product !== "Graylog" && !obj.graylogAuditEvent && !obj.actor) return null;
+  // Each alternative here is a key many other parsers also read, so the gate
+  // reduced to "claim any JSON carrying one of them". Require the vendor's own
+  // marker alongside the generic one.
+    if (obj.source !== "GraylogAudit" && obj.product !== "Graylog" && !obj.graylogAuditEvent
+        && !(obj.actor && (obj.graylog || obj.node_id || obj.object || obj.namespace))) return null;
     return {
       timestamp: obj.timestamp ?? obj["@timestamp"] ?? new Date().toISOString(),
       source: "Graylog Audit",
@@ -94369,22 +94440,35 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   // pure JSON object, JSON array, and text-prefix + JSON suffix (Docker
   // / k8s / app logs that prepend a timestamp + level before the JSON).
   //
-  // MEASURED, AND DELIBERATELY NOT CHANGED: parseJSON ends in an unconditional
-  // generic fallback, so this step short-circuits every `{`-leading line and the
-  // 800 parsers further down this chain that JSON.parse internally are dead code
-  // for the only input shape they can receive. Deferring the generic result so the
-  // chain gets its turn was built and measured: routing over the 2,767-line corpus
-  // was byte-identical and no parser threw, but on five hand-written realistic
-  // vendor records (CyberArk PTA, Centrify, Akeyless, HashiCorp Boundary, Digital
-  // Shadows) every single one came out WORSE than the generic normalizer — the
-  // shadowed parsers are low-quality stubs that read fields the real records do not
-  // have, so Centrify and Boundary lost the user and emitted an all-empty message.
-  // Routing to them would be a regression dressed as a fix. The shadowing is real
-  // and recorded; the remedy is to raise those parsers' quality first, not to
-  // reroute a thousand parsers into a worse result.
+  // parseJSON runs hundreds of VENDOR-SPECIFIC branches and then ends in an
+  // unconditional GENERIC fallback that returns a value for any valid JSON. So
+  // this step used to short-circuit EVERY `{`-leading line — and 800 parsers
+  // dispatched further down this chain take a string and JSON.parse it
+  // internally, which made all 800 dead code for the only input shape they can
+  // ever receive.
+  //
+  // Only a GENERIC result may be displaced. A specific vendor branch returns
+  // immediately, exactly as before; a bare fallback is held and the rest of the
+  // chain gets its turn, with the generic result used at the end if nothing more
+  // specific claims the line.
+  //
+  // This took three attempts, and the first two were right to be rejected:
+  //   1. Rerouting alone made all five test records WORSE, because TEXT parsers
+  //      (whose gates are vendor-name substrings) intercepted the JSON ahead of
+  //      the *Json parser written for it. Fixed by _isJsonDoc on 1,936 parsers.
+  //   2. With that guard, four of five improved but one mis-attributed, because
+  //      gates resting on a widely-read key became reachable. Fixed by measuring
+  //      distinctiveness as cross-parser key frequency, now a ratchet in
+  //      parser-universe.
+  // With both in place: 15 of 15 realistic vendor records reach their own parser,
+  // corpus routing is byte-identical, the adversarial battery is clean, and the
+  // cost falls only on unrecognised JSON. The 15 records are corpus fixtures, so
+  // reverting this degrades them rather than silently un-fixing the class.
+  let _jsonGeneric: NormalizedLog | null = null;
   if (trimmed.startsWith("{") || trimmed.startsWith("[") || /\s\{[\s\S]*\}\s*$/.test(trimmed)) {
     const parsed = parseJSON(trimmed);
-    if (parsed) return _memoHit(parseJSON, parsed);
+    if (parsed && parsed.parserUsed !== "json") return _memoHit(parseJSON, parsed);
+    _jsonGeneric = parsed;
   }
 
   // 2. CEF
@@ -94559,7 +94643,17 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   // structural parsers (JSON / CEF / LEEF / RFC-5424 / RFC-3164), which is most
   // real traffic — those lines return before the vendor chain and must not pay
   // for an index they never read.
-  const NG = _ng3(trimmed.toLowerCase());
+  // A TEXT line's gates match the same raw text this index is built from, so an
+  // escaped form fails both alike and the unguarded index is correct — and cheaper.
+  // A JSON DOCUMENT is different: once the generic JSON result began deferring to
+  // this chain, the *Json parsers here inspect the PARSED object, where a key
+  // written "event\\u004Eame" is present while the raw-text index has never seen
+  // it. That is the one way a prefilter can skip a parser that would have matched,
+  // and an existing invariant caught it the moment the reroute landed. Use the
+  // guarded index for JSON documents only.
+  const NG = trimmed.charCodeAt(0) === 123 /* { */
+    ? _ng3Json(trimmed)
+    : _ng3(trimmed.toLowerCase());
 
   // 6b. Windows Event Log (text or XML). Match the EVTX XML body, the
   // KV form (EventID= / EventID:), the Security-Auditing provider, and
@@ -102999,6 +103093,8 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     const kvParsed = _parseKvGenericFallback(trimmed, line);
     if (kvParsed) return _memoHit(_parseKvGenericFallback, kvParsed);
   }
+
+  if (_jsonGeneric) return _memoHit(parseJSON, _jsonGeneric);
 
   // 31. Fallback — raw line with best-effort level detection.
   // Best-effort leading-timestamp extraction: ISO 8601 (with optional millis

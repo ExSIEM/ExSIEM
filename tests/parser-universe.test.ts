@@ -1796,6 +1796,116 @@ const covered = new Set<string>();
   if (stillRaw.length === 0) console.log("  ✓ apache-error / elasticsearch / envoy bracketed logs still parse");
 }
 
+// ── 3b. Vendor attribution: no gate rests on a key half the file also reads ──
+{
+  console.log("\n=== gate distinctiveness: the ratchet on over-broad attribution ===");
+  // The measure that finally worked. Two hand-built detectors failed first: a
+  // curated "universal field names" word list (missed risk_score, and every word
+  // it missed was a live bug), then a name-token-overlap heuristic (293
+  // candidates, mostly false — aws_kms_audit_event and webaclId ARE distinctive
+  // but share no token with the parser's name). What works is asking the file
+  // itself: count how many DIFFERENT parsers read a key. A key only its own
+  // parser reads is distinctive; a key 30 parsers read is not, and gating on it
+  // alone means "claim any JSON that carries it".
+  //
+  // This found two LIVE mis-attributions that every previous sweep missed: a
+  // Zeek conn record claimed by parseSuricataEVE on {event_type, proto} and
+  // emitted as "connection: undefined → undefined", and a Tenable vulnerability
+  // finding claimed by parseGitLabSecurityJson on a bare string `scanner`.
+  const srcLines = src.split("\n");
+  const fnAt: (string | null)[] = [];
+  {
+    let cur: string | null = null;
+    for (const l of srcLines) {
+      const m = /^function (\w+)\(/.exec(l);
+      if (m) cur = m[1]; else if (l === "}") cur = null;
+      fnAt.push(cur);
+    }
+  }
+  const keyFns = new Map<string, Set<string>>();
+  for (let i = 0; i < srcLines.length; i++) {
+    const fn = fnAt[i]; if (!fn) continue;
+    for (const m of srcLines[i].matchAll(/obj\??\.(\w+)|obj\??\["(\w+)"\]/g)) {
+      const k = (m[1] ?? m[2])!;
+      if (!keyFns.has(k)) keyFns.set(k, new Set());
+      keyFns.get(k)!.add(fn);
+    }
+  }
+  // A parser's guards are a CONJUNCTION — every `return null` must be passed —
+  // so the parser is only over-broad when NO single guard is a distinctive
+  // requirement. A guard is distinctive when every one of its OR'd alternatives
+  // is: a comparison to a literal, a regex/membership test, or a truthiness test
+  // on a key few other parsers read. (Reading only the first guard over-reports
+  // badly: it flagged GuardDuty and Mandiant, whose own markers — schemaVersion,
+  // detectorId, mandiant_id, threat_rating — are each read by exactly 1 parser.)
+  const THRESHOLD = 20;
+  const offenders: string[] = [];
+  const fnStarts: [number, string][] = [];
+  for (let i = 0; i < srcLines.length; i++) {
+    const m = /^function (parse\w+)\(/.exec(srcLines[i]);
+    if (m) fnStarts.push([i, m[1]]);
+  }
+  const GUARD = /if \(([\s\S]*?)\)\s*(?:\{\s*\n\s*return null;|return null;)/g;
+  for (let i = 0; i < fnStarts.length; i++) {
+    const [start, name] = fnStarts[i];
+    const end = i + 1 < fnStarts.length ? fnStarts[i + 1][0] : srcLines.length;
+    const body = srcLines.slice(start, end).join("\n");
+    GUARD.lastIndex = 0;
+    const guards: string[] = [];
+    let gm: RegExpExecArray | null;
+    while ((gm = GUARD.exec(body)) !== null) guards.push(gm[1]);
+    if (!guards.length) continue;
+    let anyDistinctive = false;
+    const generic: string[] = [];
+    for (const g of guards) {
+      const alts = g.split("&&").map((x) => x.trim());
+      let allDistinctive = true;
+      for (const a of alts) {
+        if (/[!=]==?\s*["']|\.test\(|includes\(|\.has\(|typeof /.test(a)) continue;
+        const km = /^!\s*obj\??[.[]"?(\w+)"?\]?\s*$/.exec(a);
+        if (!km) continue;
+        const n = keyFns.get(km[1])?.size ?? 0;
+        if (n >= THRESHOLD) { allDistinctive = false; generic.push(`${km[1]}(${n})`); break; }
+      }
+      if (alts.length && allDistinctive) { anyDistinctive = true; break; }
+    }
+    if (!anyDistinctive) offenders.push(`${name} — every guard satisfiable by ${generic.join(",")}`);
+  }
+  ok(offenders.length === 0,
+    `no parser attributes a vendor when every one of its guards can be satisfied by keys ${THRESHOLD}+ other parsers read`
+    + (offenders.length ? ` — ${offenders.length}: ` + offenders.slice(0, 6).join("; ") : ""));
+  if (offenders.length === 0) console.log(`  ✓ every parser has at least one distinctive guard`);
+
+  // And the two live cases, asserted behaviourally in both directions.
+  const bad: string[] = [];
+  const P = (o: any) => { try { return parseLogLine(JSON.stringify(o)) as any; } catch { return null; } };
+  const zeek = P({ event_type: "connection", ts: 1754216400.1, uid: "C1", "id.orig_h": "10.4.2.15",
+    "id.resp_h": "203.0.113.77", "id.resp_p": 445, proto: "tcp", conn_state: "SF" });
+  if (zeek && String(zeek.parserUsed).toLowerCase().includes("suricata"))
+    bad.push("a Zeek conn record is claimed by Suricata on {event_type, proto}");
+  if (zeek && /undefined/.test(String(zeek.message)))
+    bad.push(`a claimed record renders undefined fields into its message (${zeek.message})`);
+  const tenable = P({ severity: "critical", cve: "CVE-2026-1234", host: "db01", port: 5432,
+    plugin: "OpenSSL", scanner: "tenable", timestamp: "2026-08-03T10:00:00Z" });
+  if (tenable && /gitlab/i.test(String(tenable.parserUsed)))
+    bad.push("a Tenable finding is attributed to GitLab on a bare string `scanner`");
+  // The real vendors must still land.
+  const suri = P({ event_type: "alert", src_ip: "203.0.113.9", dest_ip: "10.0.0.5", dest_port: 445,
+    proto: "TCP", flow_id: 12345, alert: { signature: "ET EXPLOIT SMB", signature_id: 2024, severity: 1 } });
+  if (!suri || !String(suri.parserUsed).toLowerCase().includes("suricata"))
+    bad.push(`a real Suricata EVE alert no longer reaches Suricata (${suri?.parserUsed})`);
+  const gl = P({ id: "a1", category: "dependency_scanning", name: "Prototype Pollution in lodash",
+    severity: "Critical", scanner: { id: "gemnasium", name: "Gemnasium" },
+    location: { file: "package-lock.json" },
+    identifiers: [{ type: "cve", name: "CVE-2019-10744" }], project_id: 42 });
+  if (!gl || !/gitlab/i.test(String(gl.parserUsed)))
+    bad.push(`a real GitLab security report no longer reaches GitLab (${gl?.parserUsed})`);
+
+  ok(bad.length === 0,
+    `the two live mis-attributions stay fixed in both directions${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ zeek/suricata and tenable/gitlab each land correctly");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");
@@ -1883,7 +1993,7 @@ const covered = new Set<string>();
 
   // The measured floor. Raising it requires adding corpus lines; lowering it
   // requires deleting this line in review — never silent.
-  const FLOOR = 2378;
+  const FLOOR = 2389;
   ok(exercised.length >= FLOOR,
     `coverage may only grow: ${exercised.length} exercised ≥ floor ${FLOOR} (raise the floor when you add corpus lines)`);
   if (exercised.length >= FLOOR) console.log(`  ✓ ratchet holds (floor ${FLOOR})`);

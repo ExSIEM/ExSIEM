@@ -129,6 +129,17 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<30>Aug  3 12:00:00 app{i} ntpd[{i}]: synchronized to 10.0.0.10, stratum 2, offset 0.00{i} sec` },
 
   // ── POLICY bucket — real admin activity; alerting is a tuning choice ───────
+  // Sanctioned remote-support tooling. An MSP or a small business IT contractor
+  // runs these every day; the shipped Scattered Spider rule lists them as actor
+  // indicators, so if that rule is not scoped they raise a CRITICAL on routine
+  // support sessions. Clean bucket, deliberately: using the helpdesk tool your
+  // org bought is not a policy question.
+  { id: "remote-support-anydesk", bucket: "clean", why: "Sanctioned remote-support session by the IT helpdesk.",
+    line: `<14>Aug  3 12:00:00 WKS-{i} AnyDesk: Session started: incoming connection from helpdesk-{i} accepted by {user}` },
+  { id: "remote-support-teamviewer", bucket: "clean", why: "Sanctioned TeamViewer support session.",
+    line: `<14>Aug  3 12:00:00 WKS-{i} TeamViewer: Remote control session established, partner ID 1{i}, user {user}` },
+  { id: "backup-rclone", bucket: "clean", why: "Nightly rclone backup to the org's own object storage.",
+    line: `<14>Aug  3 12:00:00 backup01 rclone[{i}]: Transferred: 4.211 GiB / 4.211 GiB, 100%, 21.4 MiB/s, ETA 0s (corp-backups:nightly/{i})` },
   { id: "sudo-admin", bucket: "policy", why: "A sysadmin using sudo. Routine in most orgs, alertable in high-security ones.",
     line: `<85>Aug  3 12:00:00 app{i} sudo: {user} : TTY=pts/0 ; PWD=/home/{user} ; USER=root ; COMMAND=/usr/bin/systemctl status nginx` },
   { id: "service-restart", bucket: "policy", why: "Planned service restart during a maintenance window.",

@@ -450,7 +450,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 26. Alert-email dispatch must HTML-escape (route through sendEmailNotification) ──
 {
   const rp = stripComments(read("server/realtimePipeline.ts"));
-  ok(/case "email":[\s\S]{0,400}sendEmailNotification\(/.test(rp),
+  ok(/case "email":[\s\S]{0,700}sendEmailNotification\(/.test(rp),
     "realtimePipeline.ts: email alert dispatch must use sendEmailNotification (HTML-escaped)");
   ok(!/html:\s*`<h2>\$\{payload\.title\}/.test(rp),
     "realtimePipeline.ts: must not interpolate raw payload.title/message into email html");
@@ -7686,8 +7686,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // dropped security alert with zero trace. The outcome must be inspected after the
   // switch and a failure logged.
   const rp = stripComments(read("server/realtimePipeline.ts"));
-  ok(/chResult && \(chResult\.success === false \|\| chResult\.ok === false\)/.test(rp),
+  ok(/chResult\.success === false \|\| chResult\.ok === false/.test(rp),
     "realtimePipeline.ts: notification-channel dispatch must inspect the sender result (success/ok) and log failures");
+  // Strengthened in the round that wired sms/push: a sender that produced NO result
+  // (an unrouted type, an unusable config) is a failure too, not a silent success.
+  ok(/if \(!chResult \|\| chResult\.success === false/.test(rp),
+    "…and a missing sender result counts as a failure rather than a silent drop");
 }
 
 // ── 552. Page-capped EDR pollers must not silently lose the window tail (Round 318) ──
@@ -9897,6 +9901,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/EXSIEM-AUDIT-CHECKPOINT-v2/.test(a) && !/EXSIEM-AUDIT-CHECKPOINT-v1/.test(a),
     "…with the payload version in the signed bytes, so a v1 signature can never be replayed as a v2 one");
 
+  // Provisioning parity. CI and many installs create schema with `drizzle-kit
+  // push` from shared/schema.ts, NOT from migrations/*.sql — so anything that
+  // exists only in the raw SQL is absent there. The audit gate FAILS (by design)
+  // when the table is missing, and the (created_at, id) index is what keeps
+  // verification off an external merge sort during a burst.
+  const sch = read("shared/schema.ts");
+  ok(/pgTable\("audit_checkpoints"/.test(sch) && /fromId: varchar\("from_id"\)\.notNull\(\)/.test(sch) && /toId: varchar\("to_id"\)\.notNull\(\)/.test(sch),
+    "shared/schema.ts: audit_checkpoints is in the drizzle schema with BOTH composite-boundary ids, so a push-provisioned install is not missing the table the gate requires");
+  ok(/index\("idx_security_events_created_id"\)\.on\(table\.createdAt, table\.id\)/.test(sch),
+    "…and the (created_at, id) index is in the schema too, not only in migrations/*.sql");
+
   ok(/_stagger\(\(\) => startAuditSealer\(\)\)/.test(i) && /stopAuditSealer/.test(i),
     "index.ts: the sealer is a leader-gated singleton and stops on demotion (no overlapping checkpoint ranges)");
   ok(/app\.get\("\/api\/admin\/audit\/verify", apiLimiter, isAuthenticated, requireAdmin/.test(r),
@@ -10331,7 +10346,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Two linear chains (~2,741 vendor sites + ~800 object-parser sites) ran
   // EVERY gate on a line matching no vendor: 736 lines/sec measured. Each site
   // now carries a necessary-literal precheck against a per-line 3-gram index.
-  ok(/function _ng3\(/.test(lp) && /const NG = _ng3\(/.test(lp),
+  ok(/function _ng3\(/.test(lp) && /const NG = /.test(lp)
+     && /_ng3\(trimmed\.toLowerCase\(\)\)/.test(lp),
     "logParsers: the 3-gram dispatch index exists and is built per line");
   const sites = (lp.match(/NG\.has\(/g) || []).length;
   ok(sites >= 2000,
@@ -10436,10 +10452,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers: the JSON prefilter index falls back to match-everything when the line carries a \\u escape");
   ok(/const NG = _ng3Json\(line\);/.test(lp),
     "…and parseJSON uses that guarded index, not the raw _ng3");
-  // The vendor text chain deliberately does NOT need this: its gates match the
-  // same raw text the index is built from, so they fail on an escaped form too.
-  ok(/const NG = _ng3\(trimmed\.toLowerCase\(\)\);/.test(lp),
-    "…while the vendor text chain keeps the unguarded index (its gates read the same raw text)");
+  // A TEXT line's gates match the same raw text the index is built from, so they
+  // fail on an escaped form too and the unguarded index is correct — and cheaper.
+  // A JSON DOCUMENT reaching this chain is different: the *Json parsers here read
+  // the PARSED object, where an escaped key is present though the raw-text index
+  // never saw it. Guarded index for JSON documents, unguarded for text.
+  ok(/const NG = trimmed\.charCodeAt\(0\) === 123[\s\S]{0,80}\? _ng3Json\(trimmed\)[\s\S]{0,40}: _ng3\(trimmed\.toLowerCase\(\)\);/.test(lp),
+    "…while the vendor text chain uses the guarded index only for JSON documents, keeping the cheap one for text");
   ok(/escaped-key mutations route exactly as the unescaped line does/.test(read("tests/parser-universe.test.ts")),
     "…with every corpus line's escaped-key mutations checked against its plain routing");
 }
@@ -11185,10 +11204,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with the reason recorded at the call site, so the pattern is not reintroduced");
   ok(/trellix \/ symantec \/ mcas each land correctly; 5 foreign shapes unclaimed/.test(read("tests/parser-universe.test.ts")),
     "…and a behavioural block proves each vendor's own record still lands while five foreign shapes go unclaimed");
-  // The structural measurement this round produced, recorded so it is not re-litigated.
-  ok(/MEASURED, AND DELIBERATELY NOT CHANGED/.test(raw)
-     && /every single one came out WORSE than the generic normalizer/.test(raw),
-    "logParsers dispatch: the JSON short-circuit's 800 shadowed parsers are documented as measured, not merely suspected");
+  // The structural item this round measured has since been FIXED — the dispatch
+  // comment now records how, including the two attempts that were rightly rejected.
+  ok(/This took three attempts, and the first two were right to be rejected/.test(raw),
+    "logParsers dispatch: the JSON short-circuit's history is recorded at the call site, rejections included");
 }
 
 // ── 687. A threshold rule's uniqueField must be REACHABLE, or it never fires ──
@@ -11355,7 +11374,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block driving the real shared purge gate against a reproduced heap inversion");
 }
 
-// ── 691. One threat actor gets ONE rule, not one per alias ──────────────────
+// ── 694. One threat actor gets ONE rule, not one per alias ──────────────────
 {
   // The library modelled the same actor under several names as separate rules,
   // so one detection raised several identical criticals. Measured against the
@@ -11392,7 +11411,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural gate proving all 23 folded-in indicators still fire, and the duplicates do not");
 }
 
-// ── 690. A text parser never claims a JSON document ─────────────────────────
+// ── 695. A text parser never claims a JSON document ─────────────────────────
 {
   const lp = stripComments(read("server/logParsers.ts"));
   const raw = read("server/logParsers.ts");
@@ -11416,9 +11435,142 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…which is what it did to a CyberArk PTA record carrying risk_score");
 }
 
-// ── 680. The platform must never FABRICATE a result and present it as real ──
+// ── 693. Every offered notification channel has a sender, or it says so ─────
 {
-  console.log("\n[680] No fabricated outcomes: containment, geolocation, threat intel");
+  const pipe = stripComments(read("server/realtimePipeline.ts"));
+  const routes = stripComments(read("server/routes.ts"));
+  const push = stripComments(read("server/webPushService.ts"));
+  // The settings UI offers SMS and Mobile Push; the dispatch switch had no case
+  // for either and no default, so those channels read "Enabled" and paged nobody
+  // with no log line at all.
+  ok(/<SelectItem value="sms">/.test(read("client/src/pages/notifications.tsx"))
+     && /case "sms":/.test(pipe) && /case "push":/.test(pipe),
+    "realtimePipeline: the sms and push channel types the UI offers actually have senders");
+  ok(/sendTwilioNotification\(/.test(pipe) && /broadcastToTenant\(tenantId,/.test(pipe),
+    "…routed to the Twilio and web-push senders that already existed for the connector path");
+  ok(/default: \{[\s\S]{0,400}?no sender is wired for channel type/.test(pipe),
+    "…and an unrouted channel type fails LOUD rather than falling through the switch");
+  ok(/if \(!chResult \|\| chResult\.success === false \|\| chResult\.ok === false\)/.test(pipe),
+    "…with a null sender result counted as a failure, so a new branch cannot reintroduce a silent drop");
+  ok(/email channel has no recipient configured/.test(pipe) && /webhook channel has no URL configured/.test(pipe),
+    "…and an unusable channel config is reported instead of skipped in silence");
+  ok(/export interface PushBroadcastResult/.test(push) && /web push not initialised/.test(push),
+    "webPushService: a broadcast reports what it delivered, so 'sent' is falsifiable");
+  // "Send Test" must not certify a channel it never exercised.
+  ok(!/result = \{ success: true, message: "Email test: check your configured email provider" \}/.test(routes)
+     && /case "email": \{[\s\S]{0,900}?await sendEmailNotification\(/.test(routes),
+    "POST /api/notification-channels/:id/test performs a real email send instead of a hardcoded success");
+  ok(/channel "\$\{name\}" \(\$\{type\}\) leaves a trace/.test(read("tests/notification-channel-silent-drop.test.ts")),
+    "…with a behavioural block dispatching a real alert across seven channel types");
+}
+
+// ── 691. Gate distinctiveness is measured, not judged by eye ────────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // Suricata EVE's event_type vocabulary is closed; membership is the discriminator.
+  ok(/const _SURICATA_EVENT_TYPES = new Set\(\[/.test(lp)
+     && /if \(!_SURICATA_EVENT_TYPES\.has\(String\(obj\.event_type\)\.toLowerCase\(\)\)\) return null;/.test(lp),
+    "logParsers suricata: EVE membership is a HARD requirement, so {event_type, src_ip} alone no longer claims a Zeek record");
+  ok(/A HARD requirement, not an alternative/.test(raw),
+    "…and the reason is recorded: as one alternative among others it bought nothing");
+  // GitLab's security report nests scanner/location/identifiers as structures.
+  ok(/const glScanner = obj\?\.scanner && typeof obj\.scanner === "object" \? obj\.scanner : null;/.test(lp),
+    "logParsers gitlab-security: a bare string `scanner` no longer qualifies");
+  ok(/attributing another\s*\n\s*\/\/ product's scan result to GitLab/.test(raw),
+    "…which is what it did to a Tenable finding");
+  // The nine latent gates found by the same measurement.
+  const PAIRS: [string, RegExp][] = [
+    ["nozomi",      /!\(obj\?\.alert_id && \(obj\?\.nozomi \|\| obj\?\.zone_name/],
+    ["armis",       /!\(obj\?\.alert_id && \(obj\?\.armis \|\| obj\?\.activity_uuid/],
+    ["ntopng",      /!\(obj\?\.alert_type && \(obj\?\.ntopng \|\| obj\?\.ifid/],
+    ["scoutsuite",  /!\(obj\?\.rule && \(obj\?\.flagged_items !== undefined/],
+    ["nexpose",     /!\(obj\?\.severity && \(obj\?\.vulnerability \|\| obj\?\.solution/],
+    ["beyondtrust", /!\(\(obj\?\.policy_name \|\| obj\?\.PolicyName\)\s*\n?\s*&& \(obj\?\.session_id/],
+    ["asimily",     /!\(obj\?\.alert_type && \(obj\?\.asimily \|\| obj\?\.device_type/],
+    ["tracee-b285", /!\(\(obj\.eventName \|\| obj\.eventId\) && \(obj\.processName \|\| obj\.hostName/],
+    ["graylog",     /!\(obj\.actor && \(obj\.graylog \|\| obj\.node_id/],
+  ];
+  for (const [n, re] of PAIRS) {
+    ok(re.test(lp), `logParsers ${n}: its widely-read gate key now requires a vendor-specific companion`);
+  }
+  ok(/Each alternative here is a key many other parsers also read/.test(raw),
+    "…with the measurement's reasoning recorded at the call sites");
+  ok(/every parser has at least one distinctive guard/.test(read("tests/parser-universe.test.ts")),
+    "…and a ratchet in parser-universe recomputes the measure from the file, so the class cannot regrow");
+}
+
+// ── 693. The JSON short-circuit no longer makes 800 parsers dead code ───────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // Only a GENERIC parseJSON result may be displaced; a specific vendor branch
+  // still returns immediately.
+  ok(/if \(parsed && parsed\.parserUsed !== "json"\) return _memoHit\(parseJSON, parsed\);/.test(lp)
+     && /_jsonGeneric = parsed;/.test(lp),
+    "logParsers dispatch: a bare generic JSON result is held so the rest of the chain gets its turn");
+  ok(/if \(_jsonGeneric\) return _memoHit\(parseJSON, _jsonGeneric\);/.test(lp),
+    "…and it is still used at the end when nothing more specific claims the line, never falling to raw");
+  ok(/made all 800 dead code for the only input shape they can\s*\n\s*\/\/ ever receive/.test(raw),
+    "…with the defect it fixes recorded: 800 chain-dispatched JSON parsers were unreachable");
+  // The two prerequisites, without which the reroute measured as a regression.
+  ok(/function _isJsonDoc\(line: string\): boolean/.test(lp),
+    "…resting on the text-parser guard, without which text parsers intercept the JSON");
+  ok(/every parser has at least one distinctive guard/.test(read("tests/parser-universe.test.ts")),
+    "…and on the distinctiveness ratchet, without which newly-reachable over-broad gates mis-attribute");
+  // The evidence base is corpus fixtures, so reverting degrades rather than hides.
+  const fx = read("tests/fixtures/parser-corpus/shadowed_json_parsers.json");
+  const labels = (fx.match(/"label"/g) || []).length;
+  ok(labels >= 15,
+    `…and ${labels} realistic vendor records for previously-shadowed parsers are corpus fixtures (>= 15)`);
+  for (const p of ["parseCyberArkPTAJson", "parseCentrifyPrivilegeJson", "parseAkeylessVaultJson",
+                   "parseHashicorpBoundaryJson", "parseAWSKMSJson", "parseAppOmniJson",
+                   "parseAdaptiveShieldJson", "parseAzurePimJson", "parseBeyondIdentityJson"]) {
+    ok(lp.includes(`parserUsed: "${p}"`) || lp.includes(`"${p}"`),
+      `…including one that reaches ${p}, which was dead code for brace-leading input`);
+  }
+}
+
+// ── 696. One attack must not fill the queue with duplicate alerts ───────────
+{
+  // bench-false-positives asks how often the library alerts on traffic with no
+  // attack. This is the other half: when a REAL attack lands, how many separate
+  // alerts must an analyst read and correlate before realising it is ONE thing?
+  // Measured at mean 2.52 / worst 6 before consolidation. A library that fires
+  // five criticals on one mimikatz has not detected five times better — it has
+  // made the queue five times deeper at the worst possible moment.
+  const bm = read("tools/bench-alert-multiplicity.ts");
+  ok(/const single = hits\.filter\(\(h\) => h\.thr <= 1\)/.test(bm),
+    "bench-alert-multiplicity counts only SINGLE-EVENT rules (a threshold rule has not fired from one event)");
+  ok(/seedOutOfBoxRules\(\)/.test(bm) && /seedCloudDetectionRules\(TENANT\)/.test(bm),
+    "…and it reseeds first, so the number describes the source tree and not a stale database");
+  ok(/if \(fewerDetected\)/.test(bm) && /never by detecting less/.test(bm),
+    "…and the ratchet pins DETECTED-event count too, so multiplicity cannot be bought by detecting less");
+  ok(/alert-multiplicity-baseline\.json/.test(bm),
+    "…against a committed baseline, so a new rule cannot quietly raise it");
+
+  // The corpus is shared with the efficacy gate: two numbers about ONE corpus,
+  // which cannot drift apart into flattering each other.
+  ok(/from "\.\/detection-efficacy\.scenarios"/.test(read("tests/detection-efficacy.test.ts")),
+    "detection-efficacy and the multiplicity bench measure the SAME scenario corpus");
+
+  // Dual-use tooling is not an actor indicator. The Scattered Spider rule listed
+  // anydesk/teamviewer/screenconnect/rclone as bare literals, so every sanctioned
+  // helpdesk session and nightly backup raised a CRITICAL — 300/300 measured.
+  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ss = ob.slice(ob.indexOf('name: "Scattered Spider / UNC3944 Tactics"'),
+                      ob.indexOf("\n  },", ob.indexOf('name: "Scattered Spider / UNC3944 Tactics"')));
+  ok(!/anydesk|teamviewer|screenconnect/i.test(ss),
+    "outOfBoxRules: the Scattered Spider rule no longer treats sanctioned RMM tools as actor indicators");
+  ok(ob.includes('name: "Remote-Access Tool Deployed From an Unusual Location"'),
+    "…the capability moves to a rule that also requires an unusual delivery path");
+  ok(/remote-support-anydesk/.test(read("tests/fixtures/benign-corpus.ts")),
+    "…and the benign corpus carries the routine support session that exposed it");
+}
+
+// ── 681. The platform must never FABRICATE a result and present it as real ──
+{
+  console.log("\n[681] No fabricated outcomes: containment, geolocation, threat intel");
 
   const rt = stripComments(read("server/routes.ts"));
 

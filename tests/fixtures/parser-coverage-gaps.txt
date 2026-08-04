@@ -1,13 +1,13 @@
 # Parser identities with NO corpus line exercising them.
-# 1466 of 3840 as of the last run of tests/parser-universe.test.ts.
+# 1456 of 3840 as of the last run of tests/parser-universe.test.ts.
 # Each entry is a parserUsed value from server/logParsers.ts. Adding a
 # realistic line to tests/fixtures/parser-corpus/ that the parser claims
 # removes it from this list and raises the ratchet.
 arcsight-cef
 armis-json
+asimily-json
 aws-cloudwatch-json
 aws-devops-guru-json
-aws-iam-access-analyzer-json
 azure-ad-json
 azure-key-vault-json
 azure-sentinel
@@ -63,6 +63,7 @@ freshservice-json
 gcp-audit
 gcp-scc-finding
 github-advanced-security-json
+gitlab-security-json
 gitleaks
 google-chronicle
 google-cloud-ids-json
@@ -135,7 +136,6 @@ parseAWSDirectConnectLogsJson
 parseAWSIdentityCenterJson
 parseAWSInspectorExtJson
 parseAWSInspectorExtSyslog
-parseAWSKMSJson
 parseAWSNetworkFirewallB295Json
 parseAWSOrganizationsJson
 parseAWSPermissionBoundariesAuditJson
@@ -159,13 +159,11 @@ parseAcronisB197Json
 parseAcronisJson
 parseAcunetixJson
 parseAcunetixSyslog
-parseAdaptiveShieldJson
 parseAdpWorkforceNowJson
 parseAdversaAIJson
 parseAgariExtJson
 parseAkamaiKonaB218Json
 parseAkamaiKonaB218Syslog
-parseAkeylessVaultJson
 parseAlienVaultOTXExtJson
 parseAlienVaultOTXExtSyslog
 parseAmdSevSnpJson
@@ -180,7 +178,6 @@ parseApigeeB221Json
 parseApiiroJson
 parseAppDynamicsCiscoSecureJson
 parseAppDynamicsCiscoSecureSyslog
-parseAppOmniJson
 parseAppViewXJson
 parseAppViewXSyslog
 parseAquaImageScannerJson
@@ -272,7 +269,6 @@ parseAzureKeyVaultB320Json
 parseAzureMonitorActivityJson
 parseAzureNSGFlowLogsJson
 parseAzureNetworkWatcherJson
-parseAzurePimJson
 parseAzureRBACAuditJson
 parseAzureSentinelExtJson
 parseAzureSentinelFusionJson
@@ -290,7 +286,6 @@ parseBarracudaEmailExtJson
 parseBayshoreJson
 parseBetterMobileJson
 parseBetterStackLogsJson
-parseBeyondIdentityJson
 parseBeyondTrustEPMB211Json
 parseBeyondTrustEPMB211Syslog
 parseBeyondTrustFimJson
@@ -344,7 +339,6 @@ parseCentrifyAuditTrailSyslog
 parseCentrifyB168Syslog
 parseCentrifyCloudSuiteJson
 parseCentrifyCloudSuiteSyslog
-parseCentrifyPrivilegeJson
 parseCentrifyPrivilegeSyslog
 parseCentrifyTAJson
 parseCentrifyTASyslog
@@ -453,7 +447,6 @@ parseCyberArkEPMB211Syslog
 parseCyberArkEPMJson
 parseCyberArkPSMJson
 parseCyberArkPSMSyslog
-parseCyberArkPTAJson
 parseCyberArkPTASyslog
 parseCyberArkPsmSyslog
 parseCyberarkPtaSyslog
@@ -496,7 +489,6 @@ parseDevoPlatformExtJson
 parseDigiCertJson
 parseDigiCertSyslog
 parseDigitalGuardianB227Json
-parseDigitalShadowsJson
 parseDockerContentTrustJson
 parseDockerHubAuditJson
 parseDocuSignAuditJson
@@ -689,7 +681,6 @@ parseHarborJson
 parseHashiCorpVaultB302Json
 parseHashiCorpVaultJson
 parseHashiCorpVaultTransitJson
-parseHashicorpBoundaryJson
 parseHederaHashgraphJson
 parseHiddenLayerB246Json
 parseHitachiVantaraAuditJson
@@ -1099,7 +1090,6 @@ parseSenhaseguraAuditSyslog
 parseSenhaseguraCryptoApplianceJson
 parseSenhaseguraCryptoApplianceSyslog
 parseSentinelOneDeepVizJson
-parseSentinelOneJson
 parseSentinelOneRangerJson
 parseSentinelOneSingularityCloudJson
 parseSentinelOneStorylineJson
