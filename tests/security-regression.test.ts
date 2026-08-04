@@ -11671,6 +11671,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…dollar conversions come from operator configuration, and the payload says whether they are set");
   ok(!/dataSource: "calculated_from_platform_data"/.test(rt),
     "…and the payload no longer labels invented money as calculated from platform data");
+
+  // Features must not claim AI they do not perform.
+  const ads = read("server/aiDashboardService.ts");
+  ok(!/import \{ callAIForAnalysis \}/.test(ads),
+    "aiDashboardService: the imported-but-never-called AI symbol is gone");
+  ok(/generatedBy: "rule-based"/.test(ads) && /modelInvoked: false/.test(ads),
+    "…and the result states plainly that no model was invoked");
+  // stripComments so the explanatory note naming the old tag doesn't self-trip.
+  ok(!/'ai-generated'/.test(stripComments(ads)),
+    "…and dashboards are no longer tagged 'ai-generated' to the end user");
+  ok(!/relevanceScore: logs\.length > 0 \? 0\.9 : 0\.1/.test(read("server/routes/productionSiem.ts")),
+    "productionSiem log search: the fake 'relevanceScore' (0.9 if any rows) is gone");
+
+  // A fabricated community network size shown when the API returned nothing.
+  ok(!/globalInstallations \?\? 47293/.test(ci),
+    "community-intel UI: the invented '47,293 installations worldwide' fallback is gone");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

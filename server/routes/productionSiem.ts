@@ -4378,8 +4378,17 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
       query,
       results: logs,
       total: countResult?.count || logs.length,
-      aiAnalysis: {
-        relevanceScore: logs.length > 0 ? 0.9 : 0.1,
+      // This handler runs a plain SQL ILIKE/equality search — there is no model
+      // call anywhere in it. It used to return the aggregates below under an
+      // `aiAnalysis` key alongside a `relevanceScore` of literally
+      // "0.9 if any rows came back, else 0.1", which is not a relevance score and
+      // not AI: it is a restatement of whether the query matched. The aggregates
+      // themselves are real (they are computed from the returned rows), so they
+      // are kept — under a name that describes what they are.
+      //
+      // `aiAnalysis` is still emitted as a deprecated alias so existing callers
+      // do not break, but without the invented score.
+      resultSummary: {
         suggestedFilters: [
           ...(topSeverity ? [`level:${topSeverity[0]}`] : []),
           ...(topSource ? [`source:${topSource[0]}`] : []),
@@ -4388,10 +4397,19 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
           ? [`${logs.filter((l: any) => l.level === "error").length} error-level events found`]
           : [],
         searchTime: searchTimeMs,
+        derivedFrom: "aggregates over the returned rows — no model was invoked",
+      },
+      aiAnalysis: {
+        deprecated: "renamed to resultSummary; this endpoint performs no model inference",
+        suggestedFilters: [
+          ...(topSeverity ? [`level:${topSeverity[0]}`] : []),
+          ...(topSource ? [`source:${topSource[0]}`] : []),
+        ],
+        searchTime: searchTimeMs,
       },
     });
   } catch (error: any) {
-    siemLog.error(`Error in AI log search: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    siemLog.error(`Error in log search: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Search failed" });
   }
 });
