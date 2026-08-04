@@ -3842,6 +3842,16 @@ export const securityAuditEvents = pgTable("security_audit_events", {
   index("idx_security_events_tenant").on(table.tenantId),
   index("idx_security_events_created").on(table.createdAt),
   index("idx_security_events_user").on(table.userId),
+  // (created_at, id) — the exact order auditSeal.ts seals and verifies in.
+  // Measured on 350k rows: with sparse timestamps the planner ignores this and
+  // the plain (created_at) index plus an incremental sort is just as fast. But
+  // audit rows BURST — a mass user deletion, a scripted admin action, eight
+  // workers writing at once — and a burst ties timestamps. On 50k rows across 50
+  // distinct timestamps, verification went 78ms with an external merge sort
+  // spilling 2,840kB to DISK, down to 28ms on an index-only scan. Bursts are
+  // precisely when an auditor is most likely to be reading, so this belongs in
+  // the schema and not only in the SQL migration.
+  index("idx_security_events_created_id").on(table.createdAt, table.id),
 ]);
 
 // Tamper-evidence anchor for security_audit_events. Periodically sealed ranges
