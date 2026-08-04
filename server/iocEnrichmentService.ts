@@ -153,14 +153,21 @@ function isPrivateIp(ipRaw: string): boolean {
     ip === '0.0.0.0' || ip === '255.255.255.255';
 }
 
-// Known suspicious CIDR prefixes (high-confidence heuristic fallback)
-const SUSPICIOUS_PREFIXES = [
-  '185.220.',  // Tor exit nodes
-  '45.142.',   // Known attacker ranges
-  '194.165.',  // Reported spam/botnet ranges
-  '89.248.',   // Shodan-scanner-associated
-  '80.82.',    // Known scanner
-];
+// REMOVED: a hardcoded SUSPICIOUS_PREFIXES list ('185.220.', '45.142.',
+// '194.165.', '89.248.', '80.82.') that stamped confidence 60 — and therefore a
+// malicious verdict — on any address merely STARTING with one of those strings.
+//
+// Nothing sourced those five prefixes, nothing dated them, and nothing kept them
+// current: network allocations move, and a /8-style string prefix match is not a
+// CIDR test, so it also caught addresses outside the intended ranges. A verdict
+// of "malicious, 60% confidence" carries a real cost — it is what an analyst
+// blocks on — and this one was manufactured from a comment.
+//
+// The genuine signals in this file remain and are unchanged: AbuseIPDB (when an
+// API key is configured) and the tenant's OWN security_logs scan/brute-force
+// history. Tor exit nodes are a legitimate indicator; the honest way to use them
+// is to ingest the published exit-node list as real threat intel, not to hardcode
+// a partial prefix guess here.
 
 // ── AbuseIPDB integration ─────────────────────────────────────────────────────
 
@@ -292,11 +299,6 @@ async function localHeuristic(indicator: string, type: 'ip' | 'domain' | 'hash' 
   if (type === 'ip') {
     if (isPrivateIp(indicator)) {
       return { malicious: false, confidence: 0, sources: ['Local'], tags: ['private'] };
-    }
-
-    if (SUSPICIOUS_PREFIXES.some(p => indicator.startsWith(p))) {
-      confidence = 60;
-      tags.push('suspicious-range');
     }
 
     // Check our own security_logs for high port-scan activity from this IP.

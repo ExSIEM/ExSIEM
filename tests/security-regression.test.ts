@@ -11713,7 +11713,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
   // A fabricated community network size shown when the API returned nothing.
   ok(!/globalInstallations \?\? 47293/.test(ci),
-    "community-intel UI: the invented '47,293 installations worldwide' fallback is gone");
+    "community-intel UI: the invented network-size fallback (47293) is gone");
+
+  // A connectivity test that reports success without connecting.
+  ok(!/For other commercial APIs, simulate success/.test(rt),
+    "routes testAiModel: the simulate-success arm is gone");
+  ok(/untestable-configuration/.test(rt),
+    "…an untestable provider reports that it cannot be tested, rather than passing");
+
+  // Onboarding progress was a literal object nobody ever read back.
+  ok(/storage\.getOnboardingProgress\(userId\)/.test(rt),
+    "routes onboarding: progress is read from the real table, not rebuilt as a literal");
+
+  // Unsourced IP-prefix verdicts.
+  const ioe = stripComments(read("server/iocEnrichmentService.ts"));
+  ok(!/const SUSPICIOUS_PREFIXES/.test(ioe),
+    "iocEnrichmentService: hardcoded IP prefixes no longer mint a 'malicious, 60% confidence' verdict");
+
+  // A share endpoint that always claimed success.
+  ok(/outcome\.status === "shared"/.test(cr),
+    "communityRoutes /share: reports the real outcome instead of a constant success message");
+  ok(/Promise<ShareOutcome>/.test(ctn),
+    "…and shareIOC returns a discriminated result rather than void");
 }
 
 // ── 698. A log source that NEVER worked must be as visible as one that stopped ─

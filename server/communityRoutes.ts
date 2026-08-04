@@ -547,8 +547,17 @@ export function registerCommunityRoutes(app: Express): void {
         return res.status(400).json({ message: "iocValue, iocType, and threatLevel are required" });
       }
 
-      await shareIOC({ value: iocValue, iocType, threatLevel, tags, malwareFamily }, tenantId);
-      res.json({ message: "IOC shared to community", iocType, iocValue });
+      // shareIOC has always had legitimate refusal paths (not opted in, below the
+      // configured threshold, a private/internal indicator that must not leave the
+      // deployment). It returned void, so this route replied "IOC shared to
+      // community" for every one of them — an admin who was opted OUT was told
+      // their indicator had been published. Report what actually happened.
+      const outcome = await shareIOC({ value: iocValue, iocType, threatLevel, tags, malwareFamily }, tenantId);
+      if (outcome.status === "shared") {
+        res.json({ shared: true, message: "IOC shared to community", iocType, iocValue });
+      } else {
+        res.status(409).json({ shared: false, message: `IOC was NOT shared: ${outcome.reason}`, reason: outcome.reason, iocType, iocValue });
+      }
     } catch (err: any) {
       log.error(`POST /api/community/share error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to share IOC" });

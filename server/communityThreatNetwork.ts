@@ -19,12 +19,21 @@
  * HOW IT WORKS:
  *   1. When high-confidence IOCs (threat score > 7) are created locally, they
  *      are optionally hashed and contributed to the community feed.
- *   2. A SIMULATED community feed (500 pre-seeded sample IOCs + a small batch of
- *      synthetic "new sightings" each sync) provides immediate demo value before a
- *      real central endpoint exists. Every synthetic row is flagged is_simulated
- *      = TRUE and surfaced as such in the feed API, so analysts never mistake
- *      sample data for real community intelligence. Set COMMUNITY_SIMULATE_FEED
- *      =false to run real-data-only (no sample seeding, no synthetic sightings).
+ *   2. An OPTIONAL simulated feed (500 pre-seeded sample IOCs + a small batch of
+ *      synthetic "new sightings" each sync) for demos. It is OFF unless
+ *      COMMUNITY_SIMULATE_FEED=true is set explicitly.
+ *
+ *      It used to be the DEFAULT (opt-out), and this header used to say so —
+ *      "set COMMUNITY_SIMULATE_FEED=false to run real-data-only" — which meant a
+ *      production install silently carried invented indicators unless somebody
+ *      knew to turn them off. Threat intel is what operators block on, so the
+ *      default is now: invent nothing.
+ *
+ *      When it IS enabled, every synthetic row is flagged is_simulated = TRUE,
+ *      surfaced by the feed API, and badged "SAMPLE" in the UI. Note that
+ *      total_contributed / total_received on the config row DO count simulated
+ *      sightings while simulation is on — that is the operator's own opt-in
+ *      demo data, not intelligence from a peer.
  *   3. "Seen by N others" enrichment gives every IOC lookup community context.
  *   4. A 30-minute background cycle syncs all opted-in tenants.
  *
@@ -612,25 +621,39 @@ export function isNonShareableIndicator(iocType: IocType, value: string): boolea
   return false;
 }
 
-export async function shareIOC(iocEntry: any, tenantId: string): Promise<void> {
+/**
+ * Share an indicator to the community.
+ *
+ * Returns a DISCRIMINATED RESULT rather than void. Every early return below is a
+ * legitimate refusal — not opted in, below the share threshold, a non-shareable
+ * indicator — but the caller could not tell any of them from success, so
+ * /api/community/share replied "IOC shared to community" unconditionally. An
+ * admin who was opted OUT was told their indicator had been shared with the
+ * world.
+ */
+export type ShareOutcome =
+  | { status: "shared" }
+  | { status: "skipped"; reason: string };
+
+export async function shareIOC(iocEntry: any, tenantId: string): Promise<ShareOutcome> {
   try {
     const config = await getOrCreateConfig(tenantId);
-    if (!config || !config.is_opted_in) return;
+    if (!config || !config.is_opted_in) return { status: "skipped", reason: "this tenant is not opted in to community sharing" };
 
     const thresholdOrder: ThreatLevel[] = ["medium", "high", "critical"];
     const threshold = (config.share_threshold as ThreatLevel) ?? "high";
     const iocLevel = (iocEntry.threatLevel ?? iocEntry.threat_level ?? "low") as ThreatLevel;
 
-    if (thresholdOrder.indexOf(iocLevel) < thresholdOrder.indexOf(threshold)) return;
+    if (thresholdOrder.indexOf(iocLevel) < thresholdOrder.indexOf(threshold)) return { status: "skipped", reason: `threat level '${iocLevel}' is below this tenant's share threshold '${threshold}'` };
 
     const iocType = (iocEntry.iocType ?? iocEntry.ioc_type ?? "ip") as IocType;
     const rawValue: string = iocEntry.value ?? iocEntry.iocValue ?? "";
-    if (!rawValue) return;
+    if (!rawValue) return { status: "skipped", reason: "indicator has no value" };
 
     // Never contribute a private / reserved / internal-only indicator (RFC1918 /
     // loopback / link-local IP, *.internal host, URL/email at a private host). It is
     // useless as shared intel and would leak this install's internal topology.
-    if (isNonShareableIndicator(iocType, rawValue)) return;
+    if (isNonShareableIndicator(iocType, rawValue)) return { status: "skipped", reason: "indicator is private/internal and must not leave this deployment" };
 
     const anonLevel = (config.anonymization_level as "full" | "partial") ?? "partial";
     const anonValue = anonymizeValue(rawValue, iocType, anonLevel);
@@ -702,8 +725,10 @@ export async function shareIOC(iocEntry: any, tenantId: string): Promise<void> {
     }
 
     log.debug(`Shared IOC ${iocType}:${anonValue} to community`);
+    return { status: "shared" };
   } catch (err: any) {
     log.warn(`shareIOC error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    return { status: "skipped", reason: `share failed: ${err?.message ?? String(err)}` };
   }
 }
 

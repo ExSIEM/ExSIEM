@@ -670,11 +670,20 @@ async function testAiModel(model: any) {
         };
       }
     } else {
-      // For other commercial APIs, simulate success
+      // NO ENDPOINT AND NO KNOWN PROVIDER — this arm cannot test anything.
+      //
+      // It used to "simulate success" and return "connection test completed
+      // successfully" with responseTime 0. Every other arm of this function does
+      // a genuine reachability check; this one told the operator their model was
+      // working without sending a single byte, so a misconfigured provider looked
+      // configured until the first real inference failed.
       return {
-        success: true,
-        message: `${model.modelType} connection test completed successfully`,
+        success: false,
+        message:
+          `Cannot test "${model.modelType}": no endpoint URL is configured and this provider has no built-in ` +
+          `connectivity check. Add an endpoint URL, or use a provider with a supported test.`,
         responseTime: 0,
+        error: "untestable-configuration",
       };
     }
   } catch (error: any) {
@@ -14077,20 +14086,26 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(401).json({ message: "User not authenticated" });
       }
 
-      const progress = {
-        id: `onb_${userId}`,
-        userId,
-        tenantId: req.user?.claims?.tenantId || null,
-        currentStep: 1,
-        totalSteps: 8,
-        completedSteps: [],
-        stepData: {},
-        isCompleted: false,
-        startedAt: new Date().toISOString(),
-        lastActivityAt: new Date().toISOString(),
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
+      // This used to return a hand-built literal that was never read from any
+      // table: currentStep always 1, completedSteps always empty, startedAt and
+      // lastActivityAt always "now". So onboarding always looked untouched — a
+      // user who had completed seven steps was shown step 1 on every reload, and
+      // the sibling complete-step handler wrote progress nobody ever read back.
+      // The storage layer (getOnboardingProgress / createOnboardingProgress) was
+      // already implemented against the real onboarding_progress table.
+      let progress = await storage.getOnboardingProgress(userId);
+      if (!progress) {
+        // First visit: create the real row rather than fake one in memory.
+        progress = await storage.createOnboardingProgress({
+          userId,
+          tenantId: req.user?.claims?.tenantId || (req as any).tenantId || null,
+          currentStep: 1,
+          totalSteps: 8,
+          completedSteps: [],
+          stepData: {},
+          isCompleted: false,
+        } as any);
+      }
 
       res.json(progress);
     } catch (error: any) {
