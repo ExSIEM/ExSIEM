@@ -9901,6 +9901,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/EXSIEM-AUDIT-CHECKPOINT-v2/.test(a) && !/EXSIEM-AUDIT-CHECKPOINT-v1/.test(a),
     "…with the payload version in the signed bytes, so a v1 signature can never be replayed as a v2 one");
 
+  // Provisioning parity. CI and many installs create schema with `drizzle-kit
+  // push` from shared/schema.ts, NOT from migrations/*.sql — so anything that
+  // exists only in the raw SQL is absent there. The audit gate FAILS (by design)
+  // when the table is missing, and the (created_at, id) index is what keeps
+  // verification off an external merge sort during a burst.
+  const sch = read("shared/schema.ts");
+  ok(/pgTable\("audit_checkpoints"/.test(sch) && /fromId: varchar\("from_id"\)\.notNull\(\)/.test(sch) && /toId: varchar\("to_id"\)\.notNull\(\)/.test(sch),
+    "shared/schema.ts: audit_checkpoints is in the drizzle schema with BOTH composite-boundary ids, so a push-provisioned install is not missing the table the gate requires");
+  ok(/index\("idx_security_events_created_id"\)\.on\(table\.createdAt, table\.id\)/.test(sch),
+    "…and the (created_at, id) index is in the schema too, not only in migrations/*.sql");
+
   ok(/_stagger\(\(\) => startAuditSealer\(\)\)/.test(i) && /stopAuditSealer/.test(i),
     "index.ts: the sealer is a leader-gated singleton and stops on demotion (no overlapping checkpoint ranges)");
   ok(/app\.get\("\/api\/admin\/audit\/verify", apiLimiter, isAuthenticated, requireAdmin/.test(r),

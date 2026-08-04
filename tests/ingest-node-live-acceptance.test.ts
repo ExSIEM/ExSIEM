@@ -126,8 +126,14 @@ const apiKey = `exs_${crypto.randomBytes(24).toString("hex")}`;
 const apiKeyHash = crypto.createHash("sha256").update(apiKey).digest("hex");
 const enrollToken = `enr_${crypto.randomBytes(24).toString("hex")}`;
 
-await client.query(`DELETE FROM cluster_nodes WHERE node_name LIKE $1`, [`${NODE_NAME}%`]);
-await client.query(`DELETE FROM cluster_enrollment_tokens WHERE tenant_id = $1`, [TENANT]);
+// NOTE the ordering below. cluster_nodes and cluster_enrollment_tokens are
+// created LAZILY by nodeRegistry.ts when the manager registers its cluster
+// routes — they are not in the drizzle schema. On a database provisioned by
+// `drizzle-kit push` alone (which is what CI does) they therefore do not exist
+// yet, and touching them here fails with 42P01. So tenant/user/api-key fixtures
+// go in now, and everything cluster-related waits until the manager is up. That
+// is also the real deployment order: you cannot mint an enrollment token before
+// the manager that issues it exists.
 await client.query(
   `INSERT INTO tenants (id, name, contact_email) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING`,
   [TENANT, TENANT, "ex25@example.test"]);
@@ -138,11 +144,6 @@ await client.query(
   `INSERT INTO api_keys (tenant_id, user_id, name, key_hash, key_prefix, scopes, is_active)
    VALUES ($1, $2, 'ex25-acceptance', $3, $4, ARRAY['write:logs'], true)`,
   [TENANT, `${TENANT}-user`, apiKeyHash, apiKey.slice(0, 12)]);
-await client.query(
-  `INSERT INTO cluster_enrollment_tokens (token, tenant_id, node_type, created_by, expires_at)
-   VALUES ($1, $2, 'ingest', 'ex25-test', NOW() + INTERVAL '1 hour')`,
-  [enrollToken, TENANT]);
-
 const baseEnv: Record<string, string> = {
   DATABASE_URL,
   FIELD_ENCRYPTION_KEY: "0".repeat(64),
@@ -160,6 +161,14 @@ const manager = boot("manager", {
   SYSLOG_ENABLED: "false",
 });
 ok(await waitHealthy(MANAGER_PORT, "manager"), "the manager node boots and serves /api/health");
+
+// Only now do the cluster tables exist (see the ordering note above).
+await client.query(`DELETE FROM cluster_nodes WHERE node_name LIKE $1`, [`${NODE_NAME}%`]);
+await client.query(`DELETE FROM cluster_enrollment_tokens WHERE tenant_id = $1`, [TENANT]);
+await client.query(
+  `INSERT INTO cluster_enrollment_tokens (token, tenant_id, node_type, created_by, expires_at)
+   VALUES ($1, $2, 'ingest', 'ex25-test', NOW() + INTERVAL '1 hour')`,
+  [enrollToken, TENANT]);
 
 const ingestEnv: Record<string, string> = {
   ...baseEnv,
