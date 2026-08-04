@@ -12,7 +12,7 @@
 
 import { db } from "./db";
 import { logIngestionSources, alerts } from "@shared/schema";
-import { eq, and, isNotNull, ne, sql } from "drizzle-orm";
+import { eq, and, ne, sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
 import { sweepParserDrift } from "./parserHealth";
@@ -34,20 +34,46 @@ async function checkSourceHealth(): Promise<void> {
     const enabledSources = await db.select().from(logIngestionSources)
       .where(and(
         eq(logIngestionSources.isEnabled, true),
-        isNotNull(logIngestionSources.lastEventAt),
+        // Respect an explicit operator PAUSE. The Log Sources page's Pause button
+        // sets status='paused' and leaves is_enabled true, and batchLogWriter
+        // already honours `status != 'paused'` — but this monitor ignored status
+        // entirely, so a deliberately paused source kept raising a CRITICAL "Log
+        // Source DEAD" alert every hour, forever. Alert fatigue on precisely the
+        // alert class that must not be ignored.
+        // IS DISTINCT FROM, not `!=`: `status` is nullable, and `NULL != 'paused'`
+        // is NULL — a plain inequality would silently drop every null-status
+        // source out of monitoring, re-creating the blind spot below.
+        sql`${logIngestionSources.status} IS DISTINCT FROM 'paused'`,
       ))
       .limit(5000);
 
     const now = Date.now();
 
     for (const source of enabledSources) {
-      if (!source.lastEventAt) continue;
-      const silentForMs = now - new Date(source.lastEventAt).getTime();
+      // A source that has NEVER delivered an event has lastEventAt = NULL. The
+      // query used to require `lastEventAt IS NOT NULL`, so such a source was
+      // permanently invisible: never silent, never dead, never alerted — no matter
+      // how long it had been enabled. That is the single most common real
+      // onboarding failure (a firewall or DC pointed at the wrong port/collector),
+      // and the monitor that exists to catch a dark source said nothing about it
+      // for its entire life. Fall back to createdAt as the clock, which also gives
+      // a freshly-added source a natural grace period.
+      const neverReported = !source.lastEventAt;
+      const reference = source.lastEventAt ?? source.createdAt;
+      if (!reference) continue;
+      const silentForMs = now - new Date(reference).getTime();
 
-      let newStatus: "active" | "silent" | "dead" | null = null;
-      if (silentForMs >= DEAD_THRESHOLD_MS) newStatus = "dead";
+      let newStatus: "active" | "silent" | "dead" | "never" | null = null;
+      if (neverReported) {
+        // Only escalate once it has been configured longer than the dead
+        // threshold — below that it is still plausibly mid-onboarding, and
+        // `null` means "no opinion yet" so it neither alerts nor counts as a
+        // recovery.
+        newStatus = silentForMs >= DEAD_THRESHOLD_MS ? "never" : null;
+      } else if (silentForMs >= DEAD_THRESHOLD_MS) newStatus = "dead";
       else if (silentForMs >= SILENT_THRESHOLD_MS) newStatus = "silent";
       else newStatus = "active";
+      if (newStatus === null) continue;
 
       const previous = alertedSources.get(source.id);
       // Alert on a genuine status TRANSITION (silent→dead is a real escalation) OR
@@ -56,15 +82,26 @@ async function checkSourceHealth(): Promise<void> {
       // alert set alertedAt, and the later `dead` transition — though a new status
       // — was blocked until now-alertedAt exceeded the 1h cooldown.
       const shouldAlert =
-        (newStatus === "dead" || newStatus === "silent") &&
+        (newStatus === "dead" || newStatus === "silent" || newStatus === "never") &&
         (!previous || previous.status !== newStatus || now - previous.alertedAt > ALERT_COOLDOWN_MS);
 
       if (shouldAlert && newStatus !== "active") {
         const severity = newStatus === "dead" ? "critical" : "high";
         const humanTime = silentForMs < 3600000
           ? `${Math.round(silentForMs / 60000)} minutes`
-          : `${(silentForMs / 3600000).toFixed(1)} hours`;
-        const alertTitle = `Log Source ${newStatus === "dead" ? "DEAD" : "Silent"}: ${source.name}`;
+          : silentForMs < 86400000
+            ? `${(silentForMs / 3600000).toFixed(1)} hours`
+            : `${Math.round(silentForMs / 86400000)} days`;
+        // A distinct title for the never-reported case: it is a different failure
+        // with a different fix (the device was never sending, vs it stopped), it
+        // must triage separately, and the cross-node dedup below keys on the title
+        // so conflating them would let one suppress the other.
+        const alertTitle = newStatus === "never"
+          ? `Log Source Never Reported: ${source.name}`
+          : `Log Source ${newStatus === "dead" ? "DEAD" : "Silent"}: ${source.name}`;
+        const alertDescription = newStatus === "never"
+          ? `Log source "${source.name}" (${source.sourceType}) has been enabled for ${humanTime} and has NEVER received a single event. This almost always means the source was never successfully onboarded: the device is pointed at the wrong collector/port, the forwarder was never started, or a firewall rule is dropping the traffic. Until it is fixed, every detection that depends on this source is silently uncovered. Configured: ${new Date(source.createdAt).toISOString()}.`
+          : `Log source "${source.name}" (${source.sourceType}) has not received any events for ${humanTime}. This may indicate: (1) attacker disabled logging on a compromised host, (2) forwarder misconfiguration or crash, (3) network connectivity issue, or (4) legitimate maintenance. Last event: ${source.lastEventAt?.toISOString()}.`;
 
         try {
           // Cross-node dedup: the in-memory alertedSources map is per-process, so
@@ -88,7 +125,7 @@ async function checkSourceHealth(): Promise<void> {
           await db.insert(alerts).values({
             tenantId: source.tenantId,
             title: alertTitle,
-            description: `Log source "${source.name}" (${source.sourceType}) has not received any events for ${humanTime}. This may indicate: (1) attacker disabled logging on a compromised host, (2) forwarder misconfiguration or crash, (3) network connectivity issue, or (4) legitimate maintenance. Last event: ${source.lastEventAt?.toISOString()}.`,
+            description: alertDescription,
             severity: severity as any,
             status: "new",
             category: "other",
@@ -105,10 +142,9 @@ async function checkSourceHealth(): Promise<void> {
           });
 
           // Broadcast to real-time dashboard
-          wsManager.broadcastToTenant(source.tenantId, "alert_created", {
-            title: `Log Source ${newStatus === "dead" ? "DEAD" : "Silent"}: ${source.name}`,
-            severity,
-          });
+          // Reuse the same title the alert row carries — this was independently
+          // rebuilt, so the dashboard toast and the stored alert could disagree.
+          wsManager.broadcastToTenant(source.tenantId, "alert_created", { title: alertTitle, severity });
         } catch (err: any) {
           log.error(`Failed to create source health alert: ${err?.message ?? String(err)}`, { stack: err?.stack });
         }
@@ -171,6 +207,9 @@ async function checkSourceHealth(): Promise<void> {
     log.error(`Parse-drift sweep failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 }
+
+/** Test-only entry point: run one health-check cycle against a real database. */
+export const _checkSourceHealthForTest = checkSourceHealth;
 
 export function startSourceHealthMonitor(): void {
   if (monitorTimer) return;

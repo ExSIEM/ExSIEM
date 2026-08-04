@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.780.0] - 2026-08-04
+
+Log-source health audit. The monitor that exists to catch a dark source was blind to the most common way one goes dark, and paged hourly about sources the operator had deliberately paused.
+
+### Fixed
+
+- **A log source that never worked was permanently invisible to the health monitor** (`server/sourceHealthMonitor.ts`). The scan required `last_event_at IS NOT NULL`, but that column is nullable with no default — `batchLogWriter` sets it on the *first* event. So a source enabled and never successfully onboarded was never silent, never dead, never alerted, however long it had been configured. That is the single most common real onboarding failure (a firewall or domain controller pointed at the wrong collector or port, a forwarder never started, a firewall rule dropping the traffic), and every detection depending on that source is silently uncovered for its entire life. Measured before the fix on a tenant with three enabled sources: the monitor's own predicate returned **2 of 3**, omitting a source enabled 30 days earlier with zero events. Fixed by falling back to `created_at` as the silence clock, with a distinct `Log Source Never Reported` title (a different failure with a different fix, and the cross-node dedup keys on title so conflating them would let one suppress the other) and an onboarding grace period so a freshly added source stays quiet until it passes the dead threshold.
+- **A source the operator paused kept raising a CRITICAL "DEAD" alert every hour, forever** (`server/sourceHealthMonitor.ts`). The Log Sources page's Pause button sets `status='paused'` and leaves `is_enabled` true; `batchLogWriter` already honours `status != 'paused'` but this monitor ignored `status` entirely. Alert fatigue on precisely the alert class that must not be ignored. Fixed with `status IS DISTINCT FROM 'paused'` — **not** `!=`, because `status` is nullable and `NULL != 'paused'` is NULL, which would have dropped every null-status source out of monitoring and re-created the blind spot above. Verified: a null-status source that went dark still alerts.
+- **The dashboard toast rebuilt the alert title independently of the stored alert** (`server/sourceHealthMonitor.ts`), so the two could drift. It now reuses the alert's own title.
+
+### Tests
+
+- `tests/source-health-never-reported.test.ts` (new, 23 assertions) runs the real `checkSourceHealth()` against a live database over six source states — went-dark, never-reported, operator-paused, mid-onboarding, healthy, and null-status — asserting both which alerts are raised and that no extras are. Reverting the behaviour (keeping the test hook so the suite still asserts rather than erroring) fails 11 assertions, 5 of them behavioural.
+- Security-regression gate grown to **2,000 assertions, 0 failures** (entry 698).
+
 ## [2.779.0] - 2026-08-03
 
 ### The JSON dispatch short-circuit made 800 parsers dead code — fixed, on the third attempt

@@ -11464,7 +11464,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block dispatching a real alert across seven channel types");
 }
 
-// ── 691. Gate distinctiveness is measured, not judged by eye ────────────────
+// ── 697. Gate distinctiveness is measured, not judged by eye ────────────────
 {
   const lp = stripComments(read("server/logParsers.ts"));
   const raw = read("server/logParsers.ts");
@@ -11500,7 +11500,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and a ratchet in parser-universe recomputes the measure from the file, so the class cannot regrow");
 }
 
-// ── 693. The JSON short-circuit no longer makes 800 parsers dead code ───────
+// ── 699. The JSON short-circuit no longer makes 800 parsers dead code ───────
 {
   const lp = stripComments(read("server/logParsers.ts"));
   const raw = read("server/logParsers.ts");
@@ -11671,6 +11671,31 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…dollar conversions come from operator configuration, and the payload says whether they are set");
   ok(!/dataSource: "calculated_from_platform_data"/.test(rt),
     "…and the payload no longer labels invented money as calculated from platform data");
+}
+
+// ── 698. A log source that NEVER worked must be as visible as one that stopped ─
+{
+  const mon = stripComments(read("server/sourceHealthMonitor.ts"));
+  // `last_event_at` is NULL until the first event ever arrives, so requiring
+  // IS NOT NULL made a source that was never successfully onboarded permanently
+  // invisible to the monitor whose whole job is catching a dark source.
+  ok(!/isNotNull\(logIngestionSources\.lastEventAt\)/.test(mon)
+     && /source\.lastEventAt \?\? source\.createdAt/.test(mon),
+    "sourceHealthMonitor: a source that has never delivered an event is still monitored, clocked from created_at");
+  ok(/Log Source Never Reported: \$\{source\.name\}/.test(mon),
+    "…under its own alert title, so the title-keyed cross-node dedup cannot conflate it with DEAD");
+  ok(/newStatus = silentForMs >= DEAD_THRESHOLD_MS \? "never" : null/.test(mon)
+     && /if \(newStatus === null\) continue/.test(mon),
+    "…with an onboarding grace period, and 'no opinion yet' neither alerting nor counting as recovery");
+  // The opposite failure: paging about sources the operator deliberately paused.
+  ok(/IS DISTINCT FROM 'paused'/.test(mon) && !/ne\(logIngestionSources\.status, ["\']paused["\']\)/.test(mon),
+    "sourceHealthMonitor: an operator-paused source stops paging — via IS DISTINCT FROM, so a null status stays monitored");
+  ok(/statusMutation\.mutate\(\{ id: source\.id, status: 'paused' \}\)/.test(read("client/src/pages/log-sources.tsx")),
+    "…and that Pause button really exists, which is what made the noise reachable");
+  ok(/wsManager\.broadcastToTenant\(source\.tenantId, "alert_created", \{ title: alertTitle, severity \}\)/.test(mon),
+    "…with the dashboard toast reusing the alert's own title instead of rebuilding it");
+  ok(/it was invisible to the monitor before the fix/.test(read("tests/source-health-never-reported.test.ts")),
+    "…and a behavioural block running the real check over six source states");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
