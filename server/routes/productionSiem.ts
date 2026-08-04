@@ -5092,7 +5092,10 @@ router.get("/dashboard/summary", isAuthenticated, enforceTenantIsolation, async 
     const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
 
     // Single conditional-aggregation for all alert counts (5 queries → 1)
-    const [[alertAgg], [ruleCount], [srcCount], [connCount], [slaCount]] = await Promise.all([
+    // `complianceReports` was a hardcoded 0 and `health.status` a hardcoded
+    // "healthy". Both are now measured: a real row count, and a live DB probe.
+    let dbHealthy = true;
+    const [[alertAgg], [ruleCount], [srcCount], [connCount], [slaCount], [reportCount]] = await Promise.all([
       db.execute(sql`
         SELECT
           COUNT(*)::int                                                                   AS total,
@@ -5106,7 +5109,12 @@ router.get("/dashboard/summary", isAuthenticated, enforceTenantIsolation, async 
       db.select({ n: count() }).from(logIngestionSources).where(eq(logIngestionSources.tenantId, tenantId)),
       db.select({ n: count() }).from(integrationConnectors).where(eq(integrationConnectors.tenantId, tenantId)),
       db.select({ n: count() }).from(slaConfigurations).where(eq(slaConfigurations.tenantId, tenantId)),
+      db.select({ n: count() }).from(complianceReports).where(eq(complianceReports.tenantId, tenantId))
+        .catch(() => [{ n: 0 }] as any),
     ]);
+    // Probe the database rather than assert health. If this throws the panel
+    // says "degraded" instead of painting a healthy badge over an outage.
+    try { await db.execute(sql`SELECT 1`); } catch { dbHealthy = false; }
     const alertTotal    = Number((alertAgg as any)?.total    || 0);
     const alertToday    = Number((alertAgg as any)?.today    || 0);
     const alertWeek     = Number((alertAgg as any)?.this_week || 0);
@@ -5141,9 +5149,16 @@ router.get("/dashboard/summary", isAuthenticated, enforceTenantIsolation, async 
         logSources:        Number(srcCount?.n   || 0),
         integrations:      Number(connCount?.n  || 0),
         slaConfigs:        Number(slaCount?.n   || 0),
-        complianceReports: 0,
+        // Was a hardcoded 0 sitting among four real counts, so it read as
+        // "measured: zero" rather than "not counted". Count the real rows.
+        complianceReports: Number(reportCount?.n || 0),
       },
-      health: { status: "healthy", uptime: uptimeSec },
+      // `status` was the literal "healthy" — nothing was probed, so this panel
+      // reported the platform healthy during a total database outage. The
+      // sibling /api/health endpoint was already hardened to fail CLOSED
+      // (invariant #675); this one had the exact defect that fix existed to
+      // remove. It now derives from the same kind of live probe.
+      health: { status: dbHealthy ? "healthy" : "degraded", dbReachable: dbHealthy, uptime: uptimeSec },
     });
   } catch (err: any) {
     siemLog.error(`dashboard/summary error: ${err?.message ?? String(err)}`, { stack: err?.stack });

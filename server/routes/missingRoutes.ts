@@ -605,14 +605,36 @@ router.get("/storage/stats", isAuthenticated, enforceTenantIsolation, async (req
       .where(tenantId ? eq(securityLogs.tenantId, tenantId) : sql`1=1`);
 
     const totalInDb = countRow?.c ?? 0;
-    const totalBytes = totalInDb * 512; // ~512 bytes per avg log entry
+
+    // `used` was row_count * 512 — a hardcoded bytes-per-log guess — and `total`
+    // was max(used * 10, 10 GB), an invented capacity whose only property was
+    // that it always rendered usage as exactly 10%. Postgres knows the real
+    // on-disk size, so ask it.
+    let usedBytes: number | null = null;
+    try {
+      const [sz] = await db.execute(sql`
+        SELECT pg_total_relation_size('security_logs')::bigint AS bytes
+      `).then((r: any) => r.rows ?? r);
+      usedBytes = sz?.bytes != null ? Number(sz.bytes) : null;
+    } catch (sizeErr: any) {
+      // permission denied / table absent — report unknown rather than guess.
+      missingLog.warn(`storage size unavailable: ${sizeErr?.message ?? String(sizeErr)}`);
+      usedBytes = null;
+    }
 
     res.json({
       logsStored: totalInDb,
       totalWritten: stats.totalWritten,
       totalDropped: stats.totalDropped,
-      used: totalBytes,
-      total: Math.max(totalBytes * 10, 10 * 1024 * 1024 * 1024),
+      // Real bytes for the log table (includes indexes and TOAST), or null when
+      // the size could not be read. Never an estimate presented as a measurement.
+      used: usedBytes,
+      // Filesystem capacity is NOT knowable from here: the database commonly
+      // lives on a different host from the API, and no portable SQL exposes the
+      // volume size. Reporting null (with the flag) lets the UI show "capacity
+      // unknown" instead of a progress bar against a number nobody measured.
+      total: null,
+      capacityKnown: false,
       eps: stats.eventsPerSecond,
       peakEps: stats.peakEps,
     });
@@ -792,12 +814,58 @@ router.get("/compliance/assessments", isAuthenticated, enforceTenantIsolation, a
           .where(and(eq(offenses.tenantId, tenantId), sql`${offenses.status} IN ('open','investigating')`))
       : [{ n: 0 }];
     const open = Number(openCount[0]?.n || 0);
-    res.json([
-      { id: "pci-dss",  framework: "PCI DSS 4.0",       status: open > 5 ? "at_risk" : "compliant", score: Math.max(60, 100 - open * 4), lastAssessed: new Date().toISOString() },
-      { id: "hipaa",    framework: "HIPAA",              status: open > 10 ? "at_risk" : "compliant", score: Math.max(65, 100 - open * 3), lastAssessed: new Date().toISOString() },
-      { id: "nist-800", framework: "NIST SP 800-53",    status: open > 15 ? "at_risk" : "compliant", score: Math.max(70, 100 - open * 2), lastAssessed: new Date().toISOString() },
-      { id: "iso27001", framework: "ISO/IEC 27001:2022", status: "compliant", score: 92, lastAssessed: new Date().toISOString() },
-    ]);
+
+    // These four rows used to be invented. Scores came from magic formulas over
+    // the open-offense count (100 - open*4, floored at 60/65/70), ISO 27001 was a
+    // hardcoded 92 derived from nothing at all, and `lastAssessed` was stamped
+    // with the CURRENT time on every request — asserting a fresh assessment that
+    // had never run. A compliance score is a number that gets screenshotted for
+    // an auditor, so inventing one is not a cosmetic problem.
+    //
+    // server/complianceCoverage.ts already computes a real control→rule coverage
+    // matrix from the tenant's ENABLED correlation rules and their ATT&CK
+    // mappings, and carries its own caveat about what that does and does not
+    // prove. Use it, and report control coverage for exactly what it is.
+    const { computeCoverageMatrix } = await import("../complianceCoverage");
+    const FRAMEWORKS = [
+      { id: "pci-dss",  key: "PCI_DSS",   label: "PCI DSS 4.0" },
+      { id: "hipaa",    key: "HIPAA",     label: "HIPAA" },
+      { id: "nist-csf", key: "NIST_CSF",  label: "NIST CSF" },
+      { id: "iso27001", key: "ISO27001",  label: "ISO/IEC 27001:2022" },
+    ];
+
+    const rows = await Promise.all(FRAMEWORKS.map(async (f) => {
+      try {
+        const m = await computeCoverageMatrix(f.key, tenantId);
+        return {
+          id: f.id,
+          framework: f.label,
+          // "compliant" is a legal/audit conclusion this product cannot reach.
+          // Report detection-control COVERAGE, which is what was measured.
+          status: m.summary.overallPercent >= 80 ? "covered"
+                : m.summary.overallPercent >= 50 ? "partial" : "gap",
+          score: m.summary.overallPercent,
+          controlsTotal: m.summary.controls,
+          controlsCovered: m.summary.covered,
+          controlsPartial: m.summary.partial,
+          controlsGap: m.summary.gap,
+          enabledRuleCount: m.enabledRuleCount,
+          lastAssessed: m.generatedAt,
+          caveat: m.caveat,
+        };
+      } catch (covErr: any) {
+        // No mapping for this framework: say so rather than guess a score.
+        missingLog.warn(`coverage unavailable for ${f.key}: ${covErr?.message ?? String(covErr)}`);
+        return {
+          id: f.id, framework: f.label, status: "unknown", score: null,
+          lastAssessed: null,
+          caveat: "No control-to-rule mapping is shipped for this framework, so coverage cannot be computed.",
+        };
+      }
+    }));
+    // `open` is still reported so the caller can show current offense pressure
+    // alongside coverage, without it being folded into a fabricated score.
+    res.json(rows.map((r) => ({ ...r, openOffenses: open })));
   } catch (err: any) {
     missingLog.error(`GET /compliance-frameworks failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.json([]);

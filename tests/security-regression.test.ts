@@ -11478,6 +11478,37 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "objectStoreProbe: the S3/MinIO path actually issues HeadBucket");
   ok(/NOT VERIFIED/.test(osp),
     "…and a backend it cannot test reports NOT VERIFIED instead of looking like a pass");
+
+  // The SOC response API had the same fake containment as /api/soar/execute:
+  // isolate-host inserted an alert and returned {success:true, isolatedAt:<now>}.
+  const soc = stripComments(read("server/routes/socOperations.ts"));
+  ok(/dispatchContainment\(tenantId, "isolate_host", target/.test(soc),
+    "socOperations /response/isolate-host actually dispatches containment");
+  ok(/dispatchContainment\(tenantId, "block_ip", ip/.test(soc),
+    "socOperations /response/block-ip enforces, not just records an indicator");
+  ok(/NOT ISOLATED —/.test(soc),
+    "…and an unreachable effector says NOT ISOLATED rather than returning isolatedAt");
+
+  // Compliance scores are screenshotted for auditors; they were invented from
+  // magic formulas over the open-offense count (ISO 27001 was a literal 92) and
+  // stamped lastAssessed = now on every page load.
+  const mr = stripComments(read("server/routes/missingRoutes.ts"));
+  ok(!/score: Math\.max\(60, 100 - open \* 4\)/.test(mr),
+    "missingRoutes compliance: the invented offense-count score formula is gone");
+  ok(/computeCoverageMatrix/.test(mr),
+    "…replaced by the real control-to-rule coverage matrix");
+  ok(!/used: totalBytes/.test(mr) && /pg_total_relation_size/.test(mr),
+    "missingRoutes storage: real on-disk size from Postgres, not row_count * 512");
+  ok(/capacityKnown: false/.test(mr),
+    "…and unknowable filesystem capacity is reported as unknown, not max(used*10, 10GB)");
+
+  // A dashboard that hardcodes "healthy" reports health during an outage — the
+  // exact defect invariant #675 fixed on the sibling /api/health endpoint.
+  const ps = stripComments(read("server/routes/productionSiem.ts"));
+  ok(!/health: \{ status: "healthy", uptime: uptimeSec \}/.test(ps),
+    "productionSiem dashboard: health is no longer the literal string 'healthy'");
+  ok(/dbHealthy \? "healthy" : "degraded"/.test(ps),
+    "…it derives from a live database probe");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

@@ -199,8 +199,30 @@ router.post("/response/block-ip", isAuthenticated, requireScope("respond:actions
       severity: "high", status: "new", category: "other",
     } as any);
 
-    log.info("IP blocked via API", { tenantId, ip, reason });
-    res.json({ success: true, iocId: ioc.id, ip, blockedAt: new Date() });
+    // Enforce for real. Writing an IOC row and an alert records the INTENT to
+    // block; it does not block anything. This endpoint used to stop there and
+    // return {success:true, blockedAt:<now>} — a field name that asserts the
+    // block happened — so an analyst believed a hostile address was blocked at
+    // the perimeter when nothing had been told to drop it.
+    const { dispatchContainment } = await import("../containmentDispatch");
+    const outcome = await dispatchContainment(tenantId, "block_ip", ip, {
+      reason: reason || "SOC API manual block",
+      requestedBy: (req.user as any)?.claims?.sub ?? null,
+    });
+
+    log.info("IP block requested via API", { tenantId, ip, reason, effected: outcome.effected, via: outcome.via });
+    // The indicator is recorded either way (it is real local intelligence), but
+    // `enforced` tells the caller whether anything actually drops the traffic.
+    res.status(outcome.effected ? 200 : 502).json({
+      success: outcome.effected,
+      enforced: outcome.effected,
+      via: outcome.via,
+      detail: outcome.detail,
+      iocId: ioc.id,
+      ip,
+      indicatorRecorded: true,
+      ...(outcome.effected ? { blockedAt: new Date() } : {}),
+    });
   } catch (error: any) {
     log.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Block failed" });
@@ -239,8 +261,29 @@ router.post("/response/isolate-host", isAuthenticated, requireScope("respond:act
       severity: "critical", status: "new", category: "intrusion",
     } as any);
 
-    log.info("Host isolation requested", { tenantId, hostname, ip, reason });
-    res.json({ success: true, target: hostname || ip, isolatedAt: new Date() });
+    // Actually isolate. This used to insert an alert saying isolation was
+    // "requested" and then return {success:true, isolatedAt:<now>} — the field
+    // name claims the host is contained while it stayed on the network, which is
+    // the single most dangerous false assurance a SIEM can give during an
+    // incident.
+    const target = hostname || ip;
+    const { dispatchContainment } = await import("../containmentDispatch");
+    const outcome = await dispatchContainment(tenantId, "isolate_host", target, {
+      reason: reason || "SOC API manual isolation",
+      requestedBy: (req.user as any)?.claims?.sub ?? null,
+    });
+
+    log.info("Host isolation requested", { tenantId, hostname, ip, reason, effected: outcome.effected, via: outcome.via });
+    res.status(outcome.effected ? 200 : 502).json({
+      success: outcome.effected,
+      isolated: outcome.effected,
+      via: outcome.via,
+      detail: outcome.effected
+        ? outcome.detail
+        : `NOT ISOLATED — ${outcome.detail}. The host remains on the network; an alert was raised for manual action.`,
+      target,
+      ...(outcome.effected ? { isolatedAt: new Date() } : {}),
+    });
   } catch (error: any) {
     log.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Isolation failed" });
