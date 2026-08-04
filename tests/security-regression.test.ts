@@ -11813,6 +11813,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block executing BOTH predicates over the same seeded rows");
 }
 
+// ── 694. A CRITICAL alert must carry a level the platform can rank ──────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // Only error/warn/info/debug are legal. Fifteen parsers mapped critical ->
+  // "critical", so the HIGHEST-severity record each of those sources emits was
+  // stored with a level nothing downstream can rank, filter or alert on.
+  const illegal = (read("server/logParsers.ts").match(/critical: "critical"/g) || []).length;
+  ok(illegal === 0,
+    `logParsers: no severity map emits the illegal level "critical" (${illegal} left)`);
+  ok(/"critical" is NOT one of the four legal levels/.test(raw),
+    "…with the reason recorded, so the mapping is not reintroduced");
+  ok(/Found by a new corpus fixture for a Dragos OT threat alert/.test(raw),
+    "…and how it was found: a realistic record for a previously-unexercised parser");
+  // The three gates whose over-broad markers claimed other products' records.
+  ok(/Kyverno is a KUBERNETES admission controller/.test(raw)
+     && /!\(obj\?\.policy && \(obj\?\.kind \|\| obj\?\.apiVersion \|\| obj\?\.namespace/.test(lp),
+    "logParsers kyverno: a bare `policy` no longer claims DLP and CASB incidents");
+  ok(/`framework` is generic COMPLIANCE vocabulary/.test(raw)
+     && /!\(obj\?\.framework && \(obj\?\.resourceID \|\| obj\?\.apiVersion/.test(lp),
+    "logParsers kubescape: a bare `framework` no longer claims a Drata SOC 2 control failure");
+  ok(/!\(\(obj\.policyId \|\| obj\.ruleName\)\s*\n?\s*&& \(obj\.sysdig \|\| obj\.containerId/.test(lp),
+    "logParsers sysdig-cnapp: a bare `ruleName` no longer claims a Purview DLP block");
+  // Key frequency alone could not have caught the Kubescape case.
+  ok(/Key-frequency alone did not catch this: few\s*\n\s*\/\/ parsers in this file read `framework`, but the wider world does/.test(raw),
+    "…and the limit of the frequency measure is recorded: rarity in THIS file is not distinctiveness in the world");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

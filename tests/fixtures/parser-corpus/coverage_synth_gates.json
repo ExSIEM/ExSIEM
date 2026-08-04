@@ -3733,7 +3733,7 @@
   },
   {
     "label": "gen-kyverno-json",
-    "line": "{\"policy\":\"v1\",\"action\":\"blockedX1\"}"
+    "line": "{\"policy\": \"require-pod-security-standards\", \"rule\": \"restrict-privileged\", \"action\": \"blocked\", \"kind\": \"Pod\", \"apiVersion\": \"v1\", \"namespace\": \"production\", \"resource\": \"bad-pod\", \"message\": \"validation error: privileged containers are not allowed\", \"admissionRequest\": {\"operation\": \"CREATE\", \"userInfo\": {\"username\": \"system:serviceaccount:kube-system:attacker\"}}, \"severity\": \"high\", \"timestamp\": \"2026-08-03T10:00:00Z\"}"
   },
   {
     "label": "gen-langsmith-json",

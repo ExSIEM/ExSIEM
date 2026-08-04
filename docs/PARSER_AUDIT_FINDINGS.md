@@ -605,3 +605,42 @@ opinion.
   `"event\u004Eame"` is present though the raw-text index never saw it. The
   guarded index is now used for JSON documents and the cheap one for text.
 
+### [levels] ~~Fifteen parsers mapped `critical` to the illegal level `"critical"`~~  **[FIXED]**
+
+- Only `error`/`warn`/`info`/`debug` are legal. Fifteen severity maps contained
+  `critical: "critical"`, so the **highest-severity record each of those sources
+  emits** — the CRITICAL alerts specifically, not the routine ones — was stored
+  with a level nothing downstream can rank, filter or alert on.
+- Found by writing a realistic Dragos OT threat-alert fixture for a
+  previously-unexercised parser: the universe suite's "every claimed result is a
+  legal event" check failed on it immediately. Invariant **#694**.
+
+### [attribution] ~~DLP, CASB and compliance records claimed by Kubernetes tooling~~  **[FIXED]**
+
+- Three more live mis-attributions, found the same way: a **Forcepoint DLP**
+  incident and a **McAfee MVISION CASB** share were both claimed by
+  `parseKyvernoJson` — a Kubernetes admission controller — and rendered as
+  `[Kyverno] policy=… rule= action=`; a **Drata SOC 2** control failure was
+  claimed by `parseKubescape` on a bare `framework` and rendered as
+  `Kubescape: [MEDIUM]  —  []`; and a **Microsoft Purview DLP** block was claimed
+  by `parseSysdigSecureCNAPPJson` on a bare `ruleName`. Each now requires its own
+  product context.
+- **A limit of the frequency measure, worth recording:** `framework` is read by
+  only 6 parsers in this file, so the distinctiveness ratchet scored it as
+  distinctive — but Drata, Vanta and Secureframe all emit it. **Rarity in this
+  file is not distinctiveness in the world.** The ratchet catches the common case;
+  realistic records for unexercised parsers catch this one.
+
+### [coverage] ~234 parsers gate only on markers that appear in no sample data — **open**
+
+- Measured: 234 parsers' entire entry gate consists of markers that (a) only that
+  parser reads and (b) appear nowhere in the 18-file corpus. **Some are legitimate
+  and simply uncovered** — `parseAWSSecretsManagerJson` gates on the real
+  CloudTrail eventSource `secretsmanager.amazonaws.com`. **Others read as
+  synthesised**: `kerberos_audit_extended`, `saml_audit_extended`,
+  `oidc_token_audit`, `purviewDlpRule`, `product === "ForcepointDLPCloud"`,
+  `simian_army`, `netflix_chaos`, `binaryedge_event_id`. A parser gated on a tag
+  no product emits can only fire if a shipper adds it by hand.
+- Not actioned: separating the two requires per-vendor knowledge, and deleting or
+  regating 234 parsers on a heuristic would be worse than leaving them. Recorded
+  so the parser count is read with this caveat. **Open.**

@@ -23834,7 +23834,12 @@ function parseMSDefenderXDRSyslog(line: string): NormalizedLog | null {
   const device = /\bdevice=([\w.\-]+)/i.exec(line)?.[1] ?? "";
   const user = /\buser=([\w\\@.\-]+)/i.exec(line)?.[1] ?? "";
   const technique = /\bmitre_technique=(T\d{4}(?:\.\d{3})?)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  // "critical" is NOT one of the four legal levels (error/warn/info/debug). Fifteen
+  // parsers mapped critical -> "critical", so the highest-severity record each of
+  // those sources emits was stored with a level nothing downstream can rank,
+  // filter or alert on — the CRITICAL alerts specifically, not the routine ones.
+  // Found by a new corpus fixture for a Dragos OT threat alert.
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "mdefender-xdr",
@@ -23887,7 +23892,7 @@ function parseTrellixSyslog(line: string): NormalizedLog | null {
   const severity = /\bseverity=(\w+)/i.exec(line)?.[1] ?? "";
   const action = /\baction=(\w+)/i.exec(line)?.[1] ?? "";
   const user = /\buser=([\w\\@.\-]+)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "trellix",
@@ -23914,7 +23919,7 @@ function parseTaniumSyslog(line: string): NormalizedLog | null {
   const severity = /\bseverity=(\w+)/i.exec(line)?.[1] ?? "";
   const indicator = /\bindicator=([\w_.\-]+)/i.exec(line)?.[1] ?? "";
   const user = /\buser=([\w\\@.\-]+)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "tanium",
@@ -23968,7 +23973,7 @@ function parseLogRhythmSyslog(line: string): NormalizedLog | null {
   const priority = /\brisk_priority=(\w+)/i.exec(line)?.[1] ?? "";
   const srcIp = /\bsource_ip=([\d.]+)/i.exec(line)?.[1] ?? "";
   const entity = /\bentity=([\w_.\-]+)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "logrhythm",
@@ -24052,7 +24057,7 @@ function parseJiraSMSyslog(line: string): NormalizedLog | null {
   const reporter = /\breporter=([\w_.\-@]+)/i.exec(line)?.[1] ?? "";
   const assignee = /\bassignee=([\w_.\-@]+)/i.exec(line)?.[1] ?? "";
   const project = /\bproject=([A-Z]+)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "jira-service-management",
@@ -24077,7 +24082,7 @@ function parseBMCRemedySyslog(line: string): NormalizedLog | null {
   const priority = /\bpriority=(\w+)/i.exec(line)?.[1] ?? "";
   const category = /\bcategory=([\w_\-]+)/i.exec(line)?.[1] ?? "";
   const assignee = /\bassignee=([\w_.\-@]+)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "bmc-remedy",
@@ -24410,7 +24415,7 @@ function parseClarotySyslog(line: string): NormalizedLog | null {
   const protocol = /\bprotocol=([\w\/.\-]+)/i.exec(line)?.[1] ?? "";
   const severity = /\bseverity=(\w+)/i.exec(line)?.[1] ?? "";
   const sessionId = /\bsession_id=([\w.\-]+)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "claroty",
@@ -24437,7 +24442,7 @@ function parseDragosSyslog(line: string): NormalizedLog | null {
   const ip = /\bip=([\d.]+)/i.exec(line)?.[1] ?? "";
   const confidence = /\bconfidence=(\w+)/i.exec(line)?.[1] ?? "";
   const severity = /\bseverity=(\w+)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "dragos",
@@ -24519,7 +24524,7 @@ function parseTenableOTSyslog(line: string): NormalizedLog | null {
   const vendor = /\bvendor=(\w+)/i.exec(line)?.[1] ?? "";
   const model = /\bmodel=([\w.\-]+)/i.exec(line)?.[1] ?? "";
   const protocol = /\bprotocol=(\w+)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "tenable-ot",
@@ -24546,7 +24551,7 @@ function parseNozomiSyslog(line: string): NormalizedLog | null {
   const dstIp = /\bdst=([\d.]+)/i.exec(line)?.[1] ?? "";
   const funcCode = /\bfunction_code=([\w]+)/i.exec(line)?.[1] ?? "";
   const severity = /\bseverity=(\w+)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "nozomi",
@@ -36459,7 +36464,14 @@ function parseZeroTierJson(obj: any): NormalizedLog | null {
 //     "policy": "restrict-privileged-containers", "rule": "restrict-privileged",
 //     "action": "Blocked", "message": "Privileged containers not allowed" }
 function parseKyvernoJson(obj: any): NormalizedLog | null {
-  if (!obj?.policy && !obj?.kyverno_policy) return null;
+  // Kyverno is a KUBERNETES admission controller. `policy` plus a blocked/allowed
+  // action is the shape of every policy engine, DLP and CASB product — it claimed a
+  // Forcepoint DLP incident and a McAfee CASB share and rendered each as
+  // "[Kyverno] policy=… rule= action=". Require the Kubernetes context Kyverno
+  // always carries.
+  if (!obj?.kyverno_policy
+      && !(obj?.policy && (obj?.kind || obj?.apiVersion || obj?.namespace || obj?.resource
+                           || obj?.admissionRequest || obj?.kyverno))) return null;
   if (!obj?.action && !obj?.rule) return null;
   if (!/blocked|allowed|fail|pass/i.test(obj.action || "")) return null;
   const isBlocked = /blocked|deny|fail/i.test(obj.action || "");
@@ -37153,7 +37165,7 @@ function parseMSDefenderXDRJson(obj: any): NormalizedLog | null {
   const evFile = ev.find((e: any) => e?.fileName)?.fileName;
   if (!alertId || !title) return null;
   if (!/^da[0-9a-f]{10}/i.test(String(alertId)) && !/\b(?:ExecutionAlert|DefenderXDR|mdefender|T\d{4})\b/i.test(String(mitreTechniques) + String(category))) return null;
-  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info", informational: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info", informational: "info" };
   return {
     timestamp: obj.createdDateTime ? new Date(obj.createdDateTime) : new Date(),
     source: "mdefender-xdr",
@@ -37215,7 +37227,7 @@ function parseTrellixJson(obj: any): NormalizedLog | null {
   const rule = obj.rule ?? obj.ruleName ?? "";
   if (!threatName || !eventId) return null;
   if (!/^TRELLIX-/i.test(String(eventId)) && !/\b(?:McAfee|trellix|ePO|EPO_Agent)\b/i.test(String(obj.source ?? "") + String(rule))) return null;
-  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "trellix",
@@ -37491,7 +37503,7 @@ function parseClarotyJson(obj: any): NormalizedLog | null {
   const sessionId = obj.session_id ?? "";
   if (!alertType || !asset) return null;
   if (!zone && !protocol && !/\b(?:OT|ICS|SCADA|PLC)\b/i.test(String(zone) + String(obj.network ?? "") + String(obj.segment ?? ""))) return null;
-  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "claroty",
@@ -37523,7 +37535,7 @@ function parseDragosJson(obj: any): NormalizedLog | null {
   // happily claims any '{ip,type}' log (Auth0, generic Node JSON, …).
   if (!obj.activity_group && !indicatorType && !obj.detection_quad && !obj.icsAlert) return null;
   if (!asset && !ip) return null;
-  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "dragos",
@@ -37604,7 +37616,7 @@ function parseTenableOTJson(obj: any): NormalizedLog | null {
   if ((!asset && !ip) || (!cve && !protocol && !vendor)) return null;
   // Distinguish from generic Tenable.sc — OT-specific protocols or vendor
   if (!protocol && !vendor && !obj.protocol && !obj.vendor) return null;
-  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "tenable-ot",
@@ -48771,7 +48783,14 @@ function parseKubescape(obj: any): NormalizedLog | null {
   }
   // Bare (name, status) hits every test/build/job JSON. Require a
   // Kubescape-specific marker — controlID, score, ARMO IDs, or framework.
-  if (!obj?.controlID && !obj?.scoreFactor && !obj?.framework && !obj?.kubescape) return null;
+  // `framework` is generic COMPLIANCE vocabulary — Drata, Vanta and Secureframe all
+  // emit it — so it claimed a Drata SOC 2 control failure and rendered it as
+  // "Kubescape: [MEDIUM]  —  []". Key-frequency alone did not catch this: few
+  // parsers in this file read `framework`, but the wider world does. Require a
+  // Kubescape/ARMO or Kubernetes context alongside it.
+  if (!obj?.controlID && !obj?.scoreFactor && !obj?.kubescape
+      && !(obj?.framework && (obj?.resourceID || obj?.apiVersion || obj?.kind
+                              || obj?.armoBuiltin !== undefined || obj?.k8sResources))) return null;
   if (!obj?.severity && !obj?.status) return null;
   const controlId = String(obj.controlID ?? "");
   const name = String(obj.name ?? "");
@@ -81433,7 +81452,12 @@ function parseSysdigSecureCNAPPSyslog(line: string): NormalizedLog | null {
 function parseSysdigSecureCNAPPJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (obj.product !== "SysdigSecure" && obj.source !== "SysdigCNAPP" && !obj.sysdigCnappEvent && !obj.policyId && !obj.ruleName) return null;
+    // A bare `ruleName` or `policyId` is DLP/CASB/EPM vocabulary as much as CNAPP —
+    // it claimed a Microsoft Purview DLP block ({policyName:"PII Egress",
+    // ruleName:"SSN Pattern", action:"BlockAccess"}) and emitted just "SSN Pattern".
+    if (obj.product !== "SysdigSecure" && obj.source !== "SysdigCNAPP" && !obj.sysdigCnappEvent
+        && !((obj.policyId || obj.ruleName)
+             && (obj.sysdig || obj.containerId || obj.imageName || obj.clusterName || obj.agentId))) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
       source: "Sysdig Secure CNAPP",
