@@ -3,6 +3,40 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.779.0] - 2026-08-03
+
+### The JSON dispatch short-circuit made 800 parsers dead code — fixed, on the third attempt
+
+`parseJSON` runs hundreds of vendor-specific branches and then ends in an **unconditional generic fallback** that returns a value for any valid JSON. So dispatch step 1 short-circuited every `{`-leading line — and 800 parsers dispatched further down `parseLogLineInternal` take a string and `JSON.parse` it internally, making **all 800 dead code for the only input shape they can ever receive**.
+
+Only a *generic* result may now be displaced. A specific vendor branch still returns immediately, exactly as before; a bare fallback is held and the rest of the chain gets its turn, with the generic result used at the end if nothing more specific claims the line.
+
+**It took three attempts, and the first two were right to be rejected.**
+
+1. **Rerouting alone made all five test records worse.** The cause was not that the shadowed parsers are bad — it was that *text* parsers, whose gates are vendor-name substrings that a vendor's own JSON satisfies just as well as its syslog, intercepted the JSON ahead of the `*Json` parser written for it. Fixed by `_isJsonDoc` across 1,936 parsers.
+2. **With that guard, four of five improved but one mis-attributed** — gates resting on a widely-read key became reachable. Fixed by measuring gate distinctiveness as cross-parser key frequency, now a ratchet.
+
+**With both in place, the evidence base was widened from 5 records to 15**, spanning the shadowed families — CyberArk PTA, Centrify Privilege, Akeyless, HashiCorp Boundary, Digital Shadows, AWS KMS, IAM Access Analyzer, AppOmni, Adaptive Shield, Orca, Nozomi, Armis, AWS API Gateway, Beyond Identity, Azure PIM:
+
+```
+before   pam-cyberark-pta  → json                      cat=application
+after    pam-cyberark-pta  → parseCyberArkPTAJson      cat=security
+before   vault-akeyless    → json                      cat=application
+after    vault-akeyless    → parseAkeylessVaultJson    cat=security
+
+                            vendor-claimed: 5/15  →  15/15
+```
+
+Ten of the fifteen previously reached only the generic normalizer; all fifteen now reach their own parser with the message preserved and the correct category. Corpus routing is **byte-identical** over 2,767 lines, the 8,332-input adversarial battery is clean, the distinctiveness ratchet stays at zero, and throughput is unchanged — the cost falls only on unrecognised JSON. Coverage **2,379 → 2,389**, floor raised.
+
+The fifteen records are **corpus fixtures**, not a scratch probe, so reverting this degrades them rather than silently un-fixing the class — verified: 10 of the 15 fail with the reroute removed.
+
+### One interaction the reroute exposed — caught by an existing invariant
+
+The text chain's 3-gram prefilter had no `\u`-escape guard. That was *correct* while the chain only saw text: a text gate matches the same raw bytes the index is built from, so both fail alike on an escaped form. But a JSON document's `*Json` gates read the **parsed object**, where `"eventName"` is present though the raw-text index never saw it — and a prefilter that skips a parser which *would* have matched is the one unsound thing it can do. The `\u`-escape invariant failed within the same run that landed the reroute. The guarded index is now used for JSON documents and the cheap unguarded one for text; two invariants that pinned the older rule were updated to the refined one.
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **1,958 passed / 0 failed** · parser-universe 36/36 · parser-corpus **2,782/0** · parser-completeness 195/195 · health, affinity, microsoft-parsers, redos, count-consistency green. Source invariant **#693**; new corpus fixture set `shadowed_json_parsers.json`.
+
 ## [2.778.0] - 2026-08-03
 
 ### Measuring gate distinctiveness instead of judging it by eye
