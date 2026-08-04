@@ -10848,6 +10848,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…probed on the isolated interactive pool, so saturation can't fake an outage");
 }
 
+// ── 697. The live-verification suite is one command, self-cleaning, honest ───
+{
+  console.log("\n[697] verify:live chains the value paths, preflights the server, and fails loud");
+  // The unit/gate/smoke suites prove pieces in isolation with no live server.
+  // verify-live is the complementary "does the product actually work, right now,
+  // on this box" gate: it drives ingest→alert→offense, ingest→search, and the
+  // reported-broken UI flows against a running server. It must exist and be
+  // wired to npm so it is discoverable and runnable the same way as the others.
+  const pkg = JSON.parse(read("package.json"));
+  for (const s of ["verify:e2e", "verify:search", "verify:ui", "verify:ui-sweep", "verify:live"]) {
+    ok(!!pkg.scripts?.[s], `package.json exposes the ${s} script`);
+  }
+  const vl = read("tools/verify-live.mjs");
+  // Preflight: a dead server must fail with one clear message, not three
+  // confusing per-child auth errors — the failure mode observed before this.
+  ok(/\/api\/health/.test(vl) && /Server not reachable/.test(vl),
+    "verify-live preflights /api/health and says the server is down rather than letting each child mis-fail on login");
+  ok(/process\.exit\(allGreen \? 0 : 1\)/.test(vl),
+    "…and the runner's exit code reflects whether every live check passed (CI-usable)");
+  // Every step it runs must be a self-cleaning tool — the tenant-leak lesson.
+  // ui-flow-tests must wait for the Cases 'New Case' button to actually render
+  // rather than betting on a fixed delay, which flaked under load.
+  const uf = read("tools/ui-flow-tests.mjs");
+  ok(/newCaseBtn\.waitFor\(\{ state: "visible"/.test(uf),
+    "ui-flow-tests waits for the Cases create button to render (no fixed-delay race)");
+}
+
 // ── 675. Web proxies must keep the request AND the verdict ──────────────────
 {
   const lp = stripComments(read("server/logParsers.ts"));
@@ -11464,7 +11491,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block dispatching a real alert across seven channel types");
 }
 
-// ── 691. Gate distinctiveness is measured, not judged by eye ────────────────
+// ── 697. Gate distinctiveness is measured, not judged by eye ────────────────
 {
   const lp = stripComments(read("server/logParsers.ts"));
   const raw = read("server/logParsers.ts");
@@ -11500,7 +11527,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and a ratchet in parser-universe recomputes the measure from the file, so the class cannot regrow");
 }
 
-// ── 693. The JSON short-circuit no longer makes 800 parsers dead code ───────
+// ── 699. The JSON short-circuit no longer makes 800 parsers dead code ───────
 {
   const lp = stripComments(read("server/logParsers.ts"));
   const raw = read("server/logParsers.ts");
@@ -11687,6 +11714,31 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // A fabricated community network size shown when the API returned nothing.
   ok(!/globalInstallations \?\? 47293/.test(ci),
     "community-intel UI: the invented '47,293 installations worldwide' fallback is gone");
+}
+
+// ── 698. A log source that NEVER worked must be as visible as one that stopped ─
+{
+  const mon = stripComments(read("server/sourceHealthMonitor.ts"));
+  // `last_event_at` is NULL until the first event ever arrives, so requiring
+  // IS NOT NULL made a source that was never successfully onboarded permanently
+  // invisible to the monitor whose whole job is catching a dark source.
+  ok(!/isNotNull\(logIngestionSources\.lastEventAt\)/.test(mon)
+     && /source\.lastEventAt \?\? source\.createdAt/.test(mon),
+    "sourceHealthMonitor: a source that has never delivered an event is still monitored, clocked from created_at");
+  ok(/Log Source Never Reported: \$\{source\.name\}/.test(mon),
+    "…under its own alert title, so the title-keyed cross-node dedup cannot conflate it with DEAD");
+  ok(/newStatus = silentForMs >= DEAD_THRESHOLD_MS \? "never" : null/.test(mon)
+     && /if \(newStatus === null\) continue/.test(mon),
+    "…with an onboarding grace period, and 'no opinion yet' neither alerting nor counting as recovery");
+  // The opposite failure: paging about sources the operator deliberately paused.
+  ok(/IS DISTINCT FROM 'paused'/.test(mon) && !/ne\(logIngestionSources\.status, ["\']paused["\']\)/.test(mon),
+    "sourceHealthMonitor: an operator-paused source stops paging — via IS DISTINCT FROM, so a null status stays monitored");
+  ok(/statusMutation\.mutate\(\{ id: source\.id, status: 'paused' \}\)/.test(read("client/src/pages/log-sources.tsx")),
+    "…and that Pause button really exists, which is what made the noise reachable");
+  ok(/wsManager\.broadcastToTenant\(source\.tenantId, "alert_created", \{ title: alertTitle, severity \}\)/.test(mon),
+    "…with the dashboard toast reusing the alert's own title instead of rebuilding it");
+  ok(/it was invisible to the monitor before the fix/.test(read("tests/source-health-never-reported.test.ts")),
+    "…and a behavioural block running the real check over six source states");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

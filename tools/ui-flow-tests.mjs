@@ -72,9 +72,13 @@ if (offs.length > 0) {
 
 // ── Flow 3: Cases — create → verify → delete ─────────────────────────────────
 await page.goto(`${BASE}/cases`, { waitUntil: "domcontentloaded" });
-await page.waitForTimeout(4000);
 const newCaseBtn = page.getByRole("button", { name: /New Case|Create Case/ }).first();
-ok("cases: create button present", await newCaseBtn.count() > 0);
+// Wait for the button to actually render rather than betting on a fixed delay —
+// under load the page can take >4s to hydrate, which flaked this check before.
+let btnPresent = true;
+try { await newCaseBtn.waitFor({ state: "visible", timeout: 15000 }); }
+catch { btnPresent = false; }
+ok("cases: create button present", btnPresent);
 await newCaseBtn.click();
 await page.waitForTimeout(800);
 const cd = page.locator('[role="dialog"]');
