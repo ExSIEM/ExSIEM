@@ -9912,6 +9912,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/index\("idx_security_events_created_id"\)\.on\(table\.createdAt, table\.id\)/.test(sch),
     "…and the (created_at, id) index is in the schema too, not only in migrations/*.sql");
 
+  // Source shape is not behaviour. These invariants and the ones above all pass
+  // against a server where the singleton is present but never started, so the
+  // wiring is ALSO driven live: boot the server, call the routes, tamper in the
+  // database, and wait for the unprompted seal.
+  ok(/tests\/audit-seal-live-wiring\.test\.ts/.test(read(".github/workflows/ci.yml")),
+    "ci.yml: the live-wiring gate runs, so the sealer is proven to actually run rather than merely be referenced");
+
   ok(/_stagger\(\(\) => startAuditSealer\(\)\)/.test(i) && /stopAuditSealer/.test(i),
     "index.ts: the sealer is a leader-gated singleton and stops on demotion (no overlapping checkpoint ranges)");
   ok(/app\.get\("\/api\/admin\/audit\/verify", apiLimiter, isAuthenticated, requireAdmin/.test(r),
