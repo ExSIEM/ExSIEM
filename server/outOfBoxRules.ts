@@ -509,7 +509,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Abnormal DNS patterns suggesting DNS tunneling for data exfiltration or C2",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dns.{0,2}(tunnel|exfil|covert)|iodine|dnscat|dns2tcp|\\bqtype[= ]*(TXT|NULL)\\b|query:\\s*[a-z0-9+/=_-]{30,}\\.|IN\\s+(TXT|NULL)\\s)" },
+      { field: "message", operator: "regex", value: "(?i)(dns.{0,2}(tunnel|exfil|covert)|iodine|dnscat|dns2tcp|\\bqtype[= ]*(TXT|NULL)\\b|query:\\s*[a-z0-9+/=_-]{30,}\\.|IN\\s+(TXT|NULL)\\s|[a-zA-Z0-9+/=-]{30,}\\.[a-z0-9.-]{2,30}\\t|long.*subdomain.*dns|named.*query.*base64)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1471,7 +1471,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Directory traversal sequence detected in web request",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\.\\./\\.\\./|\\.\\.\\\\\\.\\.|%2e%2e%2f|%2e%2e/|\\.\\.%2f|%252e%252e|\\.\\.%5c|/etc/(passwd|shadow)|\\bwin\\.ini\\b|boot\\.ini)" },
+      { field: "message", operator: "regex", value: "(?i)(\\.\\./\\.\\./|\\.\\.\\\\\\.\\.|%2e%2e%2f|%2e%2e/|\\.\\.%2[Ff]|%252e%252e|\\.\\.%5[Cc]|/etc/(passwd|shadow)|\\bwin\\.ini\\b|boot\\.ini|directory.*traversal|path.*traversal|dotdot.*path|\\.\\.%252f)" },
     ],
     ruleLogic: { threshold: 5, timeWindowSeconds: 60 },
     timeWindowMinutes: 2,
@@ -1503,7 +1503,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Repeated MFA push/OTP failures suggesting MFA fatigue bombing or bypass attempt",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mfa.*denied|push.*rejected|otp.*failed|mfa.*timeout|authenticator.*rejected|duo.*denied)" },
+      { field: "message", operator: "regex", value: "(?i)(mfa.*denied|push.*rejected|otp.*failed|mfa.*timeout|authenticator.*rejected|duo.*denied|resultType\\D{0,4}(500121|50074|50076|50158)\\b|strong.?authentication.*(denied|required)|user.declined.*(mfa|verification)|FAILURE.*MFA|mfa.*(challenge|verification).*(fail|deny|denied))" },
     ],
     ruleLogic: { threshold: 5, groupBy: "userId" },
     timeWindowMinutes: 15,
@@ -1721,22 +1721,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "AWS IAM Admin Policy Attached",
     mitreTactics: ["TA0004"],
     mitreTechniqueIds: ["T1098.003"],
-  },
-  {
-    name: "AWS Security Group Opened to Internet",
-    description: "Detects when AWS security groups are modified to allow unrestricted inbound access (0.0.0.0/0 or ::/0).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "source", operator: "contains", value: "amazonaws.com" },
-      { field: "message", operator: "regex", value: "(?i)(AuthorizeSecurityGroupIngress|AuthorizeSecurityGroupEgress).*(0\\.0\\.0\\.0/0|::/0)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "AWS Security Group Opened to Internet",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.007"],
   },
   {
     name: "AWS S3 Bucket Made Public",
@@ -2167,21 +2151,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
   },
 
   // ── Network Anomaly & Exfiltration Rules ──────────────────────────────────
-  {
-    name: "DNS Tunneling Detected",
-    description: "Detects potential DNS tunneling by identifying unusually long DNS queries, high-entropy subdomains, or excessive TXT record lookups.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dns.*query.*length.*[0-9]{3,}|TXT.*record.*query|dns.*[a-z0-9]{30,}\\.|iodine|dnscat|dns2tcp)" },
-    ],
-    ruleLogic: { threshold: 20, groupBy: "source_ip" },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "DNS Tunneling Activity Detected",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1048.003"],
-  },
   {
     name: "Tor Exit Node Communication",
     description: "Detects network connections to known Tor exit nodes, which are commonly used to anonymize attacker traffic.",
@@ -4995,21 +4964,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "GraphQL Introspection or Abuse Detected",
     mitreTactics: ["TA0043"],
     mitreTechniqueIds: ["T1595.002"],
-  },
-  {
-    name: "Path Traversal Attack",
-    description: "Detects directory path traversal attacks attempting to access files outside the web root.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\.\\.%2[Ff]|\\.\\.%5[Cc]|\\.\\./\\.\\./\\.\\.|%2e%2e%2f|path.*traversal|directory.*traversal|\\.\\.%252f|/etc/passwd.*uri)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Intrusion",
-    alertTitle: "Path Traversal Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
   },
   {
     name: "Insecure Deserialization Exploitation",
@@ -12055,21 +12009,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
 
   // ── Cloud Security Posture ─────────────────────────────────────────────────
   {
-    name: "Cloud Security Group Overly Permissive Inbound",
-    description: "Detects cloud security groups allowing inbound access from 0.0.0.0/0 on sensitive ports.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(security.*group.*0\\.0\\.0\\.0.*22|security.*group.*0\\.0\\.0\\.0.*3389|AWS.*SG.*any.*source.*SSH|Azure.*NSG.*any.*inbound.*RDP|cloud.*SG.*overpermissive.*inbound)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Policy Violation",
-    alertTitle: "Cloud Security Group Allows Internet Access on Sensitive Port",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "Cloud Resource Deployed in Unauthorized Region",
     description: "Detects cloud resources deployed in regions that violate data residency policies.",
     ruleType: "pattern_match",
@@ -13614,21 +13553,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
   },
 
   // ── Advanced Authentication Attacks ──────────────────────────────────────
-  {
-    name: "MFA Fatigue Attack (Push Bombing)",
-    description: "Detects MFA push notification bombing attacks used to fatigue users into approving.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(MFA.*push.*bombing|MFA.*fatigue.*attack|push.*notification.*reject.*multiple|Duo.*push.*repeated.*deny|MFA.*bomb.*push.*excessive)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "user" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "MFA Push Bombing Fatigue Attack Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1621"],
-  },
   {
     name: "OTP/TOTP Brute Force Attempt",
     description: "Detects brute forcing of time-based one-time password codes.",
@@ -21407,7 +21331,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects Midnight Blizzard (NOBELIUM/APT29) credential spray and OAuth abuse patterns.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(midnight.*blizzard.*detect|nobelium.*credential.*spray|APT29.*OAuth.*abuse|midnight.*blizzard.*Teams.*phish|nobelium.*MFA.*bypass|midnight.*blizzard.*OAuth.*token|add.*service.*principal.*credential|consent.*to.*application|resultType.{0,8}500121)" },
+      { field: "message", operator: "regex", value: "(?i)(midnight.*blizzard.*detect|nobelium.*credential.*spray|APT29.*OAuth.*abuse|midnight.*blizzard.*Teams.*phish|nobelium.*MFA.*bypass|midnight.*blizzard.*OAuth.*token|add.*service.*principal.*credential|consent.*to.*application)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -25633,21 +25557,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
 
   // ── Batch 87: DNS Advanced Threats ───────────────────────────────────────────
   {
-    name: "DNS Tunneling Detected",
-    description: "Detects DNS tunneling used for C2 or data exfiltration",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dns.*tunnel|dnscat|iodine.*dns|dns.*c2|dns.*exfil|dns.*covert.*channel|dns.*query.*unusually.*long|txt.*record.*base64.*large|dns.*high.*query.*rate.*single.*domain|long.*subdomain.*query)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Command and Control",
-    alertTitle: "DNS Tunneling Activity Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071.004"],
-  },
-  {
     name: "DNS Fast-Flux Infrastructure",
     description: "Detects fast-flux DNS patterns associated with botnet C2",
     ruleType: "pattern_match",
@@ -26246,7 +26155,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects TTPs of Scattered Spider social engineering-focused group",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(scattered.*spider|UNC3944|sim.*swap.*social.*engineer|mfa.*fatigue.*attack|okta.*cross.*tenant.*impersonat|help.*desk.*vishing|identity.*provider.*pivot|scattered.*spider.*TTP|oktapus|resultType.*500121|help.*desk.*reset.*sim.*swap|Okta.*MFA.*bypass.*social|Azure.*AD.*MFA.*help.*desk.*bypass|strong.*authentication.*denied|UNC3944.*activity|octo.*tempest.*TTP|sim.*swap.*corporate|help.*desk.*MFA.*social.*engineer|vishing.*IT.*support.*MFA.*reset)" },
+      { field: "message", operator: "regex", value: "(?i)(scattered.*spider|UNC3944|sim.*swap.*social.*engineer|mfa.*fatigue.*attack|okta.*cross.*tenant.*impersonat|help.*desk.*vishing|identity.*provider.*pivot|scattered.*spider.*TTP|oktapus|help.*desk.*reset.*sim.*swap|Okta.*MFA.*bypass.*social|Azure.*AD.*MFA.*help.*desk.*bypass|UNC3944.*activity|octo.*tempest.*TTP|sim.*swap.*corporate|help.*desk.*MFA.*social.*engineer|vishing.*IT.*support.*MFA.*reset)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -26623,21 +26532,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "AWS IAM Access Key Created",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1098.001"],
-  },
-  {
-    name: "AWS Security Group Modified to Allow Inbound",
-    description: "Detects AWS security group rules opened to allow unrestricted inbound traffic.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AuthorizeSecurityGroupIngress|security.*group.*ingress.*allow|cidrIp.*0\\.0\\.0\\.0.*toPort|SecurityGroupIngress.*0\\.0\\.0\\.0|aws.*security.*group.*0\\.0\\.0\\.0)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Configuration Change",
-    alertTitle: "AWS Security Group Opened to Internet",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1562.007"],
   },
   {
     name: "Azure AD Risky Sign-In",
@@ -27853,21 +27747,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTechniqueIds: ["T1573"],
   },
   {
-    name: "DNS Tunneling or Exfiltration Detected",
-    description: "Detects DNS tunneling via unusually long subdomains or high-volume TXT queries.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)([a-zA-Z0-9+\\/=\\-]{30,}\\.[a-z0-9\\.\\-]{2,30}\\t|IN TXT.*exfil|dns.*exfiltration|dns.*tunnel|long.*subdomain.*dns|named.*query.*base64.*dns)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "DNS Tunneling or Data Exfiltration",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1071.004"],
-  },
-  {
     name: "Anonymous FTP Login Detected",
     description: "Detects anonymous FTP logins which expose data to unauthenticated users.",
     ruleType: "pattern_match",
@@ -28021,21 +27900,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
   },
 
   // ── Batch 127 – Web App Attacks & Database ────────────────────────────────
-  {
-    name: "Directory Traversal Attack Detected",
-    description: "Detects directory/path traversal attempts in web application requests.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\/\\.\\.\\/\\.\\.\\/|directory.*traversal|path.*traversal|\\.\\.\\/etc\\/passwd|%2e%2e%2f|%252e%252e|dotdot.*path)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Web Attack",
-    alertTitle: "Directory Traversal Attack",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
   {
     name: "XXE Injection Attempt Detected",
     description: "Detects XML External Entity injection attempts in web application requests.",
@@ -28567,6 +28431,27 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   "Volt Typhoon China Nexus Living-Off-the-Land": "Volt Typhoon Living-Off-the-Land Activity",
   "Scattered Spider / UNC3944 Social Engineering": "Scattered Spider / UNC3944 Tactics",
   "Scattered Spider Social Engineering Pattern": "Scattered Spider / UNC3944 Tactics",
+
+  // Conclusion-shaped: hunted for "MFA push bombing" / "MFA fatigue attack",
+  // phrases no identity provider emits. The two rules that count the real wire
+  // evidence — repeated DENIALS (5/user/15min) and repeated PROMPTS SENT
+  // (8/user/10min) — are kept separate on purpose: they are different evidence
+  // with different thresholds, not two spellings of one detection.
+  "MFA Fatigue Attack (Push Bombing)": "MFA Fatigue Attack Detected",
+  "DNS Tunneling Detected": "DNS Tunneling Indicator",
+  "DNS Tunneling or Exfiltration Detected": "DNS Tunneling Indicator",
+  "Directory Traversal Attack Detected": "Path Traversal Attack",
+
+  // Six rules fired on one "security group opened to 0.0.0.0/0" event. The
+  // survivor is the best-built of them: two ANDed conditions, cloud-agnostic
+  // (it catches an Azure NSG "any source" rule the AWS-specific ones miss), and
+  // it covers the `any source` / `allow all` phrasings as well as the literal
+  // 0.0.0.0/0. Retiring "…Modified to Allow Inbound" also removes a false
+  // positive outright: it matched AuthorizeSecurityGroupIngress alone, so a
+  // routine grant of 443 to 10.0.0.0/8 raised a HIGH alert.
+  "Cloud Security Group Overly Permissive Inbound": "Security Group Rule Allows All Traffic",
+  "AWS Security Group Opened to Internet": "Security Group Rule Allows All Traffic",
+  "AWS Security Group Modified to Allow Inbound": "Security Group Rule Allows All Traffic",
 };
 
 /**

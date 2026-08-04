@@ -1,0 +1,22 @@
+[
+  {
+    "label": "aws-secretsmanager-get",
+    "line": "{\"eventVersion\": \"1.09\", \"eventSource\": \"secretsmanager.amazonaws.com\", \"eventName\": \"GetSecretValue\", \"eventTime\": \"2026-08-03T10:00:00Z\", \"awsRegion\": \"us-east-1\", \"sourceIPAddress\": \"203.0.113.9\", \"userIdentity\": {\"type\": \"IAMUser\", \"arn\": \"arn:aws:iam::111:user/mallory\", \"userName\": \"mallory\"}, \"requestParameters\": {\"secretId\": \"arn:aws:secretsmanager:us-east-1:111:secret:prod/db/root\", \"versionStage\": \"AWSCURRENT\"}, \"recipientAccountId\": \"111\"}"
+  },
+  {
+    "label": "doppler-secret-read",
+    "line": "{\"doppler_event\": \"secret.read\", \"project\": \"payments\", \"config\": \"prd\", \"secretName\": \"STRIPE_SECRET_KEY\", \"actor\": \"mallory@corp.com\", \"workplace\": \"acme\", \"ip\": \"203.0.113.9\", \"timestamp\": \"2026-08-03T10:00:00Z\", \"message\": \"Production secret read by a non-deploy principal\"}"
+  },
+  {
+    "label": "mvision-casb-share",
+    "line": "{\"mvision_casb_event\": \"AnomalousShare\", \"service\": \"Box\", \"policy\": \"External Sharing\", \"actor\": \"mallory@corp.com\", \"target\": \"outside@evil.test\", \"fileName\": \"Q3-Forecast.xlsx\", \"action\": \"blocked\", \"severity\": \"high\", \"src_ip\": \"203.0.113.9\", \"timestamp\": \"2026-08-03T10:00:00Z\", \"mvision_casb\": true, \"casb_policy\": \"External Sharing\", \"cloud_app\": \"Box\"}"
+  },
+  {
+    "label": "dragos-ot-threat",
+    "line": "{\"dragos_event\": \"notification\", \"detection_quad\": \"threat_behavior\", \"asset\": \"PLC-Line-3\", \"asset_type\": \"PLC\", \"protocol\": \"ethernet/ip\", \"severity\": \"critical\", \"threat_activity_group\": \"CHERNOVITE\", \"src_ip\": \"10.30.1.5\", \"dst_ip\": \"10.30.4.11\", \"timestamp\": \"2026-08-03T10:00:00Z\", \"message\": \"PIPEDREAM-consistent command sequence observed\"}"
+  },
+  {
+    "label": "drata-control-fail",
+    "line": "{\"drata_event\": \"ControlFailed\", \"controlId\": \"SOC2-CC6.1\", \"controlName\": \"Logical access provisioning\", \"framework\": \"SOC 2\", \"owner\": \"secops@corp.com\", \"severity\": \"medium\", \"timestamp\": \"2026-08-03T10:00:00Z\", \"message\": \"Access review overdue by 34 days\"}"
+  }
+]

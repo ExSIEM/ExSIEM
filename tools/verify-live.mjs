@@ -30,7 +30,12 @@ const STEPS = [
 
 function run(script) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [join(HERE, script)], {
+    // Load .env into each child the same way the server does. The DB-authoritative
+    // checks and the leak-free cleanup both read DATABASE_URL, and neither npm nor
+    // node loads .env on its own — without this, `node tools/verify-live.mjs` run
+    // directly leaves the children without DATABASE_URL, turning their DB checks
+    // into false failures and silently skipping cleanup (leaking the probe rows).
+    const child = spawn(process.execPath, ["--env-file-if-exists=.env", join(HERE, script)], {
       stdio: ["ignore", "inherit", "inherit"],
       env: process.env,
     });

@@ -23,6 +23,16 @@ const PASSWORD = process.env.EXSIEM_UI_PASSWORD ?? "VerifySweep123!";
 const MARKER = `exsiemprobe${Date.now().toString(36)}${Math.floor((Date.now() * 7) % 1e6)}`;
 const TAG = `e2e-search-${Date.now()}`;
 
+// DATABASE_URL is not optional: the persistence check is DB-authoritative and the
+// cleanup deletes the marked security_logs rows. Without it the persist step
+// reports a false "not in DB" AND the ingested rows leak. Fail loud rather than
+// silently degrade. Run via `npm run verify:search` (which loads .env) or export
+// DATABASE_URL first.
+if (!process.env.DATABASE_URL) {
+  console.error("✗ DATABASE_URL is not set. This check is DB-authoritative and cleans up after itself; refusing to run without it (run `npm run verify:search`, which loads .env).");
+  process.exit(2);
+}
+
 let cookie = "";
 async function api(path, { method = "GET", body, key } = {}) {
   const headers = {};
@@ -68,14 +78,18 @@ if (process.env.DATABASE_URL) {
   const c = new Client({ connectionString: process.env.DATABASE_URL });
   await c.connect();
   try {
-    for (let i = 0; i < 10 && !persisted; i++) {
+    // Poll for ~30s, matching the search window below rather than being stricter
+    // than it: a single low-priority event is written to security_logs on the
+    // batch writer's cadence, and a 10s ceiling intermittently expired before the
+    // row landed — reporting a "lost write" that the search step then found.
+    for (let i = 0; i < 30 && !persisted; i++) {
       await sleep(1000);
       const r = await c.query("SELECT 1 FROM security_logs WHERE message LIKE $1 LIMIT 1", [`%${MARKER}%`]);
       persisted = r.rows.length > 0;
     }
   } finally { await c.end(); }
 }
-ok("event persisted to security_logs", persisted, persisted ? "" : "not in DB after 10s");
+ok("event persisted to security_logs", persisted, persisted ? "" : "not in DB after 30s");
 
 // 4. Find it through the analyst search API (what the log-search UI posts to).
 let found = null;

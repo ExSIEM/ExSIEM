@@ -3,6 +3,67 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.785.0] - 2026-08-04
+
+### unblock-ip told analysts a block was lifted while the firewall kept dropping the traffic — and the verify suite couldn't actually check anything
+
+Two findings this round, both from running the live-verification suite shipped in 2.781.0 against a real production build — which is exactly what that suite is for.
+
+**Product honesty bug — `POST /api/soc/response/unblock-ip`.** `block-ip` was hardened this session to install a real perimeter rule (`dispatchContainment` → `dispatchFirewallBlock`: PAN-OS DAG register / FortiGate address-group add / OPNsense alias) and report an honest `enforced`/`502`. Its twin `unblock-ip` did the **opposite asymmetrically**: it flipped the local `ioc_entries` row to inactive and returned `{success:true, ip, unblockedAt:<now>}` — a field name asserting the block was lifted — while **never removing the firewall rule `block-ip` installed**. A now-benign or misattributed address stayed blackholed at the edge while the analyst was told it was cleared: the same false-assurance class as the containment bugs already fixed, in reverse. `unblock-ip` now calls `dispatchFirewallBlock(tenantId, ip, { unblock: true })` — which unregisters/removes the rule on each connector **with read-back verification** — deactivates the indicator either way, and returns `enforced`/`502` with the real outcome. Verified live: with no firewall connector configured it now returns **HTTP 502** `{success:false, enforced:false, detail:"no network-firewall connector configured for this tenant", indicatorDeactivated:true}` instead of a fake success.
+
+**The verify suite was inert when run as documented.** The DB-authoritative tools (`e2e-ingest-to-detection`, `e2e-search-investigation`) read `DATABASE_URL`, but **neither npm nor node loads `.env`** — only the server's `start`/`dev` scripts do. Run exactly as the 2.781.0 docs said (`npm run verify:live`, no manual export), `DATABASE_URL` was unset, so the offense/persistence checks became **false failures** and the cleanup **silently no-opped — leaking the probe rows** (the very tenant-leak class the suite exists to prevent). Fixes:
+- Every `verify:*` script and `verify-live`'s child spawns now load `.env` via `--env-file-if-exists=.env`, exactly as the server does. Run as documented, the full suite is now green: **7/7, 6/6, 12/12**.
+- `e2e` and `search` **fail loud** (exit 2, clear message) when `DATABASE_URL` is genuinely absent, rather than degrading into false failures and leaked rows.
+- The `e2e` correlation check is now **gated to the run's start time** — an ungated match on a *prior* run's failed-login alert produced a false "alert ✅ / offense ❌" split that read like a promotion regression when the truth was that no alert had fired. (The ungrouped `threshold:1` rule's 5-minute global cooldown is correct storm control; the tool's own back-to-back re-runs, not the product, were the earlier flake.)
+- Widened the offense poll to ~150s (the stitch engine's cycle is 60s, so worst-case alignment exceeded the old 90s) and the persistence poll to match the search window.
+
+Gate invariant **#697** extended (unblock-ip covered near the block-ip/isolate-host invariants); gate **2057/0**; tsc clean; smoke **13820/0**; `npm run verify:live` **25/25** against a production build.
+
+## [2.784.0] - 2026-08-03
+
+### A CRITICAL alert carried a level nothing could rank
+
+Only `error`/`warn`/`info`/`debug` are legal levels. **Fifteen** severity maps contained `critical: "critical"`, so the *highest-severity* record each of those sources emits — the CRITICAL alerts specifically, not the routine ones — was stored with a level nothing downstream can rank, filter or alert on.
+
+It was found by writing a realistic **Dragos OT threat-alert** fixture for a previously-unexercised parser: the universe suite's "every claimed result is a legal event" check failed on it immediately. That is the whole argument for raising coverage with *real* records rather than guard-derived ones.
+
+### Three more live mis-attributions, from the same batch
+
+A batch of 18 realistic records for unexercised security parsers found three more, all the shape this session keeps hitting — a generic key in a gate:
+
+- A **Forcepoint DLP** incident and a **McAfee MVISION CASB** share were both claimed by `parseKyvernoJson` — a *Kubernetes admission controller* — on a bare `policy` plus a blocked/allowed action, the shape of every policy engine, DLP and CASB product. Each rendered as `[Kyverno] policy=… rule= action=`.
+- A **Drata SOC 2** control failure was claimed by `parseKubescape` on a bare `framework`, rendered as `Kubescape: [MEDIUM]  —  []`.
+- A **Microsoft Purview DLP** block was claimed by `parseSysdigSecureCNAPPJson` on a bare `ruleName`, emitting just `SSN Pattern`.
+
+Each now requires its own product context.
+
+**The Kubescape case records a real limit of the distinctiveness ratchet shipped last round.** `framework` is read by only 6 parsers in this file, so key frequency scored it as *distinctive* — but Drata, Vanta and Secureframe all emit it. **Rarity in this file is not distinctiveness in the world.** The ratchet catches the common case; realistic records for unexercised parsers catch this one. Both instruments are needed.
+
+### Coverage, and a caveat on the parser count
+
+Five of the eighteen records are now corpus fixtures — AWS Secrets Manager (via the real CloudTrail `eventSource`), Doppler, MVISION CASB, Dragos, Drata — taking coverage **2,389 → 2,392** with the floor raised. A sixth guard-derived synthetic fixture was replaced with a real Kyverno admission record: the **fourth** time this session a gate-derived fixture has encoded a bug as a contract and blocked its own fix.
+
+Also **measured and recorded, not actioned**: 234 parsers' entire entry gate consists of markers that (a) only that parser reads and (b) appear in no sample data anywhere in the repo. Some are legitimate and merely uncovered — `parseAWSSecretsManagerJson` gates on the real `secretsmanager.amazonaws.com`. Others read as synthesised: `kerberos_audit_extended`, `saml_audit_extended`, `oidc_token_audit`, `purviewDlpRule`, `product === "ForcepointDLPCloud"`, `simian_army`, `netflix_chaos`. A parser gated on a tag no product emits can only fire if a shipper adds it by hand. Separating the two classes needs per-vendor knowledge, and regating 234 parsers on a heuristic would be worse than leaving them — so it is documented as a caveat on the parser count rather than acted on.
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **2,046 passed / 0 failed** (on the merged tree) · parser-universe 36/36 · parser-corpus **2,787/0** · parser-completeness 195/195 · health, affinity, microsoft-parsers, redos, count-consistency green. Source invariant **#695**; new corpus fixture set `security_gap_batch2.json`.
+
+## [2.783.0] - 2026-08-04
+
+Case-management SLA audit. The "SLA Breached" metric was a function of UI browsing history.
+
+### Fixed
+
+- **Two byte-identical cases reported opposite SLA status, depending on whether an analyst had opened one of them** (`server/caseRoutes.ts`). `cases.sla_breached` is a cached derivation with no background sweeper, and it was flipped in exactly one place — `GET /api/cases/:id` — and **never cleared**. Measured against the live API on a running server: two cases created with the same past deadline and both then resolved came back `slaBreached=True` and `slaBreached=False` respectively, the only difference being that one had been fetched by id. Fixed with one shared predicate, `isSlaBreached(deadline, status, now)`, plus its SQL twin `SLA_BREACHED_SQL`, meaning **currently** in breach — resolving stops the clock — used by the list, the stats tile and the detail view alike.
+- **Extending an SLA deadline left the case permanently red** (`server/caseRoutes.ts`). The PATCH branch could only ever *set* the flag (`if (breached) slaBreached = true`, with no `else`), so pushing a deadline out — routine when a customer agrees more time, or when the deadline was entered wrong — left the stale flag latched. Measured: a case with a deadline **seven days in the future** still reported `slaBreached=True`. PATCH now assigns the predicate rather than latching it.
+- **The stats tile was wrong three different ways at once** (`server/caseRoutes.ts`). Its query OR-ed a bare `sla_breached = true` **with no status filter** against a live branch that had one. Across the three probe cases the tile read **2**: counting a resolved case and a case with a future deadline, and missing an identical resolved case that nobody had opened. It now uses the shared SQL predicate.
+- **An SLA breach left no durable record** (`server/caseRoutes.ts`). The `sla_breach` case-activity type has been declared in the schema all along and nothing ever wrote it, so once the live flag cleared (on resolution) the breach vanished entirely. Entering breach now writes an `sla_breach` timeline entry — including a breach that happened unobserved and is only discovered in the same request that resolves the case, which would otherwise erase it on the way out.
+
+### Tests
+
+- `tests/case-sla-breach-derivation.test.ts` (new, 62 assertions) seeds nine case states — including the stale-flag-on-resolved and extended-deadline rows that were the actual divergence — then **executes the real SQL predicate against them** and requires it to match `isSlaBreached()` row for row, so the tile and the list can never drift apart again. Reverting the behaviour (keeping the exports so the suite still asserts rather than erroring) fails 18 assertions, 9 of them behavioural.
+- Verified end to end on a running server before and after: all three views now agree, and every genuinely breached case carries its timeline entry. Positive control — a still-open case past its deadline reads breached from the list and the tile with no detail fetch at all.
+- Security-regression gate grown to **2,039 assertions, 0 failures** (entry 702).
+
 ## [2.781.0] - 2026-08-04
 
 ### Live verification is one command, self-cleaning, and honest about what it proves

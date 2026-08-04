@@ -9912,6 +9912,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/index\("idx_security_events_created_id"\)\.on\(table\.createdAt, table\.id\)/.test(sch),
     "…and the (created_at, id) index is in the schema too, not only in migrations/*.sql");
 
+  // Source shape is not behaviour. These invariants and the ones above all pass
+  // against a server where the singleton is present but never started, so the
+  // wiring is ALSO driven live: boot the server, call the routes, tamper in the
+  // database, and wait for the unprompted seal.
+  ok(/tests\/audit-seal-live-wiring\.test\.ts/.test(read(".github/workflows/ci.yml")),
+    "ci.yml: the live-wiring gate runs, so the sealer is proven to actually run rather than merely be referenced");
+
   ok(/_stagger\(\(\) => startAuditSealer\(\)\)/.test(i) && /stopAuditSealer/.test(i),
     "index.ts: the sealer is a leader-gated singleton and stops on demotion (no overlapping checkpoint ranges)");
   ok(/app\.get\("\/api\/admin\/audit\/verify", apiLimiter, isAuthenticated, requireAdmin/.test(r),
@@ -10860,6 +10867,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   for (const s of ["verify:e2e", "verify:search", "verify:ui", "verify:ui-sweep", "verify:live"]) {
     ok(!!pkg.scripts?.[s], `package.json exposes the ${s} script`);
   }
+  // The DB-authoritative tools read DATABASE_URL, but neither npm nor node loads
+  // .env on its own. Run as documented (`npm run verify:live`) the DB checks would
+  // silently become false failures AND the cleanup would no-op — leaking the probe
+  // rows. Every verify:* script must load .env exactly as the server's start does.
+  for (const s of ["verify:e2e", "verify:search", "verify:ui", "verify:ui-sweep", "verify:live"]) {
+    ok(/--env-file-if-exists=\.env/.test(pkg.scripts[s]),
+      `${s} loads .env so DATABASE_URL is present (else DB checks false-fail and cleanup leaks)`);
+  }
   const vl = read("tools/verify-live.mjs");
   // Preflight: a dead server must fail with one clear message, not three
   // confusing per-child auth errors — the failure mode observed before this.
@@ -10867,12 +10882,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "verify-live preflights /api/health and says the server is down rather than letting each child mis-fail on login");
   ok(/process\.exit\(allGreen \? 0 : 1\)/.test(vl),
     "…and the runner's exit code reflects whether every live check passed (CI-usable)");
+  ok(/--env-file-if-exists=\.env/.test(vl),
+    "…and it spawns its children with .env loaded, so `node tools/verify-live.mjs` works directly too");
   // Every step it runs must be a self-cleaning tool — the tenant-leak lesson.
   // ui-flow-tests must wait for the Cases 'New Case' button to actually render
   // rather than betting on a fixed delay, which flaked under load.
   const uf = read("tools/ui-flow-tests.mjs");
   ok(/newCaseBtn\.waitFor\(\{ state: "visible"/.test(uf),
     "ui-flow-tests waits for the Cases create button to render (no fixed-delay race)");
+  // The DB tools must refuse to run without DATABASE_URL rather than silently
+  // degrade into false failures + leaked rows.
+  const e2e = read("tools/e2e-ingest-to-detection.mjs");
+  const srch = read("tools/e2e-search-investigation.mjs");
+  ok(/if \(!process\.env\.DATABASE_URL\)/.test(e2e) && /if \(!process\.env\.DATABASE_URL\)/.test(srch),
+    "e2e + search fail loud when DATABASE_URL is unset (DB-authoritative + self-cleaning; no silent skip)");
+  // The alert check must be gated to THIS run — an ungated match on a prior run's
+  // failed-login alert produced a false "alert ✅ / offense ❌" split.
+  ok(/RUN_START_ISO/.test(e2e) && /new Date\(ts\)\.toISOString\(\) >= RUN_START_ISO/.test(e2e),
+    "e2e correlation check is gated to this run's start (no false pass on a stale alert)");
 }
 
 // ── 675. Web proxies must keep the request AND the verdict ──────────────────
@@ -11491,7 +11518,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block dispatching a real alert across seven channel types");
 }
 
-// ── 697. Gate distinctiveness is measured, not judged by eye ────────────────
+// ── 701. Gate distinctiveness is measured, not judged by eye ────────────────
 {
   const lp = stripComments(read("server/logParsers.ts"));
   const raw = read("server/logParsers.ts");
@@ -11667,6 +11694,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "socOperations /response/block-ip enforces, not just records an indicator");
   ok(/NOT ISOLATED —/.test(soc),
     "…and an unreachable effector says NOT ISOLATED rather than returning isolatedAt");
+  // unblock-ip was the asymmetric twin: block-ip installs a real perimeter rule
+  // (dispatchFirewallBlock), but unblock-ip only flipped the local IOC to inactive
+  // and returned {success:true, unblockedAt:<now>} — so the firewall kept dropping
+  // the address while the analyst was told it was cleared. It must LIFT the block.
+  ok(/dispatchFirewallBlock\(tenantId, ip, \{\s*unblock: true/.test(soc),
+    "socOperations /response/unblock-ip actually lifts the perimeter block, not just deactivates the IOC");
+  ok(!/success: true, ip, unblockedAt: new Date\(\)/.test(soc)
+     && /outcome\.effected \? 200 : 502/.test(soc),
+    "…and it reports the real outcome (enforced/502), never an unconditional success:true/unblockedAt:<now>");
 
   // Compliance scores are screenshotted for auditors; they were invented from
   // magic formulas over the open-offense count (ISO 27001 was a literal 92) and
@@ -11760,6 +11796,106 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with the dashboard toast reusing the alert's own title instead of rebuilding it");
   ok(/it was invisible to the monitor before the fix/.test(read("tests/source-health-never-reported.test.ts")),
     "…and a behavioural block running the real check over six source states");
+}
+
+// ── 700. A generic result code is not a threat-actor attribution ───────────
+{
+  // Azure AD resultType 500121 is "strong authentication required/denied" — the
+  // GENERIC code emitted whenever anyone denies or times out an MFA prompt. TWO
+  // nation-state attribution rules listed it as a bare indicator, so one ordinary
+  // MFA denial raised two CRITICALs naming two unrelated actors: a small business
+  // told that Russian APT29 AND Scattered Spider were in their network because
+  // someone tapped "Deny" on their phone.
+  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  ok(!/500121/.test(ob.slice(ob.indexOf('name: "Midnight Blizzard Russia-Nexus Credential Attack"'),
+       ob.indexOf("\n  },", ob.indexOf('name: "Midnight Blizzard Russia-Nexus Credential Attack"')))),
+    "outOfBoxRules: the Midnight Blizzard rule no longer attributes a generic MFA-denial code");
+  ok(!/500121/.test(ob.slice(ob.indexOf('name: "Scattered Spider / UNC3944 Tactics"'),
+       ob.indexOf("\n  },", ob.indexOf('name: "Scattered Spider / UNC3944 Tactics"')))),
+    "…nor does the Scattered Spider rule");
+  // …and the signal is not lost: it moves to the rule whose THRESHOLD makes it
+  // meaningful. Removing it from the actor rules alone would have left Azure MFA
+  // fatigue undetected, because the fatigue rules could only read prose
+  // ("mfa denied") and every cloud IdP reports a denial as a numeric code.
+  const mfa = ob.slice(ob.indexOf('name: "MFA Bypass or OTP Fatigue Attack"'),
+                       ob.indexOf("\n  },", ob.indexOf('name: "MFA Bypass or OTP Fatigue Attack"')));
+  ok(/500121/.test(mfa) && /50074/.test(mfa),
+    "…the IdP result codes move to the MFA-fatigue threshold rule, where volume makes them meaningful");
+  ok(/threshold: 5, groupBy: "userId"/.test(mfa),
+    "…which counts per user, so one denial is never an alert");
+
+  // Consolidations from this round. Retiring "…Modified to Allow Inbound" also
+  // removed a false positive: it matched AuthorizeSecurityGroupIngress alone, so
+  // a routine grant of 443 to 10.0.0.0/8 raised a HIGH.
+  for (const n of ["Cloud Security Group Overly Permissive Inbound", "AWS Security Group Opened to Internet",
+                   "AWS Security Group Modified to Allow Inbound", "DNS Tunneling Detected",
+                   "DNS Tunneling or Exfiltration Detected", "Directory Traversal Attack Detected",
+                   "MFA Fatigue Attack (Push Bombing)"]) {
+    ok(!ob.includes(`name: "${n}",`), `outOfBoxRules: duplicate "${n}" is no longer shipped`);
+    ok(read("server/outOfBoxRules.ts").includes(`"${n}":`),
+      `…and "${n}" is declared in RETIRED_RULE_NAMES`);
+  }
+
+  // `contains "22"` matched the digits ANYWHERE in a CloudTrail record — an
+  // account id like 122334455667 made a benign 443-to-10.0.0.0/8 grant raise a
+  // HIGH "SSH Port 22 Opened to Internet".
+  const cd = stripComments(read("server/cloudDetectionRules.ts"));
+  ok(/\(from\|to\)Port/.test(cd),
+    "cloudDetectionRules: the port-22 rule reads the port as a PORT, not as a substring");
+  // Substring, not regex: this fragment is nothing but backslashes and slashes.
+  ok(cd.includes("(0\\\\.0\\\\.0\\\\.0/0|::/0)"),
+    "…and requires the 'to the internet' its own name claims");
+}
+
+// ── 702. One definition of "SLA breached", shared by every reader and writer ─
+{
+  const cr = stripComments(read("server/caseRoutes.ts"));
+  // `cases.sla_breached` is a cache with no background sweeper. It was flipped in
+  // exactly one place — GET /api/cases/:id — and never cleared, so the metric
+  // depended on whether an analyst had opened the case.
+  ok(/export function isSlaBreached\(/.test(cr)
+     && /sla_deadline IS NOT NULL AND sla_deadline < NOW\(\) AND status NOT IN \('resolved', 'closed'\)/.test(cr),
+    "caseRoutes: one breach predicate, with a SQL twin so the stats tile cannot drift from the list");
+  ok(!/sla_breached = true\s*\n?\s*OR \(sla_deadline/.test(cr) && /AND \$\{SLA_BREACHED_SQL\}/.test(cr),
+    "…the tile no longer ORs a bare `sla_breached = true` that carried no status filter");
+  ok(/slaBreached: isSlaBreached\(r\.slaDeadline, r\.status, now\)/.test(cr)
+     && !/slaBreached: r\.slaBreached \|\|/.test(cr),
+    "…and the list reports the live predicate instead of OR-ing the stale cache");
+  ok(/updates\.slaBreached = isSlaBreached\(deadlineToCheck, statusToCheck\)/.test(cr),
+    "caseRoutes PATCH assigns the predicate, so extending a deadline clears the flag it could only ever set");
+  ok(/const wasBreached = isSlaBreached\(prev\.slaDeadline, prev\.status\)/.test(cr)
+     && /"sla_breach"/.test(cr),
+    "…and a breach is recorded durably in the case timeline, including one discovered as the case is resolved");
+  ok(/tile and list AGREE on/.test(read("tests/case-sla-breach-derivation.test.ts")),
+    "…with a behavioural block executing BOTH predicates over the same seeded rows");
+}
+
+// ── 694. A CRITICAL alert must carry a level the platform can rank ──────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // Only error/warn/info/debug are legal. Fifteen parsers mapped critical ->
+  // "critical", so the HIGHEST-severity record each of those sources emits was
+  // stored with a level nothing downstream can rank, filter or alert on.
+  const illegal = (read("server/logParsers.ts").match(/critical: "critical"/g) || []).length;
+  ok(illegal === 0,
+    `logParsers: no severity map emits the illegal level "critical" (${illegal} left)`);
+  ok(/"critical" is NOT one of the four legal levels/.test(raw),
+    "…with the reason recorded, so the mapping is not reintroduced");
+  ok(/Found by a new corpus fixture for a Dragos OT threat alert/.test(raw),
+    "…and how it was found: a realistic record for a previously-unexercised parser");
+  // The three gates whose over-broad markers claimed other products' records.
+  ok(/Kyverno is a KUBERNETES admission controller/.test(raw)
+     && /!\(obj\?\.policy && \(obj\?\.kind \|\| obj\?\.apiVersion \|\| obj\?\.namespace/.test(lp),
+    "logParsers kyverno: a bare `policy` no longer claims DLP and CASB incidents");
+  ok(/`framework` is generic COMPLIANCE vocabulary/.test(raw)
+     && /!\(obj\?\.framework && \(obj\?\.resourceID \|\| obj\?\.apiVersion/.test(lp),
+    "logParsers kubescape: a bare `framework` no longer claims a Drata SOC 2 control failure");
+  ok(/!\(\(obj\.policyId \|\| obj\.ruleName\)\s*\n?\s*&& \(obj\.sysdig \|\| obj\.containerId/.test(lp),
+    "logParsers sysdig-cnapp: a bare `ruleName` no longer claims a Purview DLP block");
+  // Key frequency alone could not have caught the Kubescape case.
+  ok(/Key-frequency alone did not catch this: few\s*\n\s*\/\/ parsers in this file read `framework`, but the wider world does/.test(raw),
+    "…and the limit of the frequency measure is recorded: rarity in THIS file is not distinctiveness in the world");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
