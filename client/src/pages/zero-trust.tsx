@@ -90,6 +90,14 @@ interface Assessment {
   gaps: Gap[];
   improvements: Improvement[];
   createdAt: string;
+  /**
+   * TRUE when no assessment has run yet and the server returned a placeholder
+   * (overallScore 0, maturity "initial") while it computes one in the background.
+   * The API has always sent this; nothing here read it, so a first load rendered
+   * a real-looking Zero Trust score of 0 — indistinguishable from an assessment
+   * that ran and genuinely scored zero.
+   */
+  pending?: boolean;
 }
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -365,13 +373,26 @@ export default function ZeroTrustPage() {
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               {/* Gauge */}
               <Card className="flex flex-col items-center justify-center py-4">
-                <ScoreGauge score={assessment.overallScore} />
-                <div className="mt-2 text-center px-4 pb-4">
-                  <div
-                    className={`inline-flex items-center px-3 py-1 rounded-full text-sm font-semibold ${maturity?.bgColor} ${maturity?.color}`}
-                  >
-                    {maturity?.label} Maturity
+                {assessment.pending ? (
+                  <div className="text-center px-6 py-10">
+                    <div className="text-3xl font-bold text-muted-foreground">—</div>
+                    <p className="text-sm font-medium mt-2">Assessment running</p>
+                    <p className="text-xs text-muted-foreground mt-1 max-w-[16rem]">
+                      No assessment has completed yet. This is not a score of zero —
+                      refresh in a moment for the first result.
+                    </p>
                   </div>
+                ) : (
+                  <ScoreGauge score={assessment.overallScore} />
+                )}
+                <div className="mt-2 text-center px-4 pb-4">
+                  {!assessment.pending && (
+                    <div
+                      className={`inline-flex items-center px-3 py-1 rounded-full text-sm font-semibold ${maturity?.bgColor} ${maturity?.color}`}
+                    >
+                      {maturity?.label} Maturity
+                    </div>
+                  )}
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-2 leading-relaxed">
                     {maturity?.description}
                   </p>

@@ -882,7 +882,15 @@ router.post("/iocs/quick-import", isAuthenticated, requireContentDev, enforceTen
           value: line,
           source: source || "quick-import",
           threatLevel: IOC_LEVELS.has(threatLevel) ? threatLevel : "medium",
-          confidence: 75,
+          // Was a hardcoded 75 on every pasted line. Nothing in this importer
+          // assesses an indicator, so 75 was a number the analyst never gave and
+          // the system never derived — yet it is what downstream scoring reads.
+          // Take it from the request when the analyst supplies one; otherwise
+          // leave it unset so the column default applies rather than a
+          // manufactured per-import figure.
+          ...(Number.isFinite(Number(req.body?.confidence))
+            ? { confidence: Math.max(0, Math.min(100, Number(req.body.confidence))) }
+            : {}),
           isActive: true,
           firstSeen: new Date(),
           lastSeen: new Date(),

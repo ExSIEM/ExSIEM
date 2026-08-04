@@ -1424,7 +1424,11 @@ async function autoGenerateArtifactsFromOffense(offense: any, tenantId: string, 
       value: ip,
       description: `Auto-extracted from offense: ${offense.title}`,
       source: "auto_extraction",
-      confidence: 70,
+      // Auto-extraction cannot ASSESS an indicator — it only found a string in
+      // free text. A fixed per-type score here (70 for IPs, etc.) was a verdict
+      // nobody made. Leave unset so the column default applies and downstream
+      // scoring is not fed a manufactured number.
+      
       isMalicious: offense.severity === "critical" || offense.severity === "high",
       metadata: { 
         offenseSeverity: offense.severity, 
@@ -1455,7 +1459,11 @@ async function autoGenerateArtifactsFromOffense(offense: any, tenantId: string, 
       value: domain,
       description: `Auto-extracted from offense: ${offense.title}`,
       source: "auto_extraction",
-      confidence: 60,
+      // Auto-extraction cannot ASSESS an indicator — it only found a string in
+      // free text. A fixed per-type score here (70 for IPs, etc.) was a verdict
+      // nobody made. Leave unset so the column default applies and downstream
+      // scoring is not fed a manufactured number.
+      
       isMalicious: offense.severity === "critical" || offense.severity === "high",
       metadata: { 
         offenseSeverity: offense.severity, 
@@ -1479,7 +1487,11 @@ async function autoGenerateArtifactsFromOffense(offense: any, tenantId: string, 
       value: hash,
       description: `Auto-extracted hash from offense: ${offense.title}`,
       source: "auto_extraction",
-      confidence: 80,
+      // Auto-extraction cannot ASSESS an indicator — it only found a string in
+      // free text. A fixed per-type score here (70 for IPs, etc.) was a verdict
+      // nobody made. Leave unset so the column default applies and downstream
+      // scoring is not fed a manufactured number.
+      
       isMalicious: offense.severity === "critical" || offense.severity === "high",
       metadata: { 
         offenseSeverity: offense.severity, 
@@ -1528,7 +1540,11 @@ async function autoGenerateArtifactsFromOffense(offense: any, tenantId: string, 
       value: url,
       description: `Auto-extracted from offense: ${offense.title}`,
       source: "auto_extraction",
-      confidence: 65,
+      // Auto-extraction cannot ASSESS an indicator — it only found a string in
+      // free text. A fixed per-type score here (70 for IPs, etc.) was a verdict
+      // nobody made. Leave unset so the column default applies and downstream
+      // scoring is not fed a manufactured number.
+      
       isMalicious: offense.severity === "critical" || offense.severity === "high",
       metadata: { 
         offenseSeverity: offense.severity, 
@@ -6139,7 +6155,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         severity: offense.severity || 'medium',
         description: offense.description || 'Security offense detected',
         status: offense.status,
-        affectedAssets: 1,
+        // Was a hardcoded 1 on every event, presented in the dashboard threat
+        // feed as an asset count. Derive it from the addresses the offense
+        // actually names — still a floor, but a counted one rather than an
+        // asserted one.
+        affectedAssets: new Set(
+          [offense.sourceIp, offense.destinationIp, offense.hostname].filter(Boolean)
+        ).size || null,
         destinationIp: offense.destinationIp
       }));
       
@@ -13765,21 +13787,43 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: testResult.message });
       }
 
-      // In production, store encrypted credentials in database
-      routeLog.info(`Enterprise MFA configured for user ${req.user?.claims?.sub} with provider: ${provider}`);
-      
-      // Security audit log
-      auditLog(SecurityEvents.MFA_CONFIGURATION, { 
-        provider, 
+      // THE PROBE IS REAL; THE PERSISTENCE IS NOT.
+      //
+      // Everything above genuinely contacts the provider (Okta's
+      // .well-known/openid-configuration, Duo's /check, Azure's token endpoint)
+      // through the SSRF-guarded fetch — that part was never fake. But the next
+      // line used to be the comment "In production, store encrypted credentials in
+      // database" and nothing else: no credentials were stored anywhere. The
+      // handler then replied "MFA has been configured successfully" with
+      // enabled:true, so an admin saw a green result, navigated away, and MFA was
+      // simply not configured. Nothing enforced it and nothing survived the
+      // request.
+      //
+      // There is no MFA credential store in this schema to write to, and adding
+      // one (encrypted secrets + an enforcement path in the login flow) is a
+      // feature, not a correction. So the endpoint now reports exactly what it
+      // did: the provider was reached and the credentials are valid, and the
+      // configuration was NOT saved.
+      routeLog.info(`Enterprise MFA credentials VERIFIED (not persisted — no MFA store) for user ${req.user?.claims?.sub}, provider: ${provider}`);
+
+      // Security audit log — records a successful verification, not an enablement.
+      auditLog(SecurityEvents.MFA_CONFIGURATION, {
+        provider,
         success: true,
-        userId: req.user?.claims?.sub 
+        persisted: false,
+        userId: req.user?.claims?.sub
       }, req);
 
       res.json({
         success: true,
         provider,
-        message: `${provider.charAt(0).toUpperCase() + provider.slice(1)} MFA has been configured successfully`,
-        enabled: true,
+        verified: true,
+        persisted: false,
+        enabled: false,
+        message:
+          `${provider.charAt(0).toUpperCase() + provider.slice(1)} credentials are valid and the provider is reachable, ` +
+          `but MFA was NOT enabled: this build has no MFA credential store, so nothing was saved. ` +
+          `Configure MFA at your identity provider, or use the SSO configuration (per-tenant SAML/OIDC) which does persist.`,
         methods: provider === "okta" ? ["push", "totp"] : 
                 provider === "duo" ? ["push", "sms", "call"] : 
                 ["push", "sms", "call", "totp"]
@@ -14409,8 +14453,16 @@ Be specific, actionable, and concise. Use security terminology.`;
   // AI Dashboard Generation helper function
   async function generateDashboardFromPrompt(prompt: string, tenantId: string, isRefinement = false, existingDashboard?: any) {
     const promptLower = prompt.toLowerCase();
-    
-    // AI-driven dashboard widget generation
+
+    // RULE-BASED, NOT AI. The body of this function is `promptLower.includes(...)`
+    // branching over a hardcoded widget catalogue — there is no model call in it
+    // at all (the `async` keyword is decorative). It nonetheless reported
+    // `tokensUsed: prompt.length * 0.2` — an invented token count for inference
+    // that never ran, which would flow straight into cost/usage reporting — and a
+    // flat `confidence: 80` that measured nothing.
+    //
+    // The widget selection itself is real and useful; only the AI framing was
+    // false. Same treatment as server/aiDashboardService.ts.
     const analysis = {
       name: '',
       description: '',
@@ -14418,8 +14470,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       widgets: [] as any[],
       reasoning: '',
       dataSourcesUsed: [] as string[],
-      tokensUsed: Math.floor(prompt.length * 0.2),
-      confidence: 80,
+      // 0 because no model was invoked — not because inference was free.
+      tokensUsed: 0,
+      modelInvoked: false,
+      generatedBy: 'rule-based' as const,
     };
 
     // Analyze prompt for dashboard type and content
@@ -14746,7 +14800,10 @@ Be specific, actionable, and concise. Use security terminology.`;
         reasoning: aiAnalysis.reasoning,
         dataSourcesUsed: aiAnalysis.dataSourcesUsed,
         tokensUsed: aiAnalysis.tokensUsed,
-        confidence: aiAnalysis.confidence,
+        // `confidence` was a flat 80 that measured nothing. Report what is
+        // actually true about how this dashboard was produced instead.
+        generatedBy: aiAnalysis.generatedBy,
+        modelInvoked: aiAnalysis.modelInvoked,
       });
     } catch (error: any) {
       routeLog.error(`Error generating AI dashboard: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -20572,11 +20629,19 @@ function generateLogAnalytics(logType: string, timeRange: string, tenantId: stri
       logsByLevel,
       logsByComponent,
       logsByHour,
-      topErrors: [], // Would need message grouping — expensive at scale, skip for v0.1
-      slowestOperations: [], // Would need performance tracking
+      // These three are NOT measured. Returning [] is honest (nothing found is
+      // indistinguishable from nothing computed only if the caller assumes the
+      // former), so they are flagged explicitly rather than left to look like an
+      // empty result set.
+      topErrors: [],
+      slowestOperations: [],
       topUsers: [],
+      notComputed: ["topErrors", "slowestOperations", "topUsers", "averageResponseTime"],
       errorRate,
-      averageResponseTime: 0,
+      // Was 0 — sitting among real measurements, so it read as "measured: zero
+      // latency" rather than "response time is not tracked". Nothing in this
+      // handler records request durations.
+      averageResponseTime: null,
     };
   })();
 }

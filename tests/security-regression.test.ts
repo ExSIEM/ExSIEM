@@ -11771,6 +11771,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "communityRoutes /share: reports the real outcome instead of a constant success message");
   ok(/Promise<ShareOutcome>/.test(ctn),
     "…and shareIOC returns a discriminated result rather than void");
+
+  // MFA setup ran a real probe then stored nothing, while replying "configured
+  // successfully" with enabled:true.
+  ok(!/In production, store encrypted credentials in database/.test(rt),
+    "routes mfa-enterprise-setup: the store-nothing placeholder comment is gone");
+  ok(/persisted: false/.test(rt) && /MFA was NOT enabled/.test(rt),
+    "…and it reports credentials verified but NOT enabled, instead of claiming configuration");
+
+  // A decoratively-async 'AI' generator inventing a token count.
+  ok(!/tokensUsed: Math\.floor\(prompt\.length \* 0\.2\)/.test(rt),
+    "routes dashboard generator: the invented token count for inference that never ran is gone");
+  ok(/generatedBy: 'rule-based'/.test(rt),
+    "…and it declares itself rule-based");
+
+  // Values that were asserted rather than measured.
+  ok(!/affectedAssets: 1,/.test(rt),
+    "routes threat feed: affectedAssets is counted, not hardcoded to 1");
+  ok(!/averageResponseTime: 0,/.test(rt),
+    "routes log analytics: unmeasured response time is null, not a measured-looking 0");
+
+  // A pending Zero Trust placeholder rendered as a real score of 0.
+  const zt = read("client/src/pages/zero-trust.tsx");
+  ok(/assessment\.pending \?/.test(zt) && /Assessment running/.test(zt),
+    "zero-trust UI: a pending placeholder is shown as pending, not as a score of zero");
 }
 
 // ── 698. A log source that NEVER worked must be as visible as one that stopped ─
