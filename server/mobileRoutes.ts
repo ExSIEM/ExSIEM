@@ -5,7 +5,8 @@ import { Router, Request, Response } from 'express';
 import { createChildLogger } from "./logger";
 const mobileLog = createChildLogger("mobile");
 import { db } from './db';
-import { offenses, alerts, uebaAnomalies, soarPlaybooks } from '@shared/schema';
+import { storage } from './storage';
+import { offenses, alerts, uebaAnomalies, soarPlaybooks, type InsertMobileDevice } from '@shared/schema';
 import { desc, eq, and, gte, count, sql, inArray } from 'drizzle-orm';
 import { executePlaybook } from './soarEngine';
 import { z } from 'zod';
@@ -466,10 +467,24 @@ router.post('/device-register', isAuthenticated, async (req: Request, res: Respo
     
     const { deviceToken, platform, appVersion } = validation.data;
 
-    mobileLog.info(`Registered mobile device for user ${user.id}: ${platform} (${appVersion || 'unknown'})`);
+    // Actually persist the token. Validating it, logging it, and returning
+    // success:true — as this did — is a false confirmation: the token was
+    // dropped, no mobile_devices row was ever written, so getMobileDevices()
+    // returns nothing and the handset can never receive a push. Store it
+    // (idempotently, so a re-register does not create a duplicate row that would
+    // fan out N copies of every push to the one device).
+    const device = await storage.registerMobileDevice({
+      userId: user.id,
+      deviceToken,
+      platform,
+      deviceInfo: appVersion ? { appVersion } : undefined,
+    } as InsertMobileDevice);
 
-    return res.json({ 
-      success: true, 
+    mobileLog.info(`Registered mobile device ${device.id} for user ${user.id}: ${platform} (${appVersion || 'unknown'})`);
+
+    return res.json({
+      success: true,
+      deviceId: device.id,
       message: 'Device registered for push notifications',
     });
   } catch (error: any) {

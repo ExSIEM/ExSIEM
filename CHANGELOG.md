@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.786.0] - 2026-08-04
+
+### /device-register said "registered for push notifications" and threw the token away
+
+`POST /api/mobile/device-register` validated the FCM/APNS token, logged it, and returned `{success:true, message:"Device registered for push notifications"}` — but **never wrote the `mobile_devices` row**. The token was dropped on the floor: `getMobileDevices()` returns nothing, so the handset can never receive a push. A "return success without doing the action" bug — the mobile equivalent of the containment false-successes fixed earlier this session. The backing table and `storage.registerMobileDevice()` already existed; the endpoint just never called them.
+
+- The endpoint now persists the token via `storage.registerMobileDevice({ userId, deviceToken, platform, deviceInfo })` and returns the real `deviceId`.
+- `registerMobileDevice` is now **idempotent on the device token**: a handset re-registering (app relaunch, token refresh, re-login on the same phone) updates the existing row rather than inserting a duplicate. Without this, a push dispatcher iterating `mobile_devices` would fan out **N identical notifications** to the one device, and a token that moved to a new account would leave a stale row pushing to the wrong user — so the upsert also re-points `userId`.
+- Verified live against a production build: first register persists (200 + `deviceId`); a second register with the **same token** returns the **same `deviceId`** and leaves exactly **one** row, updated in place to the new platform/appVersion.
+
+Gate invariant **#131** extended (device-register persists; storage upserts on the token); gate **2065/0**; tsc clean; smoke **13820/0**.
+
 ## [2.785.0] - 2026-08-04
 
 ### unblock-ip told analysts a block was lifted while the firewall kept dropping the traffic — and the verify suite couldn't actually check anything

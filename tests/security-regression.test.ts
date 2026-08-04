@@ -1692,6 +1692,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/executePlaybook\(id, user\.id, "mobile"/.test(mr) &&
      !/set\(\{\s*executionCount: sql`\$\{soarPlaybooks\.executionCount\} \+ 1`/.test(mr),
     "mobileRoutes.ts: /playbooks/:id/execute must call executePlaybook (enforces approval + maintains counters), not a manual counter bump");
+  // /device-register validated the token, logged it, and returned success:true —
+  // but never wrote the mobile_devices row, so the handset could never receive a
+  // push. success must mean the token was persisted.
+  ok(/storage\.registerMobileDevice\(\{/.test(mr),
+    "mobileRoutes.ts: /device-register actually persists the token (not a bare success:true with the token dropped)");
+  // And the persist must be idempotent on the token: a re-register that inserts a
+  // second row would fan out a duplicate push to the same device for every send.
+  const st = stripComments(read("server/storage.ts"));
+  ok(/registerMobileDevice[\s\S]{0,600}?eq\(mobileDevices\.deviceToken, device\.deviceToken\)[\s\S]{0,400}?db\.update\(mobileDevices\)/.test(st),
+    "storage.registerMobileDevice upserts on the device token (a re-register updates, it does not duplicate the row)");
 }
 // ── 113. Per-user AI model ACL must not be bypassed by the env-key fallback ──────
 {
