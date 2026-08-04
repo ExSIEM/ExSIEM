@@ -229,19 +229,49 @@ router.post("/response/block-ip", isAuthenticated, requireScope("respond:actions
   }
 });
 
-// Unblock IP — deactivates IOC
+// Unblock IP — lifts the real perimeter block, then deactivates the IOC
 router.post("/response/unblock-ip", isAuthenticated, requireScope("respond:actions"), requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const { ip } = req.body;
+    const { ip, reason } = req.body;
     if (!ip) return res.status(400).json({ error: "ip required" });
 
+    // Deactivate the local indicator. This is real intelligence bookkeeping, but
+    // — exactly as writing the IOC row does not BLOCK anything — flipping it to
+    // inactive does not UNBLOCK anything. block-ip installs a rule on the
+    // perimeter firewall (dispatchContainment → dispatchFirewallBlock); until
+    // this endpoint told the firewall to remove it, the address stayed
+    // blackholed at the edge while this route returned {success:true,
+    // unblockedAt:<now>} — a field name asserting a lift that never happened,
+    // the same false-assurance class as block-ip's before it was hardened.
     await db.update(iocEntries)
       .set({ isActive: false } as any)
       .where(and(eq(iocEntries.tenantId, tenantId), eq(iocEntries.value, ip), eq(iocEntries.type, "IP" as any)));
 
-    log.info("IP unblocked via API", { tenantId, ip });
-    res.json({ success: true, ip, unblockedAt: new Date() });
+    // Actually lift it. The unblock path unregisters the PAN-OS DAG entry /
+    // removes the FortiGate address-group member / drops the OPNsense alias, each
+    // with read-back verification, and reports effected:true only on device
+    // acknowledgement (including "was not a member — already unblocked").
+    const { dispatchFirewallBlock } = await import("../firewallConnectors");
+    const outcome = await dispatchFirewallBlock(tenantId, ip, {
+      unblock: true,
+      reason: reason || "SOC API manual unblock",
+      requestedBy: (req.user as any)?.claims?.sub ?? null,
+    });
+
+    log.info("IP unblock requested via API", { tenantId, ip, effected: outcome.effected, via: outcome.method });
+    // The indicator is deactivated either way, but `enforced` tells the caller
+    // whether the perimeter rule was actually removed — a stale block that is
+    // still dropping traffic must never read as one that was lifted.
+    res.status(outcome.effected ? 200 : 502).json({
+      success: outcome.effected,
+      enforced: outcome.effected,
+      via: outcome.method,
+      detail: outcome.detail,
+      ip,
+      indicatorDeactivated: true,
+      ...(outcome.effected ? { unblockedAt: new Date() } : {}),
+    });
   } catch (error: any) {
     log.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Unblock failed" });

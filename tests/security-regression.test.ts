@@ -10867,6 +10867,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   for (const s of ["verify:e2e", "verify:search", "verify:ui", "verify:ui-sweep", "verify:live"]) {
     ok(!!pkg.scripts?.[s], `package.json exposes the ${s} script`);
   }
+  // The DB-authoritative tools read DATABASE_URL, but neither npm nor node loads
+  // .env on its own. Run as documented (`npm run verify:live`) the DB checks would
+  // silently become false failures AND the cleanup would no-op — leaking the probe
+  // rows. Every verify:* script must load .env exactly as the server's start does.
+  for (const s of ["verify:e2e", "verify:search", "verify:ui", "verify:ui-sweep", "verify:live"]) {
+    ok(/--env-file-if-exists=\.env/.test(pkg.scripts[s]),
+      `${s} loads .env so DATABASE_URL is present (else DB checks false-fail and cleanup leaks)`);
+  }
   const vl = read("tools/verify-live.mjs");
   // Preflight: a dead server must fail with one clear message, not three
   // confusing per-child auth errors — the failure mode observed before this.
@@ -10874,12 +10882,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "verify-live preflights /api/health and says the server is down rather than letting each child mis-fail on login");
   ok(/process\.exit\(allGreen \? 0 : 1\)/.test(vl),
     "…and the runner's exit code reflects whether every live check passed (CI-usable)");
+  ok(/--env-file-if-exists=\.env/.test(vl),
+    "…and it spawns its children with .env loaded, so `node tools/verify-live.mjs` works directly too");
   // Every step it runs must be a self-cleaning tool — the tenant-leak lesson.
   // ui-flow-tests must wait for the Cases 'New Case' button to actually render
   // rather than betting on a fixed delay, which flaked under load.
   const uf = read("tools/ui-flow-tests.mjs");
   ok(/newCaseBtn\.waitFor\(\{ state: "visible"/.test(uf),
     "ui-flow-tests waits for the Cases create button to render (no fixed-delay race)");
+  // The DB tools must refuse to run without DATABASE_URL rather than silently
+  // degrade into false failures + leaked rows.
+  const e2e = read("tools/e2e-ingest-to-detection.mjs");
+  const srch = read("tools/e2e-search-investigation.mjs");
+  ok(/if \(!process\.env\.DATABASE_URL\)/.test(e2e) && /if \(!process\.env\.DATABASE_URL\)/.test(srch),
+    "e2e + search fail loud when DATABASE_URL is unset (DB-authoritative + self-cleaning; no silent skip)");
+  // The alert check must be gated to THIS run — an ungated match on a prior run's
+  // failed-login alert produced a false "alert ✅ / offense ❌" split.
+  ok(/RUN_START_ISO/.test(e2e) && /new Date\(ts\)\.toISOString\(\) >= RUN_START_ISO/.test(e2e),
+    "e2e correlation check is gated to this run's start (no false pass on a stale alert)");
 }
 
 // ── 675. Web proxies must keep the request AND the verdict ──────────────────
@@ -11674,6 +11694,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "socOperations /response/block-ip enforces, not just records an indicator");
   ok(/NOT ISOLATED —/.test(soc),
     "…and an unreachable effector says NOT ISOLATED rather than returning isolatedAt");
+  // unblock-ip was the asymmetric twin: block-ip installs a real perimeter rule
+  // (dispatchFirewallBlock), but unblock-ip only flipped the local IOC to inactive
+  // and returned {success:true, unblockedAt:<now>} — so the firewall kept dropping
+  // the address while the analyst was told it was cleared. It must LIFT the block.
+  ok(/dispatchFirewallBlock\(tenantId, ip, \{\s*unblock: true/.test(soc),
+    "socOperations /response/unblock-ip actually lifts the perimeter block, not just deactivates the IOC");
+  ok(!/success: true, ip, unblockedAt: new Date\(\)/.test(soc)
+     && /outcome\.effected \? 200 : 502/.test(soc),
+    "…and it reports the real outcome (enforced/502), never an unconditional success:true/unblockedAt:<now>");
 
   // Compliance scores are screenshotted for auditors; they were invented from
   // magic formulas over the open-offense count (ISO 27001 was a literal 92) and

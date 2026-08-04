@@ -32,6 +32,16 @@ const SRC_IP = `203.0.113.${(Date.now() % 250) + 1}`;
 const TAG = `e2e-detect-${Date.now()}`;
 const RUN_START_ISO = new Date().toISOString(); // authoritative per-run cutoff for the offense check
 
+// DATABASE_URL is not optional here: the offense check is DB-authoritative and the
+// cleanup deletes this run's alert/offense/log rows. Without it the offense step
+// reports a false "no offense" AND the probe rows leak (the tenant-leak class this
+// suite exists to avoid). Fail loud rather than silently degrade. Run via
+// `npm run verify:e2e` (which loads .env) or export DATABASE_URL first.
+if (!process.env.DATABASE_URL) {
+  console.error("✗ DATABASE_URL is not set. This check is DB-authoritative and cleans up after itself; refusing to run without it (run `npm run verify:e2e`, which loads .env).");
+  process.exit(2);
+}
+
 let cookie = "";
 async function api(path, { method = "GET", body, key } = {}) {
   const headers = {};
@@ -120,12 +130,23 @@ for (let i = 1; i <= 6; i++) {
 ok("ingest 4625 burst — gate accepted the events", accepted >= 1, `${accepted}/6 accepted by the gate`);
 
 // 4. Poll for the correlation alert (the engine batches on a short interval).
+// Gate the match on THIS run's start time: without it, a failed-login alert left
+// by a prior run (or a real one on a busy tenant) satisfies the check even when
+// this run's ingest raised nothing — the offense step is already run-gated, so
+// the ungated alert check produced a false "alert ✅ / offense ❌" split that read
+// like a promotion regression when the truth was that no alert fired at all.
+const raisedThisRun = (a) => {
+  if (!/failed login|4625|brute/i.test(`${a.title} ${a.description}`)) return false;
+  const ts = a.createdAt ?? a.created_at;
+  if (!ts) return false; // no timestamp → can't prove it is ours; don't count it
+  return new Date(ts).toISOString() >= RUN_START_ISO;
+};
 let alert = null;
 for (let attempt = 0; attempt < 20 && !alert; attempt++) {
   await sleep(1500);
   const alerts = await api("/api/siem/alerts?limit=25");
   const list = Array.isArray(alerts.json) ? alerts.json : alerts.json?.alerts ?? [];
-  alert = list.find((a) => /failed login|4625|brute/i.test(`${a.title} ${a.description}`));
+  alert = list.find(raisedThisRun);
 }
 ok("correlation engine raised the brute-force detection", !!alert, alert?.title ?? "no alert after 30s");
 
@@ -143,7 +164,12 @@ if (alert && process.env.DATABASE_URL) {
   const oc = new Client({ connectionString: process.env.DATABASE_URL });
   await oc.connect();
   try {
-    for (let attempt = 0; attempt < 30 && !offenseTitle; attempt++) {
+    // The stitch engine runs on a 60s cycle (STITCH_CYCLE_MS), so a medium alert
+    // raised just after a cycle waits ~60s for the next one, plus promotion work.
+    // Poll for ~150s (two-and-a-half cycles) so worst-case cycle alignment is
+    // covered — a 90s window intermittently expired ~5s before the offense landed
+    // and reported a false "no offense" on a promotion that then completed.
+    for (let attempt = 0; attempt < 50 && !offenseTitle; attempt++) {
       await sleep(3000);
       const r = await oc.query(
         "SELECT title FROM offenses WHERE title ILIKE '%failed login%' AND created_at >= $1 ORDER BY created_at DESC LIMIT 1",
@@ -153,7 +179,7 @@ if (alert && process.env.DATABASE_URL) {
     }
   } finally { await oc.end(); }
 }
-ok("alert promoted to an offense (analyst-facing incident)", !!offenseTitle, offenseTitle ?? "no offense after 90s");
+ok("alert promoted to an offense (analyst-facing incident)", !!offenseTitle, offenseTitle ?? "no offense after 150s");
 
 // 5. Clean up everything this test created — no probe residue (the tenant-leak lesson).
 const dbUrl = process.env.DATABASE_URL;

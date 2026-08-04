@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.785.0] - 2026-08-04
+
+### unblock-ip told analysts a block was lifted while the firewall kept dropping the traffic — and the verify suite couldn't actually check anything
+
+Two findings this round, both from running the live-verification suite shipped in 2.781.0 against a real production build — which is exactly what that suite is for.
+
+**Product honesty bug — `POST /api/soc/response/unblock-ip`.** `block-ip` was hardened this session to install a real perimeter rule (`dispatchContainment` → `dispatchFirewallBlock`: PAN-OS DAG register / FortiGate address-group add / OPNsense alias) and report an honest `enforced`/`502`. Its twin `unblock-ip` did the **opposite asymmetrically**: it flipped the local `ioc_entries` row to inactive and returned `{success:true, ip, unblockedAt:<now>}` — a field name asserting the block was lifted — while **never removing the firewall rule `block-ip` installed**. A now-benign or misattributed address stayed blackholed at the edge while the analyst was told it was cleared: the same false-assurance class as the containment bugs already fixed, in reverse. `unblock-ip` now calls `dispatchFirewallBlock(tenantId, ip, { unblock: true })` — which unregisters/removes the rule on each connector **with read-back verification** — deactivates the indicator either way, and returns `enforced`/`502` with the real outcome. Verified live: with no firewall connector configured it now returns **HTTP 502** `{success:false, enforced:false, detail:"no network-firewall connector configured for this tenant", indicatorDeactivated:true}` instead of a fake success.
+
+**The verify suite was inert when run as documented.** The DB-authoritative tools (`e2e-ingest-to-detection`, `e2e-search-investigation`) read `DATABASE_URL`, but **neither npm nor node loads `.env`** — only the server's `start`/`dev` scripts do. Run exactly as the 2.781.0 docs said (`npm run verify:live`, no manual export), `DATABASE_URL` was unset, so the offense/persistence checks became **false failures** and the cleanup **silently no-opped — leaking the probe rows** (the very tenant-leak class the suite exists to prevent). Fixes:
+- Every `verify:*` script and `verify-live`'s child spawns now load `.env` via `--env-file-if-exists=.env`, exactly as the server does. Run as documented, the full suite is now green: **7/7, 6/6, 12/12**.
+- `e2e` and `search` **fail loud** (exit 2, clear message) when `DATABASE_URL` is genuinely absent, rather than degrading into false failures and leaked rows.
+- The `e2e` correlation check is now **gated to the run's start time** — an ungated match on a *prior* run's failed-login alert produced a false "alert ✅ / offense ❌" split that read like a promotion regression when the truth was that no alert had fired. (The ungrouped `threshold:1` rule's 5-minute global cooldown is correct storm control; the tool's own back-to-back re-runs, not the product, were the earlier flake.)
+- Widened the offense poll to ~150s (the stitch engine's cycle is 60s, so worst-case alignment exceeded the old 90s) and the persistence poll to match the search window.
+
+Gate invariant **#697** extended (unblock-ip covered near the block-ip/isolate-host invariants); gate **2057/0**; tsc clean; smoke **13820/0**; `npm run verify:live` **25/25** against a production build.
+
 ## [2.784.0] - 2026-08-03
 
 ### A CRITICAL alert carried a level nothing could rank
