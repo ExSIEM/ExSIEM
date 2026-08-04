@@ -5645,7 +5645,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const rs = stripComments(read("server/reportScheduler.ts"));
   // runReportNow's SELECT omitted `format`, so persistReportArtifact saw undefined and always
   // fell back to csv even for a json-configured report. The SELECT must fetch format.
-  ok(/SELECT id, name, report_type, framework, format, recipients, tenant_id FROM scheduled_reports/.test(rs),
+  // Pin the COLUMN, not the exact list — the list legitimately grows (`schedule`
+  // was added when the report period started coming from the cadence).
+  ok(/SELECT id, name, report_type, framework, format, recipients, tenant_id[^\n]*FROM scheduled_reports/.test(rs),
     "reportScheduler runReportNow: SELECT must include format so an on-demand run honors the configured format");
 }
 
@@ -11915,7 +11917,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block executing BOTH predicates over the same seeded rows");
 }
 
-// ── 694. A CRITICAL alert must carry a level the platform can rank ──────────
+// ── 704. A CRITICAL alert must carry a level the platform can rank ──────────
 {
   const lp = stripComments(read("server/logParsers.ts"));
   const raw = read("server/logParsers.ts");
@@ -11943,7 +11945,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the limit of the frequency measure is recorded: rarity in THIS file is not distinctiveness in the world");
 }
 
-// ── 696. A parser must emit the payload its detection rules match on ────────
+// ── 705. A parser must emit the payload its detection rules match on ────────
 {
   const lp = stripComments(read("server/logParsers.ts"));
   const raw = read("server/logParsers.ts");
@@ -11970,6 +11972,31 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers vault: the auth method name is never stored as the principal");
   ok(/zeek ssl\/dns\/http payloads, casb object\+recipient, mdm attribution, vault principal/.test(read("tests/parser-universe.test.ts")),
     "…with a behavioural block covering all four, and the reverse check that a real MaaS360 record still lands");
+}
+
+// ── 703. A scheduled report's period comes from its CADENCE, and its URL resolves ─
+{
+  const sched = stripComments(read("server/reportScheduler.ts"));
+  const routes = stripComments(read("server/routes.ts"));
+  const gen = stripComments(read("server/reportGenerator.ts"));
+  // `report_type` is the KIND of report (compliance/executive/threat in the UI) —
+  // never "weekly" — so `report_type === "weekly" ? 7 : 30` was dead code and
+  // EVERY scheduled report covered 30 days, daily ones included.
+  ok(!/report_type === "weekly" \? 7 : 30/.test(sched)
+     && /export function periodDaysForSchedule\(/.test(sched),
+    "reportScheduler: the report period is derived from the schedule cadence, not from report_type");
+  ok((sched.match(/periodDaysForSchedule\(sched\.schedule\)/g) ?? []).length >= 2
+     && /recipients, tenant_id, schedule FROM scheduled_reports/.test(sched),
+    "…on both the cron and on-demand paths, with `schedule` actually SELECTed so it is not undefined");
+  ok(/periodDays: number;/.test(gen) && /export function periodLabel\(/.test(gen),
+    "reportGenerator: the `7 | 30` union that made a correct daily period unrepresentable is widened");
+  // persistReportArtifact stores AND emails /download.pdf for a pdf-format schedule.
+  ok(/download:ext\(\.csv\|\.json\|\.pdf\)\?/.test(routes) && /\["csv", "json", "pdf"\]\.includes/.test(sched),
+    "the report download route accepts every extension the scheduler stores — a pdf schedule emailed a 404 link");
+  ok(!/const periodDays: 7 \| 30 =/.test(routes),
+    "…and an archived report renders its ACTUAL span instead of being bucketed to 7-or-30");
+  ok(/tiles rather than overlaps/.test(read("tests/scheduled-report-period-and-pdf-url.test.ts")),
+    "…with a behavioural block requiring consecutive runs to tile the timeline");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

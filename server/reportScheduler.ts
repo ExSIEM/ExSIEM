@@ -174,7 +174,7 @@ export function scheduleReport(sched: any): void {
           sql`SELECT name FROM tenants WHERE id = ${sched.tenant_id} LIMIT 1`
         );
         const tenantName = ((tenantRow as any).rows ?? tenantRow)[0]?.name ?? sched.tenant_id;
-        const periodDays = sched.report_type === "weekly" ? 7 : 30;
+        const periodDays = periodDaysForSchedule(sched.schedule);
 
         const pdfBuffer = await generateReport({
           tenantId:   sched.tenant_id,
@@ -212,6 +212,40 @@ export function scheduleReport(sched: any): void {
   );
 
   activeTasks.set(id, task);
+}
+
+/**
+ * How many days of data does one run of this schedule cover?
+ *
+ * The period used to come from `sched.report_type === "weekly" ? 7 : 30` — but
+ * `report_type` is the *kind* of report, and the UI's only choices are
+ * `compliance` / `executive` / `threat`. It is never "weekly", so the comparison
+ * was dead and EVERY scheduled report covered 30 days regardless of cadence.
+ * Measured against the live API — three schedules, three cadences, one period:
+ *
+ *   RPT-probe-DAILY    0 8 * * *   executive    period_days = 30
+ *   RPT-probe-WEEKLY   0 8 * * 1   executive    period_days = 30
+ *   RPT-probe-MONTHLY  0 8 1 * *   compliance   period_days = 30
+ *
+ * A customer promised a daily briefing got a 30-day one every morning, each
+ * overlapping the last by 29 days — so a single incident reappeared in thirty
+ * consecutive reports and a genuinely quiet day was indistinguishable from a busy
+ * one. The period must come from the CADENCE: consecutive runs should tile the
+ * timeline, not overlap it.
+ *
+ * Derived from the cron fields, which is exactly how the UI's presets encode
+ * cadence (`0 8 * * *` daily, `0 8 * * 1` weekly, `0 8 1 * *` monthly). A custom
+ * expression degrades to the same rule: pinned day-of-month → monthly, pinned
+ * day-of-week → weekly, otherwise daily.
+ */
+export function periodDaysForSchedule(expr: unknown): number {
+  const fields = String(expr ?? "").trim().split(/\s+/);
+  if (fields.length < 5) return 30;                 // unparseable → the old default
+  const [, , dom, , dow] = fields;
+  const unpinned = (f: string) => f === "*" || f === "?";
+  if (!unpinned(dom)) return 30;                    // "1st of the month" → monthly
+  if (!unpinned(dow)) return 7;                     // "every Monday"     → weekly
+  return 1;                                         // every day          → daily
 }
 
 export function validateCronExpression(expr: string): boolean {
@@ -297,7 +331,11 @@ export async function runReportNow(id: string, tenantId: string): Promise<{ succ
       // Include `format` (and `recipients`) so persistReportArtifact honors the schedule's
       // configured format — omitting them made every on-demand run fall back to csv even for
       // a json-configured report (the cron path selects them via rescheduleAll).
-      sql`SELECT id, name, report_type, framework, format, recipients, tenant_id FROM scheduled_reports
+      // `schedule` is selected because the report PERIOD is derived from the
+      // cadence (periodDaysForSchedule). Omitting it made the helper see undefined
+      // and fall back to 30 days, so an on-demand run of a daily report still
+      // covered a month while the cron run of the same schedule covered a day.
+      sql`SELECT id, name, report_type, framework, format, recipients, tenant_id, schedule FROM scheduled_reports
           WHERE id = ${id} AND tenant_id = ${tenantId} LIMIT 1`
     );
     const rows = ((result as any).rows ?? result) as any[];
@@ -311,7 +349,7 @@ export async function runReportNow(id: string, tenantId: string): Promise<{ succ
       sql`SELECT name FROM tenants WHERE id = ${tenantId} LIMIT 1`
     );
     const tenantName = ((tenantRow as any).rows ?? tenantRow)[0]?.name ?? tenantId;
-    const periodDays = sched.report_type === "weekly" ? 7 : 30;
+    const periodDays = periodDaysForSchedule(sched.schedule);
 
     const pdfBuffer = await generateReport({
       tenantId,

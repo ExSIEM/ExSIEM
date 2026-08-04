@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.789.0] - 2026-08-04
+
+Scheduled-report audit. Every scheduled report covered 30 days whatever its cadence, and a PDF-format schedule emailed a link that 404s.
+
+### Fixed
+
+- **A daily scheduled report covered 30 days — as did a weekly and a monthly one** (`server/reportScheduler.ts`). The period came from `sched.report_type === "weekly" ? 7 : 30`, but `report_type` is the *kind* of report and the UI offers only `compliance` / `executive` / `threat`. It is never `"weekly"`, so the comparison was dead code. Cadence lives in a separate field — the UI's presets write `0 8 * * *` (daily), `0 8 * * 1` (weekly), `0 8 1 * *` (monthly) — and nothing read it. Measured against the live API, three cadences, one period: **30 / 30 / 30**. A customer promised a daily briefing got a 30-day one every morning, each overlapping the last by 29 days, so one incident reappeared in thirty consecutive reports and a genuinely quiet day was indistinguishable from a busy one. Fixed with `periodDaysForSchedule()`, which derives the period from the cron fields so consecutive runs **tile** the timeline instead of overlapping it. Verified: **1 / 7 / 30**.
+- **The on-demand run path did not even SELECT `schedule`** (`server/reportScheduler.ts`), so once the period was derived from the cadence the helper still saw `undefined` and fell back to 30 — an on-demand run disagreeing with the cron run of the same schedule. Caught mid-fix: the first corrected build still printed 30 for all four probes.
+- **A PDF-format scheduled report emailed a download link that 404s** (`server/routes.ts`). `persistReportArtifact` stores — and `sendScheduledReportEmail` mails — `/api/reports/:id/download.${fmt}` where `fmt` may be `pdf`, but the route pattern was `download:ext(.csv|.json)?`, so that URL matched no route. Measured: the stored URL returned **404** while `?format=pdf` on the same id returned **200, 9997 bytes** — the handler could render the PDF the whole time; only the extension was missing from the pattern. Fixed by adding `.pdf`.
+- **`ReportConfig.periodDays` was typed `7 | 30`** (`server/reportGenerator.ts`), which made a correct daily period unrepresentable; widened to `number`. The archived-report download likewise stopped bucketing a real span to 7-or-30, so the PDF branch and the CSV/JSON branch of the same report id no longer describe different windows. A `periodLabel()` helper keeps the executive narrative from reading "during the past 1 days".
+
+### Tests
+
+- `tests/scheduled-report-period-and-pdf-url.test.ts` (new, 54 assertions) drives `periodDaysForSchedule` over the UI's own preset crons — asserting they are what the UI actually writes — plus custom expressions, degenerate input, and the tiling property; confirms the cadence floor that rejects sub-hourly schedules is unchanged; and pins that "weekly" exists in the UI as a *schedule* key but never as a report_type, which is what made the old comparison dead. Reverting the behaviour (keeping the exports so the suite still asserts rather than erroring) fails 7 assertions.
+- Security-regression gate grown to **2,088 assertions, 0 failures** (entry 703). One entry whose pin the new `schedule` column broke was re-anchored on the column rather than the exact SELECT list.
+
 ## [2.787.0] - 2026-08-03
 
 ### The field a detection rule matches on was dropped from the event
