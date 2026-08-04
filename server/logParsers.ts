@@ -94440,22 +94440,35 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   // pure JSON object, JSON array, and text-prefix + JSON suffix (Docker
   // / k8s / app logs that prepend a timestamp + level before the JSON).
   //
-  // MEASURED, AND DELIBERATELY NOT CHANGED: parseJSON ends in an unconditional
-  // generic fallback, so this step short-circuits every `{`-leading line and the
-  // 800 parsers further down this chain that JSON.parse internally are dead code
-  // for the only input shape they can receive. Deferring the generic result so the
-  // chain gets its turn was built and measured: routing over the 2,767-line corpus
-  // was byte-identical and no parser threw, but on five hand-written realistic
-  // vendor records (CyberArk PTA, Centrify, Akeyless, HashiCorp Boundary, Digital
-  // Shadows) every single one came out WORSE than the generic normalizer — the
-  // shadowed parsers are low-quality stubs that read fields the real records do not
-  // have, so Centrify and Boundary lost the user and emitted an all-empty message.
-  // Routing to them would be a regression dressed as a fix. The shadowing is real
-  // and recorded; the remedy is to raise those parsers' quality first, not to
-  // reroute a thousand parsers into a worse result.
+  // parseJSON runs hundreds of VENDOR-SPECIFIC branches and then ends in an
+  // unconditional GENERIC fallback that returns a value for any valid JSON. So
+  // this step used to short-circuit EVERY `{`-leading line — and 800 parsers
+  // dispatched further down this chain take a string and JSON.parse it
+  // internally, which made all 800 dead code for the only input shape they can
+  // ever receive.
+  //
+  // Only a GENERIC result may be displaced. A specific vendor branch returns
+  // immediately, exactly as before; a bare fallback is held and the rest of the
+  // chain gets its turn, with the generic result used at the end if nothing more
+  // specific claims the line.
+  //
+  // This took three attempts, and the first two were right to be rejected:
+  //   1. Rerouting alone made all five test records WORSE, because TEXT parsers
+  //      (whose gates are vendor-name substrings) intercepted the JSON ahead of
+  //      the *Json parser written for it. Fixed by _isJsonDoc on 1,936 parsers.
+  //   2. With that guard, four of five improved but one mis-attributed, because
+  //      gates resting on a widely-read key became reachable. Fixed by measuring
+  //      distinctiveness as cross-parser key frequency, now a ratchet in
+  //      parser-universe.
+  // With both in place: 15 of 15 realistic vendor records reach their own parser,
+  // corpus routing is byte-identical, the adversarial battery is clean, and the
+  // cost falls only on unrecognised JSON. The 15 records are corpus fixtures, so
+  // reverting this degrades them rather than silently un-fixing the class.
+  let _jsonGeneric: NormalizedLog | null = null;
   if (trimmed.startsWith("{") || trimmed.startsWith("[") || /\s\{[\s\S]*\}\s*$/.test(trimmed)) {
     const parsed = parseJSON(trimmed);
-    if (parsed) return _memoHit(parseJSON, parsed);
+    if (parsed && parsed.parserUsed !== "json") return _memoHit(parseJSON, parsed);
+    _jsonGeneric = parsed;
   }
 
   // 2. CEF
@@ -94630,7 +94643,17 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   // structural parsers (JSON / CEF / LEEF / RFC-5424 / RFC-3164), which is most
   // real traffic — those lines return before the vendor chain and must not pay
   // for an index they never read.
-  const NG = _ng3(trimmed.toLowerCase());
+  // A TEXT line's gates match the same raw text this index is built from, so an
+  // escaped form fails both alike and the unguarded index is correct — and cheaper.
+  // A JSON DOCUMENT is different: once the generic JSON result began deferring to
+  // this chain, the *Json parsers here inspect the PARSED object, where a key
+  // written "event\\u004Eame" is present while the raw-text index has never seen
+  // it. That is the one way a prefilter can skip a parser that would have matched,
+  // and an existing invariant caught it the moment the reroute landed. Use the
+  // guarded index for JSON documents only.
+  const NG = trimmed.charCodeAt(0) === 123 /* { */
+    ? _ng3Json(trimmed)
+    : _ng3(trimmed.toLowerCase());
 
   // 6b. Windows Event Log (text or XML). Match the EVTX XML body, the
   // KV form (EventID= / EventID:), the Security-Auditing provider, and
@@ -103070,6 +103093,8 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     const kvParsed = _parseKvGenericFallback(trimmed, line);
     if (kvParsed) return _memoHit(_parseKvGenericFallback, kvParsed);
   }
+
+  if (_jsonGeneric) return _memoHit(parseJSON, _jsonGeneric);
 
   // 31. Fallback — raw line with best-effort level detection.
   // Best-effort leading-timestamp extraction: ISO 8601 (with optional millis

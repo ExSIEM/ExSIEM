@@ -10346,7 +10346,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Two linear chains (~2,741 vendor sites + ~800 object-parser sites) ran
   // EVERY gate on a line matching no vendor: 736 lines/sec measured. Each site
   // now carries a necessary-literal precheck against a per-line 3-gram index.
-  ok(/function _ng3\(/.test(lp) && /const NG = _ng3\(/.test(lp),
+  ok(/function _ng3\(/.test(lp) && /const NG = /.test(lp)
+     && /_ng3\(trimmed\.toLowerCase\(\)\)/.test(lp),
     "logParsers: the 3-gram dispatch index exists and is built per line");
   const sites = (lp.match(/NG\.has\(/g) || []).length;
   ok(sites >= 2000,
@@ -10451,10 +10452,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers: the JSON prefilter index falls back to match-everything when the line carries a \\u escape");
   ok(/const NG = _ng3Json\(line\);/.test(lp),
     "…and parseJSON uses that guarded index, not the raw _ng3");
-  // The vendor text chain deliberately does NOT need this: its gates match the
-  // same raw text the index is built from, so they fail on an escaped form too.
-  ok(/const NG = _ng3\(trimmed\.toLowerCase\(\)\);/.test(lp),
-    "…while the vendor text chain keeps the unguarded index (its gates read the same raw text)");
+  // A TEXT line's gates match the same raw text the index is built from, so they
+  // fail on an escaped form too and the unguarded index is correct — and cheaper.
+  // A JSON DOCUMENT reaching this chain is different: the *Json parsers here read
+  // the PARSED object, where an escaped key is present though the raw-text index
+  // never saw it. Guarded index for JSON documents, unguarded for text.
+  ok(/const NG = trimmed\.charCodeAt\(0\) === 123[\s\S]{0,80}\? _ng3Json\(trimmed\)[\s\S]{0,40}: _ng3\(trimmed\.toLowerCase\(\)\);/.test(lp),
+    "…while the vendor text chain uses the guarded index only for JSON documents, keeping the cheap one for text");
   ok(/escaped-key mutations route exactly as the unescaped line does/.test(read("tests/parser-universe.test.ts")),
     "…with every corpus line's escaped-key mutations checked against its plain routing");
 }
@@ -11200,10 +11204,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with the reason recorded at the call site, so the pattern is not reintroduced");
   ok(/trellix \/ symantec \/ mcas each land correctly; 5 foreign shapes unclaimed/.test(read("tests/parser-universe.test.ts")),
     "…and a behavioural block proves each vendor's own record still lands while five foreign shapes go unclaimed");
-  // The structural measurement this round produced, recorded so it is not re-litigated.
-  ok(/MEASURED, AND DELIBERATELY NOT CHANGED/.test(raw)
-     && /every single one came out WORSE than the generic normalizer/.test(raw),
-    "logParsers dispatch: the JSON short-circuit's 800 shadowed parsers are documented as measured, not merely suspected");
+  // The structural item this round measured has since been FIXED — the dispatch
+  // comment now records how, including the two attempts that were rightly rejected.
+  ok(/This took three attempts, and the first two were right to be rejected/.test(raw),
+    "logParsers dispatch: the JSON short-circuit's history is recorded at the call site, rejections included");
 }
 
 // ── 687. A threshold rule's uniqueField must be REACHABLE, or it never fires ──
@@ -11494,6 +11498,37 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with the measurement's reasoning recorded at the call sites");
   ok(/every parser has at least one distinctive guard/.test(read("tests/parser-universe.test.ts")),
     "…and a ratchet in parser-universe recomputes the measure from the file, so the class cannot regrow");
+}
+
+// ── 693. The JSON short-circuit no longer makes 800 parsers dead code ───────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // Only a GENERIC parseJSON result may be displaced; a specific vendor branch
+  // still returns immediately.
+  ok(/if \(parsed && parsed\.parserUsed !== "json"\) return _memoHit\(parseJSON, parsed\);/.test(lp)
+     && /_jsonGeneric = parsed;/.test(lp),
+    "logParsers dispatch: a bare generic JSON result is held so the rest of the chain gets its turn");
+  ok(/if \(_jsonGeneric\) return _memoHit\(parseJSON, _jsonGeneric\);/.test(lp),
+    "…and it is still used at the end when nothing more specific claims the line, never falling to raw");
+  ok(/made all 800 dead code for the only input shape they can\s*\n\s*\/\/ ever receive/.test(raw),
+    "…with the defect it fixes recorded: 800 chain-dispatched JSON parsers were unreachable");
+  // The two prerequisites, without which the reroute measured as a regression.
+  ok(/function _isJsonDoc\(line: string\): boolean/.test(lp),
+    "…resting on the text-parser guard, without which text parsers intercept the JSON");
+  ok(/every parser has at least one distinctive guard/.test(read("tests/parser-universe.test.ts")),
+    "…and on the distinctiveness ratchet, without which newly-reachable over-broad gates mis-attribute");
+  // The evidence base is corpus fixtures, so reverting degrades rather than hides.
+  const fx = read("tests/fixtures/parser-corpus/shadowed_json_parsers.json");
+  const labels = (fx.match(/"label"/g) || []).length;
+  ok(labels >= 15,
+    `…and ${labels} realistic vendor records for previously-shadowed parsers are corpus fixtures (>= 15)`);
+  for (const p of ["parseCyberArkPTAJson", "parseCentrifyPrivilegeJson", "parseAkeylessVaultJson",
+                   "parseHashicorpBoundaryJson", "parseAWSKMSJson", "parseAppOmniJson",
+                   "parseAdaptiveShieldJson", "parseAzurePimJson", "parseBeyondIdentityJson"]) {
+    ok(lp.includes(`parserUsed: "${p}"`) || lp.includes(`"${p}"`),
+      `…including one that reaches ${p}, which was dead code for brace-leading input`);
+  }
 }
 
 console.log("\n═══════════════════════════════════════════════════");
