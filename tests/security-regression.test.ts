@@ -11491,7 +11491,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block dispatching a real alert across seven channel types");
 }
 
-// ── 697. Gate distinctiveness is measured, not judged by eye ────────────────
+// ── 701. Gate distinctiveness is measured, not judged by eye ────────────────
 {
   const lp = stripComments(read("server/logParsers.ts"));
   const raw = read("server/logParsers.ts");
@@ -11788,6 +11788,29 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Substring, not regex: this fragment is nothing but backslashes and slashes.
   ok(cd.includes("(0\\\\.0\\\\.0\\\\.0/0|::/0)"),
     "…and requires the 'to the internet' its own name claims");
+}
+
+// ── 702. One definition of "SLA breached", shared by every reader and writer ─
+{
+  const cr = stripComments(read("server/caseRoutes.ts"));
+  // `cases.sla_breached` is a cache with no background sweeper. It was flipped in
+  // exactly one place — GET /api/cases/:id — and never cleared, so the metric
+  // depended on whether an analyst had opened the case.
+  ok(/export function isSlaBreached\(/.test(cr)
+     && /sla_deadline IS NOT NULL AND sla_deadline < NOW\(\) AND status NOT IN \('resolved', 'closed'\)/.test(cr),
+    "caseRoutes: one breach predicate, with a SQL twin so the stats tile cannot drift from the list");
+  ok(!/sla_breached = true\s*\n?\s*OR \(sla_deadline/.test(cr) && /AND \$\{SLA_BREACHED_SQL\}/.test(cr),
+    "…the tile no longer ORs a bare `sla_breached = true` that carried no status filter");
+  ok(/slaBreached: isSlaBreached\(r\.slaDeadline, r\.status, now\)/.test(cr)
+     && !/slaBreached: r\.slaBreached \|\|/.test(cr),
+    "…and the list reports the live predicate instead of OR-ing the stale cache");
+  ok(/updates\.slaBreached = isSlaBreached\(deadlineToCheck, statusToCheck\)/.test(cr),
+    "caseRoutes PATCH assigns the predicate, so extending a deadline clears the flag it could only ever set");
+  ok(/const wasBreached = isSlaBreached\(prev\.slaDeadline, prev\.status\)/.test(cr)
+     && /"sla_breach"/.test(cr),
+    "…and a breach is recorded durably in the case timeline, including one discovered as the case is resolved");
+  ok(/tile and list AGREE on/.test(read("tests/case-sla-breach-derivation.test.ts")),
+    "…with a behavioural block executing BOTH predicates over the same seeded rows");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

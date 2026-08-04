@@ -3,6 +3,23 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.783.0] - 2026-08-04
+
+Case-management SLA audit. The "SLA Breached" metric was a function of UI browsing history.
+
+### Fixed
+
+- **Two byte-identical cases reported opposite SLA status, depending on whether an analyst had opened one of them** (`server/caseRoutes.ts`). `cases.sla_breached` is a cached derivation with no background sweeper, and it was flipped in exactly one place — `GET /api/cases/:id` — and **never cleared**. Measured against the live API on a running server: two cases created with the same past deadline and both then resolved came back `slaBreached=True` and `slaBreached=False` respectively, the only difference being that one had been fetched by id. Fixed with one shared predicate, `isSlaBreached(deadline, status, now)`, plus its SQL twin `SLA_BREACHED_SQL`, meaning **currently** in breach — resolving stops the clock — used by the list, the stats tile and the detail view alike.
+- **Extending an SLA deadline left the case permanently red** (`server/caseRoutes.ts`). The PATCH branch could only ever *set* the flag (`if (breached) slaBreached = true`, with no `else`), so pushing a deadline out — routine when a customer agrees more time, or when the deadline was entered wrong — left the stale flag latched. Measured: a case with a deadline **seven days in the future** still reported `slaBreached=True`. PATCH now assigns the predicate rather than latching it.
+- **The stats tile was wrong three different ways at once** (`server/caseRoutes.ts`). Its query OR-ed a bare `sla_breached = true` **with no status filter** against a live branch that had one. Across the three probe cases the tile read **2**: counting a resolved case and a case with a future deadline, and missing an identical resolved case that nobody had opened. It now uses the shared SQL predicate.
+- **An SLA breach left no durable record** (`server/caseRoutes.ts`). The `sla_breach` case-activity type has been declared in the schema all along and nothing ever wrote it, so once the live flag cleared (on resolution) the breach vanished entirely. Entering breach now writes an `sla_breach` timeline entry — including a breach that happened unobserved and is only discovered in the same request that resolves the case, which would otherwise erase it on the way out.
+
+### Tests
+
+- `tests/case-sla-breach-derivation.test.ts` (new, 62 assertions) seeds nine case states — including the stale-flag-on-resolved and extended-deadline rows that were the actual divergence — then **executes the real SQL predicate against them** and requires it to match `isSlaBreached()` row for row, so the tile and the list can never drift apart again. Reverting the behaviour (keeping the exports so the suite still asserts rather than erroring) fails 18 assertions, 9 of them behavioural.
+- Verified end to end on a running server before and after: all three views now agree, and every genuinely breached case carries its timeline entry. Positive control — a still-open case past its deadline reads breached from the list and the tile with no detail fetch at all.
+- Security-regression gate grown to **2,039 assertions, 0 failures** (entry 702).
+
 ## [2.781.0] - 2026-08-04
 
 ### Live verification is one command, self-cleaning, and honest about what it proves

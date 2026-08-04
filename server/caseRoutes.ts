@@ -107,7 +107,52 @@ export type CaseDeletion = typeof caseDeletions.$inferSelect;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-async function checkAndSetSlaBreached(caseId: string, tenantId: string) {
+/**
+ * Is this case CURRENTLY in breach of its SLA?
+ *
+ * The one definition, shared by every reader and writer. `sla_breached` is a
+ * cached derivation and there is no background sweeper, so it was previously
+ * flipped in exactly one place — GET /api/cases/:id — and never cleared. Three
+ * consequences, all measured against the live API:
+ *
+ *   • Two byte-identical cases, both past deadline and both then resolved,
+ *     reported OPPOSITE SLA status — the only difference being whether an
+ *     analyst had opened the detail page. The SLA metric was a function of UI
+ *     browsing history.
+ *   • Extending a deadline (a routine MSSP action) left the stale flag set, so a
+ *     case with a deadline seven days in the FUTURE stayed permanently red.
+ *   • The stats tile's `sla_breached = true` branch carried no status filter
+ *     while its live branch did, so the same resolved case counted or not
+ *     depending on the above.
+ *
+ * "Currently in breach" is the honest meaning: resolving a case stops the clock.
+ * The permanent record of a breach having happened lives in the case timeline as
+ * an `sla_breach` activity (recordSlaBreachTransition below) — the activity type
+ * the schema already declared and nothing ever wrote.
+ */
+export const SLA_TERMINAL_STATUSES = ["resolved", "closed"] as const;
+
+export function isSlaBreached(
+  slaDeadline: Date | string | null | undefined,
+  status: string | null | undefined,
+  now: number = Date.now(),
+): boolean {
+  if (!slaDeadline) return false;
+  if (SLA_TERMINAL_STATUSES.includes(status as any)) return false;
+  const t = new Date(slaDeadline).getTime();
+  return Number.isFinite(t) && t < now;
+}
+
+/** The same predicate as SQL, so the stats tile cannot drift from the list.
+ *  Exported so a test can execute BOTH against the same rows and prove they agree. */
+export const SLA_BREACHED_SQL = sql`(sla_deadline IS NOT NULL AND sla_deadline < NOW() AND status NOT IN ('resolved', 'closed'))`;
+
+/**
+ * Reconcile the cached flag with the live predicate, and log the false→true
+ * transition to the case timeline so the breach survives the case being resolved
+ * (which correctly clears the flag).
+ */
+async function reconcileSlaBreached(caseId: string, tenantId: string, performedBy = "system") {
   const rows = await db
     .select({ slaDeadline: cases.slaDeadline, status: cases.status, slaBreached: cases.slaBreached })
     .from(cases)
@@ -116,13 +161,23 @@ async function checkAndSetSlaBreached(caseId: string, tenantId: string) {
 
   if (!rows.length) return;
   const c = rows[0];
-  if (c.slaDeadline && !c.slaBreached && c.status !== "resolved" && c.status !== "closed") {
-    if (new Date(c.slaDeadline) < new Date()) {
-      await db
-        .update(cases)
-        .set({ slaBreached: true, updatedAt: new Date() })
-        .where(and(eq(cases.id, caseId), eq(cases.tenantId, tenantId)));
-    }
+  const live = isSlaBreached(c.slaDeadline, c.status);
+  if (live === !!c.slaBreached) return;
+
+  await db
+    .update(cases)
+    .set({ slaBreached: live, updatedAt: new Date() })
+    .where(and(eq(cases.id, caseId), eq(cases.tenantId, tenantId)));
+
+  // Only the entry INTO breach is timeline-worthy; leaving it is a side effect of
+  // resolving or of a deadline extension, both of which already log their own
+  // activity.
+  if (live) {
+    await logActivity(
+      caseId, tenantId, "sla_breach",
+      `SLA breached — deadline ${new Date(c.slaDeadline!).toISOString()} passed with the case still ${c.status}`,
+      performedBy, "false", "true",
+    );
   }
 }
 
@@ -397,9 +452,7 @@ export function registerCaseRoutes(app: any) {
         db.execute(sql`
           SELECT COUNT(*)::int AS cnt FROM cases
           WHERE tenant_id = ${tenantId}
-            AND (sla_breached = true
-                 OR (sla_deadline IS NOT NULL AND sla_deadline < NOW()
-                     AND status NOT IN ('resolved', 'closed')))
+            AND ${SLA_BREACHED_SQL}
         `),
         db.execute(sql`
           SELECT COUNT(*)::int AS cnt FROM cases WHERE tenant_id = ${tenantId}
@@ -491,17 +544,14 @@ export function registerCaseRoutes(app: any) {
       ]);
       res.setHeader("X-Total-Count", String(Number((totalRows as any)[0]?.n ?? rows.length)));
 
-      // Compute an effective SLA-breach flag for display. The stored `slaBreached`
-      // is only flipped when a case is opened or edited (no background sweeper), so
-      // a case whose deadline passed while untouched shows as in-SLA. Reflect the
-      // live breach here without mutating the row.
+      // Report the LIVE breach state, computed by the one shared predicate. The
+      // stored flag is a cache with no background sweeper, so OR-ing it in meant a
+      // stale `true` (from a deadline that was later extended, or from a case since
+      // resolved) could never be cleared by anything the operator did.
       const now = Date.now();
       const withLiveSla = rows.map((r: any) => ({
         ...r,
-        slaBreached: r.slaBreached || (
-          r.slaDeadline != null && new Date(r.slaDeadline).getTime() < now &&
-          r.status !== 'resolved' && r.status !== 'closed'
-        ),
+        slaBreached: isSlaBreached(r.slaDeadline, r.status, now),
       }));
 
       res.json(withLiveSla);
@@ -646,7 +696,7 @@ export function registerCaseRoutes(app: any) {
       if (!c) return;
       const tenantId = c.tenantId;
 
-      await checkAndSetSlaBreached(id, tenantId);
+      await reconcileSlaBreached(id, tenantId, req.user?.claims?.sub ?? req.user?.id ?? "system");
 
       const activities = await db
         .select()
@@ -764,13 +814,29 @@ export function registerCaseRoutes(app: any) {
       // and could get marked slaBreached in the same request that removed the SLA.
       const deadlineToCheck = ('slaDeadline' in updates) ? updates.slaDeadline : prev.slaDeadline;
       const statusToCheck = updates.status ?? prev.status;
-      if (deadlineToCheck && statusToCheck !== "resolved" && statusToCheck !== "closed") {
-        if (new Date(deadlineToCheck) < new Date()) {
-          updates.slaBreached = true;
-        }
-      }
+      // ASSIGN the predicate, do not just latch it true. The old branch could only
+      // ever set the flag, never clear it — so pushing a deadline out (a routine
+      // action when a customer agrees more time, or when the deadline was entered
+      // wrong) left the case permanently red despite a deadline days in the future,
+      // and resolving a breached case left it counted as a live breach forever.
+      updates.slaBreached = isSlaBreached(deadlineToCheck, statusToCheck);
+      // The breach may have happened UNOBSERVED since the last write — there is no
+      // background sweeper — including in the very request that resolves the case.
+      // Evaluate the previous state too, so resolving a silently-breached case
+      // still leaves the durable record instead of erasing the breach on the way out.
+      const wasBreached = isSlaBreached(prev.slaDeadline, prev.status);
 
       await db.update(cases).set(updates).where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));
+
+      // Entering breach is timeline-worthy — it is the durable record that survives
+      // the case later being resolved (which correctly clears the live flag). Uses
+      // the `sla_breach` activity type the schema declared and nothing ever wrote.
+      if ((updates.slaBreached || wasBreached) && !prev.slaBreached) {
+        const breachedDeadline = updates.slaBreached ? deadlineToCheck : prev.slaDeadline;
+        await logActivity(id, tenantId, "sla_breach",
+          `SLA breached — deadline ${new Date(breachedDeadline!).toISOString()} passed with the case still ${updates.slaBreached ? statusToCheck : prev.status}`,
+          userId, "false", "true");
+      }
 
       const updated = await db.select().from(cases)
         .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)))
