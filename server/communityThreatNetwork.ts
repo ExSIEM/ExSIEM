@@ -473,11 +473,21 @@ async function ensureTablesOnce(): Promise<void> {
 
 // ── Seed community data ────────────────────────────────────────────────────────
 
-/** Whether the built-in SIMULATED feed (sample seeding + synthetic sightings) is
- *  active. Default on for out-of-box demo value; COMMUNITY_SIMULATE_FEED=false
- *  runs real-data-only so a production install never carries sample IOCs. */
+/**
+ * Whether the built-in SIMULATED feed (sample seeding + synthetic sightings) is
+ * active.
+ *
+ * OPT-IN, NOT OPT-OUT. This used to default ON (`!== "false"`), so every
+ * production install silently carried invented IOCs — fabricated IPs in
+ * 185.220.100.0/24, invented malware families, random "first seen" dates and
+ * seen-counts — indistinguishable in the UI from intelligence contributed by
+ * real peers. Threat intel is a thing operators BLOCK on: a fabricated indicator
+ * is a fabricated block. Simulation now requires an explicit
+ * COMMUNITY_SIMULATE_FEED=true, so a deployment that says nothing gets nothing
+ * invented.
+ */
 export function simulationEnabled(): boolean {
-  return process.env.COMMUNITY_SIMULATE_FEED !== "false";
+  return process.env.COMMUNITY_SIMULATE_FEED === "true";
 }
 
 async function seedCommunityData(tenantId: string): Promise<void> {
@@ -707,23 +717,32 @@ export async function syncCommunityFeed(tenantId: string): Promise<{ received: n
     const config = await getOrCreateConfig(tenantId);
     if (!config || !config.is_opted_in) return { received: 0 };
 
-    // Update latest_seen on community IOCs to simulate feed freshness
-    await db.execute(sql`
-      UPDATE community_shares
-      SET community_latest_seen = NOW()
-      WHERE tenant_id = ${tenantId}
-        AND is_received = TRUE
-        AND RANDOM() < 0.05  -- ~5% get "updated" each sync
-    `);
+    // These two fabrications — advancing "latest seen" to NOW() and inflating
+    // "seen count" by a random amount — ran BEFORE the real-data-only gate below,
+    // so they executed on EVERY sync even when simulation was off. An operator
+    // running real-data-only still saw indicator freshness and corroboration
+    // counts climb on their own. Both now sit inside the gate with the rest of
+    // the simulation, because an indicator's age and how many peers have seen it
+    // are exactly the fields an analyst weighs when deciding to block.
+    if (simulationEnabled()) {
+      // Update latest_seen on community IOCs to simulate feed freshness
+      await db.execute(sql`
+        UPDATE community_shares
+        SET community_latest_seen = NOW()
+        WHERE tenant_id = ${tenantId}
+          AND is_received = TRUE
+          AND RANDOM() < 0.05  -- ~5% get "updated" each sync
+      `);
 
-    // Slightly bump seen counts on some entries to simulate new sightings
-    await db.execute(sql`
-      UPDATE community_shares
-      SET community_seen_count = community_seen_count + FLOOR(RANDOM() * 5 + 1)::int
-      WHERE tenant_id = ${tenantId}
-        AND is_received = TRUE
-        AND RANDOM() < 0.08
-    `);
+      // Slightly bump seen counts on some entries to simulate new sightings
+      await db.execute(sql`
+        UPDATE community_shares
+        SET community_seen_count = community_seen_count + FLOOR(RANDOM() * 5 + 1)::int
+        WHERE tenant_id = ${tenantId}
+          AND is_received = TRUE
+          AND RANDOM() < 0.08
+      `);
+    }
 
     // Real-data-only mode: do not fabricate "new sightings" or inflate the
     // received count. A real central endpoint (if wired) is the only source then.

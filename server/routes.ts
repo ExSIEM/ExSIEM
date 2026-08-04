@@ -1,5 +1,6 @@
 import type { Express } from "express";
 import { validatePasswordStrength } from "./passwordPolicy";
+import { probeObjectStore } from "./objectStoreProbe";
 import express from "express";
 import { createServer, type Server } from "http";
 import { createServer as createHttpsServer } from "https";
@@ -2849,8 +2850,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
         const events: Array<{
           id: string;
-          lat: number;
-          lng: number;
+          // Nullable on purpose: an un-geolocatable source reports NO position
+          // rather than an invented one (see the emit site below).
+          lat: number | null;
+          lng: number | null;
+          located?: boolean;
           country: string;
           severity: "critical" | "high" | "medium" | "low";
           count: number;
@@ -2918,11 +2922,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
             // geo lookup failed — try centroid by country code in ip
           }
 
-          // If no geo available, emit with a rough scatter around US (placeholder)
+          // No geolocation for this IP. The previous code invented a position —
+          // a random scatter across the continental US — and shipped it to the
+          // threat map, so an analyst saw threats plotted in places they had
+          // never come from. A made-up coordinate is worse than no coordinate:
+          // it is indistinguishable from a real one on the map. Emit the event
+          // WITHOUT lat/lng so the client can list it as "unlocated" instead of
+          // drawing it somewhere false.
           events.push({
             id: `${ip}-${severity}`,
-            lat: 37.1 + (Math.random() - 0.5) * 20,
-            lng: -95.7 + (Math.random() - 0.5) * 40,
+            lat: null,
+            lng: null,
+            located: false,
             country: "Unknown",
             severity,
             count,
@@ -7043,46 +7054,25 @@ Be specific, actionable, and concise. Use security terminology.`;
         } catch (error: any) {
           testResult = { success: false, message: "GCS connection failed. Check your service account credentials and bucket permissions.", details: {} };
         }
-      } else if (storageBackend === 's3' || storageBackend === 'minio') {
-        // Test S3/MinIO connection
-        try {
-          // Note: aws-sdk would need to be added as a dependency for full S3 support
-          // For now, we'll simulate the test
-          if (!bucketName) {
-            throw new Error('Bucket name is required');
-          }
-          if (storageBackend === 's3' && (!awsAccessKeyId || !awsSecretAccessKey)) {
-            throw new Error('AWS credentials are required');
-          }
-          if (storageBackend === 'minio' && (!minioAccessKey || !minioSecretKey)) {
-            throw new Error('MinIO credentials are required');
-          }
-
-          // In production, this would use aws-sdk to test connection
-          testResult = {
-            success: true,
-            message: `${storageBackend.toUpperCase()} connection configured (credentials validated)`,
-            details: { bucket: bucketName, region: bucketRegion || 'us-east-1' }
-          };
-        } catch (error: any) {
-          testResult = { success: false, message: `${storageBackend.toUpperCase()} connection failed. Check your credentials and endpoint configuration.`, details: {} };
-        }
-      } else if (storageBackend === 'azure_blob') {
-        // Test Azure Blob connection
-        try {
-          if (!azureStorageAccountName || !bucketName) {
-            throw new Error('Azure storage account name and container name are required');
-          }
-
-          // In production, this would use @azure/storage-blob to test connection
-          testResult = {
-            success: true,
-            message: `Azure Blob Storage connection configured`,
-            details: { account: azureStorageAccountName, container: bucketName }
-          };
-        } catch (error: any) {
-          testResult = { success: false, message: "Azure Blob connection failed. Check your storage account name, container, and access key.", details: {} };
-        }
+      } else if (storageBackend === 's3' || storageBackend === 'minio' || storageBackend === 'azure_blob') {
+        // Real probe (server/objectStoreProbe.ts).
+        //
+        // All three "Test Connection" handlers in this file used to validate
+        // nothing: each checked that the bucket name and key fields were
+        // non-empty, then returned success with "connection configured
+        // (credentials validated)". Nothing was contacted. On a BACKUP
+        // destination that green tick is discovered to be false on the day a
+        // restore is needed. One shared probe now actually calls HeadBucket, and
+        // reports the real error (403 vs 404 vs DNS) when it fails.
+        testResult = await probeObjectStore({
+          backend: storageBackend,
+          bucketName,
+          region: bucketRegion,
+          endpoint: customEndpoint,
+          accessKeyId: storageBackend === 'minio' ? minioAccessKey : awsAccessKeyId,
+          secretAccessKey: storageBackend === 'minio' ? minioSecretKey : awsSecretAccessKey,
+          azureAccountName: azureStorageAccountName,
+        });
       } else {
         testResult = { success: false, message: `Unsupported storage backend: ${storageBackend}`, details: {} };
       }
@@ -7587,40 +7577,19 @@ Be specific, actionable, and concise. Use security terminology.`;
         } catch (error: any) {
           testResult = { success: false, message: "GCS connection failed. Check your service account credentials and bucket permissions.", details: {} };
         }
-      } else if (bucket.storageBackend === 's3' || bucket.storageBackend === 'minio') {
-        try {
-          if (!bucket.bucketName) {
-            throw new Error('Bucket name is required');
-          }
-          if (bucket.storageBackend === 's3' && (!bucket.awsAccessKeyId || !bucket.awsSecretAccessKey)) {
-            throw new Error('AWS credentials are not configured');
-          }
-          if (bucket.storageBackend === 'minio' && (!bucket.minioAccessKey || !bucket.minioSecretKey)) {
-            throw new Error('MinIO credentials are not configured');
-          }
-
-          testResult = {
-            success: true,
-            message: `${bucket.storageBackend.toUpperCase()} connection configured (credentials validated)`,
-            details: { bucket: bucket.bucketName, region: bucket.bucketRegion || 'us-east-1' }
-          };
-        } catch (error: any) {
-          testResult = { success: false, message: `${bucket.storageBackend.toUpperCase()} connection failed. Check your credentials and endpoint configuration.`, details: {} };
-        }
-      } else if (bucket.storageBackend === 'azure_blob') {
-        try {
-          if (!bucket.azureAccountName || !bucket.bucketName) {
-            throw new Error('Azure storage account name and container name are required');
-          }
-
-          testResult = {
-            success: true,
-            message: `Azure Blob Storage connection configured`,
-            details: { account: bucket.azureAccountName, container: bucket.bucketName }
-          };
-        } catch (error: any) {
-          testResult = { success: false, message: "Azure Blob connection failed. Check your storage account name, container, and access key.", details: {} };
-        }
+      } else if (bucket.storageBackend === 's3' || bucket.storageBackend === 'minio' || bucket.storageBackend === 'azure_blob') {
+        // Real probe (server/objectStoreProbe.ts). This branch used to return
+        // success after checking only that fields were non-empty — a green tick
+        // on a backup destination that had never been contacted.
+        testResult = await probeObjectStore({
+          backend: bucket.storageBackend,
+          bucketName: bucket.bucketName,
+          region: bucket.bucketRegion,
+          endpoint: bucket.customEndpoint,
+          accessKeyId: bucket.storageBackend === 'minio' ? bucket.minioAccessKey : bucket.awsAccessKeyId,
+          secretAccessKey: bucket.storageBackend === 'minio' ? bucket.minioSecretKey : bucket.awsSecretAccessKey,
+          azureAccountName: bucket.azureAccountName,
+        });
       } else {
         testResult = { success: false, message: `Unsupported storage backend: ${bucket.storageBackend}`, details: {} };
       }
@@ -7696,40 +7665,18 @@ Be specific, actionable, and concise. Use security terminology.`;
         } catch (error: any) {
           testResult = { success: false, message: "GCS connection failed. Check your service account credentials and bucket permissions.", details: {} };
         }
-      } else if (storageBackend === 's3' || storageBackend === 'minio') {
-        try {
-          if (!bucketName) {
-            throw new Error('Bucket name is required');
-          }
-          if (storageBackend === 's3' && (!awsAccessKeyId || !awsSecretAccessKey)) {
-            throw new Error('AWS credentials are required');
-          }
-          if (storageBackend === 'minio' && (!minioAccessKey || !minioSecretKey)) {
-            throw new Error('MinIO credentials are required');
-          }
-
-          testResult = {
-            success: true,
-            message: `${storageBackend.toUpperCase()} connection configured (credentials validated)`,
-            details: { bucket: bucketName, region: bucketRegion || 'us-east-1' }
-          };
-        } catch (error: any) {
-          testResult = { success: false, message: `${storageBackend.toUpperCase()} connection failed. Check your credentials and endpoint configuration.`, details: {} };
-        }
-      } else if (storageBackend === 'azure_blob') {
-        try {
-          if (!azureAccountName || !bucketName) {
-            throw new Error('Azure storage account name and container name are required');
-          }
-
-          testResult = {
-            success: true,
-            message: `Azure Blob Storage connection configured`,
-            details: { account: azureAccountName, container: bucketName }
-          };
-        } catch (error: any) {
-          testResult = { success: false, message: "Azure Blob connection failed. Check your storage account name, container, and access key.", details: {} };
-        }
+      } else if (storageBackend === 's3' || storageBackend === 'minio' || storageBackend === 'azure_blob') {
+        // Real probe (server/objectStoreProbe.ts) — third and last copy of the
+        // handler that used to report success without contacting the store.
+        testResult = await probeObjectStore({
+          backend: storageBackend,
+          bucketName,
+          region: bucketRegion,
+          endpoint: customEndpoint,
+          accessKeyId: storageBackend === 'minio' ? minioAccessKey : awsAccessKeyId,
+          secretAccessKey: storageBackend === 'minio' ? minioSecretKey : awsSecretAccessKey,
+          azureAccountName,
+        });
       } else {
         testResult = { success: false, message: `Unsupported storage backend: ${storageBackend}`, details: {} };
       }
@@ -17329,27 +17276,42 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: "target is required" });
       }
 
-      // Simulate action execution and generate result message
-      const ticketId = `IT-${Math.floor(1000 + Math.random() * 9000)}`;
+      // ── Execute the action for real ────────────────────────────────────────
+      // This endpoint used to FABRICATE the outcome: it ran no code, wrote
+      // status:"success", and returned messages like "Disabled user account X in
+      // Active Directory" / "Sent isolation command to endpoint agent on X". An
+      // analyst clicking Isolate saw success while the host stayed compromised,
+      // and the audit trail recorded a containment that never happened — the most
+      // dangerous possible lie in a SIEM. It now dispatches through the real
+      // containment path and reports exactly what did or did not take effect.
+      const trimmedTarget = target.trim();
+      let status: "success" | "failed" | "pending";
       let resultMessage: string;
-      switch (actionType) {
-        case "block_ip":
-          resultMessage = `Added ${target} to block list via firewall policy`;
-          break;
-        case "create_ticket":
-          resultMessage = `Created incident ticket ${ticketId} for ${target}`;
-          break;
-        case "isolate_host":
-          resultMessage = `Sent isolation command to endpoint agent on ${target}`;
-          break;
-        case "quarantine_file":
-          resultMessage = `Quarantined file hash ${target} on all endpoints`;
-          break;
-        case "disable_user":
-          resultMessage = `Disabled user account ${target} in Active Directory`;
-          break;
-        default:
-          resultMessage = `Executed ${actionType} on ${target}`;
+
+      if (actionType === "block_ip" || actionType === "isolate_host" || actionType === "disable_user") {
+        const { dispatchContainment } = await import("./containmentDispatch");
+        const outcome = await dispatchContainment(tenantId, actionType, trimmedTarget, {
+          reason: `SOAR manual action by ${userId}`,
+          requestedBy: userId,
+          hostHint: typeof req.body?.hostHint === "string" ? req.body.hostHint : undefined,
+        });
+        // `effected` false means no effector was reachable (no live agent, no
+        // configured EDR/firewall connector). That is a FAILURE, and it is
+        // recorded as one — silently downgrading it to success is the bug this
+        // replaces.
+        status = outcome.effected ? "success" : "failed";
+        resultMessage = outcome.effected
+          ? `${outcome.detail} (via ${outcome.via})`
+          : `NOT CONTAINED — ${outcome.detail}. No endpoint agent or response connector could carry out ${actionType} on ${trimmedTarget}.`;
+      } else {
+        // create_ticket / quarantine_file have no implemented effector. Claiming
+        // success for them would be the same lie in a different costume, so they
+        // fail closed with an explicit, actionable message until an ITSM / EDR
+        // file-quarantine integration is wired.
+        status = "failed";
+        resultMessage =
+          `NOT EXECUTED — "${actionType}" has no configured integration in this deployment. ` +
+          `Wire an ITSM connector (create_ticket) or an EDR file-quarantine connector (quarantine_file) to enable it.`;
       }
 
       const completedAt = new Date();
@@ -17358,16 +17320,20 @@ Be specific, actionable, and concise. Use security terminology.`;
         alertId: alertId || null,
         offenseId: offenseId || null,
         actionType,
-        target: target.trim(),
+        target: trimmedTarget,
         playbookName: playbookName || SOAR_PLAYBOOK_CATALOG.find(p => p.id === actionType)?.name || actionType,
-        status: "success",
+        status,
         result: resultMessage,
         executedBy: userId,
         completedAt,
       }).returning();
 
-      routeLog.info(`SOAR action executed: ${actionType} on ${target} by ${userId} for tenant ${tenantId}`);
-      res.status(201).json({ id: action.id, status: action.status, result: action.result, completedAt: action.completedAt });
+      routeLog.info(`SOAR action ${actionType} on ${trimmedTarget} by ${userId} (tenant ${tenantId}): ${status}`);
+      // 201 only when something actually happened; 502 tells the caller the
+      // action was recorded but did NOT take effect, so the UI cannot render a
+      // green tick over a no-op.
+      res.status(status === "success" ? 201 : 502)
+        .json({ id: action.id, status: action.status, result: action.result, completedAt: action.completedAt });
     } catch (error: any) {
       routeLog.error(`POST /api/soar/execute failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to execute SOAR action" });

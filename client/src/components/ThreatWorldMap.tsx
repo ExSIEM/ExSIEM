@@ -13,8 +13,11 @@ import { motion, AnimatePresence } from "framer-motion";
 
 export interface ThreatEvent {
   id: string;
-  lat: number;
-  lng: number;
+  /** null when the source IP could not be geolocated — never a guessed position. */
+  lat: number | null;
+  lng: number | null;
+  /** false when the server had no geolocation for this source. */
+  located?: boolean;
   country: string;
   severity: "critical" | "high" | "medium" | "low";
   count: number;
@@ -111,6 +114,11 @@ function aggregateEvents(events: ThreatEvent[]): AggregatedMarker[] {
   const map = new Map<string, AggregatedMarker>();
 
   for (const evt of events) {
+    // Events the server could not geolocate now arrive with lat/lng null instead
+    // of an invented position (the API used to scatter them randomly across the
+    // US, which drew real threats at fake places). A marker needs real
+    // coordinates, so skip them here rather than plot them somewhere wrong.
+    if (evt.lat == null || evt.lng == null || Number.isNaN(evt.lat) || Number.isNaN(evt.lng)) continue;
     const key = evt.country || `${evt.lat.toFixed(1)},${evt.lng.toFixed(1)}`;
     const existing = map.get(key);
     if (existing) {

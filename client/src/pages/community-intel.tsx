@@ -72,6 +72,14 @@ interface CommunityIOC {
   communityFirstSeen: string | null;
   communityLatestSeen: string | null;
   sourceAnonymizedId: string | null;
+  /**
+   * TRUE = a built-in SAMPLE indicator, not intelligence from a real peer. The
+   * API has always sent this, and its comment claimed "the UI badges these so
+   * analysts don't act on synthetic data" — but nothing in the client ever read
+   * it, so sample IOCs rendered identically to real ones. The badge below makes
+   * that claim true.
+   */
+  isSimulated?: boolean;
   sharedAt?: string;
   firstSeenLocally?: string;
 }
@@ -223,7 +231,21 @@ function IOCRow({
           <span className="text-xs text-muted-foreground uppercase">{ioc.iocType.replace("_", " ")}</span>
         </div>
       </td>
-      <td className="px-3 py-2.5 font-mono text-sm max-w-[220px] truncate">{ioc.iocValue}</td>
+      <td className="px-3 py-2.5 font-mono text-sm max-w-[220px] truncate">
+        <span className="flex items-center gap-1.5">
+          <span className="truncate">{ioc.iocValue}</span>
+          {ioc.isSimulated && (
+            // Sample data must be visibly sample data: acting on a fabricated
+            // indicator means blocking an address nobody reported.
+            <span
+              title="Built-in SAMPLE indicator — not real community intelligence. Do not action."
+              className="shrink-0 px-1.5 py-0.5 text-[10px] font-semibold rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30"
+            >
+              SAMPLE
+            </span>
+          )}
+        </span>
+      </td>
       <td className="px-3 py-2.5"><ThreatBadge level={ioc.threatLevel} /></td>
       <td className="px-3 py-2.5 text-sm text-muted-foreground">{ioc.malwareFamily ?? "—"}</td>
       <td className="px-3 py-2.5">
@@ -839,6 +861,15 @@ export default function CommunityIntel() {
                     </CardHeader>
                     <CardContent>
                       <div className="space-y-3">
+                        {(trendingData?.geoData ?? []).length === 0 && (
+                          // The server used to synthesise this chart from a
+                          // hardcoded country split; community_shares holds no
+                          // geolocation, so there is genuinely nothing to plot.
+                          <p className="text-sm text-muted-foreground py-6 text-center">
+                            No geographic data available — community indicators are shared
+                            without location, so attack origin cannot be derived from them.
+                          </p>
+                        )}
                         {(trendingData?.geoData ?? []).map((geo, i) => {
                           const max = trendingData?.geoData?.[0]?.count ?? 1;
                           const pct = Math.round((geo.count / max) * 100);

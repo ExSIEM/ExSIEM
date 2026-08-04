@@ -11416,6 +11416,70 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…which is what it did to a CyberArk PTA record carrying risk_score");
 }
 
+// ── 680. The platform must never FABRICATE a result and present it as real ──
+{
+  console.log("\n[680] No fabricated outcomes: containment, geolocation, threat intel");
+
+  const rt = stripComments(read("server/routes.ts"));
+
+  // A response action that does nothing but records success is the most
+  // dangerous lie a SIEM can tell: the analyst believes the host is isolated.
+  // /api/soar/execute used to build a message ("Disabled user account X in
+  // Active Directory"), write status:"success", and run no code at all. It must
+  // dispatch through the real containment path and report what actually happened.
+  ok(/dispatchContainment\(tenantId, actionType, trimmedTarget/.test(rt),
+    "routes /api/soar/execute: containment verbs dispatch through dispatchContainment, not a canned message");
+  ok(/status = outcome\.effected \? "success" : "failed"/.test(rt),
+    "…and an unreachable effector is recorded as FAILED, never downgraded to success");
+  ok(/has no configured integration in this deployment/.test(rt),
+    "…and verbs with no implemented effector fail closed instead of claiming success");
+  ok(!/Simulate action execution/.test(rt),
+    "…the simulated-execution branch is gone");
+
+  // A guessed map coordinate is indistinguishable from a real one once plotted.
+  ok(!/lat: 37\.1 \+ \(Math\.random/.test(rt),
+    "routes threat-map: un-geolocatable sources no longer get an invented US-scatter position");
+  ok(/lat: null,\s*\n\s*lng: null,\s*\n\s*located: false/.test(read("server/routes.ts")),
+    "…they report no position at all, and the client skips them");
+
+  // Synthetic threat intelligence must be OPT-IN. Defaulting it on meant every
+  // production install carried invented IOCs that an operator could block on.
+  const ctn = stripComments(read("server/communityThreatNetwork.ts"));
+  ok(/COMMUNITY_SIMULATE_FEED === "true"/.test(ctn),
+    "communityThreatNetwork: the simulated feed is opt-IN (=== 'true'), not opt-out");
+  // The freshness/seen-count fabrication used to run BEFORE the gate, so it
+  // executed even in real-data-only mode.
+  ok(/if \(simulationEnabled\(\)\) \{[\s\S]{0,400}community_latest_seen = NOW\(\)/.test(ctn),
+    "…and the latest-seen / seen-count fabrication runs INSIDE the simulation gate");
+
+  // The community feed's own defence was that synthetic rows are flagged
+  // is_simulated and "the UI badges these so analysts don't act on synthetic
+  // data". The API sent the flag; the client never read it, so the badge did not
+  // exist and sample IOCs were indistinguishable from real peer intelligence.
+  const ci = read("client/src/pages/community-intel.tsx");
+  ok(/ioc\.isSimulated &&/.test(ci) && /SAMPLE/.test(ci),
+    "community-intel UI: simulated IOCs are visibly badged SAMPLE, making the API's honesty flag real");
+
+  // A country-attribution chart built from a hardcoded distribution.
+  const cr = stripComments(read("server/communityRoutes.ts"));
+  ok(!/country: "Russia",\s*flag/.test(cr),
+    "communityRoutes: the hardcoded Russia/China/US geographic-origin split is gone");
+  ok(/const geoData: Array<\{ country: string; flag: string; count: number \}> = \[\]/.test(cr),
+    "…and geographic origin returns empty (community_shares stores no location) rather than inventing one");
+
+  // "Test Connection" on a BACKUP destination must contact the store. Three
+  // copies used to check only that fields were non-empty and return success.
+  ok(!/connection configured \(credentials validated\)/.test(rt),
+    "routes: no object-store test claims 'credentials validated' without contacting the store");
+  ok((rt.match(/probeObjectStore\(/g) || []).length >= 3,
+    "…all three object-store test handlers route through the real probeObjectStore");
+  const osp = read("server/objectStoreProbe.ts");
+  ok(/HeadBucketCommand/.test(osp),
+    "objectStoreProbe: the S3/MinIO path actually issues HeadBucket");
+  ok(/NOT VERIFIED/.test(osp),
+    "…and a backend it cannot test reports NOT VERIFIED instead of looking like a pass");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

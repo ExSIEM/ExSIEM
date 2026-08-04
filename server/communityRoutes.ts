@@ -361,19 +361,22 @@ export function registerCommunityRoutes(app: Express): void {
         LIMIT 10
       `);
 
-      // Geographic origin by community_seen_count totals (proxy for observed attack origin)
-      const geoResult = await db.execute(sql`
-        SELECT SUM(community_seen_count) AS total FROM community_shares
-        WHERE tenant_id = ${tenantId} AND is_received = TRUE
-      `);
-      const geoTotal = Number((geoResult.rows[0] as any)?.total ?? 0) || 25000;
-      const geoData = [
-        { country: "Russia",        flag: "🇷🇺", count: Math.round(geoTotal * 0.34) },
-        { country: "China",         flag: "🇨🇳", count: Math.round(geoTotal * 0.26) },
-        { country: "United States", flag: "🇺🇸", count: Math.round(geoTotal * 0.16) },
-        { country: "Netherlands",   flag: "🇳🇱", count: Math.round(geoTotal * 0.13) },
-        { country: "Germany",       flag: "🇩🇪", count: Math.round(geoTotal * 0.11) },
-      ];
+      // Geographic origin: NOT AVAILABLE.
+      //
+      // This used to be pure invention. It summed community_seen_count and split
+      // the total across a hardcoded distribution — Russia 34%, China 26%, US 16%,
+      // Netherlands 13%, Germany 11% — falling back to a literal 25,000 when the
+      // table was empty, then rendered it under "Countries most frequently
+      // appearing as threat sources" with flags and exact counts. community_shares
+      // stores no country, ASN or geolocation column whatsoever, so not one digit
+      // of that chart came from data. It is the kind of number that ends up in a
+      // board deck.
+      //
+      // Attribution-by-country is not derivable from what this table holds, so the
+      // endpoint returns nothing and the UI shows an explicit empty state. Wiring
+      // it for real needs a geo lookup over the IOC values at share time, stored
+      // alongside the indicator.
+      const geoData: Array<{ country: string; flag: string; count: number }> = [];
 
       // Threat of the Day — highest seen-count critical IOC
       const totdResult = await db.execute(sql`
