@@ -3,6 +3,70 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.793.0] - 2026-08-04
+
+Threat-intel matching audit. A feed of malware hashes imported cleanly, displayed as live coverage, and could never fire.
+
+### Fixed
+
+- **Hash-typed indicators were matched by nothing — not live, not on backfill** (`server/realtimePipeline.ts`). `ioc_entries.type` is `IP | Domain | URL | Hash | Email | Registry | File` and every one of them imports through the feed pipeline, but the hot-path cache loaded only `["IP", "Domain"]`, and the `threatIntelHub` backfill gathers only ip/domain too (`if (ips.length === 0 && domains.length === 0) return 0`). Measured against a real database — five active indicators imported for one tenant, **two** reachable, and a log carrying the exact Mimikatz SHA-256 produced **0** matcher hits:
+
+  ```
+  imported : IP, Domain, Hash, URL, Email   (5)
+  loaded   : IP, Domain                     (2)
+  inert    : Hash, URL, Email               (3)
+  ```
+
+  A known-bad binary executing is the single most actionable indicator a SOC has, and the platform's own seed data ships Hash IOCs for Mimikatz and LockBit 3.0. The log side was already populated: five EDR parsers write `sha256:<hex>` into the persisted `security_logs.iocs` column, and hashes appear in message text. Only the matcher was missing. Fixed by loading `Hash` into the cache and adding `extractLogHashes()` / `matchHashIocs()` — reading both the `iocs` array (stripping the parsers' `sha256:` / `sha1:` / `md5:` prefix) and bare hex tokens in the message, matching exactly, mirroring the domain matcher's shape, bounds and `hasHashes` gate. Verified: the Mimikatz hash now resolves to its indicator, a benign hash does not, a deactivated indicator stops matching, and a tenant-scoped indicator does not leak across tenants.
+- **The remaining gap is now stated instead of silent** (`server/realtimePipeline.ts`). `URL` / `Email` / `Registry` / `File` indicators still import and display as active coverage while matching nothing — the same silence that hid `Hash` for so long. `reportUnmatchableIocs()` now warns with per-type counts on cache refresh (only when the count changes), naming `MATCHABLE_IOC_TYPES`, so an operator cannot mistake an inert feed for protection.
+
+### Also
+
+- `tests/threat-intel-privacy.test.ts` was failing **2 assertions on clean `main`** — confirmed pre-existing and unrelated to this change by re-running with the change stashed and again on the upstream HEAD. It was a stale pin, not a real break: `shareIOC`'s non-shareable guard is still in place and still precedes the `community_shares` INSERT (verified by index), but it now returns a `{ status: "skipped", reason }` object instead of a bare `return;` — strictly better, and the pin was on the old exact text. Re-anchored on the guard rather than its return shape; that suite is green again.
+
+### Tests
+
+- `tests/ioc-hash-type-never-matched.test.ts` (new, 46 assertions) covers extraction (typed prefixes, md5/sha1/sha256 lengths, uppercase, non-hex, non-string, bounds), matching (tenant-scoped vs global, benign negatives, no regression in IP/Domain matching), and — critically — a section that **seeds `ioc_entries` and drives the production DB loader**, because the earlier sections inject rows straight into the cache and so cannot see a defect that lived in the query. Reverting the behaviour fails 5 assertions, 2 of them through that real loader.
+- Security-regression gate grown to **2,134 assertions, 0 failures** (entry 708).
+
+## [2.791.0] - 2026-08-04
+
+### IP reputation manufactured a "suspicious" verdict from a hardcoded prefix list
+
+`ipReputationEngine` carried a `KNOWN_BAD_RANGES` list — `'185.220.'`, `'45.142.'` — and added **+40** to an address's reputation score whenever its text representation merely *started with* one of them. With no other signal present that is the entire score, so `overallScore` was 40 and the address was classified **`suspicious`** and returned to analysts through `GET /api/reputation/ip/:ip`, `POST /api/reputation/ips`, and `batchIpReputation` alert enrichment. The list was unsourced, undated, never refreshed, used a string `startsWith` rather than a CIDR test (so it also caught addresses outside the intended allocations), and the code itself admitted the entries were "examples".
+
+This is the **identical fabrication the sibling `iocEnrichmentService.ts` already deleted** (its `SUSPICIOUS_PREFIXES` removal, which named this file its "hardened sibling") — but the hardening was never actually applied here. Removed the list and its scoring block, mirroring the sibling exactly. A reputation verdict is what an analyst pivots and blocks on; it must come from a real signal — the tenant's own IOC database, its own alert/offense history, or disclosed geo risk — not from a comment. Tor exit nodes remain a legitimate indicator; the honest way to use them is to ingest the published exit-node list as real threat intel.
+
+Verified live against a production build: `185.220.101.5` and `45.142.99.9` now return `overallScore:0, classification:"unknown", sources:[]` instead of the fabricated `40 / "suspicious"`. The disclosed, confidence-0.5 geo-risk heuristic (the only remaining heuristic signal) is unchanged.
+
+Gate invariant **#707**; gate **2113/0**; tsc clean; smoke **13764/0**.
+
+## [2.790.0] - 2026-08-03
+
+### Endpoint and asset vocabulary attributed one vendor's record to another
+
+Three more live mis-attributions, found with the same instrument as the last two rounds — realistic records for parsers the corpus never exercised — and all the same class: **a gate resting on vocabulary the whole industry shares.**
+
+- **An Acronis Active Protection ransomware block** — 1,204 files encrypted by `enc.exe` — was filed as a **Tracee syscall event**. `processName` alone satisfied Tracee's gate, and every EDR, EPP and container tool emits a process name. Tracee now requires the syscall name or the process id alongside it; its own envelope always carries one.
+- **A Claroty unauthorized-PLC-configuration-change alert** was filed as **Datto**, an MSP backup product, because `siteName` + `alertType` satisfied its gate. Claroty, Nozomi and Armis all name a site and an alert type. Datto now requires its own asset namespace, `deviceName`.
+- **A Shodan Monitor exposure alert** — Elasticsearch open to the internet — was filed as **Elastic Security**:
+
+```
+{"parserUsed":"parseElasticSecurityJson","message":"Elastic Security  severity=critical host= user="}
+```
+
+every Elastic field empty, because `ruleName || severity` is every alerting product on the market. Elastic's own envelope (`kibana.alert.*`, `event.kind`, `signal`) is now required alongside the generic pair.
+
+All three carry corpus fixtures in **both directions** — the foreign record that must not be claimed, *and* the vendor's own record that must still land — so a re-broadening degrades the suite rather than silently returning. Ten fixtures added, taking the corpus to **2,808 lines** and coverage to **2,400 of 3,840 (62.5%)**, floor raised.
+
+### Two loose ends closed
+
+**A recorded item turned out not to be a defect.** `parseIvantiNeuronsMDMJson` was not claiming its record because of a second guard requiring `ivanti_tenant` / `neurons_platform`. The parser was right and the test record was incomplete.
+
+**The inverse of the text-parser JSON guard is now an invariant.** A parser that both declines JSON documents *and* parses JSON internally is dead code for its only input shape — a silent failure mode with no symptom. The 1,936-parser codemod that added `_isJsonDoc` excluded JSON parsers by inspecting each body; this asserts it stayed excluded, in both directions. Measured today: **0**.
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **2,120 passed / 0 failed** · parser-universe 38/38 · parser-corpus **2,808/0** · parser-completeness 195/195 · health, affinity, microsoft-parsers, redos, count-consistency green. Source invariant **#697**; new corpus fixture set `security_gap_batch4.json`.
+
 ## [2.789.0] - 2026-08-04
 
 Scheduled-report audit. Every scheduled report covered 30 days whatever its cadence, and a PDF-format schedule emailed a link that 404s.

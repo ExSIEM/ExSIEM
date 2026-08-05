@@ -668,3 +668,28 @@ opinion.
   operation — including a root-policy read of `secret/data/prod/db-root` —
   collapsed onto one synthetic entity in UEBA and entity search.
 - Invariant **#696**; 11 more records added as corpus fixtures.
+
+### [attribution] ~~Endpoint and asset vocabulary attributed one vendor's record to another~~  **[FIXED]**
+
+- Three more live mis-attributions, same instrument (realistic records for
+  unexercised parsers), same class (a gate resting on vocabulary the whole
+  industry shares):
+  - **An Acronis Active Protection ransomware BLOCK** — 1,204 files encrypted by
+    `enc.exe` — was filed as a **Tracee** syscall event, because `processName`
+    alone satisfied Tracee's gate. Every EDR, EPP and container tool emits a
+    process name. Tracee now needs the syscall or the pid alongside it.
+  - **A Claroty unauthorized-PLC-configuration-change alert** was filed as
+    **Datto**, an MSP backup product, because `siteName` + `alertType` satisfied
+    its gate. Claroty, Nozomi and Armis all name a site and an alert type. Datto
+    now requires its own asset namespace (`deviceName`).
+  - **A Shodan Monitor exposure alert** (Elasticsearch open to the internet) was
+    filed as **Elastic Security** and rendered as
+    `Elastic Security  severity=critical host= user=` with every Elastic field
+    empty, because `ruleName || severity` is every alerting product on the market.
+- All three now carry corpus fixtures in **both directions** — the foreign record
+  and the vendor's own — so a re-broadening degrades the suite rather than
+  silently returning. Invariant **#697**.
+- Also added: an invariant for the **inverse** of the text-parser JSON guard. A
+  parser that both declines JSON documents and parses JSON internally is dead
+  code for its only input shape. The 1,936-parser codemod excluded JSON parsers
+  correctly (verified: 0), and it now stays that way in both directions.

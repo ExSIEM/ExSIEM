@@ -25684,8 +25684,15 @@ function parseTraceeB167Json(line: string): NormalizedLog | null {
     // to a successful CreateUser. It also poisoned the Tracee runtime-security
     // source with thousands of blank events. Tracee's own envelope always names
     // the process or the syscall alongside the id.
+    // `processName` and `containerName` alone are generic endpoint vocabulary —
+    // every EDR, EPP and container tool emits one — and on their own they claimed
+    // an Acronis Active Protection ransomware BLOCK (1,204 files encrypted by
+    // enc.exe) and filed it as a Tracee syscall event. Tracee always names the
+    // syscall or the process id alongside the process.
     const looksTracee = obj.tracee || obj.source === 'tracee'
-      || obj.processName || obj.containerName
+      || (obj.processName && (obj.eventName || obj.processId != null || obj.hostName
+                              || obj.argsNum != null || obj.returnValue !== undefined))
+      || (obj.containerName && (obj.eventName || obj.processId != null || obj.argsNum != null))
       || (obj.eventId != null
           && (obj.eventName || obj.processId != null || obj.hostName || obj.argsNum != null))
       || (typeof obj.kubernetes === "object" && obj.processName);
@@ -45821,7 +45828,14 @@ function parseElasticSecurityJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
   const ruleName = obj["kibana.alert.rule.name"] ?? obj.rule?.name ?? obj.signal?.rule?.name ?? "";
   const severity = obj["kibana.alert.severity"] ?? obj.signal?.rule?.severity ?? obj.severity ?? "";
+  // `ruleName || severity` is every alerting product on the market — a Shodan
+  // Monitor exposure alert was filed as Elastic Security and rendered as
+  // "Elastic Security  severity=critical host= user=" with every Elastic field
+  // empty. Require Elastic's own envelope alongside the generic pair.
   if (!ruleName && !severity) return null;
+  if (!obj["kibana.alert.rule.name"] && !obj["kibana.alert.severity"] && !obj.kibana
+      && !obj["event.kind"] && !obj.elastic_security && !obj.signal && !obj["rule.id"]
+      && !(obj.ruleName && (obj.host || obj.user || obj["@timestamp"]))) return null;
   if (!/elastic|kibana|ecs/i.test(JSON.stringify(obj).slice(0, 200))) return null;
   const host = obj["host.name"] ?? obj.host?.name ?? "";
   const user = obj["user.name"] ?? obj.user?.name ?? "";
@@ -48262,7 +48276,11 @@ function parseDattoJson(obj: any): NormalizedLog | null {
   // Datto always carries deviceName / siteName (its asset namespace)
   // AND an alertType + severity/description. Bare deviceName matches
   // any device-management JSON, so require the full Datto envelope.
-  if (!device && !site) return null;
+  // `siteName` + `alertType` is not a Datto envelope — Claroty, Nozomi, Armis and
+  // most OT/ICS platforms name a site and an alert type too. A Claroty
+  // unauthorized-PLC-configuration-change alert was filed as Datto, an MSP backup
+  // product. Require Datto's own asset namespace (deviceName), not the site alone.
+  if (!device) return null;
   if (!alertType) return null;
   if (!severity && !desc) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {

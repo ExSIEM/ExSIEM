@@ -1052,6 +1052,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "iocEnrichmentService.ts: indicator must be control-char-stripped (log-forging via CR/LF in a URL IOC)");
 }
 
+// ── 707. IP reputation must not fabricate a verdict from a hardcoded prefix list ─
+{
+  // iocEnrichmentService already deleted its SUSPICIOUS_PREFIXES list (an unsourced
+  // '185.220.'/'45.142.' string-startsWith match that manufactured a malicious
+  // verdict). ipReputationEngine carried the identical KNOWN_BAD_RANGES list, adding
+  // +40 — enough on its own to return 'suspicious' to analysts. It must be gone: a
+  // reputation verdict is what an analyst pivots and blocks on.
+  const ipr = stripComments(read("server/ipReputationEngine.ts"));
+  ok(!/KNOWN_BAD_RANGES\s*=/.test(ipr) && !/'185\.220\.'/.test(ipr),
+    "ipReputationEngine: no hardcoded KNOWN_BAD_RANGES prefix list manufacturing a reputation score");
+  ok(!/heuristicCategories\.push\('suspicious-range'\)/.test(ipr),
+    "…and nothing stamps a 'suspicious-range' verdict from a string-prefix guess");
+}
+
 // ── 61. Active-response name arg must reject a leading dash (flag injection) ────
 {
   const ar = stripComments(read("server/activeResponse.ts"));
@@ -12074,6 +12088,99 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const cd = stripComments(read("server/cloudDetectionRules.ts"));
   ok(cd.includes("AdministratorAccess|PowerUserAccess|IAMFullAccess"),
     "cloudDetectionRules: policy attachment alerts require an actually-privileged policy");
+}
+
+// ── 709. Endpoint and asset vocabulary is not a vendor identity ─────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // `processName`/`containerName` alone are generic endpoint vocabulary.
+  ok(/\(obj\.processName && \(obj\.eventName \|\| obj\.processId != null \|\| obj\.hostName/.test(lp),
+    "logParsers tracee: processName alone no longer claims the record — it needs the syscall or pid alongside");
+  ok(/an Acronis Active Protection ransomware BLOCK/.test(raw),
+    "…which is what it did to an Acronis ransomware block, filing it as a syscall event");
+  // `siteName` + `alertType` is OT/ICS vocabulary as much as MSP vocabulary.
+  ok(/Claroty, Nozomi, Armis and\s*\n\s*\/\/ most OT\/ICS platforms name a site and an alert type too/.test(raw),
+    "logParsers datto: a site plus an alert type is not a Datto envelope");
+  ok(/  if \(!device\) return null;\n  if \(!alertType\) return null;/.test(lp),
+    "…so Datto's own asset namespace is required, not the site alone");
+  // `ruleName || severity` is every alerting product.
+  ok(/!obj\["kibana\.alert\.rule\.name"\] && !obj\["kibana\.alert\.severity"\] && !obj\.kibana/.test(lp),
+    "logParsers elastic-security: Elastic's own envelope is required alongside the generic rule/severity pair");
+  ok(/a Shodan\s*\n\s*\/\/ Monitor exposure alert was filed as Elastic Security/.test(raw),
+    "…which is what it did to a Shodan Monitor exposure alert");
+  // Both directions are corpus fixtures, so a re-broadening degrades them.
+  const fx = read("tests/fixtures/parser-corpus/security_gap_batch4.json");
+  for (const r of ["reverse-tracee", "reverse-datto", "reverse-elastic-sec"]) {
+    ok(fx.includes(r), `…with a corpus fixture proving a real record still lands (${r})`);
+  }
+}
+
+// ── 708. Every IOC type the platform imports is either matched or declared inert ─
+{
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  // ioc_entries.type is IP|Domain|URL|Hash|Email|Registry|File and all of them
+  // import, but the hot-path cache loaded only ["IP","Domain"] and the
+  // threatIntelHub backfill gathers only ip/domain — so a malware-hash feed
+  // imported cleanly, displayed as live coverage, and could never fire.
+  ok(/inArray\(iocEntries\.type, \["IP", "Domain", "Hash"\]\)/.test(rp)
+     && /export function matchHashIocs\(/.test(rp),
+    "realtimePipeline: Hash-typed indicators are loaded AND matched, not silently inert");
+  ok(/if \(iocCacheHasHashes\) \{[\s\S]{0,200}?matchHashIocs\(tenantId, log\)/.test(rp)
+     && /kind: "IP" \| "Domain" \| "Hash"/.test(rp),
+    "…wired into the ingest loop and able to raise a real alert");
+  ok(/export const MATCHABLE_IOC_TYPES/.test(rp) && /cannot match and will never fire/.test(rp),
+    "…and the types still unmatchable (URL/Email/Registry/File) are WARNED about rather than left silent");
+  ok(/NOT IN \('IP', 'Domain', 'Hash'\)/.test(rp),
+    "…with that report's exclusion list matching the loader's set exactly");
+  ok(/a Hash indicator loaded by the PRODUCTION query matches a log carrying it/.test(read("tests/ioc-hash-type-never-matched.test.ts")),
+    "…with a behavioural block driving the real DB loader, not an injected cache");
+}
+
+// ── 712. A malware-family name must be anchored, and remediation is not attack ─
+{
+  const ob = stripComments(read("server/outOfBoxRules.ts"));
+
+  // UNANCHORED "emotet" is a substring of "CreateRemoteThread" —
+  // Creat-eRemoteT-hread. Every process-injection event on every Windows host,
+  // the single most common Sysmon detection there is, raised a CRITICAL naming a
+  // specific banking trojan. A family name asserts attribution; it must anchor.
+  // Four backslashes: the SOURCE holds `\\bemotet\\b` inside its own string literal.
+  ok(ob.includes("\\\\bemotet\\\\b") && ob.includes("\\\\btrickbot\\\\b"),
+    "outOfBoxRules: malware-family names are word-anchored, so they cannot match inside CreateRemoteThread");
+  ok(!/\|emotet\|/.test(ob),
+    "…and no bare unanchored family literal remains in an alternation");
+
+  // THIRD rule found firing on remediation, after an S3 rule that fired on making
+  // a bucket private and an IAM rule on revoking admin: "ingress" also matched
+  // RevokeSecurityGroupIngress, so CLOSING an exposed port raised a HIGH saying
+  // it had been opened.
+  ok(ob.includes("(Revoke|Delete|Remove)"),
+    "…the security-group rule distinguishes a GRANT from a REVOKE");
+
+  // "lsass\.exe.*Temp" matched "procdump -ma lsass.exe C:\Windows\Temp\l.dmp":
+  // lsass is the TARGET and Temp is the dump OUTPUT path. Nothing masquerades.
+  ok(ob.includes("(image|process|sourceimage|newprocessname)"),
+    "…and masquerading requires the system-process name to be the IMAGE being run");
+
+  // `contains "Root"` matched the substring anywhere in a CloudTrail record, so
+  // "RootDeviceName" and an S3 key "RootFolder/report.csv" raised CRITICALs while
+  // an actual root API call identified by arn:…:root was MISSED — wrong in both
+  // directions.
+  const cd = stripComments(read("server/cloudDetectionRules.ts"));
+  ok(cd.includes("arn:aws:iam::") && cd.includes("userIdentity"),
+    "cloudDetectionRules: the root-account rule reads the root PRINCIPAL, not the substring \"Root\"");
+
+  for (const n of ["Log4Shell Exploitation Attempt", "Log4Shell Exploitation Attempt (CVE-2021-44228)",
+                   "Process Hollowing or Injection Detected", "Remote Thread Creation in Sensitive Process",
+                   "AWS Root Account Login", "AWS Root Account Login Detected"]) {
+    ok(!ob.includes(`name: "${n}",`), `outOfBoxRules: duplicate "${n}" is no longer shipped`);
+    ok(read("server/outOfBoxRules.ts").includes(`"${n}":`), `…and "${n}" is declared in RETIRED_RULE_NAMES`);
+  }
+  ok(ob.includes("NtCreateThreadEx") && ob.includes("QueueUserAPC"),
+    "…the surviving injection rule covers APIs none of its family matched");
+  ok(ob.includes("%24%7bjndi") && ob.includes("CVE-2021-45046"),
+    "…and the surviving Log4Shell rule covers the encoded form and the follow-up CVE");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
