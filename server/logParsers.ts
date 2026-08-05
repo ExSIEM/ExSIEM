@@ -104112,6 +104112,35 @@ function _parseKvGenericFallback(text: string, raw?: string): NormalizedLog | nu
 export function parseLogLine(line: string, tenantId?: string, sourceKey?: string): NormalizedLog {
   const result = parseLogLineInternal(line, tenantId, sourceKey);
   if (result.action != null) result.action = normalizeAction(result.action);
+  // ── Identity hygiene ──────────────────────────────────────────────────────
+  // Vendors wrap the principal in punctuation — "(user=svc_backup)",
+  // "user='bob',", 'user="alice";' — and the extraction sites across ~900
+  // parsers use char classes that happily swallow the closing delimiter. That
+  // produced usernames like `svc_backup)`, measured live by
+  // tools/bench-threshold-false-positives.ts.
+  //
+  // This is not cosmetic. `user` is a GROUPING entity: a threshold rule counting
+  // "N events for one account" splits `bob` and `bob)` into two groups, so a
+  // source that emits both spellings never reaches the threshold and the rule
+  // silently fails to fire — the same detection-loss shape as the case-folding
+  // bug already fixed in resolveGroupKey. Normalising once here fixes every
+  // parser at once, and a parser added tomorrow inherits it.
+  const stripEdges = (v: unknown): string | undefined => {
+    if (typeof v !== "string") return v as undefined;
+    // Leading/trailing quotes, brackets and separators only. Interior characters
+    // are never touched: "CORP\\bob", "bob@corp.com" and "s-1-5-21-…" are all
+    // legitimate principals and must survive intact.
+    const out = v.replace(/^[\s'"`(\[{<]+/, "").replace(/[\s'"`)\]}>,;:.]+$/, "");
+    return out.length ? out : undefined;
+  };
+  for (const k of ["user", "targetUser", "hostname"] as const) {
+    const v = (result as any)[k];
+    if (typeof v === "string") {
+      const cleaned = stripEdges(v);
+      if (cleaned === undefined) delete (result as any)[k];
+      else if (cleaned !== v) (result as any)[k] = cleaned;
+    }
+  }
   // Backfill the event timestamp from the raw line when a vendor parser
   // stamped with new Date() (369 parsers do this today). Only override if
   // the parser-supplied timestamp is within 1s of now (i.e. the parser

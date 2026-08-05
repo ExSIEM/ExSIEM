@@ -140,6 +140,30 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<14>Aug  3 12:00:00 WKS-{i} TeamViewer: Remote control session established, partner ID 1{i}, user {user}` },
   { id: "backup-rclone", bucket: "clean", why: "Nightly rclone backup to the org's own object storage.",
     line: `<14>Aug  3 12:00:00 backup01 rclone[{i}]: Transferred: 4.211 GiB / 4.211 GiB, 100%, 21.4 MiB/s, ETA 0s (corp-backups:nightly/{i})` },
+  // ── Routine IT work that LOOKS like an attack primitive ───────────────────
+  // These exist because tools/bench-threshold-false-positives.ts measured only
+  // 3.1% of threshold rules — the corpus simply did not contain the traffic most
+  // of them target, so "zero false positives" was a claim about nine rules. Each
+  // template below is something a small business's IT does every week and which
+  // a threshold rule could mistake for the real thing.
+  { id: "sudo-wrong-password", bucket: "policy", why: "A developer mistyping their sudo password. Happens constantly; only volume from one account means anything.",
+    line: `<85>Aug  3 12:00:00 app{i} sudo: {user} : {i} incorrect password attempts ; TTY=pts/0 ; PWD=/home/{user} ; USER=root ; COMMAND=/usr/bin/systemctl restart nginx` },
+  { id: "smb-admin-share-backup", bucket: "clean", why: "Backup agent reading the admin share — how every Windows backup product works.",
+    line: `<13>Aug  3 12:00:00 FS0{i} Microsoft-Windows-Security-Auditing: 5140 A network share object was accessed. Share Name: \\\\*\\C$ Account Name: svc_backup Source Address: 10.0.0.{i}` },
+  // POLICY, not clean, and the distinction is the honest one. A scheduled pg_dump
+  // IS a bulk data export — that is what a backup is — so "Database Bulk Data
+  // Export" firing on it is the rule working as designed, not a defect. Whether a
+  // given org wants to see it is a tuning choice, which is exactly what the policy
+  // bucket means. A flat rule cannot tell a backup service account from a person
+  // running the same command; that is what suppression rules are for.
+  { id: "nightly-pg-dump", bucket: "policy", why: "The nightly database backup. A bulk export by definition — alerting on it is a tuning choice, not a defect.",
+    line: `<14>Aug  3 02:00:00 db0{i} postgres: backup: pg_dump --format=custom --file=/backups/app-{i}.dump appdb (user=svc_backup)` },
+  { id: "ssh-port-forward-dev", bucket: "policy", why: "A developer tunnelling to a staging database. Normal in engineering shops, worth knowing about in regulated ones.",
+    line: `<38>Aug  3 12:00:00 bastion{i} sshd[{i}]: {user}: Local forwarding listening on 127.0.0.1 port {port}, connecting to db-staging:5432` },
+  { id: "vault-credential-checkout", bucket: "clean", why: "An engineer checking a shared credential out of the password vault — the sanctioned workflow.",
+    line: `<14>Aug  3 12:00:00 vault0{i} HashiCorp Vault: credential checked out by {user} path=secret/data/shared/db-readonly ttl=3600` },
+  { id: "container-pull-private-registry", bucket: "clean", why: "CI pulling the org's own image from its private registry.",
+    line: `<14>Aug  3 12:00:00 build{i} containerd: pull from registry registry.corp.example.com/app:1.4.{i} digest=sha256:ab{i}cd status=complete` },
   { id: "sudo-admin", bucket: "policy", why: "A sysadmin using sudo. Routine in most orgs, alertable in high-security ones.",
     line: `<85>Aug  3 12:00:00 app{i} sudo: {user} : TTY=pts/0 ; PWD=/home/{user} ; USER=root ; COMMAND=/usr/bin/systemctl status nginx` },
   { id: "service-restart", bucket: "policy", why: "Planned service restart during a maintenance window.",

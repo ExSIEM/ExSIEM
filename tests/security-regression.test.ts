@@ -12514,6 +12514,47 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…requiring LogSentinel's own marker alongside the pair");
 }
 
+// ── 715. Identity hygiene, and admin tooling is not an attack ──────────────
+{
+  // `(user=svc_backup)` parsed to the username `svc_backup)` — the closing paren
+  // included. Not cosmetic: `user` is a GROUPING entity, so a source emitting
+  // both spellings splits one person into two groups and a threshold rule
+  // counting "N events for one account" never reaches its bar. Same
+  // detection-loss shape as the case-folding bug already fixed in resolveGroupKey.
+  // Normalised once at the end of parseLogLine so every one of the ~900 parsers
+  // inherits it, including ones added later.
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/const stripEdges = \(v: unknown\): string \| undefined/.test(lp),
+    "logParsers: extracted identities are stripped of wrapping punctuation once, centrally");
+  ok(/for \(const k of \["user", "targetUser", "hostname"\] as const\)/.test(lp),
+    "…across every identity field a rule can group by");
+  ok(/Interior characters\s*\n\s*\/\/ are never touched/.test(read("server/logParsers.ts")),
+    "…and only the EDGES, so CORP\\\\bob and bob@corp.com survive intact");
+
+  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  // Reading an admin share is what every Windows backup product, SCCM push and
+  // remote admin tool does. 100/100 on the benign corpus, at HIGH, threshold 1.
+  const smb = ob.slice(ob.indexOf('name: "SMB Lateral Movement with Admin Shares"'),
+                       ob.indexOf("\n  },", ob.indexOf('name: "SMB Lateral Movement with Admin Shares"')));
+  ok(/psexec/.test(smb) && /crackmapexec/.test(smb),
+    "outOfBoxRules: the threshold-1 SMB rule keeps the unambiguous remote-EXECUTION tools");
+  ok(!/\|smb\.\*admin\.share\|/.test(smb),
+    "…and no longer fires on bare admin-share access, which a backup agent does all night");
+
+  // "pg_dump --file=/backups/app.dump" is a CLI flag, not a request parameter.
+  const lfi = ob.slice(ob.indexOf('name: "Local File Inclusion (LFI) Attempt"'),
+                       ob.indexOf("\n  },", ob.indexOf('name: "Local File Inclusion (LFI) Attempt"')));
+  ok(lfi.includes("[?&](file|page|template|include|path|doc|document|folder|root)="),
+    "…and the LFI parameter branch requires a QUERY-STRING marker");
+
+  // The threshold benchmark must state how little of the library it reached.
+  const b = read("tools/bench-threshold-false-positives.ts");
+  ok(/COVERAGE, stated up front/.test(b) && /never exercised/.test(b),
+    "bench-threshold-false-positives prints what fraction of threshold rules saw traffic");
+  ok(/Policy-triggered fires are\s*\n\s*\/\/ measured and shown, never in the rate/.test(b),
+    "…and splits policy from clean, so the corpus cannot choose the number");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
