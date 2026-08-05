@@ -1734,7 +1734,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/registerMobileDevice[\s\S]{0,600}?eq\(mobileDevices\.deviceToken, device\.deviceToken\)[\s\S]{0,400}?db\.update\(mobileDevices\)/.test(st),
     "storage.registerMobileDevice upserts on the device token (a re-register updates, it does not duplicate the row)");
 }
-// ── 113. Per-user AI model ACL must not be bypassed by the env-key fallback ──────
+// ── 725. Per-user AI model ACL must not be bypassed by the env-key fallback ──────
 {
   const mp = stripComments(read("server/aiModelProvider.ts"));
   // A restricted user (non-null allowlist) with no usable allowed model must be
@@ -1744,7 +1744,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "aiModelProvider.ts: restricted user is denied before the env-key fallback (ACL bypass)");
 }
 
-// ── 114. OIDC token-refresh must re-stamp role/tenant from the DB (fail-closed) ──
+// ── 726. OIDC token-refresh must re-stamp role/tenant from the DB (fail-closed) ──
 {
   const au = stripComments(read("server/auth.ts"));
   // Both the valid-token branch and the refresh branch must re-stamp from the DB;
@@ -1754,7 +1754,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "auth.ts: OIDC refresh path re-stamps role/tenant from DB (deprovisioned user can't linger)");
 }
 
-// ── 115. Forensic bundle signature must bind the whole envelope, not just evidence ─
+// ── 727. Forensic bundle signature must bind the whole envelope, not just evidence ─
 {
   const fe = stripComments(read("server/forensicExporter.ts"));
   ok(/function bundleSignaturePayload/.test(fe) &&
@@ -1763,7 +1763,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "forensicExporter.ts: HMAC signs the full bundle envelope (chain-of-custody + attribution), not only evidenceHash");
 }
 
-// ── 116. Role checks must not fall back to the untrusted IdP claims.role ─────────
+// ── 728. Role checks must not fall back to the untrusted IdP claims.role ─────────
 {
   for (const f of ["fleetRoutes.ts", "netflowRoutes.ts", "supportRoutes.ts", "supplyChainRoutes.ts"]) {
     const src = stripComments(read("server/" + f));
@@ -1985,7 +1985,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "customParserEngine.ts: isSafeRegex must reject adjacent overlapping greedy quantifiers (ReDoS)");
 }
 
-// ── 139. Integration + SOAR outbound dispatch must use the connect-time SSRF guard ─
+// ── 729. Integration + SOAR outbound dispatch must use the connect-time SSRF guard ─
 {
   const isvc = stripComments(read("server/integrationService.ts"));
   const soar = stripComments(read("server/soarEngine.ts"));
@@ -2027,7 +2027,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "edrCollectors.ts: pollers must route through the safeFetchJson-backed rebindSafeFetch wrapper (connect-time SSRF guard) with the DNS-resolving baseUrl check");
 }
 
-// ── 140. SOAR resume must fail-closed: status + tenant + playbook scoped ─────────
+// ── 730. SOAR resume must fail-closed: status + tenant + playbook scoped ─────────
 {
   const soar = stripComments(read("server/soarEngine.ts"));
   // The existingExecutionId resume update must not trust id alone; require the row
@@ -2045,7 +2045,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "soarEngine.ts: resume update must be scoped by status IN ('approved','running') + playbookId + tenantId — never waiting_approval (drives both real resume paths while staying fail-closed)");
 }
 
-// ── 141. Reference-set by-id storage methods must accept a tenant scope ──────────
+// ── 731. Reference-set by-id storage methods must accept a tenant scope ──────────
 {
   const st = stripComments(read("server/storage.ts"));
   ok(/async getReferenceSet\(id: string, tenantId\?: string\)/.test(st) &&
@@ -2079,7 +2079,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "ipReputationEngine.ts: internal offense count must join offense_artifacts (artifact_type='ip_address'), not reference non-existent offenses.source_ip/raw_data");
 }
 
-// ── 142. Network-segment parent must be validated to the segment's tenant ────────
+// ── 732. Network-segment parent must be validated to the segment's tenant ────────
 {
   const rt = stripComments(read("server/routes.ts"));
   // POST/PATCH /api/network-segments accept a parentSegmentId; without validating
@@ -2125,7 +2125,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "performance-monitoring.ts: performance-alert insert must include tenantId (alerts.tenantId is NOT NULL)");
 }
 
-// ── 148. MISP outbound calls must use the connect-time SSRF guard, not bare fetch ─
+// ── 733. MISP outbound calls must use the connect-time SSRF guard, not bare fetch ─
 {
   const misp = stripComments(read("server/mispService.ts"));
   // A tenant-configured MISP url validated with a pre-flight isPublicFetchUrlSafe
@@ -2138,7 +2138,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "mispService.ts: MISP outbound calls must go through safeFetchJson (connect-time SSRF guard closes DNS-rebinding), not bare fetch");
 }
 
-// ── 149. Asset-risk scheduler must paginate tenants + cap per-cycle assets ───────
+// ── 734. Asset-risk scheduler must paginate tenants + cap per-cycle assets ───────
 {
   const are = stripComments(read("server/assetRiskEngine.ts"));
   // (a) The scheduler must iterate ALL tenants, not a hardcoded LIMIT 1000 (which
@@ -7397,7 +7397,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "purpleTeam: the alert scan selects source_log_ids for attribution");
 }
 
-// ── 535. ClickHouse reparse: same safety contract as PG, apply-capped (Round 300) ──
+// ── 735. ClickHouse reparse: same safety contract as PG, apply-capped (Round 300) ──
 {
   // Reparse over the at-scale ClickHouse store must obey the SAME safety rules
   // as the PG path (dry-run default, in-place by id, no-downgrade, tenant-
@@ -9341,7 +9341,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "fleet-dashboard: a partial-coverage banner surfaces the skipped/failed nodes to the operator");
 }
 
-// ── 626. Installer must rebuild when the source VERSION changes (Round 360) ──
+// ── 736. Installer must rebuild when the source VERSION changes (Round 360) ──
 {
   const ish = read("install.sh");
   // The rebuild gate compared file mtimes, and sync_source_tree uses `rsync -a`,
@@ -9618,7 +9618,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "RuleTesterDialog.tsx: the client tester evaluates the expanded operator set (matches the engine)");
 }
 
-// ── 629. OTel resource attributes must be searchable, not only stored (Round 363) ──
+// ── 737. OTel resource attributes must be searchable, not only stored (Round 363) ──
 {
   const oi = read("server/otlpIngest.ts");
   // Semconv attribute names ALWAYS contain dots (service.namespace,
@@ -10862,7 +10862,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block that also proves a SAME-account assumption is not falsely flagged");
 }
 
-// ── 670. PostgreSQL resilience: self-heal in dev, systemd hardening in prod ──
+// ── 738. PostgreSQL resilience: self-heal in dev, systemd hardening in prod ──
 {
   console.log("\n[670] PostgreSQL comes back on its own after a kill");
 
@@ -11008,7 +11008,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "e2e correlation check is gated to this run's start (no false pass on a stale alert)");
 }
 
-// ── 675. Web proxies must keep the request AND the verdict ──────────────────
+// ── 739. Web proxies must keep the request AND the verdict ──────────────────
 {
   const lp = stripComments(read("server/logParsers.ts"));
   // ELFF splits the URL across cs-uri-scheme / cs-host / cs-uri-path /
@@ -11728,7 +11728,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the benign corpus carries the routine support session that exposed it");
 }
 
-// ── 681. The platform must never FABRICATE a result and present it as real ──
+// ── 740. The platform must never FABRICATE a result and present it as real ──
 {
   console.log("\n[681] No fabricated outcomes: containment, geolocation, threat intel");
 
@@ -12176,7 +12176,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "cloudDetectionRules: policy attachment alerts require an actually-privileged policy");
 }
 
-// ── 709. Endpoint and asset vocabulary is not a vendor identity ─────────────
+// ── 742. Endpoint and asset vocabulary is not a vendor identity ─────────────
 {
   const lp = stripComments(read("server/logParsers.ts"));
   const raw = read("server/logParsers.ts");
@@ -12202,7 +12202,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
 }
 
-// ── 708. Every IOC type the platform imports is either matched or declared inert ─
+// ── 741. Every IOC type the platform imports is either matched or declared inert ─
 {
   const rp = stripComments(read("server/realtimePipeline.ts"));
   // ioc_entries.type is IP|Domain|URL|Hash|Email|Registry|File and all of them
@@ -12488,7 +12488,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // create_ticket AND run_playbook together — ambient authority over a plan a
   // model produces, which attacker-authored text pasted into the query can steer.
   ok(!/if \(action\.sideEffect && !context\.allowResponseActions\)/.test(ag)
-     && /checkCapability\(context\.agentRun, step\.action\)/.test(ag),
+     && /(checkCapability|authorizeAgentAction)\(context\.agentRun, step\.action\)/.test(ag),
     "agenticAI: side-effecting actions are authorised PER ACTION against this run's grant");
   ok(/\{ allowed: false as const, reason: "no capability grant for this run" \}/.test(ag),
     "…failing closed when the run carries no grant at all");
@@ -12536,7 +12536,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…requiring LogSentinel's own marker alongside the pair");
 }
 
-// ── 715. Identity hygiene, and admin tooling is not an attack ──────────────
+// ── 743. Identity hygiene, and admin tooling is not an attack ──────────────
 {
   // `(user=svc_backup)` parsed to the username `svc_backup)` — the closing paren
   // included. Not cosmetic: `user` is a GROUPING entity, so a source emitting
@@ -12577,7 +12577,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and splits policy from clean, so the corpus cannot choose the number");
 }
 
-// ── 718. A rule-based result must not be presented as an AI one ─────────────
+// ── 745. A rule-based result must not be presented as an AI one ─────────────
 {
   // FOURTH recurrence of one pattern: the server computes the honest qualifier
   // and the client ignores it (is_simulated, pending, verified — now
@@ -12679,7 +12679,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the verified case shows what the naive count would have claimed instead");
 }
 
-// ── 720. Simulated corroboration must be labelled WHEREVER it is shown ──────
+// ── 746. Simulated corroboration must be labelled WHEREVER it is shown ──────
 {
   // The community network can serve built-in SAMPLE indicators with synthetic
   // seen-counts and malware families. `simulated` / `isSimulated` exists so the
@@ -12708,7 +12708,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the 'seen by N installations' count says when that corroboration is synthetic");
 }
 
-// ── 721. A parser gated on an invented identifier can never fire ────────────
+// ── 748. A parser gated on an invented identifier can never fire ────────────
 {
   // The defect class the AI ingest work surfaced, generalised. Every "AI
   // platform" parser was gated on an id prefix a fixture author invented —
@@ -12802,7 +12802,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "corpus: the OverWatch fixture was a Windows Defender record; it is now a real OverWatch detection");
 }
 
-// ── 716. A corpus template that reaches nothing is a dead-rule lead ────────
+// ── 744. A corpus template that reaches nothing is a dead-rule lead ────────
 {
   // tools/rule-coverage-probe.mjs answers how broad the "0 false positives"
   // claim is: 81 of 1,764 rules (4.6%) are reached by routine traffic at all. A
@@ -12881,6 +12881,38 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "ai rules: a change to the MCP trust list is a detection");
   ok(/AI Client Trusts a Remotely-Launched MCP Server/.test(rules),
     "…and an npx/uvx/URL-launched server is called out — that code is fetched at start-up and never reviewed");
+}
+
+// ── 747. The AI investigator can be stopped mid-flight ──────────────────────
+{
+  const rev = stripComments(read("server/aiAgentRevocation.ts"));
+  const ag = stripComments(read("server/agenticAI.ts"));
+  const idx = stripComments(read("server/index.ts"));
+  const rt = stripLineComments(read("server/routes.ts"));
+  // Capabilities and provenance (entry 719) still could not STOP a run: a grant
+  // expired on its own 10-minute schedule and nothing could shorten it.
+  ok(/export function authorizeAgentAction\(/.test(rev)
+     && /authorizeAgentAction\(context\.agentRun, step\.action\)/.test(ag)
+     && !/checkCapability\(context\.agentRun/.test(ag),
+    "aiAgentRevocation: ONE authorization entry point — revocation and capability decided together, so neither can be forgotten");
+  ok(rev.indexOf("const rev = isRevoked(identity)") < rev.indexOf("return checkCapability(identity, action, now)"),
+    "…revocation checked FIRST, so a contained run reads as revoked rather than as a permissions error");
+  ok(/"run" \| "principal" \| "agent_type"/.test(rev),
+    "…with run, principal and agent-type scopes");
+  ok(/if \(!everLoaded\) \{/.test(rev) && /failing closed/.test(rev),
+    "…failing CLOSED while the revocation list is unreadable — an unverifiable emergency stop is not a reason to keep driving");
+  ok(/revoked\.set\(key\(row\.scope, row\.value\), row\);/.test(rev),
+    "…and a local revoke writes through, so it bites on the very next action");
+  // Per-process, or followers enforce a stale/absent set — the blind spot this
+  // codebase keeps removing (see entries 698, 715).
+  ok(/startRevocationRefresh\(\)/.test(idx),
+    "index: the revocation mirror is refreshed per process, not only on the leader");
+  ok(/app\.post\("\/api\/ai-agent\/revocations", apiLimiter, isAuthenticated, requireAdmin/.test(rt)
+     && /containment must be explainable after the fact/.test(rt)
+     && /ai_agent_revoked/.test(rt),
+    "routes: revoking is admin-only, demands a reason, and is audited");
+  ok(/the convergence window is real, not glossed/.test(read("tests/ai-agent-revocation.test.ts")),
+    "…with a behavioural block proving cross-node convergence rather than claiming instant propagation");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

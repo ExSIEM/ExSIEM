@@ -37,8 +37,11 @@ import { aiModelProvider } from "./aiModelProvider";
 import { createChildLogger } from "./logger";
 import {
   type AgentRunIdentity, type ActionProvenance,
-  checkCapability, buildActionProvenance,
+  buildActionProvenance,
 } from "./aiAgentIdentity";
+// ONE authorization entry point: it decides revocation AND capability together,
+// so a caller cannot consult one and forget the other.
+import { authorizeAgentAction } from "./aiAgentRevocation";
 
 const log = createChildLogger("agentic-ai");
 
@@ -592,8 +595,11 @@ export async function investigate(query: string, context: InvestigationContext):
     // to open a ticket also authorised it to isolate a host. Capabilities are now
     // per-action, bounded by the caller's role, and expire with the run.
     if (action.sideEffect) {
+      // Consulted PER STEP, so a revocation issued while a plan is running lands
+      // BETWEEN actions: the enrichment that already happened stands, the
+      // isolate_host that was about to happen does not.
       const decision = context.agentRun
-        ? checkCapability(context.agentRun, step.action)
+        ? authorizeAgentAction(context.agentRun, step.action)
         : { allowed: false as const, reason: "no capability grant for this run" };
 
       // Record the attempt either way. A REFUSED destructive action is exactly
