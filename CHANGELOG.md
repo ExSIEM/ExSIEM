@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.805.0] - 2026-08-05
+
+### A case timeline recorded status changes that never happened
+
+`PATCH /api/cases/:id` wrote the chain-of-custody timeline rows for a **status change** and an **assignment change** *before* the row they describe was actually updated. `logActivity` commits a `case_activities` entry **and** bumps `cases.activityCount`; the actual `db.update(cases)` ran afterwards. So if the update threw — a constraint violation, a statement timeout, a connection blip, or an FK that went invalid between validation and the write — the handler returned 500 but the case timeline **permanently asserted "Status changed from open to closed"** (and an inflated `activityCount`) for a transition that never occurred. A case is a forensic/legal chain-of-custody record; a timeline that claims changes the case never took is precisely the integrity failure that record exists to prevent.
+
+The two `logActivity` calls are now emitted **after** `db.update(cases)` succeeds (gated on captured `statusChanged` / `assignmentChanged` booleans), matching every sibling path in the same file — evidence add/delete, the assign endpoint, and the `sla_breach` log that was already correctly placed after the write. Write first, then log.
+
+Verified live: a status PATCH (`open → in_progress`) persists, the `status_change` row is logged after the write with the correct `open→in_progress` transition, and `activityCount` reflects exactly the create + the change — no phantom rows, no inflation.
+
+Gate invariant **#708**; gate **2215/0**; tsc clean; smoke **13722/0**.
+
 ## [2.804.0] - 2026-08-05
 
 ### Fixed — standard protocol fields no longer attribute one vendor's telemetry to another

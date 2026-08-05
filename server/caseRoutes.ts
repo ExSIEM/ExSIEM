@@ -779,8 +779,10 @@ export function registerCaseRoutes(app: any) {
       if (resolutionNotes !== undefined) updates.resolutionNotes = resolutionNotes;
       if (offenseId !== undefined) updates.offenseId = offenseId;
 
-      // Status change
-      if (status !== undefined && status !== prev.status) {
+      // Status change. Build the update here, but DEFER the timeline row until
+      // after the case row actually changes (see the write-then-log note below).
+      const statusChanged = status !== undefined && status !== prev.status;
+      if (statusChanged) {
         updates.status = status;
         if (status === "closed" || status === "resolved") {
           updates.closedAt = new Date();
@@ -796,17 +798,12 @@ export function registerCaseRoutes(app: any) {
           updates.closedAt = null;
           updates.closedBy = null;
         }
-        await logActivity(id, tenantId, "status_change",
-          `Status changed from ${prev.status} to ${status}`,
-          userId, prev.status, status);
       }
 
-      // Assignment change
-      if (assignedTo !== undefined && assignedTo !== prev.assignedTo) {
+      // Assignment change (timeline row also deferred until after the write).
+      const assignmentChanged = assignedTo !== undefined && assignedTo !== prev.assignedTo;
+      if (assignmentChanged) {
         updates.assignedTo = assignedTo;
-        await logActivity(id, tenantId, "assignment",
-          `Case ${assignedTo ? `assigned to ${assignedTo}` : "unassigned"}`,
-          userId, prev.assignedTo ?? "", assignedTo ?? "");
       }
 
       // SLA check. Use key-presence, not `??`: a caller explicitly clearing the
@@ -827,6 +824,26 @@ export function registerCaseRoutes(app: any) {
       const wasBreached = isSlaBreached(prev.slaDeadline, prev.status);
 
       await db.update(cases).set(updates).where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));
+
+      // Chain-of-custody timeline rows are written AFTER the case row actually
+      // changes: logActivity commits a case_activities entry AND bumps
+      // activityCount, so emitting it BEFORE the update (as the status/assignment
+      // branches used to) would permanently record a transition that never
+      // happened — plus an inflated count — if db.update threw (constraint,
+      // timeout, connection blip). A case is a forensic/legal record; its timeline
+      // must not assert changes the case never took. Matches every sibling path
+      // (evidence add/delete, the assign endpoint, and the sla_breach log below):
+      // write first, then log.
+      if (statusChanged) {
+        await logActivity(id, tenantId, "status_change",
+          `Status changed from ${prev.status} to ${status}`,
+          userId, prev.status, status);
+      }
+      if (assignmentChanged) {
+        await logActivity(id, tenantId, "assignment",
+          `Case ${assignedTo ? `assigned to ${assignedTo}` : "unassigned"}`,
+          userId, prev.assignedTo ?? "", assignedTo ?? "");
+      }
 
       // Entering breach is timeline-worthy — it is the durable record that survives
       // the case later being resolved (which correctly clears the live flag). Uses

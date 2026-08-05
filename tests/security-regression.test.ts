@@ -6395,6 +6395,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "caseRoutes.getCaseWithAccessCheck must not surface assertTenantAccess's 403 (which reveals cross-tenant existence)");
 }
 
+// ── 708. Case timeline rows must be written AFTER the case row changes ─────────
+{
+  const cr = stripComments(read("server/caseRoutes.ts"));
+  // logActivity commits a case_activities timeline row AND bumps activityCount.
+  // PATCH /api/cases/:id used to emit the status_change/assignment rows BEFORE the
+  // db.update(cases), so a failed update left the forensic timeline permanently
+  // asserting a transition that never happened (and an inflated count). The two
+  // logActivity calls must be gated on captured booleans and emitted after the
+  // write — matching the sla_breach / evidence / assign paths (write-then-log).
+  const patchBody = cr.slice(cr.indexOf("const statusChanged ="), cr.indexOf('res.json(updated[0])'));
+  ok(/const statusChanged =/.test(cr) && /const assignmentChanged =/.test(cr),
+    "caseRoutes PATCH captures statusChanged/assignmentChanged instead of logging inside the pre-update branches");
+  const updIdx = patchBody.indexOf("db.update(cases).set(updates)");
+  const statusLogIdx = patchBody.indexOf('"status_change"');
+  const assignLogIdx = patchBody.indexOf('"assignment"');
+  ok(updIdx >= 0 && statusLogIdx > updIdx && assignLogIdx > updIdx,
+    "caseRoutes PATCH: the status_change and assignment timeline rows are logged AFTER db.update(cases) (write-then-log, no phantom transitions on a failed write)");
+}
+
 // ── 477. Go LEEF parser must surface the `msg` attribute, not the numeric EventID ─
 {
   const gp = read("go-processor/internal/parser/parser.go");
