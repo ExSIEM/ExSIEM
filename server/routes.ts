@@ -161,6 +161,7 @@ import { aiDashboardService } from './aiDashboardService';
 import { enrichAlert } from './alertEnrichmentPipeline';
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification, sendTwilioNotification, isAllowedWebhookUrl } from './integrationService';
 import { resolveGrantedCapabilities, newAgentRun } from './aiAgentIdentity';
+import { revokeAgent, clearRevocation, listRevocations, revocationCacheAge } from './aiAgentRevocation';
 import { detectHardware } from './hardwareDetector';
 import { autoDiscoverLocalAi, probeAnyEndpoint, registerDiscoveredModels } from './localAiDiscovery';
 import { getFeeds as tiGetFeeds, addFeed as tiAddFeed, removeFeed as tiRemoveFeed, runThreatIntelCycle } from './threatIntelHub';
@@ -19457,6 +19458,74 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`AI investigation failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Investigation failed" });
+    }
+  });
+
+  // ─── AI agent containment ─────────────────────────────────────────────────
+  // The revocation channel from the agent-identity model: kill one run, every run
+  // belonging to a principal, or the whole investigator. Admin-only, audited, and
+  // effective between actions of an already-running plan.
+  app.get("/api/ai-agent/revocations", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      res.json({ revocations: await listRevocations((req as any).tenantId), cache: revocationCacheAge() });
+    } catch (error: any) {
+      routeLog.error(`List AI agent revocations failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to list revocations" });
+    }
+  });
+
+  app.post("/api/ai-agent/revocations", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { scope, value, reason, expiresAt } = req.body ?? {};
+      if (!["run", "principal", "agent_type"].includes(scope)) {
+        return res.status(400).json({ error: "scope must be one of: run, principal, agent_type" });
+      }
+      if (typeof value !== "string" || !value.trim()) {
+        return res.status(400).json({ error: "value is required" });
+      }
+      if (typeof reason !== "string" || reason.trim().length < 3) {
+        return res.status(400).json({ error: "reason is required — containment must be explainable after the fact" });
+      }
+      const row = await revokeAgent({
+        scope, value: value.trim(), reason: reason.trim(),
+        revokedBy: req.user?.claims?.sub ?? req.user?.id ?? null,
+        tenantId: (req as any).tenantId ?? null,
+        expiresAt: expiresAt ? new Date(expiresAt) : null,
+      });
+      // Containment is a security event in its own right — someone decided the
+      // agent could not be trusted, and that decision must outlive the session.
+      await storage.createSecurityAuditEvent({
+        eventType: "ai_agent_revoked", severity: scope === "agent_type" ? "critical" : "high",
+        source: "ai-agent-containment",
+        description: `AI investigator revoked (${row.scope}=${row.value}): ${row.reason}`,
+        details: row, userId: row.revokedBy ?? "system", tenantId: (req as any).tenantId ?? null,
+        ipAddress: req.ip ?? "unknown", userAgent: String(req.get?.("User-Agent") ?? "unknown"),
+        outcome: "success",
+      } as any).catch((e: any) => routeLog.error(`revocation audit write failed: ${e?.message ?? String(e)}`));
+      res.status(201).json(row);
+    } catch (error: any) {
+      routeLog.error(`AI agent revoke failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to revoke" });
+    }
+  });
+
+  app.delete("/api/ai-agent/revocations/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const cleared = await clearRevocation(req.params.id);
+      if (!cleared) return res.status(404).json({ error: "Revocation not found or already cleared" });
+      await storage.createSecurityAuditEvent({
+        eventType: "ai_agent_revocation_cleared", severity: "medium", source: "ai-agent-containment",
+        description: `AI investigator revocation ${req.params.id} lifted`,
+        details: { revocationId: req.params.id },
+        userId: req.user?.claims?.sub ?? req.user?.id ?? "system",
+        tenantId: (req as any).tenantId ?? null,
+        ipAddress: req.ip ?? "unknown", userAgent: String(req.get?.("User-Agent") ?? "unknown"),
+        outcome: "success",
+      } as any).catch(() => {});
+      res.json({ cleared: true });
+    } catch (error: any) {
+      routeLog.error(`AI agent revocation clear failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to clear revocation" });
     }
   });
 

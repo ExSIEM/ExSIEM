@@ -37,6 +37,7 @@ import { startStagingFlusher } from "./stagingFlusher";
 import { startIngestQueueDrain } from "./ingestQueueDrain";
 import { startCapacityMonitor } from "./capacityMonitor";
 import { startLeaderElection, stopLeaderElection, onBecomeLeader, onLoseLeader, isClusterLeader } from "./leaderElection";
+import { ensureRevocationTable, startRevocationRefresh } from "./aiAgentRevocation";
 import { startAuditSealer } from "./auditSeal";
 import { startRollupRefresher } from "./rollupRefresher";
 import { startDistinctRollupRefresher } from "./distinctRollupRefresher";
@@ -978,6 +979,21 @@ async function startServer(): Promise<void> {
     if (!_rulesReady) {
       startLog.warn("[startup] correlation rules not loaded before listener bind — telemetry listeners starting anyway; readiness stays not-ready until rules load");
     }
+
+    // AI-agent containment. Deliberately PER PROCESS, not leader-gated: every
+    // worker enforces revocation on its own requests, so each needs its own local
+    // mirror of the durable list. A leader-only refresh would leave followers
+    // enforcing a stale — or, before the first load, an absent — revocation set,
+    // which is exactly the per-process blind spot this codebase keeps removing.
+    // Until a worker's first successful read, agent-type revocation fails CLOSED.
+    ensureRevocationTable()
+      .then(() => startRevocationRefresh())
+      .catch((err: any) => {
+        // Leave the refresher running anyway: it retries on its interval, and the
+        // fail-closed rule means the agent stays halted until a read succeeds.
+        startLog.error(`[AI containment] revocation table init failed — agent actions stay halted until it recovers: ${err?.message ?? String(err)}`);
+        startRevocationRefresh();
+      });
 
     // Start NetFlow/IPFIX collector (UDP ports 2055 + 4739, all workers bind via SO_REUSEPORT)
     startNetflowCollector();

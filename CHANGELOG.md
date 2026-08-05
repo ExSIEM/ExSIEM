@@ -3,6 +3,38 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.810.0] - 2026-08-05
+
+Containment for the AI investigator: a run can now be stopped mid-flight. This completes the last of the identity model's five core requirements.
+
+### Added
+
+- **Revocation, in three scopes** (`server/aiAgentRevocation.ts` new). 2.803.0 gave the agent an identity, per-action capabilities and signed provenance — but nothing could **stop** one. A grant expired on its own 10-minute schedule and nothing could shorten it, so an investigation that started behaving wrongly (a plan steered by attacker-authored text, a compromised principal, a model rollout that changed how it reasons) ran to completion with its capabilities intact. Now: `run` kills one plan without touching anyone else's work; `principal` kills every run belonging to a user; `agent_type` is the fleet-wide stop for a bad rollout or a newly-found injection class.
+- **One authorization entry point** (`server/aiAgentRevocation.ts`, `agenticAI.ts`). `authorizeAgentAction()` decides revocation **and** capability together, so a future caller cannot consult one and forget the other — the execution loop calls it and nothing else. Because the loop consults it per step, a revoke lands **between actions of a running plan**: the enrichment that already happened stands, the `isolate_host` that was about to happen does not. Revocation is checked *first*, so a contained run is refused as revoked rather than with a misleading permissions error.
+- **Admin API + audit** (`server/routes.ts`). `GET/POST/DELETE /api/ai-agent/revocations`, admin-only, requiring a reason — containment must be explainable after the fact — and written to the security audit trail, with the fleet-wide stop at `critical` severity.
+
+Measured against a real database:
+
+```
+baseline                       runA -> ALLOWED   runB -> ALLOWED
+revoke RUN runA (no refresh)   runA -> REFUSED   runB -> ALLOWED
+clear it                       runA -> ALLOWED   runB -> ALLOWED
+revoke PRINCIPAL analyst-2     runA -> ALLOWED   runB -> REFUSED
+revoke AGENT TYPE              runA -> REFUSED   runB -> REFUSED
+```
+
+### Two properties stated rather than glossed
+
+- **Convergence is bounded, not instant.** A revoke issued on *this* node bites immediately (write-through to the local mirror); one issued on *another* node takes effect within a refresh interval. Measured both directions — before refresh the other node's revoke is not yet visible, after it the action is refused. An in-memory-only registry would have been silently per-process, which is the same blind spot entries 698 and 715 exist to prevent, so the refresh runs **per process** rather than leader-gated.
+- **Fail-closed on the emergency stop.** If the revocation list cannot be read at all, agent-type revocation is assumed ACTIVE until a refresh succeeds — being unable to verify that the stop is off is not a reason to keep driving. A failed table init at boot leaves the agent halted rather than unguarded. `revocationCacheAge().ageMs` reports `null` when never loaded, not `Infinity`, which `JSON.stringify` would have silently turned into `null` anyway — leaving an API consumer unable to tell the two apart.
+
+### Tests
+
+- `tests/ai-agent-revocation.test.ts` (new, 38 assertions) covers all three scopes and their isolation from each other, broadest-scope reporting, case-insensitive matching, revocation-beats-capability, expiry, clear-then-refresh, rejected input, the fail-closed state, and — against a real database — write-through immediacy and cross-node convergence. Reverting the behaviour fails 12 assertions, 10 of them behavioural.
+- Both AI-agent suites registered in `.github/workflows/ci.yml` (the gate's existing rule matches `agent-*`, not `ai-agent-*`).
+- Two pins invalidated by this change — one in the previous round's test, one in gate entry 719 — were re-anchored on the invariant rather than the callee name; the check is still per action, now with revocation folded in.
+- Security-regression gate grown to **2,297 assertions, 0 failures** (entry 720). A rebase brought seven entry-number collisions from parallel sessions; all were made unique.
+
 ## [2.808.0] - 2026-08-05
 
 ### Fixed — records carrying their own vendor's marker were still claimed by another

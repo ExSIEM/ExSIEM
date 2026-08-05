@@ -91,8 +91,12 @@ const P = (role: string) => ({ userId: "u1", role, tenantId: "t1" });
 
   ok(!/if \(action\.sideEffect && !context\.allowResponseActions\)/.test(ag),
     "the single ambient allowResponseActions gate is gone from the execution loop");
-  ok(/checkCapability\(context\.agentRun, step\.action\)/.test(ag),
-    "…replaced by a per-action capability check against this run's grant");
+  // Pin the INVARIANT, not the callee: the loop now goes through
+  // authorizeAgentAction, which decides revocation AND capability together (see
+  // tests/ai-agent-revocation.test.ts). Either way the check is per action,
+  // against this run's grant.
+  ok(/(checkCapability|authorizeAgentAction)\(context\.agentRun, step\.action\)/.test(ag),
+    "…replaced by a per-action authorization check against this run's grant");
   ok(/\{ allowed: false as const, reason: "no capability grant for this run" \}/.test(ag),
     "…failing closed when a run carries no grant at all");
   ok(/context\.recordProvenance\(buildActionProvenance\(/.test(ag),
