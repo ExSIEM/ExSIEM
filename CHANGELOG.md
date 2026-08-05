@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.797.0] - 2026-08-05
+
+### A suspended SSO user could keep an open live feed — the WebSocket connect fix reached only the native branch
+
+`authenticateFromSession` (the `/ws` handshake) has two branches: native username/password (session carries `nativeUserId`) and OIDC/SAML SSO (session carries `user.id` + `user.tenantId`). The native branch was hardened earlier to **re-derive the user from the DB at connect** — reject a deactivated (`isActive === false`) account and take the tenant from the DB row, not the login-frozen session. The **OIDC/SSO branch in the same function never got that fix**: it trusted `sessionData.user.id` / `sessionData.user.tenantId` verbatim and never called `getUser`.
+
+Concrete gap: during an incident you deactivate (or re-tenant) a compromised SSO user. Their HTTP requests 401 immediately — `isAuthenticated` re-stamps from the DB every request. But an already-open `/ws` socket kept streaming their tenant's live security feed (alerts, offenses, threats, UEBA anomalies) until the periodic `revalidateSession` sweep caught it (~5 minutes). By the codebase's own stated standard — the native branch's fix comment calls the WS path "the lone auth entrypoint that never re-checked isActive" — this was a live oversight on the branch the fix was never applied to.
+
+The OIDC/SSO connect path now re-derives active-status and tenant from the DB exactly as the native branch and `revalidateSession` do: `getUser(userId)` → terminate on missing or `isActive === false` → tenant from `dbUser.tenantId || DEFAULT_TENANT_ID`. Stale-privilege exposure at connect drops from "up to one ~5-min revalidation window" to zero. Verified live: native WS auth still authenticates cleanly (the native branch is untouched); the OIDC branch is a faithful mirror of it.
+
+Gate invariant **#117** extended; gate **2154/0**; tsc clean; smoke **13708/0**.
+
 ## [2.796.0] - 2026-08-05
 
 MITRE coverage audit. The compliance CSV said "Covered: Yes" for techniques whose data source was completely dark.

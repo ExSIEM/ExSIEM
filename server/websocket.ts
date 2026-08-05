@@ -215,6 +215,21 @@ class WebSocketManager {
               if ((dbUser as any).isActive === false) { try { ws.terminate(); } catch {} resolve(); return; }
               userId = dbUser.id;
               tenantId = (dbUser as any).tenantId || DEFAULT_TENANT_ID; // match auth.ts derivation exactly (NULL → default tenant, not phantom self-id)
+            } else if (userId) {
+              // OIDC/SSO path: the session carries user.id + user.tenantId, but those
+              // are FROZEN at login. Re-derive active-status and tenant from the DB at
+              // connect — exactly as the native branch above and revalidateSession do —
+              // so an admin who suspends or re-tenants a still-logged-in SSO user
+              // (without revoking the session) can't leave them opening a socket that
+              // streams the (possibly stale) tenant's live security feed until the next
+              // ~5-min revalidation sweep. The HTTP path already re-stamps from the DB
+              // every request; this closes the same gap the native fix closed, on the
+              // branch it was never applied to.
+              const dbUser = await storage.getUser(userId);
+              if (!dbUser) { try { ws.terminate(); } catch {} resolve(); return; }
+              if ((dbUser as any).isActive === false) { try { ws.terminate(); } catch {} resolve(); return; }
+              userId = dbUser.id;
+              tenantId = (dbUser as any).tenantId || DEFAULT_TENANT_ID;
             }
 
             if (userId) {

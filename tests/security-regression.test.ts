@@ -1585,6 +1585,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const ws = stripComments(read("server/websocket.ts"));
   ok(/revalidateSession\(client\)/.test(ws) && /this\.sessionStore\.get\(client\.sessionId/.test(ws),
     "websocket.ts: heartbeat must re-validate the backing session and drop logged-out/revoked sockets");
+  // At CONNECT the OIDC/SSO branch trusted the login-frozen session user.id/tenantId
+  // and never re-derived from the DB — so unlike the native branch it skipped the
+  // isActive check and the tenant re-derivation. A suspended/re-tenanted SSO user
+  // could open a socket streaming the (stale) tenant feed until the ~5-min
+  // revalidation sweep. Both connect branches must re-derive active-status + tenant.
+  ok(/else if \(userId\) \{[\s\S]{0,600}?storage\.getUser\(userId\)[\s\S]{0,400}?isActive === false/.test(ws),
+    "websocket.ts: the OIDC/SSO connect path re-derives isActive + tenant from the DB, not the login-frozen session (matches the native branch)");
 }
 
 // ── 125. Correlation hot path must use the SHAPE gate, not the strict user-parser gate ─
