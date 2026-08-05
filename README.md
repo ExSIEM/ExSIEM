@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.800.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.801.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -108,6 +108,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.801.0) — the dashboard's "top" threat vectors were an arbitrary subset, not the top.** The main dashboard's **Threat Radar** and **Top Attack Vectors** charts are built from `attackPatterns`, a category rollup produced by a server `GROUP BY` with **no `ORDER BY`** — then sliced with `Object.entries(...).slice(0, 6)` / `.slice(0, 5)`, taking the first N in Postgres's arbitrary hash order and presenting them as the most significant vectors. Counts were right; the *selection* was not: a tenant with many categories could see `recon (3)` and `phishing (5)` while `data_exfiltration (120)` was omitted entirely — the headline "what's attacking us" silently dropping the biggest threat. Both charts now **sort by count desc before slicing**; and the server rollup is now `ORDER BY n DESC` so every top-N consumer of `attackPatterns`/`attackTypeDistribution` gets the real top N, not just these two charts. Verified live: `/api/dashboard/stats` returns `attackPatterns` in count-descending order. Gate **2202/0**; tsc clean; smoke **13722/0**. Invariant **#214** extended. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.800.0) — the breach "Top Driving Factors" panel ranked by a number the model doesn't use.** The breach-likelihood score weights every feature by a freshness **decay** (×3 last-1h: IOC match rate, escalation; ×1.5 for 1–4h; ×0.7 for 4–24h: dwell time) and normalises by the ceiling — but `buildDrivingFactors`, which produces the per-factor "contribution" the **SOC Command Center** ranks and prints, used `maxWeight × normValue`, **omitting the decay and ceiling**. So the top-3 an on-call analyst reads was wrong in order and magnitude: with IOC & escalation fully saturated and fresh, it showed **dwell time as the #1 driver (15%)** and dropped escalation off entirely, when the model was actually driven by **IOC (33%) and escalation (23%)** — inverting the remediation guidance, with every `w:…%` a fraction the model never computed. `buildDrivingFactors` now uses the **same decay and ceiling** as the score (`(maxWeight × normValue × decay) / ceiling`), with the decay map hoisted to one shared constant so the two can't drift; and the panel's contribution bar, which used the raw value (a count like 3 → 300% → always pegged full), now scales by the corrected contribution. Verified numerically: the top-3 flips from `dwell(15%), IOC(10%), critical(10%)` to `IOC(33%), escalation(23%), critical(16%)`. Gate **2174/0**; tsc clean; smoke **13708/0**. Invariant **#25e** extended. See [CHANGELOG.md](CHANGELOG.md).
 

@@ -3,6 +3,17 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.801.0] - 2026-08-05
+
+### The dashboard's "top" threat vectors were an arbitrary subset, not the top
+
+The main dashboard's **Threat Radar** and **Top Attack Vectors** charts are built from `attackPatterns` — a category rollup produced server-side by a `GROUP BY` with **no `ORDER BY`**. Both charts then did `Object.entries(attackPatterns).slice(0, 6)` / `.slice(0, 5)`, taking the first N entries in Postgres's arbitrary hash/return order and presenting them as the most significant attack vectors. The counts shown were correct; the **selection was not**. On a tenant with more than a handful of categories the charts could show `recon (3)` and `phishing (5)` while omitting `data_exfiltration (120)` entirely — the analyst's headline view of "what's attacking us" silently dropped the biggest threat.
+
+- Both charts now **sort by count descending before slicing**, so they show the real top N.
+- Defense-in-depth: the server rollup is now `ORDER BY n DESC`, so the map is built in rank order and every consumer of `attackPatterns` / `attackTypeDistribution` that takes a top-N slice gets the actual top N — not just these two charts. Verified live: `/api/dashboard/stats` returns `attackPatterns` in count-descending order.
+
+Gate invariant **#214** extended; gate **2202/0**; tsc clean; smoke **13722/0**.
+
 ## [2.800.0] - 2026-08-05
 
 ### The breach "Top Driving Factors" panel ranked by a number the model doesn't use

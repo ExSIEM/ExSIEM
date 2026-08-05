@@ -2974,6 +2974,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
      /<LiveThreatFeed stats=\{dashboardStats\} loading=\{dashboardStatsPending\}/.test(db) &&
      /<NetworkStatusCard stats=\{dashboardStats\} loading=\{dashboardStatsPending\}/.test(db),
     "dashboard.tsx: severity/threat-feed/system-overview cards must receive a loading prop (dashboardStatsPending) so the first-fetch window shows a spinner, not a false 'environment is secure' empty state");
+  // attackPatterns is a GROUP BY with no inherent order; a bare slice(0,N) shows an
+  // ARBITRARY subset as the "top" threat vectors and can omit the largest category.
+  // The Threat Radar and Attack Vectors charts must sort by count desc BEFORE slice.
+  const sortedSlice = /Object\.entries\(dashboardStats\.attackPatterns\)\s*\n\s*\.sort\(\(a, b\) => \(b\[1\] as number\) - \(a\[1\] as number\)\)\s*\n\s*\.slice\(0, [56]\)/g;
+  ok((db.match(sortedSlice) || []).length >= 2,
+    "dashboard.tsx: Threat Radar + Attack Vectors sort attackPatterns by count desc before slicing (real top-N, not an arbitrary subset)");
+  ok(!/Object\.entries\(dashboardStats\.attackPatterns\)\.slice\(0, [56]\)/.test(db),
+    "…and neither takes a bare unsorted slice");
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/GROUP BY COALESCE\(category,'Unknown'\)\s*\n\s*ORDER BY n DESC/.test(rt),
+    "routes.ts: the attackPatterns category rollup is ORDER BY n DESC, so every top-N consumer gets the real top N");
 }
 
 // ── 215. SOAR onSuccess must honor the builder's "stop" token as a halt (== "end") ─

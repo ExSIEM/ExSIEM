@@ -6243,10 +6243,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Attack-type distribution from offense categories (DB-aggregated, all offenses)
       const attackTypeMap: { [key: string]: number } = {};
       try {
+        // ORDER BY count desc so the map is built in rank order (JS preserves
+        // string-key insertion order), and every consumer that takes a "top N"
+        // slice of attackPatterns/attackTypeDistribution gets the actual top N —
+        // not an arbitrary subset of a GROUP BY's hash order. The clients also
+        // sort defensively, but the authoritative ordering belongs here.
         const catRows: any = await db.execute(sql`
           SELECT COALESCE(category,'Unknown') AS category, COUNT(*)::int AS n
           FROM offenses WHERE ${tFilter}
           GROUP BY COALESCE(category,'Unknown')
+          ORDER BY n DESC
         `);
         for (const r of ((catRows as any).rows ?? [])) attackTypeMap[r.category] = Number(r.n) || 0;
       } catch {
