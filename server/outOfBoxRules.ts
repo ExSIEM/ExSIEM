@@ -9255,7 +9255,18 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
     description: "Detects SSH tunneling or port forwarding used to pivot into internal network segments.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ssh.*-L.*port.*forward|ssh.*-R.*reverse.*tunnel|ssh.*-D.*socks.*proxy|SSH.*tunnel.*internal.*network|ssh.*dynamic.*port.*forward.*pivot)" },
+      { field: "message",       // Was `ssh.*-L.*port.*forward` — three terms in a fixed order that no
+      // OpenSSH log emits. Real sshd says "Local forwarding listening on
+      // 127.0.0.1 port 5432", or logs the channel type "direct-tcpip"; the "-L"
+      // only ever appears in a captured COMMAND LINE, and even there "port" and
+      // "forward" do not follow it. The rule could not match its own technique.
+      //
+      // Found by the coverage probe for tools/bench-threshold-false-positives.ts:
+      // a benign template modelling a developer's port-forward exercised ZERO
+      // threshold rules, which is only possible if the rule that claims to cover
+      // that traffic cannot see it. A corpus template that matches nothing is as
+      // informative as one that matches too much.
+operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (listening|success)|\\bdirect-tcpip\\b|\\bdynamic-tcpip\\b|forwarded-tcpip|\\bssh\\b[^\\n]{0,40}\\s-[LRD]\\s*\\d|allow-remote-port-forwarding|permitopen|ssh[^\\n]{0,20}tunnel[^\\n]{0,20}internal)" },
     ],
     ruleLogic: { threshold: 2, groupBy: "user" },
     timeWindowMinutes: 10,
