@@ -2212,7 +2212,7 @@ const covered = new Set<string>();
 
   // The measured floor. Raising it requires adding corpus lines; lowering it
   // requires deleting this line in review — never silent.
-  const FLOOR = 2404;
+  const FLOOR = 2411;
   ok(exercised.length >= FLOOR,
     `coverage may only grow: ${exercised.length} exercised ≥ floor ${FLOOR} (raise the floor when you add corpus lines)`);
   if (exercised.length >= FLOOR) console.log(`  ✓ ratchet holds (floor ${FLOOR})`);
@@ -2229,6 +2229,63 @@ const covered = new Set<string>();
     `# removes it from this list and raises the ratchet.\n` +
     uncovered.join("\n") + "\n");
   console.log(`  gap list written: tests/fixtures/parser-coverage-gaps.txt (${uncovered.length} entries)`);
+}
+
+
+// ── 3e. A universal field name is not a vendor marker (behavioural) ────────
+// Realistic records from eight OTHER vendors, each carrying the word the
+// over-broad gate keyed on. The assertion is not "the right parser claims it"
+// — most of these have no parser of their own — it is the weaker, sharper one:
+// the WRONG vendor must not claim it. A record that reaches the generic JSON
+// fallback is honest; a record stamped with another company's name is not.
+{
+  const wrongClaim: Array<{ what: string; line: string; mustNotBe: string }> = [
+    { what: "Cisco WLC client association", mustNotBe: "unifi",
+      line: JSON.stringify({ wlc_version: "8.10.185.0", client_mac: "00:1a:2b:3c:4d:5e",
+        ssid: "CORP-WIFI", ap: "AP-3802i-lobby", event: "clientAssociated",
+        timestamp: "2026-08-03T10:00:00Z" }) },
+    { what: "Aruba ClearPass RADIUS auth", mustNotBe: "unifi",
+      line: JSON.stringify({ mac_address: "00:1a:2b:3c:4d:5e", auth_status: "REJECT",
+        enforcement_profile: "Deny Access Profile", role_name: "Guest",
+        nas_ip_address: "10.4.0.11", username: "jdoe" }) },
+    { what: "CodeQL code-scanning alert", mustNotBe: "semgrep-json",
+      line: JSON.stringify({ rule_id: "js/sql-injection", severity: "high",
+        codeql_version: "2.16.3", repo: "acme/webapp", language: "javascript",
+        created_at: "2026-08-03T10:00:00Z" }) },
+    { what: "Entrust nShield HSM key operation", mustNotBe: "office365",
+      line: JSON.stringify({ Operation: "GenerateKey", keyId: "kmdata-a91f",
+        objectLabel: "tls-signing-2026", module: "nShield Connect XC #1",
+        eventType: "SecurityWorldOp" }) },
+    { what: "F5 BIG-IP ASM blocked injection", mustNotBe: "parseGremlinJson",
+      line: JSON.stringify({ attack_type: "SQL-Injection", sig_name: "SQL-INJ sig 200000073",
+        unit_hostname: "bigip-dmz-01", ip_client: "203.0.113.9",
+        management_ip_address: "10.4.0.5", request: "GET /login?id=1%27+OR+1%3D1" }) },
+    { what: "gosec Go SAST finding", mustNotBe: "parseSplunkNotableJson",
+      line: JSON.stringify({ rule_id: "G404", severity: "HIGH", confidence: "MEDIUM",
+        gosec_version: "2.19.0", package: "internal/token", repo: "acme/api" }) },
+    { what: "Pingdom uptime check", mustNotBe: "parseCheckovB166Json",
+      line: JSON.stringify({ check_id: 8471123, check_name: "www.acme.com HTTPS",
+        check_type: "http", status: "down", response_time: 0,
+        pingdom_version: "3" }) },
+    { what: "CyberArk EPM policy event", mustNotBe: "parseAppDynamicsJson",
+      line: JSON.stringify({ applicationName: "powershell.exe", epm_policy_id: "P-4471",
+        cyberark_epm: true, policyName: "Block Unsigned Scripts", agentId: "EPM-8812" }) },
+    { what: "Jamf Pro managed-device policy", mustNotBe: "parseStackRoxB210Json",
+      line: JSON.stringify({ policy_id: 442, jamfpro_device_id: "D-1187",
+        jamf_management_id: "8f2c-11ee", policy_name: "FileVault Enforcement" }) },
+    { what: "Vormetric CipherTrust policy", mustNotBe: "parseStackRoxB210Json",
+      line: JSON.stringify({ policy_id: "POL-77", ciphertrust_event: "GuardPointDenied",
+        product: "vormetric", source_host: "db-prod-02" }) },
+  ];
+  for (const c of wrongClaim) {
+    let r: any = null;
+    try { r = parseLogLine(c.line); } catch { /* a throw is caught below as a miss */ }
+    ok(!!r, `3e: ${c.what} parses without throwing`);
+    ok(r?.parserUsed !== c.mustNotBe,
+      `3e: ${c.what} is not claimed by ${c.mustNotBe} (got ${r?.parserUsed})`);
+    // Whatever claims it, the record must not come out blank.
+    ok(!!String(r?.message ?? "").trim(), `3e: ${c.what} still carries a message`);
+  }
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
