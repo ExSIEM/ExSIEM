@@ -3,6 +3,32 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.793.0] - 2026-08-04
+
+Threat-intel matching audit. A feed of malware hashes imported cleanly, displayed as live coverage, and could never fire.
+
+### Fixed
+
+- **Hash-typed indicators were matched by nothing — not live, not on backfill** (`server/realtimePipeline.ts`). `ioc_entries.type` is `IP | Domain | URL | Hash | Email | Registry | File` and every one of them imports through the feed pipeline, but the hot-path cache loaded only `["IP", "Domain"]`, and the `threatIntelHub` backfill gathers only ip/domain too (`if (ips.length === 0 && domains.length === 0) return 0`). Measured against a real database — five active indicators imported for one tenant, **two** reachable, and a log carrying the exact Mimikatz SHA-256 produced **0** matcher hits:
+
+  ```
+  imported : IP, Domain, Hash, URL, Email   (5)
+  loaded   : IP, Domain                     (2)
+  inert    : Hash, URL, Email               (3)
+  ```
+
+  A known-bad binary executing is the single most actionable indicator a SOC has, and the platform's own seed data ships Hash IOCs for Mimikatz and LockBit 3.0. The log side was already populated: five EDR parsers write `sha256:<hex>` into the persisted `security_logs.iocs` column, and hashes appear in message text. Only the matcher was missing. Fixed by loading `Hash` into the cache and adding `extractLogHashes()` / `matchHashIocs()` — reading both the `iocs` array (stripping the parsers' `sha256:` / `sha1:` / `md5:` prefix) and bare hex tokens in the message, matching exactly, mirroring the domain matcher's shape, bounds and `hasHashes` gate. Verified: the Mimikatz hash now resolves to its indicator, a benign hash does not, a deactivated indicator stops matching, and a tenant-scoped indicator does not leak across tenants.
+- **The remaining gap is now stated instead of silent** (`server/realtimePipeline.ts`). `URL` / `Email` / `Registry` / `File` indicators still import and display as active coverage while matching nothing — the same silence that hid `Hash` for so long. `reportUnmatchableIocs()` now warns with per-type counts on cache refresh (only when the count changes), naming `MATCHABLE_IOC_TYPES`, so an operator cannot mistake an inert feed for protection.
+
+### Also
+
+- `tests/threat-intel-privacy.test.ts` was failing **2 assertions on clean `main`** — confirmed pre-existing and unrelated to this change by re-running with the change stashed and again on the upstream HEAD. It was a stale pin, not a real break: `shareIOC`'s non-shareable guard is still in place and still precedes the `community_shares` INSERT (verified by index), but it now returns a `{ status: "skipped", reason }` object instead of a bare `return;` — strictly better, and the pin was on the old exact text. Re-anchored on the guard rather than its return shape; that suite is green again.
+
+### Tests
+
+- `tests/ioc-hash-type-never-matched.test.ts` (new, 46 assertions) covers extraction (typed prefixes, md5/sha1/sha256 lengths, uppercase, non-hex, non-string, bounds), matching (tenant-scoped vs global, benign negatives, no regression in IP/Domain matching), and — critically — a section that **seeds `ioc_entries` and drives the production DB loader**, because the earlier sections inject rows straight into the cache and so cannot see a defect that lived in the query. Reverting the behaviour fails 5 assertions, 2 of them through that real loader.
+- Security-regression gate grown to **2,134 assertions, 0 failures** (entry 708).
+
 ## [2.791.0] - 2026-08-04
 
 ### IP reputation manufactured a "suspicious" verdict from a hardcoded prefix list

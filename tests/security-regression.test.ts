@@ -12078,7 +12078,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "cloudDetectionRules: policy attachment alerts require an actually-privileged policy");
 }
 
-// ── 697. Endpoint and asset vocabulary is not a vendor identity ─────────────
+// ── 709. Endpoint and asset vocabulary is not a vendor identity ─────────────
 {
   const lp = stripComments(read("server/logParsers.ts"));
   const raw = read("server/logParsers.ts");
@@ -12102,6 +12102,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   for (const r of ["reverse-tracee", "reverse-datto", "reverse-elastic-sec"]) {
     ok(fx.includes(r), `…with a corpus fixture proving a real record still lands (${r})`);
   }
+}
+
+// ── 708. Every IOC type the platform imports is either matched or declared inert ─
+{
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  // ioc_entries.type is IP|Domain|URL|Hash|Email|Registry|File and all of them
+  // import, but the hot-path cache loaded only ["IP","Domain"] and the
+  // threatIntelHub backfill gathers only ip/domain — so a malware-hash feed
+  // imported cleanly, displayed as live coverage, and could never fire.
+  ok(/inArray\(iocEntries\.type, \["IP", "Domain", "Hash"\]\)/.test(rp)
+     && /export function matchHashIocs\(/.test(rp),
+    "realtimePipeline: Hash-typed indicators are loaded AND matched, not silently inert");
+  ok(/if \(iocCacheHasHashes\) \{[\s\S]{0,200}?matchHashIocs\(tenantId, log\)/.test(rp)
+     && /kind: "IP" \| "Domain" \| "Hash"/.test(rp),
+    "…wired into the ingest loop and able to raise a real alert");
+  ok(/export const MATCHABLE_IOC_TYPES/.test(rp) && /cannot match and will never fire/.test(rp),
+    "…and the types still unmatchable (URL/Email/Registry/File) are WARNED about rather than left silent");
+  ok(/NOT IN \('IP', 'Domain', 'Hash'\)/.test(rp),
+    "…with that report's exclusion list matching the loader's set exactly");
+  ok(/a Hash indicator loaded by the PRODUCTION query matches a log carrying it/.test(read("tests/ioc-hash-type-never-matched.test.ts")),
+    "…with a behavioural block driving the real DB loader, not an injected cache");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

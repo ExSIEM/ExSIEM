@@ -76,10 +76,13 @@ console.log("\n=== (B) genuine public indicators REMAIN shareable ===");
 console.log("\n=== (B) shareIOC gates on the exclusion before contributing ===");
 {
   const c = read("server/communityThreatNetwork.ts");
-  ok(/if \(isNonShareableIndicator\(iocType, rawValue\)\) return;/.test(c),
+  // Pin the GUARD, not its return shape: shareIOC now returns a
+  // { status: "skipped", reason } object instead of a bare `return;`, which is
+  // strictly better (the caller learns why) but broke the old exact-text pin.
+  ok(/if \(isNonShareableIndicator\(iocType, rawValue\)\) return\b/.test(c),
     "shareIOC returns early for a non-shareable indicator (before the INSERT/POST)");
   // The guard must come BEFORE the community INSERT.
-  const guardIdx = c.indexOf("if (isNonShareableIndicator(iocType, rawValue)) return;");
+  const guardIdx = c.indexOf("if (isNonShareableIndicator(iocType, rawValue)) return");
   const insertIdx = c.indexOf("INSERT INTO community_shares");
   ok(guardIdx !== -1 && insertIdx !== -1 && guardIdx < insertIdx, "the exclusion runs before the community_shares INSERT");
 }

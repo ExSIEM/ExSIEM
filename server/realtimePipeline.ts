@@ -559,6 +559,7 @@ let iocCacheGlobal: Map<string, CachedIOC> = new Map(); // tenantId === '' rows 
 let iocCacheSize = 0;
 let iocCacheRefreshed = 0;
 let iocCacheHasDomains = false; // any Domain-typed IOC loaded? gates domain extraction cost
+let iocCacheHasHashes = false;  // any Hash-typed IOC loaded? gates hash extraction cost
 const IOC_CACHE_TTL = 5 * 60_000;
 
 function lookupIoc(tenantId: string, val: string): CachedIOC | undefined {
@@ -643,12 +644,59 @@ export function matchDomainIocs(tenantId: string, log: any): { hitValue: string;
   return null;
 }
 
-// Raise a deduped IOC-match alert. Shared by IP and Domain matching. The
+// File-hash candidates for IOC matching. Hash-typed indicators were IMPORTED and
+// shown as active intel but matched by NOTHING: refreshIocCache loaded only
+// `["IP","Domain"]`, and the threatIntelHub backfill gathers only ip/domain too
+// (`if (ips.length === 0 && domains.length === 0) return 0`). Measured — five
+// active IOCs imported for one tenant, two reachable:
+//
+//   imported : IP, Domain, Hash, URL, Email
+//   loaded   : IP, Domain
+//   inert    : Hash, URL, Email
+//
+// A MISP/VirusTotal feed of malware hashes therefore ingested cleanly, displayed
+// as live coverage, and could never fire — a log carrying the exact Mimikatz
+// SHA-256 produced 0 hits. A known-bad binary executing is the single most
+// actionable indicator a SOC has.
+//
+// Two sources, both already populated: the persisted `iocs` text[] (parsers emit
+// `sha256:<hex>` / `sha1:` / `md5:` there) and bare hex tokens in the message.
+// Bounded exactly like extractLogDomains — only exact cache hits fire, so extra
+// candidates are inert.
+const HASH_RE = /\b([0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})\b/gi;
+const MAX_HASH_CANDIDATES = 8;
+export function extractLogHashes(log: any): string[] {
+  const out = new Set<string>();
+  const push = (raw: any) => {
+    if (out.size >= MAX_HASH_CANDIDATES || !raw || typeof raw !== "string") return;
+    // Parsers store them typed ("sha256:abc…"); the cache key is the bare digest.
+    const v = raw.toLowerCase().replace(/^(sha256|sha1|md5|hash)\s*[:=]\s*/, "").trim();
+    if (/^[0-9a-f]{32}$|^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(v)) out.add(v);
+  };
+  const arr = (log as any).iocs;
+  if (Array.isArray(arr)) for (const x of arr) push(x);
+  const msg = String(log.message || "").slice(0, 2048);
+  HASH_RE.lastIndex = 0;
+  let m: RegExpExecArray | null, n = 0;
+  while (n < MAX_HASH_CANDIDATES && (m = HASH_RE.exec(msg)) !== null) { push(m[1]); n++; }
+  return Array.from(out);
+}
+
+/** At most one hash hit per log, mirroring the domain matcher's shape. */
+export function matchHashIocs(tenantId: string, log: any): { hitValue: string; ioc: CachedIOC } | null {
+  for (const h of extractLogHashes(log)) {
+    const ioc = lookupIoc(tenantId, h);
+    if (ioc) return { hitValue: h, ioc };
+  }
+  return null;
+}
+
+// Raise a deduped IOC-match alert. Shared by IP, Domain and Hash matching. The
 // fingerprint dedup buckets on the LOG's timestamp (not processing time) so the
 // streaming and batch paths (or two workers) can't straddle a window boundary
 // and defeat the ON CONFLICT dedup.
 // Exported for the IOC detection-count regression test (tests/ioc-detection-count.test.ts).
-export function fireIocAlert(log: any, tenantId: string, hitValue: string, kind: "IP" | "Domain", matchedIoc: CachedIOC): void {
+export function fireIocAlert(log: any, tenantId: string, hitValue: string, kind: "IP" | "Domain" | "Hash", matchedIoc: CachedIOC): void {
   pipelineStats.correlationMatches++;
   const iocTs = new Date((log as any).timestamp ?? Date.now()).getTime();
   const iocBucket = Math.floor(iocTs / (5 * 60_000));
@@ -711,14 +759,17 @@ export function buildIocCache(rows: Array<{ value: string | null; type: string |
   global: Map<string, CachedIOC>;
   size: number;
   hasDomains: boolean;
+  hasHashes: boolean;
 } {
   const byTenant = new Map<string, Map<string, CachedIOC>>();
   const global = new Map<string, CachedIOC>();
   let hasDomains = false;
+  let hasHashes = false;
   for (const r of rows as any[]) {
     const v = (r.value || "").toLowerCase();
     if (!v) continue;
     if (r.type === "Domain") hasDomains = true;
+    if (r.type === "Hash") hasHashes = true;
     const entry: CachedIOC = {
       value: v,
       severity: (r.threatLevel as string) || "medium",
@@ -741,7 +792,15 @@ export function buildIocCache(rows: Array<{ value: string | null; type: string |
       : global;
     for (const k of (keys.length ? keys : [v])) target.set(k.toLowerCase(), entry);
   }
-  return { byTenant, global, size: rows.length, hasDomains };
+  return { byTenant, global, size: rows.length, hasDomains, hasHashes };
+}
+
+/** Test hook: load the live IOC cache from the DATABASE via the real refresh —
+ *  so a test can pin which indicator TYPES the production query actually selects,
+ *  which is the thing that silently excluded every Hash indicator. */
+export async function __refreshIocCacheFromDbForTests(): Promise<void> {
+  iocCacheRefreshed = 0;
+  await refreshIocCache();
 }
 
 /** Test hook: replace the live IOC cache (production uses refreshIocCache). */
@@ -751,7 +810,36 @@ export function __setIocCacheForTests(rows: Parameters<typeof buildIocCache>[0])
   iocCacheGlobal = built.global;
   iocCacheSize = built.size;
   iocCacheHasDomains = built.hasDomains;
+  iocCacheHasHashes = built.hasHashes;
   iocCacheRefreshed = Date.now();
+}
+
+// The IOC types this pipeline can actually match. URL / Email / Registry / File
+// indicators still import cleanly and display as active coverage while matching
+// nothing — the same silence that hid Hash. Say so, once per change, instead of
+// letting an operator believe a feed is protecting them when part of it is inert.
+export const MATCHABLE_IOC_TYPES = ["IP", "Domain", "Hash"] as const;
+let lastUnmatchableReport = -1;
+
+async function reportUnmatchableIocs(): Promise<void> {
+  try {
+    const rows: any = await db.execute(sql`
+      SELECT type, COUNT(*)::int AS cnt FROM ioc_entries
+      WHERE is_active = true AND type NOT IN ('IP', 'Domain', 'Hash')
+      GROUP BY type ORDER BY 2 DESC
+    `);
+    const list = (rows.rows ?? rows) as Array<{ type: string; cnt: number }>;
+    const total = list.reduce((n, r) => n + Number(r.cnt || 0), 0);
+    if (total === lastUnmatchableReport) return;   // only on change, not every 5 min
+    lastUnmatchableReport = total;
+    if (total > 0) {
+      plog.warn(
+        `${total} active indicator(s) are of a type this pipeline cannot match and will never fire: ` +
+        list.map((r) => `${r.type}=${r.cnt}`).join(", ") +
+        `. Matchable types: ${MATCHABLE_IOC_TYPES.join(", ")}.`,
+      );
+    }
+  } catch { /* visibility only — never break the refresh */ }
 }
 
 async function refreshIocCache(): Promise<void> {
@@ -769,7 +857,7 @@ async function refreshIocCache(): Promise<void> {
       // firing alerts forever. Every other IOC matcher (threatIntelHub,
       // alertEnrichmentPipeline, ipReputationEngine, exqlEngine) already scopes
       // to isActive=true; match that convention here.
-      .where(and(inArray(iocEntries.type, ["IP", "Domain"]), eq(iocEntries.isActive, true)))
+      .where(and(inArray(iocEntries.type, ["IP", "Domain", "Hash"]), eq(iocEntries.isActive, true)))
       .limit(500_000);
     // Build the new index off-heap then swap atomically — readers never see
     // a partially-built map.
@@ -778,7 +866,9 @@ async function refreshIocCache(): Promise<void> {
     iocCacheGlobal = built.global;
     iocCacheSize = built.size;
     iocCacheHasDomains = built.hasDomains;
+    iocCacheHasHashes = built.hasHashes;
     iocCacheRefreshed = Date.now();
+    await reportUnmatchableIocs();
   } catch (err: any) {
     plog.warn(`IOC cache refresh failed — will retry in 60s: ${err?.message ?? String(err)}`, { stack: err?.stack });
     // Back-off: retry after 60s rather than on every batch (avoids hammering a broken DB)
@@ -2152,6 +2242,13 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
       if (iocCacheHasDomains) {
         const domHit = matchDomainIocs(tenantId, log);
         if (domHit) fireIocAlert(log, tenantId, domHit.hitValue, "Domain", domHit.ioc);
+      }
+      // File-hash IOC matching (only when the cache holds hashes). Hash-typed
+      // indicators were imported and displayed as live coverage but matched by
+      // nothing at all — see extractLogHashes.
+      if (iocCacheHasHashes) {
+        const hashHit = matchHashIocs(tenantId, log);
+        if (hashHit) fireIocAlert(log, tenantId, hashHit.hitValue, "Hash", hashHit.ioc);
       }
     }
   }
