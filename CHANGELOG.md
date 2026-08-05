@@ -3,6 +3,32 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.790.0] - 2026-08-03
+
+### Endpoint and asset vocabulary attributed one vendor's record to another
+
+Three more live mis-attributions, found with the same instrument as the last two rounds — realistic records for parsers the corpus never exercised — and all the same class: **a gate resting on vocabulary the whole industry shares.**
+
+- **An Acronis Active Protection ransomware block** — 1,204 files encrypted by `enc.exe` — was filed as a **Tracee syscall event**. `processName` alone satisfied Tracee's gate, and every EDR, EPP and container tool emits a process name. Tracee now requires the syscall name or the process id alongside it; its own envelope always carries one.
+- **A Claroty unauthorized-PLC-configuration-change alert** was filed as **Datto**, an MSP backup product, because `siteName` + `alertType` satisfied its gate. Claroty, Nozomi and Armis all name a site and an alert type. Datto now requires its own asset namespace, `deviceName`.
+- **A Shodan Monitor exposure alert** — Elasticsearch open to the internet — was filed as **Elastic Security**:
+
+```
+{"parserUsed":"parseElasticSecurityJson","message":"Elastic Security  severity=critical host= user="}
+```
+
+every Elastic field empty, because `ruleName || severity` is every alerting product on the market. Elastic's own envelope (`kibana.alert.*`, `event.kind`, `signal`) is now required alongside the generic pair.
+
+All three carry corpus fixtures in **both directions** — the foreign record that must not be claimed, *and* the vendor's own record that must still land — so a re-broadening degrades the suite rather than silently returning. Ten fixtures added, taking the corpus to **2,808 lines** and coverage to **2,400 of 3,840 (62.5%)**, floor raised.
+
+### Two loose ends closed
+
+**A recorded item turned out not to be a defect.** `parseIvantiNeuronsMDMJson` was not claiming its record because of a second guard requiring `ivanti_tenant` / `neurons_platform`. The parser was right and the test record was incomplete.
+
+**The inverse of the text-parser JSON guard is now an invariant.** A parser that both declines JSON documents *and* parses JSON internally is dead code for its only input shape — a silent failure mode with no symptom. The 1,936-parser codemod that added `_isJsonDoc` excluded JSON parsers by inspecting each body; this asserts it stayed excluded, in both directions. Measured today: **0**.
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **2,120 passed / 0 failed** · parser-universe 38/38 · parser-corpus **2,808/0** · parser-completeness 195/195 · health, affinity, microsoft-parsers, redos, count-consistency green. Source invariant **#697**; new corpus fixture set `security_gap_batch4.json`.
+
 ## [2.789.0] - 2026-08-04
 
 Scheduled-report audit. Every scheduled report covered 30 days whatever its cadence, and a PDF-format schedule emailed a link that 404s.
