@@ -46,6 +46,7 @@ const { createCredGuard } = require("./exsiem-credguard");
 const { createPersist } = require("./exsiem-persist");
 const { createIdentity } = require("./exsiem-identity");
 const { createUsbMon } = require("./exsiem-usbmon");
+const { createAiClientCollector } = require("./exsiem-aiclient");
 const { createFwMon } = require("./exsiem-fwmon");
 const { createKmod } = require("./exsiem-kmod");
 const { createDnsMon } = require("./exsiem-dnsmon");
@@ -1892,6 +1893,59 @@ const usbMon = createUsbMon({
 });
 let usbMonStarted = false;
 
+// ── AI client telemetry (exsiem-aiclient.js) ────────────────────────────────
+// Discovers the local artifacts AI desktop apps and CLIs write — session
+// transcripts carrying tool calls, MCP stdio logs, and the config file naming
+// every tool server the agent may call — and emits a compact security event per
+// action. This is the ONLY observation point for AI used outside the company's
+// own cloud tenancy: a desktop client signed in to a personal or team account
+// produces no audit feed the SOC can subscribe to.
+//
+// Metadata only by DEFAULT. Prompt and response text are never collected at any
+// setting; `aiClientCaptureToolInput` opts in to raw tool arguments for estates
+// that must audit agent actions in full. OFF BY DEFAULT, like the USB monitor —
+// reading a user's AI session directory is a decision an operator makes, not one
+// the agent makes for them.
+const aiClientCollector = createAiClientCollector({
+  emit: (ev) => enqueue(ev),
+  captureToolInput: config.aiClientCaptureToolInput === true,
+});
+let aiClientTailsStarted = false;
+
+function aiClientPollMs() {
+  return Math.max(30, parseInt(config.aiClientPollSecs, 10) || 120) * 1000;
+}
+
+function aiClientTick() {
+  try {
+    aiClientCollector.tick();
+    // Plain text logs (MCP stdio, local inference servers) go through the
+    // agent's ordinary file tail so rotation and multi-line joining stay in one
+    // place rather than being reimplemented in the collector.
+    if (!aiClientTailsStarted) {
+      for (const t of aiClientCollector.tailablePaths()) {
+        startFileTail(t.path, t.client, "ai-platform");
+      }
+      aiClientTailsStarted = true;
+    }
+  } catch (err) {
+    console.warn("[ai-client] tick failed: " + (err && err.message ? err.message : String(err)));
+  }
+}
+
+function syncAiClient() {
+  try {
+    if (config.enableAiClientMonitor) {
+      setManagedInterval("aiclient", aiClientTick, aiClientPollMs());
+    } else if (managedIntervals.has("aiclient")) {
+      clearInterval(managedIntervals.get("aiclient"));
+      managedIntervals.delete("aiclient");
+    }
+  } catch (err) {
+    console.warn("[ai-client] sync failed: " + (err && err.message ? err.message : String(err)));
+  }
+}
+
 function usbMonPollMs() {
   return Math.max(15, parseInt(config.usbMonPollSecs, 10) || 60) * 1000;
 }
@@ -3555,6 +3609,7 @@ async function pullRemoteConfig() {
     // USB monitor: a change to the toggle or poll interval (dis)arms the monitor live.
     if (changedKeys.some((k) => ["enableUsbMonitor", "usbMonPollSecs"].includes(k))) {
       syncUsbMon();
+      syncAiClient();
     }
     if (changedKeys.some((k) => ["enableFirewallMonitor", "fwMonPollSecs"].includes(k))) {
       syncFwMon();
@@ -3962,6 +4017,7 @@ async function main() {
   syncPersist();
   syncIdentity();
   syncUsbMon();
+  syncAiClient();
   syncFwMon();
   syncKmod();
   syncDnsMon();

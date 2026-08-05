@@ -217,6 +217,8 @@ jobs:
         run: npx tsx tests/agent-rootcheck.test.ts
       - name: AI agent behavioural baselining (first-seen tool/server; must stay silent on an agent doing its own job at volume)
         run: npx tsx tests/agent-baseline.test.ts
+      - name: AI client telemetry collector (endpoint AI artifacts; asserts the privacy contract — no prompt/completion text, no MCP env secrets)
+        run: npx tsx tests/agent-aiclient.test.ts
       - name: Agent FIM who-data & registry FIM (auditd parse/join, reg diff)
         run: npx tsx tests/agent-whodata.test.ts
       - name: Agent process-exec telemetry & lineage (auditd/proc-poll/4688/sysmon/ps)

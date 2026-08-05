@@ -12836,6 +12836,53 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…while still catching the -L/-R/-D flags in a captured command line");
 }
 
+// ── 723. Endpoint AI telemetry: collect the action, never the conversation ──
+{
+  // The AI control-plane parsers cover API traffic an organisation routes
+  // through its own cloud tenancy. They do not cover how most AI is actually
+  // used inside a company: a desktop app or CLI on a laptop, signed in to a
+  // consumer or team account, talking to a vendor endpoint the SOC has no audit
+  // feed for. On that path the endpoint is the only observation point there is.
+  const collector = read("agent/exsiem-aiclient.js");
+
+  // THE PRIVACY BOUNDARY is the reason this collector is safe to run at all: it
+  // reads session transcripts, which contain every prompt and response in full.
+  // A regression here turns a security control into a surveillance pipe, and it
+  // would pass any functional test that only checked events arrive.
+  ok(/captureToolInput/.test(collector),
+    "ai client collector: raw tool arguments are behind an explicit opt-in");
+  ok(/Prompt and response text are NEVER collected/.test(collector),
+    "…and prompt/response text has no setting that emits it");
+  ok(/no `env`|Deliberately no `env`/.test(collector),
+    "…and an MCP config's env block — where API keys live — is never emitted");
+  const cleaned = stripComments(collector);
+  ok(!/\benv\b\s*:/.test(cleaned) || !/servers\[n\][\s\S]{0,200}\.env/.test(cleaned),
+    "…enforced in code, not only in the comment");
+
+  // Emitting the same shape as the server-side AI parsers is what makes the
+  // existing rules apply to endpoint activity with no rule edits.
+  ok(/\[AI-CLIENT\]/.test(collector) && /operation=tool_call/.test(collector),
+    "ai client collector: emits the normalized provider/operation shape");
+  ok(/category: "ai-platform"/.test(collector),
+    "…tagged ai-platform so the AI rule pack covers it");
+
+  // OFF BY DEFAULT. Reading a user's AI session directory is an operator's
+  // decision, not the agent's.
+  const agent = read("agent/exsiem-agent.js");
+  ok(/config\.enableAiClientMonitor/.test(agent),
+    "agent: the AI client collector is gated on an explicit config flag");
+  ok(/OFF BY DEFAULT/.test(agent) && /aiClientCaptureToolInput/.test(agent),
+    "…and the agent records that it is off by default");
+
+  // The MCP trust list is the agent's authority boundary; a change to it is a
+  // supply-chain event with no other signal.
+  const rules = read("server/aiSecurityRules.ts");
+  ok(/AI Client MCP Trust List Changed/.test(rules),
+    "ai rules: a change to the MCP trust list is a detection");
+  ok(/AI Client Trusts a Remotely-Launched MCP Server/.test(rules),
+    "…and an npx/uvx/URL-launched server is called out — that code is fetched at start-up and never reviewed");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -188,6 +188,58 @@ const AGENT_AUTHORITY_RULES: AiRule[] = [
     mitreTactics: ["TA0007"],
     mitreTechniqueIds: ["T1087"],
   },
+  {
+    name: "AI Client MCP Trust List Changed",
+    description:
+      "The set of MCP servers an AI client is configured to trust changed on an endpoint. That list is the agent's authority boundary: every server on it can act through the agent, and via sampling/createMessage can also put text into its model. A change is ordinary when someone installs a tool and is a supply-chain compromise when they did not — and there is no other signal for it, because the client asks nobody's permission to load one.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)operation=mcp_config.*change=modified" },
+    ],
+    ruleLogic: { type: "ai_client_supply_chain", sigmaId: "exsiem-ai-0040", atlasTechniqueId: "AML.T0010", owaspLlmId: "LLM03" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "AI Supply Chain",
+    alertTitle: "AI client MCP trust list changed",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1195"],
+  },
+  {
+    name: "AI Client Trusts a Remotely-Launched MCP Server",
+    description:
+      "An AI client is configured to start an MCP server through npx / uvx / pipx / bunx, or straight from a URL. Those launchers FETCH CODE AT START-UP and run it inside the agent's trust boundary, so the thing executing was never reviewed and can change between runs without the config changing at all. This is the AI-agent form of a dependency-confusion foothold, and it is invisible to every classic control because no package is ever installed.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)operation=mcp_config" },
+      { field: "message", operator: "regex", value: "(?i)remotelyLaunched=[1-9]" },
+    ],
+    ruleLogic: { type: "ai_client_supply_chain", sigmaId: "exsiem-ai-0041", atlasTechniqueId: "AML.T0010", owaspLlmId: "LLM03" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "AI Supply Chain",
+    alertTitle: "AI client trusts a remotely-launched MCP server",
+    mitreTactics: ["TA0001", "TA0003"],
+    mitreTechniqueIds: ["T1195.002"],
+  },
+  {
+    name: "AI Client Ran on an Endpoint With a High-Authority Tool",
+    description:
+      "An AI client on an ENDPOINT invoked a tool that executes code or writes files. Distinct from the same rule over gateway telemetry because this is the unmanaged path — a desktop app or CLI signed in to a personal or team account, talking to a vendor endpoint the SOC has no audit feed for. On that path the endpoint agent is the only observer there is.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)^\\[AI-CLIENT\\].*operation=tool_call.*authority=high" },
+    ],
+    ruleLogic: { type: "ai_client_endpoint", sigmaId: "exsiem-ai-0042", atlasTechniqueId: "AML.T0053", owaspLlmId: "LLM06" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "low",
+    outputCategory: "AI Agent Activity",
+    alertTitle: "AI client used a high-authority tool on an endpoint",
+    mitreTactics: ["TA0002"],
+    mitreTechniqueIds: ["T1059"],
+  },
 ];
 
 // ═══════════════════════════════════════════════════════════════════════════
