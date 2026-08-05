@@ -3,6 +3,42 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.798.0] - 2026-08-05
+
+### A test record for every parser, derived from what it reads
+
+Hand-writing realistic records has found a live defect **every round** — but at ~15 a round against **1,436 unexercised identities** it would take ~95 rounds. This scales it.
+
+For every object parser, build a candidate from the fields it **reads** — gate and emission together — and ask whether dispatch routes it back to itself.
+
+**Deriving from the emission is the whole point.** Five fixtures replaced during this session were derived from entry *gates*, which supply the minimum to pass the guard: they encoded each guard's bug as a contract and failed the moment the guard was fixed. A record built from what a parser expects to *find* exercises the real field extraction, so a mismatch is a routing problem rather than a tautology.
+
+**First run, 1,916 candidates:**
+
+```
+routed to ITSELF          1303
+routed to ANOTHER parser   330   <- shadowing / over-broad gate
+fell through to generic    283
+blank message                0
+illegal level                0
+```
+
+The last two lines independently validate the two backstops shipped earlier this session, across 1,916 records none of which were written for them.
+
+**Two live over-broad gates found and fixed.**
+
+`parseDuo` used `obj.event_type === undefined` as a guard escape — so **any** record merely *carrying* an event_type passed it, and the second guard only needed `result`/`factor`, both universal. Rapid7 InsightIDR, Jamf and KnowBe4 records were all claimed as Duo and emitted as `"Duo blocked:  via "` with every Duo field empty. Duo's own event_type vocabulary is closed, so membership is now required rather than presence.
+
+`parseRSANetWitnessJson` accepted `alert_name`/`rule_name` plus an address — every network security product on the market. It claimed Palo Alto Panorama, Check Point Infinity, ntopng and Varonis records, rendering each as `NetWitness action=… src=… alert="…"`. RSA's own `device_class` meta key, or an alert name alongside a NetWitness marker, is now required.
+
+After both: **313 cross-claims, 1,319 self-routing.** Both are asserted in both directions — the foreign record that must not be claimed, and the vendor's own that must still land.
+
+The sweep is now a **ratchet** in parser-universe block **3d** (cross-claims may only fall, self-routing may only grow) and reproducible outside the test run via `tools/synth-emission-records.mjs`.
+
+**A caveat, recorded rather than hidden:** a synthesised record carries up to 24 keys, so some cross-claims are artifacts of the record looking like several products at once — the cluster of Kubernetes claims is exactly this. The ratchet measures a *trend*; each individual claim still needs a realistic record to confirm, which is how both fixes above were confirmed.
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **2,181 passed / 0 failed** (merged tree) · parser-universe 42/42 · parser-corpus **2,812/0** · parser-completeness 195/195 · health, affinity, microsoft-parsers, redos, count-consistency green. Source invariant **#700**. Also replaces the fifth guard-derived synthetic fixture with a real record.
+
 ## [2.797.0] - 2026-08-05
 
 ### A suspended SSO user could keep an open live feed — the WebSocket connect fix reached only the native branch
