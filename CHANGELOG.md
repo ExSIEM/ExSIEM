@@ -3,6 +3,38 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.794.0] - 2026-08-05
+
+### The empty-message fix was per-expression, so variants survived
+
+The ~850-parser fix shipped earlier routed **one exact expression** through `_msgOrSummary`. Variants survived untouched:
+
+```
+obj.message || obj.msg || obj.description || obj.alert_type || ""
+obj.rule_name || obj.alert_name || obj.message || ""
+```
+
+Four of them surfaced the moment realistic records were written for parsers the corpus never exercised — **Authomize**, **Varonis**, **Sigstore/cosign** and **Push Security** each claimed their record and emitted a blank row.
+
+A blank claimed row is one nobody can read, search or match a rule against — and it is worse than that: the post-parse IOC sweep scans `message`, so it finds nothing to scan and the hashes, URLs and CVEs present in the record **never surface as indicators at all**.
+
+**Chasing expressions cannot close a class.** A post-parse backstop now rescues any claimed line whose message is blank, whatever expression produced it — preferring a rendered summary of the record's own fields, falling back to the raw line — and it runs *before* the IOC sweep so a rescued message is still swept. Verified against the 2,812-line corpus plus shapes built specifically to defeat every message expression in the file: **0 blank**. Throughput unchanged; the backstop only runs on the empty case.
+
+Four of the rescued records are now corpus fixtures, taking coverage to **2,404 of 3,840 (62.6%)**, floor raised.
+
+### A release shipped with three version surfaces and no notes
+
+The 2.790.0 docs step bumped `VERSION`, `package.json` and the README version line, then **aborted on a percent sign in the notes body** before writing the banner or the CHANGELOG entry — leaving three surfaces claiming a version with no notes behind it, and a commit message naming a different version again. Caught on the post-push check and repaired in a follow-up.
+
+New **`tools/release-notes.mjs`** makes that structurally impossible. Two rules, both enforced:
+
+1. **Notes come from files.** No format strings, no interpolation, no escaping — a body containing `%`, backticks or `${}` is just bytes.
+2. **Every file is validated and rendered in memory first**, and written only once all of them are ready. A failure leaves the tree untouched.
+
+It also refuses to run if the banner does not mention the version being released, if a version surface does not contain exactly one occurrence of the current version, or if the CHANGELOG already has that entry.
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **2,157 passed / 0 failed** · parser-universe 39/39 · parser-corpus **2,812/0** · parser-completeness 195/195 · health, affinity, microsoft-parsers, redos, count-consistency green. Source invariant **#698**; new corpus fixture set `security_gap_batch5.json`. This release was cut with the new tool.
+
 ## [2.793.0] - 2026-08-04
 
 Threat-intel matching audit. A feed of malware hashes imported cleanly, displayed as live coverage, and could never fire.
