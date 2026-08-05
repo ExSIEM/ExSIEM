@@ -12627,6 +12627,36 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "stackrox: a managed Mac and an encryption appliance stay out of the Kubernetes inventory");
 }
 
+// ── 719. A coverage percentage must carry its own provenance ────────────────
+{
+  // The server is careful here and the page threw it away. computeCoverage
+  // falls back to a naive count-the-mapped-rules figure when the telemetry
+  // inventory is unreadable, and attaches telemetryVerified:false plus a
+  // warning saying the number "may overstate" coverage. It ALSO reports, even
+  // on the verified path, what the naive figure would have been and how many
+  // techniques have a rule but no telemetry feeding it.
+  //
+  // Measured on live data while wiring this: verified 50%, naive 71%, a
+  // 21-point overstatement, 61 blind techniques. The page rendered "50%" and
+  // none of the rest — and on the fallback path would have rendered the naive
+  // number as though it were measured.
+  const mc = stripComments(read("server/mitreCoverageRoutes.ts"));
+  ok(/telemetryVerified: verdict\.verified/.test(mc),
+    "mitreCoverageRoutes: the response says whether the figure is telemetry-verified");
+  ok(/may overstate it/.test(read("server/mitreCoverageRoutes.ts")),
+    "…and the unverified path attaches an explicit overstatement warning");
+
+  const page = read("client/src/pages/mitre-coverage.tsx");
+  ok(/telemetryVerified\?: boolean/.test(page),
+    "mitre-coverage page: the provenance flag is declared, not silently dropped from the type");
+  ok(/summary\?\.telemetryVerified === false/.test(page),
+    "…the unverified case is branded on the page, not just typed");
+  ok(/Coverage is UNVERIFIED/.test(page),
+    "…with a banner that names the condition in the user's words");
+  ok(/overstatementPoints/.test(page) && /naiveCoveragePercent/.test(page),
+    "…and the verified case shows what the naive count would have claimed instead");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

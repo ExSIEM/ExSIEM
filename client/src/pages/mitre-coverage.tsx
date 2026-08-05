@@ -51,6 +51,23 @@ interface CoverageSummary {
   coveragePercent: number;
   criticalGaps: string[];
   strongCoverage: string[];
+  /**
+   * Whether the coverage figure is backed by TELEMETRY or is the naive
+   * count-the-mapped-rules number.
+   *
+   * The server distinguishes these carefully and says so: when the telemetry
+   * inventory is unreadable it falls back to the naive count and attaches
+   * `telemetryVerified: false` with an explicit warning that the figures "count
+   * any mapped rule as coverage and may overstate it". It also sends the naive
+   * percentage and the gap between them. None of the three were declared here,
+   * so the page rendered a possibly-overstated coverage percentage as though it
+   * were measured — the exact claim the server took care not to make.
+   */
+  telemetryVerified?: boolean;
+  warning?: string;
+  naiveCoveragePercent?: number;
+  overstatementPoints?: number;
+  blindTechniques?: number;
 }
 
 interface CoverageResponse {
@@ -972,6 +989,45 @@ export default function MitreCoverage() {
 
           {view === "rules" && (
           <>
+          {/* UNVERIFIED-COVERAGE BANNER.
+              The server falls back to a naive count-the-mapped-rules figure when
+              the telemetry inventory is unreadable, and attaches
+              telemetryVerified:false plus a warning saying the number "may
+              overstate" coverage. The page declared none of those fields, so it
+              rendered the fallback percentage as though it had been measured —
+              the exact claim the server deliberately avoided making. A coverage
+              number an executive reads off a screen has to carry its own
+              provenance. */}
+          {summary?.telemetryVerified === false && (
+            <div
+              className="flex items-start gap-2 rounded border border-amber-500/40 bg-amber-500/10 p-3"
+              data-testid="banner-coverage-unverified"
+            >
+              <AlertTriangle className="h-4 w-4 text-amber-400 mt-0.5 shrink-0" />
+              <div className="text-xs text-amber-200 space-y-0.5">
+                <div className="font-medium">Coverage is UNVERIFIED</div>
+                <div>
+                  {summary.warning ??
+                    "Telemetry could not be verified, so these figures count any mapped rule as coverage and may overstate it."}
+                </div>
+              </div>
+            </div>
+          )}
+          {/* Even when telemetry IS verified, the server reports how far the
+              naive figure would have overstated things. Showing it is what makes
+              the verified number legible as an achievement rather than a
+              coincidence. */}
+          {summary?.telemetryVerified === true && (summary.overstatementPoints ?? 0) > 0 && (
+            <div className="text-[11px] text-muted-foreground" data-testid="text-coverage-overstatement">
+              Telemetry-verified. Counting mapped rules alone would report{" "}
+              <span className="text-foreground font-medium">{summary.naiveCoveragePercent}%</span> —
+              an overstatement of {summary.overstatementPoints} points
+              {typeof summary.blindTechniques === "number" && summary.blindTechniques > 0
+                ? `, with ${summary.blindTechniques} technique(s) having a rule but no telemetry to feed it`
+                : ""}
+              .
+            </div>
+          )}
           {/* Summary cards */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <SummaryCard
