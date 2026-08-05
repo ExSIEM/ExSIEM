@@ -405,7 +405,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Suspicious access to /etc/shadow or password hash files",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cat|less|more|head|tail|cp|scp).{0,20}(/etc/shadow|/etc/master\\.passwd|SAM|NTDS\\.dit)" },
+      // `SAM` was unanchored, so it matched INSIDE ordinary words. The AI
+      // control-plane feed made that visible immediately: an MCP record reading
+      // `resource=thirdparty-mcp method=sampling/createMessage` matched via the
+      // `cp` of "mcp" and the `sam` of "sampling", firing a critical
+      // credential-access alert on a routine protocol call. Word-bounded.
+      { field: "message", operator: "regex", value: "(?i)(cat|less|more|head|tail|cp|scp).{0,20}(/etc/shadow|/etc/master\\.passwd|\\bSAM\\b|NTDS\\.dit)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -1526,7 +1531,12 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "XXE payload detected in web request targeting internal resources",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(<!DOCTYPE|<!ENTITY.*SYSTEM|<!ENTITY.*PUBLIC|file:///etc|file:///c:|SYSTEM.*file://|entity.*&xxe)" },
+      // The bare `file:///etc` and `file:///c:` branches matched a `file://` URI
+      // in ANY context, not an XXE payload. MCP resource reads use file:// URIs
+      // as their normal addressing scheme, so every agent reading a local file
+      // was reported as an XXE injection. Real XXE always carries the XML entity
+      // context, which the surviving branches require.
+      { field: "message", operator: "regex", value: "(?i)(<!DOCTYPE|<!ENTITY.*SYSTEM|<!ENTITY.*PUBLIC|SYSTEM.*file://|entity.*&xxe)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -149,6 +149,7 @@ import { buildAgentAddonsManifest, ADDON_DOWNLOADABLES } from './agentAddons';
 import { assembleDetectionRuleBlock, validateDetectionRule } from './predetect';
 import { subscribeLiveLogs, liveSubscriberCount, withSseSessionCheck } from './liveLogBus';
 import { seedCloudDetectionRules } from './cloudDetectionRules';
+import { seedAiSecurityRules } from './aiSecurityRules';
 import { seedDefaultRoles } from './seedDefaultRoles';
 import { listRoutes } from './routeInventory';
 import { requireScope, ipAllowed, keyHasScope, apiKeyRateExceeded, recordApiKeyUsage } from './apiKeyService';
@@ -1672,6 +1673,12 @@ async function seedAllTenantsDetectionRules(): Promise<void> {
     // Also seed cloud detection rules for all tenants
     await Promise.all(allTenants.map((t: { id: string }) =>
       seedCloudDetectionRules(t.id).catch(() => {})
+    ));
+    // …and the AI control-plane pack (agent tool calls, guardrails, AI tenant
+    // control plane). Same fire-and-forget contract: seeding failure must never
+    // block startup.
+    await Promise.all(allTenants.map((t: { id: string }) =>
+      seedAiSecurityRules(t.id).catch(() => {})
     ));
   } catch { /* non-fatal */ }
 }
@@ -3708,6 +3715,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Seed cloud detection rules for the new tenant (fire-and-forget)
       seedCloudDetectionRules(tenant.id).catch((e: any) =>
         routeLog.warn(`Cloud detection rule seeding skipped for new tenant ${tenant.id}: ${e?.message ?? String(e)}`, { stack: e?.stack })
+      );
+      seedAiSecurityRules(tenant.id).catch((e: any) =>
+        routeLog.warn(`AI security rule seeding skipped for new tenant ${tenant.id}: ${e?.message ?? String(e)}`, { stack: e?.stack })
       );
       CacheService.getInstance().delete('query', 'tenants:all');
       res.status(201).json(tenant);

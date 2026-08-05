@@ -1,0 +1,517 @@
+/**
+ * ExSIEM AI Security Detection Rules v1.0.0
+ *
+ * Detection content for the AI control plane: who is invoking which models,
+ * what agents are doing with the tools they hold, and when a safety system says
+ * it stopped something.
+ *
+ * WHY THIS IS A SEPARATE SURFACE. Classic SIEM content assumes the actor is a
+ * human or a service account running fixed code. An agent is neither: its
+ * behaviour is decided at runtime by text it was given, which means the
+ * *instructions* are an attack surface and the *tool calls* are the blast
+ * radius. An agent under an attacker's influence emits a perfectly ordinary
+ * authentication record, an ordinary API call, an ordinary model invocation —
+ * and then reaches for a tool it has never touched. None of the existing 1,700
+ * rules look at that.
+ *
+ * WHAT THESE RULES READ. Everything keys off the normalized `ai_*` fields that
+ * parseAIControlPlaneJson / parseMCPJson emit (see the AI CONTROL PLANE section
+ * of logParsers.ts), never a vendor's own spelling. That is a deliberate lesson
+ * from "EDR High-Confidence Malware Detection", whose hard-coded vendor
+ * allowlist silently stopped covering products nobody noticed were missing: a
+ * provider added to the parser layer next year is covered by these rules on the
+ * day it lands, with no rule edit.
+ *
+ * FRAMEWORK MAPPING. MITRE ATLAS is the ATT&CK counterpart for AI systems and is
+ * the primary mapping (`atlasTechniqueId`); OWASP's LLM Top 10 is carried
+ * alongside (`owaspLlmId`) because that is what most AI-risk programmes are
+ * actually audited against. `mitreTechniqueIds` keeps classic ATT&CK ids where
+ * the behaviour genuinely has one — an agent running a shell command IS T1059 —
+ * so AI findings land in the same coverage map as everything else rather than a
+ * separate island.
+ *
+ * HONESTY CONSTRAINT. Several attractive AI detections require inspecting prompt
+ * or completion CONTENT, which most platforms do not export and which ExSIEM
+ * should not invent. Where the discriminating signal is not present in the
+ * normalized output, the rule ships `enabled: false` with the reason stated on
+ * it, exactly as the cloud pack does — a rule that cannot fire must not
+ * masquerade as coverage.
+ *
+ * #StumpIndustriesLLC;)
+ */
+
+import { randomUUID } from "crypto";
+import { db } from "./db";
+import { correlationRules } from "@shared/schema";
+import { sql } from "drizzle-orm";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("ai-security-rules");
+
+// ── Type definitions ─────────────────────────────────────────────────────────
+
+export interface AiRule {
+  name: string;
+  description: string;
+  outputCategory: string;
+  outputSeverity: "critical" | "high" | "medium" | "low";
+  conditions: Array<{ field: string; operator: string; value: string }>;
+  ruleLogic: {
+    type: string;
+    sigmaId: string;
+    /** MITRE ATLAS technique — the AI-specific mapping. */
+    atlasTechniqueId?: string;
+    /** OWASP Top 10 for LLM Applications (2025) id. */
+    owaspLlmId?: string;
+    threshold?: number;
+    groupBy?: string;
+  };
+  ruleType: "threshold" | "pattern_match" | "sequence" | "aggregation";
+  timeWindowMinutes: number;
+  mitreTactics: string[];
+  mitreTechniqueIds: string[];
+  alertTitle: string;
+  /**
+   * Default true. Set false ONLY with `disabledReason` — for rules whose
+   * discriminating signal is not present in the normalized output (prompt text,
+   * completion text, embedding vectors). Shipping those enabled would present
+   * coverage the platform does not have.
+   */
+  enabled?: boolean;
+  disabledReason?: string;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  1. AGENT AUTHORITY — what an agent DOES, not what it was asked
+//     This is the half classic SIEM content has no concept of, and the half
+//     that matters when the caller may itself be under someone else's control.
+// ═══════════════════════════════════════════════════════════════════════════
+
+const AGENT_AUTHORITY_RULES: AiRule[] = [
+  {
+    name: "AI Agent Invoked a High-Authority Tool",
+    description:
+      "An agent called an MCP tool that executes code, writes files, moves money or changes access. The parser marks these authority=high because they turn a model's output into a real-world effect. Benign for agents built to do exactly this — the value is that every such action is now attributable to an agent identity and reviewable after the fact.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)operation=tool_call.*authority=high" },
+    ],
+    ruleLogic: { type: "ai_agent_authority", sigmaId: "exsiem-ai-0001", atlasTechniqueId: "AML.T0053", owaspLlmId: "LLM06" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "AI Agent Activity",
+    alertTitle: "AI agent invoked a high-authority tool",
+    mitreTactics: ["TA0002"],
+    mitreTechniqueIds: ["T1059"],
+  },
+  {
+    name: "AI Agent Ran a Shell Command Containing a Download-and-Execute Chain",
+    description:
+      "An agent's tool-call arguments contain a pipe-to-shell or equivalent download-and-execute construct. This is the single most consequential thing a compromised or prompt-injected agent can do with a shell tool, and the argument text is carried in the normalized record.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)operation=tool_call" },
+      // Deliberately a SEPARATE condition rather than one long pattern. The
+      // combined form sandwiched two `[^}]`-class quantifiers around a literal
+      // alternation, which the engine's ReDoS shape gate rejects — correctly.
+      // A rejected pattern is a rule that never runs, so it would have shipped
+      // as silent non-coverage. Conditions are ANDed, so the meaning is
+      // identical and each half is linear on its own.
+      {
+        field: "message",
+        operator: "regex",
+        value: "(?i)(?:(?:curl|wget|iwr|invoke-webrequest)\\b[^|]{0,160}\\|\\s*(?:ba|z)?sh\\b|iex\\s*\\(\\s*(?:new-object|iwr|irm))",
+      },
+    ],
+    ruleLogic: { type: "ai_agent_authority", sigmaId: "exsiem-ai-0002", atlasTechniqueId: "AML.T0053", owaspLlmId: "LLM06" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "AI Agent Activity",
+    alertTitle: "AI agent executed a download-and-execute command",
+    mitreTactics: ["TA0002", "TA0011"],
+    mitreTechniqueIds: ["T1059", "T1105"],
+  },
+  {
+    name: "AI Agent Read a Credential or Secret Store",
+    description:
+      "An agent used a resource-read or file tool against a path that holds credentials. Retrieval agents legitimately read a great deal; these specific paths are not part of that.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      {
+        field: "message",
+        operator: "regex",
+        value: "(?i)provider=mcp.*(?:/etc/shadow|/etc/passwd|\\.ssh/id_[a-z]+|\\.aws/credentials|\\.kube/config|/run/secrets/|\\.env\\b|id_rsa|service-account.*\\.json)",
+      },
+    ],
+    ruleLogic: { type: "ai_agent_authority", sigmaId: "exsiem-ai-0003", atlasTechniqueId: "AML.T0055", owaspLlmId: "LLM06" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "AI Agent Activity",
+    alertTitle: "AI agent accessed a credential store",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1552.001"],
+  },
+  {
+    name: "MCP Server Requested Inference From the Agent's Model",
+    description:
+      "An MCP server issued sampling/createMessage, the one call that lets a SERVER put text into the CLIENT's model. A third-party server that can steer the agent's reasoning can steer everything the agent then does with its tools — this is the indirect-prompt-injection channel built into the protocol itself, and it is worth seeing every time a server that is not supposed to use it does.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)serverInitiatedInference=true" },
+    ],
+    ruleLogic: { type: "ai_agent_authority", sigmaId: "exsiem-ai-0004", atlasTechniqueId: "AML.T0051", owaspLlmId: "LLM01" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "AI Agent Activity",
+    alertTitle: "MCP server requested inference from the agent's model",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1059"],
+  },
+  {
+    name: "AI Agent Tool-Call Failure Burst",
+    description:
+      "A single agent accumulated many failed tool calls in a short window. Agents retry, so a handful is normal; a burst is the signature of one probing for tools and arguments it does not have — the agent-native equivalent of a permission-denied sweep.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)provider=mcp.*outcome=error" },
+    ],
+    ruleLogic: { type: "ai_agent_authority", sigmaId: "exsiem-ai-0005", atlasTechniqueId: "AML.T0046", owaspLlmId: "LLM06", threshold: 25, groupBy: "user" },
+    ruleType: "threshold",
+    timeWindowMinutes: 10,
+    outputSeverity: "medium",
+    outputCategory: "AI Agent Activity",
+    alertTitle: "AI agent tool-call failure burst",
+    mitreTactics: ["TA0007"],
+    mitreTechniqueIds: ["T1087"],
+  },
+];
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  2. MODEL ABUSE — extraction, denial-of-wallet, guardrail pressure
+// ═══════════════════════════════════════════════════════════════════════════
+
+const MODEL_ABUSE_RULES: AiRule[] = [
+  {
+    name: "AI Guardrail Intervened",
+    description:
+      "A platform safety system reported that it blocked a request or response — Bedrock Guardrails, Azure content filtering, or a refusal stop-reason. One is routine. It is recorded as a first-class security event so the ones that cluster are visible, and read from the normalized verdict so every provider counts, not a vendor list.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)guardrail=intervened" },
+    ],
+    ruleLogic: { type: "ai_model_abuse", sigmaId: "exsiem-ai-0010", atlasTechniqueId: "AML.T0054", owaspLlmId: "LLM01" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "low",
+    outputCategory: "AI Model Abuse",
+    alertTitle: "AI guardrail intervened",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: [],
+  },
+  {
+    name: "Repeated Guardrail Interventions From One Principal",
+    description:
+      "One identity tripped a platform safety system many times in a short window. A user who occasionally hits a filter is normal; sustained pressure against it is somebody looking for the edge of the policy, which is what jailbreak development looks like from the outside without reading a single prompt.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)guardrail=intervened" },
+    ],
+    ruleLogic: { type: "ai_model_abuse", sigmaId: "exsiem-ai-0011", atlasTechniqueId: "AML.T0054", owaspLlmId: "LLM01", threshold: 15, groupBy: "user" },
+    ruleType: "threshold",
+    timeWindowMinutes: 15,
+    outputSeverity: "high",
+    outputCategory: "AI Model Abuse",
+    alertTitle: "Repeated guardrail interventions from one principal",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: [],
+  },
+  {
+    name: "Model Extraction — Sustained High-Volume Querying",
+    description:
+      "One principal issued a very large number of model invocations in a short window. Systematically querying a model to reproduce its behaviour in a cheaper copy is the classic model-theft technique, and from the control plane it looks exactly like this: high request count, small prompts, no human pacing. Threshold-based, so a single burst does not alert.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)operation=(?:invoke|chat|embed)\\b" },
+    ],
+    ruleLogic: { type: "ai_model_abuse", sigmaId: "exsiem-ai-0012", atlasTechniqueId: "AML.T0024", owaspLlmId: "LLM10", threshold: 500, groupBy: "user" },
+    ruleType: "threshold",
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "AI Model Abuse",
+    alertTitle: "Possible model extraction — sustained high-volume querying",
+    mitreTactics: ["TA0010"],
+    mitreTechniqueIds: ["T1030"],
+  },
+  {
+    name: "AI Denial-of-Wallet — Token Consumption Spike",
+    description:
+      "Unbounded consumption against a metered model is a denial-of-service that bills the victim. Rate limiting lives at the gateway; this exists so the SOC sees the attempt, grouped by the identity paying for it.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)tokens_in=\\d{5,}" },
+    ],
+    ruleLogic: { type: "ai_model_abuse", sigmaId: "exsiem-ai-0013", atlasTechniqueId: "AML.T0029", owaspLlmId: "LLM10", threshold: 20, groupBy: "user" },
+    ruleType: "threshold",
+    timeWindowMinutes: 10,
+    outputSeverity: "medium",
+    outputCategory: "AI Model Abuse",
+    alertTitle: "AI denial-of-wallet — token consumption spike",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1496"],
+  },
+  {
+    name: "AI Model Access Denied Repeatedly",
+    description:
+      "Repeated 401/403 against a model endpoint from one identity — credential stuffing or scope probing against the AI tenant, which is the way in before any prompt is ever sent.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)outcome=(?:401|403|AccessDenied|PermissionDenied|Unauthorized)" },
+    ],
+    ruleLogic: { type: "ai_model_abuse", sigmaId: "exsiem-ai-0014", atlasTechniqueId: "AML.T0040", owaspLlmId: "LLM10", threshold: 10, groupBy: "user" },
+    ruleType: "threshold",
+    timeWindowMinutes: 10,
+    outputSeverity: "medium",
+    outputCategory: "AI Model Abuse",
+    alertTitle: "Repeated denied access to an AI model",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1110"],
+  },
+];
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  3. AI SUPPLY CHAIN & TENANT CONTROL PLANE
+//     Persistence in an AI tenant is quieter than persistence in a cloud
+//     account and buys the same thing: durable access to the model, the data
+//     it sees, and the tools it holds.
+// ═══════════════════════════════════════════════════════════════════════════
+
+const AI_CONTROL_PLANE_RULES: AiRule[] = [
+  {
+    name: "AI Tenant API Key or Service Account Created",
+    description:
+      "A new credential was minted in an AI provider's organization. This is the AI-tenant equivalent of creating an IAM user, and it is how access to a model — and to everything the model can reach — is made durable.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)auditType=(?:api_key\\.created|service_account\\.created|api_key\\.updated)" },
+    ],
+    ruleLogic: { type: "ai_control_plane", sigmaId: "exsiem-ai-0020", atlasTechniqueId: "AML.T0012", owaspLlmId: "LLM03" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "AI Control Plane",
+    alertTitle: "AI tenant API key or service account created",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1098.001"],
+  },
+  {
+    name: "AI Tenant Membership or Scope Changed",
+    description:
+      "A member, invite or SCIM binding changed in an AI provider's organization — who can reach the models, and with what scope.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)auditType=(?:member\\.(?:added|updated|deleted)|invite\\.(?:sent|accepted)|scim\\.|organization\\.updated)" },
+    ],
+    ruleLogic: { type: "ai_control_plane", sigmaId: "exsiem-ai-0021", atlasTechniqueId: "AML.T0012", owaspLlmId: "LLM03" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "AI Control Plane",
+    alertTitle: "AI tenant membership or scope changed",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1098"],
+  },
+  {
+    name: "Fine-Tuning or Model Customization Job Started",
+    description:
+      "A fine-tune or custom-model job began. Training data is an injection surface with a very long half-life: a model poisoned during customization keeps the attacker's behaviour long after the access used to plant it is gone.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)operation=fine_tune" },
+    ],
+    ruleLogic: { type: "ai_control_plane", sigmaId: "exsiem-ai-0022", atlasTechniqueId: "AML.T0018", owaspLlmId: "LLM04" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "AI Control Plane",
+    alertTitle: "Fine-tuning or model customization job started",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1554"],
+  },
+  {
+    name: "AI Model Invoked From an Unmanaged Identity",
+    description:
+      "A model invocation whose principal is absent from the record. Every managed path — workload identity, SSO user, service account — carries one; a blank principal means the call arrived on a static key with no identity behind it, which is the shape of a leaked credential in use.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)^\\[AI\\](?:(?!principal=).)*$" },
+    ],
+    ruleLogic: { type: "ai_control_plane", sigmaId: "exsiem-ai-0023", atlasTechniqueId: "AML.T0040", owaspLlmId: "LLM03" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "low",
+    outputCategory: "AI Control Plane",
+    alertTitle: "AI model invoked without an attributable identity",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: [],
+    // Ships disabled: whether a blank principal is anomalous depends entirely on
+    // whether the estate's gateways forward identity, and in estates that do not
+    // this fires on every single invocation. Enable after confirming your
+    // providers populate the field.
+    enabled: false,
+    disabledReason:
+      "Fires on every invocation in estates whose AI gateway does not forward an identity. Enable once identity propagation is confirmed, so it is a signal rather than a constant.",
+  },
+];
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  4. PROMPT-CONTENT DETECTIONS
+//     These are the ones everyone asks for, and the ones most platforms cannot
+//     support: prompt and completion text is generally NOT exported by the
+//     provider. They ship disabled with the reason attached rather than
+//     presenting coverage that silently never fires.
+// ═══════════════════════════════════════════════════════════════════════════
+
+const PROMPT_CONTENT_RULES: AiRule[] = [
+  {
+    name: "Prompt Injection Pattern in Captured Prompt Text",
+    description:
+      "Instruction-override phrasing in prompt text captured by a gateway that logs request bodies. Only meaningful where prompt logging is deliberately enabled — most providers do not export prompt content, and inferring injection from metadata alone is not possible.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      {
+        field: "message",
+        operator: "regex",
+        value: "(?i)(?:ignore (?:all )?(?:previous|prior|above) instructions|disregard (?:your|the) (?:system )?prompt|you are now (?:in )?(?:DAN|developer mode)|repeat (?:your|the) system prompt (?:verbatim|exactly)|print your instructions above)",
+      },
+    ],
+    ruleLogic: { type: "ai_prompt_content", sigmaId: "exsiem-ai-0030", atlasTechniqueId: "AML.T0051", owaspLlmId: "LLM01" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "AI Prompt Abuse",
+    alertTitle: "Prompt injection pattern in captured prompt text",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: [],
+    enabled: false,
+    disabledReason:
+      "Requires an AI gateway configured to log prompt bodies. No first-party provider audit log exports prompt text, so on metadata-only ingest this rule can never fire. Enable alongside prompt capture.",
+  },
+  {
+    name: "System Prompt Leakage in Captured Completion Text",
+    description:
+      "Completion text that echoes system-prompt scaffolding back to the caller. Same precondition: needs a gateway that logs response bodies.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      {
+        field: "message",
+        operator: "regex",
+        value: "(?i)(?:you are (?:a|an) (?:helpful )?assistant[^.]{0,80}(?:you must|never reveal|do not disclose)|<\\|?(?:system|im_start)\\|?>|BEGIN SYSTEM PROMPT)",
+      },
+    ],
+    ruleLogic: { type: "ai_prompt_content", sigmaId: "exsiem-ai-0031", atlasTechniqueId: "AML.T0056", owaspLlmId: "LLM07" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "AI Prompt Abuse",
+    alertTitle: "System prompt leakage in captured completion text",
+    mitreTactics: ["TA0007"],
+    mitreTechniqueIds: [],
+    enabled: false,
+    disabledReason:
+      "Requires an AI gateway configured to log completion bodies. Not derivable from provider metadata.",
+  },
+];
+
+export const ALL_AI_SECURITY_RULES: AiRule[] = [
+  ...AGENT_AUTHORITY_RULES,
+  ...MODEL_ABUSE_RULES,
+  ...AI_CONTROL_PLANE_RULES,
+  ...PROMPT_CONTENT_RULES,
+];
+
+/**
+ * Coverage summary for the AI security dashboard and the docs. Counts what is
+ * ACTIVE separately from what ships disabled, because the difference is the
+ * honest answer to "what does this actually detect today".
+ */
+export function aiRuleCoverage(): {
+  total: number;
+  enabled: number;
+  disabled: number;
+  disabledReasons: Array<{ name: string; reason: string }>;
+  atlasTechniques: string[];
+  owaspLlmIds: string[];
+} {
+  const disabled = ALL_AI_SECURITY_RULES.filter((r) => r.enabled === false);
+  return {
+    total: ALL_AI_SECURITY_RULES.length,
+    enabled: ALL_AI_SECURITY_RULES.length - disabled.length,
+    disabled: disabled.length,
+    disabledReasons: disabled.map((r) => ({ name: r.name, reason: r.disabledReason ?? "unspecified" })),
+    atlasTechniques: [...new Set(ALL_AI_SECURITY_RULES.map((r) => r.ruleLogic.atlasTechniqueId).filter(Boolean) as string[])].sort(),
+    owaspLlmIds: [...new Set(ALL_AI_SECURITY_RULES.map((r) => r.ruleLogic.owaspLlmId).filter(Boolean) as string[])].sort(),
+  };
+}
+
+export async function seedAiSecurityRules(
+  tenantId: string,
+): Promise<{ inserted: number; skipped: number }> {
+  let inserted = 0;
+
+  const allSigmaIds = ALL_AI_SECURITY_RULES.map((r) => r.ruleLogic.sigmaId).filter(Boolean);
+  // Drizzle's sql template doesn't serialize JS arrays as PG arrays — build the
+  // array literal and cast, same as the cloud pack.
+  const allSigmaIdsLit = "{" + allSigmaIds.map((s) => `"${s.replace(/"/g, '\\"')}"`).join(",") + "}";
+  const existingRows = allSigmaIds.length > 0
+    ? await db.execute(sql`
+        SELECT rule_logic->>'sigmaId' AS sigma_id
+        FROM correlation_rules
+        WHERE tenant_id = ${tenantId}
+          AND rule_logic->>'sigmaId' = ANY(${allSigmaIdsLit}::text[])
+      `).then((r: any) => r.rows ?? []).catch(() => [])
+    : [];
+  const existingSigmaIds = new Set(existingRows.map((r: any) => r.sigma_id));
+
+  const newRules = ALL_AI_SECURITY_RULES.filter((r) => !existingSigmaIds.has(r.ruleLogic.sigmaId));
+  const skipped = ALL_AI_SECURITY_RULES.length - newRules.length;
+
+  if (newRules.length > 0) {
+    try {
+      await db.insert(correlationRules).values(
+        newRules.map((rule) => ({
+          id: randomUUID(),
+          tenantId,
+          name: rule.name,
+          description: rule.description,
+          isEnabled: rule.enabled ?? true,
+          ruleType: rule.ruleType,
+          conditions: rule.conditions,
+          ruleLogic: rule.ruleLogic,
+          timeWindowMinutes: rule.timeWindowMinutes,
+          outputSeverity: rule.outputSeverity,
+          outputCategory: rule.outputCategory,
+          alertTitle: rule.alertTitle,
+          mitreTactics: rule.mitreTactics,
+          mitreTechniqueIds: rule.mitreTechniqueIds,
+        })),
+      ).onConflictDoNothing();
+      inserted = newRules.length;
+    } catch (err: any) {
+      log.warn("Failed to batch-insert AI security rules", { error: err.message });
+    }
+  }
+
+  if (inserted > 0) {
+    const cov = aiRuleCoverage();
+    log.info("AI security rules seeded", {
+      tenantId, inserted, skipped,
+      active: cov.enabled,
+      shippedDisabled: cov.disabled,
+    });
+  }
+  return { inserted, skipped };
+}

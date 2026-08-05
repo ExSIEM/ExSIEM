@@ -210,4 +210,39 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<14>Aug  3 12:00:00 proxy01 squid: {ip} TCP_MISS/200 4625 GET https://teams.microsoft.com/api/{i} - HIER_DIRECT/52.113.194.132 application/json` },
   { id: "collide-id-4769", bucket: "clean", why: "Load-balancer health check whose connection id happens to be 4769.",
     line: `<14>Aug  3 12:00:00 lb01 haproxy[4769]: Health check for server web/app{i} succeeded, reason: Layer7 check passed, code: 200` },
+
+  // ── AI control plane ──────────────────────────────────────────────────────
+  // Added with the AI-security pack. Without these the false-positive rate was
+  // being measured on an estate that runs no AI at all, so a 0% claim said
+  // nothing about the new rules. Routine AI usage is HIGH volume — an agent
+  // makes hundreds of model calls and tool calls per task — which makes it
+  // exactly the kind of source where an over-broad rule becomes a pager storm.
+  { id: "ai-bedrock-invoke", bucket: "clean", why: "Ordinary Bedrock model invocation by a workload identity — the single most common AI event there is.",
+    line: `{"schemaType":"ModelInvocationLog","schemaVersion":"1.0","timestamp":"2026-08-03T12:00:00Z","accountId":"123456789012","region":"us-east-1","requestId":"req-{i}","operation":"InvokeModel","modelId":"anthropic.claude-3-5-sonnet-20241022-v2:0","identity":{"arn":"arn:aws:sts::123456789012:assumed-role/AppRole/svc-rag"},"input":{"inputTokenCount":1204},"output":{"outputTokenCount":830}}` },
+  { id: "ai-bedrock-embed", bucket: "clean", why: "Embedding call during routine document indexing.",
+    line: `{"schemaType":"ModelInvocationLog","schemaVersion":"1.0","timestamp":"2026-08-03T12:00:00Z","accountId":"123456789012","region":"us-east-1","requestId":"req-{i}","operation":"InvokeModel","modelId":"amazon.titan-embed-text-v2:0","identity":{"arn":"arn:aws:sts::123456789012:assumed-role/AppRole/svc-index"},"input":{"inputTokenCount":512},"output":{"outputTokenCount":0}}` },
+  { id: "ai-azure-openai-chat", bucket: "clean", why: "Successful Azure OpenAI chat completion, HTTP 200, no content filter hit.",
+    line: `{"time":"2026-08-03T12:00:00Z","resourceId":"/SUBSCRIPTIONS/8F3A/RESOURCEGROUPS/RG-AI/PROVIDERS/MICROSOFT.COGNITIVESERVICES/ACCOUNTS/CORP-AOAI","operationName":"ChatCompletions_Create","category":"RequestResponse","resultSignature":"200","durationMs":{i},"callerIpAddress":"{ip}","properties":{"apiName":"openai","modelDeploymentName":"gpt-4o-prod","modelName":"gpt-4o"}}` },
+  { id: "ai-vertex-predict", bucket: "clean", why: "Routine Vertex prediction by a service account.",
+    line: `{"protoPayload":{"@type":"type.googleapis.com/google.cloud.audit.AuditLog","serviceName":"aiplatform.googleapis.com","methodName":"google.cloud.aiplatform.v1.PredictionService.Predict","authenticationInfo":{"principalEmail":"ml-svc@corp-prod.iam.gserviceaccount.com"},"requestMetadata":{"callerIp":"{ip}"},"resourceName":"projects/corp-prod/locations/us-central1/publishers/google/models/gemini-1.5-pro"},"resource":{"type":"aiplatform.googleapis.com/Endpoint"},"severity":"INFO"}` },
+  { id: "ai-anthropic-chat", bucket: "clean", why: "Completed Claude turn with an ordinary end_turn stop reason.",
+    line: `{"model":"claude-sonnet-4-20250514","workspace_id":"wrkspc-{i}","usage":{"input_tokens":2400,"output_tokens":610,"cache_read_input_tokens":1800},"stop_reason":"end_turn"}` },
+  { id: "ai-mcp-tools-list", bucket: "clean", why: "Agent enumerating the tools a server offers — every MCP session starts this way.",
+    line: `{"jsonrpc":"2.0","id":{i},"method":"tools/list","params":{"clientInfo":{"name":"support-agent"}},"server":"docs-mcp"}` },
+  { id: "ai-mcp-initialize", bucket: "clean", why: "MCP session handshake.",
+    line: `{"jsonrpc":"2.0","id":{i},"method":"initialize","params":{"clientInfo":{"name":"support-agent","version":"1.4.0"}},"server":"docs-mcp"}` },
+  { id: "ai-mcp-read-doc", bucket: "clean", why: "Retrieval agent reading a document it is meant to read — the core RAG loop.",
+    line: `{"jsonrpc":"2.0","id":{i},"method":"resources/read","params":{"uri":"file:///srv/docs/handbook-{i}.md","clientInfo":{"name":"rag-agent"}},"server":"fs-mcp"}` },
+  { id: "ai-mcp-read-http-doc", bucket: "clean", why: "Agent fetching an internal wiki page over HTTP.",
+    line: `{"jsonrpc":"2.0","id":{i},"method":"resources/read","params":{"uri":"https://wiki.corp.example.com/page/{i}","clientInfo":{"name":"rag-agent"}},"server":"web-mcp"}` },
+  { id: "ai-mcp-readonly-tool", bucket: "clean", why: "Agent calling a read-only lookup tool — the overwhelming majority of tool calls.",
+    line: `{"jsonrpc":"2.0","id":{i},"method":"tools/call","params":{"name":"search_tickets","arguments":{"query":"printer offline","limit":20},"clientInfo":{"name":"support-agent"}},"server":"itsm-mcp"}` },
+  { id: "ai-mcp-tool-result", bucket: "clean", why: "Successful tool response.",
+    line: `{"jsonrpc":"2.0","id":{i},"result":{"content":[{"type":"text","text":"3 matching tickets"}],"isError":false},"server":"itsm-mcp"}` },
+  // POLICY: real administrative AI activity a reasonable org may or may not
+  // want paged on. Measured, reported separately, never counted in the rate.
+  { id: "ai-mcp-write-file", bucket: "policy", why: "A coding agent writing a file is its whole job — and is also exactly what a hijacked one would do.",
+    line: `{"jsonrpc":"2.0","id":{i},"method":"tools/call","params":{"name":"write_file","arguments":{"path":"/srv/app/src/module{i}.ts","contents":"export const x = 1;"},"clientInfo":{"name":"coding-agent"}},"server":"repo-mcp"}` },
+  { id: "ai-openai-key-created", bucket: "policy", why: "Minting an AI tenant API key is legitimate onboarding and also the way access is made durable.",
+    line: `{"id":"audit_log-{i}","type":"api_key.created","effective_at":1785000000,"project":{"id":"proj_abc","name":"prod"},"actor":{"type":"session","session":{"user":{"id":"u1","email":"{user}@example.com"},"ip_address":"{ip}"}}}` },
 ];

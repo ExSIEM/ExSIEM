@@ -2682,6 +2682,301 @@ function _suricataEveSummary(obj: any): string {
   return head;
 }
 
+
+// ══════════════════════════════════════════════════════════════════════════════
+// AI CONTROL PLANE — model invocations, guardrails, agent tool calls
+//
+// This is the ingest half of AI-system monitoring. It exists because the
+// previous "AI platform" parsers could not fire on real telemetry: each was
+// gated on an INVENTED id prefix (`account_id=BDR-`, `resource_id=AOA-`,
+// `project_id=VAI-`, `org_id=OAI-`) that no platform emits. A genuine Bedrock
+// ModelInvocationLog fell through to the generic `json` fallback, and genuine
+// Azure OpenAI / Vertex records were claimed by the generic cloud-audit parsers,
+// which surfaced the operation name and dropped the model, the principal and
+// the token counts. The platform reported "AI platform support" and had none.
+//
+// WHAT IS NORMALIZED. Rules must not have to know a vendor's spelling — the
+// same lesson as "Endpoint Security Product Blocked Malware", where a hard-coded
+// vendor allowlist silently stopped covering products. Every branch below emits
+// the same field set, so one rule covers providers added after it was written:
+//
+//   ai_provider    aws-bedrock | azure-openai | vertex-ai | openai | anthropic | mcp | gateway
+//   ai_model       the model actually invoked (vendor's own id)
+//   ai_operation   invoke | chat | embed | fine_tune | tool_call | admin | guardrail
+//   ai_principal   the human or workload identity that made the call
+//   ai_tokens_in / ai_tokens_out
+//   ai_guardrail   intervened | passed        (a safety system's own verdict)
+//   ai_tool        tool/function name for agent tool calls
+//
+// The same values are mirrored into `message` because the correlation engine
+// matches there; `fields` is what ExQL and BLADE pivot on.
+// ══════════════════════════════════════════════════════════════════════════════
+
+interface AiActivity {
+  provider: string;
+  model?: string;
+  operation?: string;
+  principal?: string;
+  tokensIn?: number;
+  tokensOut?: number;
+  guardrail?: string;
+  tool?: string;
+  sourceIp?: string;
+  resource?: string;
+  outcome?: string;
+  extra?: string;
+}
+
+function _aiRecord(a: AiActivity, raw: string, level: "error" | "warn" | "info"): NormalizedLog {
+  const fields: Record<string, string | number> = { ai_provider: a.provider };
+  if (a.model) fields.ai_model = a.model.slice(0, 200);
+  if (a.operation) fields.ai_operation = a.operation;
+  if (a.principal) fields.ai_principal = a.principal.slice(0, 320);
+  if (a.tokensIn !== undefined) fields.ai_tokens_in = a.tokensIn;
+  if (a.tokensOut !== undefined) fields.ai_tokens_out = a.tokensOut;
+  if (a.guardrail) fields.ai_guardrail = a.guardrail;
+  if (a.tool) fields.ai_tool = a.tool.slice(0, 200);
+  if (a.resource) fields.ai_resource = a.resource.slice(0, 320);
+
+  const message = `[AI] provider=${a.provider}`
+    + (a.operation ? ` operation=${a.operation}` : "")
+    + (a.model ? ` model=${a.model}` : "")
+    + (a.principal ? ` principal=${a.principal}` : "")
+    + (a.tool ? ` tool=${a.tool}` : "")
+    + (a.guardrail ? ` guardrail=${a.guardrail}` : "")
+    + (a.tokensIn !== undefined ? ` tokens_in=${a.tokensIn}` : "")
+    + (a.tokensOut !== undefined ? ` tokens_out=${a.tokensOut}` : "")
+    + (a.resource ? ` resource=${a.resource}` : "")
+    + (a.outcome ? ` outcome=${a.outcome}` : "")
+    + (a.extra ? ` ${a.extra}` : "");
+
+  return {
+    timestamp: new Date(),
+    source: a.provider,
+    level,
+    category: "ai-platform",
+    message: message.slice(0, 2000),
+    sourceIp: safeIp(a.sourceIp),
+    user: safeUser(a.principal),
+    action: a.guardrail === "intervened" ? "block" : a.outcome,
+    rawLine: raw.slice(0, 2000),
+    fields,
+    parserUsed: `ai-${a.provider}`,
+  };
+}
+
+/**
+ * The AI control plane, in the shapes the platforms actually emit.
+ *
+ * Runs BEFORE the generic cloud-audit parsers. It has to: parseAzureLog and
+ * parseGCPAuditLog both claim their vendor's AI records on the strength of a
+ * `resourceId` / `protoPayload`, and reduce a Vertex `PredictionService.Predict`
+ * to the bare method name. Mis-attributed telemetry is worse than unparsed
+ * telemetry — it looks like trustworthy cloud-audit data while the model, the
+ * principal and the token counts are gone.
+ */
+function parseAIControlPlaneJson(obj: any): NormalizedLog | null {
+  if (!obj || typeof obj !== "object") return null;
+  const raw = JSON.stringify(obj);
+
+  // ── AWS Bedrock model invocation logging ────────────────────────────────
+  // Delivered to CloudWatch Logs / S3 with an explicit schemaType.
+  if (obj.schemaType === "ModelInvocationLog" || (obj.modelId && obj.operation && obj.accountId)) {
+    const gr = obj.output?.outputBodyJson?.amazon_bedrock_guardrailAction
+            ?? obj.input?.inputBodyJson?.amazon_bedrock_guardrailAction
+            ?? obj.guardrailAction;
+    return _aiRecord({
+      provider: "aws-bedrock",
+      model: obj.modelId,
+      operation: /converse/i.test(obj.operation ?? "") ? "chat"
+               : /embed/i.test(obj.modelId ?? "") ? "embed" : "invoke",
+      principal: obj.identity?.arn ?? obj.identity?.principalId,
+      tokensIn: typeof obj.input?.inputTokenCount === "number" ? obj.input.inputTokenCount : undefined,
+      tokensOut: typeof obj.output?.outputTokenCount === "number" ? obj.output.outputTokenCount : undefined,
+      guardrail: gr ? (/interven/i.test(String(gr)) ? "intervened" : "passed") : undefined,
+      resource: obj.accountId ? `account=${obj.accountId}${obj.region ? `/${obj.region}` : ""}` : undefined,
+      outcome: obj.errorCode ? "error" : "success",
+      extra: obj.errorCode ? `errorCode=${obj.errorCode}` : undefined,
+      // A guardrail INTERVENED is the safety system reporting it stopped
+      // something. Filing that at "info" puts it in the slowest batch lane and
+      // under-ranks it everywhere severity is read — the same defect the
+      // CrowdStrike parser had.
+    }, raw, obj.errorCode || /interven/i.test(String(gr ?? "")) ? "warn" : "info");
+  }
+
+  // ── Azure OpenAI / Azure AI Foundry resource logs ───────────────────────
+  // Recognised by the Cognitive Services provider in the resourceId, so this
+  // never claims a non-AI Azure record.
+  const rid = typeof obj.resourceId === "string" ? obj.resourceId : "";
+  if (/MICROSOFT\.COGNITIVESERVICES|MICROSOFT\.MACHINELEARNINGSERVICES/i.test(rid)) {
+    const p = obj.properties ?? {};
+    const op = String(obj.operationName ?? "");
+    const status = String(obj.resultSignature ?? obj.resultType ?? "");
+    // ContentFilter / RAI annotations are Azure's guardrail verdict.
+    const filtered = p.contentFilterResults ?? p.promptFilterResults ?? obj.contentFilterResults;
+    const anyFiltered = filtered ? /"filtered"\s*:\s*true/i.test(JSON.stringify(filtered)) : false;
+    return _aiRecord({
+      provider: "azure-openai",
+      model: p.modelDeploymentName ?? p.modelName ?? p.deploymentName,
+      operation: /embedding/i.test(op) ? "embed"
+               : /chatcompletion|completion/i.test(op) ? "chat"
+               : /finetun/i.test(op) ? "fine_tune" : "invoke",
+      // Deliberately NOT falling back to callerIpAddress: an address is not an
+      // identity, and writing one into the principal field would make every
+      // "which identity called this model" answer quietly wrong. It is already
+      // carried in sourceIp.
+      principal: obj.identity?.claims?.upn ?? p.callerObjectId ?? p.userPrincipalName,
+      sourceIp: obj.callerIpAddress,
+      guardrail: filtered ? (anyFiltered ? "intervened" : "passed") : undefined,
+      resource: rid.split("/").pop(),
+      outcome: /^2\d\d$/.test(status) ? "success" : status || undefined,
+      extra: `operationName=${op}` + (obj.durationMs !== undefined ? ` durationMs=${obj.durationMs}` : ""),
+    }, raw, /^(4|5)\d\d$/.test(status) || anyFiltered ? "warn" : "info");
+  }
+
+  // ── Google Vertex AI / Gemini via Cloud Audit Logs ──────────────────────
+  const pp = obj.protoPayload;
+  const svc = typeof pp?.serviceName === "string" ? pp.serviceName : "";
+  if (/aiplatform\.googleapis\.com|generativelanguage\.googleapis\.com/i.test(svc)) {
+    const method = String(pp.methodName ?? "");
+    const resName = String(pp.resourceName ?? "");
+    return _aiRecord({
+      provider: "vertex-ai",
+      // Vertex names the model in the resource path:
+      //   projects/P/locations/L/publishers/google/models/gemini-1.5-pro
+      model: /\/models\/([^/]+)/.exec(resName)?.[1],
+      operation: /embed/i.test(method) ? "embed"
+               : /generatecontent|predict|chat/i.test(method) ? "chat"
+               : /tuning|customjob|pipeline/i.test(method) ? "fine_tune" : "invoke",
+      principal: pp.authenticationInfo?.principalEmail,
+      sourceIp: pp.requestMetadata?.callerIp,
+      resource: /projects\/([^/]+)/.exec(resName)?.[1],
+      outcome: pp.status?.code ? "error" : "success",
+      extra: `methodName=${method}` + (pp.status?.message ? ` statusMessage=${pp.status.message}` : ""),
+    }, raw, pp.status?.code ? "warn" : "info");
+  }
+
+  // ── OpenAI organization audit logs ──────────────────────────────────────
+  // Control-plane events (key created, member added, project changed) rather
+  // than per-prompt traffic. This is where an attacker's persistence in an AI
+  // tenant shows up.
+  if (typeof obj.id === "string" && /^audit_log[-_]/.test(obj.id) && typeof obj.type === "string" && obj.actor) {
+    const act = obj.actor;
+    const sensitive = /api_key|service_account|member\.(added|updated)|invite|project\.(created|archived)|scim/i.test(obj.type);
+    return _aiRecord({
+      provider: "openai",
+      operation: "admin",
+      principal: act.session?.user?.email ?? act.api_key?.user?.email ?? act.api_key?.service_account?.id ?? act.type,
+      sourceIp: act.session?.ip_address,
+      resource: obj.project?.name ?? obj.project?.id,
+      outcome: obj.type,
+      extra: `auditType=${obj.type}`,
+    }, raw, sensitive ? "warn" : "info");
+  }
+
+  // ── Anthropic / Claude admin + usage records ────────────────────────────
+  // Gated on an Anthropic-specific pair so this never claims generic JSON that
+  // happens to carry a `model` field.
+  if ((typeof obj.model === "string" && /^claude[-.]/i.test(obj.model))
+      && (obj.usage || obj.stop_reason !== undefined || obj.workspace_id || obj.api_key_id)) {
+    const u = obj.usage ?? {};
+    return _aiRecord({
+      provider: "anthropic",
+      model: obj.model,
+      operation: "chat",
+      principal: obj.actor?.email ?? obj.user_id ?? obj.api_key_id ?? obj.workspace_id,
+      tokensIn: typeof u.input_tokens === "number" ? u.input_tokens : undefined,
+      tokensOut: typeof u.output_tokens === "number" ? u.output_tokens : undefined,
+      resource: obj.workspace_id,
+      outcome: obj.stop_reason ?? undefined,
+      extra: (u.cache_read_input_tokens !== undefined ? `cacheRead=${u.cache_read_input_tokens}` : "")
+        + (obj.stop_reason ? ` stopReason=${obj.stop_reason}` : ""),
+    }, raw, obj.stop_reason === "refusal" ? "warn" : "info");
+  }
+
+  return null;
+}
+
+// Tool names that carry real-world authority. An agent calling these is taking
+// an ACTION, not answering a question, which is the line that matters when the
+// caller may itself be under someone else's control.
+const _MCP_HIGH_AUTHORITY =
+  /^(?:.*_)?(?:exec|execute|run|shell|bash|command|spawn|eval|write_file|delete|remove|drop|deploy|provision|terminate|scale|grant|revoke|assume|sudo|chmod|chown|ssh|rdp|payment|transfer|send_email|post|publish|push|merge|approve)(?:_.*)?$/i;
+
+/**
+ * Model Context Protocol traffic (JSON-RPC 2.0).
+ *
+ * MCP is where an agent's reasoning turns into effects: `tools/call` runs code,
+ * touches files, moves money. For AI-on-AI attacks this is the most consequential
+ * telemetry there is — a prompt-injected or hijacked agent looks completely
+ * normal at the model-invocation layer and only becomes visible HERE, at the
+ * moment it reaches for a tool it has no business calling.
+ *
+ * The transport is a public, versioned protocol, so this parses the wire format
+ * rather than any one client's log spelling.
+ */
+function parseMCPJson(obj: any): NormalizedLog | null {
+  if (obj?.jsonrpc !== "2.0") return null;
+  const method = typeof obj.method === "string" ? obj.method : "";
+  // Requests carry a method; responses carry result/error against an id. Anything
+  // else is not MCP and must not be claimed — plenty of software speaks JSON-RPC.
+  const isMcpMethod = /^(?:tools|resources|prompts|sampling|roots|completion|notifications|logging)\//.test(method)
+    || method === "initialize";
+  if (!isMcpMethod && obj.result === undefined && obj.error === undefined) return null;
+  if (!isMcpMethod && !obj._mcp && !obj.server && !obj.serverName) return null;
+
+  const p = obj.params ?? {};
+  const tool = typeof p.name === "string" ? p.name : undefined;
+  const uri = typeof p.uri === "string" ? p.uri : undefined;
+  const client = p.clientInfo?.name ?? obj.clientInfo?.name ?? obj.client;
+  const server = obj.server ?? obj.serverName ?? p.serverName;
+  const isError = obj.error !== undefined || obj.result?.isError === true;
+
+  // Arguments are the payload of the action. They are also the most sensitive
+  // thing in the record, so only the argument KEYS and short scalar values are
+  // surfaced — enough for a rule to see `path=/etc/shadow` or `command=curl …`
+  // without copying an entire document into the log store.
+  const args = p.arguments && typeof p.arguments === "object" ? p.arguments : undefined;
+  const argSummary = args
+    ? Object.entries(args).slice(0, 8)
+        .map(([k, v]) => {
+          if (v == null || typeof v === "object") return `${k}=<${v == null ? "null" : Array.isArray(v) ? "array" : "object"}>`;
+          const sv = String(v);
+          return `${k}=${sv.length > 160 ? sv.slice(0, 160) + "…" : sv}`;
+        })
+        .join(" ")
+    : "";
+
+  const operation = method === "initialize" ? "session_init"
+    : method.startsWith("tools/call") ? "tool_call"
+    : method.startsWith("tools/") ? "tool_discovery"
+    : method.startsWith("resources/") ? "resource_read"
+    : method.startsWith("prompts/") ? "prompt_fetch"
+    : method.startsWith("sampling/") ? "sampling_request"
+    : method || "response";
+
+  const highAuthority = !!tool && _MCP_HIGH_AUTHORITY.test(tool);
+
+  return _aiRecord({
+    provider: "mcp",
+    operation,
+    tool,
+    principal: typeof client === "string" ? client : undefined,
+    resource: typeof server === "string" ? server : uri,
+    outcome: isError ? "error" : obj.result !== undefined ? "success" : undefined,
+    extra: [
+      method ? `method=${method}` : "",
+      uri ? `uri=${uri}` : "",
+      highAuthority ? "authority=high" : "",
+      argSummary ? `args{${argSummary}}` : "",
+      // sampling/createMessage is the server asking the CLIENT's model to think.
+      // It is the one MCP call that lets a server steer the agent, so it is
+      // called out explicitly rather than left inside the method string.
+      method.startsWith("sampling/") ? "serverInitiatedInference=true" : "",
+    ].filter(Boolean).join(" "),
+  }, JSON.stringify(obj), isError ? "warn" : highAuthority ? "warn" : "info");
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 // 18. Zeek/Bro TSV logs (conn.log, dns.log, http.log)
 // ══════════════════════════════════════════════════════════════════════════════
@@ -57558,6 +57853,15 @@ function parseJSON(line: string): NormalizedLog | null {
 
     const cloudtrail = (NG.has(6649445)) ? parseCloudTrail(obj) : null; /*lit:eventname*/
     if (cloudtrail) return cloudtrail;
+
+    // AI control plane runs AHEAD of the generic cloud-audit parsers on purpose:
+    // parseAzureLog and parseGCPAuditLog both claim their vendor's AI records on
+    // the strength of a resourceId / protoPayload and reduce them to the bare
+    // operation name, dropping the model, the principal and the token counts.
+    const aiCp = parseAIControlPlaneJson(obj);
+    if (aiCp) return aiCp;
+    const mcp = parseMCPJson(obj);
+    if (mcp) return mcp;
 
     const azure = parseAzureLog(obj);
     if (azure) return azure;

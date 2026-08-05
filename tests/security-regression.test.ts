@@ -12373,6 +12373,60 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and stays 'low and slow' through the WINDOW, not through a threshold of 3");
 }
 
+// ── 717. AI security pack: reachable ingest, honest coverage ────────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const ai = read("server/aiSecurityRules.ts");
+
+  // THE DEFECT THIS REPLACED. Every previous "AI platform" parser was gated on
+  // an INVENTED id prefix — `account_id=BDR-`, `resource_id=AOA-`,
+  // `project_id=VAI-`, `org_id=OAI-` — that no platform emits. The parsers
+  // could only ever fire on the synthetic corpus stubs written to exercise
+  // them, so the product listed AI-platform support it did not have: a genuine
+  // Bedrock ModelInvocationLog fell through to the generic `json` fallback.
+  // These assert the REAL discriminators are what the recognizer keys on.
+  ok(/ModelInvocationLog/.test(lp),
+    "AI ingest: AWS Bedrock is recognised by its real schemaType, not an invented account-id prefix");
+  ok(/COGNITIVESERVICES/.test(lp),
+    "AI ingest: Azure OpenAI is recognised by the Cognitive Services provider in the real resourceId");
+  ok(/aiplatform\\?\.googleapis/.test(lp),
+    "AI ingest: Vertex AI is recognised by its real audit-log serviceName");
+  ok(/\^audit_log\[-_\]/.test(lp),
+    "AI ingest: OpenAI org audit logs are recognised by their real id prefix");
+  ok(/jsonrpc.{0,20}2\.0/.test(lp) && /sampling\//.test(lp),
+    "AI ingest: MCP is parsed from the real JSON-RPC wire protocol, including server-initiated sampling");
+
+  // An address is not an identity. Falling back to callerIpAddress would make
+  // every "which identity called this model" answer quietly wrong.
+  ok(/an address is not an\s*\n?\s*\/\/ identity|Deliberately NOT falling back to callerIpAddress/.test(read("server/logParsers.ts")),
+    "AI ingest: the Azure branch never substitutes a caller IP for a principal");
+
+  // The AI parsers run BEFORE the generic cloud parsers on purpose — otherwise
+  // parseAzureLog/parseGCPAuditLog claim their vendor's AI records and reduce
+  // them to a bare operation name.
+  ok(/parseAIControlPlaneJson\(obj\);[\s\S]{0,120}parseMCPJson\(obj\);[\s\S]{0,200}parseAzureLog\(obj\)/.test(lp),
+    "AI ingest: the AI control plane is dispatched ahead of the generic cloud-audit parsers");
+
+  // HONESTY. Prompt/completion-content rules cannot fire on metadata-only
+  // ingest. They ship disabled WITH A REASON rather than presenting coverage
+  // the platform does not have — the same contract as the cloud pack.
+  ok(/enabled: false/.test(ai) && /disabledReason:/.test(ai),
+    "AI rules: content-dependent rules ship disabled rather than as silent non-coverage");
+  const aiCode = stripComments(ai);
+  const disabledCount = (aiCode.match(/enabled: false/g) ?? []).length;
+  const reasonCount = (aiCode.match(/disabledReason:/g) ?? []).length;
+  ok(disabledCount > 0 && disabledCount === reasonCount,
+    `AI rules: every disabled rule states why (${disabledCount} disabled, ${reasonCount} reasons)`);
+  ok(/aiRuleCoverage/.test(ai) && /shippedDisabled/.test(ai),
+    "AI rules: coverage reports ACTIVE separately from shipped-disabled");
+
+  // Vendor-independence: the pack keys off the normalized ai_* fields, not a
+  // hard-coded provider list. That is the lesson from the EDR rule whose vendor
+  // allowlist silently stopped covering products.
+  ok(!/provider=(?:aws-bedrock|azure-openai|vertex-ai)\|/.test(ai),
+    "AI rules: no hard-coded provider allowlist — rules read the normalized fields");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
