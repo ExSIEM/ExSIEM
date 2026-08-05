@@ -743,7 +743,12 @@ export default function SocCommandCenter() {
                             <div className="h-1 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
                               <div
                                 className="h-full rounded-full bg-gradient-to-r from-orange-500 to-red-500"
-                                style={{ width: `${Math.min((f.value ?? 0) * 100, 100)}%` }}
+                                // Bar length = this factor's contribution relative to the
+                                // leading one, so it matches the sorted `weight` ranking and
+                                // the `w:%` label. (Previously it used the RAW value, which
+                                // pegged any count-based factor — e.g. 3 offenses → 300% → the
+                                // bar was always full and told the analyst nothing.)
+                                style={{ width: `${factors[0]?.weight ? Math.min(((f.weight ?? 0) / factors[0].weight) * 100, 100) : 0}%` }}
                               />
                             </div>
                             {f.description && (

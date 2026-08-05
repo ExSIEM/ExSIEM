@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.800.0] - 2026-08-05
+
+### The breach "Top Driving Factors" panel ranked by a number the model doesn't use
+
+The breach-likelihood score (`applyTimeDecay`) weights every feature by a freshness **decay** — ×3 for last-1h signals (IOC match rate, escalation rate), ×1.5 for 1–4h (critical offenses, C2, lateral movement), ×0.7 for 4–24h (dwell time, kill-chain) — and normalises by the ceiling. But `buildDrivingFactors`, which produces the per-factor "contribution" the **SOC Command Center** ranks and prints, computed `weight = maxWeight × normValue` — **omitting the decay and the ceiling**.
+
+So the panel ranked factors by a pre-decay product and the top-3 an on-call analyst reads was wrong in both order and magnitude. Worked example (IOC & escalation fully saturated and fresh, 3 critical offenses, high dwell): the panel showed **Attacker dwell time as the #1 driver (15%)** and dropped escalation off the list entirely — when the model was actually driven by **IOC match rate (33%) and escalation rate (23%)**, the ×3 fresh signals, with dwell time last. The remediation guidance was inverted, and every displayed `w:…%` was a fraction the model never computed.
+
+- `buildDrivingFactors` now weights each factor by the **same decay and the same ceiling** as the score: `weight = (maxWeight × normValue × decay) / ceiling` — a true 0–1 fractional contribution whose values sum to the pre-sigmoid score. The decay map is hoisted to one module-level constant (`BREACH_DECAY_MAP` + `breachDecay`) shared by both functions so they can never drift.
+- Fixed a companion display bug in the panel: the contribution bar's width used the factor's **raw** value (`f.value × 100`), so any count-based factor (e.g. 3 offenses → 300%) pegged the bar full and told the analyst nothing. It now scales by the factor's contribution relative to the leading one, matching the corrected `w:%` label and the sorted order.
+
+Verified numerically: with the documented inputs the top-3 flips from `dwell(15%), IOC(10%), critical(10%)` to `IOC(33%), escalation(23%), critical(16%)`.
+
+Gate invariant **#25e** extended; gate **2174/0**; tsc clean; smoke **13708/0**.
+
 ## [2.799.0] - 2026-08-05
 
 Fleet-health audit. An agent that was enrolled and never started was invisible to the watcher whose whole job is spotting a silent agent.

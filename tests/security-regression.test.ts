@@ -445,6 +445,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "breachLikelihoodEngine.ts: the trend query must be tenant-scoped and time-windowed");
   ok(/DELETE FROM breach_likelihood_scores/.test(bl) && /HISTORY_RETENTION_HOURS/.test(bl),
     "breachLikelihoodEngine.ts: …under age-based retention so the table cannot grow without bound");
+  // The "Top Driving Factors" panel ranks and shows each factor's contribution.
+  // The score (applyTimeDecay) weights every feature by a freshness DECAY and
+  // normalises by the ceiling; buildDrivingFactors used to omit both, so it ranked
+  // by a pre-decay product — naming dwell time (×0.7) the #1 driver over the ×3
+  // fresh IOC/escalation signals and printing a percent the model never used. Both
+  // must share ONE decay source and buildDrivingFactors must divide by the ceiling.
+  ok(/const BREACH_DECAY_MAP\b/.test(bl) && /const breachDecay = \(name: string\)/.test(bl),
+    "breachLikelihoodEngine.ts: the time-decay map is shared (one source) between the score and the driving factors");
+  ok(/weight:\s*ceiling > 0 \? \(feat\.maxWeight \* feat\.normValue \* breachDecay\(feat\.name\)\) \/ ceiling/.test(bl),
+    "breachLikelihoodEngine.ts: buildDrivingFactors weights each factor by the SAME decay+ceiling as the score (true fractional contribution, correct ranking)");
 }
 
 // ── 26. Alert-email dispatch must HTML-escape (route through sendEmailNotification) ──
