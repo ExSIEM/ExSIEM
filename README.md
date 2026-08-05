@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.804.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.805.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -108,6 +108,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.805.0) — a case timeline recorded status changes that never happened.** `PATCH /api/cases/:id` wrote the chain-of-custody timeline rows for a **status change** and an **assignment change** *before* the case row was actually updated: `logActivity` commits a `case_activities` entry and bumps `activityCount`, and the `db.update(cases)` ran afterwards. So if the update threw — constraint, statement timeout, connection blip, an FK invalidated between validation and write — the handler returned 500 but the timeline **permanently asserted "Status changed from open to closed"** (with an inflated count) for a transition that never occurred. A case is a forensic/legal chain-of-custody record; a timeline claiming changes the case never took is exactly the integrity failure that record exists to prevent. The two `logActivity` calls are now emitted **after** `db.update(cases)` succeeds (gated on captured booleans), matching every sibling path — evidence add/delete, the assign endpoint, and the `sla_breach` log already placed after the write. Verified live: `open → in_progress` persists, the `status_change` row is logged after the write with the correct transition, and `activityCount` reflects exactly the create + the change — no phantom rows. Gate **2215/0**; tsc clean; smoke **13722/0**. Invariant **#708**. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.804.0)** — A sharper self-routing sweep. The previous one gave each parser a 24-key
 > grab-bag, and a 24-key grab-bag legitimately looks like several products at
