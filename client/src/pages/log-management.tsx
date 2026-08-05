@@ -87,7 +87,10 @@ interface LogAnalytics {
   slowestOperations: Array<{ operation: string; avgDuration: number }>;
   topUsers: Array<{ userId: string; count: number }>;
   errorRate: number;
-  averageResponseTime: number;
+  /** null when response time is not tracked at all — distinct from "measured 0". */
+  averageResponseTime: number | null;
+  /** Field names the server did NOT compute, so an empty array isn't read as "none found". */
+  notComputed?: string[];
 }
 
 const LOG_LEVELS = [
@@ -339,8 +342,16 @@ export default function LogManagementPage() {
                 </CardHeader>
                 <CardContent>
                   <div className="text-2xl font-bold">
-                    {formatDuration(analytics.averageResponseTime)}
+                    {analytics.notComputed?.includes("averageResponseTime")
+                      ? "—"
+                      : formatDuration(analytics.averageResponseTime ?? undefined)}
                   </div>
+                  {analytics.notComputed?.includes("averageResponseTime") && (
+                    // The server reports this as not computed rather than 0.
+                    // Without this note a bare "—" reads as "no traffic" instead
+                    // of "request durations are not recorded".
+                    <p className="text-xs text-muted-foreground mt-1">Not tracked in this build</p>
+                  )}
                 </CardContent>
               </Card>
               

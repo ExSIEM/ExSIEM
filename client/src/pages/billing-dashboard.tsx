@@ -50,7 +50,8 @@ import {
 
 interface UsageMetrics {
   logsProcessed: number;
-  storageUsedGb: number;
+  /** null when the server could not measure storage — NOT the same as 0 GB used. */
+  storageUsedGb: number | null;
   aiQueriesUsed: number;
   activeUsers: number;
   alertsGenerated: number;
@@ -122,7 +123,13 @@ export default function BillingDashboard() {
     queryKey: ["/api/billing/usage"],
     select: (d: any): UsageMetrics => ({
       logsProcessed:   d?.logsIngested ?? 0,
-      storageUsedGb:   Math.round(((d?.storageUsedMB ?? 0) / 1024) * 100) / 100,
+      // `?? 0` turned "storage could not be measured" into "0 GB used" — on a
+      // BILLING dashboard, where a zero is a claim about what the customer owes.
+      // The server now reports storageMeasured:false and a null size when
+      // pg_total_relation_size is unavailable; keep that distinction.
+      storageUsedGb:   d?.storageUsedMB == null
+        ? null
+        : Math.round((d.storageUsedMB / 1024) * 100) / 100,
       aiQueriesUsed:   d?.aiAnalyses ?? 0,
       activeUsers:     d?.activeUsers ?? 0,
       alertsGenerated: d?.alertsGenerated ?? 0,
@@ -226,7 +233,8 @@ export default function BillingDashboard() {
       rows.push(["Billing", "Status", billingInfo?.status ?? ""]);
       if (usageMetrics) {
         rows.push(["Usage", "Logs Processed", String(usageMetrics.logsProcessed)]);
-        rows.push(["Usage", "Storage Used (GB)", String(usageMetrics.storageUsedGb)]);
+        rows.push(["Usage", "Storage Used (GB)",
+          usageMetrics.storageUsedGb == null ? "not measured" : String(usageMetrics.storageUsedGb)]);
         rows.push(["Usage", "AI Queries Used", String(usageMetrics.aiQueriesUsed)]);
         rows.push(["Usage", "Active Users", String(usageMetrics.activeUsers)]);
         rows.push(["Usage", "Alerts Generated", String(usageMetrics.alertsGenerated)]);
@@ -509,7 +517,11 @@ export default function BillingDashboard() {
               <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
                 <CardContent className="p-4 text-center">
                   <HardDrive className="h-8 w-8 mx-auto text-purple-400 mb-2" />
-                  <p className="text-2xl font-bold text-gray-900 dark:text-white">{usageMetrics?.storageUsedGb ?? 0} GB</p>
+                  {/* `?? 0` here read as "0 GB used" when the size was simply not
+                      measurable. On a billing tile that is a claim about the bill. */}
+                  <p className="text-2xl font-bold text-gray-900 dark:text-white">
+                    {usageMetrics?.storageUsedGb == null ? "—" : `${usageMetrics.storageUsedGb} GB`}
+                  </p>
                   <p className="text-xs text-gray-500 dark:text-gray-400">Storage Used</p>
                 </CardContent>
               </Card>

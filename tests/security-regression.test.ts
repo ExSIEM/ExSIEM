@@ -11839,6 +11839,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes offense template: the deterministic fallback no longer reports an invented confidence");
   ok(/generatedBy: "template"/.test(rt),
     "…it declares itself a template with modelInvoked:false");
+
+  // A qualifier the UI never reads is the same lie from the other direction: the
+  // server computes the honest value and the client shows the qualified number
+  // unqualified. This bit three times (is_simulated, pending, verified).
+  const bill = read("client/src/pages/billing-dashboard.tsx");
+  ok(!/storageUsedMB \?\? 0/.test(bill),
+    "billing dashboard: unmeasurable storage is no longer coerced to '0 GB used' on a billing tile");
+  ok(/storageUsedGb == null \? "—"/.test(bill),
+    "…it renders as unknown instead");
+  const lm = read("client/src/pages/log-management.tsx");
+  ok(/notComputed\?\.includes\("averageResponseTime"\)/.test(lm),
+    "log management: 'not tracked' is distinguished from a measured zero");
 }
 
 // ── 698. A log source that NEVER worked must be as visible as one that stopped ─
