@@ -12380,19 +12380,32 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // The IOC `type` field is a Zod enum (`IP` / `Domain` / `URL` / `Hash` /
+  // `Email` / `Registry` / `File`) — a naive `.toLowerCase()` would silently fail
+  // validation, so tolerate UI-sent variants by case-folding to the canonical
+  // enum form. Shared by POST and PATCH so the two normalize identically (a PATCH
+  // that stored a lowercase "domain" would silently stop matching, since the live
+  // matcher keys on the canonical "Domain" group).
+  const IOC_CANONICAL_TYPES: Record<string, string> = {
+    ip: "IP", domain: "Domain", url: "URL", hash: "Hash",
+    email: "Email", registry: "Registry", file: "File",
+  };
+  const normalizeIocType = (t: any): any => {
+    const raw = typeof t === "string" ? t.trim() : t;
+    return typeof raw === "string" ? (IOC_CANONICAL_TYPES[raw.toLowerCase()] ?? raw) : raw;
+  };
+  // A Domain value copy-pasted from a threat report may carry a leading "*."
+  // (whole-zone wildcard) or a trailing "." (FQDN root); stored verbatim it never
+  // string-equals a log host, so the indicator silently never fires. Strip them —
+  // Domain only (a URL is matched differently, a hash is character-significant).
+  const normalizeIocValue = (type: any, v: any): any =>
+    typeof v === "string"
+      ? (type === "Domain" ? v.trim().replace(/^\*\./, "").replace(/\.$/, "") : v.trim())
+      : v;
+
   app.post("/api/iocs", apiLimiter, isAuthenticated, requireScope("write:ioc"), requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
-      // The IOC `type` field is a Zod enum (`IP` / `Domain` / `URL` / `Hash`
-      // / `Email` / `Registry` / `File`) — drop a naive `.toLowerCase()` that
-      // would silently fail validation. Tolerate UI-sent variants by
-      // case-folding to the canonical enum form. `value` gets whitespace
-      // trimmed only — hashes are case-significant.
-      const CANONICAL_TYPES: Record<string, string> = {
-        ip: "IP", domain: "Domain", url: "URL", hash: "Hash",
-        email: "Email", registry: "Registry", file: "File",
-      };
-      const rawType = typeof req.body.type === "string" ? req.body.type.trim() : req.body.type;
-      const normalizedType = typeof rawType === "string" ? (CANONICAL_TYPES[rawType.toLowerCase()] ?? rawType) : rawType;
+      const normalizedType = normalizeIocType(req.body.type);
       const iocData = {
         // `source` is a NOT NULL column but the README didn't document it as
         // required. Default to "manual" when the caller (curl / quick-add UI)
@@ -12401,22 +12414,9 @@ Be specific, actionable, and concise. Use security terminology.`;
         // below so callers that omit it still pass NOT NULL validation.
         ...req.body,
         type: normalizedType,
-        // Normalize a Domain value so it can actually match. A manually-added
-        // Domain IOC may carry a leading "*." wildcard or a trailing "." (FQDN
-        // root) copy-pasted from a threat report. Stored verbatim, "*.evil.com"
-        // / "evil.com." never string-equals a log host: the live matcher
-        // (realtimePipeline.matchDomainIocs) lowercases the cache key but does
-        // NOT strip these, so the indicator silently never fires — an imported
-        // known-bad zone that detects nothing. Mirror the MISP ingest path
-        // (mispService.mispAttributeToIoc), which already strips them for exactly
-        // this reason; the live matcher then covers the whole zone incl.
-        // subdomains. Domain only — a URL value is a full URL matched
-        // differently, and a hash is case/character-significant.
-        value: typeof req.body.value === "string"
-          ? (normalizedType === "Domain"
-              ? req.body.value.trim().replace(/^\*\./, "").replace(/\.$/, "")
-              : req.body.value.trim())
-          : req.body.value,
+        // Normalize a Domain value so it can actually match (strip "*." / trailing
+        // "."), via the shared helper — see normalizeIocValue above.
+        value: normalizeIocValue(normalizedType, req.body.value),
         // `source` is a NOT NULL column; default it when the caller omits it
         // (e.g. manually-added IOCs) so creation doesn't 400 on validation.
         source: req.body.source || "manual",
@@ -12482,8 +12482,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       // `severity` and `threatLevel` are aliases (schema only has threatLevel).
       const { type, value, description, severity, threatLevel, confidence, tags, tlp, expiresAt, isActive, source } = req.body;
       const updateData: Record<string, any> = {};
-      if (type        !== undefined) updateData.type        = type;
-      if (value       !== undefined) updateData.value       = value;
+      // Normalize `type` to the canonical enum form, exactly as POST does — a
+      // lowercase "domain" persisted here would key on the wrong matcher group and
+      // silently stop firing.
+      if (type        !== undefined) updateData.type        = normalizeIocType(type);
+      // Normalize a Domain value against the (possibly updated) type so a "*."/
+      // trailing-"." zone still matches; fall back to the existing type when the
+      // PATCH doesn't change it.
+      if (value       !== undefined) updateData.value       = normalizeIocValue(updateData.type ?? (existingIoc as any).type, value);
       if (description !== undefined) updateData.description = description;
       if (threatLevel !== undefined) updateData.threatLevel = threatLevel;
       else if (severity !== undefined) updateData.threatLevel = severity;
@@ -12497,7 +12503,17 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (source      !== undefined) updateData.source      = source;
       if (expiresAt   !== undefined) updateData.expiresAt   = safeDate(expiresAt);
 
-      const ioc = await storage.updateIocEntry(id, updateData);
+      // Validate the enum columns (type/threatLevel/tlp) against the SAME schema
+      // POST enforces — they are text({enum}) in Postgres (TS-only), and
+      // storage.updateIocEntry does a bare .set(...). Without this a PATCH persists
+      // e.g. threatLevel:"info" or tlp:"purple" that no threat filter matches.
+      // .partial() because a PATCH sets any subset; validate only what we're writing.
+      const iocParsed = insertIocEntrySchema.partial().safeParse(updateData);
+      if (!iocParsed.success) {
+        return res.status(400).json({ message: "Invalid IOC data", errors: iocParsed.error.errors });
+      }
+
+      const ioc = await storage.updateIocEntry(id, iocParsed.data);
       CacheService.getInstance().delete('ioc', `ioc:list:${(req as any).tenantId}`);
       auditLog(SecurityEvents.IOC_UPDATED, { iocId: id, changes: Object.keys(updateData) }, req);
       res.json(ioc);
@@ -12798,7 +12814,17 @@ Be specific, actionable, and concise. Use security terminology.`;
       const updates: any = {};
       if (typeof req.body?.enabled === "boolean") updates.enabled = req.body.enabled;
       if (typeof req.body?.name === "string" && req.body.name.trim()) updates.name = req.body.name.trim().slice(0, 200);
-      if (typeof req.body?.severity === "string") updates.severity = req.body.severity.toLowerCase();
+      if (typeof req.body?.severity === "string") {
+        // Same guard as POST: this row-level severity is shipped fleet-wide via
+        // GET /api/agents/threat-rules and the agent maps it through
+        // SEVERITY_TO_LEVEL — an off-set value (e.g. "severe") is truthy, gets
+        // forwarded, and maps to no log level, silently disabling the rule's level.
+        const sev = req.body.severity.toLowerCase();
+        if (!VALID_SEVERITIES.has(sev)) {
+          return res.status(400).json({ message: `severity must be one of: ${[...VALID_SEVERITIES].join(", ")}` });
+        }
+        updates.severity = sev;
+      }
       if (req.body?.definition !== undefined) {
         if (typeof req.body.definition !== "object" || req.body.definition == null) {
           return res.status(400).json({ message: "definition must be an object" });
@@ -15844,8 +15870,17 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!rule) return res.status(404).json({ message: "Detection rule not found" });
       if (!assertTenantAccess(req, res, (rule as any).tenantId, "Rule")) return;
 
-      const { tenantId: _, createdBy: __, ...updateData } = req.body;
-      const updated = await storage.updateDetectionRule(req.params.id, updateData);
+      const { tenantId: _, createdBy: __, ...rawUpdate } = req.body;
+      // Validate the update against the SAME schema the POST enforces. The
+      // severity/category/ruleType columns are text({enum}) — the enum is
+      // TypeScript-only, so Postgres accepts any string; storage.updateDetectionRule
+      // does a bare .set(...). Without this a PATCH persists e.g. severity:"P1" or
+      // category:"reconnaissance" that no dashboard bucket or rule-list filter
+      // matches, and offenses/alerts the rule creates inherit the off-enum severity.
+      // .partial() because a PATCH may set any subset of fields.
+      const parsed = insertDetectionRuleSchema.partial().safeParse(rawUpdate);
+      if (!parsed.success) return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
+      const updated = await storage.updateDetectionRule(req.params.id, parsed.data);
       CacheService.getInstance().delete('query', `rules:${tenantId}`);
       res.json(updated);
     } catch (error: any) {
