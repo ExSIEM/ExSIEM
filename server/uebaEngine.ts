@@ -2172,6 +2172,216 @@ function detectPeerGroupOutliers(tenantId: string, logs: any[]): DetectedAnomaly
 
 // ══════════════════════════════════════════════════════════════════════════════
 
+
+// ── AGENT BEHAVIOUR PROFILES (AI control plane) ──────────────────────────────
+//
+// The detection that actually catches a HIJACKED agent rather than a noisy one:
+// this agent has never called that tool.
+//
+// Why an agent needs its own profile rather than reusing the user profiles: the
+// numeric baselines above answer "how much" (events/hour, distinct destinations),
+// and for an agent the volume is nearly meaningless — a retrieval agent makes
+// hundreds of calls a minute when it is behaving and hundreds when it is not.
+// What changes under compromise is the SHAPE of what it reaches for. A support
+// agent that has only ever called search_tickets and read documents suddenly
+// calling execute_command is not a volume anomaly at all; it is a categorical
+// one, and no z-score will ever see it.
+//
+// Built from the SAME baseline fetch the numeric profiles use — no extra query.
+// The historical set is deliberately drawn from logs OLDER than the analysis
+// window, because a tool first used two minutes ago must not count as "seen
+// before" when the detector asks about the last ten minutes.
+interface AgentProfile {
+  /** Tool names this agent has invoked historically. */
+  tools: Set<string>;
+  /** MCP servers / AI providers it has talked to. */
+  servers: Set<string>;
+  /** Events observed in the historical window — the confidence gate. */
+  historicalEvents: number;
+  /** Oldest observation, so "how long have we watched this agent" is answerable. */
+  firstSeen: Date;
+}
+
+const agentProfileCache = new Map<string, AgentProfile>();
+const AGENT_PROFILE_CACHE_MAX = 5000;
+
+/** `tool=<name>` / `resource=<name>` as the AI parsers emit them. */
+function _agentToolOf(l: any): string | undefined {
+  const m = /\btool=([^\s]+)/.exec(l.message ?? "");
+  return m?.[1];
+}
+function _agentServerOf(l: any): string | undefined {
+  const m = /\bresource=([^\s]+)/.exec(l.message ?? "");
+  return m?.[1];
+}
+/**
+ * The agent's identity. `ai_principal` is the client/workload the AI parsers
+ * record; fall back to the normalized user. Explicitly NOT the source IP — an
+ * address is not an identity, and profiling by address would merge every agent
+ * behind one egress into a single meaningless baseline.
+ */
+function _agentIdOf(l: any): string | undefined {
+  const m = /\bprincipal=([^\s]+)/.exec(l.message ?? "");
+  return m?.[1] ?? (l.user || undefined);
+}
+
+function buildAgentProfiles(tenantId: string, baselineLogs: any[]): void {
+  const windowStart = Date.now() - CONFIG.ANALYSIS_WINDOW_MINUTES * 60 * 1000;
+  const byAgent = new Map<string, AgentProfile>();
+
+  for (const l of baselineLogs) {
+    if (l.category !== "ai-platform") continue;
+    // Historical ONLY — the analysis window is what we are about to judge.
+    if (new Date(l.timestamp).getTime() >= windowStart) continue;
+    const agent = _agentIdOf(l);
+    if (!agent) continue;
+    let prof = byAgent.get(agent);
+    if (!prof) {
+      prof = { tools: new Set(), servers: new Set(), historicalEvents: 0, firstSeen: new Date(l.timestamp) };
+      byAgent.set(agent, prof);
+    }
+    prof.historicalEvents++;
+    const tool = _agentToolOf(l);
+    if (tool) prof.tools.add(tool);
+    const server = _agentServerOf(l);
+    if (server) prof.servers.add(server);
+  }
+
+  for (const [agent, prof] of byAgent) {
+    const key = `agent:${tenantId}:${agent}`;
+    if (agentProfileCache.has(key)) agentProfileCache.delete(key);
+    else if (agentProfileCache.size >= AGENT_PROFILE_CACHE_MAX) {
+      agentProfileCache.delete(agentProfileCache.keys().next().value!);
+    }
+    agentProfileCache.set(key, prof);
+  }
+}
+
+/** Tools whose use is an ACTION rather than a lookup — same predicate the MCP parser marks. */
+const _AGENT_HIGH_AUTHORITY =
+  /^(?:.*_)?(?:exec|execute|run|shell|bash|command|spawn|eval|write_file|delete|remove|drop|deploy|provision|terminate|scale|grant|revoke|assume|sudo|chmod|chown|ssh|rdp|payment|transfer|send_email|post|publish|push|merge|approve)(?:_.*)?$/i;
+
+/**
+ * An agent reached for a tool it has never used.
+ *
+ * Confidence gates, because "first seen" is trivially noisy on a young profile:
+ *   · the agent must have enough HISTORY to have had the chance to use the tool;
+ *   · a brand-new agent is skipped entirely rather than reported as all-anomalous;
+ *   · severity is driven by AUTHORITY, not novelty — a support agent's first
+ *     call to a new search tool is a shrug, its first call to execute_command
+ *     is the whole point of this detector.
+ */
+function detectAgentToolDivergence(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+  const byAgent = new Map<string, { tools: Map<string, any[]>; servers: Set<string> }>();
+
+  for (const l of logs) {
+    if (l.category !== "ai-platform") continue;
+    const agent = _agentIdOf(l);
+    const tool = _agentToolOf(l);
+    if (!agent || !tool) continue;
+    let e = byAgent.get(agent);
+    if (!e) { e = { tools: new Map(), servers: new Set() }; byAgent.set(agent, e); }
+    if (!e.tools.has(tool)) e.tools.set(tool, []);
+    e.tools.get(tool)!.push(l);
+    const srv = _agentServerOf(l);
+    if (srv) e.servers.add(srv);
+  }
+
+  for (const [agent, seen] of byAgent) {
+    const prof = agentProfileCache.get(`agent:${tenantId}:${agent}`);
+    // No history at all, or too little for "never before" to mean anything.
+    // MIN_AGENT_HISTORY is deliberately low relative to MIN_EVENTS_FOR_BASELINE:
+    // a numeric baseline needs enough samples to estimate a variance, while a
+    // set membership only needs enough to have plausibly contained the value.
+    if (!prof || prof.historicalEvents < 50 || prof.tools.size === 0) continue;
+
+    for (const [tool, toolLogs] of seen.tools) {
+      if (prof.tools.has(tool)) continue;
+      const highAuthority = _AGENT_HIGH_AUTHORITY.test(tool);
+      anomalies.push({
+        entityId: agent,
+        entityType: "user",
+        detectorName: "agent_tool_divergence",
+        mitreTactic: "Execution",
+        mitreTechniqueId: "T1059",
+        mitreTechniqueName: "Command and Scripting Interpreter",
+        severity: highAuthority ? "high" : "low",
+        description:
+          `AI agent ${agent} invoked ${tool} for the first time` +
+          (highAuthority ? " — a tool that takes an ACTION (executes, writes, or changes access)" : "") +
+          `. Baseline: ${prof.tools.size} distinct tool(s) over ${prof.historicalEvents} prior events.`,
+        // Novelty is categorical, not a z-score. Report the size of the set it
+        // broke out of rather than inventing a standard-deviation count.
+        baselineDeviation: highAuthority ? 8 : 3,
+        evidence: {
+          agent, tool, highAuthority,
+          knownTools: [...prof.tools].slice(0, 25),
+          knownToolCount: prof.tools.size,
+          historicalEvents: prof.historicalEvents,
+          servers: [...seen.servers].slice(0, 10),
+          analysis: "first-seen tool for this agent identity",
+        },
+        relatedLogIds: toolLogs.slice(0, 5).map((l: any) => l.id).filter(Boolean),
+      });
+    }
+  }
+  return anomalies;
+}
+
+/**
+ * An agent talked to an MCP server it has never used.
+ *
+ * Separate from the tool detector because the failure modes differ: a new TOOL
+ * on a known server is usually a feature shipping, while a new SERVER is a new
+ * trust relationship — and a server can steer the agent (sampling/createMessage)
+ * as well as serve it.
+ */
+function detectAgentServerDivergence(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+  const byAgent = new Map<string, Map<string, any[]>>();
+
+  for (const l of logs) {
+    if (l.category !== "ai-platform") continue;
+    const agent = _agentIdOf(l);
+    const server = _agentServerOf(l);
+    if (!agent || !server) continue;
+    if (!byAgent.has(agent)) byAgent.set(agent, new Map());
+    const m = byAgent.get(agent)!;
+    if (!m.has(server)) m.set(server, []);
+    m.get(server)!.push(l);
+  }
+
+  for (const [agent, servers] of byAgent) {
+    const prof = agentProfileCache.get(`agent:${tenantId}:${agent}`);
+    if (!prof || prof.historicalEvents < 50 || prof.servers.size === 0) continue;
+    for (const [server, srvLogs] of servers) {
+      if (prof.servers.has(server)) continue;
+      anomalies.push({
+        entityId: agent,
+        entityType: "user",
+        detectorName: "agent_server_divergence",
+        mitreTactic: "Initial Access",
+        mitreTechniqueId: "T1195",
+        mitreTechniqueName: "Supply Chain Compromise",
+        severity: "medium",
+        description:
+          `AI agent ${agent} connected to ${server} for the first time — a new trust relationship. ` +
+          `Baseline: ${prof.servers.size} known server(s) over ${prof.historicalEvents} prior events.`,
+        baselineDeviation: 5,
+        evidence: {
+          agent, server,
+          knownServers: [...prof.servers].slice(0, 25),
+          historicalEvents: prof.historicalEvents,
+          analysis: "first-seen MCP server / AI provider for this agent identity",
+        },
+        relatedLogIds: srvLogs.slice(0, 5).map((l: any) => l.id).filter(Boolean),
+      });
+    }
+  }
+  return anomalies;
+}
+
 const DETECTORS: { name: string; fn: Detector; tactic: string }[] = [
   // Discovery (TA0007)
   { name: "port_scan", fn: detectPortScan, tactic: "Discovery" },
@@ -2201,6 +2411,10 @@ const DETECTORS: { name: string; fn: Detector; tactic: string }[] = [
   // Privilege Escalation (TA0004)
   { name: "privilege_escalation", fn: detectPrivilegeEscalation, tactic: "Privilege Escalation" },
   { name: "off_hours_privileged_access", fn: detectOffHoursPrivilegedAccess, tactic: "Privilege Escalation" },
+  // AI agent behaviour (TA0002 / TA0001) — categorical, not volumetric. See the
+  // AGENT BEHAVIOUR PROFILES block above for why an agent needs its own profile.
+  { name: "agent_tool_divergence", fn: detectAgentToolDivergence, tactic: "Execution" },
+  { name: "agent_server_divergence", fn: detectAgentServerDivergence, tactic: "Initial Access" },
   // Collection (TA0009)
   { name: "data_staging", fn: detectDataStaging, tactic: "Collection" },
   { name: "mass_file_access", fn: detectMassFileAccess, tactic: "Collection" },
@@ -2288,6 +2502,9 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
       await buildUserProfiles(tenantId, baselineLogs);
       await buildEndpointProfiles(tenantId, baselineLogs);
       await buildNetworkProfiles(tenantId, baselineLogs);
+      // Categorical (set-membership) profiles for AI agent identities. Synchronous
+      // and query-free: it reads the same baselineLogs array the three above use.
+      buildAgentProfiles(tenantId, baselineLogs);
 
       // Phase 2: Recent logs for detection. Reuse the baseline fetch's tail
       // if the analysis window fits inside it — for the default config the
