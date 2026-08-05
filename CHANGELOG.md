@@ -3,6 +3,58 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.789.0] - 2026-08-04
+
+Scheduled-report audit. Every scheduled report covered 30 days whatever its cadence, and a PDF-format schedule emailed a link that 404s.
+
+### Fixed
+
+- **A daily scheduled report covered 30 days — as did a weekly and a monthly one** (`server/reportScheduler.ts`). The period came from `sched.report_type === "weekly" ? 7 : 30`, but `report_type` is the *kind* of report and the UI offers only `compliance` / `executive` / `threat`. It is never `"weekly"`, so the comparison was dead code. Cadence lives in a separate field — the UI's presets write `0 8 * * *` (daily), `0 8 * * 1` (weekly), `0 8 1 * *` (monthly) — and nothing read it. Measured against the live API, three cadences, one period: **30 / 30 / 30**. A customer promised a daily briefing got a 30-day one every morning, each overlapping the last by 29 days, so one incident reappeared in thirty consecutive reports and a genuinely quiet day was indistinguishable from a busy one. Fixed with `periodDaysForSchedule()`, which derives the period from the cron fields so consecutive runs **tile** the timeline instead of overlapping it. Verified: **1 / 7 / 30**.
+- **The on-demand run path did not even SELECT `schedule`** (`server/reportScheduler.ts`), so once the period was derived from the cadence the helper still saw `undefined` and fell back to 30 — an on-demand run disagreeing with the cron run of the same schedule. Caught mid-fix: the first corrected build still printed 30 for all four probes.
+- **A PDF-format scheduled report emailed a download link that 404s** (`server/routes.ts`). `persistReportArtifact` stores — and `sendScheduledReportEmail` mails — `/api/reports/:id/download.${fmt}` where `fmt` may be `pdf`, but the route pattern was `download:ext(.csv|.json)?`, so that URL matched no route. Measured: the stored URL returned **404** while `?format=pdf` on the same id returned **200, 9997 bytes** — the handler could render the PDF the whole time; only the extension was missing from the pattern. Fixed by adding `.pdf`.
+- **`ReportConfig.periodDays` was typed `7 | 30`** (`server/reportGenerator.ts`), which made a correct daily period unrepresentable; widened to `number`. The archived-report download likewise stopped bucketing a real span to 7-or-30, so the PDF branch and the CSV/JSON branch of the same report id no longer describe different windows. A `periodLabel()` helper keeps the executive narrative from reading "during the past 1 days".
+
+### Tests
+
+- `tests/scheduled-report-period-and-pdf-url.test.ts` (new, 54 assertions) drives `periodDaysForSchedule` over the UI's own preset crons — asserting they are what the UI actually writes — plus custom expressions, degenerate input, and the tiling property; confirms the cadence floor that rejects sub-hourly schedules is unchanged; and pins that "weekly" exists in the UI as a *schedule* key but never as a report_type, which is what made the old comparison dead. Reverting the behaviour (keeping the exports so the suite still asserts rather than erroring) fails 7 assertions.
+- Security-regression gate grown to **2,088 assertions, 0 failures** (entry 703). One entry whose pin the new `schedule` column broke was re-anchored on the column rather than the exact SELECT list.
+
+## [2.787.0] - 2026-08-03
+
+### The field a detection rule matches on was dropped from the event
+
+Four defects, all found by writing realistic records for parsers the corpus never exercised.
+
+**Zeek/Corelight dropped every log type's payload.** An `ssl` record came out as:
+
+```
+[ssl] 10.4.2.15 -> 45.77.12.9 proto=
+```
+
+losing the **JA3 hash** — the TLS client fingerprint malware families are tracked by — the **SNI** (`evil.test`, the C2 domain the connection actually asked for), and **validation_status** (`self signed certificate`, the classic C2 indicator). The message template interpolated only the path, the addresses, the protocol and the service, so a `dns` record lost its query, `http` its host and URI, and `files` its hash and filename. `notice.log` had already been fixed this way earlier in the session; the rest of the log types had the same gap.
+
+**McAfee MVISION CASB reduced an external share to one word.** Its message was `obj.action || obj.policy_name || obj.threat_name`, so an external share of `Q3-Forecast.xlsx` to `outside@evil.test` was stored as `"blocked"` — the app, the file, the recipient, the policy and the actor all dropped. On a CASB the object and the recipient *are* the finding.
+
+**An Ivanti Neurons MDM jailbreak detection was filed as IBM MaaS360.** `complianceState` is generic MDM vocabulary — Ivanti, Intune, Workspace ONE and Jamf all emit it — and on its own it satisfied MaaS360's gate. MaaS360 now requires one of its own markers, or `complianceState` alongside a MaaS360 wrapper; a real MaaS360 record still lands, asserted in both directions.
+
+**HashiCorp Vault stored the auth method as the principal.** `auth.display_name` is literally `"token"` for token auth, so every token-authenticated Vault operation — including the root-policy read of `secret/data/prod/db-root` in the new fixture — collapsed onto one synthetic entity in UEBA and entity search. Same class as the BeyondTrust `"unknown"` principal fixed earlier this session.
+
+**Eleven more realistic records are now corpus fixtures** — MVISION CASB, GuardDuty runtime monitoring, Okta ThreatInsight, Tanium intel match, Corelight `ssl`, Snowflake login failure, Databricks cluster create, Vault audit, Teleport `exec`, Wiz issue, Netskope DLP block — taking the corpus to **2,798 lines**.
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **2,079 passed / 0 failed** (on the merged tree) · parser-universe 37/37 · parser-corpus **2,798/0** · parser-completeness 195/195 · health, affinity, microsoft-parsers, redos, count-consistency green. New behavioural block **3c**; source invariant **#696**; new corpus fixture set `security_gap_batch3.json`.
+
+## [2.786.0] - 2026-08-04
+
+### /device-register said "registered for push notifications" and threw the token away
+
+`POST /api/mobile/device-register` validated the FCM/APNS token, logged it, and returned `{success:true, message:"Device registered for push notifications"}` — but **never wrote the `mobile_devices` row**. The token was dropped on the floor: `getMobileDevices()` returns nothing, so the handset can never receive a push. A "return success without doing the action" bug — the mobile equivalent of the containment false-successes fixed earlier this session. The backing table and `storage.registerMobileDevice()` already existed; the endpoint just never called them.
+
+- The endpoint now persists the token via `storage.registerMobileDevice({ userId, deviceToken, platform, deviceInfo })` and returns the real `deviceId`.
+- `registerMobileDevice` is now **idempotent on the device token**: a handset re-registering (app relaunch, token refresh, re-login on the same phone) updates the existing row rather than inserting a duplicate. Without this, a push dispatcher iterating `mobile_devices` would fan out **N identical notifications** to the one device, and a token that moved to a new account would leave a stale row pushing to the wrong user — so the upsert also re-points `userId`.
+- Verified live against a production build: first register persists (200 + `deviceId`); a second register with the **same token** returns the **same `deviceId`** and leaves exactly **one** row, updated in place to the new platform/appVersion.
+
+Gate invariant **#131** extended (device-register persists; storage upserts on the token); gate **2065/0**; tsc clean; smoke **13820/0**.
+
 ## [2.785.0] - 2026-08-04
 
 ### unblock-ip told analysts a block was lifted while the firewall kept dropping the traffic — and the verify suite couldn't actually check anything

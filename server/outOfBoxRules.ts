@@ -1126,21 +1126,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTechniqueIds: ["T1218.005"],
   },
   {
-    name: "LOLBin - Certutil Download",
-    description: "Certutil used to download files from the internet (common LOLBin technique)",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)certutil.{0,50}(-urlcache|-decode|-encode|-split|-ping).{0,200}(http|https|ftp)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "LOLBin: Certutil Download",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1218"],
-  },
-  {
     name: "LOLBin - WMIC Remote Process",
     description: "WMIC used to execute processes on remote systems (lateral movement)",
     ruleType: "pattern_match",
@@ -1192,7 +1177,19 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Potential LFI attack with path traversal indicators in web requests",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\.\\./|%2e%2e%2f|\\.\\.\\\\.|\\.\\./etc/passwd|/etc/shadow|/proc/self|%00)" },
+      { field: "message",       // Bare "/etc/shadow" / "/proc/self" fired on ANY log naming those paths — an
+      // auditd type=PATH record, a monitoring agent reading /proc/self/status, a
+      // config-management run. None of those is a Local File Inclusion, and the
+      // alert title sent the analyst hunting a web attack that never happened.
+      // `\.\.\\.` was equally loose: it matched "..\m" inside a rundll32
+      // command line. An LFI needs a traversal SEQUENCE, an encoded one, a null
+      // byte, or the sensitive path arriving as a REQUEST PARAMETER.
+      //
+      // The parameter branch anchors on the value's FIRST characters. A draft
+      // that allowed the slash anywhere within 10 characters matched
+      // "?page=2 HTTP/1.1" — every paginated URL on the internet — and the
+      // false-positive gate caught it at 100/100 before it shipped.
+operator: "regex", value: "(?i)(\\.\\./|%2e%2e%2f|%2e%2e/|\\.\\.%2f|\\.\\.\\\\\\.\\.|%252e%252e|\\.\\.%5c|%00|[?&][a-z0-9_]{1,32}=[^&\\s\\n]{0,40}(/etc/(passwd|shadow)|/proc/self)|(file|page|template|include|path|doc|document|folder|root)=(\\.\\.|/[a-z]|%2e|%2f))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1418,21 +1415,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "Regsvr32 Squiblydoo Attack",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1218.010"],
-  },
-  {
-    name: "LOLBin - BITSAdmin Download",
-    description: "BITSAdmin used to download files from external URLs",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)bitsadmin.*(transfer|create|addfile|resume).*(http:|ftp:|https:)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Defense Evasion",
-    alertTitle: "BITSAdmin Remote File Download",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1197"],
   },
   {
     name: "LOLBin - Msiexec Remote Package",
@@ -1712,7 +1694,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       { field: "source", operator: "contains", value: "amazonaws.com" },
-      { field: "message", operator: "regex", value: "(?i)(AttachUserPolicy|AttachRolePolicy|PutUserPolicy|PutRolePolicy|CreatePolicyVersion|SetDefaultPolicyVersion).*AdministratorAccess" },
+      { field: "message", operator: "regex", value: "(?i)((AttachUserPolicy|AttachRolePolicy|AttachGroupPolicy|PutUserPolicy|PutRolePolicy|PutGroupPolicy|CreatePolicyVersion|SetDefaultPolicyVersion|AddUserToGroup|CreateAccessKey)[^\\n]{0,200}(AdministratorAccess|PowerUserAccess|IAMFullAccess|\\w{0,20}FullAccess|\"Action\"\\s*:\\s*\"\\*\"|Effect[^\\n]{0,30}Allow[^\\n]{0,60}\\*))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -6639,21 +6621,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTechniqueIds: ["T1134.005"],
   },
   {
-    name: "BITS Job Used for Download and Persistence",
-    description: "Detects use of Background Intelligent Transfer Service (BITS) for downloading malware or establishing persistence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bitsadmin.*transfer.*http|New-BitsTransfer.*malicious|BITS.*job.*persistence|bitsadmin.*SetNotifyCmdLine|bits.*execute.*on.*complete)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "BITS Job Used for Malicious Download",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1197"],
-  },
-  {
     name: "Accessibility Feature Hijacking (Sticky Keys)",
     description: "Detects replacement of accessibility executables (sethc.exe, utilman.exe) with cmd.exe for backdoor access at the logon screen.",
     ruleType: "pattern_match",
@@ -11124,7 +11091,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects certutil used for downloading files or decoding payloads (LOLBin abuse).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(certutil.*-urlcache.*-split.*-f|certutil.*-decode.*output|certutil.*download.*payload|certutil.*LOLBin.*http|certutil.*base64.*decode.*exe)" },
+      { field: "message", operator: "regex", value: "(?i)certutil[^\\n]{0,80}(-urlcache|-decode|-encode|-split|-ping|-verifyctl|\\bdownload\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -11133,21 +11100,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "Certutil LOLBin Abuse - Download or Decode",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1140"],
-  },
-  {
-    name: "BITS Job Used for Download/Persistence",
-    description: "Detects BITS (Background Intelligent Transfer Service) abuse for downloading or persistence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bitsadmin.*transfer.*http.*exe|BITS.*job.*malicious.*download|bitsadmin.*persist.*notification|BITSAdmin.*LOLBin.*abuse|BITS.*transfer.*suspicious)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "BITS Job Abuse for Malicious Download/Persistence",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1197"],
   },
 
   // ── Privileged Access Management ──────────────────────────────────────────
@@ -22206,21 +22158,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTechniqueIds: ["T1098.003"],
   },
   {
-    name: "AWS IAM Policy Privilege Escalation via AttachUserPolicy",
-    description: "Detects privilege escalation by attaching administrator policies directly to IAM users.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AttachUserPolicy.*AdministratorAccess|iam.*attachUserPolicy.*admin|iam.*putUserPolicy.*privesc|AWS.*IAM.*attach.*admin.*policy|iam.*admin.*policy.*attach.*user|AWS.*iam.*escalate.*policy.*attach)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "AWS IAM Policy Privilege Escalation via AttachUserPolicy",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1078.004"],
-  },
-  {
     name: "GCP IAM Binding to Primitive Owner Role",
     description: "Detects assignment of the GCP primitive 'owner' role giving full project access.",
     ruleType: "pattern_match",
@@ -25369,21 +25306,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTechniqueIds: ["T1078"],
   },
   {
-    name: "AWS IAM Admin Policy Attached",
-    description: "Detects attachment of AdministratorAccess or full-access policies",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AttachUserPolicy.*AdministratorAccess|AttachRolePolicy.*AdministratorAccess|iam.*full.*access.*attach|PutUserPolicy.*Effect.*Allow.*\\*|PutRolePolicy.*Action.*\\*.*Resource.*\\*|iam.*admin.*policy.*create)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "AWS IAM Administrator Policy Attached",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1098"],
-  },
-  {
     name: "AWS Lambda Backdoor Created",
     description: "Detects Lambda functions created or modified for persistence or backdoor access",
     ruleType: "pattern_match",
@@ -27224,21 +27146,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTechniqueIds: ["T1547.001"],
   },
   {
-    name: "CertUtil Used for Download or Decode",
-    description: "Detects certutil.exe used for LOLBin file download or base64 decode of payloads.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(certutil.*-decode|certutil.*-urlcache|certutil.*-encode.*exe|certutil.*decode.*exe|certutil.*download|certutil.*-split.*http)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "CertUtil LOLBin Execution",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1140"],
-  },
-  {
     name: "Regsvr32 Scriptlet Execution (LOLBAS)",
     description: "Detects regsvr32.exe used to execute remote scriptlets, bypassing AppLocker.",
     ruleType: "pattern_match",
@@ -27423,21 +27330,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "AWS IAM User Created",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1136"],
-  },
-  {
-    name: "AWS IAM Privilege Escalation",
-    description: "Detects attachment of AdministratorAccess or wildcard policies enabling privilege escalation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AttachUserPolicy.*AdministratorAccess|policyArn.*AdministratorAccess|PutUserPolicy.*Effect.*Allow.*\\*|iam.*admin.*access.*attach|AttachRolePolicy.*Administrator)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "AWS IAM Privilege Escalation",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1098.001"],
   },
 
   // ── Batch 121 – Azure AD Extended ────────────────────────────────────────
@@ -27843,7 +27735,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects bitsadmin.exe used for LOLBin file download bypassing security controls.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bitsadmin.*\\/transfer|bitsadmin.*download|bitsadmin.*\\/download|CEF.*bitsadmin|bitsadmin.*http.*\\.exe)" },
+      { field: "message", operator: "regex", value: "(?i)(bitsadmin[^\\n]{0,60}(/?transfer|/?download|/?create|/?addfile|/?resume|setnotifycmdline)|New-BitsTransfer|BITS[^\\n]{0,30}job[^\\n]{0,30}(persist|malicious))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -28452,6 +28344,28 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   "Cloud Security Group Overly Permissive Inbound": "Security Group Rule Allows All Traffic",
   "AWS Security Group Opened to Internet": "Security Group Rule Allows All Traffic",
   "AWS Security Group Modified to Allow Inbound": "Security Group Rule Allows All Traffic",
+
+  // Five rules fired on one "admin policy attached" event. The survivor covers
+  // the union and adds two cases NONE of them caught — an IAMFullAccess grant,
+  // and CreatePolicyVersion installing a wildcard document. Retiring "AWS IAM
+  // Privilege Escalation" also removes a false positive: it matched
+  // DetachUserPolicy too, so REVOKING AdministratorAccess raised a CRITICAL
+  // "privilege escalation" — the same shape as an S3 rule that fired on making
+  // a bucket private. Remediation should not page the remediator.
+  "AWS IAM Policy Privilege Escalation via AttachUserPolicy": "AWS IAM Policy Privilege Escalation",
+  "AWS IAM Admin Policy Attached": "AWS IAM Policy Privilege Escalation",
+  "AWS IAM Privilege Escalation": "AWS IAM Policy Privilege Escalation",
+
+  // Four BITS rules and three certutil rules fired on one download cradle. Each
+  // survivor covers the union and picks up a case none of its family caught —
+  // New-BitsTransfer (the PowerShell cmdlet, which only the merged BITS pattern
+  // matches) and certutil -verifyctl (a download primitive the three certutil
+  // rules all missed).
+  "LOLBin - BITSAdmin Download": "BITSAdmin Used for Download",
+  "BITS Job Used for Download/Persistence": "BITSAdmin Used for Download",
+  "BITS Job Used for Download and Persistence": "BITSAdmin Used for Download",
+  "LOLBin - Certutil Download": "Suspicious Certutil Usage",
+  "CertUtil Used for Download or Decode": "Suspicious Certutil Usage",
 };
 
 /**

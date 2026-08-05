@@ -644,3 +644,27 @@ opinion.
 - Not actioned: separating the two requires per-vendor knowledge, and deleting or
   regating 234 parsers on a heuristic would be worse than leaving them. Recorded
   so the parser count is read with this caveat. **Open.**
+
+### [payload] ~~The field a detection rule matches on was dropped from the event~~  **[FIXED]**
+
+- Found the same way as the last round — realistic records for parsers the corpus
+  never exercised.
+- **Zeek/Corelight dropped every log type's payload.** An `ssl` record came out as
+  `[ssl] 10.4.2.15 -> 45.77.12.9 proto=`, losing the **JA3 hash** (the TLS client
+  fingerprint malware families are tracked by), the **SNI** (`evil.test` — the C2
+  domain the connection actually asked for) and **validation_status**
+  (`self signed certificate`, the classic C2 indicator). `dns` lost the query,
+  `http` the host and URI, `files` the hash and filename. All now surfaced.
+- **McAfee MVISION CASB reduced an external share to one word.** The message was
+  `obj.action || obj.policy_name || obj.threat_name` — so an external share of
+  `Q3-Forecast.xlsx` to `outside@evil.test` was stored as `"blocked"`, with the
+  app, the file, the recipient, the policy and the actor all dropped.
+- **An Ivanti Neurons MDM jailbreak detection was filed as IBM MaaS360**, because
+  `complianceState` is generic MDM vocabulary that Ivanti, Intune, Workspace ONE
+  and Jamf all emit. MaaS360 now needs a MaaS360 wrapper alongside it; a real
+  MaaS360 record still lands, asserted in both directions.
+- **HashiCorp Vault stored the auth METHOD as the principal.** `auth.display_name`
+  is literally `"token"` for token auth, so every token-authenticated Vault
+  operation — including a root-policy read of `secret/data/prod/db-root` —
+  collapsed onto one synthetic entity in UEBA and entity search.
+- Invariant **#696**; 11 more records added as corpus fixtures.

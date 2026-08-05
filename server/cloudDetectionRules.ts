@@ -87,6 +87,10 @@ const AWS_RULES: CloudRule[] = [
     conditions: [
       { field: "message", operator: "contains", value: "AttachUserPolicy" },
       { field: "source", operator: "contains", value: "amazonaws.com" },
+      // The description says "may grant elevated privileges" but nothing tested
+      // for elevation, so attaching ReadOnlyAccess to a new hire raised a HIGH.
+      // Policy attachment is routine onboarding; the PRIVILEGE is the incident.
+      { field: "message", operator: "regex", value: "(?i)(AdministratorAccess|PowerUserAccess|IAMFullAccess|\\w{0,20}FullAccess|\"Action\"\\s*:\\s*\"\\*\")" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-003", threshold: 1 },
     ruleType: "pattern_match",

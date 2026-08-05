@@ -37,6 +37,37 @@ passed**, so it is usable in CI.
 `verify:live` intentionally excludes the full browser sweep — it is slow. Run
 `npm run verify:ui-sweep` separately when you want full-page coverage.
 
+## The third family: database-backed gates
+
+`verify:live` drives a server **you** started. A separate set of gates needs a real
+PostgreSQL but **boots whatever processes it needs itself** — in one case a manager
+node *and* an eight-worker ingest node. Those cannot preflight an external server,
+and pointing them at a production one would be actively wrong: two write to the
+audit trail and the third enrols a cluster node.
+
+```bash
+DATABASE_URL=postgresql://…  npm run verify:db
+```
+
+| Script | Test | Proves |
+| --- | --- | --- |
+| `verify:db` | `tools/verify-db-gates.mjs` | preflight + the three below, summarized |
+| `verify:audit` | `tests/audit-tamper-evidence.test.ts` | rewriting, deleting or back-dating a sealed audit event is detected — and recomputing the chain root does not help without the signing key |
+| `verify:audit-wiring` | `tests/audit-seal-live-wiring.test.ts` | the sealer singleton really runs, and the admin verify/seal routes really work, in a booted server |
+| `verify:ingest-node` | `tests/ingest-node-live-acceptance.test.ts` | a real 8-worker ingest node enrols once, survives `kill -9`, and keeps forwarding |
+
+Same contract as `verify:live`: **exit 0 only if every gate passed**, so it is
+CI-usable. It fails fast (exit 2) with one clear message when `DATABASE_URL` is
+absent or unreachable — three children each printing their own "skip" and the run
+exiting 0 would look like a pass, and a gate suite that verified nothing must never
+be mistaken for a green one.
+
+> **`DATABASE_URL` must point at a DISPOSABLE database.** The audit gates truncate
+> `security_audit_events`. That is not laziness: sealing deliberately covers the
+> whole table rather than one tenant, because a per-tenant seal would let an
+> attacker hide inside another tenant's range — so the gates cannot filter to their
+> own rows.
+
 ## Prerequisites
 
 - **Server** on `:5000` (`npm start`), or set `EXSIEM_BASE`.

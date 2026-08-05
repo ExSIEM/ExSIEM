@@ -9237,7 +9237,14 @@ function parseVaultAudit(obj: any): NormalizedLog | null {
     message: `Vault ${obj.type}: ${obj.request.operation} ${obj.request?.path || ""}`,
     sourceIp: safeIp(obj.request?.remote_address),
     action: obj.request?.operation,
-    user: safeUser(obj.auth?.display_name || obj.auth?.entity_id),
+    // `display_name` is the AUTH METHOD for token auth — literally the string
+    // "token" — not an identity, so every token-authenticated Vault operation
+    // collapsed onto one synthetic principal in UEBA and entity search. Prefer a
+    // real identity, and fall back to display_name only when it names someone.
+    user: safeUser(obj.auth?.metadata?.username || obj.auth?.metadata?.role
+      || (obj.auth?.display_name && !/^(?:token|approle|cert|userpass|ldap|aws|kubernetes|jwt|oidc)$/i.test(String(obj.auth.display_name))
+          ? obj.auth.display_name : undefined)
+      || obj.auth?.entity_id),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "vault",
   };
@@ -48967,8 +48974,14 @@ function parseMaaS360(obj: any): NormalizedLog | null {
   // (deviceName, alertType) matches Datto + many MDM JSON shapes.
   // Require a MaaS360-distinctive marker: nested device wrapper with
   // udid/os, complianceState, or the MaaS360 vendor tag.
-  if (!obj?.device?.udid && !obj?.device?.os && obj?.complianceState === undefined
-      && obj?.vendor !== 'maas360' && obj?.source !== 'ibm-maas360' && !obj?.maas360) {
+  // `complianceState` is generic MDM vocabulary — Ivanti Neurons, Intune,
+  // Workspace ONE and Jamf all emit it — so on its own it claimed an Ivanti
+  // Neurons MDM jailbreak-detection record and filed it as IBM MaaS360. Only the
+  // MaaS360-specific markers qualify on their own; complianceState needs a
+  // MaaS360 wrapper alongside it.
+  if (!obj?.device?.udid && obj?.vendor !== 'maas360' && obj?.source !== 'ibm-maas360' && !obj?.maas360
+      && !(obj?.device?.os && (obj?.billingId || obj?.csn || obj?.maas360DeviceId))
+      && !(obj?.complianceState !== undefined && (obj?.device?.udid || obj?.billingId || obj?.csn))) {
     return null;
   }
   if (!obj?.device?.deviceName && !obj?.deviceName) return null;
@@ -55109,13 +55122,41 @@ function parseCorelight(obj: any): NormalizedLog | null {
     // notice NAME) nor `msg` (the description, which carries the intel indicator
     // that actually hit). Every notice therefore produced the same message text,
     // so no rule, dedup key or triage query could tell one from another.
+    // Zeek's per-log-type payload is where the detection value lives, and none of
+    // it reached the message. An `ssl` record came out as
+    // "[ssl] 10.4.2.15 -> 45.77.12.9 proto=" — dropping the JA3 hash (the TLS
+    // client fingerprint malware families are tracked by), the SNI (the C2 domain
+    // the connection actually asked for) and validation_status ("self signed
+    // certificate", the classic C2 indicator). A `dns` record dropped the query,
+    // an `http` record the host and URI, and `files` the hash and filename.
     message: [`[${path}]`,
               obj.note ? String(obj.note) : "",
               `${srcIp || ""} -> ${dstIp || ""}`,
               `proto=${obj.proto || ""}`,
               obj.service ? String(obj.service) : "",
+              // ssl / x509
+              obj.server_name ? `sni=${String(obj.server_name).slice(0, 253)}` : "",
+              obj.ja3 ? `ja3=${String(obj.ja3).slice(0, 64)}` : "",
+              obj.ja3s ? `ja3s=${String(obj.ja3s).slice(0, 64)}` : "",
+              obj.validation_status ? `validation=${String(obj.validation_status).slice(0, 120)}` : "",
+              obj.issuer ? `issuer=${String(obj.issuer).slice(0, 200)}` : "",
+              // dns
+              obj.query ? `query=${String(obj.query).slice(0, 253)}` : "",
+              obj.qtype_name ? `qtype=${String(obj.qtype_name).slice(0, 16)}` : "",
+              obj.rcode_name ? `rcode=${String(obj.rcode_name).slice(0, 16)}` : "",
+              // http
+              obj.host ? `host=${String(obj.host).slice(0, 253)}` : "",
+              obj.uri ? `uri=${String(obj.uri).slice(0, 300)}` : "",
+              obj.method ? `method=${String(obj.method).slice(0, 12)}` : "",
+              obj.status_code !== undefined ? `status=${obj.status_code}` : "",
+              obj.user_agent ? `ua=${String(obj.user_agent).slice(0, 200)}` : "",
+              // files
+              obj.filename ? `filename=${String(obj.filename).slice(0, 255)}` : "",
+              obj.md5 ? `md5=${String(obj.md5)}` : "",
+              obj.sha256 ? `sha256=${String(obj.sha256)}` : "",
+              obj.mime_type ? `mime=${String(obj.mime_type).slice(0, 100)}` : "",
               obj.msg ? `msg=${String(obj.msg).slice(0, 300)}` : "",
-              obj.sub ? `sub=${String(obj.sub).slice(0, 200)}` : ""].filter(Boolean).join(" ").substring(0, 600),
+              obj.sub ? `sub=${String(obj.sub).slice(0, 200)}` : ""].filter(Boolean).join(" ").substring(0, 700),
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(obj.id?.resp_p || obj["id.resp_p"] || obj.p),
@@ -61732,10 +61773,21 @@ function parseMcAfeeMvisionCasbJson(line: string): NormalizedLog | null {
       source: "McAfee MVISION CASB",
       level: mapSeverity(obj.severity || obj.risk_score || "info"),
       category: "security",
-      message: obj.action || obj.policy_name || obj.threat_name || "",
+      // The message was `obj.action || obj.policy_name || obj.threat_name` — a
+      // single word. On a CASB the OBJECT and the RECIPIENT are the finding: an
+      // external share of Q3-Forecast.xlsx to outside@evil.test came out as
+      // "blocked", with the app, the file, the target and the policy all dropped.
+      message: [obj.action ? String(obj.action) : "",
+                obj.cloud_app ? `app=${obj.cloud_app}` : "",
+                obj.fileName || obj.file_name ? `file=${obj.fileName ?? obj.file_name}` : "",
+                obj.target ? `target=${obj.target}` : "",
+                obj.casb_policy || obj.policy_name ? `policy=${obj.casb_policy ?? obj.policy_name}` : "",
+                obj.threat_name ? `threat=${obj.threat_name}` : "",
+                obj.actor || obj.user || obj.username ? `user=${obj.actor ?? obj.user ?? obj.username}` : ""]
+               .filter(Boolean).join(" ").slice(0, 400) || _msgOrSummary(obj),
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
+      user: safeUser(obj.user || obj.username || obj.actor),
       hostname: obj.hostname || obj.device,
       rawLine: line,
       parserUsed: "parseMcAfeeMvisionCasbJson",

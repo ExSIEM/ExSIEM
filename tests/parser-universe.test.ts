@@ -1906,6 +1906,82 @@ const covered = new Set<string>();
   if (bad.length === 0) console.log("  ✓ zeek/suricata and tenable/gitlab each land correctly");
 }
 
+// ── 3c. Detection payload: the field the rule matches on must be in the event ─
+{
+  console.log("\n=== the payload a rule matches on survives the parse ===");
+  // Found by writing realistic records for parsers the corpus never exercised.
+  // A Zeek `ssl` record came out as "[ssl] 10.4.2.15 -> 45.77.12.9 proto=" —
+  // dropping the JA3 hash (the TLS client fingerprint malware families are
+  // tracked by), the SNI (the C2 domain the connection actually asked for) and
+  // validation_status ("self signed certificate", the classic C2 indicator).
+  // A McAfee MVISION CASB external share came out as the single word "blocked",
+  // with the app, the file, the recipient and the policy all dropped. And an
+  // Ivanti Neurons MDM jailbreak detection was filed as IBM MaaS360, because
+  // `complianceState` is generic MDM vocabulary every vendor emits.
+  const bad: string[] = [];
+  const P = (o: any) => { try { return parseLogLine(JSON.stringify(o)) as any; } catch { return null; } };
+
+  const ssl = P({ _path: "ssl", _system_name: "sensor01", ts: 1754216400.1, uid: "C9",
+    "id.orig_h": "10.4.2.15", "id.resp_h": "45.77.12.9", "id.resp_p": 443,
+    ja3: "e7d705a3286e19ea42f587b344ee6865", server_name: "evil.test",
+    validation_status: "self signed certificate", established: true });
+  if (!ssl) bad.push("zeek ssl: not claimed");
+  else {
+    const m = String(ssl.message);
+    if (!/e7d705a3286e19ea42f587b344ee6865/.test(m)) bad.push("zeek ssl: the JA3 fingerprint is dropped");
+    if (!/evil\.test/.test(m)) bad.push("zeek ssl: the SNI — the domain actually requested — is dropped");
+    if (!/self signed/.test(m)) bad.push("zeek ssl: the certificate validation verdict is dropped");
+  }
+  // The other Zeek log types carry their payload too.
+  const dns = P({ _path: "dns", _system_name: "s1", ts: 1754216400.1, uid: "C1",
+    "id.orig_h": "10.4.2.15", "id.resp_h": "10.0.0.53", query: "kzmqoe.evil.test",
+    qtype_name: "TXT", rcode_name: "NOERROR" });
+  if (dns && !/kzmqoe\.evil\.test/.test(String(dns.message)))
+    bad.push("zeek dns: the query — the DNS-tunnelling indicator — is dropped");
+  const http = P({ _path: "http", _system_name: "s1", ts: 1754216400.1, uid: "C2",
+    "id.orig_h": "10.4.2.15", "id.resp_h": "45.77.12.9", host: "evil.test",
+    uri: "/a/b?c=1", method: "POST", status_code: 200, user_agent: "curl/8" });
+  if (http && (!/evil\.test/.test(String(http.message)) || !/\/a\/b\?c=1/.test(String(http.message))))
+    bad.push("zeek http: the host or URI is dropped");
+
+  const casb = P({ mvision_casb: true, casb_policy: "External Sharing", cloud_app: "Box",
+    actor: "mallory@corp.com", target: "outside@evil.test", fileName: "Q3-Forecast.xlsx",
+    action: "blocked", severity: "high", src_ip: "203.0.113.9" });
+  if (!casb) bad.push("mvision casb: not claimed");
+  else {
+    const m = String(casb.message);
+    if (!/Q3-Forecast\.xlsx/.test(m)) bad.push("mvision casb: the shared file is dropped");
+    if (!/outside@evil\.test/.test(m)) bad.push("mvision casb: the external recipient is dropped");
+    if (!/Box/.test(m)) bad.push("mvision casb: the cloud app is dropped");
+    if (casb.user !== "mallory@corp.com") bad.push(`mvision casb: the actor is dropped (${casb.user})`);
+  }
+
+  // Generic MDM vocabulary must not attribute one vendor's record to another.
+  const ivanti = P({ enrollment_id: "enr-9001", mdm_action: "ComplianceCheck",
+    deviceName: "iPhone-mallory", user: "mallory@corp.com", complianceState: "NonCompliant",
+    reason: "Jailbroken device detected", osVersion: "iOS 18.2", severity: "high" });
+  if (ivanti && /maas360/i.test(String(ivanti.parserUsed)))
+    bad.push("ivanti mdm: an Ivanti Neurons record is attributed to IBM MaaS360 on a bare complianceState");
+  // …while a real MaaS360 record still lands.
+  const maas = P({ device: { udid: "u-9001", deviceName: "iPad-jsmith", os: "iPadOS 18" },
+    alertType: "OutOfCompliance", complianceState: "NonCompliant", severity: "high",
+    username: "jsmith@corp.com" });
+  if (!maas || !/maas360/i.test(String(maas.parserUsed)))
+    bad.push(`maas360: a real MaaS360 record no longer reaches its parser (${maas?.parserUsed})`);
+
+  // An auth METHOD name is not a principal.
+  const vault = P({ vault_audit: true, type: "response",
+    auth: { display_name: "token", policies: ["root"], token_type: "service" },
+    request: { operation: "read", path: "secret/data/prod/db-root", remote_address: "203.0.113.9" },
+    time: "2026-08-03T10:00:00Z" });
+  if (vault && vault.user === "token")
+    bad.push("vault: the auth METHOD 'token' is stored as the principal, collapsing every token op onto one entity");
+
+  ok(bad.length === 0,
+    `the payload a detection rule matches on survives the parse${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ zeek ssl/dns/http payloads, casb object+recipient, mdm attribution, vault principal");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");
@@ -1993,7 +2069,7 @@ const covered = new Set<string>();
 
   // The measured floor. Raising it requires adding corpus lines; lowering it
   // requires deleting this line in review — never silent.
-  const FLOOR = 2392;
+  const FLOOR = 2393;
   ok(exercised.length >= FLOOR,
     `coverage may only grow: ${exercised.length} exercised ≥ floor ${FLOOR} (raise the floor when you add corpus lines)`);
   if (exercised.length >= FLOOR) console.log(`  ✓ ratchet holds (floor ${FLOOR})`);

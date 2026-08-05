@@ -1692,6 +1692,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/executePlaybook\(id, user\.id, "mobile"/.test(mr) &&
      !/set\(\{\s*executionCount: sql`\$\{soarPlaybooks\.executionCount\} \+ 1`/.test(mr),
     "mobileRoutes.ts: /playbooks/:id/execute must call executePlaybook (enforces approval + maintains counters), not a manual counter bump");
+  // /device-register validated the token, logged it, and returned success:true —
+  // but never wrote the mobile_devices row, so the handset could never receive a
+  // push. success must mean the token was persisted.
+  ok(/storage\.registerMobileDevice\(\{/.test(mr),
+    "mobileRoutes.ts: /device-register actually persists the token (not a bare success:true with the token dropped)");
+  // And the persist must be idempotent on the token: a re-register that inserts a
+  // second row would fan out a duplicate push to the same device for every send.
+  const st = stripComments(read("server/storage.ts"));
+  ok(/registerMobileDevice[\s\S]{0,600}?eq\(mobileDevices\.deviceToken, device\.deviceToken\)[\s\S]{0,400}?db\.update\(mobileDevices\)/.test(st),
+    "storage.registerMobileDevice upserts on the device token (a re-register updates, it does not duplicate the row)");
 }
 // ── 113. Per-user AI model ACL must not be bypassed by the env-key fallback ──────
 {
@@ -5635,7 +5645,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const rs = stripComments(read("server/reportScheduler.ts"));
   // runReportNow's SELECT omitted `format`, so persistReportArtifact saw undefined and always
   // fell back to csv even for a json-configured report. The SELECT must fetch format.
-  ok(/SELECT id, name, report_type, framework, format, recipients, tenant_id FROM scheduled_reports/.test(rs),
+  // Pin the COLUMN, not the exact list — the list legitimately grows (`schedule`
+  // was added when the report period started coming from the cadence).
+  ok(/SELECT id, name, report_type, framework, format, recipients, tenant_id[^\n]*FROM scheduled_reports/.test(rs),
     "reportScheduler runReportNow: SELECT must include format so an on-demand run honors the configured format");
 }
 
@@ -9919,6 +9931,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/tests\/audit-seal-live-wiring\.test\.ts/.test(read(".github/workflows/ci.yml")),
     "ci.yml: the live-wiring gate runs, so the sealer is proven to actually run rather than merely be referenced");
 
+  // Discoverability. A gate only reachable by typing a full tsx path is a gate
+  // nobody runs. These follow the verify:* convention main established.
+  const pkg = read("package.json");
+  ok(/"verify:db":/.test(pkg) && /"verify:audit":/.test(pkg) && /"verify:ingest-node":/.test(pkg),
+    "package.json: the database-backed gates are exposed as verify:* scripts, not just as CI-only paths");
+  const dbg = read("tools/verify-db-gates.mjs");
+  ok(/process\.exit\(2\)/.test(dbg) && /DATABASE_URL is not set/.test(dbg),
+    "verify-db-gates: a missing/unreachable DATABASE_URL fails FAST — three children each skipping and exiting 0 would look like a pass");
+  ok(/results\.every\(\(\[, p\]\) => p\)/.test(dbg),
+    "…and the runner exits 0 only if every gate passed, so it is CI-usable");
+
   ok(/_stagger\(\(\) => startAuditSealer\(\)\)/.test(i) && /stopAuditSealer/.test(i),
     "index.ts: the sealer is a leader-gated singleton and stops on demotion (no overlapping checkpoint ranges)");
   ok(/app\.get\("\/api\/admin\/audit\/verify", apiLimiter, isAuthenticated, requireAdmin/.test(r),
@@ -11915,7 +11938,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block executing BOTH predicates over the same seeded rows");
 }
 
-// ── 694. A CRITICAL alert must carry a level the platform can rank ──────────
+// ── 704. A CRITICAL alert must carry a level the platform can rank ──────────
 {
   const lp = stripComments(read("server/logParsers.ts"));
   const raw = read("server/logParsers.ts");
@@ -11941,6 +11964,104 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Key frequency alone could not have caught the Kubescape case.
   ok(/Key-frequency alone did not catch this: few\s*\n\s*\/\/ parsers in this file read `framework`, but the wider world does/.test(raw),
     "…and the limit of the frequency measure is recorded: rarity in THIS file is not distinctiveness in the world");
+}
+
+// ── 705. A parser must emit the payload its detection rules match on ────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // Zeek's per-log-type payload IS the detection value.
+  ok(/obj\.ja3 \? `ja3=\$\{String\(obj\.ja3\)/.test(lp)
+     && /obj\.server_name \? `sni=/.test(lp)
+     && /obj\.validation_status \? `validation=/.test(lp),
+    "logParsers corelight: an ssl record carries its JA3 fingerprint, SNI and certificate verdict");
+  ok(/obj\.query \? `query=/.test(lp) && /obj\.uri \? `uri=/.test(lp) && /obj\.sha256 \? `sha256=/.test(lp),
+    "…and dns queries, http host/URI and file hashes reach the message too");
+  ok(/the classic C2 indicator/.test(raw),
+    "…with the reason recorded, so the per-log-type payload is not dropped again");
+  // On a CASB the object and the recipient are the finding.
+  ok(/On a CASB the OBJECT and the RECIPIENT are the finding/.test(raw)
+     && /obj\.fileName \|\| obj\.file_name \? `file=/.test(lp),
+    "logParsers mvision-casb: the shared file, recipient, app and policy survive, not just the verdict");
+  // Generic MDM vocabulary must not attribute one vendor to another.
+  ok(/`complianceState` is generic MDM vocabulary/.test(raw)
+     && /!\(obj\?\.complianceState !== undefined && \(obj\?\.device\?\.udid \|\| obj\?\.billingId/.test(lp),
+    "logParsers maas360: a bare complianceState no longer claims another vendor's MDM record");
+  // An auth method name is not a principal.
+  ok(/is the AUTH METHOD for token auth/.test(raw)
+     && /\^\(\?:token\|approle\|cert\|userpass\|ldap\|aws\|kubernetes\|jwt\|oidc\)\$/.test(lp),
+    "logParsers vault: the auth method name is never stored as the principal");
+  ok(/zeek ssl\/dns\/http payloads, casb object\+recipient, mdm attribution, vault principal/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block covering all four, and the reverse check that a real MaaS360 record still lands");
+}
+
+// ── 703. A scheduled report's period comes from its CADENCE, and its URL resolves ─
+{
+  const sched = stripComments(read("server/reportScheduler.ts"));
+  const routes = stripComments(read("server/routes.ts"));
+  const gen = stripComments(read("server/reportGenerator.ts"));
+  // `report_type` is the KIND of report (compliance/executive/threat in the UI) —
+  // never "weekly" — so `report_type === "weekly" ? 7 : 30` was dead code and
+  // EVERY scheduled report covered 30 days, daily ones included.
+  ok(!/report_type === "weekly" \? 7 : 30/.test(sched)
+     && /export function periodDaysForSchedule\(/.test(sched),
+    "reportScheduler: the report period is derived from the schedule cadence, not from report_type");
+  ok((sched.match(/periodDaysForSchedule\(sched\.schedule\)/g) ?? []).length >= 2
+     && /recipients, tenant_id, schedule FROM scheduled_reports/.test(sched),
+    "…on both the cron and on-demand paths, with `schedule` actually SELECTed so it is not undefined");
+  ok(/periodDays: number;/.test(gen) && /export function periodLabel\(/.test(gen),
+    "reportGenerator: the `7 | 30` union that made a correct daily period unrepresentable is widened");
+  // persistReportArtifact stores AND emails /download.pdf for a pdf-format schedule.
+  ok(/download:ext\(\.csv\|\.json\|\.pdf\)\?/.test(routes) && /\["csv", "json", "pdf"\]\.includes/.test(sched),
+    "the report download route accepts every extension the scheduler stores — a pdf schedule emailed a 404 link");
+  ok(!/const periodDays: 7 \| 30 =/.test(routes),
+    "…and an archived report renders its ACTUAL span instead of being bucketed to 7-or-30");
+  ok(/tiles rather than overlaps/.test(read("tests/scheduled-report-period-and-pdf-url.test.ts")),
+    "…with a behavioural block requiring consecutive runs to tile the timeline");
+}
+
+// ── 706. A rule must not claim an attack it has no evidence for ────────────
+{
+  const ob = stripComments(read("server/outOfBoxRules.ts"));
+
+  // "Local File Inclusion (LFI) Attempt" listed /etc/shadow and /proc/self as
+  // BARE literals, so an auditd type=PATH record and a monitoring agent reading
+  // /proc/self/status raised a HIGH LFI alert — sending the analyst to hunt a web
+  // attack that never happened. `\.\.\\.` was equally loose: it matched "..\m"
+  // inside a rundll32 command line. An LFI needs a traversal SEQUENCE, an encoded
+  // one, a null byte, or the sensitive path arriving as a REQUEST PARAMETER.
+  const lfi = ob.slice(ob.indexOf('name: "Local File Inclusion (LFI) Attempt"'),
+                       ob.indexOf("\n  },", ob.indexOf('name: "Local File Inclusion (LFI) Attempt"')));
+  ok(!/\|\/etc\/shadow\|/.test(lfi) && !/\|\/proc\/self\|/.test(lfi),
+    "outOfBoxRules: the LFI rule no longer fires on a bare sensitive PATH with no traversal or parameter");
+  ok(lfi.includes("(file|page|template|include|path|doc|document|folder|root)="),
+    "…the parameter branch is present…");
+  ok(lfi.includes("=(\\\\.\\\\.|/[a-z]|%2e|%2f)"),
+    "…and anchors on the value's FIRST characters, so \"?page=2 HTTP/1.1\" cannot match it");
+
+  // Five IAM rules on one event; the survivor adds two cases none of them caught.
+  // Retiring "AWS IAM Privilege Escalation" also removed a false positive: it
+  // matched DetachUserPolicy, so REVOKING admin raised a CRITICAL "privilege
+  // escalation" — remediation paging the remediator.
+  for (const n of ["AWS IAM Policy Privilege Escalation via AttachUserPolicy", "AWS IAM Admin Policy Attached",
+                   "AWS IAM Privilege Escalation", "LOLBin - BITSAdmin Download",
+                   "BITS Job Used for Download/Persistence", "BITS Job Used for Download and Persistence",
+                   "LOLBin - Certutil Download", "CertUtil Used for Download or Decode"]) {
+    ok(!ob.includes(`name: "${n}",`), `outOfBoxRules: duplicate "${n}" is no longer shipped`);
+    ok(read("server/outOfBoxRules.ts").includes(`"${n}":`), `…and "${n}" is declared in RETIRED_RULE_NAMES`);
+  }
+  ok(ob.includes("CreatePolicyVersion|SetDefaultPolicyVersion"),
+    "…the surviving IAM rule covers every privesc API, not just AttachUserPolicy");
+  ok(ob.includes("New-BitsTransfer"),
+    "…the surviving BITS rule covers the PowerShell cmdlet none of its family matched");
+  ok(ob.includes("-verifyctl"),
+    "…and the surviving certutil rule covers a download primitive all three missed");
+
+  // The cloud IAM rule said "may grant elevated privileges" and tested for none,
+  // so attaching ReadOnlyAccess to a new hire raised a HIGH.
+  const cd = stripComments(read("server/cloudDetectionRules.ts"));
+  ok(cd.includes("AdministratorAccess|PowerUserAccess|IAMFullAccess"),
+    "cloudDetectionRules: policy attachment alerts require an actually-privileged policy");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

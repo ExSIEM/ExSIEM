@@ -1623,6 +1623,27 @@ export class DatabaseStorage implements IStorage {
   }
 
   async registerMobileDevice(device: InsertMobileDevice): Promise<MobileDevice> {
+    // Idempotent on the device token: a handset re-registering (app relaunch,
+    // token refresh, a user re-logging-in on the same phone) must NOT accumulate
+    // duplicate rows — a push dispatcher iterating mobile_devices would then fan
+    // out N identical notifications to the one device. The FCM/APNS token
+    // identifies the physical device, so upsert on it (and re-point userId, since
+    // a token can move to a new account on reinstall/login).
+    const [existing] = await db.select().from(mobileDevices)
+      .where(eq(mobileDevices.deviceToken, device.deviceToken)).limit(1);
+    if (existing) {
+      const [updated] = await db.update(mobileDevices)
+        .set({
+          userId: device.userId,
+          platform: device.platform,
+          deviceInfo: device.deviceInfo ?? existing.deviceInfo,
+          isActive: true,
+          lastUsed: new Date(),
+        })
+        .where(eq(mobileDevices.id, existing.id))
+        .returning();
+      return updated;
+    }
     const [result] = await db.insert(mobileDevices).values(device).returning();
     return result;
   }

@@ -8408,7 +8408,12 @@ Be specific, actionable, and concise. Use security terminology.`;
   // route did. The dispatch is intentionally generous: anything that smells
   // like "incident" or "summary" → offenses; "alert*" → alerts;
   // "log*" → security_logs; otherwise → metadata (safe fallback).
-  app.get("/api/reports/:id/download:ext(.csv|.json)?", isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
+  // `.pdf` belongs in this pattern: the handler renders PDF (see the ext === "pdf"
+  // branch below) and reportScheduler.persistReportArtifact stores — and emails —
+  // `/api/reports/:id/download.pdf` for any schedule configured with format `pdf`.
+  // Without it that URL matched no route at all, so a PDF scheduled report shipped
+  // its recipients a link that 404s while `?format=pdf` on the same id served fine.
+  app.get("/api/reports/:id/download:ext(.csv|.json|.pdf)?", isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
@@ -8430,7 +8435,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         const drStr0: string = (report as any).dateRange ?? "";
         const m0 = drStr0.match(/(\S+)\s+to\s+(\S+)/);
         const spanDays = m0 ? Math.round((Date.parse(m0[2]) - Date.parse(m0[1])) / 86_400_000) : 30;
-        const periodDays: 7 | 30 = Number.isFinite(spanDays) && spanDays <= 14 ? 7 : 30;
+        // Use the archived report's ACTUAL span, not a bucket. Rounding every span
+        // to 7 or 30 meant a daily report — now genuinely a 1-day period — rendered
+        // as a 7-day PDF, so the same report id described a different window in PDF
+        // than the CSV/JSON branch below, which filters on the stored range.
+        const periodDays = Number.isFinite(spanDays) && spanDays >= 1 ? spanDays : 30;
         const tenant = await storage.getTenantById(tenantId);
         const pdf = await generateReport({
           tenantId,
