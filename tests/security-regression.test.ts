@@ -12555,6 +12555,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and splits policy from clean, so the corpus cannot choose the number");
 }
 
+// ── 718. A rule-based result must not be presented as an AI one ─────────────
+{
+  // FOURTH recurrence of one pattern: the server computes the honest qualifier
+  // and the client ignores it (is_simulated, pending, verified — now
+  // modelInvoked). The dashboard generator says `generatedBy: "rule-based"`,
+  // `modelInvoked: false`, and a reasoning string ending "No language model was
+  // used." The modal read NONE of it and told the user six times that AI had
+  // built their dashboard — including labelling that very sentence "AI
+  // Reasoning".
+  const svc = stripComments(read("server/aiDashboardService.ts"));
+  ok(/modelInvoked: false/.test(svc) && /generatedBy: "rule-based"/.test(svc),
+    "aiDashboardService: the deterministic path declares itself rule-based with no model invoked");
+
+  const modal = read("client/src/components/DashboardCreationModal.tsx");
+  ok(/generatedBy: result\.generatedBy/.test(modal) && /modelInvoked: result\.modelInvoked/.test(modal),
+    "dashboard modal: the honesty flags are carried into component state, not dropped");
+  ok(/modelInvoked === false/.test(modal),
+    "…and are actually branched on rather than merely stored");
+  ok(/no language model was used/i.test(modal),
+    "…with the method stated explicitly when no model ran");
+  // The specific contradiction: "AI Reasoning:" printed directly above a
+  // sentence saying no model was used.
+  ok(!/<strong>AI Reasoning:<\/strong>/.test(modal),
+    "dashboard modal: the rule-based explanation is no longer labelled 'AI Reasoning' unconditionally");
+  ok(!/AI is analyzing your request/.test(modal),
+    "…and the in-flight message does not claim AI before the path is known");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

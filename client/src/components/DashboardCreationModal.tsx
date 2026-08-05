@@ -84,6 +84,18 @@ interface AiGenerationState {
   dataSourcesUsed?: string[];
   tokensUsed?: number;
   error?: string;
+  /**
+   * How the layout was ACTUALLY produced. The server distinguishes a language
+   * model from deterministic keyword matching and says so explicitly
+   * (`generatedBy: "rule-based"`, `modelInvoked: false`, and a `reasoning`
+   * string ending "No language model was used."). Nothing here read either
+   * flag, so when no model is configured — the default — this modal told the
+   * user six times that AI had built their dashboard, and labelled the
+   * rule-based explanation "AI Reasoning" directly above a sentence saying no
+   * model ran. Every label below now follows the flag.
+   */
+  generatedBy?: "ai" | "rule-based" | string;
+  modelInvoked?: boolean;
 }
 
 interface DashboardCreationModalProps {
@@ -195,7 +207,10 @@ export function DashboardCreationModal({
       setAiState({
         status: 'generating',
         progress: 0,
-        message: 'AI is analyzing your request...',
+        // Neutral until the response says which path ran — claiming "AI is
+        // analyzing" before knowing whether a model is configured is the same
+        // assertion, just earlier.
+        message: 'Analyzing your request...',
       });
     },
     onSuccess: (result) => {
@@ -207,10 +222,14 @@ export function DashboardCreationModal({
         reasoning: result.reasoning,
         dataSourcesUsed: result.dataSourcesUsed,
         tokensUsed: result.tokensUsed,
+        generatedBy: result.generatedBy,
+        modelInvoked: result.modelInvoked,
       });
       toast({
         title: "Dashboard Preview Ready",
-        description: "AI has created your dashboard preview. Review and save when ready.",
+        description: result.modelInvoked === false
+          ? "Built by keyword-matching your request against the data catalogue — no language model was used. Review and save when ready."
+          : "AI has created your dashboard preview. Review and save when ready.",
         action: <Button size="sm" onClick={() => onOpenChange(true)}>View Preview</Button>,
       });
     },
@@ -367,7 +386,9 @@ export function DashboardCreationModal({
               {activeTab === 'ai' ? (
                 <>
                   <Brain className="h-5 w-5 text-purple-600" />
-                  {aiState.status === 'preview' ? 'AI Dashboard Preview' : 'AI Create Dashboard'}
+                  {aiState.status === 'preview'
+                    ? (aiState.modelInvoked === false ? 'Dashboard Preview' : 'AI Dashboard Preview')
+                    : 'Create Dashboard From a Description'}
                 </>
               ) : (
                 'Create Custom Dashboard'
@@ -376,9 +397,11 @@ export function DashboardCreationModal({
           </DialogTitle>
           <DialogDescription data-testid="text-dashboard-description">
             {activeTab === 'ai' ? (
-              aiState.status === 'preview' ? 
-                'Review your AI-generated dashboard and make adjustments as needed.' :
-                'Describe your dashboard needs in natural language and let AI create it for you.'
+              aiState.status === 'preview'
+                ? (aiState.modelInvoked === false
+                    ? 'Review the generated dashboard and make adjustments as needed.'
+                    : 'Review your AI-generated dashboard and make adjustments as needed.')
+                : 'Describe what you want to see. If a language model is configured it will be used; otherwise your description is keyword-matched against the data catalogue.'
             ) : (
               'Create a new custom security dashboard with widgets tailored to your needs.'
             )}
@@ -578,7 +601,7 @@ export function DashboardCreationModal({
                           />
                         </FormControl>
                         <FormDescription className="flex justify-between">
-                          <span>Tell AI what you want to see - be specific about time ranges, data types, and priorities.</span>
+                          <span>Describe what you want to see — be specific about time ranges, data types, and priorities.</span>
                           <span className="text-xs text-muted-foreground">{field.value.length}/1000</span>
                         </FormDescription>
                         <FormMessage />
@@ -594,7 +617,7 @@ export function DashboardCreationModal({
                         <div className="space-y-0.5">
                           <FormLabel className="text-base">Enable Sharing</FormLabel>
                           <FormDescription>
-                            Allow other users to access this AI-generated dashboard.
+                            Allow other users to access this generated dashboard.
                           </FormDescription>
                         </div>
                         <FormControl>
@@ -690,9 +713,15 @@ export function DashboardCreationModal({
                   <CheckCircle2 className="h-4 w-4" />
                   <AlertDescription>
                     <strong>Dashboard Generated Successfully!</strong>
+                    {aiState.modelInvoked === false && (
+                      <div className="mt-2 text-sm" data-testid="text-generation-method">
+                        <strong>Method:</strong> deterministic keyword matching — no language model was used.
+                      </div>
+                    )}
                     {aiState.reasoning && (
                       <div className="mt-2 text-sm">
-                        <strong>AI Reasoning:</strong> {aiState.reasoning}
+                        <strong>{aiState.modelInvoked === false ? 'How this was built' : 'AI Reasoning'}:</strong>{' '}
+                        {aiState.reasoning}
                       </div>
                     )}
                     {aiState.dataSourcesUsed && (
