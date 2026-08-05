@@ -2566,7 +2566,13 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Detects installation of packages with names that closely resemble popular libraries, indicating possible typosquatting supply chain attacks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(requersts|reqeusts|loging|loggging|boto|bto3|requets|urllib4|request3|colourama|coloarama|djnago|flsak|expresss|lodsh|reactt)" },
+      { field: "message",       // Every name is WORD-ANCHORED, and "boto" is gone. Unanchored, "boto"
+      // matched boto3 — the actual AWS SDK, one of the most-installed Python
+      // packages there is — so every CI build that installs it raised a HIGH
+      // "Typosquatted Package Installed". "loging" likewise matched
+      // "CloudActivityLogIngestion" in a Lacework alert. A typosquat list is
+      // nothing but exact names; a substring match on one is always wrong.
+operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto33|requets|urllib4|request3|colourama|coloarama|djnago|flsak|expresss|lodsh|reactt|python-sqlite|jeIlyfish|urlib3|beautifulsoup|python3-dateutil)\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

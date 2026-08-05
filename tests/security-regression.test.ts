@@ -12197,6 +12197,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block firing shapes designed to defeat every message expression in the file");
 }
 
+// ── 713. A typosquat list is exact names, never substrings ─────────────────
+{
+  // tools/rule-substring-audit.mjs finds rule literals that match ONLY inside a
+  // longer word, by scanning 2,876 real vendor and benign lines. It is a TRIAGE
+  // tool, not a gate: of 33 candidates, 24 were another condition saving the rule
+  // and 7 of the remaining 9 were stemming doing its job (a Wazuh FIM alert on
+  // /etc/passwd, an EDR "Webshell_Dropper", "Volatility3"). Two were real, and
+  // both are pinned here.
+  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ts = ob.slice(ob.indexOf('name: "Typosquatted Package Installed"'),
+                      ob.indexOf("\n  },", ob.indexOf('name: "Typosquatted Package Installed"')));
+  // Unanchored, "boto" matched boto3 — the actual AWS SDK, one of the most
+  // installed Python packages there is — so every CI build that installs it
+  // raised a HIGH "Typosquatted Package Installed". "loging" likewise matched
+  // "CloudActivityLogIngestion" in a Lacework alert.
+  ok(!/\|boto\|/.test(ts) && !/\(boto\|/.test(ts),
+    "outOfBoxRules: the typosquat list no longer contains bare \"boto\", which matches the real boto3");
+  // Substrings, not regexes: the source holds `\\b` inside its own string literal.
+  ok(ts.includes("\\\\b(requersts") && ts.includes(")\\\\b"),
+    "…and every typosquat name is word-anchored, so no legitimate package can contain one");
+
+  // The audit itself must stay honest about what it counts.
+  const au = read("tools/rule-substring-audit.mjs");
+  ok(/A LITERAL matching is not the same as a RULE firing/.test(au),
+    "rule-substring-audit separates a firing RULE from a merely-dead literal");
+  ok(/A threshold>1 rule has NOT fired from one line/.test(au),
+    "…and exempts threshold rules, which one line cannot fire");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
