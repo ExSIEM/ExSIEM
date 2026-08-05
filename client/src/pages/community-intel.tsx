@@ -117,6 +117,14 @@ interface TrendingData {
     tags: string[];
     communitySeenCount: number;
     firstSeen: string;
+    /**
+     * The trending TABLE below already badges this — the server sends it for
+     * both — but the Threat of the Day card did not declare it, so the largest
+     * and most alarming element on the page could be a built-in sample IOC with
+     * no label while a small table row beneath it carried one. Prominence is
+     * exactly backwards from the risk: this card is what someone acts on.
+     */
+    isSimulated?: boolean;
   } | null;
 }
 
@@ -319,16 +327,29 @@ function EnrichmentDialog({
                 <span className="text-sm font-medium capitalize">{ioc.iocType.replace("_", " ")}</span>
               </div>
             </div>
+            {/* `simulated` marks corroboration the platform GENERATED rather than
+                received from other installations. The server sets it precisely so
+                this panel does not present invented "seen by N installations" and
+                malware families as real intelligence — an analyst can escalate on
+                a corroboration count, so an unlabelled synthetic one is the most
+                consequential kind of unqualified number on this page. The server
+                half of that fix shipped; this half did not, so the label never
+                reached anyone. */}
             <div className="rounded-lg border p-3">
               <p className="text-xs text-muted-foreground mb-1">Seen by Community</p>
-              <p className="text-xl font-bold tabular-nums">
+              <p className="text-xl font-bold tabular-nums" data-testid="text-seen-by-community">
                 {formatCount(enrichment?.seenByOthers ?? ioc.communitySeenCount)}
               </p>
-              <p className="text-xs text-muted-foreground">installations</p>
+              <p className="text-xs text-muted-foreground">
+                {enrichment?.simulated ? "simulated — not real corroboration" : "installations"}
+              </p>
             </div>
             <div className="rounded-lg border p-3">
               <p className="text-xs text-muted-foreground mb-1">Malware Family</p>
               <p className="text-sm font-medium">{ioc.malwareFamily ?? enrichment?.malwareFamily ?? "Unknown"}</p>
+              {enrichment?.simulated && !ioc.malwareFamily && (
+                <p className="text-[10px] text-amber-400 mt-0.5">simulated attribution</p>
+              )}
             </div>
           </div>
 
@@ -743,6 +764,15 @@ export default function CommunityIntel() {
                                 {trendingData.threatOfTheDay.iocValue}
                               </span>
                               <ThreatBadge level={trendingData.threatOfTheDay.threatLevel} />
+                              {trendingData.threatOfTheDay.isSimulated && (
+                                <span
+                                  title="Built-in SAMPLE indicator — not real community intelligence. Do not action."
+                                  data-testid="badge-totd-simulated"
+                                  className="shrink-0 px-1.5 py-0.5 text-[10px] font-semibold rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30"
+                                >
+                                  SAMPLE
+                                </span>
+                              )}
                             </div>
                             {trendingData.threatOfTheDay.malwareFamily && (
                               <p className="text-sm font-medium text-red-800 dark:text-red-300">

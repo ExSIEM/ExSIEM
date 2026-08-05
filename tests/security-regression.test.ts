@@ -12657,6 +12657,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the verified case shows what the naive count would have claimed instead");
 }
 
+// ── 720. Simulated corroboration must be labelled WHEREVER it is shown ──────
+{
+  // The community network can serve built-in SAMPLE indicators with synthetic
+  // seen-counts and malware families. `simulated` / `isSimulated` exists so the
+  // UI never presents fabricated corroboration as real intelligence — acting on
+  // one means blocking an address nobody reported.
+  //
+  // The server-side half shipped and the client half was partial: the trending
+  // TABLE badged it, while the "Threat of the Day" card — the largest, reddest
+  // element on the page, and the thing someone actually acts on — did not
+  // declare the field at all. The enrichment panel's "seen by N installations"
+  // count had the same gap, which is the most consequential unqualified number
+  // on the page because an analyst can escalate on a corroboration count.
+  const svc = stripComments(read("server/communityThreatNetwork.ts"));
+  ok(/simulated: row\.simulated === true/.test(svc),
+    "communityThreatNetwork: enrichment reports whether corroboration is simulated");
+  const routes = stripComments(read("server/communityRoutes.ts"));
+  ok(/isSimulated: totd\.is_simulated === true/.test(routes),
+    "communityRoutes: threat-of-the-day carries the simulated flag");
+
+  const page = read("client/src/pages/community-intel.tsx");
+  ok(/threatOfTheDay[\s\S]{0,600}isSimulated\?: boolean/.test(page),
+    "community page: the threat-of-the-day card DECLARES the flag rather than dropping it at the type boundary");
+  ok(/badge-totd-simulated/.test(page),
+    "…and badges it, matching the treatment the trending table already gave");
+  ok(/enrichment\?\.simulated \? "simulated — not real corroboration"/.test(page),
+    "…and the 'seen by N installations' count says when that corroboration is synthetic");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
