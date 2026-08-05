@@ -1,0 +1,42 @@
+[
+  {
+    "label": "signalsciences-waf",
+    "line": "{\"sigsci_request_id\": \"r-9001\", \"signal_sciences_site\": \"www-prod\", \"sigsci_tags\": [\"SQLI\", \"BACKDOOR\"], \"remoteIP\": \"203.0.113.9\", \"method\": \"POST\", \"path\": \"/login\", \"responseCode\": 406, \"agentResponseCode\": 406, \"userAgent\": \"sqlmap/1.7\", \"timestamp\": \"2026-08-03T10:00:00Z\"}"
+  },
+  {
+    "label": "fastly-waf-block",
+    "line": "{\"fastly_waf_rule_id\": \"942100\", \"fastly_service_id\": \"svc-1\", \"fastly_waf_action\": \"block\", \"client_ip\": \"203.0.113.9\", \"request_method\": \"POST\", \"url\": \"/search?q=%27+OR+1%3D1--\", \"status\": 403, \"waf_message\": \"SQL Injection Attack Detected\", \"timestamp\": \"2026-08-03T10:00:00Z\"}"
+  },
+  {
+    "label": "trufflehog-verified",
+    "line": "{\"trufflehog_event\": \"verified_secret\", \"DetectorName\": \"AWS\", \"Verified\": true, \"SourceName\": \"github\", \"Repository\": \"corp/payments\", \"File\": \"config/prod.env\", \"Line\": 42, \"Raw\": \"AKIA****\", \"timestamp\": \"2026-08-03T10:00:00Z\"}"
+  },
+  {
+    "label": "censys-exposure",
+    "line": "{\"censys_host_id\": \"203.0.113.9\", \"censys_ip\": \"203.0.113.9\", \"service\": \"RDP\", \"port\": 3389, \"exposure\": \"Remote Desktop exposed to the internet\", \"severity\": \"high\", \"asn\": 12345, \"country\": \"RU\", \"timestamp\": \"2026-08-03T10:00:00Z\"}"
+  },
+  {
+    "label": "greynoise-context",
+    "line": "{\"greynoise_ip_context\": true, \"ip\": \"203.0.113.9\", \"classification\": \"malicious\", \"actor\": \"Mirai\", \"tags\": [\"Telnet Bruteforcer\", \"SSH Scanner\"], \"last_seen\": \"2026-08-03\", \"severity\": \"high\", \"timestamp\": \"2026-08-03T10:00:00Z\"}"
+  },
+  {
+    "label": "virustotal-hunt",
+    "line": "{\"vt_hunt_id\": \"vt-9001\", \"vt_indicator\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\", \"rulesetName\": \"APT29 Loader\", \"positives\": 54, \"total\": 72, \"fileType\": \"PE32\", \"severity\": \"critical\", \"timestamp\": \"2026-08-03T10:00:00Z\"}"
+  },
+  {
+    "label": "shodan-monitor",
+    "line": "{\"shodan_alert_id\": \"sh-9001\", \"shodan_monitor_id\": \"m-1\", \"ip_str\": \"203.0.113.9\", \"port\": 9200, \"product\": \"Elasticsearch\", \"trigger\": \"open_database\", \"org\": \"ACME Corp\", \"severity\": \"critical\", \"timestamp\": \"2026-08-03T10:00:00Z\"}"
+  },
+  {
+    "label": "reverse-tracee",
+    "line": "{\"timestamp\": 1754216400000000000, \"processId\": 4242, \"hostName\": \"node-1\", \"processName\": \"curl\", \"containerId\": \"c1\", \"containerName\": \"api\", \"eventId\": \"257\", \"eventName\": \"security_file_open\", \"argsNum\": 4, \"returnValue\": 0}"
+  },
+  {
+    "label": "reverse-datto",
+    "line": "{\"alertType\": \"Agent Offline\", \"deviceName\": \"CLIENT-SRV-01\", \"siteName\": \"Acme Corp\", \"severity\": \"critical\", \"description\": \"Backup agent has not checked in for 26 hours\", \"timestamp\": \"2026-08-03T10:00:00Z\"}"
+  },
+  {
+    "label": "reverse-elastic-sec",
+    "line": "{\"kibana.alert.rule.name\": \"Potential Credential Dumping via LSASS\", \"kibana.alert.severity\": \"critical\", \"event.kind\": \"signal\", \"host\": {\"name\": \"FIN-WS-014\"}, \"user\": {\"name\": \"mallory\"}, \"@timestamp\": \"2026-08-03T10:00:00Z\", \"process\": {\"name\": \"rundll32.exe\"}}"
+  }
+]

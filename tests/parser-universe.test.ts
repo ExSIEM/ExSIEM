@@ -1774,6 +1774,18 @@ const covered = new Set<string>();
     if (body.includes("_isJsonDoc(line)")) guarded++;
     else bad.push(name);
   }
+  // The INVERSE hazard, which is silent: a parser that both declines JSON
+  // documents AND parses JSON internally is dead code for its only input shape.
+  // The 1,936-parser codemod that added the guard excluded JSON parsers by
+  // inspecting each body; this asserts it stayed excluded, in both directions.
+  const selfDisabled: string[] = [];
+  for (const [name, body] of bodies) {
+    if (body.includes("_isJsonDoc(line)") && (body.includes("_parseJsonMemo") || body.includes("JSON.parse")))
+      selfDisabled.push(name);
+  }
+  ok(selfDisabled.length === 0,
+    `no parser both declines a JSON document and parses JSON internally${selfDisabled.length ? " — dead: " + selfDisabled.slice(0, 6).join(", ") : ""}`);
+
   ok(bad.length === 0,
     `all ${textParsers} raw-line text parsers decline a JSON document${bad.length ? ` — ${bad.length} unguarded: ` + bad.slice(0, 6).join(", ") : ""}`);
   if (bad.length === 0) console.log(`  ✓ ${guarded}/${textParsers} text parsers guarded`);
@@ -2069,7 +2081,7 @@ const covered = new Set<string>();
 
   // The measured floor. Raising it requires adding corpus lines; lowering it
   // requires deleting this line in review — never silent.
-  const FLOOR = 2393;
+  const FLOOR = 2400;
   ok(exercised.length >= FLOOR,
     `coverage may only grow: ${exercised.length} exercised ≥ floor ${FLOOR} (raise the floor when you add corpus lines)`);
   if (exercised.length >= FLOOR) console.log(`  ✓ ratchet holds (floor ${FLOOR})`);

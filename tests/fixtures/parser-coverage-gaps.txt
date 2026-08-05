@@ -1,5 +1,5 @@
 # Parser identities with NO corpus line exercising them.
-# 1452 of 3840 as of the last run of tests/parser-universe.test.ts.
+# 1445 of 3840 as of the last run of tests/parser-universe.test.ts.
 # Each entry is a parserUsed value from server/logParsers.ts. Adding a
 # realistic line to tests/fixtures/parser-corpus/ that the parser claims
 # removes it from this list and raises the ratchet.
@@ -334,7 +334,6 @@ parseCarbonBlackExtSyslog
 parseCatoNetworksB237Json
 parseCatoSyslog
 parseCensysAsmB240Json
-parseCensysJson
 parseCentrifyAuditTrailJson
 parseCentrifyAuditTrailSyslog
 parseCentrifyB168Syslog
@@ -469,7 +468,6 @@ parseDatabricksLakehouseJson
 parseDatabricksUnityCatalogJson
 parseDatadogASMJson
 parseDatadogLogsJson
-parseDattoJson
 parseDattoSyslog
 parseDeepInstinctExtB195Json
 parseDefenderForIdentityExtJson
@@ -557,7 +555,6 @@ parseFalconSyslog
 parseFalconXDRJson
 parseFalconXDRSyslog
 parseFalconXJson
-parseFastlyWafB218Json
 parseFeaturespaceAricJson
 parseFeaturespaceAricSyslog
 parseFederatedThreatIntelJson
@@ -656,7 +653,6 @@ parseGraylogJson
 parseGreenboneOpenVASJson
 parseGreenboneOpenVASSyslog
 parseGremlinJson
-parseGreyNoiseIntelligenceJson
 parseGridinSoftJson
 parseGripSecurityJson
 parseGrypeAnchoreJson
@@ -1103,11 +1099,9 @@ parseServiceNowSecOpsSoarCloudJson
 parseServiceNowSecOpsSyslog
 parseServiceNowSecurityJson
 parseSharepointOnlineJson
-parseShodanMonitorJson
 parseShuffleSOARSyslog
 parseSiemensEnergySyslog
 parseSiemensSinecJson
-parseSignalSciencesB218Json
 parseSignalSciencesB218Syslog
 parseSignalSciencesSyslog
 parseSigstoreCosignJson
@@ -1306,7 +1300,6 @@ parseVersaNetworksB237Json
 parseVerveIndustrialJson
 parseVezaAuthorizationPlatformJson
 parseVirtruJson
-parseVirusTotalEnterpriseJson
 parseVivaldiEnterpriseJson
 parseVolDiffJson
 parseVolatility3Json

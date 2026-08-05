@@ -12064,6 +12064,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "cloudDetectionRules: policy attachment alerts require an actually-privileged policy");
 }
 
+// ── 697. Endpoint and asset vocabulary is not a vendor identity ─────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  // `processName`/`containerName` alone are generic endpoint vocabulary.
+  ok(/\(obj\.processName && \(obj\.eventName \|\| obj\.processId != null \|\| obj\.hostName/.test(lp),
+    "logParsers tracee: processName alone no longer claims the record — it needs the syscall or pid alongside");
+  ok(/an Acronis Active Protection ransomware BLOCK/.test(raw),
+    "…which is what it did to an Acronis ransomware block, filing it as a syscall event");
+  // `siteName` + `alertType` is OT/ICS vocabulary as much as MSP vocabulary.
+  ok(/Claroty, Nozomi, Armis and\s*\n\s*\/\/ most OT\/ICS platforms name a site and an alert type too/.test(raw),
+    "logParsers datto: a site plus an alert type is not a Datto envelope");
+  ok(/  if \(!device\) return null;\n  if \(!alertType\) return null;/.test(lp),
+    "…so Datto's own asset namespace is required, not the site alone");
+  // `ruleName || severity` is every alerting product.
+  ok(/!obj\["kibana\.alert\.rule\.name"\] && !obj\["kibana\.alert\.severity"\] && !obj\.kibana/.test(lp),
+    "logParsers elastic-security: Elastic's own envelope is required alongside the generic rule/severity pair");
+  ok(/a Shodan\s*\n\s*\/\/ Monitor exposure alert was filed as Elastic Security/.test(raw),
+    "…which is what it did to a Shodan Monitor exposure alert");
+  // Both directions are corpus fixtures, so a re-broadening degrades them.
+  const fx = read("tests/fixtures/parser-corpus/security_gap_batch4.json");
+  for (const r of ["reverse-tracee", "reverse-datto", "reverse-elastic-sec"]) {
+    ok(fx.includes(r), `…with a corpus fixture proving a real record still lands (${r})`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
