@@ -445,6 +445,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "breachLikelihoodEngine.ts: the trend query must be tenant-scoped and time-windowed");
   ok(/DELETE FROM breach_likelihood_scores/.test(bl) && /HISTORY_RETENTION_HOURS/.test(bl),
     "breachLikelihoodEngine.ts: …under age-based retention so the table cannot grow without bound");
+  // The "Top Driving Factors" panel ranks and shows each factor's contribution.
+  // The score (applyTimeDecay) weights every feature by a freshness DECAY and
+  // normalises by the ceiling; buildDrivingFactors used to omit both, so it ranked
+  // by a pre-decay product — naming dwell time (×0.7) the #1 driver over the ×3
+  // fresh IOC/escalation signals and printing a percent the model never used. Both
+  // must share ONE decay source and buildDrivingFactors must divide by the ceiling.
+  ok(/const BREACH_DECAY_MAP\b/.test(bl) && /const breachDecay = \(name: string\)/.test(bl),
+    "breachLikelihoodEngine.ts: the time-decay map is shared (one source) between the score and the driving factors");
+  ok(/weight:\s*ceiling > 0 \? \(feat\.maxWeight \* feat\.normValue \* breachDecay\(feat\.name\)\) \/ ceiling/.test(bl),
+    "breachLikelihoodEngine.ts: buildDrivingFactors weights each factor by the SAME decay+ceiling as the score (true fractional contribution, correct ranking)");
 }
 
 // ── 26. Alert-email dispatch must HTML-escape (route through sendEmailNotification) ──
@@ -1585,6 +1595,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const ws = stripComments(read("server/websocket.ts"));
   ok(/revalidateSession\(client\)/.test(ws) && /this\.sessionStore\.get\(client\.sessionId/.test(ws),
     "websocket.ts: heartbeat must re-validate the backing session and drop logged-out/revoked sockets");
+  // At CONNECT the OIDC/SSO branch trusted the login-frozen session user.id/tenantId
+  // and never re-derived from the DB — so unlike the native branch it skipped the
+  // isActive check and the tenant re-derivation. A suspended/re-tenanted SSO user
+  // could open a socket streaming the (stale) tenant feed until the ~5-min
+  // revalidation sweep. Both connect branches must re-derive active-status + tenant.
+  ok(/else if \(userId\) \{[\s\S]{0,600}?storage\.getUser\(userId\)[\s\S]{0,400}?isActive === false/.test(ws),
+    "websocket.ts: the OIDC/SSO connect path re-derives isActive + tenant from the DB, not the login-frozen session (matches the native branch)");
 }
 
 // ── 125. Correlation hot path must use the SHAPE gate, not the strict user-parser gate ─
@@ -12181,6 +12198,162 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…the surviving injection rule covers APIs none of its family matched");
   ok(ob.includes("%24%7bjndi") && ob.includes("CVE-2021-45046"),
     "…and the surviving Log4Shell rule covers the encoded form and the follow-up CVE");
+}
+
+// ── 714. The empty-message class is closed at a choke point, not per parser ──
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  ok(/if \(result\.parserUsed !== "raw" && !String\(result\.message \?\? ""\)\.trim\(\)\) \{/.test(lp),
+    "logParsers: a claimed line with a blank message is rescued after parsing, whatever expression produced it");
+  ok(/Chasing expressions cannot close a\s*\n\s*\/\/ class — this single choke point can/.test(raw),
+    "…with the reason recorded: the per-parser fix replaced one exact expression and variants survived");
+  ok(/it runs BEFORE the IOC sweep so a\s*\n\s*\/\/ rescued message is still swept/.test(raw),
+    "…and it runs before the IOC sweep, so a rescued message still yields its hashes, URLs and CVEs");
+  ok(/no message expression in the file can produce a blank claimed row/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block firing shapes designed to defeat every message expression in the file");
+}
+
+// ── 713. A typosquat list is exact names, never substrings ─────────────────
+{
+  // tools/rule-substring-audit.mjs finds rule literals that match ONLY inside a
+  // longer word, by scanning 2,876 real vendor and benign lines. It is a TRIAGE
+  // tool, not a gate: of 33 candidates, 24 were another condition saving the rule
+  // and 7 of the remaining 9 were stemming doing its job (a Wazuh FIM alert on
+  // /etc/passwd, an EDR "Webshell_Dropper", "Volatility3"). Two were real, and
+  // both are pinned here.
+  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ts = ob.slice(ob.indexOf('name: "Typosquatted Package Installed"'),
+                      ob.indexOf("\n  },", ob.indexOf('name: "Typosquatted Package Installed"')));
+  // Unanchored, "boto" matched boto3 — the actual AWS SDK, one of the most
+  // installed Python packages there is — so every CI build that installs it
+  // raised a HIGH "Typosquatted Package Installed". "loging" likewise matched
+  // "CloudActivityLogIngestion" in a Lacework alert.
+  ok(!/\|boto\|/.test(ts) && !/\(boto\|/.test(ts),
+    "outOfBoxRules: the typosquat list no longer contains bare \"boto\", which matches the real boto3");
+  // Substrings, not regexes: the source holds `\\b` inside its own string literal.
+  ok(ts.includes("\\\\b(requersts") && ts.includes(")\\\\b"),
+    "…and every typosquat name is word-anchored, so no legitimate package can contain one");
+
+  // The audit itself must stay honest about what it counts.
+  const au = read("tools/rule-substring-audit.mjs");
+  ok(/A LITERAL matching is not the same as a RULE firing/.test(au),
+    "rule-substring-audit separates a firing RULE from a merely-dead literal");
+  ok(/A threshold>1 rule has NOT fired from one line/.test(au),
+    "…and exempts threshold rules, which one line cannot fire");
+}
+
+// ── 710. Coverage means the data source is live, not that a rule exists ──────
+{
+  const mc = stripComments(read("server/mitreCoverageRoutes.ts"));
+  // /api/mitre-coverage and its compliance CSV called a technique COVERED on
+  // `ruleCount > 0` alone. Measured on a tenant with 3 enabled rules and ZERO
+  // logs: the CSV said "Covered: Yes" for T1003/T1486/T1059 while
+  // detectionCoverage said BLIND with realCoveragePercent 0.
+  ok(!/const covered = s\.ruleCount > 0 \|\| s\.alertCount > 0;/.test(mc)
+     && /export function isTechniqueCovered\(/.test(mc),
+    "mitreCoverageRoutes: one coverage decision, and it is not `a rule is mapped to it`");
+  ok((mc.match(/isTechniqueCovered\(s, verdict, technique\.id\)/g) ?? []).length === 3,
+    "…shared by the heatmap, the gap list and the CSV export, so they cannot disagree");
+  ok(/if \(stat\.alertCount > 0\) return true;/.test(mc)
+     && /verdict\.verified \? verdict\.statusById\.get\(techniqueId\) === "COVERED" : naive/.test(mc),
+    "…a fired alert still counts; a mapped rule counts only when its data source is arriving");
+  ok(/Covered,Status,Missing Data Sources/.test(mc)
+     && /verdict\.verified \? \(status \?\? "UNMONITORED"\) : "UNVERIFIED"/.test(mc),
+    "the auditor-facing CSV carries the verdict and its missing sources, not a bare Yes");
+  ok(/telemetryVerified: verdict\.verified/.test(mc) && /may overstate it/.test(mc),
+    "…and an unreadable telemetry inventory is labelled, never presented as verified coverage");
+  ok(/Onboard telemetry — rule exists but its data source is not ingesting/.test(mc),
+    "a BLIND technique is told to onboard telemetry, not to write a rule it already has");
+  ok(/the fix removes only UNEARNED green, never manufactures a red/.test(read("tests/mitre-coverage-telemetry-verified.test.ts")),
+    "…with a behavioural block carrying a positive control against over-correction");
+}
+
+// ── 716. Emission-derived self-routing is a standing measurement ────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  const uni = read("tests/parser-universe.test.ts");
+  ok(/emission-derived records: does each parser claim its own shape/.test(uni),
+    "parser-universe: every object parser is given a record built from the fields it READS, and must claim it back");
+  ok(/Deriving from the EMISSION is the point/.test(uni),
+    "…with the reason recorded: gate-derived fixtures encode the guard's bug as a contract");
+  ok(/const CEILING = 313;/.test(uni) && /may only fall/.test(uni),
+    "…and cross-claims are ratcheted, so the number can only fall");
+  // The two over-broad gates the sweep found.
+  ok(/const duoEventType = typeof obj\.event_type === "string"/.test(lp),
+    "logParsers duo: a record merely CARRYING an event_type is no longer claimed as Duo");
+  ok(/Rapid7 InsightIDR, Jamf and KnowBe4 records were all claimed/.test(raw),
+    "…which is what it did, emitting them as \"Duo blocked:  via \" with every Duo field empty");
+  ok(/!\(alertName && \(obj\.session_id \|\| obj\.nwe_callback_id \|\| obj\.netwitness/.test(lp),
+    "logParsers netwitness: rule_name plus an address no longer claims the record");
+  ok(/claimed Palo Alto Panorama, Check Point Infinity, ntopng and Varonis records/.test(raw),
+    "…which is what it did to four other vendors' records");
+  ok(/duo \/ netwitness correct in both directions/.test(uni),
+    "…with both asserted in both directions");
+  // The synthesiser is a repo tool, not a scratch script.
+  ok(read("tools/synth-emission-records.mjs").includes("Gate-derived synthesis is what produced"),
+    "tools/synth-emission-records.mjs: the sweep is reproducible outside the test run");
+}
+
+// ── 715. An agent that NEVER started is as visible as one that stopped ──────
+{
+  const ah = stripComments(read("server/agentHealth.ts"));
+  // `lastHeartbeatAt` is NULL until the FIRST heartbeat ever arrives, so
+  // `if (!lastHb) return "unknown"` + the sweep's `continue` made an agent whose
+  // installer failed permanently invisible to the silent-agent watcher.
+  ok(!/if \(!lastHb\) return "unknown";/.test(ah) && /const enrolled = agent\?\.createdAt/.test(ah),
+    "agentHealth: an agent that never heartbeated is clocked from enrolment, not skipped as 'unknown'");
+  ok(/return now\.getTime\(\) - enrolled > graceMs \? "never_reported" : "unknown";/.test(ah)
+     && /export const NEVER_REPORTED_GRACE_SECS/.test(ah),
+    "…with a named grace window, so a slow install stays quiet and a failed one does not");
+  ok(/Agent never reported: \$\{agent\.name\}/.test(ah) && /onboarding failure, not a live outage/.test(ah),
+    "…under its own alert title and body — a different failure with a different remedy");
+  ok(/prevAlerted === "never_reported"/.test(ah)
+     && /desired !== "stale" && desired !== "never_reported"/.test(ah),
+    "…recovery fires when it finally checks in, and auto-quarantine is skipped for a never-reachable agent");
+  ok(/it produced NOTHING before the fix/.test(read("tests/agent-never-reported.test.ts")),
+    "…with a behavioural block running the real sweep over a five-agent fleet");
+  // Same shape as the log-source blind spot: a monitor keyed on "last activity"
+  // cannot see something that was never active.
+  ok(/source\.lastEventAt \?\? source\.createdAt/.test(stripComments(read("server/sourceHealthMonitor.ts"))),
+    "…and the log-source monitor still carries the same fallback for the same reason");
+}
+
+// ── 714. Benign VOLUME must not fill a threshold window ────────────────────
+{
+  // bench-false-positives measures single-event precision and says so: "Threshold
+  // rules are excluded — one benign event cannot fire them." True, and it leaves
+  // the obvious follow-up unanswered. A threshold rule does not need an attack, it
+  // needs VOLUME. "10 failed logins from one IP in 5 minutes" is a brute force; it
+  // is also a Monday after a password reset. Nothing here had ever checked which
+  // shipped threshold rules a quiet week would set off.
+  const b = read("tools/bench-threshold-false-positives.ts");
+  ok(/fireIfThresholdMet\(r as any, last as any\)/.test(b),
+    "bench-threshold-false-positives drives the REAL fire path, not a re-implementation");
+  ok(/POSITIVE CONTROL — RUNS LAST, ON PURPOSE/.test(b),
+    "…and proves the instrument can detect a textbook brute force, so a zero means something");
+  ok(/its own control as a threshold false positive/.test(b),
+    "…with the control AFTER the count, because running it first made the bench report itself");
+  ok(/clean AND policy/.test(b),
+    "…over both corpus buckets: excluding failed logins excluded the very traffic that fills a window");
+  ok(/THE RATE IS AN ASSUMPTION, AND IT IS STATED/.test(b),
+    "…and the simulated rate is printed with the result, because there is no universal benign volume");
+
+  // What it found. Password spraying is ONE SOURCE against MANY DISTINCT
+  // ACCOUNTS — both sibling rules encode exactly that. This one had the entities
+  // INVERTED, counting distinct source IPs against one account at threshold 3,
+  // so an ordinary person mistyping a password on laptop, phone and VPN raised a
+  // HIGH "Password Spraying".
+  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const lns = ob.slice(ob.indexOf('name: "Low-and-Slow Password Spraying"'),
+                       ob.indexOf("\n  },", ob.indexOf('name: "Low-and-Slow Password Spraying"')));
+  ok(/groupBy: "sourceIp", uniqueField: "user"/.test(lns),
+    "outOfBoxRules: low-and-slow spraying counts DISTINCT ACCOUNTS per source, like its siblings");
+  ok(!/groupBy: "user", uniqueField: "sourceIp"/.test(lns),
+    "…not distinct sources per account, which is a different technique entirely");
+  ok(/threshold: 10/.test(lns) && /timeWindowMinutes: 60/.test(lns),
+    "…and stays 'low and slow' through the WINDOW, not through a threshold of 3");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

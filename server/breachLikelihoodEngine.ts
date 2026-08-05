@@ -489,38 +489,41 @@ function buildFeatureVector(f: RawFeatures): WeightedFeature[] {
   ];
 }
 
+// Time-decay buckets, shared by the score computation (applyTimeDecay) AND the
+// driving-factors breakdown (buildDrivingFactors) so the two can never drift: a
+// factor's displayed "contribution" must be the SAME quantity that actually moved
+// the probability.
+//   • "fresh" signals (last 1h): IOC match rate, escalation rate → ×3
+//   • "mid"   signals (1–4h):    critical offenses, AI confidence → ×1.5
+//   • "older" signals (4–24h):   dwell time, kill-chain score → ×0.7
+const BREACH_DECAY_MAP: Record<string, number> = {
+  "IOC match rate (last 1h)":            3.0,
+  "Escalation rate (last 1h)":           3.0,
+  "Active critical offenses":            1.5,
+  "AI confidence on critical insights":  1.5,
+  "Defense evasion detected":            1.5,
+  "C2 communication detected":           1.5,
+  "Data staging indicators":             1.5,
+  "Lateral movement velocity":           1.5,
+  "Active attack chains (kill chain progress)": 0.7,
+  "Attacker dwell time":                 0.7,
+};
+const breachDecay = (name: string): number => BREACH_DECAY_MAP[name] ?? 1.0;
+
 function applyTimeDecay(features: WeightedFeature[], f: RawFeatures): number {
   // The feature vector represents blended measurements already anchored to
-  // recent time windows.  We apply three heuristic decay buckets:
-  //   • "fresh" signals (last 1h): IOC match rate, escalation rate → ×3
-  //   • "mid"   signals (1–4h):    critical offenses, AI confidence → ×1.5
-  //   • "older" signals (4–24h):   dwell time, kill-chain score → ×0.7
-
-  const decayMap: Record<string, number> = {
-    "IOC match rate (last 1h)":            3.0,
-    "Escalation rate (last 1h)":           3.0,
-    "Active critical offenses":            1.5,
-    "AI confidence on critical insights":  1.5,
-    "Defense evasion detected":            1.5,
-    "C2 communication detected":           1.5,
-    "Data staging indicators":             1.5,
-    "Lateral movement velocity":           1.5,
-    "Active attack chains (kill chain progress)": 0.7,
-    "Attacker dwell time":                 0.7,
-  };
+  // recent time windows; the decay buckets above re-weight them by freshness.
 
   let rawScore = 0;
   for (const feat of features) {
-    const decay = decayMap[feat.name] ?? 1.0;
-    rawScore += feat.maxWeight * feat.normValue * decay;
+    rawScore += feat.maxWeight * feat.normValue * breachDecay(feat.name);
   }
 
-  // Normalise back: sum of (maxWeight × maxDecay) is the theoretical ceiling.
+  // Normalise back: sum of (maxWeight × decay) is the theoretical ceiling.
   // Compute it dynamically so the scale is always correct.
   let ceiling = 0;
   for (const feat of features) {
-    const decay = decayMap[feat.name] ?? 1.0;
-    ceiling += feat.maxWeight * decay;
+    ceiling += feat.maxWeight * breachDecay(feat.name);
   }
 
   return ceiling > 0 ? rawScore / ceiling : 0;
@@ -598,14 +601,26 @@ function computeConfidenceScore(f: RawFeatures): number {
 
 function buildDrivingFactors(f: RawFeatures): RiskFactor[] {
   const features = buildFeatureVector(f);
+  // A factor's contribution MUST be the same quantity that moved the score:
+  // applyTimeDecay computes Σ(maxWeight × normValue × decay) / ceiling, so each
+  // factor's fractional contribution is (maxWeight × normValue × decay) / ceiling
+  // — the SAME decay and the SAME ceiling. Omitting the decay (as this did) ranked
+  // factors by a pre-decay product: it under-ranked the ×3 fresh IOC/escalation
+  // signals against the ×0.7 dwell-time signal, so the panel could name dwell time
+  // the #1 breach driver and drop escalation off the top-3 entirely — inverting the
+  // remediation guidance — while every displayed `weight × 100`% was a number the
+  // model never used. Normalising by the ceiling makes weight a true 0–1 fraction
+  // whose values sum to the pre-sigmoid score.
+  let ceiling = 0;
+  for (const feat of features) ceiling += feat.maxWeight * breachDecay(feat.name);
   const factors: RiskFactor[] = features.map((feat) => ({
     name:        feat.name,
-    weight:      feat.maxWeight * feat.normValue,
+    weight:      ceiling > 0 ? (feat.maxWeight * feat.normValue * breachDecay(feat.name)) / ceiling : 0,
     value:       feat.rawValue,
     threshold:   feat.saturation * 0.4,   // 40% of saturation is the concern threshold
     description: feat.description,
   }));
-  // Sort by contribution weight descending
+  // Sort by real (decayed, normalised) contribution descending
   return factors.sort((a, b) => b.weight - a.weight);
 }
 

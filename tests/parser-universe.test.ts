@@ -1736,6 +1736,24 @@ const covered = new Set<string>();
     if (r && String(r.parserUsed) !== "raw" && !String(r.message ?? "").trim())
       nomsg.push(`${n} -> ${r.parserUsed} emitted a blank message`);
   }
+  // Fixing ~850 parsers at source replaced ONE exact expression; variants like
+  // `obj.message || obj.msg || obj.description || obj.alert_type || ""` survived
+  // and four surfaced the moment realistic records were written for parsers the
+  // corpus never exercised. Chasing expressions cannot close a class, so a
+  // post-parse backstop does — assert it holds against shapes designed to defeat
+  // every message expression in the file.
+  const HOSTILE = ['{"a":1}', '{"severity":"high"}', '{"policy":"x","kind":"Pod"}',
+    '{"eventName":"y","processId":1}', '{"alert_type":"z"}', '{"rule_name":"r"}',
+    '{"finding":"f"}', '{"image":"i"}', '[]', '{}'];
+  const blank: string[] = [];
+  for (const l of HOSTILE) {
+    let r: any; try { r = parseLogLine(l); } catch { continue; }
+    if (r && String(r.parserUsed) !== "raw" && !String(r.message ?? "").trim())
+      blank.push(`${r.parserUsed} <- ${l}`);
+  }
+  ok(blank.length === 0,
+    `no message expression in the file can produce a blank claimed row${blank.length ? " — " + blank.join("; ") : ""}`);
+
   ok(nomsg.length === 0,
     `a record with no message/msg/description key summarises itself${nomsg.length ? " — " + nomsg.join("; ") : ""}`);
   if (nomsg.length === 0) console.log("  ✓ records lacking the conventional message keys render their own fields");
@@ -1994,6 +2012,119 @@ const covered = new Set<string>();
   if (bad.length === 0) console.log("  ✓ zeek ssl/dns/http payloads, casb object+recipient, mdm attribution, vault principal");
 }
 
+// ── 3d. Emission-derived self-routing: a parser must claim its own shape ────
+{
+  console.log("\n=== emission-derived records: does each parser claim its own shape? ===");
+  // The corpus can only measure parsers it has a line for, and hand-writing
+  // realistic records found real bugs but scales at ~15 a round against 1,436
+  // unexercised identities. This derives a candidate for EVERY object parser
+  // from the fields it READS — gate and emission together — and asks whether
+  // dispatch routes it back to itself.
+  //
+  // Deriving from the EMISSION is the point. Four fixtures replaced this session
+  // were derived from entry GATES, which supply the minimum to pass the guard —
+  // so they encoded each guard's bug as a contract and failed the moment the
+  // guard was fixed. Emission-derived records supply what the parser expects to
+  // FIND, so a mismatch means a real routing problem, not a tautology.
+  //
+  // It found parseDuo claiming Rapid7, Jamf and KnowBe4 records (its guard let
+  // through any record merely CARRYING an event_type) and parseRSANetWitnessJson
+  // claiming Palo Alto Panorama, Check Point, ntopng and Varonis records (on
+  // `rule_name` + an address, which is every network security product).
+  const srcLines = src.split("\n");
+  const fnStarts: [number, string][] = [];
+  for (let i = 0; i < srcLines.length; i++) {
+    const m = /^function (parse\w+)\(/.exec(srcLines[i]);
+    if (m) fnStarts.push([i, m[1]]);
+  }
+  const idOf = new Map<string, string>();
+  { let cur: string | null = null;
+    for (const l of srcLines) {
+      const m = /^function (parse\w+)\(/.exec(l); if (m) { cur = m[1]; continue; }
+      const p = /parserUsed:\s*"([^"]+)"/.exec(l);
+      if (p && cur && !idOf.has(cur)) idOf.set(cur, p[1]);
+    } }
+  const val = (k: string): any => {
+    const s = k.toLowerCase();
+    if (/(^|_)(ip|addr|address)$|ipaddress|srcip|dstip|clientip/.test(s)) return "203.0.113.9";
+    if (/port$/.test(s)) return 443;
+    if (/(time|date|ts)$|timestamp|_at$/.test(s)) return "2026-08-03T10:00:00Z";
+    if (/id$/.test(s)) return "id-9001";
+    if (/count$|^num|total|bytes$|score$/.test(s)) return 42;
+    if (/severity|level|priority/.test(s)) return "high";
+    if (/user|actor|principal|account|owner|login|email/.test(s)) return "mallory@corp.com";
+    if (/host|device|machine|computer|node|asset|endpoint/.test(s)) return "FIN-WS-014";
+    if (/file|path|object|resource|artifact|image|repo/.test(s)) return "/prod/customers.csv";
+    if (/url|uri|domain|fqdn|site/.test(s)) return "https://evil.test/a";
+    if (/action|verdict|disposition|status|result|outcome|state/.test(s)) return "blocked";
+    if (/proto/.test(s)) return "tcp";
+    return "v-" + k;
+  };
+  let self = 0, other = 0, generic = 0, cands = 0;
+  const examples: string[] = [];
+  for (let i = 0; i < fnStarts.length; i++) {
+    const [start, name] = fnStarts[i];
+    const end = i + 1 < fnStarts.length ? fnStarts[i + 1][0] : srcLines.length;
+    const body = srcLines.slice(start, end).join("\n");
+    if (!body.includes("_parseJsonMemo") && !body.includes("JSON.parse")
+        && !/\(obj: any\)/.test(srcLines[start])) continue;
+    const keys = new Set<string>();
+    for (const m of body.matchAll(/obj\??\.(\w+)|obj\??\["([^"]+)"\]/g)) {
+      const k = m[1] ?? m[2];
+      if (k && k.length > 1 && !/^(?:then|now|map|find|filter|slice|split|toString|length|includes|test)$/.test(k))
+        keys.add(k);
+    }
+    const eq: Record<string, string> = {};
+    for (const m of body.matchAll(/obj\??\.(\w+)\s*!==\s*['"]([^'"]+)['"]/g)) eq[m[1]] = m[2];
+    if (keys.size < 2) continue;
+    const rec: Record<string, any> = {};
+    for (const k of [...keys].slice(0, 24)) rec[k] = eq[k] ?? val(k);
+    Object.assign(rec, eq);
+    cands++;
+    let r: any; try { r = parseLogLine(JSON.stringify(rec)); } catch { continue; }
+    const got = String(r?.parserUsed ?? "");
+    const want = idOf.get(name) ?? name;
+    if (got === want) { self++; continue; }
+    if (got === "json" || got === "raw") { generic++; continue; }
+    other++;
+    if (examples.length < 5) examples.push(`${want} -> ${got}`);
+  }
+  console.log(`  ${cands} candidates: ${self} self, ${other} claimed by another, ${generic} generic`);
+  // A RATCHET, not a target: this may only fall. Today's number is the ceiling.
+  const CEILING = 313;
+  ok(other <= CEILING,
+    `parsers claimed by ANOTHER parser on their own emission shape: ${other} <= ${CEILING}`
+    + (other > CEILING ? " — " + examples.join("; ") : ""));
+  ok(self >= 1319,
+    `parsers that claim their own emission shape: ${self} >= 1319 (may only grow)`);
+  if (other <= CEILING) console.log(`  ✓ self-routing ${self}, cross-claims ${other} (ceiling ${CEILING})`);
+
+  // The two fixed this round, asserted in both directions.
+  const bad: string[] = [];
+  const P = (o: any) => { try { return parseLogLine(JSON.stringify(o)) as any; } catch { return null; } };
+  const foreignDuo = P({ event_type: "asset_authentication", asset_id: "a-1",
+    result: "blocked", user: "mallory@corp.com", ingested_at: "2026-08-03T10:00:00Z" });
+  if (foreignDuo && String(foreignDuo.parserUsed) === "duo")
+    bad.push("a record merely CARRYING an event_type is claimed as Duo");
+  const realDuo = P({ event_type: "authentication", factor: "duo_push", result: "denied",
+    reason: "user_marked_fraud", user: { name: "jsmith@corp.com" },
+    access_device: { ip: "203.0.113.9" }, application: { name: "AWS Console" }, timestamp: 1754216400 });
+  if (!realDuo || String(realDuo.parserUsed) !== "duo")
+    bad.push(`a real Duo auth event no longer reaches duo (${realDuo?.parserUsed})`);
+  const foreignNw = P({ rule_name: "Threat Prevention", src_ip: "203.0.113.9",
+    dst_ip: "10.0.0.5", action: "blocked", severity: "high", device_serial: "PA-1" });
+  if (foreignNw && /netwitness/i.test(String(foreignNw.parserUsed)))
+    bad.push("rule_name + an address is claimed as RSA NetWitness");
+  const realNw = P({ device_class: "Firewall", alert_name: "Suspicious Beacon",
+    session_id: 90011, source_ip: "10.4.2.15", destination_ip: "45.77.12.9",
+    destination_port: 443, action: "blocked", risk_score: 88 });
+  if (!realNw || !/netwitness/i.test(String(realNw.parserUsed)))
+    bad.push(`a real NetWitness record no longer reaches its parser (${realNw?.parserUsed})`);
+  ok(bad.length === 0,
+    `duo and netwitness claim their own records and no one else's${bad.length ? " — " + bad.join("; ") : ""}`);
+  if (bad.length === 0) console.log("  ✓ duo / netwitness correct in both directions");
+}
+
 // ── 1b. Numeric-field fuzz: a bad port value never yields a NaN/out-of-range port ──
 {
   console.log("\n=== numeric-field fuzz: no parser emits a NaN or out-of-range port ===");
@@ -2081,7 +2212,7 @@ const covered = new Set<string>();
 
   // The measured floor. Raising it requires adding corpus lines; lowering it
   // requires deleting this line in review — never silent.
-  const FLOOR = 2400;
+  const FLOOR = 2404;
   ok(exercised.length >= FLOOR,
     `coverage may only grow: ${exercised.length} exercised ≥ floor ${FLOOR} (raise the floor when you add corpus lines)`);
   if (exercised.length >= FLOOR) console.log(`  ✓ ratchet holds (floor ${FLOOR})`);

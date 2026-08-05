@@ -693,3 +693,56 @@ opinion.
   parser that both declines JSON documents and parses JSON internally is dead
   code for its only input shape. The 1,936-parser codemod excluded JSON parsers
   correctly (verified: 0), and it now stays that way in both directions.
+
+### [quality] ~~The empty-message fix was per-expression, so variants survived~~  **[FIXED]**
+
+- The ~850-parser fix routed one exact expression through `_msgOrSummary`.
+  Variants — `obj.message || obj.msg || obj.description || obj.alert_type || ""`,
+  `obj.rule_name || obj.alert_name || obj.message || ""` — were untouched, and
+  **four surfaced the moment realistic records were written** for Authomize,
+  Varonis, Sigstore/cosign and Push Security: each claimed its record and emitted
+  a blank row.
+- **Chasing expressions cannot close a class.** A post-parse backstop now rescues
+  any claimed line with a blank message, whatever expression produced it, and it
+  runs BEFORE the IOC sweep so a rescued message still yields its hashes, URLs
+  and CVEs. Verified against the 2,812-line corpus plus shapes designed to defeat
+  every message expression in the file: **0 blank**. Invariant **#698**.
+
+### [process] ~~A release shipped with three version surfaces and no notes~~  **[FIXED]**
+
+- The 2.790.0 docs step bumped VERSION, package.json and the README version line,
+  then aborted on a **percent sign in the notes body** before writing the banner
+  or the CHANGELOG entry — and its commit message named a different version
+  again. Caught on the post-push check and repaired in a follow-up.
+- New `tools/release-notes.mjs` makes it structurally impossible: notes come from
+  FILES (no format strings, no interpolation — a body containing `%`, backticks
+  or `${}` is just bytes), and every file is validated and rendered in memory
+  before any of them is written, so a failure leaves the tree untouched.
+
+### [instrument] ~~The coverage instrument did not scale — now it does~~  **[FIXED]**
+
+- Hand-writing realistic records found a live defect every round, but at ~15 a
+  round against **1,436 unexercised identities** it would take ~95 rounds.
+- **New: emission-derived synthesis.** For every object parser, build a candidate
+  from the fields it READS — gate and emission together — and ask whether dispatch
+  routes it back to itself. Deriving from the EMISSION is the whole point: the
+  five fixtures replaced this session were derived from entry GATES, which supply
+  the minimum to pass the guard, so they encoded each guard's bug as a contract
+  and failed the moment the guard was fixed.
+- **First run, 1,916 candidates:** 1,303 routed to themselves, **330 were claimed
+  by a different parser**, 283 fell to generic. It also independently validated
+  both backstops shipped earlier — **0 blank messages, 0 illegal levels** across
+  all 1,916.
+- **Two live over-broad gates found and fixed:** `parseDuo`'s guard used
+  `obj.event_type === undefined` as an escape, so ANY record merely carrying an
+  event_type passed it — Rapid7 InsightIDR, Jamf and KnowBe4 records were all
+  emitted as `"Duo blocked:  via "` with every Duo field empty. And
+  `parseRSANetWitnessJson` accepted `rule_name` plus an address, which is every
+  network security product — it claimed Palo Alto Panorama, Check Point Infinity,
+  ntopng and Varonis records. After both: 313 cross-claims, 1,319 self-routing.
+- **Now a ratchet** in `parser-universe` block 3d, and reproducible outside the
+  test run via `tools/synth-emission-records.mjs`. Invariant **#699**.
+- Caveat recorded: a synthesised record carries up to 24 keys, so some
+  cross-claims are artifacts of the record looking like several products at once
+  (the Kubernetes cluster of claims is this). The ratchet measures a trend, and
+  each individual claim still needs a realistic record to confirm.

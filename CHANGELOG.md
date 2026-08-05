@@ -3,6 +3,140 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.800.0] - 2026-08-05
+
+### The breach "Top Driving Factors" panel ranked by a number the model doesn't use
+
+The breach-likelihood score (`applyTimeDecay`) weights every feature by a freshness **decay** — ×3 for last-1h signals (IOC match rate, escalation rate), ×1.5 for 1–4h (critical offenses, C2, lateral movement), ×0.7 for 4–24h (dwell time, kill-chain) — and normalises by the ceiling. But `buildDrivingFactors`, which produces the per-factor "contribution" the **SOC Command Center** ranks and prints, computed `weight = maxWeight × normValue` — **omitting the decay and the ceiling**.
+
+So the panel ranked factors by a pre-decay product and the top-3 an on-call analyst reads was wrong in both order and magnitude. Worked example (IOC & escalation fully saturated and fresh, 3 critical offenses, high dwell): the panel showed **Attacker dwell time as the #1 driver (15%)** and dropped escalation off the list entirely — when the model was actually driven by **IOC match rate (33%) and escalation rate (23%)**, the ×3 fresh signals, with dwell time last. The remediation guidance was inverted, and every displayed `w:…%` was a fraction the model never computed.
+
+- `buildDrivingFactors` now weights each factor by the **same decay and the same ceiling** as the score: `weight = (maxWeight × normValue × decay) / ceiling` — a true 0–1 fractional contribution whose values sum to the pre-sigmoid score. The decay map is hoisted to one module-level constant (`BREACH_DECAY_MAP` + `breachDecay`) shared by both functions so they can never drift.
+- Fixed a companion display bug in the panel: the contribution bar's width used the factor's **raw** value (`f.value × 100`), so any count-based factor (e.g. 3 offenses → 300%) pegged the bar full and told the analyst nothing. It now scales by the factor's contribution relative to the leading one, matching the corrected `w:%` label and the sorted order.
+
+Verified numerically: with the documented inputs the top-3 flips from `dwell(15%), IOC(10%), critical(10%)` to `IOC(33%), escalation(23%), critical(16%)`.
+
+Gate invariant **#25e** extended; gate **2174/0**; tsc clean; smoke **13708/0**.
+
+## [2.799.0] - 2026-08-05
+
+Fleet-health audit. An agent that was enrolled and never started was invisible to the watcher whose whole job is spotting a silent agent.
+
+### Fixed
+
+- **An agent that has NEVER heartbeated was permanently skipped by the fleet-health sweep** (`server/agentHealth.ts`). `computeDesiredStatus` returned `"unknown"` whenever `lastHeartbeatAt` was null, and the sweep does `if (desired === "unknown") continue`. But that column is null until the *first* heartbeat ever arrives — so an agent whose installer never completed, whose service never started, or whose egress is blocked returned `"unknown"` forever. It never went stale, never alerted, and the fleet view kept listing it as an active agent. Measured against the real sweep with four active agents: the genuinely-stale one alerted, while a **domain-controller agent enrolled 30 days earlier with no heartbeat ever** produced nothing. Fixed by clocking a null `lastHeartbeatAt` from `createdAt` — past a grace window it becomes `never_reported`, inside it stays `unknown` so a slow rollout does not page. The original rationale (rows predating the SLA column) still holds: a legacy row *was* reporting and heartbeats again within one interval, whereas a failed install is old and has never reported at all.
+- **A never-reported agent gets its own alert, not the outage one** (`server/agentHealth.ts`). "The agent stopped" and "the agent never started" have different remedies — one is an incident, the other is an onboarding failure whose fix is the installer, the service, or a firewall rule. The new alert says so, and states the consequence plainly: the endpoint is entirely unmonitored while the fleet view calls it active.
+- **Recovery and auto-quarantine follow the new state** (`server/agentHealth.ts`). A recovery alert now fires when a never-reported agent finally checks in, and auto-quarantine is skipped for an agent that has never been reachable — enqueuing `isolate_host` for a host that has never executed a command is not containment.
+
+This is the same shape as the log-source blind spot fixed in 2.780.0: a monitor keyed on *last activity* cannot see something that was never active. The regression gate now pins both fallbacks together so the pattern cannot regrow in either place.
+
+### Tests
+
+- `tests/agent-never-reported.test.ts` (new, 31 assertions) drives the real `sweepAgentHealth` over a five-agent fleet — never-started, genuinely stale, freshly enrolled, healthy, and revoked — asserting which alerts fire, that no extras do, that a second sweep raises no duplicate (the transition debounce holds for the new state), and that recovery fires when the install is finally fixed. Also covers the grace-window boundary and degenerate rows (missing/unparseable enrolment timestamps must yield no opinion, never a false alert). Reverting the behaviour fails 13 assertions, 9 of them behavioural.
+- Registered in `.github/workflows/ci.yml` — the regression gate's own "every `tests/agent-*.test.ts` must be in CI" assertion caught the omission before it shipped.
+- Security-regression gate grown to **2,187 assertions, 0 failures** (entry 715).
+
+## [2.798.0] - 2026-08-05
+
+### A test record for every parser, derived from what it reads
+
+Hand-writing realistic records has found a live defect **every round** — but at ~15 a round against **1,436 unexercised identities** it would take ~95 rounds. This scales it.
+
+For every object parser, build a candidate from the fields it **reads** — gate and emission together — and ask whether dispatch routes it back to itself.
+
+**Deriving from the emission is the whole point.** Five fixtures replaced during this session were derived from entry *gates*, which supply the minimum to pass the guard: they encoded each guard's bug as a contract and failed the moment the guard was fixed. A record built from what a parser expects to *find* exercises the real field extraction, so a mismatch is a routing problem rather than a tautology.
+
+**First run, 1,916 candidates:**
+
+```
+routed to ITSELF          1303
+routed to ANOTHER parser   330   <- shadowing / over-broad gate
+fell through to generic    283
+blank message                0
+illegal level                0
+```
+
+The last two lines independently validate the two backstops shipped earlier this session, across 1,916 records none of which were written for them.
+
+**Two live over-broad gates found and fixed.**
+
+`parseDuo` used `obj.event_type === undefined` as a guard escape — so **any** record merely *carrying* an event_type passed it, and the second guard only needed `result`/`factor`, both universal. Rapid7 InsightIDR, Jamf and KnowBe4 records were all claimed as Duo and emitted as `"Duo blocked:  via "` with every Duo field empty. Duo's own event_type vocabulary is closed, so membership is now required rather than presence.
+
+`parseRSANetWitnessJson` accepted `alert_name`/`rule_name` plus an address — every network security product on the market. It claimed Palo Alto Panorama, Check Point Infinity, ntopng and Varonis records, rendering each as `NetWitness action=… src=… alert="…"`. RSA's own `device_class` meta key, or an alert name alongside a NetWitness marker, is now required.
+
+After both: **313 cross-claims, 1,319 self-routing.** Both are asserted in both directions — the foreign record that must not be claimed, and the vendor's own that must still land.
+
+The sweep is now a **ratchet** in parser-universe block **3d** (cross-claims may only fall, self-routing may only grow) and reproducible outside the test run via `tools/synth-emission-records.mjs`.
+
+**A caveat, recorded rather than hidden:** a synthesised record carries up to 24 keys, so some cross-claims are artifacts of the record looking like several products at once — the cluster of Kubernetes claims is exactly this. The ratchet measures a *trend*; each individual claim still needs a realistic record to confirm, which is how both fixes above were confirmed.
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **2,181 passed / 0 failed** (merged tree) · parser-universe 42/42 · parser-corpus **2,812/0** · parser-completeness 195/195 · health, affinity, microsoft-parsers, redos, count-consistency green. Source invariant **#700**. Also replaces the fifth guard-derived synthetic fixture with a real record.
+
+## [2.797.0] - 2026-08-05
+
+### A suspended SSO user could keep an open live feed — the WebSocket connect fix reached only the native branch
+
+`authenticateFromSession` (the `/ws` handshake) has two branches: native username/password (session carries `nativeUserId`) and OIDC/SAML SSO (session carries `user.id` + `user.tenantId`). The native branch was hardened earlier to **re-derive the user from the DB at connect** — reject a deactivated (`isActive === false`) account and take the tenant from the DB row, not the login-frozen session. The **OIDC/SSO branch in the same function never got that fix**: it trusted `sessionData.user.id` / `sessionData.user.tenantId` verbatim and never called `getUser`.
+
+Concrete gap: during an incident you deactivate (or re-tenant) a compromised SSO user. Their HTTP requests 401 immediately — `isAuthenticated` re-stamps from the DB every request. But an already-open `/ws` socket kept streaming their tenant's live security feed (alerts, offenses, threats, UEBA anomalies) until the periodic `revalidateSession` sweep caught it (~5 minutes). By the codebase's own stated standard — the native branch's fix comment calls the WS path "the lone auth entrypoint that never re-checked isActive" — this was a live oversight on the branch the fix was never applied to.
+
+The OIDC/SSO connect path now re-derives active-status and tenant from the DB exactly as the native branch and `revalidateSession` do: `getUser(userId)` → terminate on missing or `isActive === false` → tenant from `dbUser.tenantId || DEFAULT_TENANT_ID`. Stale-privilege exposure at connect drops from "up to one ~5-min revalidation window" to zero. Verified live: native WS auth still authenticates cleanly (the native branch is untouched); the OIDC branch is a faithful mirror of it.
+
+Gate invariant **#117** extended; gate **2154/0**; tsc clean; smoke **13708/0**.
+
+## [2.796.0] - 2026-08-05
+
+MITRE coverage audit. The compliance CSV said "Covered: Yes" for techniques whose data source was completely dark.
+
+### Fixed
+
+- **A technique counted as covered because a rule was *mapped* to it, with no check that any telemetry feeding that rule was arriving** (`server/mitreCoverageRoutes.ts`). Both `/api/mitre-coverage` and its CSV export decided coverage with `const covered = s.ruleCount > 0 || s.alertCount > 0;`. `detectionCoverage.computeDataSourceCoverage` already draws exactly that distinction — COVERED / BLIND / GAP / UNMONITORED — and even publishes `naiveCoveragePercent` and `overstatementPoints`; its own comment calls the naive figure *"the size of the lie the classic heatmap tells this tenant"*. That honest verdict simply was not wired to the heatmap or to the artefact an auditor exports. Measured on a tenant with three **enabled** rules and **zero** logs: the CSV reported `Covered: Yes` for T1003, T1486 and T1059 while the data-source report called all three **BLIND** with `realCoveragePercent: 0`. Two coverage exports, two answers for the same techniques, and the one labelled with a bare Yes/No was the flattering one. Fixed with one exported `isTechniqueCovered()` shared by all three surfaces: a **fired alert** still counts as coverage whatever the current inventory says, but a mapped rule counts only when its data source is genuinely arriving.
+- **The compliance CSV now carries the verdict, not a bare Yes** (`server/mitreCoverageRoutes.ts`). Added `Status` and `Missing Data Sources` columns so an auditor can check the claim instead of taking it. When the telemetry inventory cannot be read at all, the naive figure is still returned but explicitly flagged — `telemetryVerified: false`, a `warning` string, and `Status: UNVERIFIED` on every row — rather than being presented as a verified claim.
+- **The gap list hid the cheapest gaps to close** (`server/mitreCoverageRoutes.ts`). `/api/mitre-coverage/gaps` used the same naive test, so a BLIND technique never appeared. Those are the most actionable gaps of all — content already exists and only the data source is missing — so they now appear with `blind: true` and a remediation that says *onboard telemetry*, naming the missing sources, instead of recommending a rule the tenant already has.
+
+**Positive control.** After ingesting the process telemetry those rules need, all three techniques return to `Covered: Yes / COVERED`. The change only ever removes an **unearned** green; it never manufactures a red.
+
+### Also
+
+- `tests/api-coverage.test.ts` fails one assertion in this dev environment — `/api/admin/audit/verify` returns 500 because `audit_checkpoints` does not exist. Confirmed pre-existing and unrelated (reproduces with this change stashed). Traced to an **unmigrated local database** — the table is created by a migration — so it is an environment artifact here, not a code defect, and is left alone rather than "fixed" on a false premise.
+
+### Tests
+
+- `tests/mitre-coverage-telemetry-verified.test.ts` (new, 40 assertions) seeds enabled rules with no telemetry, drives the **real** `isTechniqueCovered()` (not a reimplementation), asserts the heatmap and the data-source report now give the same verdict, and carries the positive control above. Reverting the behaviour fails 5 assertions, 3 of them behavioural.
+- Security-regression gate grown to **2,171 assertions, 0 failures** (entry 710).
+
+## [2.794.0] - 2026-08-05
+
+### The empty-message fix was per-expression, so variants survived
+
+The ~850-parser fix shipped earlier routed **one exact expression** through `_msgOrSummary`. Variants survived untouched:
+
+```
+obj.message || obj.msg || obj.description || obj.alert_type || ""
+obj.rule_name || obj.alert_name || obj.message || ""
+```
+
+Four of them surfaced the moment realistic records were written for parsers the corpus never exercised — **Authomize**, **Varonis**, **Sigstore/cosign** and **Push Security** each claimed their record and emitted a blank row.
+
+A blank claimed row is one nobody can read, search or match a rule against — and it is worse than that: the post-parse IOC sweep scans `message`, so it finds nothing to scan and the hashes, URLs and CVEs present in the record **never surface as indicators at all**.
+
+**Chasing expressions cannot close a class.** A post-parse backstop now rescues any claimed line whose message is blank, whatever expression produced it — preferring a rendered summary of the record's own fields, falling back to the raw line — and it runs *before* the IOC sweep so a rescued message is still swept. Verified against the 2,812-line corpus plus shapes built specifically to defeat every message expression in the file: **0 blank**. Throughput unchanged; the backstop only runs on the empty case.
+
+Four of the rescued records are now corpus fixtures, taking coverage to **2,404 of 3,840 (62.6%)**, floor raised.
+
+### A release shipped with three version surfaces and no notes
+
+The 2.790.0 docs step bumped `VERSION`, `package.json` and the README version line, then **aborted on a percent sign in the notes body** before writing the banner or the CHANGELOG entry — leaving three surfaces claiming a version with no notes behind it, and a commit message naming a different version again. Caught on the post-push check and repaired in a follow-up.
+
+New **`tools/release-notes.mjs`** makes that structurally impossible. Two rules, both enforced:
+
+1. **Notes come from files.** No format strings, no interpolation, no escaping — a body containing `%`, backticks or `${}` is just bytes.
+2. **Every file is validated and rendered in memory first**, and written only once all of them are ready. A failure leaves the tree untouched.
+
+It also refuses to run if the banner does not mention the version being released, if a version surface does not contain exactly one occurrence of the current version, or if the CHANGELOG already has that entry.
+
+**Verified:** `tsc --noEmit` clean · security-regression gate **2,157 passed / 0 failed** · parser-universe 39/39 · parser-corpus **2,812/0** · parser-completeness 195/195 · health, affinity, microsoft-parsers, redos, count-consistency green. Source invariant **#698**; new corpus fixture set `security_gap_batch5.json`. This release was cut with the new tool.
+
 ## [2.793.0] - 2026-08-04
 
 Threat-intel matching audit. A feed of malware hashes imported cleanly, displayed as live coverage, and could never fire.

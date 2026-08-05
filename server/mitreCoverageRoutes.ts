@@ -6,6 +6,7 @@ import { enforceTenantIsolation } from "./security";
 import { CacheService } from "./cacheService";
 import { createChildLogger } from "./logger";
 import type { Express, Request, Response } from "express";
+import { computeDataSourceCoverage, type CoverageStatus } from "./detectionCoverage";
 
 const mitreLog = createChildLogger("mitre-coverage");
 
@@ -427,6 +428,90 @@ interface TechniqueStats {
   lastDetected: string | null;
 }
 
+
+/**
+ * "A rule is mapped to this technique" is NOT coverage.
+ *
+ * This heatmap — and the CSV an auditor exports from it — called a technique
+ * COVERED whenever `ruleCount > 0`, with no check that any telemetry feeding
+ * that rule is actually arriving. `detectionCoverage.computeDataSourceCoverage`
+ * already makes the distinction the whole module was written for, and even
+ * publishes `naiveCoveragePercent` / `overstatementPoints` — its own comment
+ * calls the naive number "the size of the lie the classic heatmap tells this
+ * tenant". That honest verdict simply was not wired to the heatmap.
+ *
+ * Measured on a tenant with three ENABLED rules and ZERO logs:
+ *
+ *   /api/mitre-coverage/export   T1003 / T1486 / T1059  ->  "Covered: Yes"
+ *   /api/detection-coverage      T1003 / T1486 / T1059  ->  BLIND, realCoveragePercent 0
+ *
+ * Best-status-wins when a MITRE_FRAMEWORK cell (a base technique) maps to several
+ * sub-techniques in the grid: if any sub-technique is genuinely COVERED the base
+ * cell is not downgraded. Deliberately the generous direction — this change must
+ * only ever REMOVE an unearned green, never manufacture a red.
+ */
+const STATUS_RANK: Record<CoverageStatus, number> = { COVERED: 3, BLIND: 2, GAP: 1, UNMONITORED: 0 };
+
+export interface TelemetryVerdict {
+  statusById: Map<string, CoverageStatus>;
+  missingById: Map<string, string[]>;
+  verified: boolean;
+  warning?: string;
+}
+
+/**
+ * The ONE coverage decision, shared by the heatmap, the gap list and the CSV.
+ *
+ * Inlined three times before, it drifted from the telemetry-aware module and gave
+ * auditors a bare "Covered: Yes" for techniques whose data source was dark.
+ *
+ *   - An alert that actually FIRED is proof of detection, whatever the current
+ *     inventory says, so it always counts.
+ *   - Otherwise a mapped rule only counts when its data source is genuinely
+ *     arriving (status COVERED).
+ *   - If telemetry could not be verified at all we fall back to the old naive
+ *     answer rather than inventing a red — but the caller marks it UNVERIFIED.
+ */
+export function isTechniqueCovered(
+  stat: { ruleCount: number; alertCount: number },
+  verdict: TelemetryVerdict,
+  techniqueId: string,
+): boolean {
+  if (stat.alertCount > 0) return true;
+  const naive = stat.ruleCount > 0 || stat.alertCount > 0;
+  return verdict.verified ? verdict.statusById.get(techniqueId) === "COVERED" : naive;
+}
+
+export async function getTelemetryVerdict(tenantId: string): Promise<TelemetryVerdict> {
+  const statusById = new Map<string, CoverageStatus>();
+  const missingById = new Map<string, string[]>();
+  try {
+    const report = await computeDataSourceCoverage(tenantId);
+    for (const t of report.techniques) {
+      const base = t.id.replace(/^(T\d{4}).*$/, "$1");
+      for (const key of new Set([t.id, base])) {
+        const prev = statusById.get(key);
+        if (!prev || STATUS_RANK[t.status] > STATUS_RANK[prev]) {
+          statusById.set(key, t.status);
+          missingById.set(key, t.missingDataSources ?? []);
+        }
+      }
+    }
+    return { statusById, missingById, verified: true };
+  } catch (err: any) {
+    // The telemetry inventory is unreadable (computeDataSourceCoverage throws
+    // TELEMETRY_UNAVAILABLE rather than inventing an empty one). Fall back to the
+    // rule-based count — but SAY SO. Presenting the naive number as a verified
+    // coverage claim is the defect this function exists to fix; presenting it
+    // labelled is honest.
+    mitreLog.warn(`telemetry verdict unavailable for tenant ${tenantId}: ${err?.message ?? String(err)}`);
+    return {
+      statusById, missingById, verified: false,
+      warning: "Telemetry could not be verified, so these figures count any mapped rule as coverage and may overstate it.",
+    };
+  }
+}
+
 export async function computeCoverage(tenantId: string): Promise<Map<string, TechniqueStats>> {
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
   const stats = new Map<string, TechniqueStats>();
@@ -526,9 +611,12 @@ export function registerMitreCoverageRoutes(app: Express): void {
       }
 
       const stats = await computeCoverage(tenantId);
+      const verdict = await getTelemetryVerdict(tenantId);
 
       let totalTechniques = 0;
       let coveredTechniques = 0;
+      let blindTechniques = 0;
+      let naiveCovered = 0;
       const criticalGaps: string[] = [];
       const strongCoverage: string[] = [];
 
@@ -543,12 +631,19 @@ export function registerMitreCoverageRoutes(app: Express): void {
         name: tactic.name,
         techniques: tactic.techniques.map((technique) => {
           const s = stats.get(technique.id) ?? { alertCount: 0, ruleCount: 0, lastDetected: null };
-          const covered = s.ruleCount > 0 || s.alertCount > 0;
+          // What the old, data-source-blind heatmap claimed. Kept so the
+          // overstatement is visible rather than silently rewritten.
+          const naive = s.ruleCount > 0 || s.alertCount > 0;
+          const status = verdict.statusById.get(technique.id);
+          const covered = isTechniqueCovered(s, verdict, technique.id);
+          const blind = verdict.verified && s.alertCount === 0 && status === "BLIND";
 
           if (!seenTechniques.has(technique.id)) {
             seenTechniques.add(technique.id);
             totalTechniques++;
             if (covered) coveredTechniques++;
+            if (naive) naiveCovered++;
+            if (blind) blindTechniques++;
 
             // Identify critical gaps — high-KEV-priority uncovered
             const kevPriority = CISA_KEV_PRIORITY[technique.id] ?? 0;
@@ -560,6 +655,9 @@ export function registerMitreCoverageRoutes(app: Express): void {
             id: technique.id,
             name: technique.name,
             covered,
+            blind,
+            status: verdict.verified ? (status ?? "UNMONITORED") : null,
+            missingDataSources: verdict.missingById.get(technique.id) ?? [],
             alertCount: s.alertCount,
             ruleCount: s.ruleCount,
             lastDetected: s.lastDetected,
@@ -571,12 +669,25 @@ export function registerMitreCoverageRoutes(app: Express): void {
         ? Math.round((coveredTechniques / totalTechniques) * 100)
         : 0;
 
+      const naiveCoveragePercent = totalTechniques > 0
+        ? Math.round((naiveCovered / totalTechniques) * 100)
+        : 0;
+
       const payload = {
         tactics,
         summary: {
           totalTechniques,
           coveredTechniques,
           coveragePercent,
+          // A rule mapped to a technique whose data source is dark cannot detect
+          // anything. Surfacing both numbers — and the gap between them — is the
+          // point: it is the difference between what this heatmap used to claim
+          // and what the telemetry actually supports.
+          blindTechniques,
+          naiveCoveragePercent,
+          overstatementPoints: Math.max(0, naiveCoveragePercent - coveragePercent),
+          telemetryVerified: verdict.verified,
+          ...(verdict.warning ? { warning: verdict.warning } : {}),
           criticalGaps: criticalGaps.slice(0, 20),
           strongCoverage: strongCoverage.slice(0, 20),
         },
@@ -605,6 +716,11 @@ export function registerMitreCoverageRoutes(app: Express): void {
       }
 
       const stats = await computeCoverage(tenantId);
+      // The gap list drives "what should we build next". Counting a BLIND
+      // technique as covered hid the most actionable gaps of all — the ones where
+      // content already exists and only the data source is missing, which is
+      // cheaper to close than writing a rule from scratch.
+      const verdict = await getTelemetryVerdict(tenantId);
 
       interface Gap {
         id: string;
@@ -612,6 +728,7 @@ export function registerMitreCoverageRoutes(app: Express): void {
         tacticId: string;
         tacticName: string;
         kevPriority: number;
+        blind: boolean;
         recommendedRuleType: string;
       }
 
@@ -619,16 +736,26 @@ export function registerMitreCoverageRoutes(app: Express): void {
       for (const tactic of MITRE_FRAMEWORK) {
         for (const technique of tactic.techniques) {
           const s = stats.get(technique.id) ?? { alertCount: 0, ruleCount: 0, lastDetected: null };
-          const covered = s.ruleCount > 0 || s.alertCount > 0;
+          const status = verdict.statusById.get(technique.id);
+          const covered = isTechniqueCovered(s, verdict, technique.id);
           if (!covered) {
             const kevPriority = CISA_KEV_PRIORITY[technique.id] ?? 0;
-            const recommendedRuleType = getRecommendedRuleType(technique.id);
+            // A BLIND technique needs a data source, not another rule — saying
+            // "write a pattern-match rule" for content that already exists is the
+            // wrong remediation.
+            const blind = verdict.verified && status === "BLIND";
+            const recommendedRuleType = blind
+              ? `Onboard telemetry — rule exists but its data source is not ingesting${
+                  (verdict.missingById.get(technique.id) ?? []).length
+                    ? ` (missing: ${(verdict.missingById.get(technique.id) ?? []).join(", ")})` : ""}`
+              : getRecommendedRuleType(technique.id);
             gaps.push({
               id: technique.id,
               name: technique.name,
               tacticId: tactic.id,
               tacticName: tactic.name,
               kevPriority,
+              blind,
               recommendedRuleType,
             });
           }
@@ -654,15 +781,26 @@ export function registerMitreCoverageRoutes(app: Express): void {
       const tenantId: string = (req as any).tenantId;
       if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
       const stats = await computeCoverage(tenantId);
+      // This CSV is the artefact an auditor reads. "Covered,Yes" for a technique
+      // whose data source is dark is the exact claim this round was opened to
+      // remove — a Status column plus the missing sources makes the verdict
+      // checkable instead of a bare Yes.
+      const verdict = await getTelemetryVerdict(tenantId);
 
-      const rows: string[] = [
-        "Tactic ID,Tactic Name,Technique ID,Technique Name,Covered,Alert Count (30d),Rule Count,Last Detected,CISA KEV Priority",
-      ];
+      const rows: string[] = [];
+      if (!verdict.verified) {
+        rows.push(`"# ${verdict.warning}"`);
+      }
+      rows.push(
+        "Tactic ID,Tactic Name,Technique ID,Technique Name,Covered,Status,Missing Data Sources,Alert Count (30d),Rule Count,Last Detected,CISA KEV Priority",
+      );
 
       for (const tactic of MITRE_FRAMEWORK) {
         for (const technique of tactic.techniques) {
           const s = stats.get(technique.id) ?? { alertCount: 0, ruleCount: 0, lastDetected: null };
-          const covered = s.ruleCount > 0 || s.alertCount > 0;
+          const status = verdict.statusById.get(technique.id);
+          const covered = isTechniqueCovered(s, verdict, technique.id);
+          const missing = (verdict.missingById.get(technique.id) ?? []).join("; ");
           const kev = CISA_KEV_PRIORITY[technique.id] ?? 0;
           rows.push(
             [
@@ -671,6 +809,8 @@ export function registerMitreCoverageRoutes(app: Express): void {
               technique.id,
               `"${technique.name}"`,
               covered ? "Yes" : "No",
+              verdict.verified ? (status ?? "UNMONITORED") : "UNVERIFIED",
+              `"${missing}"`,
               s.alertCount,
               s.ruleCount,
               s.lastDetected ?? "",
