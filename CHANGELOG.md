@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.791.0] - 2026-08-04
+
+### IP reputation manufactured a "suspicious" verdict from a hardcoded prefix list
+
+`ipReputationEngine` carried a `KNOWN_BAD_RANGES` list — `'185.220.'`, `'45.142.'` — and added **+40** to an address's reputation score whenever its text representation merely *started with* one of them. With no other signal present that is the entire score, so `overallScore` was 40 and the address was classified **`suspicious`** and returned to analysts through `GET /api/reputation/ip/:ip`, `POST /api/reputation/ips`, and `batchIpReputation` alert enrichment. The list was unsourced, undated, never refreshed, used a string `startsWith` rather than a CIDR test (so it also caught addresses outside the intended allocations), and the code itself admitted the entries were "examples".
+
+This is the **identical fabrication the sibling `iocEnrichmentService.ts` already deleted** (its `SUSPICIOUS_PREFIXES` removal, which named this file its "hardened sibling") — but the hardening was never actually applied here. Removed the list and its scoring block, mirroring the sibling exactly. A reputation verdict is what an analyst pivots and blocks on; it must come from a real signal — the tenant's own IOC database, its own alert/offense history, or disclosed geo risk — not from a comment. Tor exit nodes remain a legitimate indicator; the honest way to use them is to ingest the published exit-node list as real threat intel.
+
+Verified live against a production build: `185.220.101.5` and `45.142.99.9` now return `overallScore:0, classification:"unknown", sources:[]` instead of the fabricated `40 / "suspicious"`. The disclosed, confidence-0.5 geo-risk heuristic (the only remaining heuristic signal) is unchanged.
+
+Gate invariant **#707**; gate **2113/0**; tsc clean; smoke **13764/0**.
+
 ## [2.790.0] - 2026-08-03
 
 ### Endpoint and asset vocabulary attributed one vendor's record to another

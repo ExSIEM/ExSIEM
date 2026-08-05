@@ -61,13 +61,21 @@ export interface InternalActivity {
   offenseCount: number;
 }
 
-// IP ranges for known malicious/suspicious networks (partial list — high-confidence)
-const KNOWN_BAD_RANGES = [
-  // Tor exit nodes indicator patterns
-  // These are examples — real implementation would use a feed
-  '185.220.',  // Known Tor/VPN ranges
-  '45.142.',   // Known spammer/attacker ranges
-];
+// REMOVED: a hardcoded KNOWN_BAD_RANGES list ('185.220.', '45.142.') that added
+// +40 to the reputation score — enough, on its own, to classify an address
+// 'suspicious' (overallScore 40) and return that verdict to analysts via
+// GET /api/reputation/ip/:ip and through batchIpReputation alert enrichment.
+//
+// This is the identical fabrication the sibling iocEnrichmentService.ts already
+// deleted (see its SUSPICIOUS_PREFIXES removal note): nothing sourced or dated
+// those prefixes, nothing kept them current, and a /8-style string prefix match
+// (ip.startsWith) is not a CIDR test — it also catches addresses outside the
+// intended allocations. A 'suspicious' verdict is what an analyst pivots and
+// blocks on; this one was manufactured from a comment that even said "examples".
+// The genuine signals in this file remain: the tenant's own IOC DB, its own
+// alert/offense history, and disclosed geo risk. Tor exit nodes are a legitimate
+// indicator — the honest way to use them is to ingest the published exit-node
+// list as real threat intel, not to hardcode a partial prefix guess.
 
 const GEO_HIGH_RISK_COUNTRIES = new Set(['KP', 'IR', 'RU', 'CN', 'SY', 'CU']); // Simplified — for scoring only
 
@@ -211,12 +219,9 @@ export async function getIpReputation(ip: string, tenantId: string): Promise<IpR
     let heuristicScore = 0;
     const heuristicCategories: string[] = [];
 
-    if (KNOWN_BAD_RANGES.some(r => ip.startsWith(r))) {
-      heuristicScore += 40;
-      heuristicCategories.push('suspicious-range');
-    }
-
-    // Geo risk scoring
+    // Geo risk scoring (a disclosed, confidence-0.5 geopolitical heuristic — NOT
+    // fabricated intel like the removed prefix list). This is the only remaining
+    // heuristic signal; the prefix guess that used to sit here is gone.
     const geo = await fetchGeoIp(ip);
     if (geo && GEO_HIGH_RISK_COUNTRIES.has(geo.countryCode)) {
       heuristicScore += 15;

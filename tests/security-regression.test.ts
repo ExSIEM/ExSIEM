@@ -1052,6 +1052,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "iocEnrichmentService.ts: indicator must be control-char-stripped (log-forging via CR/LF in a URL IOC)");
 }
 
+// ── 707. IP reputation must not fabricate a verdict from a hardcoded prefix list ─
+{
+  // iocEnrichmentService already deleted its SUSPICIOUS_PREFIXES list (an unsourced
+  // '185.220.'/'45.142.' string-startsWith match that manufactured a malicious
+  // verdict). ipReputationEngine carried the identical KNOWN_BAD_RANGES list, adding
+  // +40 — enough on its own to return 'suspicious' to analysts. It must be gone: a
+  // reputation verdict is what an analyst pivots and blocks on.
+  const ipr = stripComments(read("server/ipReputationEngine.ts"));
+  ok(!/KNOWN_BAD_RANGES\s*=/.test(ipr) && !/'185\.220\.'/.test(ipr),
+    "ipReputationEngine: no hardcoded KNOWN_BAD_RANGES prefix list manufacturing a reputation score");
+  ok(!/heuristicCategories\.push\('suspicious-range'\)/.test(ipr),
+    "…and nothing stamps a 'suspicious-range' verdict from a string-prefix guess");
+}
+
 // ── 61. Active-response name arg must reject a leading dash (flag injection) ────
 {
   const ar = stripComments(read("server/activeResponse.ts"));
