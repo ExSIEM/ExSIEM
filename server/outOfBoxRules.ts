@@ -1015,7 +1015,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "A sensor that inspects file content observed an executable binary (PE/ELF/Mach-O) crossing the network. Benign for software distribution; the alert exists to surface the filename and hashes for IOC matching.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)mime=application/(x-dosexec|x-msdownload|vnd\\.microsoft\\.portable-executable|x-executable|x-elf|x-sharedlib|x-mach-binary|x-ms-shortcut)" },
+      // Two spellings of the same evidence. Zeek files.log reports the MIME
+      // type it identified; Suricata's fileinfo records report libmagic's
+      // description ('PE32 executable (GUI) Intel 80386'). Both are
+      // content-identification output from a sensor that inspected the bytes —
+      // neither can be produced by a log merely NAMING a .exe.
+      { field: "message", operator: "regex", value: "(?i)(mime=application/(x-dosexec|x-msdownload|vnd\\.microsoft\\.portable-executable|x-executable|x-elf|x-sharedlib|x-mach-binary|x-ms-shortcut)|magic=\"(PE32|MS-DOS executable|ELF (32|64)-bit|Mach-O))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1024,6 +1029,37 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "Executable Binary Transferred Over the Network",
     mitreTactics: ["TA0011"],
     mitreTechniqueIds: ["T1105"],
+  },
+  {
+    // "EDR High-Confidence Malware Detection" gates on `source` matching a
+    // hard-coded vendor list (CrowdStrike|SentinelOne|Carbon Black|Defender
+    // ATP|Cortex XDR). Running the parser corpus through the live engine showed
+    // what that costs: a Cylance quarantine of crack.exe and an Elastic
+    // Endpoint malware PREVENTION alert — both fully parsed, both carrying a
+    // SHA256 — matched no rule at all, because their vendor is not on the list.
+    // A vendor allowlist is a maintenance treadmill that fails silently, and
+    // "silently" is the problem: nobody notices the rule that stopped covering
+    // a product.
+    //
+    // This one reads the platform's OWN normalization instead: `category`
+    // (which the parsers set to malware/ransomware/edr) AND `action` (which
+    // normalizeAction folds to the canonical block/quarantine buckets). It
+    // fires when any security product reports that it stopped malware, whoever
+    // makes it — including vendors added after this rule was written.
+    name: "Endpoint Security Product Blocked Malware",
+    description: "A security product reported that it blocked or quarantined malware, read from the normalized category and verdict rather than a vendor allowlist — so it covers EDR vendors the library has no specific rule for.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^(malware|ransomware|edr|endpoint-security)$" },
+      { field: "action", operator: "regex", value: "(?i)^(block|quarantine)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Malware",
+    alertTitle: "Endpoint Security Product Blocked Malware",
+    mitreTactics: ["TA0002"],
+    mitreTechniqueIds: ["T1204"],
   },
 
   // ── Identity & Privilege ────────────────────────────────────────────────

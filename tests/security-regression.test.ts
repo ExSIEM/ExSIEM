@@ -11882,6 +11882,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const lm = read("client/src/pages/log-management.tsx");
   ok(/notComputed\?\.includes\("averageResponseTime"\)/.test(lm),
     "log management: 'not tracked' is distinguished from a measured zero");
+
+  // A FABRICATED IOC is the same lie aimed at the detection engine instead of
+  // the analyst. Hex strings are not self-describing: a JA3/JA3S TLS
+  // fingerprint is 32 hex characters, exactly like an MD5, and Suricata emits
+  // one on every TLS session. Filing it as `md5:` would send a TLS client
+  // fingerprint to be compared against FILE-hash intel feeds, where a
+  // coincidental hit reads as "known malware on this host". Only the label
+  // distinguishes them.
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/ja3s\?\\\\s\*\[=:\]/.test(lp) || /ja3s\?/.test(lp),
+    "logParsers IOC sweep: JA3/JA3S fingerprints are excluded from md5 IOC extraction");
+  // The same rule for the audit that HUNTS dropped hashes: a bare hex run also
+  // spells a Docker container id, an AWS request id and a ServiceNow sys_id.
+  // Reporting those as dropped hashes invites a "fix" that manufactures IOCs.
+  const apf = stripComments(read("tools/audit-parser-fidelity.ts"));
+  ok(/sha256\|sha_\?256\|sha1/.test(apf),
+    "parser-fidelity audit: a hex run only counts as a hash when the line labels it one");
 }
 
 // ── 698. A log source that NEVER worked must be as visible as one that stopped ─

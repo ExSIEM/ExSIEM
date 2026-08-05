@@ -540,6 +540,12 @@ function _extractIOCsFromMessage(text: string): string[] | undefined {
   const md5 = text.match(_IOC_MD5);
   if (md5) for (const h of md5) {
     const lc = h.toLowerCase();
+    // A JA3/JA3S TLS fingerprint is 32 hex characters and is NOT a file hash.
+    // Filing one as `md5:` would send a TLS client fingerprint to be compared
+    // against file-hash threat-intel feeds — a fabricated IOC that could
+    // surface a bogus "known malware" verdict on an ordinary HTTPS session.
+    // Only the label distinguishes them, so read it.
+    if (new RegExp(`ja3s?\\s*[=:]\\s*"?${h}`, "i").test(text)) continue;
     if (![...found].some(f => f.endsWith(lc))) found.add(`md5:${lc}`);
   }
   const urls = text.match(_IOC_URL);
@@ -2525,7 +2531,13 @@ function parseSuricataEVE(obj: any): NormalizedLog | null {
     source: "suricata",
     level: isAlert ? (severity <= 1 ? "error" : severity <= 2 ? "warn" : "info") : "info",
     category: obj.event_type === "alert" ? "ids" : obj.event_type === "dns" ? "dns" : obj.event_type === "http" ? "web" : obj.event_type,
-    message: obj.alert?.signature || `${obj.event_type}: ${obj.src_ip} → ${obj.dest_ip}`,
+    // Non-alert EVE records carried ONLY "<type>: src → dst". Everything that
+    // makes them worth shipping lived in the per-type sub-object and was
+    // dropped: the TLS SNI/JA3 fingerprint (the canonical pivot for
+    // fingerprinting C2 over TLS), the HTTP method/host/URL/status, and the DNS
+    // query. A tls record naming a malicious SNI and a known-bad JA3 matched
+    // nothing at all.
+    message: obj.alert?.signature || _suricataEveSummary(obj),
     sourceIp: safeIp(obj.src_ip),
     destinationIp: safeIp(obj.dest_ip),
     port: safePort(obj.dest_port),
@@ -2536,6 +2548,47 @@ function parseSuricataEVE(obj: any): NormalizedLog | null {
     rawLine: JSON.stringify(obj),
     parserUsed: "suricata",
   };
+}
+
+
+/**
+ * Human- and rule-readable summary of a non-alert Suricata EVE record. Each
+ * branch surfaces that event_type's DETECTION PIVOT — the field a rule would
+ * key on — rather than repeating the address tuple that already sits in typed
+ * columns.
+ */
+function _suricataEveSummary(obj: any): string {
+  const head = `${obj.event_type}: ${obj.src_ip} \u2192 ${obj.dest_ip}`;
+  const t = obj.tls, h = obj.http, d = obj.dns, f = obj.fileinfo;
+  if (obj.event_type === "tls" && t && typeof t === "object") {
+    return head
+      + (t.sni ? ` sni=${t.sni}` : "")
+      + (t.version ? ` version=${t.version}` : "")
+      + (t.ja3?.hash ? ` ja3=${t.ja3.hash}` : "")
+      + (t.ja3s?.hash ? ` ja3s=${t.ja3s.hash}` : "")
+      + (t.subject ? ` subject="${t.subject}"` : "");
+  }
+  if (obj.event_type === "http" && h && typeof h === "object") {
+    return head
+      + (h.http_method ? ` ${h.http_method}` : "")
+      + (h.hostname ? ` ${h.hostname}` : "")
+      + (h.url ? h.url : "")
+      + (h.status !== undefined ? ` status=${h.status}` : "")
+      + (h.http_user_agent ? ` ua="${h.http_user_agent}"` : "");
+  }
+  if (obj.event_type === "dns" && d && typeof d === "object") {
+    return head
+      + (d.rrname ? ` query=${d.rrname}` : "")
+      + (d.rrtype ? ` type=${d.rrtype}` : "")
+      + (d.rcode ? ` rcode=${d.rcode}` : "");
+  }
+  if (obj.event_type === "fileinfo" && f && typeof f === "object") {
+    return head
+      + (f.filename ? ` filename=${f.filename}` : "")
+      + (f.magic ? ` magic="${f.magic}"` : "")
+      + (f.sha256 ? ` sha256=${f.sha256}` : f.md5 ? ` md5=${f.md5}` : "");
+  }
+  return head;
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -54407,11 +54460,20 @@ function parseCylance(obj: any): NormalizedLog | null {
     source: "cylance",
     level: isMalware ? "error" : "info",
     category: "malware",
-    message: `${obj.Classification || obj.EventType || obj.Message} file=${obj.FileName || obj["File Name"] || obj.FilePath || obj.Path || ""} device=${device}`,
+    // SHA256 is the file hash of the detected threat and the ONLY field a
+    // threat-intel feed or a retro-hunt can join on. It reached neither the
+    // message nor iocs[], so a Cylance quarantine was un-pivotable: the
+    // platform knew the hash and could not tell anyone. Status is the sensor's
+    // verdict ("Quarantined") and belongs in the message next to it.
+    message: `${obj.Classification || obj.EventType || obj.Message} file=${obj.FileName || obj["File Name"] || obj.FilePath || obj.Path || ""} device=${device}`
+      + (status ? ` status=${status}` : "")
+      + (obj.SHA256 ? ` sha256=${obj.SHA256}` : "")
+      + (obj.MD5 ? ` md5=${obj.MD5}` : ""),
     hostname: device,
     sourceIp: safeIp(obj["IP Address"] || obj.IpAddress),
     user: safeUser(obj.UserName || obj["User Name"]),
     action: /quarantine|block|deny/i.test(status || obj.Classification || "") ? "blocked" : "detected",
+    iocs: extractHashIocs(JSON.stringify(obj)),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "cylance",
   };
@@ -56542,21 +56604,60 @@ function parseElasticECS(obj: any): NormalizedLog | null {
   const outcome = String(ev.outcome ?? "").toLowerCase();
   const category = Array.isArray(ev.category) ? ev.category.join(",") : String(ev.category ?? ev.kind ?? "event");
   const action = Array.isArray(ev.action) ? ev.action.join(",") : (ev.action ?? ev.type ?? "");
+
+  // ECS puts the whole substance of an endpoint alert in nested objects the old
+  // message never touched: process.name / process.executable /
+  // process.hash.sha256, file.path, rule.name, and event.type — which is where
+  // Elastic Endpoint records the verdict ("denied"). A malware PREVENTION alert
+  // therefore arrived as "[ECS] malware action=prevention src=10.130.4.9": no
+  // binary, no path, no hash, no verdict. Elastic Agent is a first-class
+  // shipper, so this was a blackout across an entire ingest path.
+  const proc = obj.process && typeof obj.process === "object" ? obj.process : null;
+  const file = obj.file && typeof obj.file === "object" ? obj.file : null;
+  const rule = obj.rule && typeof obj.rule === "object" ? obj.rule : null;
+  const evType = Array.isArray(ev.type) ? ev.type.join(",") : (ev.type ?? "");
+  const hashOf = (o: any): string | undefined => {
+    const h = o?.hash && typeof o.hash === "object" ? o.hash : null;
+    const v = h?.sha256 ?? h?.sha1 ?? h?.md5;
+    return typeof v === "string" ? v : undefined;
+  };
+  const procHash = hashOf(proc);
+  const fileHash = hashOf(file);
+  const kind = String(ev.kind ?? "").toLowerCase();
+  const sevNum = Number(ev.severity ?? obj["kibana.alert.severity"]);
+
   return {
     timestamp: new Date(obj["@timestamp"]),
     source: "elastic-ecs",
-    level: outcome === "failure" ? "warn" : outcome === "unknown" ? "info" : "info",
+    // An event.kind of "alert" is the shipper telling us it already decided
+    // this matters; filing it at "info" put it in the slowest batch lane and
+    // under-ranked it everywhere severity is read.
+    level: kind === "alert" || outcome === "failure" ? "warn"
+         : Number.isFinite(sevNum) && sevNum >= 73 ? "warn"
+         : "info",
     category: category || "event",
     message: typeof obj.message === "string"
       ? obj.message
-      : `[ECS] ${category}${action ? ` action=${action}` : ""}${src?.ip ? ` src=${src.ip}` : ""}${dst?.ip ? ` dst=${dst.ip}` : ""}${net?.transport ? ` proto=${net.transport}` : ""}`,
+      : `[ECS] ${category}${action ? ` action=${action}` : ""}${evType && evType !== action ? ` type=${evType}` : ""}`
+        + (rule?.name ? ` rule="${rule.name}"` : "")
+        + (proc?.name ? ` process=${proc.name}` : "")
+        + (proc?.executable ? ` image=${proc.executable}` : "")
+        + (file?.path ? ` file=${file.path}` : file?.name ? ` file=${file.name}` : "")
+        + (procHash ? ` hash=${procHash}` : "")
+        + (fileHash && fileHash !== procHash ? ` filehash=${fileHash}` : "")
+        + (src?.ip ? ` src=${src.ip}` : "") + (dst?.ip ? ` dst=${dst.ip}` : "")
+        + (net?.transport ? ` proto=${net.transport}` : ""),
     sourceIp: safeIp(src?.ip),
     destinationIp: safeIp(dst?.ip),
     port: safePort(typeof dst?.port === "number" ? dst.port : undefined),
     protocol: safeProto(net?.transport ?? net?.protocol),
     user: safeUser(user?.name ?? user?.email),
     hostname: host?.name ?? host?.hostname,
-    action: action || undefined,
+    // event.action names WHAT happened ("prevention", "deletion"); event.type
+    // carries the allow/deny verdict. Prefer the verdict when there is one, so
+    // normalizeAction sees a verdict rather than a noun.
+    action: (/^(?:denied|allowed|blocked|start|end|creation|deletion|info)$/i.test(evType) ? evType : action) || undefined,
+    iocs: extractHashIocs(JSON.stringify(obj)),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "elastic-ecs",
   };

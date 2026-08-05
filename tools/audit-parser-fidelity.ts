@@ -80,8 +80,14 @@ function discriminators(raw: string): Array<{ kind: Kind; value: string }> {
   add("status", /(?:Error\s*Code|ErrorCode|Status|ResultCode|resultType)["']?\s*[=:]\s*["']?(0x[0-9A-Fa-f]{2,8}|\d{1,10})/i.exec(raw)?.[1]);
   // Windows privilege names — the whole signal of a 4672.
   add("privilege", /\b(Se[A-Za-z]+Privilege)\b/.exec(raw)?.[1]);
-  // File hashes are the pivot for IOC matching.
-  add("hash", /\b([0-9a-fA-F]{64}|[0-9a-fA-F]{40}|[0-9a-fA-F]{32})\b/.exec(raw)?.[1]);
+  // File hashes are the pivot for IOC matching — but ONLY when the line says
+  // the hex IS a hash. A bare 32/64-hex run also spells a Docker container id,
+  // an AWS request id, a GuardDuty finding id, a ServiceNow sys_id and an Entra
+  // correlation id; the first version of this check reported all five as
+  // "dropped hashes", and acting on those findings would have MANUFACTURED
+  // threat-intel IOCs out of opaque identifiers — the exact failure this audit
+  // exists to prevent. Require a hash-naming key next to the value.
+  add("hash", /(?:"?(?:sha256|sha_?256|sha1|sha_?1|md5|imphash|filehash|file_?hash|hash|checksum)"?\s*[=:]\s*"?)([0-9a-fA-F]{32,64})\b/i.exec(raw)?.[1]);
   // An explicit allow/deny verdict.
   add("verdict", /\b(blocked|denied|prevented|quarantined|rejected|dropped|permitted|allowed)\b/i.exec(raw)?.[1]);
   return out;

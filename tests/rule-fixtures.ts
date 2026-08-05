@@ -365,4 +365,23 @@ export const RULE_FIXTURES: RuleFixture[] = [
       "1751465000.500000\tFabc123def\t203.0.113.5\t10.0.0.20\tCxyz789\tHTTP\t0\tMD5,SHA1\tapplication/pdf\treport.pdf\t0.500000\t-\tF\t102400\t102400\t0\t0\tF\t-\td41d8cd98f00b204e9800998ecf8427e\tda39a3ee5e6b4b0d3255bfef95601890afd80709\t-",
     ],
   },
+  {
+    // Two EDR vendors whose "we blocked malware" alerts matched NOTHING,
+    // because the only rule for that event gates on a hard-coded vendor list.
+    // Both fixtures ride on the platform's own normalization (category +
+    // canonical verdict), which is the point of the rule — so they also pin the
+    // Cylance hash plumbing and the ECS process/verdict extraction that had to
+    // land first.
+    rule: "Endpoint Security Product Blocked Malware",
+    technique: "T1204",
+    fire: [
+      '{"EventType":"Threat","EventName":"threat_found","Device Name":"ENG-CYL-11","IP Address":"10.22.8.140","File Name":"crack.exe","Path":"C:\\\\Users\\\\dmartin\\\\Desktop\\\\crack.exe","SHA256":"c2d4e6f8a0b2c4d6e8f0a2b4c6d8e0f2a4b6c8d0e2f4a6b8c0d2e4f6a8b0c2d4","Classification":"Malware","Cylance Score":"-98","Status":"Quarantined"}',
+      '{"@timestamp":"2026-06-29T18:44:02.113Z","event":{"kind":"alert","category":"malware","action":"prevention","type":"denied"},"host":{"name":"elastic-ep-03"},"user":{"name":"svc_app"},"process":{"name":"malware.exe","executable":"C:\\\\Windows\\\\Temp\\\\malware.exe","hash":{"sha256":"d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f70819a2b3c4d5e6f708192a3b4c5d6e7"}},"rule":{"name":"Malicious Behavior Prevention Alert"},"source":{"ip":"10.130.4.9"}}',
+    ],
+    nearMiss: [
+      // Same shipper, same category — but the product only OBSERVED the file,
+      // it did not block it. A rule that reads the verdict must not fire.
+      '{"@timestamp":"2026-06-29T18:44:02.113Z","event":{"kind":"event","category":"malware","action":"detection","type":"info","outcome":"unknown"},"host":{"name":"elastic-ep-03"},"user":{"name":"svc_app"},"process":{"name":"suspicious.exe","executable":"C:\\\\Windows\\\\Temp\\\\suspicious.exe"},"source":{"ip":"10.130.4.9"}}',
+    ],
+  },
 ];
