@@ -3,6 +3,63 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.808.0] - 2026-08-05
+
+### Fixed — records carrying their own vendor's marker were still claimed by another
+
+Eight more gates of the shape 2.806.0 named. These are the subset where the
+record **literally contained the wronged parser's own exclusive field name** and
+was claimed anyway.
+
+| Parser | Accepted | Which belongs to | Consequence |
+| --- | --- | --- | --- |
+| `parseGuardicoreB276Json` | `flow_id` | Suricata EVE, Cilium Hubble, Zeek, netflow | An entire open-source IDS estate re-sourced to a micro-segmentation product |
+| `parseDefenderIoTExtJson` | `vendor === "microsoft"` | every Microsoft product | A Teams channel event reported as OT/IoT analytics |
+| `parseTailscaleJson` | `type` + `user` + `node` | Proxmox VE task records | A hypervisor backup rendered as a Tailscale network event |
+| `parseLitmusChaosJson` | `experiment_name` | MLflow | An ML training run and a fault injection become indistinguishable |
+| `parseJamfProB215Json` | `policy_id` | Vormetric/CipherTrust | An encryption appliance in the MDM device inventory |
+| `parseNewRelicSecurityJson` | `title`, `policy` | universal alert vocabulary | An AWS Detective finding reported as a New Relic alert |
+| `parsePrismaCloudJson` | `policyName`, `resource_id` | Azure OpenAI, most cloud services | A model deployment record reported as a posture alert |
+| `parseCrowdStrikeOverWatchJson` | `ThreatName` + `Hostname` | Windows Defender | Invented analyst attribution — see below |
+
+The CrowdStrike case is the one worth stating plainly: OverWatch is a **managed
+hunting service**, so a Windows Defender detection parsed as an OverWatch finding
+does not merely carry the wrong vendor name — it asserts that a human analyst
+reviewed something no human ever saw.
+
+Two of the eight (LitmusChaos, and Gremlin in 2.806.0) share a failure mode worse
+than mis-attribution: the record is filed under `category: "chaos-engineering"`
+and leaves the security domain entirely, where no detection rule can reach it.
+
+### Fixed — a corpus fixture that encoded the bug as a contract
+
+The coverage ratchet caught a regression while these fixes were being made. The
+CrowdStrike OverWatch fixture was:
+
+```json
+{"ThreatName":"v1","ComputerName":"v1","SeverityName":"high"}
+```
+
+That is, field for field, a Windows Defender record — a guard-derived synthetic
+written from the over-broad gate rather than from the vendor's output, so it
+pinned the defect in place. Replaced with a real OverWatch detection carrying an
+adversary name, ATT&CK tactic and technique, and Falcon agent/customer ids. This
+is the fifth guard-derived fixture replaced in this audit; the corrective remains
+emission-derived synthesis.
+
+### Added — behavioural block 3f
+
+`tests/parser-universe.test.ts` block 3f feeds nine realistic records — a
+Suricata EVE alert, a Cilium Hubble flow, a Teams channel event, a Proxmox
+`vzdump` task, an MLflow run, a Vormetric GuardPoint denial, an AWS Detective
+finding, an Azure OpenAI call and a Windows Defender detection — and asserts the
+wrong parser does not claim any of them. Reverting any one of the eight fixes
+fails the block with a named record rather than crashing.
+
+Cross-claims across the 1,808 minimal-distinctive candidates fall from 190 to
+183. Security-regression invariant 724 pins all eight gates and the replaced
+fixture.
+
 ## [2.807.0] - 2026-08-05
 
 ### Three PATCH endpoints accepted off-enum values their POST siblings reject

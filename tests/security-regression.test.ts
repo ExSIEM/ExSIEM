@@ -12802,6 +12802,40 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "corpus: the OverWatch fixture was a Windows Defender record; it is now a real OverWatch detection");
 }
 
+// ── 716. A corpus template that reaches nothing is a dead-rule lead ────────
+{
+  // tools/rule-coverage-probe.mjs answers how broad the "0 false positives"
+  // claim is: 81 of 1,764 rules (4.6%) are reached by routine traffic at all. A
+  // rule never given a chance to misbehave has not been shown to behave, and the
+  // number is printed so the claim cannot be over-read.
+  //
+  // The second use was a surprise and is the reason the per-template column
+  // exists. A template written to model REAL traffic for a technique, which
+  // exercises NOTHING, is evidence that the rule claiming to cover that
+  // technique cannot match it.
+  const pr = read("tools/rule-coverage-probe.mjs");
+  ok(/TEMPLATES THAT REACH NOTHING/.test(pr),
+    "rule-coverage-probe reports templates that reach no rule, not just the total");
+  ok(/a HIGH reach percentage is not a goal/.test(pr),
+    "…and says plainly that high reach is not the objective — the corpus is routine traffic");
+
+  // What it caught. "SSH Tunneling for Internal Pivoting" wanted
+  // `ssh.*-L.*port.*forward`: three terms in a fixed order that no OpenSSH log
+  // emits. Real sshd says "Local forwarding listening on 127.0.0.1 port 5432",
+  // or logs the channel type "direct-tcpip"; "-L" appears only in a captured
+  // command line, and even there "port" and "forward" do not follow it.
+  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const t = ob.slice(ob.indexOf('name: "SSH Tunneling for Internal Pivoting"'),
+                     ob.indexOf("\n  },", ob.indexOf('name: "SSH Tunneling for Internal Pivoting"')));
+  ok(/local forwarding listening/i.test(t) && /direct-tcpip/.test(t),
+    "outOfBoxRules: the SSH tunnel rule matches what OpenSSH actually logs");
+  ok(!/ssh\.\*-L\.\*port\.\*forward/.test(t),
+    "…not three terms in an order no log emits");
+  // Substring: the source holds `\\s-[LRD]` inside its own string literal.
+  ok(t.includes("\\\\s-[LRD]"),
+    "…while still catching the -L/-R/-D flags in a captured command line");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
