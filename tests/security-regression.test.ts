@@ -12259,6 +12259,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block carrying a positive control against over-correction");
 }
 
+// ── 699. Emission-derived self-routing is a standing measurement ────────────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  const uni = read("tests/parser-universe.test.ts");
+  ok(/emission-derived records: does each parser claim its own shape/.test(uni),
+    "parser-universe: every object parser is given a record built from the fields it READS, and must claim it back");
+  ok(/Deriving from the EMISSION is the point/.test(uni),
+    "…with the reason recorded: gate-derived fixtures encode the guard's bug as a contract");
+  ok(/const CEILING = 313;/.test(uni) && /may only fall/.test(uni),
+    "…and cross-claims are ratcheted, so the number can only fall");
+  // The two over-broad gates the sweep found.
+  ok(/const duoEventType = typeof obj\.event_type === "string"/.test(lp),
+    "logParsers duo: a record merely CARRYING an event_type is no longer claimed as Duo");
+  ok(/Rapid7 InsightIDR, Jamf and KnowBe4 records were all claimed/.test(raw),
+    "…which is what it did, emitting them as \"Duo blocked:  via \" with every Duo field empty");
+  ok(/!\(alertName && \(obj\.session_id \|\| obj\.nwe_callback_id \|\| obj\.netwitness/.test(lp),
+    "logParsers netwitness: rule_name plus an address no longer claims the record");
+  ok(/claimed Palo Alto Panorama, Check Point Infinity, ntopng and Varonis records/.test(raw),
+    "…which is what it did to four other vendors' records");
+  ok(/duo \/ netwitness correct in both directions/.test(uni),
+    "…with both asserted in both directions");
+  // The synthesiser is a repo tool, not a scratch script.
+  ok(read("tools/synth-emission-records.mjs").includes("Gate-derived synthesis is what produced"),
+    "tools/synth-emission-records.mjs: the sweep is reproducible outside the test run");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

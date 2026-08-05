@@ -2821,7 +2821,7 @@
   },
   {
     "label": "gen-parseRSANetWitnessJson",
-    "line": "{\"rule_name\":\"v1\",\"src_ip\":\"203.0.113.5\"}"
+    "line": "{\"device_class\": \"Firewall\", \"device_type\": \"paloalto\", \"alert_name\": \"Suspicious Beacon to Rare Destination\", \"session_id\": 90011, \"source_ip\": \"10.4.2.15\", \"destination_ip\": \"45.77.12.9\", \"destination_port\": 443, \"action\": \"blocked\", \"risk_score\": 88, \"user_dst\": \"mallory\", \"event_time\": \"2026-08-03T10:00:00Z\"}"
   },
   {
     "label": "gen-tyk-gateway-json",

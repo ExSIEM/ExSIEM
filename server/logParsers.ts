@@ -3996,7 +3996,15 @@ function parseDuo(obj: any): NormalizedLog | null {
   // integration / username / event_type Duo always carries.
   const hasDuoFactor = typeof obj.factor === "string"
     && /^(push|sms|phone|passcode|duo_mobile_passcode|U2F|webauthn|hardware)/i.test(obj.factor);
-  if (!hasDuoFactor && !obj.integration && !obj.access_device && !obj.auth_device && obj.event_type === undefined) return null;
+  // `obj.event_type === undefined` as an escape means ANY record carrying an
+  // event_type passes this guard, and guard 2 then only needs result/factor —
+  // both universal. Rapid7 InsightIDR, Jamf and KnowBe4 records were all claimed
+  // as Duo and emitted as "Duo blocked:  via " with every Duo field empty.
+  // Duo's own event_type vocabulary is closed, so require membership in it
+  // rather than mere presence.
+  const duoEventType = typeof obj.event_type === "string"
+    && /^(?:authentication|enrollment|administrator|telephony|offline_enrollment|activity|policy|trust_monitor)$/i.test(obj.event_type);
+  if (!hasDuoFactor && !obj.integration && !obj.access_device && !obj.auth_device && !duoEventType) return null;
   if (!obj.result && !obj.factor && !obj.integration) return null;
   // Duo Admin API v2 emits `result` LOWERCASE (success/failure/denied/fraud/error)
   // — see the sibling v2 poller in edrCollectors.ts. The old uppercase compare
@@ -37733,7 +37741,14 @@ function parseRSANetWitnessJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
   const deviceClass = obj.device_class ?? obj.deviceClass ?? "";
   const alertName = obj.alert_name ?? obj.alertName ?? obj.rule_name ?? "";
-  if (!deviceClass && !alertName) return null;
+  // `device_class` is RSA's own meta key; `alert_name`/`rule_name` plus an address
+  // is every network security product on the market, and on that pair this parser
+  // claimed Palo Alto Panorama, Check Point Infinity, ntopng and Varonis records
+  // and rendered each as `NetWitness action=… src=… alert="…"`. Require RSA's own
+  // key, or an alert name alongside a NetWitness marker.
+  if (!deviceClass
+      && !(alertName && (obj.session_id || obj.nwe_callback_id || obj.netwitness
+                         || obj.meta || obj.decoder_source))) return null;
   if (!obj.source_ip && !obj.src_ip && !obj.session_id) return null;
   const action = obj.action ?? obj.verdict ?? "";
   const srcIp = obj.source_ip ?? obj.src_ip ?? "";

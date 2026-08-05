@@ -718,3 +718,31 @@ opinion.
   FILES (no format strings, no interpolation — a body containing `%`, backticks
   or `${}` is just bytes), and every file is validated and rendered in memory
   before any of them is written, so a failure leaves the tree untouched.
+
+### [instrument] ~~The coverage instrument did not scale — now it does~~  **[FIXED]**
+
+- Hand-writing realistic records found a live defect every round, but at ~15 a
+  round against **1,436 unexercised identities** it would take ~95 rounds.
+- **New: emission-derived synthesis.** For every object parser, build a candidate
+  from the fields it READS — gate and emission together — and ask whether dispatch
+  routes it back to itself. Deriving from the EMISSION is the whole point: the
+  five fixtures replaced this session were derived from entry GATES, which supply
+  the minimum to pass the guard, so they encoded each guard's bug as a contract
+  and failed the moment the guard was fixed.
+- **First run, 1,916 candidates:** 1,303 routed to themselves, **330 were claimed
+  by a different parser**, 283 fell to generic. It also independently validated
+  both backstops shipped earlier — **0 blank messages, 0 illegal levels** across
+  all 1,916.
+- **Two live over-broad gates found and fixed:** `parseDuo`'s guard used
+  `obj.event_type === undefined` as an escape, so ANY record merely carrying an
+  event_type passed it — Rapid7 InsightIDR, Jamf and KnowBe4 records were all
+  emitted as `"Duo blocked:  via "` with every Duo field empty. And
+  `parseRSANetWitnessJson` accepted `rule_name` plus an address, which is every
+  network security product — it claimed Palo Alto Panorama, Check Point Infinity,
+  ntopng and Varonis records. After both: 313 cross-claims, 1,319 self-routing.
+- **Now a ratchet** in `parser-universe` block 3d, and reproducible outside the
+  test run via `tools/synth-emission-records.mjs`. Invariant **#699**.
+- Caveat recorded: a synthesised record carries up to 24 keys, so some
+  cross-claims are artifacts of the record looking like several products at once
+  (the Kubernetes cluster of claims is this). The ratchet measures a trend, and
+  each individual claim still needs a realistic record to confirm.
