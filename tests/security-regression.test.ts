@@ -12706,6 +12706,53 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and badges it, matching the treatment the trending table already gave");
   ok(/enrichment\?\.simulated \? "simulated — not real corroboration"/.test(page),
     "…and the 'seen by N installations' count says when that corroboration is synthetic");
+
+
+// ── 724. A record carrying its own vendor's marker is not claimed by another ─
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // Eight more gates of the shape 722 named, found by the same sweep. These are
+  // the ones where the record LITERALLY CONTAINED the wronged parser's own
+  // exclusive field name and was claimed anyway — no vendor knowledge is needed
+  // to call that wrong.
+
+  // The widest blast radius of the whole audit: flow_id is the Suricata EVE
+  // field, and EVE is one of the most deployed IDS formats there is.
+  ok(/`flow_id` is THE Suricata EVE field/.test(raw)
+     && /!\(obj\.flow_id && \(obj\.centra \|\| obj\.incident_id/.test(lp),
+    "guardicore: an entire open-source IDS estate is no longer re-sourced to Guardicore");
+
+  // A company is not a product.
+  ok(/`vendor === "microsoft"` is a COMPANY, not a product/.test(raw)
+     && /obj\.iot_device \|\| obj\.sensor_id \|\| obj\.ot_protocol/.test(lp),
+    "defender-iot: a Teams channel event is no longer OT/IoT analytics");
+
+  ok(/EXACTLY a Proxmox VE task record/.test(raw)
+     && /!obj\?\.stableId && !obj\?\.nodeId/.test(lp),
+    "tailscale: `node` + `user` is Proxmox's vocabulary too, so the tailnet is required");
+  ok(/`experiment_name` is MLflow's core field/.test(raw)
+     && /obj\.chaos_engine \|\| obj\.chaosengine \|\| obj\.chaos_type/.test(lp),
+    "litmuschaos: an ML training run and a fault injection are no longer indistinguishable");
+  ok(/the same universal word that had StackRox claiming/.test(raw)
+     && /obj\.computer_id \|\| obj\.jss_event \|\| obj\.serial_number/.test(lp),
+    "jamf-pro: `policy_id` no longer puts an encryption appliance in the MDM inventory");
+  ok(/`title` and `policy` are universal alert vocabulary/.test(raw)
+     && /!obj\.entity_guid && !obj\.entityGuid && !obj\.nrql/.test(lp),
+    "newrelic: an AWS Detective finding is no longer a New Relic alert");
+  ok(/Prisma names its resources with an RRN/.test(raw)
+     && /!obj\.resource\?\.rrn && !obj\.prisma && !obj\.alertId/.test(lp),
+    "prisma-cloud: an Azure OpenAI deployment record is no longer a posture alert");
+  // Attribution that invents a human reviewer is its own kind of false claim.
+  ok(/inventing analyst attribution for a detection no human ever reviewed/.test(raw)
+     && /!obj\?\.AdversaryName && !tactic && !technique && !obj\?\.aid/.test(lp),
+    "crowdstrike-overwatch: a Defender detection is not a managed-hunting finding");
+
+  // The fixture that encoded the bug as a contract.
+  const fx = read("tests/fixtures/parser-corpus/coverage_synth_gates.json");
+  ok(!/\\"ThreatName\\":\\"v1\\",\\"ComputerName\\":\\"v1\\"/.test(fx)
+     && /FANCY BEAR/.test(fx),
+    "corpus: the OverWatch fixture was a Windows Defender record; it is now a real OverWatch detection");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

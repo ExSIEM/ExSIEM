@@ -46037,6 +46037,12 @@ function parseNewRelicSecurityJson(obj: any): NormalizedLog | null {
   const conditionName = obj.condition_name ?? obj.alert_name ?? obj.title ?? "";
   const policyName = obj.policy_name ?? obj.policy ?? "";
   if (!conditionName && !policyName) return null;
+  // `title` and `policy` are universal alert vocabulary — an AWS Detective
+  // finding carries both and was re-sourced to New Relic. New Relic identifies
+  // its own alerts by condition/policy id, account and entity GUID; require one.
+  if (!obj.condition_name && !obj.alert_name && !obj.newrelic
+      && !obj.entity_guid && !obj.entityGuid && !obj.nrql && !obj.policy_url
+      && !obj.condition_id && obj.vendor !== "newrelic") return null;
   if (!obj.account_id && !obj.current_state && !obj.condition_id) return null;
   const state = obj.current_state ?? obj.status ?? "open";
   const threshold = obj.condition?.terms?.[0]?.threshold ?? obj.threshold ?? "";
@@ -46342,6 +46348,13 @@ function parsePrismaCloudJson(obj: any): NormalizedLog | null {
   const policyName = obj.policy?.name ?? obj.policyName ?? obj.policy_name ?? "";
   const resourceId = obj.resource?.rrn ?? obj.resource?.id ?? obj.resource_id ?? "";
   if (!policyName && !resourceId) return null;
+  // A bare `policyName`/`resource_id` pair is not Prisma — an Azure OpenAI
+  // deployment record carries `resourceId` and was reported as a Prisma Cloud
+  // posture alert. Prisma names its resources with an RRN and always ships its
+  // own alert envelope; require one of those.
+  if (!obj.resource?.rrn && !obj.prisma && !obj.alertId && !obj.alertRuleName
+      && !obj.cloudType && !obj.policyType && !obj.complianceMetadata
+      && !obj.accountName && !obj.policy?.name) return null;
   // A Prisma Cloud alert ALWAYS names a cloud resource. Claiming on
   // policyName + status alone made this cloud-posture parser swallow endpoint
   // records — a Windows ProcessLaunch denial from an EPM product has both, and
@@ -48005,6 +48018,13 @@ function parseCrowdStrikeOverWatchJson(obj: any): NormalizedLog | null {
   const technique = obj?.TechniqueName ?? obj?.technique;
   if (!activity && !threat) return null;
   if (!hostname && !tactic) return null;
+  // `ThreatName` + `Hostname` is exactly a Windows Defender detection record,
+  // which was being reported as a CrowdStrike OverWatch managed-hunting finding
+  // — inventing analyst attribution for a detection no human ever reviewed.
+  // OverWatch findings always name the adversary or the ATT&CK tactic, and
+  // Falcon stamps its own agent/customer ids.
+  if (!obj?.AdversaryName && !tactic && !technique && !obj?.aid && !obj?.cid
+      && !obj?.DetectId && !obj?.falcon && !obj?.crowdstrike) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
     critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
   };
@@ -48352,7 +48372,12 @@ function parseTailscaleJson(obj: any): NormalizedLog | null {
   const node = obj?.node?.name ?? obj?.node_name;
   const tailnet = obj?.tailnet ?? obj?.tailnetName;
   if (!evtType || (!user && !node)) return null;
-  if (!tailnet && !obj?.node) return null;
+  // `type` + `user` + `node` is EXACTLY a Proxmox VE task record — Proxmox names
+  // its cluster member `node` and its PVE account `user` — so a hypervisor task
+  // was rendered as a Tailscale network event. `node` alone proves nothing;
+  // require the tailnet or one of Tailscale's own device identifiers.
+  if (!tailnet && !obj?.tailscale && !obj?.nodeKey && !obj?.node_key
+      && !obj?.stableId && !obj?.nodeId) return null;
   const isBlocked = /blocked|denied|drop/i.test(evtType);
   return {
     timestamp: obj?.time ? new Date(obj.time) : new Date(),
@@ -64406,7 +64431,13 @@ function parseLitmusChaosSyslog(line: string): NormalizedLog | null {
 function parseLitmusChaosJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.chaosresult && !obj.litmuschaos && !obj.experiment_name) return null;
+    // `experiment_name` is MLflow's core field. As with the Gremlin gate, the
+    // cost is not just a wrong vendor: the record is filed as chaos-engineering,
+    // so an ML training run and a fault injection become indistinguishable.
+    if (!obj.chaosresult && !obj.litmuschaos
+        && !(obj.experiment_name && (obj.chaos_engine || obj.chaosengine || obj.chaos_type
+                                     || obj.engine_name || obj.probe_success_percentage
+                                     || obj.verdict))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "LitmusChaos",
@@ -64654,7 +64685,12 @@ function parseJamfProB215Syslog(line: string): NormalizedLog | null {
 function parseJamfProB215Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.jamfpro_device_id && !obj.policy_id && !obj.jamf_management_id) return null;
+    // `policy_id` again — the same universal word that had StackRox claiming
+    // managed Macs now had Jamf Pro claiming a Vormetric/CipherTrust GuardPoint
+    // denial, putting an encryption appliance into the MDM device inventory.
+    if (!obj.jamfpro_device_id && !obj.jamf_management_id && !obj.jamf
+        && !(obj.policy_id && (obj.computer_id || obj.jss_event || obj.serial_number
+                               || obj.device_name || obj.management_id))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Jamf Pro",
@@ -77253,7 +77289,14 @@ function parseGuardicoreB276Syslog(line: string): NormalizedLog | null {
 function parseGuardicoreB276Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.guardicore_event && !obj.flow_id && obj.product !== "guardicore") return null;
+    // `flow_id` is THE Suricata EVE field — every EVE record carries one, and
+    // Cilium Hubble, Zeek and netflow exporters emit it too. Suricata EVE is one
+    // of the most widely deployed IDS formats there is, so this single word was
+    // re-sourcing an entire open-source IDS estate to Guardicore. Require
+    // Guardicore's own marker, or the flow id alongside a Centra context.
+    if (!obj.guardicore_event && obj.product !== "guardicore" && !obj.guardicore
+        && !(obj.flow_id && (obj.centra || obj.incident_id || obj.asset_id
+                             || obj.guardicore_labels || obj.policy_revision))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Akamai Guardicore",
@@ -84306,7 +84349,14 @@ function parseDefenderIoTExtSyslog(line: string): NormalizedLog | null {
 function parseDefenderIoTExtJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.defender_iot_ext_event && obj.product !== "defender_iot_ext" && obj.vendor !== "microsoft") return null;
+    // `vendor === "microsoft"` is a COMPANY, not a product: this claimed every
+    // Microsoft record that carried a vendor tag — a Teams channel event was
+    // reported as "Microsoft Defender for IoT (extended analytics)". Require
+    // this product's own marker, or the vendor tag alongside an OT/IoT signal.
+    if (!obj.defender_iot_ext_event && obj.product !== "defender_iot_ext"
+        && !(obj.vendor === "microsoft" && (obj.iot_device || obj.sensor_id || obj.ot_protocol
+                                            || obj.defender_iot || obj.device_zone
+                                            || obj.iot_hub))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Microsoft Defender for IoT (extended analytics)",

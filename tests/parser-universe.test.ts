@@ -2288,6 +2288,64 @@ const covered = new Set<string>();
   }
 }
 
+
+// ── 3f. A record carrying its OWN vendor's marker is not claimed by another ─
+// The sharpest signal in the cross-claim list: a record that literally contains
+// parser B's exclusive field name — `hubble_version`, `ciphertrust_event`,
+// `upid` — was still being claimed by parser A. No amount of vendor knowledge
+// is needed to call that wrong.
+{
+  const notClaimedBy: Array<{ what: string; line: string; mustNotBe: string }> = [
+    { what: "Suricata EVE alert", mustNotBe: "parseGuardicoreB276Json",
+      line: JSON.stringify({ timestamp: "2026-08-03T10:00:00.000000+0000", flow_id: 1836472910384756,
+        event_type: "alert", src_ip: "203.0.113.9", src_port: 44122, dest_ip: "10.4.0.21",
+        dest_port: 445, proto: "TCP",
+        alert: { signature: "ET EXPLOIT SMB Remote Code Execution", signature_id: 2024217,
+                 category: "Attempted Administrator Privilege Gain", severity: 1 } }) },
+    { what: "Cilium Hubble flow", mustNotBe: "parseGuardicoreB276Json",
+      line: JSON.stringify({ hubble_version: "1.15.3", flow_id: "88213",
+        verdict: "DROPPED", source: { namespace: "prod", pod_name: "api-7d9f" },
+        destination: { namespace: "data", pod_name: "postgres-0" },
+        l4: { TCP: { destination_port: 5432 } } }) },
+    { what: "Microsoft Teams channel event", mustNotBe: "parseDefenderIoTExtJson",
+      line: JSON.stringify({ vendor: "microsoft", teams_version: "1.6.00.4472",
+        TeamName: "Finance", ChannelName: "payments", Operation: "MessageSent",
+        UserId: "jdoe@contoso.com" }) },
+    { what: "Proxmox VE task", mustNotBe: "parseTailscaleJson",
+      line: JSON.stringify({ type: "vzdump", node: "pve-01", user: "root@pam",
+        upid: "UPID:pve-01:0011AF3C:0A2B4E19:66AF12C0:vzdump:104:root@pam:",
+        exitstatus: "OK", starttime: 1754215200 }) },
+    { what: "MLflow training run", mustNotBe: "parseLitmusChaosJson",
+      line: JSON.stringify({ experiment_name: "fraud-model-v3", mlflow_version: "2.13.0",
+        run_id: "a91f4c2b7d8e", metric_key: "auc", metric_value: 0.913,
+        status: "FINISHED" }) },
+    { what: "Vormetric CipherTrust GuardPoint denial", mustNotBe: "parseJamfProB215Json",
+      line: JSON.stringify({ ciphertrust_event: "GuardPointDenied", policy_id: "POL-77",
+        product: "vormetric", source_host: "db-prod-02", user: "svc_etl",
+        resource: "/data/pii/customers.tbl" }) },
+    { what: "AWS Detective finding", mustNotBe: "parseNewRelicSecurityJson",
+      line: JSON.stringify({ title: "Unusual API calls from a new IP",
+        entityArn: "arn:aws:iam::123456789012:role/deploy", policy: "detective-default",
+        severity: "HIGH", accountId: "123456789012" }) },
+    { what: "Azure OpenAI deployment call", mustNotBe: "parsePrismaCloudJson",
+      line: JSON.stringify({ aoai_version: "2024-06-01", deployment: "gpt-4o-prod",
+        resourceId: "/subscriptions/aa/resourceGroups/rg1/providers/Microsoft.CognitiveServices/accounts/aoai-1",
+        tokens_used: 4211, policy_name: "content-filter-default" }) },
+    { what: "Windows Defender detection", mustNotBe: "parseCrowdStrikeOverWatchJson",
+      line: JSON.stringify({ ThreatID: 2147735503, ThreatName: "Trojan:Win32/Wacatac.B!ml",
+        SeverityName: "Severe", ActionName: "Quarantine", DetectionSource: "Real-Time Protection",
+        ComputerName: "FIN-WS-014" }) },
+  ];
+  for (const c of notClaimedBy) {
+    let r: any = null;
+    try { r = parseLogLine(c.line); } catch { /* recorded as a miss below */ }
+    ok(!!r, `3f: ${c.what} parses without throwing`);
+    ok(r?.parserUsed !== c.mustNotBe,
+      `3f: ${c.what} is not claimed by ${c.mustNotBe} (got ${r?.parserUsed})`);
+    ok(!!String(r?.message ?? "").trim(), `3f: ${c.what} still carries a message`);
+  }
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) { console.log("\nFailures:\n  - " + fails.slice(0, 40).join("\n  - ")); process.exit(1); }
 process.exit(0);

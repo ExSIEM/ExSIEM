@@ -2849,7 +2849,7 @@
   },
   {
     "label": "gen-parseCrowdStrikeOverWatchJson",
-    "line": "{\"ThreatName\":\"v1\",\"ComputerName\":\"v1\",\"SeverityName\":\"high\"}"
+    "line": "{\"ThreatName\": \"Credential Access via LSASS Handle\", \"AdversaryName\": \"FANCY BEAR\", \"TacticName\": \"Credential Access\", \"TechniqueName\": \"OS Credential Dumping: LSASS Memory\", \"ActivityType\": \"OverWatch Detection\", \"ComputerName\": \"FIN-WS-014\", \"Severity\": \"critical\", \"aid\": \"9f2c11ee4a7b48d1b0c3e5a7d9f10b22\", \"cid\": \"7c1de4a0b2f34e56\"}"
   },
   {
     "label": "gen-zerotier-json",
