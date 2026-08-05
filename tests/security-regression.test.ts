@@ -12649,7 +12649,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "stackrox: a managed Mac and an encryption appliance stay out of the Kubernetes inventory");
 }
 
-// ── 719. A coverage percentage must carry its own provenance ────────────────
+// ── 721. A coverage percentage must carry its own provenance ────────────────
 {
   // The server is careful here and the page threw it away. computeCoverage
   // falls back to a naive count-the-mapped-rules figure when the telemetry
@@ -12706,7 +12706,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and badges it, matching the treatment the trending table already gave");
   ok(/enrichment\?\.simulated \? "simulated — not real corroboration"/.test(page),
     "…and the 'seen by N installations' count says when that corroboration is synthetic");
-
+}
 
 // ── 724. A record carrying its own vendor's marker is not claimed by another ─
 {
