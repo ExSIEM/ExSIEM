@@ -993,6 +993,38 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1608"],
   },
+  {
+    // Found by running the parser-fidelity corpus through the live engine after
+    // the Zeek files.log fix: a PE binary pulled over HTTP (setup.exe,
+    // application/x-dosexec, md5+sha1 recorded) reached the engine with every
+    // field intact and matched NOTHING. The library covered executables being
+    // UPLOADED and executables being RUN, but never the transfer itself.
+    //
+    // Anchored on `mime=` deliberately. That token is emitted only by parsers
+    // that identified the CONTENT of a transferred file (Zeek files.log today),
+    // so the rule cannot be tripped by the constant background chatter of
+    // endpoint logs naming .exe paths. Coverage is therefore as wide as the
+    // sensors that report file MIME types and no wider — stated here rather
+    // than implied by a broader-sounding name.
+    //
+    // Severity is medium on purpose: software distribution moves executables
+    // over HTTP legitimately all day. The value is the pivot — filename, MIME
+    // and hashes are on the alert, so threat-intel matching and retro-hunting
+    // have something to join on.
+    name: "Executable Binary Transferred Over the Network",
+    description: "A sensor that inspects file content observed an executable binary (PE/ELF/Mach-O) crossing the network. Benign for software distribution; the alert exists to surface the filename and hashes for IOC matching.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)mime=application/(x-dosexec|x-msdownload|vnd\\.microsoft\\.portable-executable|x-executable|x-elf|x-sharedlib|x-mach-binary|x-ms-shortcut)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "Malware",
+    alertTitle: "Executable Binary Transferred Over the Network",
+    mitreTactics: ["TA0011"],
+    mitreTechniqueIds: ["T1105"],
+  },
 
   // ── Identity & Privilege ────────────────────────────────────────────────
   {

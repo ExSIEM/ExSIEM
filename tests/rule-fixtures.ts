@@ -349,4 +349,20 @@ export const RULE_FIXTURES: RuleFixture[] = [
       '{"event_simpleName":"ProcessRollup2","ProcessStartTime":"1687891200","ComputerName":"WIN-DESKTOP-01","UserName":"jsmith","Severity":"1","SeverityName":"Informational","FileName":"chrome.exe","CommandLine":"C:\\\\Program Files\\\\Google\\\\Chrome\\\\chrome.exe","LocalIP":"10.0.14.22"}',
     ],
   },
+  {
+    // Zeek files.log was being read with the conn.log column layout, so the
+    // MIME type became a "duration" and the filename a "byte count" — the
+    // record read "zeek conn: … undefined duration=NaNs bytes=NaN". Both the
+    // parser fix and the rule that consumes it are pinned here: the fire line
+    // is a PE binary crossing the wire, the near-miss is the same transfer of
+    // a PDF, which must stay silent.
+    rule: "Executable Binary Transferred Over the Network",
+    technique: "T1105",
+    fire: [
+      "1751465000.500000\tFabc123def\t203.0.113.5\t10.0.0.20\tCxyz789\tHTTP\t0\tMD5,SHA1\tapplication/x-dosexec\tsetup.exe\t0.500000\t-\tF\t102400\t102400\t0\t0\tF\t-\td41d8cd98f00b204e9800998ecf8427e\tda39a3ee5e6b4b0d3255bfef95601890afd80709\t-",
+    ],
+    nearMiss: [
+      "1751465000.500000\tFabc123def\t203.0.113.5\t10.0.0.20\tCxyz789\tHTTP\t0\tMD5,SHA1\tapplication/pdf\treport.pdf\t0.500000\t-\tF\t102400\t102400\t0\t0\tF\t-\td41d8cd98f00b204e9800998ecf8427e\tda39a3ee5e6b4b0d3255bfef95601890afd80709\t-",
+    ],
+  },
 ];
