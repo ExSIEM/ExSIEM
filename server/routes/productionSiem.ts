@@ -3607,6 +3607,8 @@ router.post("/integrations/:id/test", isAuthenticated, requireAdmin, enforceTena
     const testUrl = decryptWebhookEndpoint(config.webhookUrl) || config.instanceUrl || config.hecUrl || config.elasticsearchUrl
       || decryptWebhookEndpoint(connector.apiEndpoint) || config.baseUrl || config.url || config.endpoint || config.host;
     let reachable = false;
+    // TRUE only when the vendor was actually contacted and answered.
+    let verified = true;
     let reachError = "";
 
     if (testUrl) {
@@ -3649,6 +3651,7 @@ router.post("/integrations/:id/test", isAuthenticated, requireAdmin, enforceTena
       // non-fatal pass; only a genuinely empty config fails.
       const hasConfig = Object.values(config).some((v) => typeof v === "string" && v.trim() !== "");
       reachable = hasConfig;
+      verified = false; // nothing was contacted — see the response message below
       if (!hasConfig) reachError = "No endpoint URL or credentials configured for this integration";
     }
 
@@ -3660,7 +3663,14 @@ router.post("/integrations/:id/test", isAuthenticated, requireAdmin, enforceTena
     }
 
     await db.update(integrationConnectors)
-      .set({ status: 'active', lastSyncAt: new Date(), updatedAt: new Date(), errorCount: 0, lastError: null })
+      .set({
+        status: 'active',
+        // lastSyncAt only when something was actually contacted. Stamping it for
+        // an unverified transport made the connector look like it had just
+        // synced when nothing had spoken to the vendor.
+        ...(verified ? { lastSyncAt: new Date() } : {}),
+        updatedAt: new Date(), errorCount: 0, lastError: null,
+      })
       .where(whereClause);
 
     auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
@@ -3669,7 +3679,21 @@ router.post("/integrations/:id/test", isAuthenticated, requireAdmin, enforceTena
       tenantId: connector.tenantId
     });
 
-    res.json({ success: true, message: "Connection test successful" });
+    // Distinguish "we contacted the vendor and it answered" from "the required
+    // fields are present but this transport has no endpoint to probe". Both
+    // allow activation — the connector genuinely may be fine — but only the first
+    // is a successful TEST, and reporting the second as one told an operator
+    // their PagerDuty/Telegram/Opsgenie route was proven working when nothing had
+    // been sent.
+    res.json(verified
+      ? { success: true, verified: true, message: "Connection test successful" }
+      : {
+          success: true,
+          verified: false,
+          message:
+            "Configuration accepted, but NOT verified: this transport has no reachable endpoint to probe, " +
+            "so nothing was contacted. Send a test notification to confirm delivery.",
+        });
   } catch (error: any) {
     siemLog.error(`Error testing integration: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to test integration" });

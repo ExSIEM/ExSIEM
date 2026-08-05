@@ -11431,7 +11431,18 @@ Please provide a comprehensive ${summaryType} summary with specific actionable r
       }
 
       // Generate AI analysis for this offense
-      let aiResponse: { summary: string; confidence: number; tokensUsed: number; estimatedCost: number };
+      // `confidence` is nullable: the template branch has no model and therefore
+      // no confidence, and reporting a plausible decimal for a fixed string was
+      // the fabrication. modelInvoked/generatedBy let a consumer tell the two
+      // branches apart instead of inferring it from the number.
+      let aiResponse: {
+        summary: string;
+        confidence: number | null;
+        tokensUsed: number;
+        estimatedCost: number;
+        modelInvoked?: boolean;
+        generatedBy?: string;
+      };
 
       // activeModel resolved above (before the cache lookup).
       // Enforce the tenant's monthly AI-token budget; over cap, fall back to the
@@ -20566,7 +20577,14 @@ ${offense.mispTags?.length ? `- MISP Tags: ${offense.mispTags.join(", ")}` : ""}
 5. Patch vulnerabilities and update security controls
 
 *Note: Configure an AI model in Settings → AI Models for deeper analysis.*`,
-    confidence: 0.7,
+    // This branch is a deterministic template — it interpolates offense fields and
+    // appends a fixed action list. It is honestly labelled as such in the text
+    // above and correctly reports zero tokens/cost, but it also claimed
+    // `confidence: 0.7`, a number nothing produced. A fixed template has no
+    // confidence; saying so is more useful than a plausible decimal.
+    confidence: null,
+    modelInvoked: false,
+    generatedBy: "template",
     tokensUsed: 0,
     estimatedCost: 0,
   };

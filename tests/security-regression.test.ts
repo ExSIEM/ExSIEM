@@ -11795,6 +11795,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const zt = read("client/src/pages/zero-trust.tsx");
   ok(/assessment\.pending \?/.test(zt) && /Assessment running/.test(zt),
     "zero-trust UI: a pending placeholder is shown as pending, not as a score of zero");
+
+  // A URL-less transport (PagerDuty/Telegram/Opsgenie) cannot be probed, so
+  // "Connection test successful" was asserted from a non-empty config string.
+  ok(/verified: false,[\s\S]{0,200}NOT verified/.test(ps),
+    "productionSiem integration test: an unprobeable transport reports NOT verified, not success");
+  ok(/\.\.\.\(verified \? \{ lastSyncAt: new Date\(\) \} : \{\}\)/.test(ps),
+    "…and lastSyncAt is only stamped when the vendor was actually contacted");
+
+  // A "per-source" breakdown that was one synthetic row named "all".
+  ok(!/source: "all",/.test(mr),
+    "missingRoutes /metrics/sources: the single synthetic 'all' row is gone");
+  ok(/groupBy\(securityLogs\.source\)/.test(mr),
+    "…replaced by a real per-source aggregate");
+  ok(!/\* 0\.002\); \/\/ ~2KB per log avg/.test(mr),
+    "missingRoutes usage: the 2 KB-per-log storage guess is gone");
+
+  // A fixed template that claimed a confidence.
+  ok(!/confidence: 0\.7,/.test(rt),
+    "routes offense template: the deterministic fallback no longer reports an invented confidence");
+  ok(/generatedBy: "template"/.test(rt),
+    "…it declares itself a template with modelInvoked:false");
 }
 
 // ── 698. A log source that NEVER worked must be as visible as one that stopped ─

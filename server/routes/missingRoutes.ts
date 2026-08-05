@@ -266,7 +266,16 @@ router.get("/billing/usage", isAuthenticated, enforceTenantIsolation, async (req
       .where(eq(users.tenantId, tenantId));
 
     // Storage estimate (rough: row count × avg row size)
-    const estimatedStorageMB = Math.round((monthCount?.count || 0) * 0.002); // ~2KB per log avg
+    // Real on-disk size for the log table; null when it cannot be read (missing
+    // permission / table). Never a bytes-per-log guess dressed as a measurement.
+    let realStorageMB: number | null = null;
+    try {
+      const sz: any = await db.execute(sql`SELECT pg_total_relation_size('security_logs')::bigint AS bytes`);
+      const bytes = (sz.rows ?? sz)?.[0]?.bytes;
+      if (bytes != null) realStorageMB = Math.round(Number(bytes) / (1024 * 1024));
+    } catch (szErr: any) {
+      missingLog.warn(`storage size unavailable: ${szErr?.message ?? String(szErr)}`);
+    }
 
     res.json({
       period: "last_30_days",
@@ -277,8 +286,14 @@ router.get("/billing/usage", isAuthenticated, enforceTenantIsolation, async (req
       alertsGenerated: alertCount?.count || 0,
       reportsGenerated: reportCount?.count || 0,
       activeUsers: userCount?.count || 0,
-      storageUsedMB: estimatedStorageMB,
-      cost: 0,
+      // `estimatedStorageMB` was monthLogCount * 0.002 — a hardcoded 2 KB-per-log
+      // guess sitting among genuine counts, so it read as measured. Report the
+      // real table size instead (null when it cannot be read), and say which it is.
+      storageUsedMB: realStorageMB,
+      storageMeasured: realStorageMB !== null,
+      // Nothing in this deployment knows what storage or compute costs, so a
+      // literal 0 was an assertion that usage is free. Null means "not known".
+      cost: null,
       costCurrency: "USD",
     });
   } catch (error: any) {
@@ -730,14 +745,32 @@ router.get("/metrics/eps", isAuthenticated, requireAdmin, async (_req: Request, 
 
 router.get("/metrics/sources", isAuthenticated, async (_req: Request, res: Response) => {
   try {
+    // Was advertised as a PER-SOURCE breakdown but synthesised a single row
+    // labelled source:"all" from process-wide aggregates — a consumer charting
+    // "top sources" got one bar named "all" carrying every source's traffic.
+    // security_logs knows the real per-source counts, so ask it, and keep the
+    // writer's live EPS as a separate process-wide figure rather than
+    // attributing it to a source.
     const stats = batchLogWriter.getStats();
-    // Return a per-source breakdown (best-effort from aggregate stats)
-    res.json([{
-      source: "all",
-      eps: stats.eventsPerSecond,
-      totalLogs: stats.totalWritten,
-      dropped: stats.totalDropped,
-    }]);
+    const tenantId = (_req as any).tenantId as string | null;
+    const rows = await db
+      .select({ source: securityLogs.source, totalLogs: sql<number>`count(*)::int` })
+      .from(securityLogs)
+      .where(tenantId ? eq(securityLogs.tenantId, tenantId) : sql`1=1`)
+      .groupBy(securityLogs.source)
+      .orderBy(sql`count(*) DESC`)
+      .limit(50);
+
+    res.json({
+      sources: rows.map((r: any) => ({ source: r.source ?? "unknown", totalLogs: Number(r.totalLogs) })),
+      // Process-wide, not per-source: the batch writer does not attribute EPS or
+      // drops to a source, so they are reported at the level they are measured.
+      processWide: {
+        eps: stats.eventsPerSecond,
+        totalWritten: stats.totalWritten,
+        dropped: stats.totalDropped,
+      },
+    });
   } catch (err: any) {
     missingLog.error(`GET /metrics/sources failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.json([]);
