@@ -4725,7 +4725,17 @@ function parseSquidLog(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseOffice365(obj: any): NormalizedLog | null {
-  if (!obj.Workload && !obj.Operation && !obj.UserId) return null;
+  // `Operation` and `UserId` alone are not Microsoft markers — an Entrust nShield
+  // HSM key-operation record carries `Operation`, and was rendered as an Office
+  // 365 audit event with the HSM's key id and module dropped. Every genuine
+  // Unified Audit Log record carries the workload or the envelope fields the
+  // schema mandates (CreationTime, RecordType, Id, OrganizationId, UserKey,
+  // UserType, ResultStatus), so require that context alongside.
+  if (!obj.Workload
+      && !((obj.Operation || obj.UserId)
+           && (obj.RecordType !== undefined || obj.CreationTime || obj.OrganizationId
+               || obj.UserKey || obj.UserType !== undefined || obj.ResultStatus
+               || obj.ClientIP || obj.AppId))) return null;
   // SharePoint/OneDrive file audit has a dedicated parser that reads the SITE,
   // the FILE and the external recipient. This generic Unified-Audit parser sits
   // ~44,000 lines earlier in source order, so it claimed every one of those
@@ -5530,10 +5540,24 @@ function parseUniFi(obj: any): NormalizedLog | null {
   // generic (Rails / Spring / k8s all use it as a string). Drop the bare
   // 'controller' check; UniFi installs always also expose a switch/AP id
   // or a known subsystem.
-  if (!obj.sw && !obj.ap && !obj.site_id && !obj.mac
-      && !(obj.subsystem && (obj.subsystem === "wan" || obj.subsystem === "lan" || obj.subsystem === "wlan" || /ids|ips|threat/i.test(obj.subsystem)))) {
-    return null;
-  }
+  // …and `mac`, `ap` and `site_id` are UNIVERSAL wireless/NAC vocabulary, not
+  // UniFi markers: Cisco WLC, Ruckus SmartZone, Aruba ClearPass, FortiNAC,
+  // PacketFence, Juniper Mist, Imperva and ManageEngine ServiceDesk each emit
+  // one of them, and all nine were claimed here and stamped `source: "unifi"` —
+  // putting another vendor's APs and switches into the Ubiquiti inventory and
+  // reducing the record to `msg`. UniFi's own marker is the controller event
+  // `key` (`EVT_*`) or its display-name fields; the generic ones are accepted
+  // only alongside a UniFi subsystem.
+  const uniSubsystem = typeof obj.subsystem === "string"
+    && (obj.subsystem === "wan" || obj.subsystem === "lan" || obj.subsystem === "wlan"
+        || /ids|ips|threat/i.test(obj.subsystem));
+  // A UniFi controller event carries `key`; a UniFi client/device record from
+  // the site API carries the controller's own field names instead.
+  const uniMarker = (typeof obj.key === "string" && obj.key.startsWith("EVT_"))
+    || uniSubsystem || obj.unifi || obj.ap_displayName || obj.sw_name || obj.gw_name
+    || obj.ap_mac || obj.essid || obj.unifi_device || obj.controller_version;
+  if (!uniMarker) return null;
+  if (!obj.sw && !obj.ap && !obj.site_id && !obj.mac && !uniSubsystem) return null;
   return {
     timestamp: obj.datetime || obj.time ? new Date(obj.datetime || obj.time) : new Date(),
     source: "unifi", level: /alert|threat|block|error/i.test(obj.msg || obj.key || "") ? "warn" : "info",
@@ -26177,8 +26201,16 @@ function parseCheckovB166Json(line: string): NormalizedLog | null {
     const obj = _parseJsonMemo(line);
     // 'check_id' is too generic — many tools use it. Checkov ships a
     // distinctive results envelope alongside.
+    // …but `check_type` and `file_path` are shared with the uptime monitors:
+    // Pingdom emits `check_id` + `check_type` (http/ping) and Checkly emits
+    // `check_id` + `check_name`, so a web-uptime result was rendered as a
+    // Checkov IaC finding — a monitoring event landing in the
+    // infrastructure-as-code posture report. Key on Checkov's own `CKV`
+    // identifier or its Bridgecrew envelope instead.
     const looksCheckov = obj.checkov || obj.source === 'checkov'
-      || (obj.check_id && (obj.check_type || obj.bc_check_id || obj.guideline || obj.file_path || obj.resource));
+      || (typeof obj.check_id === "string" && /^CKV\d?_/.test(obj.check_id))
+      || (obj.check_id && (obj.bc_check_id || obj.guideline || obj.check_class
+                           || obj.check_result || obj.resource));
     if (!looksCheckov) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -30511,7 +30543,14 @@ function parseDynatraceExtJson(line: string): NormalizedLog | null {
 function parseAppDynamicsJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.appdynamics && obj.vendor !== 'appdynamics' && !obj.applicationName) return null;
+    // `applicationName` names an application, not a vendor — Coralogix,
+    // SailPoint IdentityNow and CyberArk EPM all carry it, and each was claimed
+    // and re-sourced to AppDynamics. AppDynamics models an app as
+    // application/tier/node, so require one of those alongside.
+    if (!obj.appdynamics && obj.vendor !== 'appdynamics'
+        && !(obj.applicationName && (obj.applicationId || obj.tierName || obj.nodeName
+                                     || obj.businessTransactionName || obj.healthRuleName
+                                     || obj.controllerUrl || obj.agentType))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "AppDynamics",
@@ -46478,11 +46517,18 @@ function parseSplunkNotableJson(obj: any): NormalizedLog | null {
   // event_id fallback).
   const searchName = obj.search_name ?? "";
   const ruleId = obj.rule_id ?? "";
-  if (!searchName && !ruleId && !obj.notable && !obj.risk_score
-      && obj.vendor !== 'splunk' && obj.source !== 'splunk-siem' && !obj.splunk) {
+  // …but `rule_id` is no more Splunk-distinctive than `event_id` was: CodeQL,
+  // GitHub GHAS, Horusec, gosec and Exabeam all emit it, and each was rendered
+  // as "Splunk notable  rule=… " — a SAST finding filed as a Splunk ES notable,
+  // attributing another product's detection to a SIEM the customer may not even
+  // run. Accept it only inside a Splunk-shaped record.
+  const splunkCtx = obj._time || obj.splunk || obj.urgency || obj.drilldown_search
+    || obj.owner || obj.notable_id || obj.vendor === 'splunk' || obj.source === 'splunk-siem';
+  if (!searchName && !obj.notable && !(ruleId && splunkCtx)
+      && !obj.risk_score && !splunkCtx) {
     return null;
   }
-  if (!searchName && !ruleId && !obj.notable) return null;
+  if (!searchName && !obj.notable && !(ruleId && splunkCtx)) return null;
   if (!obj.severity && !obj.risk_score && !obj.notable) return null;
   const severity = obj.severity ?? "medium";
   const srcIp = obj.src_ip ?? obj.src ?? "";
@@ -49188,7 +49234,17 @@ function parseSemgrepJson(obj: any): NormalizedLog | null {
     if (!result) return null;
     return parseSemgrepJson(result);
   }
-  if (!obj?.check_id && !obj?.rule_id) return null;
+  // `rule_id` is not a Semgrep field at all — Semgrep emits `check_id` — and it
+  // is universal scanner vocabulary. Paired with the equally universal
+  // `severity`, this gate claimed CodeQL, GitHub GHAS, Horusec, gosec, Prowler
+  // and Splunk notable-event records and rendered each as "Semgrep: [HIGH] …",
+  // attributing another tool's finding to Semgrep. Vulnerability management
+  // dedups and reports coverage BY SCANNER, so the wrong tool name silently
+  // merges unrelated findings and overstates Semgrep's reach. Accept `rule_id`
+  // only inside a Semgrep-shaped record.
+  if (!obj?.check_id
+      && !(obj?.rule_id && (obj?.extra || obj?.semgrep || obj?.fix || obj?.paths
+                            || obj?.metavars || obj?.engine_kind))) return null;
   if (!obj?.severity && !obj?.extra?.severity) return null;
   const checkId = String(obj.check_id ?? obj.rule_id ?? "");
   const severity = String(obj.severity ?? obj.extra?.severity ?? "").toUpperCase();
@@ -63517,7 +63573,15 @@ function parseStackRoxB210Syslog(line: string): NormalizedLog | null {
 function parseStackRoxB210Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.deployment_id && !obj.policy_id && !obj.stackrox_cluster) return null;
+    // `policy_id` is the most universal word in security telemetry — Jamf Pro
+    // (MDM), Qualys Policy Compliance and Vormetric/CipherTrust each carry it
+    // and each was claimed and re-sourced to StackRox, putting a managed Mac
+    // and an encryption appliance into the Kubernetes workload inventory.
+    // Require StackRox's own cluster marker or its ACS violation vocabulary.
+    if (!obj.stackrox_cluster && !obj.stackrox
+        && !((obj.deployment_id || obj.policy_id)
+             && (obj.deployment_namespace || obj.policy_severity || obj.lifecycle_stage
+                 || obj.image_full_name || obj.violation || obj.cluster_id))) return null;
     return {
       timestamp: obj.time ?? obj.timestamp ?? new Date().toISOString(),
       source: "StackRox",
@@ -64210,7 +64274,16 @@ function parseGremlinSyslog(line: string): NormalizedLog | null {
 function parseGremlinJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.attack_id && !obj.gremlin && !obj.attack_type) return null;
+    // `attack_type` is WAF/IDS/AV vocabulary, not a chaos-engineering field:
+    // F5 BIG-IP ASM, Imperva, Wallarm and Bitdefender all emit it, and each was
+    // claimed here. The damage is worse than a wrong vendor name — the record
+    // is filed under `category: "chaos-engineering"`, so a blocked SQL
+    // injection leaves the security domain entirely and can never match a WAF
+    // rule. Gremlin calls a chaos experiment an "attack" too; require its own
+    // identifier, or the shared word alongside Gremlin's experiment vocabulary.
+    if (!obj.attack_id && !obj.gremlin
+        && !(obj.attack_type && (obj.command_type || obj.impact_type || obj.target_type
+                                 || obj.client_id || obj.gremlin_id || obj.experiment))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Gremlin",

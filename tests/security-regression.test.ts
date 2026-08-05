@@ -12555,6 +12555,50 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and splits policy from clean, so the corpus cannot choose the number");
 }
 
+// ── 722. A universal field name is not a vendor marker ─────────────────────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // Eight gates, one shape: a parser keyed on a word every product in its
+  // category emits, so it claimed its neighbours' records and re-sourced them.
+  // Mis-attributed telemetry is worse than unparsed telemetry — it is wrong
+  // with the authority of a parse — so each now needs the vendor's own marker,
+  // or the shared word alongside a vendor context.
+
+  // `mac`/`ap`/`site_id` are wireless/NAC vocabulary, not Ubiquiti's.
+  ok(/UNIVERSAL wireless\/NAC vocabulary, not\s*\n?\s*\/\/ UniFi markers/.test(raw),
+    "unifi: nine other vendors' AP and NAC records no longer enter the Ubiquiti inventory");
+  ok(/obj\.key === "string" && obj\.key\.startsWith\("EVT_"\)/.test(lp),
+    "…keyed on the UniFi controller event id, with the generic fields needing a UniFi subsystem");
+
+  // `rule_id` is not even a Semgrep field — Semgrep emits `check_id`.
+  ok(/`rule_id` is not a Semgrep field at all/.test(raw)
+     && /!\(obj\?\.rule_id && \(obj\?\.extra \|\| obj\?\.semgrep/.test(lp),
+    "semgrep: another scanner's finding is no longer reported under Semgrep's name");
+
+  // `Operation` is not Microsoft's word.
+  ok(/Entrust nShield\s*\n?\s*\/\/ HSM key-operation record carries `Operation`/.test(raw)
+     && /obj\.RecordType !== undefined \|\| obj\.CreationTime \|\| obj\.OrganizationId/.test(lp),
+    "office365: a record needs the Unified Audit Log envelope, not just an Operation");
+
+  // The worst of the eight: a WAF verdict leaving the security domain.
+  ok(/filed under `category: "chaos-engineering"`/.test(raw)
+     && /!\(obj\.attack_type && \(obj\.command_type \|\| obj\.impact_type/.test(lp),
+    "gremlin: `attack_type` no longer files a blocked injection under chaos-engineering");
+
+  ok(/no more Splunk-distinctive than `event_id` was/.test(raw)
+     && /const splunkCtx = obj\._time \|\| obj\.splunk/.test(lp),
+    "splunk-notable: `rule_id` is accepted only inside a Splunk-shaped record");
+  ok(/\/\^CKV\\d\?_\/\.test\(obj\.check_id\)/.test(lp),
+    "checkov: a Pingdom uptime result is no longer an infrastructure-as-code finding");
+  ok(/`applicationName` names an application, not a vendor/.test(raw)
+     && /obj\.applicationId \|\| obj\.tierName \|\| obj\.nodeName/.test(lp),
+    "appdynamics: application/tier/node is required, not merely the word applicationName");
+  ok(/most universal word in security telemetry/.test(raw)
+     && /obj\.deployment_namespace \|\| obj\.policy_severity \|\| obj\.lifecycle_stage/.test(lp),
+    "stackrox: a managed Mac and an encryption appliance stay out of the Kubernetes inventory");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
