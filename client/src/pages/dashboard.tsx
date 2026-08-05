@@ -1041,11 +1041,18 @@ export default function Dashboard() {
   const threatRadarData = useMemo(
     () =>
       dashboardStats?.attackPatterns
-        ? Object.entries(dashboardStats.attackPatterns).slice(0, 6).map(([category, count]) => ({
-            category,
-            current: count as number,
-            previous: 0
-          }))
+        // Sort by count desc BEFORE slicing: attackPatterns comes from a GROUP BY
+        // with no ORDER BY, so a bare slice(0,6) shows an ARBITRARY six categories
+        // as the "top" threat vectors — on a tenant with many categories it can omit
+        // the largest one entirely. Rank first, then take the top N.
+        ? Object.entries(dashboardStats.attackPatterns)
+            .sort((a, b) => (b[1] as number) - (a[1] as number))
+            .slice(0, 6)
+            .map(([category, count]) => ({
+              category,
+              current: count as number,
+              previous: 0
+            }))
         : [],
     [dashboardStats]
   );
@@ -1064,11 +1071,17 @@ export default function Dashboard() {
   const attackVectorData = useMemo(
     () =>
       dashboardStats?.attackPatterns
-        ? Object.entries(dashboardStats.attackPatterns).slice(0, 5).map(([vector, count]) => ({
-            vector,
-            count: count as number,
-            change: 0
-          }))
+        // Same as threatRadarData: rank by count before taking the top 5, or the
+        // "Top Attack Vectors" chart shows an arbitrary subset and can drop the
+        // largest vector.
+        ? Object.entries(dashboardStats.attackPatterns)
+            .sort((a, b) => (b[1] as number) - (a[1] as number))
+            .slice(0, 5)
+            .map(([vector, count]) => ({
+              vector,
+              count: count as number,
+              change: 0
+            }))
         : [],
     [dashboardStats]
   );

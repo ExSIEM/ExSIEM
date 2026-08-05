@@ -2974,6 +2974,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
      /<LiveThreatFeed stats=\{dashboardStats\} loading=\{dashboardStatsPending\}/.test(db) &&
      /<NetworkStatusCard stats=\{dashboardStats\} loading=\{dashboardStatsPending\}/.test(db),
     "dashboard.tsx: severity/threat-feed/system-overview cards must receive a loading prop (dashboardStatsPending) so the first-fetch window shows a spinner, not a false 'environment is secure' empty state");
+  // attackPatterns is a GROUP BY with no inherent order; a bare slice(0,N) shows an
+  // ARBITRARY subset as the "top" threat vectors and can omit the largest category.
+  // The Threat Radar and Attack Vectors charts must sort by count desc BEFORE slice.
+  const sortedSlice = /Object\.entries\(dashboardStats\.attackPatterns\)\s*\n\s*\.sort\(\(a, b\) => \(b\[1\] as number\) - \(a\[1\] as number\)\)\s*\n\s*\.slice\(0, [56]\)/g;
+  ok((db.match(sortedSlice) || []).length >= 2,
+    "dashboard.tsx: Threat Radar + Attack Vectors sort attackPatterns by count desc before slicing (real top-N, not an arbitrary subset)");
+  ok(!/Object\.entries\(dashboardStats\.attackPatterns\)\.slice\(0, [56]\)/.test(db),
+    "…and neither takes a bare unsorted slice");
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/GROUP BY COALESCE\(category,'Unknown'\)\s*\n\s*ORDER BY n DESC/.test(rt),
+    "routes.ts: the attackPatterns category rollup is ORDER BY n DESC, so every top-N consumer gets the real top N");
 }
 
 // ── 215. SOAR onSuccess must honor the builder's "stop" token as a halt (== "end") ─
@@ -12337,7 +12348,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the log-source monitor still carries the same fallback for the same reason");
 }
 
-// ── 714. Benign VOLUME must not fill a threshold window ────────────────────
+// ── 718. Benign VOLUME must not fill a threshold window ────────────────────
 {
   // bench-false-positives measures single-event precision and says so: "Threshold
   // rules are excluded — one benign event cannot fire them." True, and it leaves
@@ -12425,6 +12436,39 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // allowlist silently stopped covering products.
   ok(!/provider=(?:aws-bedrock|azure-openai|vertex-ai)\|/.test(ai),
     "AI rules: no hard-coded provider allowlist — rules read the normalized fields");
+}
+
+// ── 719. The AI investigator's authority is per-action, bounded and recorded ─
+{
+  const ag = stripComments(read("server/agenticAI.ts"));
+  const rt = stripLineComments(read("server/routes.ts"));
+  const id = stripComments(read("server/aiAgentIdentity.ts"));
+  // One `allowResponseActions` boolean used to authorise block_ip, isolate_host,
+  // create_ticket AND run_playbook together — ambient authority over a plan a
+  // model produces, which attacker-authored text pasted into the query can steer.
+  ok(!/if \(action\.sideEffect && !context\.allowResponseActions\)/.test(ag)
+     && /checkCapability\(context\.agentRun, step\.action\)/.test(ag),
+    "agenticAI: side-effecting actions are authorised PER ACTION against this run's grant");
+  ok(/\{ allowed: false as const, reason: "no capability grant for this run" \}/.test(ag),
+    "…failing closed when the run carries no grant at all");
+  ok(/export function checkCapability\(/.test(id) && /reason: "agent run grant has expired"/.test(id)
+     && /reason: "capability grant does not match its policy hash"/.test(id),
+    "aiAgentIdentity: a grant expires with the run and cannot be widened after issue");
+  ok(/allowResponseActions no longer grants actions on its own/.test(id),
+    "…and the legacy ambient flag grants nothing, telling the caller how to migrate");
+  // Every attempt is bound to a signed, tamper-evident record.
+  ok(/context\.recordProvenance\(buildActionProvenance\(/.test(ag)
+     && /decision\.allowed \? "allowed" : "refused"/.test(ag),
+    "…and every side-effecting attempt, permitted OR refused, produces a provenance record");
+  ok(/paramsHash: createHash\("sha256"\)/.test(id),
+    "…with parameters HASHED, never embedded — they can carry attacker-authored text");
+  ok(/ai_agent_action_refused/.test(rt) && /severity: p\.decision === "allowed" \? "medium" : "high"/.test(rt),
+    "…reaching the security audit trail, a refusal at the higher severity (it is the steering signal)");
+  // The scope of the signature must stay honestly stated.
+  ok(/does NOT attest the model runtime/i.test(read("server/aiAgentIdentity.ts")),
+    "…and the module states what the server-key HMAC does not prove, rather than implying attestation");
+  ok(/one flag used to authorise all four at once/.test(read("tests/ai-agent-capability-provenance.test.ts")),
+    "…with a behavioural block driving the real capability and provenance decisions");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
