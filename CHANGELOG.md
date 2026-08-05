@@ -3,6 +3,56 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.806.0] - 2026-08-05
+
+### Fixed — eight gates keyed on a universal field name claimed their neighbours' records
+
+The minimal-distinctive sweep's cross-claim list has one dominant shape: a parser
+gated on a word that every product in its category emits, so it claims the
+neighbours and re-sources their telemetry to itself. This corrupts asset
+inventory, per-vendor rule coverage and finding dedup at the same time.
+
+| Parser | Accepted | Which is emitted by | Consequence |
+| --- | --- | --- | --- |
+| `unifi` | `mac`, `ap`, `site_id`, `sw` | Cisco WLC, Ruckus SmartZone, Aruba ClearPass, FortiNAC, PacketFence, Juniper Mist, Imperva, ManageEngine | Another vendor's APs and switches enter the Ubiquiti inventory |
+| `semgrep-json` | `rule_id` (not a Semgrep field) | CodeQL, GHAS, Horusec, gosec, Prowler, Splunk | Findings dedup and coverage are reported under the wrong scanner |
+| `parseGremlinJson` | `attack_type` | F5 BIG-IP ASM, Imperva, Wallarm, Bitdefender | A blocked injection is filed as `chaos-engineering` and leaves the security domain |
+| `office365` | `Operation` | Entrust nShield HSM | An HSM key generation becomes an Office 365 audit event |
+| `parseSplunkNotableJson` | `rule_id` | CodeQL, GHAS, Horusec, gosec, Exabeam | A SAST finding becomes a Splunk ES notable |
+| `parseCheckovB166Json` | `check_id` + `check_type` | Pingdom, Checkly | A web-uptime result enters the IaC posture report |
+| `parseAppDynamicsJson` | `applicationName` | Coralogix, SailPoint IdentityNow, CyberArk EPM | Three unrelated products re-sourced to AppDynamics |
+| `parseStackRoxB210Json` | `policy_id` | Jamf Pro, Qualys Policy Compliance, Vormetric/CipherTrust | A managed Mac and an encryption appliance enter the Kubernetes workload inventory |
+
+Each now requires the vendor's own marker, or the shared word alongside a vendor
+context — UniFi's controller event id (`key: "EVT_*"`), Checkov's `CKV`/`CKV2`
+identifier, AppDynamics' application/tier/node model, StackRox's ACS violation
+vocabulary, the Office 365 Unified Audit Log envelope.
+
+Cross-claims across the 1,808 minimal-distinctive candidates fall from 215 to
+191, and the head of the distribution goes flat: the largest remaining claimant
+takes five, and those are same-vendor siblings (CloudTrail over the AWS service
+parsers, `azure-ad` over the Entra parsers, Orca over its own variants) — a
+dispatch-ordering question rather than a wrong-vendor one.
+
+### Changed — corpus coverage ratchet raised to 2411
+
+Coverage rose from 2404 to 2411 as a side effect of the fixes: tightening a gate
+makes the parsers it was shadowing reachable, so the same corpus now exercises
+seven more identities.
+
+### Added — behavioural proof, not only source text
+
+`tests/parser-universe.test.ts` block **3e** feeds ten realistic records from the
+wronged vendors — a Cisco WLC association, an Aruba ClearPass RADIUS reject, a
+CodeQL alert, an Entrust HSM key generation, an F5 ASM injection block, a gosec
+finding, a Pingdom check, a CyberArk EPM event, a Jamf policy and a Vormetric
+GuardPoint denial. The assertion is the sharp one: not that the right parser
+claims each record (most have no parser of their own) but that the **wrong**
+vendor does not, and that the record still carries a message. Reverting any one
+of the eight fixes fails the block with a named record rather than crashing.
+
+Security-regression invariant 722 pins all eight gates.
+
 ## [2.805.0] - 2026-08-05
 
 ### A case timeline recorded status changes that never happened
