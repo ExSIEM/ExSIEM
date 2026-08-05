@@ -21,6 +21,8 @@ import { db } from "./db";
 import { logIngestionSources } from "@shared/schema";
 import { eq, and, lte, sql, or, isNull } from "drizzle-orm";
 import { batchLogWriter } from "./batchLogWriter";
+import { COMPLIANCE_API_BASE } from "./complianceApiIngest";
+import { pollComplianceApi } from "./complianceApiPoller";
 import { createChildLogger } from "./logger";
 import { nextPollCursor } from "./cloudPollerCursor";
 import { isPublicFetchUrlSafe, safeFetchJson } from "./lib/ssrfGuard";
@@ -209,6 +211,18 @@ function _recordSuccess(sourceId: string): void {
 async function pollSource(source: any): Promise<void> {
   const creds: PollCredentials = decryptPollCredentials((source.pollCredentials as PollCredentials) || { authType: "none" });
   const endpoint = source.apiEndpoint;
+
+  // Anthropic's Compliance API is a cloud_api source whose pagination, cursor
+  // semantics and per-request budget are nothing like the generic poller's:
+  // chats are ordered by updated_at so an EDITED chat legitimately reappears
+  // ahead of the cursor, the feed is at-least-once, and pulling message bodies
+  // is an N+1 against a budget shared with every other consumer in the
+  // organisation. Route it to the dedicated implementation, which inherits this
+  // function's claim/backoff/fairness machinery by living inside the same cycle.
+  if (typeof endpoint === "string" && endpoint.startsWith(COMPLIANCE_API_BASE)) {
+    await pollComplianceSource(source, creds);
+    return;
+  }
 
   if (!endpoint) {
     log.debug("No apiEndpoint configured, skipping", { sourceId: source.id, name: source.name });
@@ -454,6 +468,71 @@ async function pollSource(source: any): Promise<void> {
     .where(eq(logIngestionSources.id, source.id));
 
   log.info("Poll complete", { sourceId: source.id, name: source.name, ingested: accepted });
+}
+
+/**
+ * Adapter between the generic cloud_api source row and the Compliance API poller.
+ *
+ * Cursor handling is the whole point of keeping this separate. The poller returns
+ * cursors and REFUSES to persist them itself, because the documented footgun is
+ * saving a cursor mid-loop: each page is adjacent to the one you asked for, so
+ * the pages you did not fetch are the NEWER ones, and advancing past them skips
+ * them permanently. This function writes the cursor back only from a completed
+ * traversal, and records the reason whenever coverage was partial rather than
+ * letting an incomplete cycle look like a quiet one.
+ *
+ * Two cursors are kept — the activity feed and the chat list advance
+ * independently — packed into the single `poll_cursor` column as JSON so no
+ * schema migration is needed.
+ */
+async function pollComplianceSource(source: any, creds: PollCredentials): Promise<void> {
+  const apiKey = (creds as any)?.token ?? (creds as any)?.apiKey ?? "";
+  if (!apiKey) {
+    await db.update(logIngestionSources).set({
+      status: "error",
+      errorMessage: "No Compliance Access Key configured. Content endpoints require a key created in claude.ai (sk-ant-api01-…); an Admin API key reaches the Activity Feed only.",
+    }).where(eq(logIngestionSources.id, source.id));
+    return;
+  }
+
+  let cursors: { activity?: string | null; chat?: string | null } = {};
+  try { cursors = source.pollCursor ? JSON.parse(source.pollCursor) : {}; } catch { cursors = {}; }
+
+  const cfg = (source.parserConfig ?? {}) as any;
+  const result = await pollComplianceApi({
+    apiKey,
+    tenantId: source.tenantId,
+    activityCursor: cursors.activity ?? null,
+    chatCursor: cursors.chat ?? null,
+    // Chat content is the expensive feed and the one that reads employees'
+    // conversations, so it stays OFF until an operator turns it on.
+    scanChatContent: cfg.scanChatContent === true,
+    maxChatFetchesPerCycle: Number.isFinite(cfg.maxChatFetchesPerCycle) ? cfg.maxChatFetchesPerCycle : 200,
+    rateLimitPerMinute: Number.isFinite(cfg.rateLimitPerMinute) ? cfg.rateLimitPerMinute : 600,
+  });
+
+  const ingested = result.activitiesIngested + result.chatsScanned;
+  await db.update(logIngestionSources).set({
+    pollCursor: JSON.stringify({ activity: result.activityCursor, chat: result.chatCursor }),
+    lastEventAt: ingested > 0 ? new Date() : source.lastEventAt,
+    eventsReceived: (source.eventsReceived ?? 0) + ingested,
+    // An incomplete cycle is NOT an error — the cursor is safe and the next run
+    // resumes — but it must be visible, or a capped scan reads as full coverage.
+    status: result.errors.length ? "error" : "active",
+    errorMessage: result.errors.length
+      ? result.errors.slice(0, 3).join("; ")
+      : result.incompleteReason,
+  }).where(eq(logIngestionSources.id, source.id));
+
+  log.info("Compliance poll complete", {
+    sourceId: source.id,
+    activities: result.activitiesIngested,
+    chatsScanned: result.chatsScanned,
+    chatsSkipped: result.chatsSkippedByCap,
+    dlpFindings: result.dlpFindings,
+    requests: result.requestsMade,
+    incomplete: result.incompleteReason ?? undefined,
+  });
 }
 
 async function runPollCycle(): Promise<void> {

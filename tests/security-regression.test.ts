@@ -12915,6 +12915,48 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block proving cross-node convergence rather than claiming instant propagation");
 }
 
+// ── 724. Compliance API ingest: cursor safety and content non-retention ─────
+{
+  // A paginated compliance feed fails SILENTLY. Each of these is a documented
+  // footgun that loses data in a way nothing downstream notices.
+  const poller = read("server/complianceApiPoller.ts");
+  const code = stripComments(poller);
+
+  // Persisting a cursor mid-loop skips the NEWER pages permanently — they are
+  // never re-offered. The poller returns cursors and refuses to save them.
+  ok(/pages are the NEWER ones|unfetched pages are the NEWER/.test(poller),
+    "compliance poller: records why a cursor must not advance mid-loop");
+  ok(/if \(!page\.has_more\)[\s\S]{0,200}pendingCursor/.test(code),
+    "…and only adopts the cursor after has_more is false");
+  ok(/deliberately does NOT persist/.test(poller),
+    "…persistence is left to the caller so the loop cannot save early");
+
+  // At-least-once delivery: dedupe or one outage becomes duplicate alerts.
+  ok(/seen\.has\(a\.id\)|seen = new Set/.test(code),
+    "compliance poller: activities are deduped on id (delivery is at-least-once)");
+
+  // The N+1 shares a 600/min budget with every other consumer in the org.
+  ok(/chatsSkippedByCap/.test(code) && /incompleteReason/.test(code),
+    "compliance poller: the per-cycle chat cap is counted and reported, never silent");
+
+  // THE PROPERTY THAT MAKES THIS DEFENSIBLE. Conversation text is scanned in
+  // memory and discarded; persisting it would duplicate the company's entire AI
+  // corpus into the SIEM — a second copy of the sensitive data and a breach
+  // target in its own right.
+  ok(/never persisted|content does not land|never be persisted/i.test(poller),
+    "compliance poller: states that message bodies are scanned and discarded");
+  ok(!/message:\s*textOf|content:\s*messages/.test(code),
+    "…and no code path writes raw message content into a log entry");
+
+  const dlp = read("server/aiContentDlp.ts");
+  ok(/luhnValid/.test(dlp) && /ssnValid/.test(dlp),
+    "ai DLP: card and SSN findings are VALIDATED, not shape-matched");
+  ok(/INTERNAL_IP_BULK_THRESHOLD/.test(dlp),
+    "…and a single internal IP is not a finding — only a bulk disclosure is");
+  ok(/redact/.test(dlp) && /NEVER the raw value/.test(dlp),
+    "…and a finding never reproduces the matched secret");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

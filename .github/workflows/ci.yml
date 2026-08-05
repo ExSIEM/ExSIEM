@@ -225,6 +225,8 @@ jobs:
         run: npx tsx tests/agent-aiclient.test.ts
       - name: AI content DLP (Luhn/SSA validation; lookalike order+invoice numbers must stay silent; findings never reproduce the secret)
         run: npx tsx tests/ai-content-dlp.test.ts
+      - name: Compliance API poller (cursor safety on partial failure, at-least-once dedupe, N+1 cap reported, conversation content never persisted)
+        run: npx tsx tests/compliance-api-poller.test.ts
       - name: Agent FIM who-data & registry FIM (auditd parse/join, reg diff)
         run: npx tsx tests/agent-whodata.test.ts
       - name: Agent process-exec telemetry & lineage (auditd/proc-poll/4688/sysmon/ps)
