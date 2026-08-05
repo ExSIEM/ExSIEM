@@ -1230,21 +1230,6 @@ operator: "regex", value: "(?i)(\\.\\./|%2e%2e%2f|%2e%2e/|\\.\\.%2f|\\.\\.\\\\\\
 
   // ── Cloud-Specific Detections ────────────────────────────────────────
   {
-    name: "AWS Root Account Login",
-    description: "AWS root account used for console login (security best practice violation)",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(aws.*root.*login|root.*aws.*console|ConsoleLogin.*root|userType.*Root)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Cloud Security",
-    alertTitle: "AWS Root Account Login",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078.004"],
-  },
-  {
     name: "Cloud API Keys Exposed in Logs",
     description: "AWS/Azure/GCP API keys or credentials detected in log output",
     ruleType: "pattern_match",
@@ -1264,7 +1249,12 @@ operator: "regex", value: "(?i)(\\.\\./|%2e%2e%2f|%2e%2e/|\\.\\.%2f|\\.\\.\\\\\\
     description: "Cloud security group or firewall rule created allowing unrestricted inbound traffic",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Authorize\\w{0,20}Ingress|security.?group|firewall.?rule|\\bNSG\\b|inbound|ingress)" },
+      { field: "message",       // "ingress" matched RevokeSecurityGroupIngress too, so CLOSING an
+      // internet-exposed port raised a HIGH saying it had been opened. Third rule
+      // found firing on remediation — an S3 rule fired on making a bucket private
+      // and an IAM rule on revoking admin. The negative lookahead makes the
+      // grant/revoke distinction explicit.
+operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egress|Rule|SecurityGroup)).*(Authorize\\w{0,20}Ingress|security.?group|firewall.?rule|\\bNSG\\b|inbound|ingress)" },
       { field: "message", operator: "regex", value: "(?i)(0\\.0\\.0\\.0/0|::/0|\\bany\\b.{0,12}(source|src)|source.{0,12}\\bany\\b|allow.{0,10}(all|any)|permit.{0,10}(all|any))" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1438,7 +1428,7 @@ operator: "regex", value: "(?i)(\\.\\./|%2e%2e%2f|%2e%2e/|\\.\\.%2f|\\.\\.\\\\\\
     description: "JNDI lookup string in HTTP headers or request body indicating Log4Shell exploitation attempt",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\$\\{jndi:(ldap|rmi|dns|ldaps)://|\\$\\{\\$\\{|\\$\\{lower:|\\$\\{upper:|%24%7Bjndi)" },
+      { field: "message", operator: "regex", value: "(?i)(\\$\\{jndi:|%24%7bjndi|CVE-2021-44228|CVE-2021-45046|log4shell|\\$\\{\\s*\\$\\{|jndi[^\\n]{0,10}(ldaps?|rmi|dns|corba|iiop|nis)[^\\n]{0,4}:)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1630,7 +1620,7 @@ operator: "regex", value: "(?i)(\\.\\./|%2e%2e%2f|%2e%2e/|\\.\\.%2f|\\.\\.\\\\\\
     description: "Suspicious process injection techniques detected including hollowing, doppelgänging, or reflective DLL loading",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(VirtualAllocEx|WriteProcessMemory|CreateRemoteThread|NtUnmapViewOfSection|process.hollowing|reflective.dll|process.doppelgang|shellcode.inject)" },
+      { field: "message", operator: "regex", value: "(?i)(CreateRemoteThread|NtCreateThreadEx|RtlCreateUserThread|QueueUserAPC|SetWindowsHookEx|process[^\\n]{0,10}hollow|hollow[^\\n]{0,10}process|WriteProcessMemory|VirtualAllocEx|NtMapViewOfSection|SetThreadContext|reflective[^\\n]{0,10}(dll|load|inject))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1672,22 +1662,6 @@ operator: "regex", value: "(?i)(\\.\\./|%2e%2e%2f|%2e%2e/|\\.\\.%2f|\\.\\.\\\\\\
   },
 
   // ── Cloud Security Rules ───────────────────────────────────────────────────
-  {
-    name: "AWS Root Account Login Detected",
-    description: "Detects sign-in events using the AWS root account, which should never be used for routine operations.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "source", operator: "contains", value: "amazonaws.com" },
-      { field: "message", operator: "regex", value: "(?i)(ConsoleLogin.*root|userIdentity.*type.*Root)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Initial Access",
-    alertTitle: "AWS Root Account Login",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078.004"],
-  },
   {
     name: "AWS IAM Policy Privilege Escalation",
     description: "Detects IAM policy modifications that could grant excessive permissions, including attaching admin policies or creating new admin users.",
@@ -2182,21 +2156,6 @@ operator: "regex", value: "(?i)(\\.\\./|%2e%2e%2f|%2e%2e/|\\.\\.%2f|\\.\\.\\\\\\
 
   // ── Vulnerability Exploitation Rules ──────────────────────────────────────
   {
-    name: "Log4Shell Exploitation Attempt",
-    description: "Detects exploitation attempts targeting the Log4Shell vulnerability (CVE-2021-44228) using JNDI lookup strings.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\$\\{jndi:(ldap|rmi|dns|iiop|corba|nds|nis)://|jndi.*lookup|log4j.*CVE-2021-44228)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Log4Shell Exploitation Attempt (CVE-2021-44228)",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "ProxyLogon / Exchange RCE Attempt",
     description: "Detects exploitation attempts targeting Microsoft Exchange Server vulnerabilities (ProxyLogon, ProxyShell) via suspicious OWA/ECP requests.",
     ruleType: "pattern_match",
@@ -2272,21 +2231,6 @@ operator: "regex", value: "(?i)(\\.\\./|%2e%2e%2f|%2e%2e/|\\.\\.%2f|\\.\\.\\\\\\
     alertTitle: "AMSI Bypass Attempt Detected",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1562.001"],
-  },
-  {
-    name: "Process Hollowing or Injection Detected",
-    description: "Detects process injection and hollowing techniques using Windows API calls commonly abused by malware.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(VirtualAllocEx|WriteProcessMemory|CreateRemoteThread|NtUnmapViewOfSection|ZwUnmapViewOfSection|SetThreadContext.*ResumeThread|process.*hollow)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Process Injection or Hollowing Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1055"],
   },
   {
     name: "Suspicious Scheduled Task Created",
@@ -2914,7 +2858,11 @@ operator: "regex", value: "(?i)(\\.\\./|%2e%2e%2f|%2e%2e/|\\.\\.%2f|\\.\\.\\\\\\
     description: "Detects behavioral patterns associated with Emotet and TrickBot malware loaders including document macro execution and regsvr32 staging.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dll|powershell.*invoke-expression.*base64|emotet|trickbot|bazarloader)" },
+      { field: "message",       // UNANCHORED "emotet" is a substring of "CreateRemoteThread" —
+      // Creat-eRemoteT-hread. So EVERY process-injection event on every Windows
+      // host, the single most common Sysmon detection there is, raised a CRITICAL
+      // naming a specific banking trojan. A malware family name must be anchored.
+operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dll|powershell.*invoke-expression.*base64|\\bemotet\\b|\\btrickbot\\b|\\bbazarloader\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -6036,7 +5984,11 @@ operator: "regex", value: "(?i)(\\.\\./|%2e%2e%2f|%2e%2e/|\\.\\.%2f|\\.\\.\\\\\\
     description: "Detects processes using names identical to Windows system processes but running from non-system directories.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((svchost|lsass|csrss|winlogon|explorer|services|spoolsv)\\.exe.*(AppData|Temp|Downloads|Desktop|Public)|process.*masquerade.*system.*name)" },
+      { field: "message",       // "lsass\.exe.*Temp" matched "procdump.exe -ma lsass.exe C:\Windows\Temp\l.dmp"
+      // — lsass is the TARGET and Temp is the dump OUTPUT path. Nothing is
+      // masquerading. Masquerading means the system-process NAME is the IMAGE
+      // being run, from a user-writable directory, so both halves must line up.
+operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]{0,20}[\\\\/](svchost|lsass|csrss|winlogon|explorer|services|spoolsv)\\.exe[^\\n]{0,10}$|[\\\\/](AppData|Temp|Downloads|Desktop|Public)[\\\\/][^\\n]{0,40}(svchost|lsass|csrss|winlogon|explorer|services|spoolsv)\\.exe|process.*masquerade.*system.*name)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -9703,7 +9655,9 @@ operator: "regex", value: "(?i)(\\.\\./|%2e%2e%2f|%2e%2e/|\\.\\.%2f|\\.\\.\\\\\\
     description: "Detects Emotet infection indicators including Word macro delivery and module downloads.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Emotet.*detected|winword.*spawn.*cmd|Word.*macro.*powershell.*download|emotet.*epoch.*C2|malware.*emotet.*banking)" },
+      { field: "message",       // Same substring collision: "Emotet.*detected" matched "CreateR-emoteT-hread
+      // detected". Anchored.
+operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.*macro.*powershell.*download|\\bemotet\\b.*epoch.*C2|malware.*\\bemotet\\b.*banking)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -9917,21 +9871,6 @@ operator: "regex", value: "(?i)(\\.\\./|%2e%2e%2f|%2e%2e/|\\.\\.%2f|\\.\\.\\\\\\
   },
 
   // ── Cloud Identity & Access Management ───────────────────────────────────
-  {
-    name: "AWS Root Account Login Detected",
-    description: "Detects any login to AWS root account, which should never be used for routine operations.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AWS.*root.*account.*login|ConsoleLogin.*root.*AWS|root.*account.*signin.*aws|AWS.*root.*user.*console.*access)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Initial Access",
-    alertTitle: "AWS Root Account Console Login Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078.004"],
-  },
   {
     name: "Azure AD Conditional Access Policy Disabled",
     description: "Detects disabling of Azure AD Conditional Access policies that enforce MFA or device compliance.",
@@ -12147,21 +12086,6 @@ operator: "regex", value: "(?i)(\\.\\./|%2e%2e%2f|%2e%2e/|\\.\\.%2f|\\.\\.\\\\\\
 
   // ── Vulnerability Exploitation - CVE-Specific ─────────────────────────────
   {
-    name: "Log4Shell Exploitation Attempt (CVE-2021-44228)",
-    description: "Detects Log4Shell JNDI lookup exploitation in Log4j vulnerable applications.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\$\\{jndi:.*ldap.*://|\\$\\{jndi:.*rmi.*://|log4shell.*exploit|CVE-2021-44228.*detect|log4j.*JNDI.*injection|\\$\\{j\\$\\{:\\-n\\}di:)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Log4Shell (CVE-2021-44228) Exploitation Attempt",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "ProxyShell Exchange Server Exploitation (CVE-2021-34473)",
     description: "Detects ProxyShell exploitation chain targeting Microsoft Exchange servers.",
     ruleType: "pattern_match",
@@ -12887,21 +12811,6 @@ operator: "regex", value: "(?i)(\\.\\./|%2e%2e%2f|%2e%2e/|\\.\\.%2f|\\.\\.\\\\\\
     alertTitle: "Unsigned Binary Executed from Temp Directory",
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1204.002"],
-  },
-  {
-    name: "Remote Thread Creation in Sensitive Process",
-    description: "Detects CreateRemoteThread calls targeting sensitive processes like lsass, winlogon.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CreateRemoteThread.*lsass|CreateRemoteThread.*winlogon|NtCreateThreadEx.*csrss|remote.*thread.*inject.*sensitive.*process|code.*inject.*CreateRemoteThread)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Remote Thread Injection into Sensitive Windows Process",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1055.003"],
   },
 
   // ── Cloud Application Security ────────────────────────────────────────────
@@ -18174,7 +18083,7 @@ operator: "regex", value: "(?i)(\\.\\./|%2e%2e%2f|%2e%2e/|\\.\\.%2f|\\.\\.\\\\\\
     description: "Detects use of the AWS root account, which violates CIS AWS Benchmark 1.1 and should never be used for routine operations.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(aws.*root.*account.*login|root.*arn:aws.*iam.*root|\"userIdentity\".*\"type\":\"Root\"|aws.*root.*API.*call|cloudtrail.*root.*event|aws.*root.*console.*login)" },
+      { field: "message", operator: "regex", value: "(?i)(\"userIdentity\"[^\\n]{0,80}\"type\"\\s*:\\s*\"Root\"|arn:aws:iam::\\d{12}:root|ConsoleLogin[^\\n]{0,120}\\broot\\b|\\broot\\b[^\\n]{0,40}(console|API)[^\\n]{0,20}(login|call)|userType[^\\n]{0,6}Root)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -24348,21 +24257,6 @@ operator: "regex", value: "(?i)(\\.\\./|%2e%2e%2f|%2e%2e/|\\.\\.%2f|\\.\\.\\\\\\
 
   // ── Batch 69: Zero-Day / Exploit Patterns ────────────────────────────────
   {
-    name: "Log4Shell Exploitation Attempt",
-    description: "Detects Log4Shell (CVE-2021-44228) JNDI injection exploitation attempts.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\$\\{jndi:ldap|\\$\\{jndi:rmi|log4j.*exploit|log4shell.*detect|CVE-2021-44228|\\$\\{jndi:|jndi.*inject.*log4j|log4j2.*RCE.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Exploitation",
-    alertTitle: "Log4Shell (CVE-2021-44228) Exploitation Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "Spring4Shell Exploitation Attempt",
     description: "Detects Spring4Shell (CVE-2022-22965) exploitation attempts in Spring Framework.",
     ruleType: "pattern_match",
@@ -28366,6 +28260,17 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   "BITS Job Used for Download and Persistence": "BITSAdmin Used for Download",
   "LOLBin - Certutil Download": "Suspicious Certutil Usage",
   "CertUtil Used for Download or Decode": "Suspicious Certutil Usage",
+
+  // Three Log4Shell rules and three process-injection rules fired on one event
+  // each. The survivors carry the union plus the API names their families
+  // missed (NtCreateThreadEx, QueueUserAPC, NtMapViewOfSection; the encoded
+  // %24%7bjndi form and CVE-2021-45046).
+  "Log4Shell Exploitation Attempt": "Log4Shell / Log4j Exploit Attempt",
+  "Log4Shell Exploitation Attempt (CVE-2021-44228)": "Log4Shell / Log4j Exploit Attempt",
+  "Process Hollowing or Injection Detected": "Fileless Malware - Process Injection",
+  "Remote Thread Creation in Sensitive Process": "Fileless Malware - Process Injection",
+  "AWS Root Account Login": "AWS Root Account Usage Detected",
+  "AWS Root Account Login Detected": "AWS Root Account Usage Detected",
 };
 
 /**

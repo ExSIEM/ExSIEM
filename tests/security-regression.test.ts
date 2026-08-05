@@ -12125,6 +12125,52 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block driving the real DB loader, not an injected cache");
 }
 
+// ── 712. A malware-family name must be anchored, and remediation is not attack ─
+{
+  const ob = stripComments(read("server/outOfBoxRules.ts"));
+
+  // UNANCHORED "emotet" is a substring of "CreateRemoteThread" —
+  // Creat-eRemoteT-hread. Every process-injection event on every Windows host,
+  // the single most common Sysmon detection there is, raised a CRITICAL naming a
+  // specific banking trojan. A family name asserts attribution; it must anchor.
+  // Four backslashes: the SOURCE holds `\\bemotet\\b` inside its own string literal.
+  ok(ob.includes("\\\\bemotet\\\\b") && ob.includes("\\\\btrickbot\\\\b"),
+    "outOfBoxRules: malware-family names are word-anchored, so they cannot match inside CreateRemoteThread");
+  ok(!/\|emotet\|/.test(ob),
+    "…and no bare unanchored family literal remains in an alternation");
+
+  // THIRD rule found firing on remediation, after an S3 rule that fired on making
+  // a bucket private and an IAM rule on revoking admin: "ingress" also matched
+  // RevokeSecurityGroupIngress, so CLOSING an exposed port raised a HIGH saying
+  // it had been opened.
+  ok(ob.includes("(Revoke|Delete|Remove)"),
+    "…the security-group rule distinguishes a GRANT from a REVOKE");
+
+  // "lsass\.exe.*Temp" matched "procdump -ma lsass.exe C:\Windows\Temp\l.dmp":
+  // lsass is the TARGET and Temp is the dump OUTPUT path. Nothing masquerades.
+  ok(ob.includes("(image|process|sourceimage|newprocessname)"),
+    "…and masquerading requires the system-process name to be the IMAGE being run");
+
+  // `contains "Root"` matched the substring anywhere in a CloudTrail record, so
+  // "RootDeviceName" and an S3 key "RootFolder/report.csv" raised CRITICALs while
+  // an actual root API call identified by arn:…:root was MISSED — wrong in both
+  // directions.
+  const cd = stripComments(read("server/cloudDetectionRules.ts"));
+  ok(cd.includes("arn:aws:iam::") && cd.includes("userIdentity"),
+    "cloudDetectionRules: the root-account rule reads the root PRINCIPAL, not the substring \"Root\"");
+
+  for (const n of ["Log4Shell Exploitation Attempt", "Log4Shell Exploitation Attempt (CVE-2021-44228)",
+                   "Process Hollowing or Injection Detected", "Remote Thread Creation in Sensitive Process",
+                   "AWS Root Account Login", "AWS Root Account Login Detected"]) {
+    ok(!ob.includes(`name: "${n}",`), `outOfBoxRules: duplicate "${n}" is no longer shipped`);
+    ok(read("server/outOfBoxRules.ts").includes(`"${n}":`), `…and "${n}" is declared in RETIRED_RULE_NAMES`);
+  }
+  ok(ob.includes("NtCreateThreadEx") && ob.includes("QueueUserAPC"),
+    "…the surviving injection rule covers APIs none of its family matched");
+  ok(ob.includes("%24%7bjndi") && ob.includes("CVE-2021-45046"),
+    "…and the surviving Log4Shell rule covers the encoded form and the follow-up CVE");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

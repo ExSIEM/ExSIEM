@@ -51,8 +51,13 @@ const AWS_RULES: CloudRule[] = [
     outputCategory: "Authentication",
     outputSeverity: "critical",
     conditions: [
-      { field: "message", operator: "contains", value: "Root" },
       { field: "source", operator: "contains", value: "amazonaws.com" },
+      // `contains "Root"` matched the substring ANYWHERE in a CloudTrail record,
+      // so a DescribeInstances response carrying "RootDeviceName" and an S3 key
+      // called "RootFolder/report.csv" both raised a CRITICAL — while an actual
+      // root API call identified only by arn:aws:iam::…:root was MISSED. Wrong in
+      // both directions. The root principal has to be read as a principal.
+      { field: "message", operator: "regex", value: "(?i)(\"userIdentity\"[^\\n]{0,80}\"type\"\\s*:\\s*\"Root\"|arn:aws:iam::\\d{12}:root|ConsoleLogin[^\\n]{0,120}\\broot\\b|userType[^\\n]{0,6}Root)" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-001", threshold: 1 },
     ruleType: "pattern_match",
