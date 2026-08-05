@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.807.0] - 2026-08-05
+
+### Three PATCH endpoints accepted off-enum values their POST siblings reject
+
+`severity`, `category`, `type`, `threatLevel` and `tlp` are `text({enum})` columns — the enum is TypeScript-only, so Postgres accepts any string and the storage update does a bare `.set(...)`. Three update handlers validated on **create** but forwarded the raw body on **update**, so a `PATCH` persisted values no dashboard bucket, rule-list filter, or live matcher recognises:
+
+- **`PATCH /api/detection-rules/:id`** did no validation at all (POST runs the full `insertDetectionRuleSchema`). `{"severity":"P1"}` / `{"category":"reconnaissance"}` / `{"ruleType":"yara"}` all persisted; offenses/alerts the rule creates then inherit the off-enum severity. Now validated with `insertDetectionRuleSchema.partial()`.
+- **`PATCH /api/threat-rules/:id`** wrote `severity` lowercased but skipped the `VALID_SEVERITIES` check the POST has (with a comment explaining why). An off-set value like `"severe"` is shipped fleet-wide via `GET /api/agents/threat-rules`, and the agent's `SEVERITY_TO_LEVEL["severe"]` is `undefined` → the rule maps to no log level. Now guarded like the POST.
+- **`PATCH /api/iocs/:id`** wrote `type`/`threatLevel`/`tlp` unchecked. `{"type":"domain"}` stored lowercase `"domain"` while the live matcher keys on the canonical `"Domain"` group — so the IOC **silently stopped matching**; `{"threatLevel":"info"}` dropped out of every threat filter. The `type` canonicalizer and Domain-value normalizer are now hoisted to shared helpers used by **both** POST and PATCH (so they can't drift), and the PATCH validates with `insertIocEntrySchema.partial()`.
+
+Verified live against a production build: `PATCH /api/iocs {type:"domain", value:"*.evil.com."}` → 200, stored as `type:"Domain", value:"evil.com"`; `{threatLevel:"info"}` and `{tlp:"purple"}` → 400; `PATCH /api/detection-rules {severity:"high"}` → 200, `{severity:"P1"}` → 400. Valid updates still succeed; only off-enum values are now rejected.
+
+Gate invariant **#709**; gate **2257/0**; tsc clean; smoke **13728/0**.
+
 ## [2.806.0] - 2026-08-05
 
 ### Fixed — eight gates keyed on a universal field name claimed their neighbours' records
