@@ -3497,11 +3497,11 @@
   },
   {
     "label": "gen-parseCheckovB166Json",
-    "line": "{\"check_id\":\"CHK-X1\",\"check_type\":\"v1\"}"
+    "line": "{\"check_id\": \"CKV_AWS_20\", \"resource\": \"aws_s3_bucket.data\", \"file_path\": \"/main.tf\", \"guideline\": \"https://docs.bridgecrew.io/docs/s3-16\", \"severity\": \"HIGH\"}"
   },
   {
     "label": "gen-checkly-json",
-    "line": "{\"check_id\":\"CHK-X1\",\"checkly_version\":\"3.2.1\"}"
+    "line": "{\"check_id\": \"9f2e4b7c\", \"check_type\": \"browser\", \"checkly_version\": \"3.2.1\", \"result\": \"passing\"}"
   },
   {
     "label": "gen-checkmarx-json",
@@ -3509,7 +3509,7 @@
   },
   {
     "label": "gen-checkov-json",
-    "line": "{\"check_id\":\"9001\",\"check_result\":\"v1\"}"
+    "line": "{\"check\": {\"id\": \"CKV_AWS_21\"}, \"result\": \"PASSED\", \"resource\": \"aws_s3_bucket.logs\"}"
   },
   {
     "label": "gen-cilium-json",
@@ -3541,7 +3541,7 @@
   },
   {
     "label": "gen-cohere-json",
-    "line": "{\"org_id\":\"COH-X1\",\"model\":\"v1\"}"
+    "line": "{\"org_id\": \"a1b2c3d4-1111-2222-3333-444455556666\", \"model\": \"command-r-plus\", \"input_tokens\": 420, \"output_tokens\": 180, \"endpoint\": \"chat\"}"
   },
   {
     "label": "gen-conductor-json",
@@ -3685,7 +3685,7 @@
   },
   {
     "label": "gen-huggingface-json",
-    "line": "{\"org_id\":\"HF-X1\",\"model\":\"v1\"}"
+    "line": "{\"org_id\": \"acme-ml\", \"model\": \"mistralai/Mistral-7B-Instruct-v0.3\", \"input_tokens\": 400, \"latency_ms\": 2100, \"endpoint\": \"dedicated\"}"
   },
   {
     "label": "gen-hunters-ai-json",
@@ -3825,7 +3825,7 @@
   },
   {
     "label": "gen-pingdom-json",
-    "line": "{\"check_id\":\"PDM-X1\",\"pingdom_version\":\"3.2.1\"}"
+    "line": "{\"check_id\": \"88213\", \"check_type\": \"http\", \"pingdom_version\": \"3.2.1\", \"status\": \"up\"}"
   },
   {
     "label": "gen-pixie-json",

@@ -12686,6 +12686,53 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the 'seen by N installations' count says when that corroboration is synthetic");
 }
 
+// ── 721. A parser gated on an invented identifier can never fire ────────────
+{
+  // The defect class the AI ingest work surfaced, generalised. Every "AI
+  // platform" parser was gated on an id prefix a fixture author invented —
+  // `account_id=BDR-`, `resource_id=AOA-`, `project_id=VAI-`, `org_id=OAI-`.
+  // Real AWS account ids are 12 digits; real Azure resource ids are
+  // /subscriptions/<guid>/…; real GCP project ids are lowercase-alphanumeric.
+  // A genuine Bedrock ModelInvocationLog was rejected outright while the product
+  // listed Bedrock support.
+  //
+  // What made it survive every existing check: the parser's own corpus stub was
+  // written to the SAME invented shape, and a fixture built FROM a gate can
+  // never disprove the gate. Coverage counts, the parser-universe sweep and the
+  // fidelity audit all stayed green because each measures a parser against input
+  // shaped like what the parser expects.
+  const lp = stripComments(read("server/logParsers.ts"));
+
+  // The hard form is `if (!obj?.x || !/^ABC-/…) return null;` — an OR of
+  // negations, so BOTH are required and any record lacking the prefix dies.
+  // 79 of these were removed; the count may only fall.
+  const hardGates = (lp.match(/\|\|\s*!\s*\/\^[A-Z]{2,4}-\//g) ?? []).length;
+  ok(hardGates === 0,
+    `logParsers: no parser REQUIRES an invented id prefix (found ${hardGates})`);
+
+  // Dropping the prefix is only safe if the vendor-evidence gate beneath it is
+  // genuinely discriminating. It was not in four cases: the prefix had been the
+  // only thing telling Hugging Face, Cohere and OpenAI apart (all three then
+  // gated identically on org_id + model), and the same for Checkly vs Pingdom
+  // vs Checkov on check_id + check_type. Each now keys on that vendor's own
+  // vocabulary.
+  ok(/obj\.model\.includes\("\/"\)/.test(lp),
+    "huggingface: recognised by its repo-path model id, not a shared org_id+model shape");
+  ok(/command\|embed-\|rerank-/.test(lp),
+    "cohere: recognised by its own model families");
+  ok(/browser\|api\|heartbeat\|multistep/.test(lp),
+    "checkly: recognised by its own check_type vocabulary");
+  ok(/http\|https\|ping\|tcp\|udp\|dns\|smtp/.test(lp),
+    "pingdom: recognised as an uptime probe, not any record carrying check_id");
+
+  // The standing detector, so this is measured rather than remembered.
+  const audit = read("tools/audit-parser-reachability.ts");
+  ok(/PROVABLY GATED OUT/.test(audit) && /review candidates/.test(audit),
+    "reachability audit separates what it can PROVE from what needs review");
+  ok(/reporting 751 "unreachable"/.test(audit),
+    "…and records why: the first version conflated a required prefix with one alternative among many");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

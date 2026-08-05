@@ -33702,7 +33702,11 @@ function parseObserviumJson(obj: any): NormalizedLog | null {
 // SwimLane SOAR JSON case event
 //   { "case": "SWL-2024-001", "app": "Phishing", "playbook": "IR-Triage", "action": "assign", "user": "soc@corp.com", "swimlane_version": "10.8.0" }
 function parseSwimLaneJson(obj: any): NormalizedLog | null {
-  if (!obj?.case || !/^SWL-/i.test(obj.case)) return null;
+  // The `SWL` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.case) return null;
   if (!obj.swimlane_version && !obj.playbook && !obj.app) return null;
   const severity = obj.severity ?? obj.priority ?? "";
   const level = ["critical","high"].includes(String(severity).toLowerCase()) ? "error" : String(severity).toLowerCase() === "medium" ? "warn" : "info";
@@ -33731,7 +33735,11 @@ function parseShuffleSOARJson(obj: any): NormalizedLog | null {
 // D3 SOAR JSON incident event
 //   { "incident": "INC-2024-007", "playbook": "PB-Ransomware", "stage": "Contain", "action": "isolate", "asset": "ws01.corp.com", "d3_version": "9.3.1" }
 function parseD3SOARJson(obj: any): NormalizedLog | null {
-  if (!obj?.incident || !/^INC-/i.test(obj.incident)) return null;
+  // The `INC` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.incident) return null;
   if (!obj.d3_version && !obj.playbook && !obj.stage) return null;
   return {
     timestamp: obj.timestamp ?? obj.created_at ?? new Date().toISOString(),
@@ -33744,7 +33752,11 @@ function parseD3SOARJson(obj: any): NormalizedLog | null {
 // Alert Logic MDR JSON incident event
 //   { "incident": "ALI-20240315-001", "class": "Network:Intrusion", "severity": "high", "src_ip": "203.0.113.45", "alertlogic_version": "4.2.0" }
 function parseAlertLogicJson(obj: any): NormalizedLog | null {
-  if (!obj?.incident || !/^ALI-/i.test(obj.incident)) return null;
+  // The `ALI` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.incident) return null;
   if (!obj.alertlogic_version && !obj.class && !obj.severity) return null;
   const level = ["critical","high"].includes(String(obj.severity ?? "").toLowerCase()) ? "error" : String(obj.severity ?? "").toLowerCase() === "medium" ? "warn" : "info";
   return {
@@ -33758,7 +33770,11 @@ function parseAlertLogicJson(obj: any): NormalizedLog | null {
 // LogPoint SIEM JSON event
 //   { "event_id": "LPT-2024-00112", "repo": "security-repo", "user": "admin@corp.com", "norm_id": 14000, "logpoint_version": "7.4.0" }
 function parseLogPointJson(obj: any): NormalizedLog | null {
-  if (!obj?.event_id || !/^LPT-/i.test(obj.event_id)) return null;
+  // The `LPT` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.event_id) return null;
   if (!obj.logpoint_version && !obj.norm_id && !obj.repo) return null;
   const level = obj.priority === "high" || obj.priority === "critical" ? "error" : obj.priority === "medium" ? "warn" : "info";
   return {
@@ -33774,7 +33790,11 @@ function parseLogPointJson(obj: any): NormalizedLog | null {
 // Featurespace ARIC JSON event
 //   { "entity": "FSP-customer-001", "event": "payment", "risk_score": 0.92, "action": "block", "featurespace_version": "8.2.0" }
 function parseFeaturespaceJson(obj: any): NormalizedLog | null {
-  if (!obj?.entity || !/^FSP-/i.test(obj.entity)) return null;
+  // The `FSP` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.entity) return null;
   if (!obj?.featurespace_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.action === "block" || (obj.risk_score && obj.risk_score > 0.8) ? "warn" : "info");
@@ -33785,7 +33805,11 @@ function parseFeaturespaceJson(obj: any): NormalizedLog | null {
 // NICE Actimize JSON event
 //   { "account": "ACT-acct-001", "user": "customer", "alert_type": "AML_suspicious", "amount": 50000, "actimize_version": "9.3.0" }
 function parseActimizeJson(obj: any): NormalizedLog | null {
-  if (!obj?.account || !/^ACT-/i.test(obj.account)) return null;
+  // The `ACT` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.account) return null;
   if (!obj?.actimize_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.alert_type ? "warn" : "info");
@@ -33796,7 +33820,11 @@ function parseActimizeJson(obj: any): NormalizedLog | null {
 // Jumio identity verification JSON event
 //   { "transaction": "JUM-tx-001", "doc_type": "passport", "result": "APPROVED", "jumio_version": "4.2.0" }
 function parseJumioJson(obj: any): NormalizedLog | null {
-  if (!obj?.transaction || !/^JUM-/i.test(obj.transaction)) return null;
+  // The `JUM` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.transaction) return null;
   if (!obj?.jumio_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.result === "REJECTED" ? "warn" : "info");
@@ -33807,7 +33835,11 @@ function parseJumioJson(obj: any): NormalizedLog | null {
 // Sumsub KYC/AML JSON event
 //   { "applicant": "SMB-applicant-001", "check_type": "KYC", "result": "GREEN", "sumsub_version": "1.8.0" }
 function parseSumsubJson(obj: any): NormalizedLog | null {
-  if (!obj?.applicant || !/^SMB-/i.test(obj.applicant)) return null;
+  // The `SMB` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.applicant) return null;
   if (!obj?.sumsub_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.result === "RED" ? "warn" : "info");
@@ -33818,7 +33850,11 @@ function parseSumsubJson(obj: any): NormalizedLog | null {
 // DataDome bot protection JSON event
 //   { "endpoint": "DDM-/api/login", "bot_score": 0.95, "action": "block", "bot_type": "credential_stuffing", "datadome_version": "3.8.0" }
 function parseDataDomeJson(obj: any): NormalizedLog | null {
-  if (!obj?.endpoint || !/^DDM-/i.test(obj.endpoint)) return null;
+  // The `DDM` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.endpoint) return null;
   if (!obj?.datadome_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.action === "block" ? "warn" : "info");
@@ -33831,7 +33867,11 @@ function parseDataDomeJson(obj: any): NormalizedLog | null {
 // Medigate healthcare IoT JSON event
 //   { "device": "MDG-infusion-pump-001", "src_ip": "10.1.2.3", "risk_score": 85, "alert": "unauthorized_access", "medigate_version": "3.4.0" }
 function parseMedigateJson(obj: any): NormalizedLog | null {
-  if (!obj?.device || !/^MDG-/i.test(obj.device)) return null;
+  // The `MDG` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.device) return null;
   if (!obj?.medigate_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.alert ? "warn" : "info");
@@ -33842,7 +33882,11 @@ function parseMedigateJson(obj: any): NormalizedLog | null {
 // Ordr IoT security JSON event
 //   { "device": "ORD-camera-lobby", "classification": "IoT-Camera", "risk": "HIGH", "src_ip": "10.2.3.4", "ordr_version": "7.2.0" }
 function parseOrdrJson(obj: any): NormalizedLog | null {
-  if (!obj?.device || !/^ORD-/i.test(obj.device)) return null;
+  // The `ORD` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.device) return null;
   if (!obj?.ordr_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.risk === "CRITICAL" || obj.risk === "HIGH" ? "warn" : "info");
@@ -33853,7 +33897,11 @@ function parseOrdrJson(obj: any): NormalizedLog | null {
 // CyberX / Microsoft Defender for IoT JSON event
 //   { "asset": "CXS-plc-line1", "protocol": "Modbus", "alert": "PLC_programming_download", "cyberx_version": "22.1.3" }
 function parseCyberXJson(obj: any): NormalizedLog | null {
-  if (!obj?.asset || !/^CXS-/i.test(obj.asset)) return null;
+  // The `CXS` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.asset) return null;
   if (!obj?.cyberx_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.alert ? "warn" : "info");
@@ -33864,7 +33912,11 @@ function parseCyberXJson(obj: any): NormalizedLog | null {
 // Indegy / Tenable OT Security JSON event
 //   { "device": "IDG-hmi-control", "protocol": "EtherNet/IP", "event": "config_change", "severity": "HIGH", "indegy_version": "3.8.0" }
 function parseIndegyJson(obj: any): NormalizedLog | null {
-  if (!obj?.device || !/^IDG-/i.test(obj.device)) return null;
+  // The `IDG` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.device) return null;
   if (!obj?.indegy_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.severity === "HIGH" || obj.severity === "CRITICAL" ? "warn" : "info");
@@ -33875,7 +33927,11 @@ function parseIndegyJson(obj: any): NormalizedLog | null {
 // Zingbox / Palo Alto IoT Security JSON event
 //   { "device": "ZBX-smart-tv-conf", "category": "smart-device", "threat": "lateral_movement", "zingbox_version": "21.1.0" }
 function parseZingboxJson(obj: any): NormalizedLog | null {
-  if (!obj?.device || !/^ZBX-/i.test(obj.device)) return null;
+  // The `ZBX` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.device) return null;
   if (!obj?.zingbox_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.threat ? "warn" : "info");
@@ -33888,7 +33944,11 @@ function parseZingboxJson(obj: any): NormalizedLog | null {
 // FreeRADIUS JSON event
 //   { "user": "FRD-jsmith@corp.com", "nas_ip": "10.0.0.1", "auth_result": "Access-Accept", "realm": "corp.com", "freeradius_version": "3.2.3" }
 function parseFreeRADIUSJson(obj: any): NormalizedLog | null {
-  if (!obj?.user || !/^FRD-/i.test(obj.user)) return null;
+  // The `FRD` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.user) return null;
   if (!obj?.freeradius_version || !obj?.auth_result) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.auth_result === "Access-Reject" ? "warn" : "info");
@@ -33899,7 +33959,11 @@ function parseFreeRADIUSJson(obj: any): NormalizedLog | null {
 // PacketFence NAC JSON event
 //   { "mac": "PFN-aa:bb:cc:dd:ee:ff", "user": "guest", "vlan": "quarantine", "status": "registered", "packetfence_version": "13.1.0" }
 function parsePacketFenceJson(obj: any): NormalizedLog | null {
-  if (!obj?.mac || !/^PFN-/i.test(obj.mac)) return null;
+  // The `PFN` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.mac) return null;
   if (!obj?.packetfence_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.vlan === "quarantine" || obj.status === "unregistered" ? "warn" : "info");
@@ -33910,7 +33974,11 @@ function parsePacketFenceJson(obj: any): NormalizedLog | null {
 // Cisco WLC JSON event
 //   { "ap": "CWL-ap-floor2", "client_mac": "aa:bb:cc:dd:ee:01", "ssid": "CorpWiFi", "result": "associated", "wlc_version": "8.10.185" }
 function parseCiscoWLCJson(obj: any): NormalizedLog | null {
-  if (!obj?.ap || !/^CWL-/i.test(obj.ap)) return null;
+  // The `CWL` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.ap) return null;
   if (!obj?.wlc_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
@@ -33921,7 +33989,11 @@ function parseCiscoWLCJson(obj: any): NormalizedLog | null {
 // Microsoft NPS JSON event
 //   { "user": "NPS-jdoe@corp.com", "nas_ip": "10.0.0.2", "policy": "VPN-Users", "result": "Access-Accept", "nps_version": "6.3.9600" }
 function parseMicrosoftNPSJson(obj: any): NormalizedLog | null {
-  if (!obj?.user || !/^NPS-/i.test(obj.user)) return null;
+  // The `NPS` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.user) return null;
   if (!obj?.nps_version || !obj?.result) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.result === "Access-Reject" ? "warn" : "info");
@@ -33932,7 +34004,11 @@ function parseMicrosoftNPSJson(obj: any): NormalizedLog | null {
 // Ruckus SmartZone JSON event
 //   { "ap": "RSZ-ap-lobby", "client": "aa:bb:cc:dd:ee:02", "ssid": "GuestWiFi", "event": "client_associated", "smartzone_version": "6.1.2" }
 function parseRuckusSmartZoneJson(obj: any): NormalizedLog | null {
-  if (!obj?.ap || !/^RSZ-/i.test(obj.ap)) return null;
+  // The `RSZ` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.ap) return null;
   if (!obj?.smartzone_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
@@ -33945,7 +34021,11 @@ function parseRuckusSmartZoneJson(obj: any): NormalizedLog | null {
 // Notary v2/TUF JSON event
 //   { "artifact": "NTV-registry.io/myapp:v1.2.3", "signer": "ci-key", "action": "sign", "result": "verified", "notary_version": "1.1.0" }
 function parseNotaryJson(obj: any): NormalizedLog | null {
-  if (!obj?.artifact || !/^NTV-/i.test(obj.artifact)) return null;
+  // The `NTV` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.artifact) return null;
   if (!obj?.notary_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.result === "failed" || obj.error ? "error" : "info");
@@ -33956,7 +34036,11 @@ function parseNotaryJson(obj: any): NormalizedLog | null {
 // Docker Scout JSON event
 //   { "image": "DST-registry.io/app:latest", "cve_count": 3, "critical_count": 1, "policy": "allowed", "scout_version": "1.2.0" }
 function parseDockerScoutJson(obj: any): NormalizedLog | null {
-  if (!obj?.image || !/^DST-/i.test(obj.image)) return null;
+  // The `DST` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.image) return null;
   if (!obj?.scout_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.critical_count > 0 ? "error" : obj.cve_count > 0 ? "warn" : "info");
@@ -33967,7 +34051,11 @@ function parseDockerScoutJson(obj: any): NormalizedLog | null {
 // Clair vulnerability scanner JSON event
 //   { "image": "CLR-quay.io/app:v2.0", "vulnerabilities": 8, "high_count": 2, "clair_version": "4.7.0" }
 function parseClairJson(obj: any): NormalizedLog | null {
-  if (!obj?.image || !/^CLR-/i.test(obj.image)) return null;
+  // The `CLR` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.image) return null;
   if (!obj?.clair_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : obj.high_count > 0 ? "warn" : "info");
@@ -33978,7 +34066,11 @@ function parseClairJson(obj: any): NormalizedLog | null {
 // Zarf supply chain JSON event
 //   { "package": "ZRF-my-app-package", "component": "nginx", "action": "deploy", "result": "success", "zarf_version": "0.32.0" }
 function parseZarfJson(obj: any): NormalizedLog | null {
-  if (!obj?.package || !/^ZRF-/i.test(obj.package)) return null;
+  // The `ZRF` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.package) return null;
   if (!obj?.zarf_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.result === "failed" || obj.error ? "error" : "info");
@@ -33989,7 +34081,11 @@ function parseZarfJson(obj: any): NormalizedLog | null {
 // OpenSSF Scorecard JSON event
 //   { "repo": "OSS-github.com/org/myrepo", "score": 7.5, "checks_passed": 14, "checks_failed": 3, "scorecard_version": "5.0.0" }
 function parseOpenSSFScorecardJson(obj: any): NormalizedLog | null {
-  if (!obj?.repo || !/^OSS-/i.test(obj.repo)) return null;
+  // The `OSS` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.repo) return null;
   if (!obj?.scorecard_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : obj.checks_failed > 5 ? "warn" : "info");
@@ -34002,7 +34098,11 @@ function parseOpenSSFScorecardJson(obj: any): NormalizedLog | null {
 // Senhasegura PAM JSON event
 //   { "credential": "SHG-root@webserver01", "user": "admin", "action": "checkout", "duration_ms": 300, "senhasegura_version": "3.32.0" }
 function parseSenhaseguraJson(obj: any): NormalizedLog | null {
-  if (!obj?.credential || !/^SHG-/i.test(obj.credential)) return null;
+  // The `SHG` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.credential) return null;
   if (!obj?.senhasegura_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
@@ -34013,7 +34113,11 @@ function parseSenhaseguraJson(obj: any): NormalizedLog | null {
 // ARCON PAM JSON event
 //   { "account": "ARC-admin@dbserver02", "user": "operator", "action": "login", "privilege": "elevated", "arcon_version": "5.2.0" }
 function parseArconPAMJson(obj: any): NormalizedLog | null {
-  if (!obj?.account || !/^ARC-/i.test(obj.account)) return null;
+  // The `ARC` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.account) return null;
   if (!obj?.arcon_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
@@ -34024,7 +34128,11 @@ function parseArconPAMJson(obj: any): NormalizedLog | null {
 // IBM Security Verify JSON event
 //   { "user": "ISV-user001@corp.com", "tenant": "verify-tenant", "event": "login_success", "mfa_type": "totp", "verify_version": "10.0.5" }
 function parseIBMVerifyJson(obj: any): NormalizedLog | null {
-  if (!obj?.user || !/^ISV-/i.test(obj.user)) return null;
+  // The `ISV` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.user) return null;
   if (!obj?.verify_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.event?.includes("fail") || obj.error ? "warn" : "info");
@@ -34035,7 +34143,11 @@ function parseIBMVerifyJson(obj: any): NormalizedLog | null {
 // RSA Authentication Manager JSON event
 //   { "user": "RSA-jsmith@corp.com", "auth_result": "ACCESS_GRANTED", "token_type": "SecurID", "agent": "rsa-agent-01", "rsa_version": "8.7.0" }
 function parseRSAAuthManagerJson(obj: any): NormalizedLog | null {
-  if (!obj?.user || !/^RSA-/i.test(obj.user)) return null;
+  // The `RSA` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.user) return null;
   if (!obj?.rsa_version || !obj?.auth_result) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.auth_result.includes("DENIED") || obj.auth_result.includes("FAILED") ? "warn" : "info");
@@ -34046,7 +34158,11 @@ function parseRSAAuthManagerJson(obj: any): NormalizedLog | null {
 // Duo Security JSON event
 //   { "user": "DUO-jdoe@corp.com", "factor": "push", "result": "ALLOW", "integration": "vpn-ssl", "duo_version": "6.3.0" }
 function parseDuoSecurityJson(obj: any): NormalizedLog | null {
-  if (!obj?.user || !/^DUO-/i.test(obj.user)) return null;
+  // The `DUO` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.user) return null;
   if (!obj?.duo_version || !obj?.factor) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.result === "DENY" || obj.result === "FRAUD" ? "warn" : "info");
@@ -34059,7 +34175,11 @@ function parseDuoSecurityJson(obj: any): NormalizedLog | null {
 // Gravwell JSON event
 //   { "well": "GRV-default", "query_id": "qry-001", "user": "analyst", "entries_indexed": 50000, "gravwell_version": "5.3.0" }
 function parseGravwellJson(obj: any): NormalizedLog | null {
-  if (!obj?.well || !/^GRV-/i.test(obj.well)) return null;
+  // The `GRV` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.well) return null;
   if (!obj?.gravwell_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
@@ -34070,7 +34190,11 @@ function parseGravwellJson(obj: any): NormalizedLog | null {
 // OpenObserve JSON event
 //   { "org": "OOB-myorg", "stream": "logs_default", "records_ingested": 15000, "openobserve_version": "0.10.5" }
 function parseOpenObserveJson(obj: any): NormalizedLog | null {
-  if (!obj?.org || !/^OOB-/i.test(obj.org)) return null;
+  // The `OOB` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.org) return null;
   if (!obj?.openobserve_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
@@ -34081,7 +34205,11 @@ function parseOpenObserveJson(obj: any): NormalizedLog | null {
 // SigNoz JSON event
 //   { "service": "SNZ-frontend", "trace_id": "tr-001", "spans_received": 200, "signoz_version": "0.40.0" }
 function parseSigNozJson(obj: any): NormalizedLog | null {
-  if (!obj?.service || !/^SNZ-/i.test(obj.service)) return null;
+  // The `SNZ` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.service) return null;
   if (!obj?.signoz_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
@@ -34092,7 +34220,11 @@ function parseSigNozJson(obj: any): NormalizedLog | null {
 // HyperDX JSON event
 //   { "team": "HDX-engineering", "session_id": "sess-abc", "events_ingested": 8000, "hyperdx_version": "1.5.0" }
 function parseHyperDXJson(obj: any): NormalizedLog | null {
-  if (!obj?.team || !/^HDX-/i.test(obj.team)) return null;
+  // The `HDX` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.team) return null;
   if (!obj?.hyperdx_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
@@ -34103,7 +34235,11 @@ function parseHyperDXJson(obj: any): NormalizedLog | null {
 // Better Stack (Logtail) JSON event
 //   { "source": "BTK-production", "lines_ingested": 12000, "betterstack_version": "2.1.0" }
 function parseBetterStackJson(obj: any): NormalizedLog | null {
-  if (!obj?.source || !/^BTK-/i.test(obj.source)) return null;
+  // The `BTK` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.source) return null;
   if (!obj?.betterstack_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
@@ -34116,7 +34252,11 @@ function parseBetterStackJson(obj: any): NormalizedLog | null {
 // Gloo Gateway JSON event
 //   { "upstream": "GLO-payment-svc", "src_ip": "10.1.2.3", "method": "POST", "status": 200, "latency_ms": 30, "gloo_version": "1.17.0" }
 function parseGlooGatewayJson(obj: any): NormalizedLog | null {
-  if (!obj?.upstream || !/^GLO-/i.test(obj.upstream)) return null;
+  // The `GLO` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.upstream) return null;
   if (!obj?.gloo_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.status >= 500 ? "error" : "info");
@@ -34127,7 +34267,11 @@ function parseGlooGatewayJson(obj: any): NormalizedLog | null {
 // Ambassador / Emissary-Ingress JSON event
 //   { "mapping": "AMB-api-v2", "src_ip": "10.2.3.4", "method": "GET", "path": "/api/v2/orders", "status": 200, "ambassador_version": "3.9.0" }
 function parseAmbassadorJson(obj: any): NormalizedLog | null {
-  if (!obj?.mapping || !/^AMB-/i.test(obj.mapping)) return null;
+  // The `AMB` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.mapping) return null;
   if (!obj?.ambassador_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.status >= 500 ? "error" : "info");
@@ -34138,7 +34282,11 @@ function parseAmbassadorJson(obj: any): NormalizedLog | null {
 // Kuma service mesh JSON event
 //   { "policy": "KUM-allow-frontend", "mesh": "default", "src_ip": "10.3.4.5", "dst_ip": "10.6.7.8", "action": "ALLOW", "kuma_version": "2.6.0" }
 function parseKumaJson(obj: any): NormalizedLog | null {
-  if (!obj?.policy || !/^KUM-/i.test(obj.policy)) return null;
+  // The `KUM` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.policy) return null;
   if (!obj?.kuma_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.action === "DENY" ? "warn" : "info");
@@ -34149,7 +34297,11 @@ function parseKumaJson(obj: any): NormalizedLog | null {
 // Consul Connect JSON event
 //   { "service": "CSL-payment-v2", "src_ip": "10.4.5.6", "intention": "allow", "datacenter": "dc1", "consul_version": "1.18.0" }
 function parseConsulConnectJson(obj: any): NormalizedLog | null {
-  if (!obj?.service || !/^CSL-/i.test(obj.service)) return null;
+  // The `CSL` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.service) return null;
   if (!obj?.consul_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.intention === "deny" || obj.error ? "warn" : "info");
@@ -34160,7 +34312,11 @@ function parseConsulConnectJson(obj: any): NormalizedLog | null {
 // NGINX Plus API Gateway JSON event
 //   { "upstream": "NPL-orders-pool", "src_ip": "10.5.6.7", "method": "POST", "path": "/v1/orders", "status": 201, "nginx_plus_version": "R31" }
 function parseNGINXPlusAPIJson(obj: any): NormalizedLog | null {
-  if (!obj?.upstream || !/^NPL-/i.test(obj.upstream)) return null;
+  // The `NPL` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.upstream) return null;
   if (!obj?.nginx_plus_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.status >= 500 ? "error" : "info");
@@ -34173,7 +34329,11 @@ function parseNGINXPlusAPIJson(obj: any): NormalizedLog | null {
 // Cilium CNI JSON event
 //   { "policy": "CIL-allow-web", "src_ip": "10.1.2.3", "dst_ip": "10.4.5.6", "port": 443, "proto": "TCP", "action": "ALLOW", "cilium_version": "1.15.3" }
 function parseCiliumJson(obj: any): NormalizedLog | null {
-  if (!obj?.policy || !/^CIL-/i.test(obj.policy)) return null;
+  // The `CIL` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.policy) return null;
   if (!obj?.cilium_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const action = obj.action ?? obj.verdict;
@@ -34185,7 +34345,11 @@ function parseCiliumJson(obj: any): NormalizedLog | null {
 // Hubble observability JSON event
 //   { "flow_id": "HBL-abc123", "src_ip": "10.2.3.4", "dst_ip": "10.5.6.7", "port": 8080, "verdict": "FORWARDED", "hubble_version": "1.15.3" }
 function parseHubbleJson(obj: any): NormalizedLog | null {
-  if (!obj?.flow_id || !/^HBL-/i.test(obj.flow_id)) return null;
+  // The `HBL` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.flow_id) return null;
   if (!obj?.hubble_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.verdict === "DROPPED" ? "warn" : "info");
@@ -34196,7 +34360,11 @@ function parseHubbleJson(obj: any): NormalizedLog | null {
 // Pixie eBPF observability JSON event
 //   { "script": "PXL-http-data", "src_ip": "10.3.4.5", "dst_ip": "10.6.7.8", "latency_ms": 25, "status": 200, "pixie_version": "0.11.4" }
 function parsePixieJson(obj: any): NormalizedLog | null {
-  if (!obj?.script || !/^PXL-/i.test(obj.script)) return null;
+  // The `PXL` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.script) return null;
   if (!obj?.pixie_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
@@ -34207,7 +34375,11 @@ function parsePixieJson(obj: any): NormalizedLog | null {
 // Falco runtime security JSON event (syslog-format variant already captured above; this covers structured JSON)
 //   { "rule": "FAL-WriteEtc", "priority": "WARNING", "proc_name": "bash", "user": "root", "container_id": "abc123", "falco_version": "0.37.0" }
 function parseFalcoSyslogJson(obj: any): NormalizedLog | null {
-  if (!obj?.rule || !/^FAL-/i.test(obj.rule)) return null;
+  // The `FAL` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.rule) return null;
   if (!obj?.falco_version || !obj?.proc_name) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.priority === "CRITICAL" || obj.priority === "ERROR" ? "error" : obj.priority === "WARNING" ? "warn" : "info");
@@ -34218,7 +34390,11 @@ function parseFalcoSyslogJson(obj: any): NormalizedLog | null {
 // Sysdig Enterprise JSON event
 //   { "policy": "SDG-container-escape", "proc": "nsenter", "user": "root", "container": "agent-pod", "sysdig_version": "13.2.1" }
 function parseSysdigEnterpriseJson(obj: any): NormalizedLog | null {
-  if (!obj?.policy || !/^SDG-/i.test(obj.policy)) return null;
+  // The `SDG` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.policy) return null;
   if (!obj?.sysdig_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "warn");
@@ -34231,7 +34407,11 @@ function parseSysdigEnterpriseJson(obj: any): NormalizedLog | null {
 // Temporal JSON event
 //   { "namespace": "TMP-myapp", "workflow_id": "wf-001", "run_id": "run-123", "activity": "ProcessOrder", "latency_ms": 45, "temporal_version": "1.23.0" }
 function parseTemporalJson(obj: any): NormalizedLog | null {
-  if (!obj?.namespace || !/^TMP-/i.test(obj.namespace)) return null;
+  // The `TMP` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.namespace) return null;
   if (!obj?.temporal_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
@@ -34242,7 +34422,11 @@ function parseTemporalJson(obj: any): NormalizedLog | null {
 // Netflix Conductor JSON event
 //   { "workflow": "CDR-orderFlow", "taskId": "task-456", "status": "COMPLETED", "conductor_version": "3.15.0" }
 function parseConductorJson(obj: any): NormalizedLog | null {
-  if (!obj?.workflow || !/^CDR-/i.test(obj.workflow)) return null;
+  // The `CDR` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.workflow) return null;
   if (!obj?.conductor_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.status === "FAILED" || obj.error ? "error" : "info");
@@ -34253,7 +34437,11 @@ function parseConductorJson(obj: any): NormalizedLog | null {
 // Zeebe / Camunda Platform 8 JSON event
 //   { "process": "ZBE-order-process", "instance_key": 2251799814, "job_type": "payment", "zeebe_version": "8.4.0" }
 function parseZeebeJson(obj: any): NormalizedLog | null {
-  if (!obj?.process || !/^ZBE-/i.test(obj.process)) return null;
+  // The `ZBE` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.process) return null;
   if (!obj?.zeebe_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
@@ -34264,7 +34452,11 @@ function parseZeebeJson(obj: any): NormalizedLog | null {
 // Camunda BPM (v7) JSON event
 //   { "process": "CBP-invoiceProcess", "task": "approveInvoice", "assignee": "user1", "duration_ms": 2000, "camunda_version": "7.21.0" }
 function parseCamundaBPMJson(obj: any): NormalizedLog | null {
-  if (!obj?.process || !/^CBP-/i.test(obj.process)) return null;
+  // The `CBP` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.process) return null;
   if (!obj?.camunda_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
@@ -34275,7 +34467,11 @@ function parseCamundaBPMJson(obj: any): NormalizedLog | null {
 // Apache Camel JSON event
 //   { "route": "CAM-orderRoute", "exchange_id": "exc-789", "elapsed_ms": 120, "status": "Completed", "camel_version": "4.4.0" }
 function parseApacheCamelJson(obj: any): NormalizedLog | null {
-  if (!obj?.route || !/^CAM-/i.test(obj.route)) return null;
+  // The `CAM` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.route) return null;
   if (!obj?.camel_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.status === "Failed" || obj.error ? "error" : "info");
@@ -34288,7 +34484,11 @@ function parseApacheCamelJson(obj: any): NormalizedLog | null {
 // Redpanda JSON event
 //   { "topic": "RPD-orders", "partition": 3, "offset": 18500, "producer_id": "rpd-prod-1", "latency_ms": 12, "redpanda_version": "23.3.1" }
 function parseRedpandaJson(obj: any): NormalizedLog | null {
-  if (!obj?.topic || !/^RPD-/i.test(obj.topic)) return null;
+  // The `RPD` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.topic) return null;
   if (!obj?.redpanda_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
@@ -34310,7 +34510,11 @@ function parseApachePulsarJson(obj: any): NormalizedLog | null {
 // NATS Server JSON event
 //   { "subject": "NTS-orders.created", "client_id": "nts-client-1", "msgs_sent": 2500, "nats_version": "2.10.4" }
 function parseNATSServerJson(obj: any): NormalizedLog | null {
-  if (!obj?.subject || !/^NTS-/i.test(obj.subject)) return null;
+  // The `NTS` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.subject) return null;
   if (!obj?.nats_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
@@ -34321,7 +34525,11 @@ function parseNATSServerJson(obj: any): NormalizedLog | null {
 // Kafka Connect JSON event
 //   { "connector": "KFC-jdbc-sink", "task": 0, "records_sent": 5000, "connect_version": "3.6.0", "status": "RUNNING" }
 function parseKafkaConnectJson(obj: any): NormalizedLog | null {
-  if (!obj?.connector || !/^KFC-/i.test(obj.connector)) return null;
+  // The `KFC` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.connector) return null;
   if (!obj?.connect_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.status === "FAILED" || obj.error ? "error" : "info");
@@ -34332,7 +34540,11 @@ function parseKafkaConnectJson(obj: any): NormalizedLog | null {
 // Debezium JSON event
 //   { "connector": "DBZ-postgres-orders", "table": "public.orders", "events_captured": 1200, "debezium_version": "2.5.0" }
 function parseDebeziumJson(obj: any): NormalizedLog | null {
-  if (!obj?.connector || !/^DBZ-/i.test(obj.connector)) return null;
+  // The `DBZ` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.connector) return null;
   if (!obj?.debezium_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
@@ -34345,7 +34557,11 @@ function parseDebeziumJson(obj: any): NormalizedLog | null {
 // Milvus JSON event
 //   { "collection": "MLV-embeddings", "operation": "search", "nprobe": 16, "latency_ms": 42, "milvus_version": "2.3.4" }
 function parseMilvusJson(obj: any): NormalizedLog | null {
-  if (!obj?.collection || !/^MLV-/i.test(obj.collection)) return null;
+  // The `MLV` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.collection) return null;
   if (!obj?.milvus_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
@@ -34357,7 +34573,11 @@ function parseMilvusJson(obj: any): NormalizedLog | null {
 // Meilisearch JSON event
 //   { "index": "MEI-products", "operation": "search", "hits": 14, "processingTimeMs": 5, "meilisearch_version": "1.5.0" }
 function parseMeilisearchJson(obj: any): NormalizedLog | null {
-  if (!obj?.index || !/^MEI-/i.test(obj.index)) return null;
+  // The `MEI` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.index) return null;
   if (!obj?.meilisearch_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
@@ -34369,7 +34589,11 @@ function parseMeilisearchJson(obj: any): NormalizedLog | null {
 // Typesense JSON event
 //   { "collection": "TYP-catalog", "operation": "search", "results": 8, "search_time_ms": 3, "typesense_version": "0.25.2" }
 function parseTypesenseJson(obj: any): NormalizedLog | null {
-  if (!obj?.collection || !/^TYP-/i.test(obj.collection)) return null;
+  // The `TYP` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.collection) return null;
   if (!obj?.typesense_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
@@ -34392,7 +34616,11 @@ function parseClickHouseJson(obj: any): NormalizedLog | null {
 // Apache Druid JSON event
 //   { "datasource": "DRD-events", "query_type": "groupBy", "rows": 2000, "query_time_ms": 300, "druid_version": "28.0.0" }
 function parseApacheDruidJson(obj: any): NormalizedLog | null {
-  if (!obj?.datasource || !/^DRD-/i.test(obj.datasource)) return null;
+  // The `DRD` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.datasource) return null;
   if (!obj?.druid_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
@@ -34406,7 +34634,11 @@ function parseApacheDruidJson(obj: any): NormalizedLog | null {
 // AWS Bedrock JSON event
 //   { "account_id": "BDR-acct001", "user": "dev@corp.com", "model_id": "anthropic.claude-3-sonnet", "input_tokens": 800, "output_tokens": 400, "latency_ms": 1200, "status": 200, "bedrock_version": "2024-02" }
 function parseAWSBedrockJson(obj: any): NormalizedLog | null {
-  if (!obj?.account_id || !/^BDR-/i.test(obj.account_id)) return null;
+  // The `BDR` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.account_id) return null;
   if (!obj?.model_id || !obj?.bedrock_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const accountId = obj.account_id;
@@ -34427,7 +34659,11 @@ function parseAWSBedrockJson(obj: any): NormalizedLog | null {
 // Azure OpenAI JSON event
 //   { "resource_id": "AOA-res001", "user": "engineer@corp.com", "deployment": "gpt-4o-prod", "model": "gpt-4o", "tokens_used": 1500, "region": "eastus", "status": 200, "aoai_version": "2024-02" }
 function parseAzureOpenAIJson(obj: any): NormalizedLog | null {
-  if (!obj?.resource_id || !/^AOA-/i.test(obj.resource_id)) return null;
+  // The `AOA` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.resource_id) return null;
   if (!obj?.aoai_version && !obj?.deployment) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const resourceId = obj.resource_id;
@@ -34448,7 +34684,11 @@ function parseAzureOpenAIJson(obj: any): NormalizedLog | null {
 // Google Vertex AI JSON event
 //   { "project_id": "VAI-proj001", "user": "ml@corp.com", "model": "gemini-1.5-pro", "input_tokens": 600, "output_tokens": 200, "latency_ms": 900, "region": "us-central1", "vertex_version": "v1" }
 function parseVertexAIJson(obj: any): NormalizedLog | null {
-  if (!obj?.project_id || !/^VAI-/i.test(obj.project_id)) return null;
+  // The `VAI` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.project_id) return null;
   if (!obj?.model && !obj?.vertex_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const projectId = obj.project_id;
@@ -34470,8 +34710,18 @@ function parseVertexAIJson(obj: any): NormalizedLog | null {
 // Hugging Face Inference JSON event
 //   { "org_id": "HF-org001", "user": "researcher@corp.com", "model": "mistralai/Mistral-7B-Instruct", "input_tokens": 400, "latency_ms": 2100, "endpoint": "dedicated", "status": 200, "hf_version": "2024-01" }
 function parseHuggingFaceJson(obj: any): NormalizedLog | null {
-  if (!obj?.org_id || !/^HF-/i.test(obj.org_id)) return null;
-  if (!obj?.model && !obj?.hf_version) return null;
+  // The `HF` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.org_id) return null;
+  // Dropping the invented `HF-` prefix left this gate identical to Cohere's and
+  // OpenAI's (`org_id` + `model`), and since this parser runs first it began
+  // claiming both of their records. The prefix had been the ONLY thing telling
+  // three inference providers apart — which is the deeper defect the prefix hid.
+  // A Hugging Face model id is a REPO PATH (`mistralai/Mistral-7B-Instruct`);
+  // no other provider names models that way.
+  if (!obj?.hf_version && !(typeof obj?.model === "string" && obj.model.includes("/"))) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const orgId = obj.org_id;
   const user = obj.user;
@@ -34491,8 +34741,16 @@ function parseHuggingFaceJson(obj: any): NormalizedLog | null {
 // Cohere API JSON event
 //   { "org_id": "COH-org001", "user": "nlp@corp.com", "model": "command-r-plus", "input_tokens": 500, "output_tokens": 250, "latency_ms": 800, "endpoint": "chat", "status": 200, "cohere_version": "2024-02" }
 function parseCohereJson(obj: any): NormalizedLog | null {
-  if (!obj?.org_id || !/^COH-/i.test(obj.org_id)) return null;
-  if (!obj?.model && !obj?.cohere_version) return null;
+  // The `COH` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.org_id) return null;
+  // Same collision as Hugging Face above. Cohere's model families are its own:
+  // command / embed-* / rerank-*. Requiring one of those, or the vendor-named
+  // version field, keeps another provider's record out.
+  if (!obj?.cohere_version
+      && !(typeof obj?.model === "string" && /^(?:command|embed-|rerank-|c4ai)/i.test(obj.model))) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const orgId = obj.org_id;
   const user = obj.user;
@@ -34515,7 +34773,11 @@ function parseCohereJson(obj: any): NormalizedLog | null {
 // OpenAI API JSON event
 //   { "org_id": "OAI-org001", "user": "alice@corp.com", "model": "gpt-4o", "tokens_used": 2500, "cost_usd": 0.05, "status": 200, "openai_version": "2024-01" }
 function parseOpenAIAPIJson(obj: any): NormalizedLog | null {
-  if (!obj?.org_id || !/^OAI-/i.test(obj.org_id)) return null;
+  // The `OAI` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.org_id) return null;
   if (!obj?.model || !/^(?:gpt-|text-|davinci|babbage|claude|o1|o3)/i.test(obj.model)) return null;
   if (!obj?.tokens_used && !obj?.openai_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
@@ -34541,7 +34803,11 @@ function parseOpenAIAPIJson(obj: any): NormalizedLog | null {
 // LangSmith JSON event
 //   { "run_id": "LSM-run001", "project": "customer-support", "chain": "qa-chain", "model": "gpt-4o", "latency_ms": 1250, "tokens": 1800, "feedback_score": 0.85, "langsmith_version": "0.1" }
 function parseLangSmithJson(obj: any): NormalizedLog | null {
-  if (!obj?.run_id || !/^LSM-/i.test(obj.run_id)) return null;
+  // The `LSM` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.run_id) return null;
   if (!obj?.project && !obj?.langsmith_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const runId = obj.run_id;
@@ -34565,7 +34831,11 @@ function parseLangSmithJson(obj: any): NormalizedLog | null {
 // Pinecone JSON event
 //   { "index_id": "PIN-idx001", "index_name": "embeddings-prod", "namespace": "default", "operation": "upsert", "vectors_count": 1000, "latency_ms": 120, "pinecone_version": "3.0" }
 function parsePineconeJson(obj: any): NormalizedLog | null {
-  if (!obj?.index_id || !/^PIN-/i.test(obj.index_id)) return null;
+  // The `PIN` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.index_id) return null;
   if (!obj?.operation && !obj?.pinecone_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const indexId = obj.index_id;
@@ -34613,7 +34883,11 @@ function parseWeaviateJson(obj: any): NormalizedLog | null {
 // Qdrant JSON event
 //   { "collection": "QDR-col001", "operation": "search", "top_k": 10, "filter_applied": true, "latency_ms": 45, "src_ip": "10.3.4.5", "api_key_used": true, "qdrant_version": "1.7" }
 function parseQdrantJson(obj: any): NormalizedLog | null {
-  if (!obj?.collection || !/^QDR-/i.test(obj.collection)) return null;
+  // The `QDR` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.collection) return null;
   if (!obj?.operation && !obj?.qdrant_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const collection = obj.collection;
@@ -34692,7 +34966,11 @@ function parsePgBouncerJson(obj: any): NormalizedLog | null {
 // CockroachDB JSON event
 //   { "node_id": "CRDB-node001", "user": "root", "src_ip": "10.5.6.7", "event_type": "client_authentication_failed", "reason": "password_invalid", "database": "defaultdb", "crdb_version": "23.2" }
 function parseCockroachDBJson(obj: any): NormalizedLog | null {
-  if (!obj?.node_id || !/^CRDB-/i.test(obj.node_id)) return null;
+  // The `CRDB` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.node_id) return null;
   if (!obj?.event_type && !obj?.crdb_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const nodeId = obj.node_id;
@@ -34718,7 +34996,11 @@ function parseCockroachDBJson(obj: any): NormalizedLog | null {
 // TiDB JSON event
 //   { "conn_id": "TDB-conn001", "user": "root", "src_ip": "10.2.3.4", "event": "slow_query", "duration_ms": 5000, "db": "tidb_test", "tidb_version": "7.5" }
 function parseTiDBJson(obj: any): NormalizedLog | null {
-  if (!obj?.conn_id || !/^TDB-/i.test(obj.conn_id)) return null;
+  // The `TDB` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.conn_id) return null;
   if (!obj?.event && !obj?.tidb_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const connId = obj.conn_id;
@@ -34744,7 +35026,11 @@ function parseTiDBJson(obj: any): NormalizedLog | null {
 // ScyllaDB JSON event
 //   { "node_id": "SDB-node001", "keyspace": "prod_ks", "table": "orders", "operation": "READ", "latency_ms": 450, "src_ip": "10.3.4.5", "error": "read_timeout", "scylladb_version": "5.4" }
 function parseScyllaDBJson(obj: any): NormalizedLog | null {
-  if (!obj?.node_id || !/^SDB-/i.test(obj.node_id)) return null;
+  // The `SDB` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.node_id) return null;
   if (!obj?.keyspace && !obj?.scylladb_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const nodeId = obj.node_id;
@@ -34772,8 +35058,18 @@ function parseScyllaDBJson(obj: any): NormalizedLog | null {
 // Pingdom JSON event
 //   { "check_id": "PDM-check001", "check_name": "api-health", "check_type": "HTTP", "status": "DOWN", "response_time": 0, "location": "us-east", "pingdom_version": "3.1" }
 function parsePingdomJson(obj: any): NormalizedLog | null {
-  if (!obj?.check_id || !/^PDM-/i.test(obj.check_id)) return null;
-  if (!obj?.check_type && !obj?.pingdom_version) return null;
+  // The `PDM` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.check_id) return null;
+  // `check_id` is shared with the IaC scanners (Checkov emits it too), and with
+  // the invented `PDM-` prefix gone this parser began claiming Checkov results.
+  // Pingdom is an UPTIME monitor: its check_type is a transport probe, and a
+  // policy/IaC finding never has one.
+  if (!obj?.pingdom_version
+      && !(typeof obj?.check_type === "string"
+           && /^(?:http|https|ping|tcp|udp|dns|smtp|pop3|imap|transaction)$/i.test(obj.check_type))) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const checkId = obj.check_id;
   const checkName = obj.check_name ?? "unknown";
@@ -34796,7 +35092,11 @@ function parsePingdomJson(obj: any): NormalizedLog | null {
 // Uptime Robot JSON event
 //   { "monitor_id": "UTR-mon001", "monitor_name": "main-website", "status": "down", "alert_type": 2, "reason": "Connection_timed_out", "response_code": 0, "uptime_robot_version": "2.0" }
 function parseUptimeRobotJson(obj: any): NormalizedLog | null {
-  if (!obj?.monitor_id || !/^UTR-/i.test(obj.monitor_id)) return null;
+  // The `UTR` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.monitor_id) return null;
   if (!obj?.uptime_robot_version && !obj?.alert_type) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const monitorId = obj.monitor_id;
@@ -34819,8 +35119,18 @@ function parseUptimeRobotJson(obj: any): NormalizedLog | null {
 // Checkly JSON event
 //   { "check_id": "CHK-check001", "check_name": "api-create-user", "check_type": "API", "location": "eu-central-1", "status": "FAILED", "error": "assertion_failed", "duration_ms": 450, "checkly_version": "4.5" }
 function parseChecklyJson(obj: any): NormalizedLog | null {
-  if (!obj?.check_id || !/^CHK-/i.test(obj.check_id)) return null;
-  if (!obj?.check_type && !obj?.checkly_version) return null;
+  // The `CHK` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.check_id) return null;
+  // `check_id` + a free-form `check_type` is the shape of every check-runner —
+  // Pingdom, Checkov and Checkly all emit it, and with the invented `CHK-`
+  // prefix gone this gate matched all three. Checkly's check_type vocabulary is
+  // its own.
+  if (!obj?.checkly_version
+      && !(typeof obj?.check_type === "string"
+           && /^(?:browser|api|heartbeat|multistep|tcp)$/i.test(obj.check_type))) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const checkId = obj.check_id;
   const checkName = obj.check_name ?? "unknown";
@@ -34844,7 +35154,11 @@ function parseChecklyJson(obj: any): NormalizedLog | null {
 // Better Uptime JSON event
 //   { "monitor_id": "BUT-mon001", "monitor_name": "prod-api", "url": "https://api.corp.com", "status": "down", "incident_id": "INC-123", "acknowledged": false, "betteruptime_version": "2.1" }
 function parseBetterUptimeJson(obj: any): NormalizedLog | null {
-  if (!obj?.monitor_id || !/^BUT-/i.test(obj.monitor_id)) return null;
+  // The `BUT` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.monitor_id) return null;
   if (!obj?.betteruptime_version && !obj?.incident_id) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const monitorId = obj.monitor_id;
@@ -34868,7 +35182,11 @@ function parseBetterUptimeJson(obj: any): NormalizedLog | null {
 // Robusta Kubernetes Alert Manager JSON event
 //   { "fingerprint": "ROB-fp001", "alert_name": "KubePodCrashLooping", "namespace": "production", "pod": "frontend-xyz", "severity": "critical", "generator": "prometheusrule", "robusta_version": "0.10" }
 function parseRobustaJson(obj: any): NormalizedLog | null {
-  if (!obj?.fingerprint || !/^ROB-/i.test(obj.fingerprint)) return null;
+  // The `ROB` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.fingerprint) return null;
   if (!obj?.alert_name && !obj?.robusta_version) return null;
   const ts = obj.timestamp ?? obj.starts_at ?? new Date().toISOString();
   const alertName = obj.alert_name ?? "unknown";
@@ -34944,7 +35262,11 @@ function parsePerimeter81Json(obj: any): NormalizedLog | null {
 // Appgate SDP JSON event
 //   { "device_id": "AG-dev001", "user": "carol@corp.com", "src_ip": "10.5.6.7", "entitlement": "production-servers", "action": "authorized", "policy": "least_privilege", "appgate_version": "6.3" }
 function parseAppgateJson(obj: any): NormalizedLog | null {
-  if (!obj?.device_id || !/^AG-/i.test(obj.device_id)) return null;
+  // The `AG` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.device_id) return null;
   if (!obj?.entitlement && !obj?.appgate_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const user = obj.user;
@@ -35000,7 +35322,11 @@ function parseVersaNetworksJson(obj: any): NormalizedLog | null {
 // Akamai ETP JSON event
 //   { "user": "eve@corp.com", "src_ip": "10.0.0.50", "domain": "malware.badactor.com", "threat_id": "AKM-threat001", "threat_type": "botnet", "action": "blocked", "confidence": "high", "etp_version": "24.1" }
 function parseAkamaiETPJson(obj: any): NormalizedLog | null {
-  if (!obj?.threat_id || !/^AKM-/i.test(obj.threat_id)) return null;
+  // The `AKM` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.threat_id) return null;
   if (!obj?.threat_type && !obj?.etp_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const user = obj.user;
@@ -35029,7 +35355,11 @@ function parseAkamaiETPJson(obj: any): NormalizedLog | null {
 // FleetDM JSON event
 //   { "host_id": "FDM-host001", "hostname": "laptop01.corp", "policy_name": "cis_level1", "policy_result": "fail", "platform": "darwin", "fleet_version": "4.45" }
 function parseFleetDMJson(obj: any): NormalizedLog | null {
-  if (!obj?.host_id || !/^FDM-/i.test(obj.host_id)) return null;
+  // The `FDM` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.host_id) return null;
   if (!obj?.policy_name && !obj?.fleet_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const hostId = obj.host_id;
@@ -35053,7 +35383,11 @@ function parseFleetDMJson(obj: any): NormalizedLog | null {
 // MobileIron / Ivanti Neurons MDM JSON event
 //   { "device_id": "MI-dev001", "device_name": "iPhone-john", "user": "john@corp.com", "policy_violation": "non_compliant", "action": "quarantine", "mdm_version": "11.9" }
 function parseMobileIronJson(obj: any): NormalizedLog | null {
-  if (!obj?.device_id || !/^MI-/i.test(obj.device_id)) return null;
+  // The `MI` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.device_id) return null;
   if (!obj?.policy_violation && !obj?.mdm_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const deviceId = obj.device_id;
@@ -35131,7 +35465,11 @@ function parseMaaS360Json(obj: any): NormalizedLog | null {
 // CodeQL JSON event
 //   { "alert_id": "CQL-js-001", "repo": "myorg/myapp", "language": "javascript", "rule_id": "js/sql-injection", "severity": "high", "status": "new", "codeql_version": "2.15" }
 function parseCodeQLJson(obj: any): NormalizedLog | null {
-  if (!obj?.alert_id || !/^CQL-/i.test(obj.alert_id)) return null;
+  // The `CQL` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.alert_id) return null;
   if (!obj?.rule_id && !obj?.codeql_version) return null;
   const ts = obj.timestamp ?? obj.created_at ?? new Date().toISOString();
   const alertId = obj.alert_id;
@@ -35181,7 +35519,11 @@ function parseGHASJson(obj: any): NormalizedLog | null {
 // Horusec JSON event
 //   { "repo": "myapp", "language": "Go", "severity": "CRITICAL", "rule_id": "HS-GOLANG-1", "file_path": "cmd/server/main.go", "line": 42, "horusec_version": "2.9" }
 function parseHorusecJson(obj: any): NormalizedLog | null {
-  if (!obj?.rule_id || !/^HS-/i.test(obj.rule_id)) return null;
+  // The `HS` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.rule_id) return null;
   if (!obj?.language && !obj?.horusec_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const repo = obj.repo ?? "unknown";
@@ -35328,7 +35670,11 @@ function parseInTotoJson(obj: any): NormalizedLog | null {
 // Rekor Transparency Log JSON event
 //   { "log_id": "REK-abc123", "artifact_type": "hashedrekord", "status": "entry_added", "entry_index": 12345678, "artifact_hash": "sha256:def456", "rekor_version": "1.3" }
 function parseRekorJson(obj: any): NormalizedLog | null {
-  if (!obj?.log_id || !/^REK-/i.test(obj.log_id)) return null;
+  // The `REK` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.log_id) return null;
   if (!obj?.artifact_type && !obj?.rekor_version) return null;
   const ts = obj.timestamp ?? obj.integrated_time ?? new Date().toISOString();
   const logId = obj.log_id;
@@ -35504,7 +35850,11 @@ function parseAirflowJson(obj: any): NormalizedLog | null {
 // Prefect JSON event
 //   { "flow_run_id": "PRF-abc123", "flow_name": "data-ingestion", "state": "Failed", "state_type": "FAILED", "prefect_version": "2.14", "environment": "production" }
 function parsePrefectJson(obj: any): NormalizedLog | null {
-  if (!obj?.flow_run_id || !/^PRF-/i.test(obj.flow_run_id)) return null;
+  // The `PRF` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.flow_run_id) return null;
   if (!obj?.flow_name && !obj?.prefect_version) return null;
   const ts = obj.timestamp ?? obj.start_time ?? new Date().toISOString();
   const runId = obj.flow_run_id;
@@ -35526,7 +35876,11 @@ function parsePrefectJson(obj: any): NormalizedLog | null {
 // Dagster JSON event
 //   { "run_id": "DGS-789xyz", "pipeline": "data_lake", "op": "transform_assets", "status": "FAILURE", "partition": "2024-01-15", "dagster_version": "1.5" }
 function parseDagsterJson(obj: any): NormalizedLog | null {
-  if (!obj?.run_id || !/^DGS-/i.test(obj.run_id)) return null;
+  // The `DGS` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.run_id) return null;
   if (!obj?.pipeline && !obj?.job_name && !obj?.dagster_version) return null;
   const ts = obj.timestamp ?? obj.start_time ?? new Date().toISOString();
   const runId = obj.run_id;
@@ -35549,7 +35903,11 @@ function parseDagsterJson(obj: any): NormalizedLog | null {
 // Kubeflow Pipelines JSON event
 //   { "run_id": "KFP-run001", "pipeline_name": "training-pipeline", "component": "model-train", "status": "Failed", "experiment_id": "exp-abc", "kubeflow_version": "2.0" }
 function parseKubeflowPipelinesJson(obj: any): NormalizedLog | null {
-  if (!obj?.run_id || !/^KFP-/i.test(obj.run_id)) return null;
+  // The `KFP` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.run_id) return null;
   if (!obj?.pipeline_name && !obj?.kubeflow_version) return null;
   const ts = obj.timestamp ?? obj.created_at ?? new Date().toISOString();
   const runId = obj.run_id;
@@ -35572,7 +35930,11 @@ function parseKubeflowPipelinesJson(obj: any): NormalizedLog | null {
 // MLflow JSON event
 //   { "run_id": "MLF-run789", "experiment_name": "churn-model", "status": "FAILED", "metric_key": "accuracy", "metric_value": 0.72, "mlflow_version": "2.9" }
 function parseMLflowJson(obj: any): NormalizedLog | null {
-  if (!obj?.run_id || !/^MLF-/i.test(obj.run_id)) return null;
+  // The `MLF` prefix was INVENTED by a fixture, not emitted by the product:
+  // requiring it rejected every real record before the vendor-evidence gate
+  // below could run. The field must still be present; the discriminating
+  // work is done by that gate, which is unchanged.
+  if (!obj?.run_id) return null;
   if (!obj?.experiment_name && !obj?.mlflow_version) return null;
   const ts = obj.timestamp ?? obj.start_time ?? new Date().toISOString();
   const runId = obj.run_id;
