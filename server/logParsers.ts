@@ -103340,6 +103340,25 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
       }
     }
   } catch { result.timestamp = new Date(); }
+  // ── Empty-message backstop ──────────────────────────────────────────────
+  // A claimed line with an empty message is a row nobody can read, search or
+  // match a rule against, and the IOC sweep below scans `message` — so it finds
+  // nothing to scan and the hashes, URLs and CVEs in the record never surface.
+  // ~850 parsers were fixed at source by routing their message through
+  // _msgOrSummary, but that replaced ONE exact expression; variants like
+  // `obj.message || obj.msg || obj.description || obj.alert_type || ""` were
+  // missed, and four of them turned up the moment realistic records were written
+  // for parsers the corpus never exercised. Chasing expressions cannot close a
+  // class — this single choke point can, and it runs BEFORE the IOC sweep so a
+  // rescued message is still swept.
+  if (result.parserUsed !== "raw" && !String(result.message ?? "").trim()) {
+    const src = result.rawLine ?? line;
+    let summarised: string | undefined;
+    if (src && src.trimStart().startsWith("{")) {
+      try { summarised = _msgOrSummary(JSON.parse(src)); } catch { /* not JSON after all */ }
+    }
+    result.message = (summarised && summarised.trim()) ? summarised : String(src ?? "").slice(0, 500);
+  }
   // Post-parse IOC sweep so every parser auto-surfaces hashes / URLs / CVEs /
   // emails into a structured field instead of leaving them in `message`.
   // Trigger-gated to stay free for trivial events (auth lines, heartbeats).

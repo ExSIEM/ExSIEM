@@ -1,0 +1,18 @@
+[
+  {
+    "label": "authomize-itdr",
+    "line": "{\"authomize_event\": \"IdentityRisk\", \"riskType\": \"Dormant privileged account reactivated\", \"identity\": \"mallory@corp.com\", \"app\": \"Okta\", \"privilege\": \"Super Administrator\", \"severity\": \"critical\", \"timestamp\": \"2026-08-03T10:00:00Z\"}"
+  },
+  {
+    "label": "varonis-dfir",
+    "line": "{\"varonis_alert_id\": \"va-9001\", \"alertName\": \"Abnormal admin behavior: access to atypical folders\", \"userName\": \"CORP\\\\mallory\", \"deviceName\": \"FIN-WS-014\", \"filePath\": \"\\\\\\\\fs01\\\\Finance\\\\Payroll\", \"accessType\": \"Read\", \"fileCount\": 4102, \"severity\": \"High\", \"timestamp\": \"2026-08-03T10:00:00Z\"}"
+  },
+  {
+    "label": "sigstore-verify-fail",
+    "line": "{\"sigstore_event\": \"VerificationFailed\", \"artifact\": \"registry.corp/payments:1.4.2\", \"reason\": \"no matching signature in Rekor\", \"rekorUUID\": \"n/a\", \"identity\": \"ci@corp.com\", \"severity\": \"critical\", \"timestamp\": \"2026-08-03T10:00:00Z\"}"
+  },
+  {
+    "label": "push-security-saas",
+    "line": "{\"push_security_event\": \"ShadowSaaSLogin\", \"app\": \"unknown-ai-tool.io\", \"user\": \"mallory@corp.com\", \"authMethod\": \"password_reuse\", \"passwordReusedFrom\": \"Okta\", \"severity\": \"high\", \"timestamp\": \"2026-08-03T10:00:00Z\"}"
+  }
+]

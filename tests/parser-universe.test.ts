@@ -1736,6 +1736,24 @@ const covered = new Set<string>();
     if (r && String(r.parserUsed) !== "raw" && !String(r.message ?? "").trim())
       nomsg.push(`${n} -> ${r.parserUsed} emitted a blank message`);
   }
+  // Fixing ~850 parsers at source replaced ONE exact expression; variants like
+  // `obj.message || obj.msg || obj.description || obj.alert_type || ""` survived
+  // and four surfaced the moment realistic records were written for parsers the
+  // corpus never exercised. Chasing expressions cannot close a class, so a
+  // post-parse backstop does — assert it holds against shapes designed to defeat
+  // every message expression in the file.
+  const HOSTILE = ['{"a":1}', '{"severity":"high"}', '{"policy":"x","kind":"Pod"}',
+    '{"eventName":"y","processId":1}', '{"alert_type":"z"}', '{"rule_name":"r"}',
+    '{"finding":"f"}', '{"image":"i"}', '[]', '{}'];
+  const blank: string[] = [];
+  for (const l of HOSTILE) {
+    let r: any; try { r = parseLogLine(l); } catch { continue; }
+    if (r && String(r.parserUsed) !== "raw" && !String(r.message ?? "").trim())
+      blank.push(`${r.parserUsed} <- ${l}`);
+  }
+  ok(blank.length === 0,
+    `no message expression in the file can produce a blank claimed row${blank.length ? " — " + blank.join("; ") : ""}`);
+
   ok(nomsg.length === 0,
     `a record with no message/msg/description key summarises itself${nomsg.length ? " — " + nomsg.join("; ") : ""}`);
   if (nomsg.length === 0) console.log("  ✓ records lacking the conventional message keys render their own fields");
@@ -2081,7 +2099,7 @@ const covered = new Set<string>();
 
   // The measured floor. Raising it requires adding corpus lines; lowering it
   // requires deleting this line in review — never silent.
-  const FLOOR = 2400;
+  const FLOOR = 2404;
   ok(exercised.length >= FLOOR,
     `coverage may only grow: ${exercised.length} exercised ≥ floor ${FLOOR} (raise the floor when you add corpus lines)`);
   if (exercised.length >= FLOOR) console.log(`  ✓ ratchet holds (floor ${FLOOR})`);

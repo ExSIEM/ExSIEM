@@ -12183,6 +12183,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the surviving Log4Shell rule covers the encoded form and the follow-up CVE");
 }
 
+// ── 698. The empty-message class is closed at a choke point, not per parser ──
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  ok(/if \(result\.parserUsed !== "raw" && !String\(result\.message \?\? ""\)\.trim\(\)\) \{/.test(lp),
+    "logParsers: a claimed line with a blank message is rescued after parsing, whatever expression produced it");
+  ok(/Chasing expressions cannot close a\s*\n\s*\/\/ class — this single choke point can/.test(raw),
+    "…with the reason recorded: the per-parser fix replaced one exact expression and variants survived");
+  ok(/it runs BEFORE the IOC sweep so a\s*\n\s*\/\/ rescued message is still swept/.test(raw),
+    "…and it runs before the IOC sweep, so a rescued message still yields its hashes, URLs and CVEs");
+  ok(/no message expression in the file can produce a blank claimed row/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block firing shapes designed to defeat every message expression in the file");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
