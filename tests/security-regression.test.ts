@@ -12183,7 +12183,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the surviving Log4Shell rule covers the encoded form and the follow-up CVE");
 }
 
-// ── 698. The empty-message class is closed at a choke point, not per parser ──
+// ── 714. The empty-message class is closed at a choke point, not per parser ──
 {
   const lp = stripComments(read("server/logParsers.ts"));
   const raw = read("server/logParsers.ts");
@@ -12224,6 +12224,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "rule-substring-audit separates a firing RULE from a merely-dead literal");
   ok(/A threshold>1 rule has NOT fired from one line/.test(au),
     "…and exempts threshold rules, which one line cannot fire");
+}
+
+// ── 710. Coverage means the data source is live, not that a rule exists ──────
+{
+  const mc = stripComments(read("server/mitreCoverageRoutes.ts"));
+  // /api/mitre-coverage and its compliance CSV called a technique COVERED on
+  // `ruleCount > 0` alone. Measured on a tenant with 3 enabled rules and ZERO
+  // logs: the CSV said "Covered: Yes" for T1003/T1486/T1059 while
+  // detectionCoverage said BLIND with realCoveragePercent 0.
+  ok(!/const covered = s\.ruleCount > 0 \|\| s\.alertCount > 0;/.test(mc)
+     && /export function isTechniqueCovered\(/.test(mc),
+    "mitreCoverageRoutes: one coverage decision, and it is not `a rule is mapped to it`");
+  ok((mc.match(/isTechniqueCovered\(s, verdict, technique\.id\)/g) ?? []).length === 3,
+    "…shared by the heatmap, the gap list and the CSV export, so they cannot disagree");
+  ok(/if \(stat\.alertCount > 0\) return true;/.test(mc)
+     && /verdict\.verified \? verdict\.statusById\.get\(techniqueId\) === "COVERED" : naive/.test(mc),
+    "…a fired alert still counts; a mapped rule counts only when its data source is arriving");
+  ok(/Covered,Status,Missing Data Sources/.test(mc)
+     && /verdict\.verified \? \(status \?\? "UNMONITORED"\) : "UNVERIFIED"/.test(mc),
+    "the auditor-facing CSV carries the verdict and its missing sources, not a bare Yes");
+  ok(/telemetryVerified: verdict\.verified/.test(mc) && /may overstate it/.test(mc),
+    "…and an unreadable telemetry inventory is labelled, never presented as verified coverage");
+  ok(/Onboard telemetry — rule exists but its data source is not ingesting/.test(mc),
+    "a BLIND technique is told to onboard telemetry, not to write a rule it already has");
+  ok(/the fix removes only UNEARNED green, never manufactures a red/.test(read("tests/mitre-coverage-telemetry-verified.test.ts")),
+    "…with a behavioural block carrying a positive control against over-correction");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

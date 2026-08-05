@@ -3,6 +3,27 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.796.0] - 2026-08-05
+
+MITRE coverage audit. The compliance CSV said "Covered: Yes" for techniques whose data source was completely dark.
+
+### Fixed
+
+- **A technique counted as covered because a rule was *mapped* to it, with no check that any telemetry feeding that rule was arriving** (`server/mitreCoverageRoutes.ts`). Both `/api/mitre-coverage` and its CSV export decided coverage with `const covered = s.ruleCount > 0 || s.alertCount > 0;`. `detectionCoverage.computeDataSourceCoverage` already draws exactly that distinction — COVERED / BLIND / GAP / UNMONITORED — and even publishes `naiveCoveragePercent` and `overstatementPoints`; its own comment calls the naive figure *"the size of the lie the classic heatmap tells this tenant"*. That honest verdict simply was not wired to the heatmap or to the artefact an auditor exports. Measured on a tenant with three **enabled** rules and **zero** logs: the CSV reported `Covered: Yes` for T1003, T1486 and T1059 while the data-source report called all three **BLIND** with `realCoveragePercent: 0`. Two coverage exports, two answers for the same techniques, and the one labelled with a bare Yes/No was the flattering one. Fixed with one exported `isTechniqueCovered()` shared by all three surfaces: a **fired alert** still counts as coverage whatever the current inventory says, but a mapped rule counts only when its data source is genuinely arriving.
+- **The compliance CSV now carries the verdict, not a bare Yes** (`server/mitreCoverageRoutes.ts`). Added `Status` and `Missing Data Sources` columns so an auditor can check the claim instead of taking it. When the telemetry inventory cannot be read at all, the naive figure is still returned but explicitly flagged — `telemetryVerified: false`, a `warning` string, and `Status: UNVERIFIED` on every row — rather than being presented as a verified claim.
+- **The gap list hid the cheapest gaps to close** (`server/mitreCoverageRoutes.ts`). `/api/mitre-coverage/gaps` used the same naive test, so a BLIND technique never appeared. Those are the most actionable gaps of all — content already exists and only the data source is missing — so they now appear with `blind: true` and a remediation that says *onboard telemetry*, naming the missing sources, instead of recommending a rule the tenant already has.
+
+**Positive control.** After ingesting the process telemetry those rules need, all three techniques return to `Covered: Yes / COVERED`. The change only ever removes an **unearned** green; it never manufactures a red.
+
+### Also
+
+- `tests/api-coverage.test.ts` fails one assertion in this dev environment — `/api/admin/audit/verify` returns 500 because `audit_checkpoints` does not exist. Confirmed pre-existing and unrelated (reproduces with this change stashed). Traced to an **unmigrated local database** — the table is created by a migration — so it is an environment artifact here, not a code defect, and is left alone rather than "fixed" on a false premise.
+
+### Tests
+
+- `tests/mitre-coverage-telemetry-verified.test.ts` (new, 40 assertions) seeds enabled rules with no telemetry, drives the **real** `isTechniqueCovered()` (not a reimplementation), asserts the heatmap and the data-source report now give the same verdict, and carries the positive control above. Reverting the behaviour fails 5 assertions, 3 of them behavioural.
+- Security-regression gate grown to **2,171 assertions, 0 failures** (entry 710).
+
 ## [2.794.0] - 2026-08-05
 
 ### The empty-message fix was per-expression, so variants survived
