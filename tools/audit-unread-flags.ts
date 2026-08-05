@@ -72,11 +72,49 @@ function main(): void {
   const serverFiles = walk(join(ROOT, "server"));
   const clientFiles = walk(join(ROOT, "client", "src"));
 
-  const clientBlob = clientFiles.map((f) => {
-    try { return readFileSync(f, "utf8"); } catch { return ""; }
-  }).join("\n");
+  const clientSrc = new Map<string, string>();
+  for (const f of clientFiles) {
+    try { clientSrc.set(f, readFileSync(f, "utf8")); } catch { /* unreadable file */ }
+  }
 
-  interface Hit { flag: string; file: string; line: number; context: string }
+  /**
+   * ROUTE-AWARE ATTRIBUTION.
+   *
+   * The first version of this audit tested each qualifier against ONE
+   * concatenated blob of the entire client, so a common field name counted as
+   * "read" everywhere the moment a SINGLE page read a SINGLE instance of it.
+   * That is a false negative in the direction that matters: the whole job here
+   * is to find qualifiers that never reach a human, and names like `caveat`,
+   * `simulated`, `pending` and `verified` recur across unrelated endpoints.
+   * Adding one `aiCoverage.caveat` read to the coverage page silently cleared
+   * two genuine findings in complianceCoverage.ts and missingRoutes.ts — the
+   * audit reported an improvement that had not happened.
+   *
+   * A qualifier now counts as read only if a client file mentions it AND that
+   * same file queries a route the emitting server file defines. When no route
+   * can be resolved for an emitting file (helpers, services with no literal
+   * path) the check degrades to the old global test rather than guessing, and
+   * those are reported separately so the weaker evidence is visible.
+   */
+  const ROUTE_LITERAL = /["'`](\/[a-zA-Z0-9_\-\/:.]{3,})["'`]/g;
+  function routesDefinedIn(src: string): string[] {
+    const out = new Set<string>();
+    for (const m of src.matchAll(/\b(?:router|app)\.(?:get|post|put|patch|delete)\(\s*["'`]([^"'`]+)["'`]/g)) {
+      out.add(m[1]);
+    }
+    return [...out];
+  }
+  /** Longest distinctive path segment, so "/coverage" alone never links files. */
+  function pathTokens(route: string): string[] {
+    return route.split("/").filter((seg) => seg.length >= 4 && !seg.startsWith(":"));
+  }
+  const clientRefsRoute = (src: string, routes: string[]): boolean =>
+    routes.some((r) => {
+      const toks = pathTokens(r);
+      return toks.length > 0 && toks.every((t) => src.includes(t));
+    });
+
+  interface Hit { flag: string; file: string; line: number; context: string; weakEvidence?: boolean }
   const unread: Hit[] = [];
   const read: Hit[] = [];
 
@@ -96,14 +134,38 @@ function main(): void {
         // `flag:` as an object key, or `flag,` shorthand in a literal.
         const re = new RegExp(`(^|[\\s{,])${q}\\s*:`, "");
         if (!re.test(line)) continue;
+        // A TYPE DECLARATION is not an emission. `simulated: boolean;` in an
+        // interface says the shape HAS the field; the place that fills it in is
+        // the site worth auditing, and it is reported separately if it exists.
+        // Counting declarations produced findings that pointed at a type
+        // instead of at the response being sent.
+        if (new RegExp(`${q}\\??\\s*:\\s*(?:boolean|string|number|Date|any|unknown|[A-Z][\\w.<>\\[\\]|]*)\\s*;`).test(line)) continue;
+        // A match inside a template literal or a quoted message is prose, not a
+        // field — `may be degraded: ${x}` is a log line, not an emitted flag.
+        const before = line.slice(0, line.indexOf(q));
+        if ((before.match(/`/g)?.length ?? 0) % 2 === 1) continue;
+        if ((before.match(/"/g)?.length ?? 0) % 2 === 1) continue;
         const hit: Hit = {
           flag: q,
           file: relative(ROOT, f),
           line: i + 1,
           context: line.trim().slice(0, 100),
         };
-        // Does ANY client file mention this identifier at all?
-        const mentioned = new RegExp(`\\b${q}\\b`).test(clientBlob);
+        const routes = routesDefinedIn(src);
+        const nameRe = new RegExp(`\\b${q}\\b`);
+        let mentioned: boolean;
+        if (routes.length > 0) {
+          // Strong evidence: a client file that both reads the qualifier AND
+          // talks to a route this file serves.
+          mentioned = [...clientSrc.values()].some(
+            (cs) => nameRe.test(cs) && clientRefsRoute(cs, routes),
+          );
+        } else {
+          // Weak evidence: no resolvable route (helper / service module). Fall
+          // back to the global test rather than inventing a link, and mark it.
+          mentioned = [...clientSrc.values()].some((cs) => nameRe.test(cs));
+          hit.weakEvidence = !mentioned ? false : true;
+        }
         (mentioned ? read : unread).push(hit);
       }
     }

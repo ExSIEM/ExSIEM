@@ -6,6 +6,7 @@ import { requireContentDev, requireAdmin, requireAnalyst } from "../rbac";
 import { createChildLogger } from "../logger";
 import { encryptWebhookEndpoint, decryptWebhookEndpoint } from "../security";
 import { isSafeRegex } from "../customParserEngine";
+import { ALL_AI_SECURITY_RULES, aiRuleCoverage } from "../aiSecurityRules";
 import { batchLogWriter } from "../batchLogWriter";
 import { normalizeLog } from "../logNormalizer";
 import { CacheService } from "../cacheService";
@@ -2674,6 +2675,83 @@ router.get("/mitre/techniques/:techniqueId/alerts", isAuthenticated, enforceTena
 });
 
 // MITRE ATT&CK coverage analysis
+
+/**
+ * AI security coverage — MITRE ATLAS / OWASP LLM Top 10, reported against
+ * REALITY rather than the source file.
+ *
+ * The distinction matters. `aiRuleCoverage()` describes what the pack SHIPS;
+ * this endpoint answers what this tenant actually HAS, which differs the moment
+ * an operator disables a rule or a seed has not run. Three numbers a reader
+ * needs and would otherwise have to assume:
+ *
+ *   · shipped vs seeded vs enabled — a rule present in code but absent from the
+ *     tenant is not coverage;
+ *   · the rules deliberately shipped DISABLED, each with its reason, because
+ *     "we detect prompt injection" is false on metadata-only ingest and the
+ *     operator has to know that before an auditor asks;
+ *   · whether any AI telemetry has EVER been ingested. A perfect rule set over
+ *     an empty feed detects nothing, and that is the most likely state of a
+ *     fresh install — reporting coverage without it would be the same lie as a
+ *     rule that cannot fire.
+ */
+router.get("/ai-security/coverage", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+
+    const shipped = aiRuleCoverage();
+    const sigmaIds = ALL_AI_SECURITY_RULES.map((r) => r.ruleLogic.sigmaId);
+    const sigmaLit = "{" + sigmaIds.map((x) => `"${x.replace(/"/g, '\\"')}"`).join(",") + "}";
+
+    const seededRows: any[] = await db.execute(sql`
+      SELECT rule_logic->>'sigmaId' AS sigma_id, name, is_enabled
+      FROM correlation_rules
+      WHERE tenant_id = ${tenantId}
+        AND rule_logic->>'sigmaId' = ANY(${sigmaLit}::text[])
+    `).then((r: any) => r.rows ?? []).catch(() => []);
+
+    const enabledNames = seededRows.filter((r) => r.is_enabled).map((r) => r.name);
+    const disabledNames = seededRows.filter((r) => !r.is_enabled).map((r) => r.name);
+
+    // Has this tenant ever ingested AI telemetry? Bounded existence probe, not
+    // a count — a scan of the whole log table to render a badge is not worth it.
+    const seenRow: any[] = await db.execute(sql`
+      SELECT 1 FROM security_logs
+      WHERE tenant_id = ${tenantId} AND category = 'ai-platform'
+      LIMIT 1
+    `).then((r: any) => r.rows ?? []).catch(() => []);
+    const aiTelemetrySeen = seenRow.length > 0;
+
+    res.json({
+      shipped: {
+        total: shipped.total,
+        active: shipped.enabled,
+        shippedDisabled: shipped.disabled,
+        disabledReasons: shipped.disabledReasons,
+      },
+      tenant: {
+        seeded: seededRows.length,
+        enabled: enabledNames.length,
+        disabled: disabledNames.length,
+        disabledRuleNames: disabledNames,
+      },
+      frameworks: {
+        atlasTechniques: shipped.atlasTechniques,
+        owaspLlmIds: shipped.owaspLlmIds,
+      },
+      // The qualifier that decides how to read everything above.
+      aiTelemetrySeen,
+      caveat: aiTelemetrySeen
+        ? null
+        : "No AI-platform telemetry has been ingested for this tenant. These rules are seeded but have nothing to evaluate — coverage is potential, not actual.",
+    });
+  } catch (error: any) {
+    siemLog.error(`GET /ai-security/coverage failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to compute AI security coverage" });
+  }
+});
+
 router.get("/mitre/coverage", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;

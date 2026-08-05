@@ -843,6 +843,19 @@ function AgentCoverageView() {
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
+interface AiCoverageResponse {
+  shipped: {
+    total: number;
+    active: number;
+    shippedDisabled: number;
+    disabledReasons: Array<{ name: string; reason: string }>;
+  };
+  tenant: { seeded: number; enabled: number; disabled: number; disabledRuleNames: string[] };
+  frameworks: { atlasTechniques: string[]; owaspLlmIds: string[] };
+  aiTelemetrySeen: boolean;
+  caveat: string | null;
+}
+
 export default function MitreCoverage() {
   const [view, setView] = useState<"rules" | "agent">("rules");
   const [activeTab, setActiveTab] = useState<"heatmap" | "gaps" | "strong">("heatmap");
@@ -859,6 +872,16 @@ export default function MitreCoverage() {
 
   const { data: gapsData, isError: gapsError } = useQuery<GapsResponse>({
     queryKey: ["/api/mitre-coverage/gaps"],
+    staleTime: 5 * 60 * 1000,
+  });
+
+  // MITRE ATLAS is the AI counterpart to ATT&CK, so AI coverage belongs on this
+  // page rather than a separate island. The endpoint reports what this TENANT
+  // has (seeded / enabled), not what the pack ships, plus whether any AI
+  // telemetry has ever arrived — a perfect rule set over an empty feed detects
+  // nothing, and that is the likeliest state of a fresh install.
+  const { data: aiCoverage } = useQuery<AiCoverageResponse>({
+    queryKey: ["/api/siem/ai-security/coverage"],
     staleTime: 5 * 60 * 1000,
   });
 
@@ -1001,6 +1024,79 @@ export default function MitreCoverage() {
               </div>
             </CardContent>
           </Card>
+
+          {/* AI / MITRE ATLAS coverage. Deliberately states what is NOT covered
+              as prominently as what is: three rules ship disabled because their
+              signal (prompt/completion text) is not present in provider
+              metadata, and an operator who believes they have prompt-injection
+              detection when they do not is worse off than one who knows. */}
+          {aiCoverage && (
+            <Card className="bg-card border-border mt-4" data-testid="card-ai-coverage">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-base text-foreground flex items-center gap-2">
+                  <Shield className="h-4 w-4 text-violet-400" />
+                  AI systems — MITRE ATLAS &amp; OWASP LLM
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {!aiCoverage.aiTelemetrySeen && aiCoverage.caveat && (
+                  <div
+                    className="flex items-start gap-2 rounded border border-amber-500/40 bg-amber-500/10 p-2"
+                    data-testid="text-ai-coverage-caveat"
+                  >
+                    <AlertTriangle className="h-4 w-4 text-amber-400 mt-0.5 shrink-0" />
+                    <span className="text-xs text-amber-200">{aiCoverage.caveat}</span>
+                  </div>
+                )}
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                  <div>
+                    <div className="text-xl font-semibold text-foreground" data-testid="text-ai-rules-enabled">
+                      {aiCoverage.tenant.enabled}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">Active AI rules</div>
+                  </div>
+                  <div>
+                    <div className="text-xl font-semibold text-amber-400" data-testid="text-ai-rules-disabled">
+                      {aiCoverage.tenant.disabled}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">Disabled (see below)</div>
+                  </div>
+                  <div>
+                    <div className="text-xl font-semibold text-foreground">
+                      {aiCoverage.frameworks.atlasTechniques.length}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">ATLAS techniques</div>
+                  </div>
+                  <div>
+                    <div className="text-xl font-semibold text-foreground">
+                      {aiCoverage.frameworks.owaspLlmIds.length}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">OWASP LLM categories</div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {aiCoverage.frameworks.owaspLlmIds.map((id) => (
+                    <span key={id} className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-500/30">
+                      {id}
+                    </span>
+                  ))}
+                </div>
+                {aiCoverage.shipped.disabledReasons.length > 0 && (
+                  <div className="space-y-1.5 pt-1 border-t border-border">
+                    <div className="text-[11px] text-muted-foreground">
+                      Shipped disabled — these are NOT covered, and why:
+                    </div>
+                    {aiCoverage.shipped.disabledReasons.map((d) => (
+                      <div key={d.name} className="text-[11px]" data-testid={`text-ai-disabled-${d.name}`}>
+                        <span className="text-amber-300">{d.name}</span>
+                        <span className="text-muted-foreground"> — {d.reason}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
 
           {/* Main content tabs */}
           <Tabs
