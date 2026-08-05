@@ -1744,6 +1744,15 @@ const WIN_SPECIALIST: Record<string, (line: string) => NormalizedLog | null> = {
 
 function parseWindowsEventLog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
+  // `EventID` is not a Windows-exclusive field name — Trellix/McAfee ePO
+  // forwards its own numeric EventIDs over syslog. Because this parser sits
+  // near the top of the source-ordered chain, it claimed a McAfee ePO threat
+  // event (EventID 1027, ThreatName Artemis!…) and re-labelled it "Windows
+  // Event 1027", discarding the threat name, type and detection method — the
+  // record then looked like trustworthy Windows telemetry about an event
+  // Windows never emitted. Defer to the vendor's own parser when its banner is
+  // present.
+  if (/McAfee.*ePolicy|Trellix.*ePO|TrellixEPO|McAfeeEPO/i.test(line)) return null;
   // KV format: EventID=4625 or EventID:4625 or EventID 4625
   // Plus the "Event ID 4625" (with space) shape that Windows Event
   // Viewer Details / EVTX-to-text conversions emit. Either Event ID 4625
@@ -2315,12 +2324,19 @@ function parseMcAfeeTrellix(line: string): NormalizedLog | null {
   // captured the event's timestamp (e.g. "2024-01-15T09:30:00") — poisoning
   // IOC-IP matching and correlation, and shadowing the extractIPs() fallback.
   const sourceIp = line.match(/(?:SourceIPV4|Source IP)[=:>\s]+["']?(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})/i)?.[1];
-  const targetHost = line.match(/(?:TargetHostName|TargetIPV4|target_host|ComputerName)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
+  // ePO's ENS threat template names the affected endpoint SourceHostName (the
+  // host the detection came FROM); only Target* spellings were matched, so an
+  // ENS threat event rendered as "… on unknown" with hostname NULL — the one
+  // field an analyst needs to act on the detection.
+  const targetHost = line.match(/(?:TargetHostName|TargetIPV4|target_host|ComputerName|SourceHostName)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
   const targetIp = line.match(/(?:TargetIPV4|TargetIP|dest_ip)[=:>\s]+["']?(\d+\.\d+\.\d+\.\d+)/i)?.[1];
   const user = line.match(/(?:TargetUserName|UserName|user_name|SourceUserName)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
   const action = line.match(/(?:ThreatActionTaken|Action|action_taken)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
   const eventId = line.match(/(?:EventID|event_id|AutoID)[=:>\s]+["']?(\d+)/i)?.[1];
   const product = line.match(/(?:ProductName|AnalyzerName|product_name)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
+  const threatType = line.match(/(?:ThreatType|threat_type)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
+  const targetFile = line.match(/(?:TargetFileName|target_file|FileName)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
+  const detectMethod = line.match(/(?:AnalyzerDetectionMethod|detection_method)[=:>\s]+["']?([^"'<;]+?)(?=\s+[A-Z][A-Za-z]*\s*[=:>]|["'<]|$)/i)?.[1]?.trim();
   const timestamp = line.match(/(?:GMTTime|ReceivedUTC|timestamp|DetectedUTC)[=:>\s]+["']?(\d{4}[-/]\d{2}[-/]\d{2}[\sT]\d{2}:\d{2}:\d{2})/i)?.[1];
 
   // Determine product type
@@ -2337,7 +2353,10 @@ function parseMcAfeeTrellix(line: string): NormalizedLog | null {
 
   // Determine category
   let category = "edr";
-  if (/virus|malware|trojan|ransomware|worm|exploit/i.test(threatName || "")) category = "malware";
+  // ThreatType is where ePO puts the classification ("trojan"); vendor threat
+  // NAMES are frequently opaque ("Artemis!A1B2…"), so keying the category on
+  // the name alone filed real malware detections under the generic "edr".
+  if (/virus|malware|trojan|ransomware|worm|exploit/i.test(`${threatName || ""} ${threatType || ""}`)) category = "malware";
   else if (/dlp|data loss|data protect/i.test(productLower)) category = "data_loss_prevention";
   else if (/network security|nsm|ips/i.test(productLower)) category = "ids";
   else if (/web gateway|mwg|proxy/i.test(productLower)) category = "web_filtering";
@@ -2354,8 +2373,14 @@ function parseMcAfeeTrellix(line: string): NormalizedLog | null {
     source: mcProduct,
     level,
     category,
-    message: threatName ? `${threatName}${action ? ` [${action}]` : ""} on ${targetHost || targetIp || "unknown"}` :
-             `${product || "McAfee"} event ${eventId || ""}`,
+    // Carry the rest of the detection: type, the file on disk, and how it was
+    // found. Those were dropped, leaving rules with only the threat name.
+    message: threatName
+      ? `${threatName}${action ? ` [${action}]` : ""} on ${targetHost || targetIp || "unknown"}`
+        + (threatType ? ` type=${threatType}` : "")
+        + (targetFile ? ` file=${targetFile}` : "")
+        + (detectMethod ? ` method=${detectMethod}` : "")
+      : `${product || "McAfee"} event ${eventId || ""}`,
     sourceIp: safeIp(sourceIp || extractIPs(line)[0]),
     destinationIp: safeIp(targetIp),
     user: safeUser(user),
@@ -2585,16 +2610,32 @@ function parseZeek(line: string): NormalizedLog | null {
     logTypeResolved = "http";
   }
 
+  // files.log is NOT conn-shaped: it is (ts, fuid, tx_hosts, rx_hosts,
+  // conn_uids, source, depth, analyzers, mime_type, filename, …, md5, sha1,
+  // sha256). An UNMARKED files record fell through to the conn branch, which
+  // read mime_type as a duration and filename as a byte count — emitting
+  // "zeek conn: … undefined duration=NaNs bytes=NaN" and silently dropping the
+  // filename, MIME type and every file hash. Those hashes are the whole point
+  // of files.log: a malware download over the wire matched nothing.
+  const filesShaped = /^F[A-Za-z0-9]{4,}$/.test(fields[off + 1] ?? "")
+    && _v4(fields[off + 2]) && _v4(fields[off + 3])
+    && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(fields[off + 8] ?? "");
+  if (logTypeResolved === "conn" && filesShaped) logTypeResolved = "files";
+
   // v13 QA #12: ssl.log carries the SNI server_name at column 9 (post-offset)
   // and the TLS version at column 7. Those columns hold the malicious-domain
   // signal — without surfacing them, ssl.log was getting scored as a bare
   // network connection. Extract for ssl, dns answers for dns, and a default
   // conn-shaped message otherwise.
+  // Ports only exist on conn-shaped records; interpolating them unconditionally
+  // printed the literal string "undefined" into the message for every other
+  // Zeek log type.
+  const ep = (ip?: string, port?: string) => `${ip ?? "?"}${port ? `:${port}` : ""}`;
   let zeekMsg = "";
   if (logTypeResolved === "ssl") {
     const tlsVer = fields[off + 6];
     const sni    = fields[off + 9] || "";  // server_name field
-    zeekMsg = `zeek ssl: ${srcIp}:${srcPort} -> ${dstIp}:${dstPort} ${tlsVer}${sni ? ` sni=${sni}` : ""}`;
+    zeekMsg = `zeek ssl: ${ep(srcIp, srcPort)} -> ${ep(dstIp, dstPort)} ${tlsVer}${sni ? ` sni=${sni}` : ""}`;
   } else if (logTypeResolved === "dns") {
     // dns.log has an extra trans_id column (off+7) that conn/ssl/http lack, so
     // the payload is shifted one further right: query name is at off+9 (off+8 is
@@ -2603,15 +2644,32 @@ function parseZeek(line: string): NormalizedLog | null {
     // instead of the queried domain — defeating the malicious-domain signal.
     const query  = fields[off + 9]  || "";
     const qtype  = fields[off + 13] || "";
-    zeekMsg = `zeek dns: ${srcIp} -> ${dstIp}${query ? ` query=${query}` : ""}${qtype ? ` type=${qtype}` : ""}`;
+    zeekMsg = `zeek dns: ${ep(srcIp)} -> ${ep(dstIp)}${query ? ` query=${query}` : ""}${qtype ? ` type=${qtype}` : ""}`;
   } else if (logTypeResolved === "http") {
     const host = fields[off + 8] || "";
     const uri  = fields[off + 9] || "";
-    zeekMsg = `zeek http: ${srcIp}:${srcPort} -> ${dstIp}:${dstPort} ${httpMethod} ${host}${uri}`;
+    zeekMsg = `zeek http: ${ep(srcIp, srcPort)} -> ${ep(dstIp, dstPort)} ${httpMethod} ${host}${uri}`;
+  } else if (logTypeResolved === "files") {
+    const clean = (v?: string) => (v && v !== "-" ? v : "");
+    const carrier = clean(fields[off + 5]);
+    const mime    = clean(fields[off + 8]);
+    const fname   = clean(fields[off + 9]);
+    const seen    = parseInt(fields[off + 13] ?? "");
+    const hashes  = [fields[off + 19], fields[off + 20], fields[off + 21]]
+      .filter((h): h is string => !!h && /^[a-f0-9]{32}$|^[a-f0-9]{40}$|^[a-f0-9]{64}$/i.test(h));
+    zeekMsg = `zeek files: ${ep(srcIp)} -> ${ep(dstIp)}`
+      + (carrier ? ` via=${carrier}` : "")
+      + (fname ? ` filename=${fname}` : "")
+      + (mime ? ` mime=${mime}` : "")
+      + (Number.isFinite(seen) ? ` bytes=${seen}` : "")
+      + (hashes.length ? ` hash=${hashes.join(" hash=")}` : "");
   } else {
-    const duration  = fields[off + 8] ? parseFloat(fields[off + 8]) : undefined;
-    const origBytes = fields[off + 9] ? parseInt(fields[off + 9]) : undefined;
-    zeekMsg = `zeek ${logTypeResolved}: ${srcIp}:${srcPort} -> ${dstIp}:${dstPort} ${proto}${duration !== undefined ? ` duration=${duration}s` : ""}${origBytes !== undefined ? ` bytes=${origBytes}` : ""}`;
+    // Only surface duration/bytes when the columns actually hold numbers —
+    // a non-conn record that reaches here used to emit "duration=NaNs bytes=NaN",
+    // which is a fabricated measurement, not a missing one.
+    const duration  = parseFloat(fields[off + 8] ?? "");
+    const origBytes = parseInt(fields[off + 9] ?? "");
+    zeekMsg = `zeek ${logTypeResolved}: ${ep(srcIp, srcPort)} -> ${ep(dstIp, dstPort)}${protoToken ? ` ${protoToken}` : ""}${Number.isFinite(duration) ? ` duration=${duration}s` : ""}${Number.isFinite(origBytes) ? ` bytes=${origBytes}` : ""}`;
   }
 
   // conn.log's conn_state (col 11 after src/dst tuple: SF/REJ/S0/RSTO…) is
@@ -47375,12 +47433,38 @@ function parseCrowdStrikeLogscaleJson(obj: any): NormalizedLog | null {
   const aip = obj?.aip ?? obj?.LocalIP ?? obj?.LocalAddressIP4 ?? obj?.RemoteAddressIP4;
   if (!eventName || !computer) return null;
   const isRisky = /shell|cmd|powershell|wscript|cscript|mshta|regsvr|rundll|schtask|service/i.test(fileName ?? "");
+
+  // DetectionSummaryEvent carries the sensor's own conclusion — DetectName
+  // ("Malicious File"), DetectDescription, Tactic/Technique and SeverityName.
+  // None of it reached the message, so a Critical malware detection arrived as
+  // an "info" process record naming only the file: severity routing, the
+  // critical batch lane and every rule keyed on the detection name all missed
+  // it. The sensor's severity is authoritative — do not re-derive it from the
+  // filename.
+  const detectName = obj?.DetectName ?? obj?.detect_name;
+  const detectDesc = obj?.DetectDescription ?? obj?.detect_description;
+  const sevName = String(obj?.SeverityName ?? obj?.severity_name ?? "").toLowerCase();
+  const sevNum = Number(obj?.Severity ?? obj?.severity);
+  const sevLevel = sevName === "critical" || sevName === "high" ? "error"
+    : sevName === "medium" ? "warn"
+    : sevName === "low" || sevName === "informational" ? "info"
+    : Number.isFinite(sevNum) ? (sevNum >= 5 ? "error" : sevNum >= 3 ? "warn" : "info")
+    : undefined;
+
   return {
     timestamp: obj?.Timestamp ? new Date(Number(obj.Timestamp) > 1e12 ? obj.Timestamp : obj.Timestamp * 1000) : new Date(),
     source: "crowdstrike-logscale",
-    level: isRisky ? "warn" : "info",
+    level: sevLevel ?? (isRisky ? "warn" : "info"),
     category: "endpoint",
-    message: `CrowdStrike LogScale: ${eventName} file=${fileName ?? "?"} parent=${parentFile ?? "?"} user=${user ?? "?"} host=${computer}${cmdLine ? " cmd=" + cmdLine.slice(0, 60) : ""}`,
+    message: `CrowdStrike LogScale: ${eventName}`
+      + (detectName ? ` detect="${detectName}"` : "")
+      + (detectDesc ? ` desc="${detectDesc}"` : "")
+      + (sevName ? ` severity=${obj?.SeverityName ?? obj?.severity_name}` : "")
+      + ` file=${fileName ?? "?"} parent=${parentFile ?? "?"} user=${user ?? "?"} host=${computer}`
+      + (obj?.FilePath ? ` path=${obj.FilePath}` : "")
+      + (obj?.Tactic ? ` tactic=${obj.Tactic}` : "")
+      + (obj?.Technique ? ` technique=${obj.Technique}` : "")
+      + (cmdLine ? " cmd=" + cmdLine.slice(0, 200) : ""),
     sourceIp: safeIp(aip),
     user: safeUser(user),
     hostname: computer,
@@ -53167,19 +53251,38 @@ function parseElasticEndpoint(line: string): NormalizedLog | null {
 function parseTrellixEPO(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/McAfee.*ePolicy|Trellix.*ePO|TrellixEPO|McAfeeEPO/i.test(line)) return null;
-  const eventId = line.match(/\bEventID=(\d+)/i)?.[1];
-  const threat = line.match(/\bThreatName=([^\s,]+)/i)?.[1];
-  const computer = line.match(/\bComputerName=([^\s,]+)/i)?.[1];
-  const action = line.match(/\bAction=([^\s,]+)/i)?.[1];
-  const isBlock = /quarantine|delete|clean|block/i.test(action || "");
+  // ePO emits BOTH `Key=value` and `Key: value` depending on the forwarder's
+  // format template. Only the `=` spelling was matched, so a colon-separated
+  // record produced "[ePO] EventID=? threat=none action= host=" — every field
+  // reported as absent when all of them were present on the line.
+  const fld = (name: string, valPat = "[^\\s,]+") =>
+    line.match(new RegExp(`\\b${name}\\s*[=:]\\s*(${valPat})`, "i"))?.[1];
+  const eventId = fld("EventID", "\\d+");
+  const threat = fld("ThreatName");
+  const threatType = fld("ThreatType");
+  const method = fld("AnalyzerDetectionMethod", "[^\\s]+(?:\\s[A-Z][^\\s]*)*");
+  const computer = fld("ComputerName") ?? fld("SourceHostName") ?? fld("TargetHostName");
+  const user = fld("SourceUserName") ?? fld("TargetUserName");
+  const targetFile = fld("TargetFileName");
+  const srcIp = fld("SourceIPV4", "[0-9.]+") ?? fld("SourceIP", "[0-9.]+");
+  const action = fld("ThreatActionTaken") ?? fld("Action");
+  const isBlock = /quarantine|delete|clean|block|remove|denied/i.test(action || "");
   return {
     timestamp: new Date(),
     source: "trellix-epo",
     level: threat ? "error" : isBlock ? "warn" : "info",
     category: "endpoint-security",
-    message: `[ePO] EventID=${eventId || "?"} threat=${threat || "none"} action=${action || ""} host=${computer || ""}`,
+    message: `[ePO] EventID=${eventId || "?"} threat=${threat || "none"}`
+      + (threatType ? ` type=${threatType}` : "")
+      + ` action=${action || ""} host=${computer || ""}`
+      + (user ? ` user=${user}` : "")
+      + (targetFile ? ` file=${targetFile}` : "")
+      + (method ? ` method=${method}` : ""),
+    sourceIp: safeIp(srcIp),
+    user: safeUser(user),
     hostname: computer,
     action: isBlock ? "deny" : "allow",
+    iocs: extractHashIocs(line),
     rawLine: line,
     parserUsed: "trellix-epo",
   };
@@ -55523,19 +55626,48 @@ function parseMISP(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 function parseTeleportJson(obj: any): NormalizedLog | null {
   if (!obj?.event || !obj?.user) return null;
-  if (!obj?.["addr.remote"] && !obj?.server_id && !obj?.namespace) return null;
+  if (!obj?.["addr.remote"] && !obj?.server_id && !obj?.namespace && !obj?.server_hostname) return null;
   const isFailure = /error|fail|denied|disconnect/i.test(obj.event + (obj.error || ""));
+
+  // session.exec / session.command / scp events carry the actual command the
+  // user ran on the target host. Dropping it made a privileged Teleport session
+  // (login=root running `cat /etc/shadow`) match ZERO command-content rules —
+  // the parser is the only place that text can enter the pipeline.
+  const argv = Array.isArray(obj.argv) ? obj.argv.filter((a: any) => typeof a === "string").join(" ") : "";
+  const cmdline = [obj.command, obj.program || obj.path, argv]
+    .filter((v) => typeof v === "string" && v.trim())
+    .join(" ")
+    .trim();
+  const isExec = /exec|command|scp|subsystem/i.test(String(obj.event));
+
+  const parts = [
+    `${obj.event} user=${obj.user}`,
+    obj.login ? `login=${obj.login}` : "",
+    obj.server_hostname ? `host=${obj.server_hostname}` : "",
+    obj["addr.remote"] ? `remote=${obj["addr.remote"]}` : "",
+    cmdline ? `command=${cmdline}` : "",
+    obj.exitCode !== undefined && obj.exitCode !== null ? `exitCode=${obj.exitCode}` : "",
+    obj.error ? `error=${obj.error}` : "",
+  ].filter(Boolean);
+
+  const fields: Record<string, string | number> = {};
+  if (cmdline) fields.command_line = cmdline.substring(0, 1000);
+  if (obj.program || obj.path) fields.process_name = String(obj.program || obj.path).substring(0, 260);
+  if (obj.login) fields.target_user = String(obj.login).substring(0, 128);
+
   return {
     timestamp: obj.time ? new Date(obj.time) : new Date(),
     source: "teleport",
     level: isFailure ? "warn" : "info",
-    category: "authentication",
-    message: `${obj.event} user=${obj.user} login=${obj.login || ""} remote=${obj["addr.remote"] || ""}`,
+    category: isExec && cmdline ? "process" : "authentication",
+    message: parts.join(" "),
     sourceIp: safeIp((obj["addr.remote"] || "").split(":")[0] || undefined),
     user: safeUser(obj.user),
+    hostname: typeof obj.server_hostname === "string" ? obj.server_hostname.substring(0, 253) : undefined,
     action: isFailure ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "teleport",
+    fields: Object.keys(fields).length ? fields : undefined,
   };
 }
 
@@ -94657,10 +94789,23 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
       // `00:00 [error]…` rather than `2026/06/02 22:00:00 [error]…`).
       // Try BOTH (a) parsed.message and (b) the line with the <PRI>+date+host
       // stripped, taking whichever yields a specific parser hit.
+      // Order matters, and it is INFORMATION-PRESERVATION order, not the other
+      // way round. `envelopeStripped` removes only <PRI>+date+host, so it still
+      // carries the syslog TAG; `parsed.message` has the tag removed as well —
+      // and for many vendors that tag is the only thing identifying the
+      // product. A McAfee ePO threat event (`… EPO-SERVER McAfeeEPO: EventID:
+      // 1027 ThreatName: Artemis!…`) lost its banner in `parsed.message`, and
+      // the banner-free body was then claimed by the generic Windows Event Log
+      // parser as "Windows Event 1027" — the threat name, type and action
+      // dropped, the record mislabelled as Windows telemetry. Because the
+      // tag-less candidate was tried FIRST and produced a non-raw parse, the
+      // tag-bearing candidate never ran. Try the fuller payload first; the
+      // tag-less form remains as the fallback for the eager-appname case the
+      // comment above describes.
       const candidates: string[] = [];
       const innerMsg = (parsed as any).message?.trim();
-      if (innerMsg) candidates.push(innerMsg);
-      if (envelopeStripped && envelopeStripped !== innerMsg) candidates.push(envelopeStripped);
+      if (envelopeStripped) candidates.push(envelopeStripped);
+      if (innerMsg && innerMsg !== envelopeStripped) candidates.push(innerMsg);
 
       // Only a GENERIC envelope may be overridden. parseSyslog3164 already hands
       // auth-daemon lines to parseAuthLog and returns "syslog3164_auth" — a
@@ -103235,7 +103380,12 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
 function _parseKvGenericFallback(text: string, raw?: string): NormalizedLog | null {
   if ((text.match(/\b\w+=/g) || []).length < 2) return null;
   const fields: Record<string, string> = {};
-  const KEY = /\b(\w[\w.]*)=/g;
+  // Hyphens are ordinary in vendor kv keys (Proofpoint `hops-ip=`, HAProxy
+  // `client-ip=`). Excluding them meant `hops-ip=203.0.113.45` keyed as plain
+  // `ip` — with the orphaned `hops-` glued onto the PREVIOUS value — so the
+  // first hyphenated key on a line silently claimed a generic slot in the
+  // lookups below (`ip`, `host`, `port`…) and mis-assigned the address.
+  const KEY = /\b(\w[\w.-]*)=/g;
   const bounds: Array<{ key: string; valStart: number; matchStart: number }> = [];
   for (const m of text.matchAll(KEY)) {
     bounds.push({ key: m[1], valStart: m.index! + m[0].length, matchStart: m.index! });
@@ -103250,29 +103400,64 @@ function _parseKvGenericFallback(text: string, raw?: string): NormalizedLog | nu
     }
     if (v && fields[bounds[bi].key] === undefined) fields[bounds[bi].key] = v;
   }
-  const rawSip = fields["src"] ?? fields["srcip"] ?? fields["src_ip"] ?? fields["sourceip"]
-            ?? fields["client"] ?? fields["client_ip"] ?? fields["clientip"]
-            ?? fields["rhost"] ?? fields["remote_addr"] ?? fields["remoteaddr"]
-            ?? fields["remote"] ?? fields["remote_ip"] ?? fields["remoteip"]
-            ?? fields["peer"] ?? fields["peeraddr"] ?? fields["addr"]
-            ?? fields["ip"]
-            ?? fields["host"];
+  // Lookups below are spelled with underscores; fold `client-ip` → `client_ip`
+  // so hyphenated and underscored spellings of the same key resolve alike.
+  // The original spelling stays in `fields` for the reconstructed message.
+  const f: Record<string, string> = {};
+  for (const [k, v] of Object.entries(fields)) {
+    const nk = k.toLowerCase().replace(/-/g, "_");
+    if (f[nk] === undefined) f[nk] = v;
+  }
+  const rawSip = f["src"] ?? f["srcip"] ?? f["src_ip"] ?? f["sourceip"]
+            ?? f["client"] ?? f["client_ip"] ?? f["clientip"]
+            ?? f["rhost"] ?? f["remote_addr"] ?? f["remoteaddr"]
+            ?? f["remote"] ?? f["remote_ip"] ?? f["remoteip"]
+            ?? f["peer"] ?? f["peeraddr"] ?? f["addr"]
+            ?? f["hops_ip"]
+            ?? f["ip"]
+            ?? f["host"];
   // Only treat as a source IP if the value parses as IPv4 or IPv6 —
   // bare 'addr=0x100' / 'host=server01' shouldn't poison sourceIp.
   const _isIp = (v: string | undefined): v is string =>
     typeof v === "string" && (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(v) || /^[0-9a-fA-F:]+:[0-9a-fA-F:]*$/.test(v));
-  const sip = _isIp(rawSip) ? rawSip : undefined;
-  const dip = fields["dst"] ?? fields["dstip"] ?? fields["dst_ip"] ?? fields["destinationip"]
-           ?? fields["serverip"] ?? fields["server_ip"];
-  const port = fields["dstport"] ?? fields["dst_port"] ?? fields["port"];
-  const action = fields["action"] ?? fields["status"] ?? fields["outcome"];
+  // Last resort for the long tail of vendor spellings this fixed list cannot
+  // enumerate: take the first key that NAMES itself a client/source address and
+  // whose value actually parses as one. Name-gated so a `dst_ip=` or a bare
+  // numeric field can never be promoted to sourceIp.
+  const _named = _isIp(rawSip) ? undefined : Object.entries(f).find(
+    ([k, v]) => /(?:^|_)(?:src|source|client|remote|peer|orig|hops)[a-z0-9_]*(?:ip|addr|address)$/.test(k) && _isIp(v),
+  )?.[1];
+  const sip = _isIp(rawSip) ? rawSip : _named;
+  const dip = f["dst"] ?? f["dstip"] ?? f["dst_ip"] ?? f["destinationip"]
+           ?? f["serverip"] ?? f["server_ip"];
+  const port = f["dstport"] ?? f["dst_port"] ?? f["port"];
+  const action = f["action"] ?? f["status"] ?? f["outcome"];
   // Prefer explicit msg/message/description; otherwise synthesize
   // something descriptive from the structured fields rather than dumping
   // the raw line. Helps the scorer see the security signal.
-  const synthesised = action
+  // When there is no msg= to lead with, the old synthesis emitted ONLY the
+  // action and the address tuple — a Zscaler block whose `threatname=` carried
+  // "Win32.Trojan.Generic" became the message "Blocked src=… dst=…", with the
+  // malware name nowhere a rule could read it. The tuple stays as the readable
+  // lead; the remaining pairs follow so nothing is discarded.
+  const synthesisedLead = action
     ? `${action}${sip ? ` src=${sip}` : ""}${dip ? ` dst=${dip}` : ""}${port ? ` port=${port}` : ""}`
-    : text;
-  const message = fields["msg"] ?? fields["message"] ?? fields["description"] ?? synthesised;
+    : "";
+  // This is the LAST parser to see a line, so whatever it drops is dropped for
+  // good. Collapsing the record down to the msg= value alone did exactly that:
+  // a Proofpoint filter log whose `msg=1of1` is an SMTP segment counter became
+  // the message "1of1", while `cmd=data rule=allowed action=continue
+  // module=access` — the only fields a detection rule could match — never
+  // reached the message column. Lead with the explicit description, then carry
+  // the remaining pairs verbatim.
+  const explicit = f["msg"] ?? f["message"] ?? f["description"];
+  const MSG_KEYS = new Set(["msg", "message", "description"]);
+  const rest = Object.keys(fields)
+    .filter((k) => !MSG_KEYS.has(k.toLowerCase()))
+    .map((k) => `${k}=${fields[k]}`)
+    .join(" ");
+  const lead = explicit ?? synthesisedLead;
+  const message = (lead ? (rest ? `${lead} ${rest}` : lead) : text).substring(0, 2000);
   return {
     timestamp: new Date(),
     source: "kv",
@@ -103283,7 +103468,7 @@ function _parseKvGenericFallback(text: string, raw?: string): NormalizedLog | nu
     destinationIp: safeIp(dip),
     port: safePort(port),
     action,
-    user: safeUser(fields["user"] ?? fields["username"] ?? fields["suser"]),
+    user: safeUser(f["user"] ?? f["username"] ?? f["suser"]),
     rawLine: raw ?? text,
     parserUsed: "kv-generic",
   };

@@ -24,6 +24,7 @@ import { ensureRulesLoaded, _fullScanMatchIds, _compiledRulesSnapshot } from "..
 import { parseLogLine } from "../server/logParsers";
 import type { BatchLogEntry } from "../server/batchLogWriter";
 import { RULE_FIXTURES } from "./rule-fixtures";
+import { RETIRED_RULE_NAMES } from "../server/outOfBoxRules";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BASELINE_PATH = join(__dirname, "fixtures", "rule-fixture-baseline.json");
@@ -78,7 +79,15 @@ async function main(): Promise<void> {
   const coveredRules = new Set<string>();
 
   for (const fx of RULE_FIXTURES) {
-    const ruleIds = idsByName.get(fx.rule);
+    // A rule the library RENAMED is still the same detection: outOfBoxRules
+    // already records old → new in RETIRED_RULE_NAMES for exactly this reason.
+    // Without the redirect a rename read as "coverage regressed", which points
+    // the reader at the fixture instead of at the rename that caused it.
+    // A null mapping means the rule was deliberately retired with no successor —
+    // that IS a real coverage loss and still fails.
+    const successor = RETIRED_RULE_NAMES[fx.rule];
+    const ruleIds = idsByName.get(fx.rule)
+      ?? (typeof successor === "string" ? idsByName.get(successor) : undefined);
     if (!ruleIds || ruleIds.size === 0) {
       failures.push({ rule: fx.rule, kind: "unknown-rule",
         detail: "no loaded rule has this exact name — renamed, unseeded, or a fixture typo" });

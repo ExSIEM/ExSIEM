@@ -310,4 +310,43 @@ export const RULE_FIXTURES: RuleFixture[] = [
       "<38>Jul  2 12:00:00 app01 sshd[41]: Accepted publickey for jdoe from 10.0.0.5 port 1080 ssh2",
     ],
   },
+
+  // ── Parser-carried evidence ────────────────────────────────────────────────
+  // These three pin PARSER fixes, not rule edits. Each line used to reach the
+  // engine with the deciding field stripped out by its parser, so the rule below
+  // was structurally unable to fire no matter how it was written — a silent
+  // detection blackout that no rule-level test can see. The fixture asserts the
+  // evidence still survives normalization.
+  {
+    // parseTeleportJson never read `command`, so a Teleport session where the
+    // `root` login ran `cat /etc/shadow` produced "exec user=mallory login=root
+    // remote=…" and matched ZERO of ~1,800 rules.
+    rule: "Shadow File Access",
+    technique: "T1003.008",
+    fire: [
+      '{"event": "exec", "uid": "u9", "code": "T3002I", "user": "mallory", "login": "root", "server_hostname": "prod-db-01", "addr.remote": "203.0.113.9:52000", "command": "cat /etc/shadow", "exitCode": 0, "cluster_name": "prod", "time": "2026-08-03T10:00:00Z"}',
+    ],
+    nearMiss: [
+      // Same parser, same session shape — a routine command that touches no
+      // credential store. Carrying the argv must not turn every Teleport exec
+      // into a credential-access alert.
+      '{"event": "exec", "uid": "u9", "code": "T3002I", "user": "mallory", "login": "deploy", "server_hostname": "prod-db-01", "addr.remote": "203.0.113.9:52000", "command": "systemctl status nginx", "exitCode": 0, "cluster_name": "prod", "time": "2026-08-03T10:00:00Z"}',
+    ],
+  },
+  {
+    // parseCrowdStrikeLogscaleJson dropped DetectName/DetectDescription and
+    // re-derived `level` from the FILENAME, so a Severity=5 / SeverityName=Critical
+    // DetectionSummaryEvent arrived as an "info" process record.
+    rule: "CrowdStrike Falcon Critical Prevention",
+    technique: "T1204",
+    fire: [
+      '{"event_simpleName":"DetectionSummaryEvent","ProcessStartTime":"1687891200","ComputerName":"WIN-DESKTOP-01","UserName":"jsmith","DetectName":"Malicious File","DetectDescription":"A file classified as malware was detected","Severity":"5","SeverityName":"Critical","FileName":"invoice.exe","FilePath":"\\\\Device\\\\HarddiskVolume2\\\\Users\\\\jsmith\\\\Downloads","CommandLine":"C:\\\\Users\\\\jsmith\\\\Downloads\\\\invoice.exe","SHA256HashData":"5d41402abc4b2a76b9719d911017c592a3d4f8b1c2e6a9f0b8d7e6c5a4b3c2d1","Tactic":"Malware","Technique":"Malicious File","PatternDispositionDescription":"Prevention, process killed.","LocalIP":"10.0.14.22"}',
+    ],
+    nearMiss: [
+      // A LOW-severity CrowdStrike record from the same sensor. The severity now
+      // reaches the message, which is exactly what could over-fire if the rule
+      // stopped requiring "critical".
+      '{"event_simpleName":"ProcessRollup2","ProcessStartTime":"1687891200","ComputerName":"WIN-DESKTOP-01","UserName":"jsmith","Severity":"1","SeverityName":"Informational","FileName":"chrome.exe","CommandLine":"C:\\\\Program Files\\\\Google\\\\Chrome\\\\chrome.exe","LocalIP":"10.0.14.22"}',
+    ],
+  },
 ];

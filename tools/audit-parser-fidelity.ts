@@ -70,7 +70,10 @@ function discriminators(raw: string): Array<{ kind: Kind; value: string }> {
   };
 
   // The argv is the payload of every process-execution detection.
-  add("command", /(?:CommandLine|cmd|COMMAND)["']?\s*[=:]\s*["']?([^"'<\r\n]{4,120})/i.exec(raw)?.[1]);
+  // Stop at the next ` key=` token: in key=value syslog the old greedy capture
+  // swallowed the whole remainder of the line, so a kv record that faithfully
+  // preserved `cmd=data` was reported as dropping "data connection=… msg=…".
+  add("command", /(?:CommandLine|cmd|COMMAND)["']?\s*[=:]\s*["']?([^"'<\r\n]{4,120}?)(?=\s+[\w.-]+\s*=|["'<\r\n]|$)/i.exec(raw)?.[1]);
   // What the security product itself concluded.
   add("detection", /(?:DetectName|ThreatName|SignatureName|AlertName|MalwareName|RuleName)["']?\s*[=:]\s*["']?([^"',<\r\n]{3,80})/i.exec(raw)?.[1]);
   // Success vs failure is frequently the ONLY difference between two identical events.
@@ -112,6 +115,20 @@ function verdictPreserved(rawWord: string, p: any): boolean {
   return false;
 }
 
+/**
+ * Discriminators are pulled from the RAW line, so a value inside a JSON document
+ * still carries JSON escaping: CommandLine "C:\\Users\\..." reads out of the raw
+ * text with DOUBLED backslashes, while the parser writes the decoded single-
+ * backslash form into the message. A literal substring test therefore reported
+ * CrowdStrike's argv as dropped when the parser had preserved it verbatim.
+ * Collapse backslash runs on BOTH sides so escaping depth never decides a
+ * finding — path separators are the only thing affected, and a rule matching
+ * `\Users\` matches either depth in practice.
+ */
+function unescapeDepth(s: string): string {
+  return s.replace(/\\{2,}/g, "\\");
+}
+
 /** Everything a rule could read: the message plus typed columns and fields. */
 function searchable(p: any): string {
   const parts = [
@@ -119,7 +136,7 @@ function searchable(p: any): string {
     p?.sourceIp, p?.destinationIp, String(p?.port ?? ""),
     JSON.stringify(p?.fields ?? {}), (p?.iocs ?? []).join(" "),
   ];
-  return parts.filter(Boolean).join("  ").toLowerCase();
+  return unescapeDepth(parts.filter(Boolean).join(" ").toLowerCase());
 }
 
 async function main(): Promise<void> {
@@ -165,7 +182,7 @@ async function main(): Promise<void> {
     for (const d of disc) {
       if (KIND_FILTER && d.kind !== KIND_FILTER) continue;
       if (d.kind === "verdict" && verdictPreserved(d.value, p)) continue;
-      const needle = d.value.toLowerCase();
+      const needle = unescapeDepth(d.value.toLowerCase());
       // A value counts as preserved if it appears anywhere a rule can read, or if
       // a meaningful prefix does (parsers legitimately truncate long argv).
       const head = needle.slice(0, Math.max(12, Math.floor(needle.length * 0.6)));
