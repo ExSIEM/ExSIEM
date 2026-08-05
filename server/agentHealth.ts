@@ -41,7 +41,18 @@
 import { computeActionSignature } from "./activeResponse";
 import type { InsertAlert } from "@shared/schema";
 
-export type HealthStatus = "healthy" | "degraded" | "stale" | "unknown";
+export type HealthStatus = "healthy" | "degraded" | "stale" | "never_reported" | "unknown";
+
+/**
+ * Grace period before an agent that has NEVER heartbeated is called out.
+ *
+ * The heartbeat SLA itself (default 300s) is the right clock for an agent that
+ * was working and stopped, but a fresh install can legitimately take longer than
+ * that — package install, service start, a reboot. Floor the never-reported
+ * window at 15 minutes so a slow rollout does not page, while an install that
+ * genuinely failed still surfaces the same hour.
+ */
+export const NEVER_REPORTED_GRACE_SECS = 900;
 
 // The policy shape the sweep needs — a subset of AgentHealthPolicy so the sweep
 // works with either a persisted row or the defaults.
@@ -228,7 +239,23 @@ async function defaultHasRecentTamper(
 /** Compute the health status an agent SHOULD have right now (pre-alert). */
 export function computeDesiredStatus(agent: any, policy: HealthPolicyLike, now: Date): HealthStatus {
   const lastHb = agent?.lastHeartbeatAt ? new Date(agent.lastHeartbeatAt).getTime() : null;
-  if (!lastHb) return "unknown"; // never heartbeated since the SLA was added
+  if (!lastHb) {
+    // An agent that has never heartbeated used to return "unknown" unconditionally
+    // and the sweep skipped it — so an agent enrolled and never started was
+    // PERMANENTLY invisible to the watcher whose whole job is spotting a silent
+    // agent. Measured: an active agent enrolled 30 days ago with lastHeartbeatAt
+    // NULL produced zero alerts while a genuinely-stale peer produced one.
+    //
+    // The original rationale — rows predating the SLA column — is real, but
+    // `createdAt` distinguishes the two: a legacy row is old AND was reporting
+    // before (it will heartbeat again within one interval), whereas a failed
+    // install is old and never reported at all. Clock from enrolment, with a
+    // grace window so a slow rollout stays quiet.
+    const enrolled = agent?.createdAt ? new Date(agent.createdAt).getTime() : null;
+    if (!enrolled || !Number.isFinite(enrolled)) return "unknown";
+    const graceMs = Math.max(policy.staleAfterSecs, NEVER_REPORTED_GRACE_SECS) * 1000;
+    return now.getTime() - enrolled > graceMs ? "never_reported" : "unknown";
+  }
   if (now.getTime() - lastHb > policy.staleAfterSecs * 1000) return "stale";
   const derived = (agent?.lastHealth as any)?.derivedStatus;
   if (derived === "degraded") return "degraded";
@@ -272,7 +299,22 @@ export async function sweepAgentHealth(opts: SweepOptions): Promise<SweepResult>
       // ── State transition → raise ONE alert through the normal pipeline ──
       result.transitions++;
       let raised = false;
-      if (desired === "stale") {
+      if (desired === "never_reported") {
+        await raiseAlert(storage, agent, {
+          title: `Agent never reported: ${agent.name} on ${agent.hostname ?? "unknown host"}`,
+          description:
+            `Agent "${agent.name}" (host ${agent.hostname ?? "unknown"}) was enrolled ` +
+            `${agent.createdAt ? new Date(agent.createdAt).toISOString() : "at an unknown time"} and has NEVER sent a ` +
+            `heartbeat. This is an onboarding failure, not a live outage: the installer did not complete, the service ` +
+            `was never started or is failing to start, or egress to this platform is blocked from that host. Until it ` +
+            `is fixed the endpoint is entirely unmonitored — no telemetry, no active response — while the fleet view ` +
+            `lists it as an active agent.`,
+          severity: "high",
+          mitre: ["T1562.001"], // Impair Defenses: Disable or Modify Tools
+        });
+        result.staleAlerts++;
+        raised = true;
+      } else if (desired === "stale") {
         await raiseAlert(storage, agent, {
           title: `Agent silent: ${agent.name} on ${agent.hostname ?? "unknown host"}`,
           description:
@@ -299,11 +341,11 @@ export async function sweepAgentHealth(opts: SweepOptions): Promise<SweepResult>
         });
         result.degradedAlerts++;
         raised = true;
-      } else if (desired === "healthy" && (prevAlerted === "stale" || prevAlerted === "degraded")) {
+      } else if (desired === "healthy" && (prevAlerted === "stale" || prevAlerted === "degraded" || prevAlerted === "never_reported")) {
         await raiseAlert(storage, agent, {
           title: `Agent recovered: ${agent.name} on ${agent.hostname ?? "unknown host"}`,
           description:
-            `Agent "${agent.name}" (host ${agent.hostname ?? "unknown"}) recovered from ${prevAlerted} and is ` +
+            `Agent "${agent.name}" (host ${agent.hostname ?? "unknown"}) recovered from ${prevAlerted.replace("_", " ")} and is ` +
             `heartbeating within SLA again.`,
           severity: "informational",
           mitre: [],
@@ -321,7 +363,7 @@ export async function sweepAgentHealth(opts: SweepOptions): Promise<SweepResult>
     // ── Auto-quarantine (DEFAULT OFF, reachable-only) ──────────────────────────
     // Meaningful ONLY for an agent that is still reachable (not stale) and flagged
     // (tamper). A stale/silent agent can't execute the command, so we never try.
-    if (policy.autoQuarantineOnTamper && desired !== "stale") {
+    if (policy.autoQuarantineOnTamper && desired !== "stale" && desired !== "never_reported") {
       const alreadyQuarantined = (agent?.lastHealth as any)?.quarantineEnqueued === true;
       if (!alreadyQuarantined) {
         const tampered = await Promise.resolve(

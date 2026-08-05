@@ -3,6 +3,24 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.799.0] - 2026-08-05
+
+Fleet-health audit. An agent that was enrolled and never started was invisible to the watcher whose whole job is spotting a silent agent.
+
+### Fixed
+
+- **An agent that has NEVER heartbeated was permanently skipped by the fleet-health sweep** (`server/agentHealth.ts`). `computeDesiredStatus` returned `"unknown"` whenever `lastHeartbeatAt` was null, and the sweep does `if (desired === "unknown") continue`. But that column is null until the *first* heartbeat ever arrives — so an agent whose installer never completed, whose service never started, or whose egress is blocked returned `"unknown"` forever. It never went stale, never alerted, and the fleet view kept listing it as an active agent. Measured against the real sweep with four active agents: the genuinely-stale one alerted, while a **domain-controller agent enrolled 30 days earlier with no heartbeat ever** produced nothing. Fixed by clocking a null `lastHeartbeatAt` from `createdAt` — past a grace window it becomes `never_reported`, inside it stays `unknown` so a slow rollout does not page. The original rationale (rows predating the SLA column) still holds: a legacy row *was* reporting and heartbeats again within one interval, whereas a failed install is old and has never reported at all.
+- **A never-reported agent gets its own alert, not the outage one** (`server/agentHealth.ts`). "The agent stopped" and "the agent never started" have different remedies — one is an incident, the other is an onboarding failure whose fix is the installer, the service, or a firewall rule. The new alert says so, and states the consequence plainly: the endpoint is entirely unmonitored while the fleet view calls it active.
+- **Recovery and auto-quarantine follow the new state** (`server/agentHealth.ts`). A recovery alert now fires when a never-reported agent finally checks in, and auto-quarantine is skipped for an agent that has never been reachable — enqueuing `isolate_host` for a host that has never executed a command is not containment.
+
+This is the same shape as the log-source blind spot fixed in 2.780.0: a monitor keyed on *last activity* cannot see something that was never active. The regression gate now pins both fallbacks together so the pattern cannot regrow in either place.
+
+### Tests
+
+- `tests/agent-never-reported.test.ts` (new, 31 assertions) drives the real `sweepAgentHealth` over a five-agent fleet — never-started, genuinely stale, freshly enrolled, healthy, and revoked — asserting which alerts fire, that no extras do, that a second sweep raises no duplicate (the transition debounce holds for the new state), and that recovery fires when the install is finally fixed. Also covers the grace-window boundary and degenerate rows (missing/unparseable enrolment timestamps must yield no opinion, never a false alert). Reverting the behaviour fails 13 assertions, 9 of them behavioural.
+- Registered in `.github/workflows/ci.yml` — the regression gate's own "every `tests/agent-*.test.ts` must be in CI" assertion caught the omission before it shipped.
+- Security-regression gate grown to **2,187 assertions, 0 failures** (entry 715).
+
 ## [2.798.0] - 2026-08-05
 
 ### A test record for every parser, derived from what it reads

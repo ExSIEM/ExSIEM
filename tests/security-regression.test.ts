@@ -12259,7 +12259,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block carrying a positive control against over-correction");
 }
 
-// ── 699. Emission-derived self-routing is a standing measurement ────────────
+// ── 716. Emission-derived self-routing is a standing measurement ────────────
 {
   const lp = stripComments(read("server/logParsers.ts"));
   const raw = read("server/logParsers.ts");
@@ -12284,6 +12284,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // The synthesiser is a repo tool, not a scratch script.
   ok(read("tools/synth-emission-records.mjs").includes("Gate-derived synthesis is what produced"),
     "tools/synth-emission-records.mjs: the sweep is reproducible outside the test run");
+}
+
+// ── 715. An agent that NEVER started is as visible as one that stopped ──────
+{
+  const ah = stripComments(read("server/agentHealth.ts"));
+  // `lastHeartbeatAt` is NULL until the FIRST heartbeat ever arrives, so
+  // `if (!lastHb) return "unknown"` + the sweep's `continue` made an agent whose
+  // installer failed permanently invisible to the silent-agent watcher.
+  ok(!/if \(!lastHb\) return "unknown";/.test(ah) && /const enrolled = agent\?\.createdAt/.test(ah),
+    "agentHealth: an agent that never heartbeated is clocked from enrolment, not skipped as 'unknown'");
+  ok(/return now\.getTime\(\) - enrolled > graceMs \? "never_reported" : "unknown";/.test(ah)
+     && /export const NEVER_REPORTED_GRACE_SECS/.test(ah),
+    "…with a named grace window, so a slow install stays quiet and a failed one does not");
+  ok(/Agent never reported: \$\{agent\.name\}/.test(ah) && /onboarding failure, not a live outage/.test(ah),
+    "…under its own alert title and body — a different failure with a different remedy");
+  ok(/prevAlerted === "never_reported"/.test(ah)
+     && /desired !== "stale" && desired !== "never_reported"/.test(ah),
+    "…recovery fires when it finally checks in, and auto-quarantine is skipped for a never-reachable agent");
+  ok(/it produced NOTHING before the fix/.test(read("tests/agent-never-reported.test.ts")),
+    "…with a behavioural block running the real sweep over a five-agent fleet");
+  // Same shape as the log-source blind spot: a monitor keyed on "last activity"
+  // cannot see something that was never active.
+  ok(/source\.lastEventAt \?\? source\.createdAt/.test(stripComments(read("server/sourceHealthMonitor.ts"))),
+    "…and the log-source monitor still carries the same fallback for the same reason");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
