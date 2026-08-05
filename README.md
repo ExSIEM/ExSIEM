@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.803.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.804.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -108,6 +108,27 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.804.0)** — A sharper self-routing sweep. The previous one gave each parser a 24-key
+> grab-bag, and a 24-key grab-bag legitimately looks like several products at
+> once, so most of its cross-claims were an artifact of the probe. This one builds
+> each candidate from the parser's OWN keys — those read by three parsers or fewer
+> across the file — plus only what its gate demands. A cross-claim against a
+> record that narrow is a real defect. Of 1,806 candidates, 1,364 routed to
+> themselves and 195 to another vendor; two of those were live over-broad gates.
+> Cisco Nexus accepted any record carrying `vpc_id` or `vxlan_vni` — standard
+> protocol fields that Arista EOS, Juniper and Cumulus all emit — so an Arista
+> interface record was rendered as `CiscoNexus: interface=…` with NX-OS's own
+> fields empty, corrupting asset inventory and un-covering every per-platform
+> rule. LogSentinel accepted any record carrying `actor_id` or `application_id`,
+> universal audit vocabulary, and claimed Symantec CloudSOC and RSA Archer records
+> as `LogSentinel: actor=? action=blocked app=…`. Both now require the vendor's
+> own marker, or the shared field alongside a vendor context: 1,367 self, 192
+> other. The remaining 192 are being worked case by case, and their split into
+> sibling shadowing versus genuine cross-vendor mis-attribution is reported as
+> approximate on purpose — automatic vendor-identity normalisation is unreliable
+> (PerimeterX and HUMAN Security, Prisma Compute and Prisma, Aruba Clp and Aruba
+> ClearPass are each one vendor under two names).
 
 > **Latest (2.801.0) — the dashboard's "top" threat vectors were an arbitrary subset, not the top.** The main dashboard's **Threat Radar** and **Top Attack Vectors** charts are built from `attackPatterns`, a category rollup produced by a server `GROUP BY` with **no `ORDER BY`** — then sliced with `Object.entries(...).slice(0, 6)` / `.slice(0, 5)`, taking the first N in Postgres's arbitrary hash order and presenting them as the most significant vectors. Counts were right; the *selection* was not: a tenant with many categories could see `recon (3)` and `phishing (5)` while `data_exfiltration (120)` was omitted entirely — the headline "what's attacking us" silently dropping the biggest threat. Both charts now **sort by count desc before slicing**; and the server rollup is now `ORDER BY n DESC` so every top-N consumer of `attackPatterns`/`attackTypeDistribution` gets the real top N, not just these two charts. Verified live: `/api/dashboard/stats` returns `attackPatterns` in count-descending order. Gate **2202/0**; tsc clean; smoke **13722/0**. Invariant **#214** extended. See [CHANGELOG.md](CHANGELOG.md).
 
