@@ -160,6 +160,7 @@ import { isPrivateHost, isPublicFetchUrlSafe, safeFetchJson, guardedFetch } from
 import { aiDashboardService } from './aiDashboardService';
 import { enrichAlert } from './alertEnrichmentPipeline';
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification, sendTwilioNotification, isAllowedWebhookUrl } from './integrationService';
+import { resolveGrantedCapabilities, newAgentRun } from './aiAgentIdentity';
 import { detectHardware } from './hardwareDetector';
 import { autoDiscoverLocalAi, probeAnyEndpoint, registerDiscoveredModels } from './localAiDiscovery';
 import { getFeeds as tiGetFeeds, addFeed as tiAddFeed, removeFeed as tiRemoveFeed, runThreatIntelCycle } from './threatIntelHub';
@@ -19363,15 +19364,61 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
 
       // State-changing response actions (block_ip/isolate_host/create_ticket/
-      // run_playbook) only execute when the caller deliberately opts in AND is
-      // an admin. Absent this, the planner may propose them but they are not
-      // run — so untrusted text pasted into `query` can't drive a real block.
-      const allowResponseActions = req.body.allowResponseActions === true && roleAtLeast(req.user?.role, "admin");
-      const context = { tenantId, userId, offenseId, allowResponseActions };
+      // run_playbook) are granted PER ACTION, never ambiently. The caller lists
+      // exactly what this run may do in `grantedActions`; each name is checked
+      // against its own minimum role. The legacy `allowResponseActions: true`
+      // used to authorise all four at once — it no longer grants anything on its
+      // own, and a caller that sends it is told so in `refusedActions` rather
+      // than silently losing the capability.
+      const { granted, refused } = resolveGrantedCapabilities(req.body, req.user?.role);
+      const agentRun = newAgentRun(
+        { userId: userId ?? null, role: req.user?.role ?? null, tenantId },
+        granted,
+      );
+
+      // Every side-effecting attempt — permitted or refused — lands in the
+      // security audit trail with its signed provenance. A REFUSED isolate_host
+      // is the more interesting record of the two: it is the signal that
+      // something steered the planner toward cutting a host off the network.
+      const provenanceRecords: any[] = [];
+      const recordProvenance = async (p: any) => {
+        provenanceRecords.push(p);
+        await storage.createSecurityAuditEvent({
+          eventType: p.decision === "allowed" ? "ai_agent_action_executed" : "ai_agent_action_refused",
+          severity: p.decision === "allowed" ? "medium" : "high",
+          source: "ai-investigator",
+          description:
+            `AI investigator run ${p.runId} ${p.decision} "${p.action}"` +
+            (p.reason ? ` — ${p.reason}` : "") + `. Model: ${p.modelId ?? "unknown"}.`,
+          details: p,
+          userId: p.userId ?? "system",
+          tenantId: p.tenantId,
+          ipAddress: req.ip ?? "unknown",
+          userAgent: String(req.get?.("User-Agent") ?? "ai-investigator"),
+          outcome: p.decision === "allowed" ? "success" : "blocked",
+        } as any).catch((e: any) =>
+          routeLog.error(`AI provenance audit write failed: ${e?.message ?? String(e)}`),
+        );
+      };
+
+      const context = { tenantId, userId, offenseId, agentRun, recordProvenance };
       const result = await agenticInvestigate(query.trim(), context);
 
       await auditLog(SecurityEvents.AI_SEARCH_QUERY, { query: query.substring(0, 200), tenantId });
-      res.json(result);
+      res.json({
+        ...result,
+        agentRun: {
+          runId: agentRun.runId,
+          agentType: agentRun.agentType,
+          agentVersion: agentRun.agentVersion,
+          modelId: agentRun.modelId,
+          granted: agentRun.granted,
+          policyHash: agentRun.policyHash,
+          expiresAt: agentRun.expiresAt,
+        },
+        refusedActions: refused,
+        actionProvenance: provenanceRecords,
+      });
     } catch (error: any) {
       routeLog.error(`AI investigation failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Investigation failed" });

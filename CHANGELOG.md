@@ -3,6 +3,27 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.803.0] - 2026-08-05
+
+Agent identity for the AI investigator: per-action capabilities, an instance identity per run, and signed provenance on every state-changing attempt.
+
+### Changed
+
+- **The AI investigator's authority is no longer ambient** (`server/aiAgentIdentity.ts` new, `agenticAI.ts`, `routes.ts`). `investigate()` runs an LLM planner over a ~22-action catalogue, four of which change the world — `block_ip`, `isolate_host`, `create_ticket`, `run_playbook`. The entire authorization boundary for all four was one flag, `req.body.allowResponseActions === true && role >= admin`. So an admin who opted in so the agent could open a ticket had, in the same breath, authorised it to isolate a host — off a plan produced by a model that attacker-authored text pasted into the query can steer. The existing guard was fail-closed and correct as far as it went; what it lacked was granularity and any record of who granted what to which run. Capabilities are now granted **per action** via an explicit `grantedActions` list, each bounded by its own minimum role (`create_ticket` is analyst work; cutting a host off the network is not), and the grant expires with the run. Measured: an admin granting only `create_ticket` gets `block_ip`, `isolate_host` and `run_playbook` all refused by name; an analyst asking for everything gets `create_ticket` and three explicit "requires role admin" refusals.
+- **The legacy `allowResponseActions: true` grants nothing on its own** (`server/aiAgentIdentity.ts`). It is refused with a reason telling the caller to list actions in `grantedActions`, rather than silently ceasing to work. No client currently sends it, so nothing breaks.
+- **Every run has an instance identity** (`server/aiAgentIdentity.ts`). A run id, the agent type and platform version, the model that actually produced the plan, the accountable principal (user, role, tenant), the granted capability set and a policy hash over it, plus an expiry. Widening a grant after issue is refused — the policy hash no longer matches.
+- **Every side-effecting attempt is bound to a signed provenance record** (`server/aiAgentIdentity.ts`, `routes.ts`). Permitted *and* refused, written to the security audit trail as `ai_agent_action_executed` / `ai_agent_action_refused`. A refusal is recorded at the higher severity: a refused `isolate_host` is the signal that something steered the planner toward cutting a host off the network. Parameters are **hashed, never embedded** — a params blob can carry a hostname or free text an attacker authored, and an audit record must be safe to store and display.
+
+### Scope — stated, not implied
+
+The provenance HMAC uses the **server's** secret (the same trust anchor as active-response signatures — one server secret, one signing path), not a key held by the agent. It makes the record tamper-evident and binds action → run → principal → grant. It does **not** attest the model runtime: anything executing inside this process could produce the same signature. Genuine runtime attestation needs a key the verifier cannot mint, which is unsolved when the agent shares an address space with its verifier. That limit is written into the module header, and the regression gate pins the wording so it cannot quietly become an attestation claim.
+
+### Tests
+
+- `tests/ai-agent-capability-provenance.test.ts` (new, 67 assertions) drives the real decision functions: the headline property (a ticket grant is not an isolation grant), the legacy flag granting nothing, per-capability role bounds, grant expiry and post-issue widening, junk/duplicate/absent grants, and provenance signing — verifying tamper detection on each bound field, that parameters are hashed rather than stored, and that a refusal is recorded as fully as a permission. Reverting the behaviour fails 12 assertions, 7 of them behavioural.
+- A `uncoveredSideEffectActions()` check asserts the capability vocabulary still matches every `sideEffect: true` action in the catalogue, so a new world-changing action cannot be added outside the model.
+- Security-regression gate grown to **2,222 assertions, 0 failures** (entry 719).
+
 ## [2.801.0] - 2026-08-05
 
 ### The dashboard's "top" threat vectors were an arbitrary subset, not the top

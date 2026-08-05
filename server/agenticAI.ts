@@ -35,6 +35,10 @@ import { escapeLike } from "./storage";
 import { executePlaybook } from "./soarEngine";
 import { aiModelProvider } from "./aiModelProvider";
 import { createChildLogger } from "./logger";
+import {
+  type AgentRunIdentity, type ActionProvenance,
+  checkCapability, buildActionProvenance,
+} from "./aiAgentIdentity";
 
 const log = createChildLogger("agentic-ai");
 
@@ -52,6 +56,17 @@ export interface InvestigationContext {
   // fire it. The prompt-level "only if the user asks" rule is advisory; this is
   // the enforced boundary.
   allowResponseActions?: boolean;
+  /**
+   * Instance identity + capability grant for THIS run (server/aiAgentIdentity).
+   * When present it is the authority: capabilities are checked per action, the
+   * grant expires with the run, and every side-effecting attempt — permitted or
+   * refused — is bound to a signed provenance record. `allowResponseActions`
+   * above remains only so an older caller degrades to propose-only rather than
+   * failing; it can no longer authorise anything by itself.
+   */
+  agentRun?: AgentRunIdentity;
+  /** Sink for provenance records. Injectable so the sweep is testable. */
+  recordProvenance?: (p: ActionProvenance) => void | Promise<void>;
 }
 
 export interface ActionResult {
@@ -559,23 +574,54 @@ export async function investigate(query: string, context: InvestigationContext):
   // INSERTs until after the loop and write them in one batch. The previous
   // code issued one INSERT per step (1 round-trip × N steps), which dominated
   // investigate() latency on long action plans against a remote DB.
+  // Bind the model that actually produced this plan into the run identity, so a
+  // provenance record names WHICH model reasoned its way to isolating a host —
+  // not merely that "the AI" did.
+  if (context.agentRun) context.agentRun.modelId = modelUsed ?? null;
+
   const results: ActionResult[] = [];
   const pendingActivities: any[] = [];
   for (const step of plan) {
     const action = actions.get(step.action);
     if (!action) continue;
-    // Enforced authorization boundary: a state-changing response action the
-    // planner named only runs when the request explicitly opted in via a
-    // deliberate UI affordance. Otherwise it is surfaced as a PROPOSED action
-    // for a second human confirmation — never auto-executed off model output
-    // (which can be steered by attacker-authored text pasted into the query).
-    if (action.sideEffect && !context.allowResponseActions) {
-      results.push({
-        actionName: step.action, success: false, duration: 0,
-        summary: `Proposed response action "${step.action}" requires explicit confirmation — not executed`,
-        data: { proposed: true, action: step.action, params: step.params || {} },
-      });
-      continue;
+    // Enforced authorization boundary. A state-changing action the planner named
+    // runs only when THIS capability was explicitly granted to THIS run — never
+    // auto-executed off model output, which can be steered by attacker-authored
+    // text pasted into the query. Previously one `allowResponseActions` boolean
+    // covered all four side-effecting actions at once, so authorising the agent
+    // to open a ticket also authorised it to isolate a host. Capabilities are now
+    // per-action, bounded by the caller's role, and expire with the run.
+    if (action.sideEffect) {
+      const decision = context.agentRun
+        ? checkCapability(context.agentRun, step.action)
+        : { allowed: false as const, reason: "no capability grant for this run" };
+
+      // Record the attempt either way. A REFUSED destructive action is exactly
+      // as interesting as a permitted one — it is the signal that something
+      // steered the planner toward isolating a host.
+      if (context.agentRun && context.recordProvenance) {
+        try {
+          await context.recordProvenance(buildActionProvenance(
+            context.agentRun, step.action, step.params || {},
+            decision.allowed ? "allowed" : "refused",
+            decision.allowed ? undefined : decision.reason,
+          ));
+        } catch (e: any) {
+          log.warn(`provenance record failed for ${step.action}: ${e?.message ?? String(e)}`);
+        }
+      }
+
+      if (!decision.allowed) {
+        results.push({
+          actionName: step.action, success: false, duration: 0,
+          summary: `Proposed response action "${step.action}" requires explicit confirmation — not executed (${decision.reason})`,
+          data: {
+            proposed: true, action: step.action, params: step.params || {},
+            reason: decision.reason, runId: context.agentRun?.runId ?? null,
+          },
+        });
+        continue;
+      }
     }
     try {
       const result = await action.execute(step.params || {}, context);
