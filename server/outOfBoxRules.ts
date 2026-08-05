@@ -1262,7 +1262,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
       // that allowed the slash anywhere within 10 characters matched
       // "?page=2 HTTP/1.1" — every paginated URL on the internet — and the
       // false-positive gate caught it at 100/100 before it shipped.
-operator: "regex", value: "(?i)(\\.\\./|%2e%2e%2f|%2e%2e/|\\.\\.%2f|\\.\\.\\\\\\.\\.|%252e%252e|\\.\\.%5c|%00|[?&][a-z0-9_]{1,32}=[^&\\s\\n]{0,40}(/etc/(passwd|shadow)|/proc/self)|(file|page|template|include|path|doc|document|folder|root)=(\\.\\.|/[a-z]|%2e|%2f))" },
+operator: "regex", value: "(?i)(\\.\\./|%2e%2e%2f|%2e%2e/|\\.\\.%2f|\\.\\.\\\\\\.\\.|%252e%252e|\\.\\.%5c|%00|[?&][a-z0-9_]{1,32}=[^&\\s\\n]{0,40}(/etc/(passwd|shadow)|/proc/self)|[?&](file|page|template|include|path|doc|document|folder|root)=(\\.\\.|/[a-z]|%2e|%2f))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1285,6 +1285,10 @@ operator: "regex", value: "(?i)(\\.\\./|%2e%2e%2f|%2e%2e/|\\.\\.%2f|\\.\\.\\\\\\
       // — "; PWD=" matched `;\s*pwd`, case-insensitively. Every sudo line on
       // every Linux host in the estate, 100/100 measured by
       // tools/bench-false-positives.ts, at the highest severity the product has.
+      // The parameter branch now needs a QUERY STRING marker. Without it,
+      // "pg_dump --file=/backups/app.dump" — an ordinary CLI flag — matched, and
+      // the nightly backup raised a HIGH LFI. A traversal sequence keeps its own
+      // branch, so nothing that is actually an LFI depends on this one.
       { field: "message", operator: "regex", value: "(?i)(\\bHTTP/[0-9]|\\b(GET|POST|PUT|PATCH|DELETE|HEAD)\\s+/|\\brequest_uri\\b|\\bcs-uri\\b|\\buser[-_]agent\\b|\\bquery_string\\b|\\?[a-z0-9_]{1,32}=)" },
       // `(?!\s*=)` after each token: a shell metacharacter followed by NAME= is a
       // key/value pair (sudo's "; PWD=", "; ID=", syslog KV), not a chained
@@ -4892,7 +4896,14 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects lateral movement using hidden administrative shares (C$, ADMIN$, IPC$) which is a hallmark of tools like PsExec and CrackMapExec.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\\\\\\\.*\\\\C\\$|\\\\\\\\.*\\\\ADMIN\\$|psexec|crackmapexec.*smb|smbexec|net.*use.*C\\$|PSEXESVC)" },
+      { field: "message",       // Bare admin-share access was a THRESHOLD-1 alternative here, so a backup
+      // agent reading \\*\C$ — how every Windows backup product, SCCM push and
+      // remote admin tool works — raised a HIGH "SMB Lateral Movement", 100/100
+      // measured. Reading the share is not the attack; the REMOTE EXECUTION on
+      // top of it is, and those tool names are unambiguous. The volume-and-spread
+      // case belongs to "SMB Lateral Movement - Admin Share Access", the
+      // threshold-3 sibling that already counts it.
+operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackmapexec|\\bwmiexec\\b|\\batexec\\b|\\bpaexec\\b|net\\s+use[^\\n]{0,40}\\\\\\\\[^\\n]{0,40}\\$[^\\n]{0,40}/user|sc\\s+\\\\\\\\[^\\n]{0,30}\\s+create)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

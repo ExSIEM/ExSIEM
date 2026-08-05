@@ -187,6 +187,17 @@ async function main(): Promise<void> {
   const fired = await c.query(
     `SELECT correlation_rule_id, COUNT(*)::int n FROM alerts WHERE tenant_id=$1 GROUP BY 1 ORDER BY 2 DESC`, [TENANT]);
   const byId = new Map(rules.map((r) => [r.id, r]));
+  // Split the same way bench-false-positives does, and for the same reason. A
+  // scheduled pg_dump IS a bulk data export; "Database Bulk Data Export" firing
+  // on it is the rule working as designed. Whether an org wants to see that is a
+  // tuning choice, and counting it as a defect would let this benchmark report
+  // whatever number it liked by choosing the corpus. Policy-triggered fires are
+  // measured and shown, never in the rate.
+  const bucketOf = new Map<string, string>((clean as any[]).map((t: any) => [t.id, t.bucket]));
+  const policyOnly = (ruleName: string) => {
+    const cs = culprits.filter((c) => c.rule === ruleName);
+    return cs.length > 0 && cs.every((c) => bucketOf.get(c.template) === "policy");
+  };
   const rows = fired.rows.map((x: any) => {
     const r = byId.get(x.correlation_rule_id);
     return { rule: r?.name ?? x.correlation_rule_id, severity: r?.severity ?? "?",
@@ -194,16 +205,38 @@ async function main(): Promise<void> {
              windowMin: r ? Math.round(r.timeWindowMs / 60000) : null, alerts: x.n };
   });
 
+  // ── COVERAGE, stated up front ─────────────────────────────────────────────
+  // A "0 false positives" headline is only as broad as the traffic that reached
+  // the rules. Most threshold rules target surfaces this corpus does not contain
+  // at all, so they were never given a chance to misbehave. Printing the fraction
+  // keeps the result from being read as a clean bill of health for all 292.
+  const exercised = new Set<string>();
+  for (const { last } of lastPerTemplate)
+    for (const id of (rp._fullScanMatchIds(last) as Set<string>)) exercised.add(id);
+  const covered = rules.filter((r) => exercised.has(r.id)).length;
   console.log("───────────────────────────────────────────────────────────────");
+  console.log(`  COVERAGE: ${covered}/${rules.length} threshold rules ` +
+    `(${((covered / rules.length) * 100).toFixed(1)}%) saw any matching traffic.`);
+  console.log(`  The result below is a claim about THOSE — the rest were never exercised.`);
   console.log(`  rule evaluations: ${evaluated}`);
-  console.log(`  THRESHOLD RULES THAT FIRED ON ATTACK-FREE TRAFFIC: ${rows.length}`);
-  for (const r of rows) {
+  const fpRows = rows.filter((r: any) => !policyOnly(r.rule));
+  const policyRows = rows.filter((r: any) => policyOnly(r.rule));
+  console.log(`  THRESHOLD RULES THAT FIRED ON ATTACK-FREE TRAFFIC: ${fpRows.length}`);
+  for (const r of fpRows) {
     console.log(`    ${String(r.alerts).padStart(4)} alert(s)  [${r.severity}] ${r.rule}`);
     console.log(`           threshold ${r.threshold} / ${r.windowMin}min, grouped by ${r.groupBy}`);
     for (const cu of culprits.filter((x) => x.rule === r.rule))
       console.log(`           triggered by template "${cu.template}", ${cu.group}=${JSON.stringify(cu.value)}`);
   }
-  if (!rows.length) console.log("    none — a normal day fills no threshold window");
+  if (!fpRows.length) console.log("    none — a normal day fills no threshold window");
+  if (policyRows.length) {
+    console.log(`  ── POLICY traffic (alerting here is a tuning choice, not a defect): ${policyRows.length}`);
+    for (const r of policyRows) {
+      console.log(`    ${String(r.alerts).padStart(4)} alert(s)  [${r.severity}] ${r.rule}`);
+      for (const cu of culprits.filter((x) => x.rule === r.rule))
+        console.log(`           on "${cu.template}", ${cu.group}=${JSON.stringify(cu.value)}`);
+    }
+  }
 
   // ── POSITIVE CONTROL — RUNS LAST, ON PURPOSE ──────────────────────────────
   // An earlier draft ran this BEFORE counting, and the benchmark then reported
@@ -260,21 +293,22 @@ async function main(): Promise<void> {
   await c.end();
 
   const report = { eventsPerHour: EVENTS_PER_HOUR, windowHours: WINDOW_HOURS,
-                   thresholdRules: rules.length, firedRules: rows.length,
-                   rules: rows.map((r) => r.rule).sort() };
+                   thresholdRules: rules.length, exercisedRules: covered,
+                   firedRules: fpRows.length, policyFiredRules: policyRows.length,
+                   rules: fpRows.map((r: any) => r.rule).sort() };
   if (JSON_OUT) { console.log(JSON.stringify(report, null, 2)); return; }
 
   const baseline = existsSync(BASELINE_PATH) ? JSON.parse(readFileSync(BASELINE_PATH, "utf8")) : null;
   if (UPDATE || !baseline) {
     writeFileSync(BASELINE_PATH, JSON.stringify(report, null, 2) + "\n");
-    console.log(`\n  baseline ${baseline ? "UPDATED" : "written"}: ${rows.length} rule(s) fire at ${EVENTS_PER_HOUR}/h`);
+    console.log(`\n  baseline ${baseline ? "UPDATED" : "written"}: ${fpRows.length} rule(s) fire at ${EVENTS_PER_HOUR}/h`);
     return;
   }
-  console.log(`\n  baseline ${baseline.firedRules} rule(s) @ ${baseline.eventsPerHour}/h   current ${rows.length} @ ${EVENTS_PER_HOUR}/h`);
+  console.log(`\n  baseline ${baseline.firedRules} rule(s) @ ${baseline.eventsPerHour}/h   current ${fpRows.length} @ ${EVENTS_PER_HOUR}/h`);
   if (EVENTS_PER_HOUR !== baseline.eventsPerHour || WINDOW_HOURS !== baseline.windowHours) {
     console.log("  ⚠️  rate differs from the baseline — not comparable, not gating."); return;
   }
-  if (rows.length > baseline.firedRules) {
+  if (fpRows.length > baseline.firedRules) {
     console.log("  ❌ MORE THRESHOLD RULES FIRE ON BENIGN VOLUME than the baseline.");
     console.log("     Fix the threshold, the grouping, or the match — or re-run with");
     console.log("     --update-baseline if the new alert is genuinely wanted.");
