@@ -12471,6 +12471,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block driving the real capability and provenance decisions");
 }
 
+// ── 720. Minimal-distinctive self-routing: the sharper of the two sweeps ────
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  const raw = read("server/logParsers.ts");
+  const tool = read("tools/synth-distinctive-records.mjs");
+  // The first sweep built 24-key grab-bags, which legitimately look like several
+  // products at once — so its 330 cross-claims mixed signal with artifact. This
+  // one builds each candidate from the parser's OWN keys (those <= 3 parsers
+  // read) plus only what its gate demands, which makes a cross-claim meaningful.
+  ok(/A 24-key grab-bag legitimately looks like several products at once/.test(tool),
+    "tools/synth-distinctive-records.mjs: candidates are built from each parser's own distinctive keys");
+  ok(/keyFns/.test(tool) && /<=\s*3/.test(tool),
+    "…with distinctiveness measured as how few other parsers read the key");
+  // The two gates it found.
+  ok(/`vxlan_vni` and `vpc_id` are STANDARD PROTOCOL fields, not Cisco markers/.test(raw),
+    "logParsers cisco-nexus: a standard protocol field no longer attributes Arista telemetry to Cisco");
+  ok(/!\(\(obj\?\.vpc_id \|\| obj\?\.vxlan_vni\) && \(obj\?\.nxos \|\| obj\?\.cisco/.test(lp),
+    "…requiring NX-OS's own marker or a Cisco context alongside it");
+  ok(/`actor_id` and `application_id` are universal audit vocabulary/.test(raw),
+    "logParsers logsentinel: universal audit vocabulary no longer claims Symantec CloudSOC and RSA Archer records");
+  ok(/!\(\(obj\?\.actor_id \|\| obj\?\.application_id\) && \(obj\?\.entry_type \|\| obj\?\.signature/.test(lp),
+    "…requiring LogSentinel's own marker alongside the pair");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

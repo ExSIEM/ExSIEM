@@ -3,6 +3,45 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.804.0] - 2026-08-05
+
+### Fixed — standard protocol fields no longer attribute one vendor's telemetry to another
+
+- **`parseCiscoNexusJson` claimed any record carrying `vpc_id` or `vxlan_vni`.**
+  Those are standard protocol fields, not Cisco markers: Arista EOS, Juniper and
+  Cumulus all emit them. An Arista EOS interface record was claimed by Cisco
+  Nexus and rendered as `CiscoNexus: interface=…` with NX-OS's own fields empty.
+  Attributing one network vendor's device telemetry to another corrupts asset
+  inventory and silently un-covers every per-platform rule. The gate now requires
+  `nxos_version`, or the protocol field together with a Cisco context
+  (`nxos`/`cisco`/`feature`/`vdc`/`mgmt0`).
+- **`parseLogSentinelJson` claimed any record carrying `actor_id` or
+  `application_id`** — universal audit vocabulary. It took a Symantec CloudSOC
+  record and an RSA Archer GRC record, rendering each as
+  `LogSentinel: actor=? action=blocked app=…` with the real product's fields
+  dropped. The gate now requires LogSentinel's own marker, or the pair together
+  with `entry_type`/`signature`/`hash_chain`/`audit_trail`.
+
+### Added — minimal-distinctive record synthesis (`tools/synth-distinctive-records.mjs`)
+
+The first self-routing sweep synthesised a 24-key grab-bag per parser. A 24-key
+grab-bag legitimately looks like several products at once, so its cross-claims
+mixed signal with artifact. This tool builds each candidate from the parser's own
+distinctive keys — measured as how few other parsers read the key, keeping those
+at three or fewer — plus only what its gate demands, then feeds it back through
+the real dispatcher. 1,806 candidates: 1,364 self, 195 other, 247 generic
+fallback, 0 blank messages, 0 illegal levels; after the two gate fixes, 1,367
+self and 192 other.
+
+The remaining 192 need per-vendor records and are being worked case by case.
+Their split into same-vendor sibling shadowing versus genuine cross-vendor
+mis-attribution is stated as approximate on purpose: automatic vendor-identity
+normalisation is unreliable — PerimeterX and HUMAN Security, Prisma Compute and
+Prisma, Aruba Clp and Aruba ClearPass are each one vendor under two names — so a
+precise count would not be one to stand behind.
+
+Security-regression invariant 720 pins the tool's method and both gates.
+
 ## [2.803.0] - 2026-08-05
 
 Agent identity for the AI investigator: per-action capabilities, an instance identity per run, and signed provenance on every state-changing attempt.

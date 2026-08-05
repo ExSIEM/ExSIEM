@@ -31910,7 +31910,15 @@ function parseCyberarkPtaJson(line: string): NormalizedLog | null {
 // ── Batch 135 JSON parsers ────────────────────────────────────────────────────────────────────────
 
 function parseCiscoNexusJson(obj: any): NormalizedLog | null {
-  if (!obj?.nxos_version && !obj?.vpc_id && !obj?.vxlan_vni) return null;
+  // `vxlan_vni` and `vpc_id` are STANDARD PROTOCOL fields, not Cisco markers —
+  // Arista EOS, Juniper and Cumulus all emit them — so an Arista EOS record was
+  // claimed as Cisco Nexus and rendered as "CiscoNexus: interface=…" with NX-OS's
+  // own fields empty. Attributing one network vendor's device telemetry to another
+  // corrupts asset inventory and every per-platform rule. Require NX-OS's own
+  // marker, or the protocol field alongside a Cisco context.
+  if (!obj?.nxos_version
+      && !((obj?.vpc_id || obj?.vxlan_vni) && (obj?.nxos || obj?.cisco || obj?.feature
+                                               || obj?.vdc || obj?.mgmt0))) return null;
   if (!obj?.interface && !obj?.module) return null;
   const level = obj.severity === "error" || /down|fail/i.test(obj.status ?? "") ? "error" : obj.severity === "warn" ? "warn" : "info";
   return {
@@ -31996,7 +32004,13 @@ function parseExabeamJson(obj: any): NormalizedLog | null {
 }
 
 function parseLogSentinelJson(obj: any): NormalizedLog | null {
-  if (!obj?.logsentinel_version && !obj?.actor_id && !obj?.application_id) return null;
+  // `actor_id` and `application_id` are universal audit vocabulary — they claimed a
+  // Symantec CloudSOC record and an RSA Archer GRC record, rendering each as
+  // "LogSentinel: actor=? action=blocked app=…" with the real product's fields
+  // dropped. Require LogSentinel's own marker, or the pair together with one.
+  if (!obj?.logsentinel_version && !obj?.logsentinel
+      && !((obj?.actor_id || obj?.application_id) && (obj?.entry_type || obj?.signature
+                                                      || obj?.hash_chain || obj?.audit_trail))) return null;
   if (!obj?.action && !obj?.signature) return null;
   const level = obj.severity === "error" ? "error" : obj.severity === "warn" ? "warn" : "info";
   return {
