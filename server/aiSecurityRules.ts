@@ -478,11 +478,94 @@ const PROMPT_CONTENT_RULES: AiRule[] = [
   },
 ];
 
+// ═══════════════════════════════════════════════════════════════════════════
+//  5. CONTENT DLP — what people put INTO an AI
+//     Only reachable where conversation content is retrievable (Claude
+//     Enterprise Compliance API, or an inference-hook feed). The scanning and
+//     validation happen in aiContentDlp.ts, which emits a `dlp=` verdict; these
+//     rules match the verdict, never the raw text. A regex cannot run Luhn or
+//     the SSA range rules, and a shape-only DLP rule is the classic noise cannon
+//     — it fires on every order number, the team mutes it, and the one real leak
+//     lands in a muted channel.
+// ═══════════════════════════════════════════════════════════════════════════
+
+const CONTENT_DLP_RULES: AiRule[] = [
+  {
+    name: "Credential or Key Material Pasted Into an AI Chat",
+    description:
+      "A user pasted an API key, token, private key or database connection string into a conversation. This is the highest-precision DLP class there is — vendor-assigned prefixes effectively never occur by accident — and the most actionable, because the response is simply to rotate the secret. The secret itself is NEVER copied into the alert; only its class, a count, and a redacted sample.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)dlpDirection=user[^\\n]{0,80}dlp=[a-z_,]*(?:aws_access_key|anthropic_key|openai_key|github_token|google_api_key|slack_token|private_key|jwt|connection_string)" },
+    ],
+    ruleLogic: { type: "ai_content_dlp", sigmaId: "exsiem-ai-0050", atlasTechniqueId: "AML.T0057", owaspLlmId: "LLM02" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "AI Data Loss",
+    alertTitle: "Credential pasted into an AI chat",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1552"],
+  },
+  {
+    name: "Regulated Personal Data Pasted Into an AI Chat",
+    description:
+      "A user's message contained a payment card number that passes the Luhn check, or a US SSN that satisfies the Social Security Administration's validity rules. Both are VALIDATED rather than shape-matched: an order number and an invoice reference look identical to a card and an SSN respectively, and shape-only matching is why most DLP feeds get ignored.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)dlpDirection=user[^\\n]{0,80}dlp=[a-z_,]*(?:credit_card|ssn)" },
+    ],
+    ruleLogic: { type: "ai_content_dlp", sigmaId: "exsiem-ai-0051", atlasTechniqueId: "AML.T0057", owaspLlmId: "LLM02" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "AI Data Loss",
+    alertTitle: "Regulated personal data pasted into an AI chat",
+    mitreTactics: ["TA0009"],
+    mitreTechniqueIds: ["T1213"],
+  },
+  {
+    name: "AI Response Contained Credential Material",
+    description:
+      "A MODEL RESPONSE carried key or token material. Reported separately from a user paste on purpose: a person putting a secret in is an incident about a person, a model handing one back is an incident about a system — most often a retrieval corpus or a project knowledge base that contains secrets it should not. The remediation differs, so merging the two produces an alert nobody can act on.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)dlpDirection=assistant[^\\n]{0,80}dlp=[a-z_,]*(?:aws_access_key|anthropic_key|openai_key|github_token|google_api_key|slack_token|private_key|jwt|connection_string)" },
+    ],
+    ruleLogic: { type: "ai_content_dlp", sigmaId: "exsiem-ai-0052", atlasTechniqueId: "AML.T0057", owaspLlmId: "LLM02" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "AI Data Loss",
+    alertTitle: "AI response contained credential material",
+    mitreTactics: ["TA0009"],
+    mitreTechniqueIds: ["T1552"],
+  },
+  {
+    name: "Internal Network Plan Disclosed to an AI",
+    description:
+      "A conversation carried a bulk set of RFC1918 addresses. A SINGLE internal IP is deliberately NOT a finding — engineers paste addresses into chats all day and that is what troubleshooting looks like — so this fires only on the volume that constitutes disclosing an addressing scheme rather than debugging one host.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)dlp=[a-z_,]*internal_network_plan" },
+    ],
+    ruleLogic: { type: "ai_content_dlp", sigmaId: "exsiem-ai-0053", atlasTechniqueId: "AML.T0057", owaspLlmId: "LLM02" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "AI Data Loss",
+    alertTitle: "Internal network plan disclosed to an AI",
+    mitreTactics: ["TA0009"],
+    mitreTechniqueIds: ["T1213"],
+  },
+];
+
 export const ALL_AI_SECURITY_RULES: AiRule[] = [
   ...AGENT_AUTHORITY_RULES,
   ...MODEL_ABUSE_RULES,
   ...AI_CONTROL_PLANE_RULES,
   ...PROMPT_CONTENT_RULES,
+  ...CONTENT_DLP_RULES,
 ];
 
 /**

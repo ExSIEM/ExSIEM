@@ -223,6 +223,8 @@ jobs:
         run: npx tsx tests/agent-baseline.test.ts
       - name: AI client telemetry collector (endpoint AI artifacts; asserts the privacy contract — no prompt/completion text, no MCP env secrets)
         run: npx tsx tests/agent-aiclient.test.ts
+      - name: AI content DLP (Luhn/SSA validation; lookalike order+invoice numbers must stay silent; findings never reproduce the secret)
+        run: npx tsx tests/ai-content-dlp.test.ts
       - name: Agent FIM who-data & registry FIM (auditd parse/join, reg diff)
         run: npx tsx tests/agent-whodata.test.ts
       - name: Agent process-exec telemetry & lineage (auditd/proc-poll/4688/sysmon/ps)
