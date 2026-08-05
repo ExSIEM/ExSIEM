@@ -12320,6 +12320,42 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the log-source monitor still carries the same fallback for the same reason");
 }
 
+// ── 714. Benign VOLUME must not fill a threshold window ────────────────────
+{
+  // bench-false-positives measures single-event precision and says so: "Threshold
+  // rules are excluded — one benign event cannot fire them." True, and it leaves
+  // the obvious follow-up unanswered. A threshold rule does not need an attack, it
+  // needs VOLUME. "10 failed logins from one IP in 5 minutes" is a brute force; it
+  // is also a Monday after a password reset. Nothing here had ever checked which
+  // shipped threshold rules a quiet week would set off.
+  const b = read("tools/bench-threshold-false-positives.ts");
+  ok(/fireIfThresholdMet\(r as any, last as any\)/.test(b),
+    "bench-threshold-false-positives drives the REAL fire path, not a re-implementation");
+  ok(/POSITIVE CONTROL — RUNS LAST, ON PURPOSE/.test(b),
+    "…and proves the instrument can detect a textbook brute force, so a zero means something");
+  ok(/its own control as a threshold false positive/.test(b),
+    "…with the control AFTER the count, because running it first made the bench report itself");
+  ok(/clean AND policy/.test(b),
+    "…over both corpus buckets: excluding failed logins excluded the very traffic that fills a window");
+  ok(/THE RATE IS AN ASSUMPTION, AND IT IS STATED/.test(b),
+    "…and the simulated rate is printed with the result, because there is no universal benign volume");
+
+  // What it found. Password spraying is ONE SOURCE against MANY DISTINCT
+  // ACCOUNTS — both sibling rules encode exactly that. This one had the entities
+  // INVERTED, counting distinct source IPs against one account at threshold 3,
+  // so an ordinary person mistyping a password on laptop, phone and VPN raised a
+  // HIGH "Password Spraying".
+  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const lns = ob.slice(ob.indexOf('name: "Low-and-Slow Password Spraying"'),
+                       ob.indexOf("\n  },", ob.indexOf('name: "Low-and-Slow Password Spraying"')));
+  ok(/groupBy: "sourceIp", uniqueField: "user"/.test(lns),
+    "outOfBoxRules: low-and-slow spraying counts DISTINCT ACCOUNTS per source, like its siblings");
+  ok(!/groupBy: "user", uniqueField: "sourceIp"/.test(lns),
+    "…not distinct sources per account, which is a different technique entirely");
+  ok(/threshold: 10/.test(lns) && /timeWindowMinutes: 60/.test(lns),
+    "…and stays 'low and slow' through the WINDOW, not through a threshold of 3");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

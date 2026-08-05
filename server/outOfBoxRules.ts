@@ -9327,7 +9327,18 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
       // real message field like the sibling brute-force/spray rules.
       { field: "message", operator: "regex", value: "(?i)(failed|invalid|incorrect)\\s+(login|logon|auth|password)" },
     ],
-    ruleLogic: { threshold: 3, groupBy: "user", uniqueField: "sourceIp" },
+        // The grouping was INVERTED: groupBy user / uniqueField sourceIp counts
+    // "3 distinct IPs failing against ONE account in an hour", which is credential
+    // stuffing, not spraying — and at threshold 3 an ordinary person mistyping a
+    // password on their laptop, phone and VPN fires a HIGH. Measured firing on
+    // attack-free traffic by tools/bench-threshold-false-positives.ts.
+    //
+    // Password spraying is ONE SOURCE against MANY DISTINCT ACCOUNTS, which is
+    // what both sibling rules already encode. What makes this one "low and slow"
+    // is the WINDOW, not the entity: the same 10-distinct-user bar as the 15-min
+    // sibling, measured over an hour, so a sprayer pacing itself under the
+    // lockout policy is still caught.
+    ruleLogic: { threshold: 10, groupBy: "sourceIp", uniqueField: "user" },
     timeWindowMinutes: 60,
     outputSeverity: "high",
     outputCategory: "Credential Access",

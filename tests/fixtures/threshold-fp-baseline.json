@@ -1,0 +1,7 @@
+{
+  "eventsPerHour": 600,
+  "windowHours": 1,
+  "thresholdRules": 292,
+  "firedRules": 0,
+  "rules": []
+}
