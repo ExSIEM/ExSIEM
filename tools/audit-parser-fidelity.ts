@@ -75,7 +75,11 @@ function discriminators(raw: string): Array<{ kind: Kind; value: string }> {
   // preserved `cmd=data` was reported as dropping "data connection=… msg=…".
   add("command", /(?:CommandLine|cmd|COMMAND)["']?\s*[=:]\s*["']?([^"'<\r\n]{4,120}?)(?=\s+[\w.-]+\s*=|["'<\r\n]|$)/i.exec(raw)?.[1]);
   // What the security product itself concluded.
-  add("detection", /(?:DetectName|ThreatName|SignatureName|AlertName|MalwareName|RuleName)["']?\s*[=:]\s*["']?([^"',<\r\n]{3,80})/i.exec(raw)?.[1]);
+  // Same greedy-capture trap as the command pattern: in colon-separated syslog
+  // the value ran on into the NEXT field, so a parser that preserved
+  // "Artemis!A1B2C3D4E5F6" verbatim was reported as dropping
+  // "Artemis!A1B2C3D4E5F6 ThreatType: trojan ThreatActionTaken: C".
+  add("detection", /(?:DetectName|ThreatName|SignatureName|AlertName|MalwareName|RuleName|alertRuleName)["']?\s*[=:]\s*["']?([^"',<\r\n]{3,80}?)(?=\s+[A-Za-z][\w.-]*\s*[=:]|["',<\r\n]|$)/i.exec(raw)?.[1]);
   // Success vs failure is frequently the ONLY difference between two identical events.
   add("status", /(?:Error\s*Code|ErrorCode|Status|ResultCode|resultType)["']?\s*[=:]\s*["']?(0x[0-9A-Fa-f]{2,8}|\d{1,10})/i.exec(raw)?.[1]);
   // Windows privilege names — the whole signal of a 4672.
@@ -89,7 +93,11 @@ function discriminators(raw: string): Array<{ kind: Kind; value: string }> {
   // exists to prevent. Require a hash-naming key next to the value.
   add("hash", /(?:"?(?:sha256|sha_?256|sha1|sha_?1|md5|imphash|filehash|file_?hash|hash|checksum)"?\s*[=:]\s*"?)([0-9a-fA-F]{32,64})\b/i.exec(raw)?.[1]);
   // An explicit allow/deny verdict.
-  add("verdict", /\b(blocked|denied|prevented|quarantined|rejected|dropped|permitted|allowed)\b/i.exec(raw)?.[1]);
+  // A verdict WORD, not a field NAME. Cloudflare Access sends `"Allowed":false`
+  // — the key spells a verdict while the value says the opposite, and matching
+  // the key reported a correctly-denied login as having lost an "Allowed"
+  // verdict. Reject a match immediately followed by a key separator.
+  add("verdict", /\b(blocked|denied|prevented|quarantined|rejected|dropped|permitted|allowed)\b(?!["']?\s*[=:])/i.exec(raw)?.[1]);
   return out;
 }
 

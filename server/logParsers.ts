@@ -626,7 +626,9 @@ const _MSG_DIRECT = ["message", "msg", "description", "Description", "detail", "
   "summary", "title", "text", "reason", "event_description", "eventDescription"];
 const _MSG_PRIORITY = ["event_name", "eventName", "event_type", "eventType", "eventId", "event_id",
   "operation", "operationName", "action", "verb", "method", "verdict", "disposition",
-  "rule", "rule_name", "ruleName", "policy", "policy_name", "policyName",
+  "rule", "rule_name", "ruleName", "alertRuleName", "alert_rule_name",
+  "policy", "policy_name", "policyName", "policyId", "policy_id",
+  "threat", "threat_name", "threatName", "detection", "detectionName", "signature",
   "status", "state", "result", "outcome", "severity", "priority", "risk", "score",
   "user", "username", "user_name", "userName", "account", "actor", "principal",
   "src_ip", "source_ip", "sourceIp", "client_ip", "dst_ip", "dest_ip", "destination_ip",
@@ -634,12 +636,41 @@ const _MSG_PRIORITY = ["event_name", "eventName", "event_type", "eventType", "ev
   "file", "file_name", "fileName", "path", "url", "uri", "query", "command", "cmdline"];
 const _MSG_SKIP = new Set(["rawline", "raw", "timestamp", "time", "@timestamp", "date", "_raw"]);
 
+
+/**
+ * Append the record's high-signal identifiers to a free-text message, skipping
+ * anything the prose already spells out. Bounded on both the number of pairs
+ * and the total length: the point is to make the deciding fields matchable, not
+ * to serialize the whole record into the message column.
+ */
+function _withPriorityFields(lead: string, obj: any): string {
+  const lower = lead.toLowerCase();
+  const bits: string[] = [];
+  for (const k of _MSG_PRIORITY) {
+    if (bits.length >= 6) break;
+    const v = (obj as any)[k];
+    if (v == null || typeof v === "object") continue;
+    const sv = String(v);
+    if (!sv || sv.length > 120) continue;
+    if (lower.includes(sv.toLowerCase())) continue;
+    bits.push(`${k}=${sv}`);
+  }
+  return bits.length ? `${lead} ${bits.join(" ")}`.slice(0, 900) : lead;
+}
+
 function _msgOrSummary(obj: any): string {
   if (obj == null || typeof obj !== "object") return "";
   for (const k of _MSG_DIRECT) {
     const v = (obj as any)[k];
-    if (typeof v === "string" && v.trim()) return v.slice(0, 500);
-    if (typeof v === "number" || typeof v === "boolean") return String(v);
+    // A free-text `message` used to WIN OUTRIGHT, discarding every structured
+    // field on the record — across the 850+ parsers that call this. Prisma
+    // Cloud is the clean example: `message: "S3 bucket exposed to public read"`
+    // is prose a human reads, while `alertRuleName: "S3 bucket public"` is the
+    // POLICY that fired, which is what rules and compliance mapping key on.
+    // Prose and identifiers are not substitutes for each other; keep the prose
+    // as the lead and append the identifiers it does not already contain.
+    if (typeof v === "string" && v.trim()) return _withPriorityFields(v.slice(0, 500), obj);
+    if (typeof v === "number" || typeof v === "boolean") return _withPriorityFields(String(v), obj);
   }
   const bits: string[] = [];
   const seen = new Set<string>();
@@ -4416,10 +4447,16 @@ function parseOffice365(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.CreationTime ? new Date(obj.CreationTime) : new Date(),
     source: `o365-${(obj.Workload || "").toLowerCase()}`,
+    // Same blind spot in the severity read: only the NESTED shape was inspected,
+    // so a flat Purview BlockAccess filed at "info".
     level: obj.ResultStatus === "Failed" ? "warn"
       : (Array.isArray(obj.PolicyDetails) && obj.PolicyDetails.some((pd: any) =>
           (Array.isArray(pd?.Rules) ? pd.Rules : []).some((r: any) =>
             Array.isArray(r?.Actions) && r.Actions.some((a: any) => /block|remove|reject|quarantin/i.test(String(a))))))
+        ? "warn"
+      : (/block|remove|reject|quarantin/i.test(
+          Array.isArray(obj.Actions) ? obj.Actions.join(",") : String(obj.Actions ?? ""))
+         || /^(high|critical)$/i.test(String(obj.Severity ?? "")))
         ? "warn" : "info",
     category: /Exchange|SecurityCompliance/.test(obj.Workload || "") ? "email" :
               /AzureActiveDirectory|SharePoint/.test(obj.Workload || "") ? "authentication" : "cloud",
@@ -4432,8 +4469,27 @@ function parseOffice365(obj: any): NormalizedLog | null {
     message: (() => {
       const base = `${obj.Operation || ""} by ${obj.UserId || "unknown"}`;
       const pol = Array.isArray(obj.PolicyDetails) ? obj.PolicyDetails : [];
-      if (!pol.length) return base;
       const bits: string[] = [];
+      // Purview's own DLP audit feed uses a FLAT shape — PolicyName / RuleName /
+      // SensitiveInfoType / Severity / Actions at the top level, with no
+      // PolicyDetails array. The nested-only reader returned early on it, so a
+      // High-severity BlockAccess on ABA routing numbers headed to a personal
+      // gmail address rendered as "DlpRuleMatch by kbrooks@example.com" — the
+      // exact loss the nested branch below exists to prevent, just via the
+      // other spelling.
+      if (!pol.length) {
+        if (obj.PolicyName) bits.push(`policy=${obj.PolicyName}`);
+        if (obj.RuleName) bits.push(`rule=${obj.RuleName}`);
+        if (obj.Severity) bits.push(`sev=${obj.Severity}`);
+        if (Array.isArray(obj.Actions) && obj.Actions.length) bits.push(`dlpAction=${obj.Actions.join(",")}`);
+        else if (typeof obj.Actions === "string") bits.push(`dlpAction=${obj.Actions}`);
+        if (obj.SensitiveInfoType) bits.push(`sit=${obj.SensitiveInfoType}`);
+        const fmd = obj.ExchangeMetaData;
+        if (fmd?.From) bits.push(`from=${fmd.From}`);
+        if (Array.isArray(fmd?.To) && fmd.To.length) bits.push(`to=${fmd.To.slice(0, 5).join(",")}`);
+        if (fmd?.Subject) bits.push(`subj="${fmd.Subject}"`);
+        return bits.length ? [base, ...bits].join(" ").substring(0, 600) : base;
+      }
       for (const pd of pol.slice(0, 3)) {
         if (pd?.PolicyName) bits.push(`policy=${pd.PolicyName}`);
         for (const rule of (Array.isArray(pd?.Rules) ? pd.Rules.slice(0, 3) : [])) {
@@ -4963,7 +5019,15 @@ function parseAzureADSignIn(obj: any): NormalizedLog | null {
     source: "azure-ad",
     level,
     category: "authentication",
-    message: `${failed ? "FAILED" : "OK"} sign-in: ${user || "unknown"} via ${p.appDisplayName || "unknown"}${failed ? ` (${p.status?.failureReason || ""})` : ""}${riskTag}`,
+    // The Entra error CODE is the machine-readable part of a sign-in failure and
+    // the thing rules key on: 50126 is a bad password, 50053 an account
+    // lockout, 53003 a Conditional Access block, 50076 an MFA challenge. Only
+    // the prose failureReason was surfaced, so a rule could not distinguish a
+    // password-spray victim from a CA-blocked session, and localized tenants
+    // send that prose in their own language.
+    message: `${failed ? "FAILED" : "OK"} sign-in: ${user || "unknown"} via ${p.appDisplayName || "unknown"}`
+      + (failed ? ` errorCode=${p.status?.errorCode ?? "?"} (${p.status?.failureReason || ""})` : "")
+      + riskTag,
     sourceIp: safeIp(p.ipAddress), user, hostname: p.deviceDetail?.displayName,
     action: hasHighRisk || hasMedRisk
       ? (riskEventTypes[0] ?? `risky_sign_in_${riskLevelAgg || riskLevelDuring || riskState}`)
@@ -5338,6 +5402,33 @@ function parseImperva(obj: any): NormalizedLog | null {
 // 65. Akamai WAF (JSON)
 // ══════════════════════════════════════════════════════════════════════════════
 
+
+/**
+ * Akamai Kona SIEM encodes attackData's parallel rule fields as base64 more
+ * often than not, and sends them as delimited STRINGS rather than the
+ * array-of-objects shape the legacy connector used. Decode when the result is
+ * printable; otherwise return the value untouched — a value that will not
+ * decode is still better in the message than nothing.
+ */
+function _akamaiB64(v: unknown): string {
+  if (typeof v !== "string" || !v) return "";
+  if (!/^[A-Za-z0-9+/=;_-]+$/.test(v)) return v;
+  try {
+    const out = Buffer.from(v.replace(/[;_-]/g, ""), "base64").toString("utf8");
+    return /^[\x20-\x7e\s]+$/.test(out) && out.trim() ? out : v;
+  } catch { return v; }
+}
+function _akamaiRuleText(ad: any): string {
+  if (!ad || typeof ad !== "object") return "";
+  const msgs = _akamaiB64(ad.ruleMessages);
+  return msgs ? msgs.split(/[;\n]/).filter(Boolean).slice(0, 3).join(" ") : "";
+}
+function _akamaiTagText(ad: any): string {
+  if (!ad || typeof ad !== "object") return "";
+  const tags = _akamaiB64(ad.ruleTags);
+  return tags ? tags.split(/[;\n]/).filter(Boolean).slice(0, 3).join(",") : "";
+}
+
 function parseAkamai(obj: any): NormalizedLog | null {
   // attackData / httpMessage / geo must be Akamai-shaped objects
   // (with rules, method, path, etc.) — bare scalars in those fields
@@ -5352,7 +5443,16 @@ function parseAkamai(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.httpMessage?.start ? new Date(obj.httpMessage.start) : new Date(),
     source: "akamai", level: obj.attackData ? "warn" : "info", category: "waf",
-    message: `${obj.attackData?.rules?.[0]?.ruleMessage || ""} ${obj.httpMessage?.method || ""} ${obj.httpMessage?.path || ""}`,
+    // `attackData.rules` is only an ARRAY OF OBJECTS in the legacy shape. Kona
+    // SIEM sends rules / ruleMessages / ruleActions / ruleTags as PARALLEL
+    // strings, frequently base64-encoded — so `rules?.[0]?.ruleMessage` was
+    // undefined and an "SQL Injection Attack" block came through as the message
+    // " POST /login": no rule, no reason, no host, no status. The WAF's own
+    // verdict text is the entire value of a WAF feed.
+    message: (`${_akamaiRuleText(obj.attackData) || obj.attackData?.rules?.[0]?.ruleMessage || ""} `
+      + `${obj.httpMessage?.method || ""} ${obj.httpMessage?.host || ""}${obj.httpMessage?.path || ""}`
+      + (obj.httpMessage?.status !== undefined ? ` status=${obj.httpMessage.status}` : "")
+      + (_akamaiTagText(obj.attackData) ? ` tags=${_akamaiTagText(obj.attackData)}` : "")).trim(),
     // Kona SIEM puts the client address in attackData.clientIP (capital IP).
     sourceIp: safeIp(obj.attackData?.clientIP || obj.httpMessage?.clientIp || obj.geo?.ip),
     port: safePort(obj.httpMessage?.port),
@@ -52282,7 +52382,12 @@ function parseOCIAuditJson(obj: any): NormalizedLog | null {
     source: "oci-audit",
     level: isError ? "warn" : "info",
     category: "cloud",
-    message: `[OCI] event=${obj.eventType} resource=${d.resourceName || ""} compartment=${d.compartmentName || ""} principal=${identity.principalId || ""}`,
+    // The response status separates an attempted privileged action from a
+    // successful one — a 403 CreateUser and a 200 CreateUser are the same
+    // record without it.
+    message: `[OCI] event=${obj.eventType} resource=${d.resourceName || ""} compartment=${d.compartmentName || ""} principal=${identity.principalId || ""}`
+      + (d.response?.status !== undefined ? ` status=${d.response.status}` : "")
+      + (d.response?.message ? ` responseMessage=${d.response.message}` : ""),
     sourceIp: safeIp(srcIp),
     user: safeUser(identity.principalName || identity.principalId),
     action: isError ? "deny" : "allow",
@@ -53025,7 +53130,15 @@ function parseWithSecure(obj: any): NormalizedLog | null {
     source: "withsecure",
     level: /critical|high/.test(sev) ? "error" : /medium|warning/.test(sev) ? "warn" : "info",
     category: "endpoint-security",
-    message: `[WithSecure] ${obj.engine} sev=${obj.severity} device=${obj.device?.name || ""} ${obj.details?.reason || obj.details?.name || ""}`,
+    // details.threatName is WHAT WithSecure found and details.filePath is where.
+    // Only the generic display name ("Suspicious application blocked") was
+    // surfaced, so a Trojan.GenericKD.44521 detection carried no threat name
+    // for intel matching and no path for the responder.
+    message: `[WithSecure] ${obj.engine} sev=${obj.severity} device=${obj.device?.name || ""} ${obj.details?.reason || obj.details?.name || ""}`
+      + (obj.details?.threatName ? ` threat=${obj.details.threatName}` : "")
+      + (obj.details?.filePath ? ` file=${obj.details.filePath}` : "")
+      + (obj.detectionType ? ` type=${obj.detectionType}` : "")
+      + (obj.details?.action ? ` action=${obj.details.action}` : ""),
     hostname: obj.device?.name,
     sourceIp: safeIp(obj.device?.ip),
     user: safeUser(obj.user?.name || obj.details?.userName),

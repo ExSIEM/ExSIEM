@@ -384,4 +384,20 @@ export const RULE_FIXTURES: RuleFixture[] = [
       '{"@timestamp":"2026-06-29T18:44:02.113Z","event":{"kind":"event","category":"malware","action":"detection","type":"info","outcome":"unknown"},"host":{"name":"elastic-ep-03"},"user":{"name":"svc_app"},"process":{"name":"suspicious.exe","executable":"C:\\\\Windows\\\\Temp\\\\suspicious.exe"},"source":{"ip":"10.130.4.9"}}',
     ],
   },
+  {
+    // Akamai Kona SIEM sends attackData's rule fields as PARALLEL base64
+    // strings, not the array-of-objects shape the parser indexed into. The WAF's
+    // own verdict text — the entire value of a WAF feed — was therefore
+    // undefined, and this SQLi block arrived as the message " POST /login".
+    rule: "SQL Injection Attempt Detected",
+    technique: "T1190",
+    fire: [
+      '{"type":"akamai_siem","format":"json","version":"1.0","attackData":{"configId":"12345","policyId":"abc1_23456","clientIP":"203.0.113.66","rules":"OTk5MDAxMQ","ruleActions":"deny","ruleMessages":"SQL Injection Attack","ruleTags":"WEB_ATTACK/SQL_INJECTION"},"httpMessage":{"requestId":"1a2b3c4d","start":"1751465000","protocol":"HTTP/1.1","method":"POST","host":"www.example.com","port":"443","path":"/login","status":"403"}}',
+    ],
+    nearMiss: [
+      // Same feed, same decoder path — an ordinary allowed request. Decoding the
+      // rule fields must not make every Akamai record look like an attack.
+      '{"type":"akamai_siem","format":"json","version":"1.0","attackData":{"configId":"12345","policyId":"abc1_23456","clientIP":"203.0.113.66"},"httpMessage":{"requestId":"1a2b3c4e","start":"1751465000","protocol":"HTTP/1.1","method":"GET","host":"www.example.com","port":"443","path":"/index.html","status":"200"}}',
+    ],
+  },
 ];
