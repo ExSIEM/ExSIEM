@@ -41,6 +41,7 @@ import type { PolicyRule, PolicyEffect } from "../server/aiAgentContract";
 import {
   evaluatePolicy, computePolicySetHash, setActivePolicyRules, getActivePolicyHash,
   DEFAULT_POLICY_RULES, __setPolicyRulesForTests, __resetPolicyRulesForTests,
+  validatePolicyRule, MAX_POLICY_RULES,
   type PolicyContext,
 } from "../server/aiAgentPolicy";
 import {
@@ -200,6 +201,96 @@ const identity = (over: Partial<LayeredAgentIdentity> = {}): LayeredAgentIdentit
   const keys = read("server/aiAgentKeys.ts");
   ok(/NOT runtime attestation/.test(keys) && /same[^.]{0,20}process/i.test(keys),
     "the signing module names its own limitation — the key lives in the process it protects against");
+}
+
+// ── 4a. IPv6, and the cost of evaluating a policy ───────────────────────────
+// Two things previously taken on trust. The CIDR engine is hand-rolled on
+// BigInt with no dependency, and IPv6 is where hand-rolled address parsing goes
+// wrong; and the policy engine runs on every side-effecting action, so its cost
+// is a availability property, not a footnote.
+{
+  const cidrRule = (value: string[]): PolicyRule[] => ([
+    { id: "d", agentFamily: "exsiem-investigator", actions: ["block_ip"], tenantId: null,
+      constraints: [{ field: "ip", op: "cidr_in", value }], effect: "deny", priority: 1 } as PolicyRule,
+    { id: "a", agentFamily: "exsiem-investigator", actions: ["block_ip"], tenantId: null,
+      effect: "allow", priority: 1 } as PolicyRule,
+  ]);
+  const hits = (cidrs: string[], ip: any) => evaluatePolicy(cidrRule(cidrs), {
+    agentFamily: "exsiem-investigator", role: "admin", tenantId: "t1",
+    action: "block_ip", params: { ip },
+  }).effect === "deny";
+
+  // v6 containment, including the compressed and IPv4-mapped forms that a
+  // hand-rolled parser most often gets wrong.
+  ok(hits(["::1/128"], "::1"), "IPv6 loopback is matched by ::1/128");
+  ok(hits(["2001:db8::/32"], "2001:db8::1"), "a v6 prefix contains an address inside it");
+  ok(hits(["2001:db8::/32"], "2001:0db8:0000:0000:0000:0000:0000:0001"),
+    "…in fully expanded form as well as compressed — the same address either way");
+  ok(!hits(["2001:db8::/32"], "2001:db9::1"), "…and does not contain one outside it");
+  ok(hits(["fe80::/10"], "fe80::abcd"), "link-local is matched by its /10");
+  ok(hits(["::ffff:10.0.0.0/104"], "::ffff:10.0.0.5"),
+    "an IPv4-mapped v6 address is folded correctly rather than mis-parsed at the dotted tail");
+  ok(hits(["::/0"], "2001:db8::1"), "a v6 default route contains everything v6");
+
+  // Families must not cross. A v4 address inside a v6 prefix — or the reverse —
+  // would silently widen or narrow every address-scoped rule.
+  ok(!hits(["::/0"], "10.0.0.1"), "a v6 default route does NOT contain a v4 address");
+  ok(!hits(["0.0.0.0/0"], "2001:db8::1"), "…nor a v4 default route a v6 address");
+
+  // Boundaries, where off-by-one in a mask shows up.
+  ok(hits(["10.0.0.0/8"], "10.255.255.255"), "the top of a v4 range is inside it");
+  ok(!hits(["10.0.0.0/8"], "11.0.0.0"), "…and the address just past it is not");
+  ok(hits(["2001:db8::/127"], "2001:db8::1"), "a /127 contains both of its addresses");
+  ok(!hits(["2001:db8::/127"], "2001:db8::2"), "…and not the third");
+
+  // Malformed prefixes are a RULE defect: they must not silently match nothing,
+  // because for a deny that is a bypass. (Section 5 asserts the argument side.)
+  for (const bad of ["10.0.0.0/33", "2001:db8::/129", "10.0.0.0", "notanetwork/8", "10.0.0.0/-1"]) {
+    ok(hits([bad], "10.0.0.1"),
+      `a malformed prefix (${bad}) leaves the deny in force — an unevaluable rule must not become a hole`);
+  }
+
+  // Cost. This runs per side-effecting action, and a policy set is operator-
+  // supplied, so an operator with a large rule set must not be paying seconds.
+  const bigSet: PolicyRule[] = Array.from({ length: MAX_POLICY_RULES }, (_, i) => ({
+    id: `r-${i}`, agentFamily: "exsiem-investigator", actions: ["isolate_host"],
+    tenantId: null, minRole: "admin", effect: "allow", priority: i,
+    constraints: [{ field: "hostname", op: "matches", value: `^host-${i}-[a-z0-9]{1,20}$` }],
+  } as PolicyRule));
+  const benchCtx: PolicyContext = {
+    agentFamily: "exsiem-investigator", role: "admin", tenantId: "t1",
+    action: "isolate_host", params: { hostname: "host-499-abc123" },
+  };
+  evaluatePolicy(bigSet, benchCtx);                       // warm the regex cache
+  const t0 = Date.now();
+  const ITER = 1000;
+  for (let i = 0; i < ITER; i++) evaluatePolicy(bigSet, benchCtx);
+  const perCall = (Date.now() - t0) / ITER;
+  console.log(`  [measured] policy: ${MAX_POLICY_RULES} rules x ${ITER} decisions = ${perCall.toFixed(3)}ms/action`);
+  ok(perCall < 5,
+    `evaluating a full ${MAX_POLICY_RULES}-rule set costs ${perCall.toFixed(3)}ms per action (budget 5ms) — measured here rather than asserted in a comment`);
+
+  // The ReDoS gate: a catastrophic pattern must be REFUSED, and refusing it must
+  // not open a hole. An unsafe regex is a rule defect, so the deny still applies.
+  const evilDeny: PolicyRule[] = [
+    { id: "evil", agentFamily: "exsiem-investigator", actions: ["isolate_host"], tenantId: null,
+      constraints: [{ field: "hostname", op: "matches", value: "(a+)+$" }],
+      effect: "deny", priority: 1 } as PolicyRule,
+    { id: "allow", agentFamily: "exsiem-investigator", actions: ["isolate_host"], tenantId: null,
+      effect: "allow", priority: 1 } as PolicyRule,
+  ];
+  const evilStart = Date.now();
+  const evilVerdict = evaluatePolicy(evilDeny, {
+    ...benchCtx, params: { hostname: "a".repeat(60) + "!" },
+  });
+  const evilMs = Date.now() - evilStart;
+  ok(evilVerdict.effect === "deny",
+    "a rule carrying a catastrophic regex still DENIES — the pattern is rejected, and a rejected deny applies rather than evaporating");
+  console.log(`  [measured] ReDoS gate: catastrophic pattern rejected in ${evilMs}ms`);
+  ok(evilMs < 100,
+    `…without backtracking: ${evilMs}ms on an input that makes (a+)+$ hang if it is ever executed`);
+  ok(validatePolicyRule(evilDeny[0]).length > 0,
+    "…and validatePolicyRule names it, so an operator sees the defect while writing the rule");
 }
 
 // ── 4b. The gateway is actually REACHED ─────────────────────────────────────

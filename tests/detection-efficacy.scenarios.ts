@@ -132,4 +132,18 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1531", desc: "AD account removed via PowerShell", line: "<13>Jul  2 12:31:00 DC01 Sysmon: Process Create: CommandLine: powershell.exe Remove-ADUser -Identity svc_billing -Confirm:$false" },
   { technique: "T1531", desc: "Linux account deleted", line: "<85>Jul  2 12:32:00 app01 userdel[4821]: delete user 'deploy'" },
   { technique: "T1531", desc: "Cloud IAM user deleted", line: '{"eventVersion":"1.08","eventSource":"iam.amazonaws.com","eventName":"DeleteUser","userIdentity":{"userName":"attacker"},"sourceIPAddress":"203.0.113.7","requestParameters":{"userName":"svc-prod"}}' },
+
+  // ── More gaps from the same event-id sweep, generalised past 4726 ──────────
+  // Sweeping all 51 high-value Windows security event ids against every rule
+  // condition in the library found 26 that appeared nowhere. Most were benign
+  // (a logoff, a session reconnect) or covered by equivalent wording. These
+  // three were not: the library saw log CLEARING but not audit DISABLING, had
+  // nothing whatsoever for the DSRM backdoor, and detected service installation
+  // only on the System-log id — invisible to an org forwarding Security only.
+  { technique: "T1562.002", desc: "Audit policy changed (4719)", line: "<13>Jul  2 18:00:00 DC01 Microsoft-Windows-Security-Auditing: 4719 System audit policy was changed. Subject Account Name: attacker Category: Logon/Logoff Subcategory Changes: Success removed" },
+  { technique: "T1562.002", desc: "auditpol used to clear the policy", line: "<13>Jul  2 18:01:00 WIN01 Sysmon: Process Create: CommandLine: auditpol.exe /clear /y" },
+  { technique: "T1562.002", desc: "Event log channel disabled via wevtutil", line: "<13>Jul  2 18:02:00 WIN01 Sysmon: Process Create: CommandLine: wevtutil.exe sl Security /e:false" },
+  { technique: "T1098", desc: "DSRM password set on a domain controller (4794)", line: "<13>Jul  2 18:03:00 DC01 Microsoft-Windows-Security-Auditing: 4794 An attempt was made to set the Directory Services Restore Mode administrator password. Subject Account Name: attacker" },
+  { technique: "T1098", desc: "DSRM logon behavior enabled for network use", line: "<13>Jul  2 18:04:00 DC01 Sysmon: Registry value set: Key: HKLM\\System\\CurrentControlSet\\Control\\Lsa\\DsrmAdminLogonBehavior Value: 2" },
+  { technique: "T1543.003", desc: "Service installed, seen on the Security log (4697)", line: "<13>Jul  2 18:05:00 WIN01 Microsoft-Windows-Security-Auditing: EventID=4697 A service was installed by the system. Service Name: mssecsvc Service File Name: C:\\Users\\Public\\svc.exe" },
 ];

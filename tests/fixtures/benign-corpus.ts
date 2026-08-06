@@ -255,6 +255,25 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<14>Aug  3 12:00:00 proxy01 squid: {ip} TCP_MISS/200 4625 GET https://teams.microsoft.com/api/{i} - HIER_DIRECT/52.113.194.132 application/json` },
   { id: "collide-id-4769", bucket: "clean", why: "Load-balancer health check whose connection id happens to be 4769.",
     line: `<14>Aug  3 12:00:00 lb01 haproxy[4769]: Health check for server web/app{i} succeeded, reason: Layer7 check passed, code: 200` },
+  // Added with the audit-policy / DSRM / 4697 rules. Every new rule keyed on a
+  // bare event id inherits this failure mode, so every new id gets a decoy the
+  // same day the rule ships — otherwise the collision is found by a customer.
+  { id: "collide-port-4719", bucket: "clean", why: "Permitted firewall flow whose destination port happens to be 4719.",
+    line: `<134>Aug  3 12:00:00 fw01 %ASA-6-302013: Built outbound TCP connection {i} for outside:52.113.194.132/443 to inside:{ip}/4719` },
+  { id: "collide-bytes-4739", bucket: "clean", why: "HTTP 200 whose response size happens to be 4739 bytes.",
+    line: `{ip} - - [03/Aug/2026:12:00:00 +0000] "GET /assets/vendor.css HTTP/1.1" 200 4739 "-" "Mozilla/5.0 Chrome/126.0"` },
+  { id: "collide-pid-4713", bucket: "clean", why: "Cron job whose process id happens to be 4713.",
+    line: `<78>Aug  3 12:00:00 app01 CRON[4713]: ({user}) CMD (/usr/local/bin/rotate-logs.sh >/dev/null 2>&1)` },
+  { id: "collide-bytes-4794", bucket: "clean", why: "Proxy allow whose transferred byte count happens to be 4794.",
+    line: `<14>Aug  3 12:00:00 proxy01 squid: {ip} TCP_MISS/200 4794 GET https://outlook.office365.com/owa/{i} - HIER_DIRECT/52.113.194.132 application/json` },
+  { id: "collide-port-4697", bucket: "clean", why: "VPN session whose ephemeral source port happens to be 4697.",
+    line: `<38>Aug  3 12:00:00 vpn01 openvpn: user={user} CONNECTED from {ip}:4697 proto=UDP cipher=AES-256-GCM` },
+  { id: "collide-bytes-4726", bucket: "clean", why: "HTTP 200 whose response size happens to be 4726 bytes — the account-deletion rule shipped with the same bare-integer flaw and no decoy to catch it.",
+    line: `{ip} - - [03/Aug/2026:12:00:00 +0000] "GET /api/v2/inventory/{i} HTTP/1.1" 200 4726 "-" "python-requests/2.32.3"` },
+  { id: "collide-port-4743", bucket: "clean", why: "Permitted firewall flow whose destination port happens to be 4743.",
+    line: `<134>Aug  3 12:00:00 fw01 %ASA-6-302013: Built outbound TCP connection {i} for outside:52.113.194.132/443 to inside:{ip}/4743` },
+  { id: "auditpol-get-readonly", bucket: "clean", why: "Compliance script READING the audit policy — the read-only verb an over-broad auditpol rule would flag as tampering.",
+    line: `<13>Aug  3 12:00:00 WIN-{i} Sysmon: Process Create: CommandLine: auditpol.exe /get /category:* Image: C:\\Windows\\System32\\auditpol.exe ParentImage: C:\\Windows\\System32\\cmd.exe` },
 
   // ── AI control plane ──────────────────────────────────────────────────────
   // Added with the AI-security pack. Without these the false-positive rate was

@@ -42,6 +42,51 @@ interface SeedRule {
 }
 
 const OUT_OF_BOX_RULES: SeedRule[] = [
+  // ── Gaps found by sweeping the library for security event-ID coverage ─────
+  // 25 of 51 high-value Windows event ids appeared in no rule condition at all.
+  // Most of the absentees are benign-only (a logoff, a session reconnect) or
+  // covered by equivalent text, but these two were real holes with no equivalent
+  // anywhere: the library detected log CLEARING (1102) but not audit DISABLING,
+  // and had nothing at all for the classic AD backdoor.
+  {
+    name: "Windows Audit Policy Disabled or Weakened",
+    description: "Audit policy, domain policy or Kerberos policy changed — an intruder turning off the logging that would record what they do next.",
+    ruleType: "pattern_match",
+    conditions: [
+      // Clearing the log (1102) is loud and already covered. Turning auditing OFF
+      // is quieter and strictly better for the attacker: nothing is deleted, the
+      // events simply stop being written, so a "no alerts" console looks healthy.
+      // auditpol /get is read-only and deliberately excluded.
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4719|4739|4713)\\b|system audit policy was changed|auditpol[^\\n]{0,40}/(set|clear|remove)|Set-AuditPolic|wevtutil[^\\n]{0,20}(sl|cl)[^\\n]{0,30}/e:false|Disable-WinEventLog)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Defense Evasion",
+    alertTitle: "Windows Audit Policy Changed - Logging May Be Disabled",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1562.002"],
+  },
+  {
+    name: "Directory Services Restore Mode Password Set",
+    description: "The DSRM administrator password was set, or DSRM logon was enabled — a domain-controller backdoor that survives a password reset of every normal account.",
+    ruleType: "pattern_match",
+    conditions: [
+      // DSRM is the DC's local recovery account. Setting its password, or setting
+      // DsrmAdminLogonBehavior so it can log on over the network, gives an
+      // attacker an account that is not in AD and so is missed by every "reset
+      // all domain passwords" response. Legitimately touched about once, at
+      // promotion — this is close to zero-noise and near-certain when it fires.
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4794\\b|directory services restore mode[^\\n]{0,40}password|DSRM[^\\n]{0,30}(password|admin logon)|DsrmAdminLogonBehavior)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Persistence",
+    alertTitle: "Domain Controller DSRM Backdoor Configured",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1098"],
+  },
   // ── Discovery / Command & Control ──────────────────────────────────────
   // Added after a detection-efficacy audit found NO rule fired on a firewall
   // mass-deny or on a proxy CONNECT to a suspicious host — two of the most
@@ -16817,7 +16862,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
       // rules, which sent me looking for the rule that should have seen it.
       // Bulk-ness stays in the THRESHOLD, where it belongs — a single deletion is
       // ordinary offboarding.
-operator: "regex", value: "(?i)((?:^|\\D)(4726|4743)\\b|Remove-ADUser|Remove-ADServiceAccount|Remove-LocalUser|\\buserdel\\b|\\bdeluser\\b|DeleteUser\\b|DeleteServiceAccount\\b|Delete\\s+user\\b|account was deleted)" },
+operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-ADUser|Remove-ADServiceAccount|Remove-LocalUser|\\buserdel\\b|\\bdeluser\\b|DeleteUser\\b|DeleteServiceAccount\\b|Delete\\s+user\\b|account was deleted)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "admin_user" },
     timeWindowMinutes: 10,
@@ -27166,10 +27211,15 @@ operator: "regex", value: "(?i)((?:^|\\D)(4726|4743)\\b|Remove-ADUser|Remove-ADS
   },
   {
     name: "Windows Service Installed",
-    description: "Detects new Windows service installation (EventID 7045) which may indicate malware.",
+    description: "Detects new Windows service installation (EventID 7045 on the System log, 4697 on Security) which may indicate malware.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})7045\\b|EventID=7045|ServiceFileName.*Temp|ServiceFileName.*Users.*Public|ServiceName.*7045|sc\\.exe.*create|New-Service|Service.*installed|systemctl.*enable.*now|service.*start.*auto|(?:^|Event\\s?ID\\D{0,4})7045\\b.*service.*install|event.*7045.*new.*service|service.*installed.*7045.*anomaly|windows.*new.*service.*7045|7045.*service.*name.*suspicious|system.*new.*service.*register.*7045)" },
+      // 4697 is the SECURITY-log twin of 7045 (System log). Many organisations
+      // forward only the Security channel, and for those this rule — and with it
+      // every service-installation detection in the library — saw nothing at all.
+      // Anchored the same way 7045 always was — a bare `\D` prefix would have let
+      // "connectport=4697" and any other four-digit field value light this up.
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(7045|4697)\\b|EventID=7045|ServiceFileName.*Temp|ServiceFileName.*Users.*Public|ServiceName.*7045|sc\\.exe.*create|New-Service|Service.*installed|systemctl.*enable.*now|service.*start.*auto|(?:^|Event\\s?ID\\D{0,4})7045\\b.*service.*install|event.*7045.*new.*service|service.*installed.*7045.*anomaly|windows.*new.*service.*7045|7045.*service.*name.*suspicious|system.*new.*service.*register.*7045)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

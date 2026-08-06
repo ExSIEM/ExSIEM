@@ -3,6 +3,133 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.825.0] - 2026-08-06
+
+### Kill-chain logs weren't tenant-scoped, and the monthly threat chart doubled a month
+
+Two query-correctness fixes from a SQL audit.
+
+**`GET /api/offenses/:offenseId/kill-chain` — the mapped-logs join dropped the tenant predicate its sibling deliberately carries.** The handler's `relatedAlerts` branch re-asserts `alerts.tenantId = offense.tenantId` (defense-in-depth), but the `mappedLogs` branch joined `log_offense_mapping → security_logs` on `logId = id` **alone**. The authoritative `storage.getLogsByOffense` was hardened to join `security_logs` on **(id AND tenant = the offense's tenant)** precisely because a `log_offense_mapping` row can point at another tenant's log (a legacy/bad mapping), and its comment notes the join "neutralises any pre-existing bad mapping." The kill-chain query didn't, so such a row would surface a foreign tenant's log content — message, source IP, user, endpoint — in this tenant's kill-chain view and skew the per-phase/per-endpoint breakdown built from those rows. Now joined on id AND tenant, mirroring the sibling. (Scoped honestly: no current code path can *create* a cross-tenant mapping — the write paths are tenant-guarded — so this is latent/legacy-data defense-in-depth, not an actively reachable leak. It is fixed because the authoritative reader guards it and this one must not diverge.)
+
+**`GET /api/chart/cost-reduction` — the monthly threat chart collapsed same-named months across the year boundary.** It `GROUP BY date_trunc('month', timestamp)` (one bucket per year-month) but labelled each `to_char(…, 'Mon')` — month name only. A 12-month window spans ~13 calendar months, so the boundary month recurred and the chart rendered **two identically-labelled bars** (e.g. two "Aug") with different counts. The label — and the empty-state fallback — now carry the year (`'Mon YY'`). Verified live: labels come back `["Jul 26","Aug 26"]`, no duplicates.
+
+Gate invariants **#475** extended and **#710**; gate **2386/0**; tsc clean; smoke **13735/0**; kill-chain endpoint verified 200 with the tenant-scoped join.
+=======
+## [2.823.0] - 2026-08-06
+
+Triage of an external sweep of v2.821 (31 failures, 106 checks) and a code audit. Most reported failures were not defects; one was, and it was hiding in plain sight.
+
+### Fixed
+
+- **Health diagnostics were computed on every probe and thrown away** (`server/routes/health.ts`). `healthCheck` calculated database reachability and latency, replica topology, heap, module readiness and ingest state, then returned only `status` and `timestamp`. Minimal is right for an unauthenticated probe — the rest is recon detail — but the code comment claimed the full picture "remains available to operators on the admin-gated /api/metrics route", and it does not: `/api/metrics` reports ingest and pipeline throughput from an entirely different source and carries no database latency, replica state, heap or module readiness at all. The fields an operator most wants when a node is sick were reachable from nowhere. Added `GET /api/health/detailed` (admin-gated), built from the *same* `buildHealthData()` call the public probe uses, so the operator view cannot drift from the status the probe reports. The public body is unchanged.
+
+### Changed
+
+- **Eight path aliases**, so a conventional guess reaches the canonical handler instead of a bare 404 (`server/routes.ts`). This extends the existing `PREFIX_ALIASES` rewriter — the mechanism this codebase already grew in response to earlier QA reports — and adds no behaviour: the real handler stays authoritative with its own auth and tenant guards. `/api/offenses/recycle-bin` → `/api/offenses/deleted`, `/api/dashboards` → `/api/custom-dashboards`, `/api/logs/stats` → `/api/logs/statistics`, `/api/logs/sources` → `/api/siem/log-sources`, `/api/threat-intel/indicators` → `/api/iocs`, `/api/network/hierarchy` → `/api/ai/network-hierarchy`, `/api/playbooks/executions` → `/api/soar/executions`, `/api/observability` → `/api/enterprise/observability`. A guard keeps the pre-existing `/api/dashboards/{distinct,top}` endpoints — which serve log-field widgets and are unrelated to custom dashboards — from being rewritten away to make a guessed path work.
+- **Guesses with no honest target are deliberately NOT aliased.** `/api/blade/*` and `/api/ueba/{risk-scores,baselines}` name concepts this product does not have; `/api/cases/:id/notes` asks for something cases genuinely lack (they carry activities and evidence); `/api/system/settings` has no target at all, since `/api/settings` appears only as an API-key scope prefix and is not a registered route. Aliasing any of them would answer a question with the wrong data, or rewrite one 404 into another a hop further from the cause. A 404 on these is the correct answer.
+
+### Added
+
+- **`tests/api-surface.test.ts`** — 69 assertions pinning the canonical path for every domain a generic checklist tends to guess at, and asserting every alias in the rewriter resolves to a registered handler. A dangling alias is worse than none: it turns a clear 404 into a rewrite to another 404, one indirection further from the cause.
+
+### Not defects
+
+Triaged and confirmed correct behaviour, recorded so the next sweep does not re-raise them:
+
+- **18 of the 31 reported failures were wrong paths**, not missing endpoints. Each returned a truthful 404 for a path this product never claimed to serve. The canonical paths are now pinned by the test above.
+- **7 were the API correctly rejecting bad input.** `isolate_host`/`kill_process` were refused for want of a reason string — that requirement exists so containment is explainable after the fact. `collect_file`/`run_script` are not in the supported action set and the error says so. Alert and detection-rule creation rejected category values outside their enums; network-asset creation required `assetType`; a case update sent an invalid status; a fleet query omitted `target.mode`. In every case the server named the problem precisely.
+- **30 `Not implemented` handlers flagged at MEDIUM are in `MemStorage`**, a test double used by ~15 test files. `DatabaseStorage` is what ships (`export const storage = new DatabaseStorage()`), and it implements them.
+- **Frontend "page loads" checks prove nothing.** The SPA returns 200 for any path, including `/blade`, for which no page exists.
+>>>>>>> d9e2348 (2.823.0 — triage an external sweep, fix the one real defect it surfaced)
+
+## [2.824.0] - 2026-08-06
+
+### Fixed — a denial was indistinguishable from a success on `action`
+
+`action` is the verdict field. The schema states it three ways: the CSV synonym
+map reads `outcome: "action"`, `normalizeAction` maps to
+allow/block/detect/quarantine/fail/challenge, and 225 rule predicates key on it.
+
+Four sources were putting the operation there instead:
+
+| Source | The denial | Old `action` | Same as success? | Recoverable from `fields.outcome`? |
+| --- | --- | --- | --- | --- |
+| AWS CloudTrail | `errorCode: AccessDenied` on `sts:AssumeRole` | `AssumeRole` | identical | no — the extractor never reads `errorCode` |
+| Okta | `outcome.result: FAILURE` | `user.session.start` | identical | by accident only |
+| HashiCorp Vault | `error: permission denied` | `read` | identical | no — never reads `error` |
+| Kubernetes audit | `responseStatus.code: 403` | `create` | identical | no — never reads the status code |
+
+Each of those is a privilege-escalation signal. A denied `AssumeRole`, a 403 on
+pod creation in a production namespace, a refused read of a prod secret path —
+these are among the highest-value events their platforms emit, and no rule
+keying on a verdict could see any of them.
+
+Each parser now reports the verdict on failure and keeps the operation name on
+success, where the existing operation-name rules expect it. Nothing is lost: the
+operation stays in `message` and is now queryable in `fields.operation`, and
+`fields.outcome` records the verdict independently of `action`.
+
+### Fixed — the test suite had pinned two of these in place
+
+`tests/parser-completeness.test.ts` asserted `action: "AttachUserPolicy"` for a
+CloudTrail call that was **denied**, and `action: /user\.session/` for an Okta
+admin access that **failed**. That is the defect written down as a contract — the
+same pattern as the seven guard-derived corpus fixtures replaced earlier in this
+audit, but in a test rather than a fixture.
+
+The legitimate half of that contract — the operation must not vanish — is kept
+and now asserted explicitly, via `messageHas` and `fields.operation`.
+
+### Fixed — pre-populating `fields` was all-or-nothing
+
+The post-parse detection-field sweep was guarded by `if (result.fields == null)`.
+The comment above it says a parser "may pre-populate to override the extractor",
+which describes a merge. The guard implemented an opt-out: the twelve parsers
+that set two or three keys of their own silently forfeited the other ten —
+`eventId`, `processName`, `commandLine`, `parentProcess`, `userAgent`,
+`targetUser`, `mitreTechniqueId`, `outcome`. Setting `httpMethod` cost a parser
+its Sysmon process lineage.
+
+It is now a merge, with the parser winning per key — which is what the contract
+already said.
+
+### Added — behavioural blocks 3h and 3i
+
+- **3h** parses an allowed/denied pair for each of the four sources and asserts they differ on `action`, that the denial matches a verdict a rule can read, that the operation survives in `fields.operation`, and that `fields.outcome` agrees.
+- **3i** parses a McAfee Web Gateway line and asserts it keeps the parser's own `httpMethod`/`httpStatus`/`requestUrl` **and** gains the extractor's `outcome`.
+
+Reverting either fix fails its block by name. Invariant 752 pins all four
+parsers, the merge, and the corrected completeness case.
+
+## [2.823.0] - 2026-08-06
+
+### Kill-chain logs weren't tenant-scoped, and the monthly threat chart doubled a month
+
+Two query-correctness fixes from a SQL audit.
+
+**`GET /api/offenses/:offenseId/kill-chain` — the mapped-logs join dropped the tenant predicate its sibling deliberately carries.** The handler's `relatedAlerts` branch re-asserts `alerts.tenantId = offense.tenantId` (defense-in-depth), but the `mappedLogs` branch joined `log_offense_mapping → security_logs` on `logId = id` **alone**. The authoritative `storage.getLogsByOffense` was hardened to join `security_logs` on **(id AND tenant = the offense's tenant)** precisely because a `log_offense_mapping` row can point at another tenant's log (a legacy/bad mapping), and its comment notes the join "neutralises any pre-existing bad mapping." The kill-chain query didn't, so such a row would surface a foreign tenant's log content — message, source IP, user, endpoint — in this tenant's kill-chain view and skew the per-phase/per-endpoint breakdown built from those rows. Now joined on id AND tenant, mirroring the sibling. (Scoped honestly: no current code path can *create* a cross-tenant mapping — the write paths are tenant-guarded — so this is latent/legacy-data defense-in-depth, not an actively reachable leak. It is fixed because the authoritative reader guards it and this one must not diverge.)
+
+**`GET /api/chart/cost-reduction` — the monthly threat chart collapsed same-named months across the year boundary.** It `GROUP BY date_trunc('month', timestamp)` (one bucket per year-month) but labelled each `to_char(…, 'Mon')` — month name only. A 12-month window spans ~13 calendar months, so the boundary month recurred and the chart rendered **two identically-labelled bars** (e.g. two "Aug") with different counts. The label — and the empty-state fallback — now carry the year (`'Mon YY'`). Verified live: labels come back `["Jul 26","Aug 26"]`, no duplicates.
+
+Gate invariants **#475** extended and **#710**; gate **2386/0**; tsc clean; smoke **13735/0**; kill-chain endpoint verified 200 with the tenant-scoped join.
+
+## [2.822.0] - 2026-08-06
+
+Test the parts of the identity system that were taken on trust: the SQL, IPv6, and the cost of a policy decision.
+
+The existing suite drives the decision logic through `__setInstancesForTests` and `persist: false`. That is the right shape for proving what the algebra does and the wrong shape for proving the system works — it never executes one line of the SQL. A `registerInstance()` that threw against real Postgres would have left every test green and the feature silently dead, because the route catches the error and refuses side effects. The wiring was pinned by regex over source text, which proves a string exists, not that a route runs.
+
+### Added
+
+- **`tests/ai-agent-identity-db.test.ts`** — 31 assertions, no test hooks, every call against a real database. Covers the guarantees that live in a query and nowhere else: the `ON CONFLICT DO NOTHING` that refuses to rebind an existing instance id (learning an id must not let you point it at your own key and tenant), the tenant filters on `getInstance`/`listInstances`/`listDecisions`, a decision record surviving a storage round trip with its HMAC still verifying and its params still hashed, and `expireInstance` treating a blank tenant as "nothing" rather than "everything".
+- **A startup dependency the mocked suite could not see.** The identity system cannot issue a token until the revocation mirror has loaded once, because `isRevoked()` fails closed until then and `issueAttestation()` consults it. Correct direction, but it means `ensureAgentServiceTables()` alone does not make the subsystem functional. The failure reads like a broken identity system rather than a mirror that has not loaded, so `server/index.ts` now states the ordering explicitly and the test asserts it.
+- **IPv6 CIDR coverage** (`tests/ai-agent-identity-system.test.ts`). The matcher is hand-rolled on BigInt with no dependency, and v6 is where hand-rolled address parsing goes wrong. Compressed and fully expanded forms of the same address, IPv4-mapped tails (`::ffff:10.0.0.5`), link-local `/10`, `/127` boundaries, and — importantly — that families do not cross: a v6 default route does not contain a v4 address, nor the reverse. Malformed prefixes leave a deny in force rather than matching nothing, which for a deny rule would be a bypass.
+
+### Changed
+
+- **A performance claim is now measured rather than quoted.** The changelog for 2.815.0 carried a figure taken from an implementation report and never re-run. Measured here on a full `MAX_POLICY_RULES` set where every rule carries a regex constraint: **1.425 ms per action**, asserted against a 5 ms budget, with the number printed on every run. The ReDoS gate rejects `(a+)+$` against a 61-character adversarial input in **1 ms** — and the rule still denies, because an unevaluable rule must not become a hole.
+>>>>>>> eadff6d (2.819.0 — test the parts that were taken on trust: the SQL, IPv6, and the cost)
+
 ## [2.821.0] - 2026-08-06
 
 ### Agent Identity Service — zero-trust identity for AI agents outside this process

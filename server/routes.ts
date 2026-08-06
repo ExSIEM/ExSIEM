@@ -35,7 +35,7 @@ function reportKafkaPublishDrop(err: any, batchLen: number): void {
   }
 }
 import { setupLocalAuth, hashPassword, verifyPassword, claimTotpCode } from "./localAuth";
-import { healthCheck, readinessCheck, livenessCheck } from "./routes/health";
+import { healthCheck, readinessCheck, livenessCheck, detailedHealthCheck } from "./routes/health";
 import { prometheusMetrics } from "./routes/metrics";
 import productionSiemRoutes from "./routes/productionSiem";
 import agentIdentityRoutes from "./routes/agentIdentity";
@@ -1995,6 +1995,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // Health check routes (before any middleware)
   app.get('/api/health', healthCheck);
+  // The diagnostics /api/health deliberately withholds from an unauthenticated
+  // probe — database latency, replica state, heap, module readiness. Admin-gated
+  // because that is precisely why the public body omits them.
+  app.get('/api/health/detailed', apiLimiter, isAuthenticated, requireAdmin, detailedHealthCheck);
   app.get('/health', healthCheck);
   app.get('/api/readiness', readinessCheck);
   app.get('/ready', readinessCheck);
@@ -2261,6 +2265,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // created.
       ["/api/correlation-rules", "/api/siem/correlation-rules"],
       ["/api/ueba/profiles", "/api/ueba/user-profiles"],
+      // v2.821 external sweep: paths an integration reasonably guesses at, each
+      // pointing to the canonical handler rather than getting a bare 404. None of
+      // these adds behaviour — the rewrite keeps the real handler authoritative
+      // with its own auth and tenant guards — they only stop a conventional name
+      // reading as a missing feature. Where a guess had no honest target it is
+      // deliberately NOT listed: /api/blade/* and /api/ueba/{risk-scores,baselines}
+      // name concepts this product does not have, and /api/cases/:id/notes asks
+      // for a thing cases genuinely lack (they carry activities and evidence), so
+      // aliasing any of them would answer a question with the wrong data.
+      ["/api/offenses/recycle-bin",           "/api/offenses/deleted"],
+      ["/api/dashboards",                     "/api/custom-dashboards"],
+      ["/api/logs/stats",                     "/api/logs/statistics"],
+      ["/api/logs/sources",                   "/api/siem/log-sources"],
+      ["/api/threat-intel/indicators",        "/api/iocs"],
+      ["/api/network/hierarchy",              "/api/ai/network-hierarchy"],
+      ["/api/playbooks/executions",           "/api/soar/executions"],
+      ["/api/observability",                  "/api/enterprise/observability"],
       // v12 QA Bug #8: every MFA setup route was hyphenated (mfa-generate,
       // mfa-enable, etc.) but the frontend / standard REST convention uses
       // the slash form (mfa/generate). Map all of them so both work.
@@ -2339,6 +2360,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // /api/siem/alerts/:id/{investigate,enrich} → 404, and the alerts UI
         // silently fell back to a fabricated canned "AI investigation".
         if (from === "/api/alerts" && /^\/api\/alerts\/[^/]+\/(investigate|enrich)$/.test(path)) {
+          break;
+        }
+        // /api/dashboards/{distinct,top} are REAL endpoints on this prefix and
+        // are unrelated to custom dashboards — they serve the log-field
+        // dashboard widgets. Rewriting them to /api/custom-dashboards/... would
+        // take two working endpoints away to make a guessed one work.
+        if (from === "/api/dashboards" && /^\/api\/dashboards\/(distinct|top)\b/.test(path)) {
           break;
         }
         req.url = to + req.url.substring(from.length);
@@ -8746,9 +8774,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       const tenantId = (req as any).tenantId;
       
       // Query monthly threat counts for the last 12 months
+      // Label carries the YEAR ('Mon YY'), not just the month name. GROUP BY
+      // date_trunc('month', …) produces one bucket per (year, month), but a
+      // 12-month window spans ~13 calendar months, so the boundary month recurs —
+      // a bare 'Mon' label rendered two identically-labeled bars (e.g. two "Aug")
+      // with different counts. Including the year disambiguates them.
       const monthlyData = await db.execute(sql`
-        SELECT 
-          to_char(date_trunc('month', timestamp), 'Mon') as month_label,
+        SELECT
+          to_char(date_trunc('month', timestamp), 'Mon YY') as month_label,
           count(*)::int as threat_count
         FROM security_logs
         WHERE level IN ('error', 'warn')
@@ -8767,7 +8800,9 @@ Be specific, actionable, and concise. Use security terminology.`;
         const now = new Date();
         for (let i = 11; i >= 0; i--) {
           const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-          labels.push(d.toLocaleString('en', { month: 'short' }));
+          // Match the data label format ('Mon YY') so the empty-state axis is
+          // consistent with a populated one.
+          labels.push(d.toLocaleString('en', { month: 'short', year: '2-digit' }));
           counts.push(0);
         }
       }
@@ -10327,7 +10362,17 @@ Be specific, actionable, and concise. Use security terminology.`;
           sourceAgentId: securityLogs.sourceAgentId,
         })
           .from(logOffenseMapping)
-          .innerJoin(securityLogs, eq(logOffenseMapping.logId, securityLogs.id))
+          // Join securityLogs on (id AND tenant = the offense's tenant), exactly as
+          // the authoritative storage.getLogsByOffense does. A log_offense_mapping
+          // row can point at ANOTHER tenant's log (e.g. a legacy/bad mapping); joining
+          // on logId alone would surface a foreign tenant's log content — message,
+          // sourceIp, user, endpoint — in this tenant's kill-chain view and miscount
+          // the per-phase/per-endpoint breakdown built from these rows. The sibling
+          // relatedAlerts branch above already re-asserts the tenant; this matches it.
+          .innerJoin(securityLogs, and(
+            eq(logOffenseMapping.logId, securityLogs.id),
+            eq(securityLogs.tenantId, (offense as any).tenantId as string),
+          ))
           .where(eq(logOffenseMapping.offenseId, offenseId))
           .orderBy(desc(securityLogs.timestamp))
           .limit(500),

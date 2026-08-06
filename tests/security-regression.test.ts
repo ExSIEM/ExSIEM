@@ -6387,6 +6387,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/const scopedIds = uniqueIds\.filter\(id => allowed\.has\(id\)\);/.test(st) &&
      /eq\(securityLogs\.tenantId, own\.tenantId\)/.test(st),
     "storage.linkLogsToOffense must only link logs belonging to the offense's tenant (cross-tenant write guard)");
+  // The kill-chain endpoint's mappedLogs join must carry the SAME tenant guard —
+  // a bare logId join would surface a foreign tenant's log (via a legacy/bad
+  // mapping) in this tenant's kill-chain view. Mirrors getLogsByOffense.
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/\.innerJoin\(securityLogs, and\(\s*eq\(logOffenseMapping\.logId, securityLogs\.id\),\s*eq\(securityLogs\.tenantId, \(offense as any\)\.tenantId as string\),?\s*\)\)/.test(rt),
+    "routes /offenses/:id/kill-chain: mappedLogs join scopes securityLogs to the offense's tenant (no cross-tenant log leak)");
+}
+
+// ── 710. Monthly threat chart label carries the year (no boundary-month collision) ─
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // GROUP BY date_trunc('month') buckets by (year, month); a 12-month window spans
+  // ~13 calendar months, so a bare 'Mon' label rendered two identically-labeled
+  // bars for the boundary month. The label — and the empty-state fallback — must
+  // include the year.
+  ok(/to_char\(date_trunc\('month', timestamp\), 'Mon YY'\) as month_label/.test(rt),
+    "routes /chart/cost-reduction: monthly label includes the year ('Mon YY'), disambiguating the boundary month");
+  ok(/month: 'short', year: '2-digit'/.test(rt),
+    "…and the empty-state fallback uses the same Mon-YY format");
 }
 
 // ── 476. Case by-id helper must not be a cross-tenant existence oracle ─────────
@@ -13256,7 +13275,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/T1531 — Windows account deleted \(4726\)/.test(read("tests/detection-efficacy.scenarios.ts")) === false ||
      read("tests/detection-efficacy.scenarios.ts").includes('desc: "Windows account deleted (4726)"'),
     "…and the efficacy corpus pins all four forms so the coverage cannot regress");
-  ok(/EFFICACY_FLOOR \?\? "99"/.test(read("tests/detection-efficacy.test.ts")),
+  ok(/EFFICACY_FLOOR \?\? "105"/.test(read("tests/detection-efficacy.test.ts")),
     "…with the efficacy floor raised to match");
 }
 
@@ -13306,6 +13325,48 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(!/rule_name\\":\\"jdoe\\",\\"severity\\":\\"high\\",\\"app_name/.test(fx)
      && /subsystemName/.test(fx),
     "corpus: the Coralogix fixture now carries the application/subsystem pair Coralogix is built on");
+}
+
+
+// ── 752. `action` is the VERDICT field, and a denial must look like one ─────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // The schema says so in its own words: the CSV synonym map reads
+  // `outcome: "action"`, normalizeAction's vocabulary is allow/block/detect/
+  // quarantine/fail/challenge, and 225 rule predicates key on it. Four of the
+  // most security-critical sources there are were putting the OPERATION there,
+  // so a denied call was byte-identical to a successful one on the only field
+  // a rule can ask "was this allowed?".
+  ok(/action` is this schema's VERDICT field/.test(raw)
+     && /AccessDenied\|Unauthorized\|Forbidden\|NotAuthorized/.test(lp),
+    "cloudtrail: an AccessDenied on sts:AssumeRole no longer reads like a successful role assumption");
+  ok(/refusal in `error`/.test(raw)
+     && /permission denied\|forbidden\|unauthorized/.test(lp),
+    "vault: a denied read of a prod secret path is distinguishable from one that succeeded");
+  ok(/A 403 Forbidden on `create pods`/.test(raw)
+     && /Number\(code\) === 401 \|\| Number\(code\) === 403 \? "block" : "fail"/.test(lp),
+    "kube-audit: a 403 on pod creation reports a verdict, not the verb");
+  ok(/Okta states the verdict in `outcome\.result`/.test(raw)
+     && /\^\(FAILURE\|DENY\|SKIPPED\)\$/.test(lp),
+    "okta: a failed login no longer reports the same action string as a successful one");
+  // The legitimate half of the old contract: the operation is not lost.
+  ok((lp.match(/fields: \{ operation:/g) ?? []).length >= 3,
+    "…and each keeps the operation queryable in fields.operation rather than dropping it");
+  ok(/outcome: obj\.errorCode \? "failure" : "success"/.test(lp),
+    "…with fields.outcome recording the verdict independently of `action`");
+
+  // Pre-populating `fields` was all-or-nothing.
+  ok(/may OVERRIDE the extractor, not that it opts/.test(raw)
+     && /result\.fields = result\.fields \? \{ \.\.\.extracted, \.\.\.result\.fields \} : extracted/.test(lp),
+    "detection fields: a parser that sets two keys no longer forfeits the extractor's other ten");
+  ok(!/if \(result\.fields == null\)/.test(lp),
+    "…the opt-out guard is gone, not merely commented");
+
+  // The completeness suite had encoded the old semantics as a contract.
+  const pc = read("tests/parser-completeness.test.ts");
+  ok(/action: "block",/.test(pc) && /messageHas: \["AttachUserPolicy"\]/.test(pc),
+    "parser-completeness: the CloudTrail case asserts the denial AND that the API name survives");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

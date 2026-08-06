@@ -2403,6 +2403,79 @@ const covered = new Set<string>();
   }
 }
 
+
+// ── 3h. A denial must not look like a success on the verdict field ─────────
+// `action` is this schema's verdict field — the CSV synonym map says so
+// (`outcome: "action"`) and 225 rule predicates read it that way. Four of the
+// most security-critical sources there are were putting the OPERATION there, so
+// the denied call and the successful one were byte-identical on the only field
+// a rule can ask "was this allowed?".
+{
+  const pairs: Array<{ what: string; ok: any; denied: any }> = [
+    { what: "CloudTrail sts:AssumeRole",
+      ok: { eventName: "AssumeRole", eventSource: "sts.amazonaws.com",
+            userIdentity: { arn: "arn:aws:iam::123456789012:user/jdoe", type: "IAMUser" },
+            sourceIPAddress: "203.0.113.9", awsRegion: "us-east-1",
+            eventTime: "2026-08-03T10:00:00Z" },
+      denied: { eventName: "AssumeRole", eventSource: "sts.amazonaws.com",
+            errorCode: "AccessDenied", errorMessage: "User is not authorized",
+            userIdentity: { arn: "arn:aws:iam::123456789012:user/jdoe", type: "IAMUser" },
+            sourceIPAddress: "203.0.113.9", awsRegion: "us-east-1",
+            eventTime: "2026-08-03T10:00:00Z" } },
+    { what: "Okta admin app access",
+      ok: { eventType: "user.session.access_admin_app", outcome: { result: "SUCCESS" },
+            actor: { alternateId: "jdoe@corp.com" }, client: { ipAddress: "203.0.113.9" },
+            published: "2026-08-03T10:00:00.000Z" },
+      denied: { eventType: "user.session.access_admin_app",
+            outcome: { result: "DENY", reason: "Denied by policy" },
+            actor: { alternateId: "jdoe@corp.com" }, client: { ipAddress: "203.0.113.9" },
+            published: "2026-08-03T10:00:00.000Z" } },
+    { what: "Vault read of a prod secret",
+      ok: { type: "response", request: { operation: "read", path: "secret/data/prod/db" },
+            auth: { display_name: "jdoe" }, time: "2026-08-03T10:00:00Z" },
+      denied: { type: "response", request: { operation: "read", path: "secret/data/prod/db" },
+            auth: { display_name: "jdoe" }, error: "permission denied",
+            time: "2026-08-03T10:00:00Z" } },
+    { what: "Kubernetes create pods",
+      ok: { kind: "Event", verb: "create", objectRef: { resource: "pods", namespace: "prod" },
+            user: { username: "jdoe" }, responseStatus: { code: 201 },
+            sourceIPs: ["203.0.113.9"], requestReceivedTimestamp: "2026-08-03T10:00:00Z" },
+      denied: { kind: "Event", verb: "create", objectRef: { resource: "pods", namespace: "prod" },
+            user: { username: "jdoe" }, responseStatus: { code: 403, reason: "Forbidden" },
+            sourceIPs: ["203.0.113.9"], requestReceivedTimestamp: "2026-08-03T10:00:00Z" } },
+  ];
+  for (const p of pairs) {
+    const a: any = parseLogLine(JSON.stringify(p.ok));
+    const b: any = parseLogLine(JSON.stringify(p.denied));
+    ok(a?.action !== b?.action,
+      `3h: ${p.what} — a denial is distinguishable from a success on 'action' (ok=${a?.action} denied=${b?.action})`);
+    ok(/^(block|fail|deny|denied)$/i.test(String(b?.action ?? "")),
+      `3h: ${p.what} — the denial reports a verdict a rule can match (got ${b?.action})`);
+    // The operation is not lost — that was the legitimate half of the old contract.
+    ok(!!String(a?.fields?.operation ?? "").trim() && !!String(b?.fields?.operation ?? "").trim(),
+      `3h: ${p.what} — the operation stays queryable in fields.operation`);
+    ok(b?.fields?.outcome === "failure" && a?.fields?.outcome === "success",
+      `3h: ${p.what} — fields.outcome records the verdict independently`);
+  }
+}
+
+// ── 3i. Pre-populating `fields` must not opt a parser out of the extractor ──
+{
+  // A McAfee Web Gateway line. The parser sets httpMethod / httpStatus /
+  // requestUrl of its own; the extractor independently finds the outcome. The
+  // old `result.fields == null` guard made pre-population all-or-nothing, so
+  // this record kept the parser's three keys and silently dropped the verdict.
+  const r: any = parseLogLine(
+    '[08/Jun/2026:12:00:00 +0000] 203.0.113.9 403 "GET http://evil.test/a HTTP/1.1" ' +
+    '"Malicious Sites" "High Risk" 4213 "text/html" "BadBot/1.0" "jdoe" "outcome=denied"');
+  const f = r?.fields ?? {};
+  ok(r?.parserUsed === "mcafee-web-gateway", `3i: the McAfee WG line routes to its parser (got ${r?.parserUsed})`);
+  ok(f.httpStatus === 403 && f.httpMethod === "GET",
+    "3i: the parser's own pre-populated keys survive — it still wins per key");
+  ok(f.outcome === "failure",
+    `3i: …AND the extractor's keys are merged in rather than discarded (outcome=${f.outcome})`);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) { console.log("\nFailures:\n  - " + fails.slice(0, 40).join("\n  - ")); process.exit(1); }
 process.exit(0);
