@@ -2541,6 +2541,49 @@ const covered = new Set<string>();
     `3j: a FAILED Microsoft 365 operation differs from one that succeeded (${spOk?.action} vs ${spBad?.action})`);
 }
 
+
+// ── 3k. The rule that fires when an endpoint product stops malware ─────────
+// Reads the SHIPPED rule's own predicates out of outOfBoxRules.ts, so this test
+// cannot drift from the rule it is about. Before this round the rule matched
+// NONE of the five biggest EDR products: its category list had been written
+// from an assumption about what the parsers emit that was never checked.
+{
+  const rulesSrc = fs.readFileSync(path.join(process.cwd(), "server/outOfBoxRules.ts"), "utf8");
+  const blk = rulesSrc.slice(rulesSrc.indexOf('name: "Endpoint Security Product Blocked Malware"'));
+  const catSrc = /field: "category", operator: "regex", value: "\(\?i\)([^"]+)"/.exec(blk)?.[1] ?? "";
+  const actSrc = /field: "action", operator: "regex", value: "\(\?i\)([^"]+)"/.exec(blk)?.[1] ?? "";
+  ok(!!catSrc && !!actSrc, "3k: the rule's own predicates are readable from source");
+  const CAT = new RegExp(catSrc, "i"), ACT = new RegExp(actSrc, "i");
+
+  const detections: Array<[string, any]> = [
+    ["CrowdStrike Falcon", { event_simpleName: "DetectionSummaryEvent", DetectName: "Credential Theft",
+      DetectDescription: "Process accessed LSASS", Severity: 5, ComputerName: "FIN-WS-014",
+      UserName: "jdoe", FileName: "procdump64.exe",
+      PatternDispositionDescription: "Prevention, process blocked.", aid: "9f2c11ee", cid: "7c1de4a0" }],
+    ["SentinelOne", { sentinelone: true, threatInfo: { threatName: "Trojan.GenericKD",
+      classification: "Malware", mitigationStatus: "mitigated", confidenceLevel: "malicious" },
+      agentRealtimeInfo: { agentComputerName: "FIN-WS-014" }, siteName: "HQ" }],
+    ["Microsoft Defender", { ThreatID: 2147735503, ThreatName: "Trojan:Win32/Wacatac.B!ml",
+      SeverityName: "Severe", ActionName: "Quarantine", DetectionSource: "Real-Time Protection",
+      ComputerName: "FIN-WS-014", ProcessName: "invoice.exe" }],
+    ["Sophos Central", { type: "Event::Endpoint::Threat::CleanedUp", name: "Mal/Generic-S",
+      endpoint_type: "computer", endpoint_id: "9f2c-11ee", customer_id: "c-4471",
+      severity: "high", location: "FIN-WS-014", threat: "Mal/Generic-S",
+      when: "2026-08-03T10:00:00Z" }],
+    ["Trellix ENS", { ThreatName: "GenericRXAA-FA!8C2E", ThreatType: "trojan",
+      ThreatActionTaken: "Cleaned", ThreatSeverity: "2", AnalyzerName: "Trellix Endpoint Security",
+      AnalyzerDetectionMethod: "On-Access Scan", TargetHostName: "FIN-WS-014",
+      SourceProcessName: "invoice.exe", TargetUserName: "jdoe" }],
+  ];
+  for (const [what, rec] of detections) {
+    const r: any = parseLogLine(JSON.stringify(rec));
+    const catOk = CAT.test(String(r?.category ?? ""));
+    const actOk = ACT.test(String(r?.action ?? ""));
+    ok(catOk && actOk,
+      `3k: ${what} — a blocked detection satisfies the rule (parser=${r?.parserUsed} category=${r?.category} action=${r?.action})`);
+  }
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) { console.log("\nFailures:\n  - " + fails.slice(0, 40).join("\n  - ")); process.exit(1); }
 process.exit(0);

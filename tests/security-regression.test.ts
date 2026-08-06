@@ -13466,6 +13466,51 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with an explicit opt-in for proceeding on a cached index, rather than doing it silently");
 }
 
+
+// ── 755. A rule written against an unchecked assumption fired for nothing ───
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  const rules = read("server/outOfBoxRules.ts");
+  // "Endpoint Security Product Blocked Malware" was written to read the
+  // platform's own normalization rather than a vendor allowlist — the right
+  // design — but its category list came from an assumption about what the
+  // parsers emit ("malware/ransomware/edr", said the comment) that was never
+  // checked against them. `endpoint` is what 63 parsers actually set, including
+  // CrowdStrike and Microsoft Defender, and it was absent; `ransomware` was
+  // present and no parser emits it. The rule matched none of the five biggest
+  // EDR products.
+  ok(/that assumption was never checked/.test(rules)
+     && /\^\(malware\|ransomware\|edr\|endpoint\|endpoint-security\|endpoint_protection\|antivirus\)\$/.test(rules),
+    "outOfBoxRules: the endpoint-malware rule lists the categories the parsers actually emit");
+  // The widening is broader than the rule's title; that trade-off is stated in
+  // the rule rather than left for a reader to discover.
+  ok(/TRADE-OFF, stated rather than hidden/.test(rules),
+    "…and says plainly that `endpoint` + a block verdict can also match a device-control block");
+
+  // Four verdicts that never reached the canonical buckets.
+  ok(/it is a SENTENCE \("Prevention, process killed\."\), not a verdict/.test(raw),
+    "crowdstrike: the sensor's disposition SENTENCE is folded to a verdict");
+  ok(/`mitigated` is SentinelOne's word for it/.test(raw)
+     && /mitigate\|mitigated/.test(lp),
+    "sentinelone: a mitigation reaches the quarantine bucket");
+  ok(/normalizeAction's anchored vocabulary does not recognise/.test(raw)
+     && /cleanedup\|cleaned\.up\|cleanup/.test(lp),
+    "sophos: `CleanedUp` from the Event:: token reaches the quarantine bucket");
+  ok(/Trellix ePO\/ENS emits PascalCase/.test(raw)
+     && /obj\.ThreatName/.test(lp) && /obj\.ThreatActionTaken/.test(lp),
+    "trellix: an ePO Endpoint Security detection is parsed instead of falling to generic JSON");
+
+  // Certificate-lifecycle vocabulary is not a CA's marker.
+  ok(/shared certificate-lifecycle vocabulary, not\s*\n?\s*\/\/ Sectigo's/.test(raw)
+     && /!obj\.sectigo && obj\.vendor !== "sectigo"/.test(lp),
+    "sectigo: an AppViewX record no longer mis-attributes the certificate authority");
+  const fx = read("tests/fixtures/parser-corpus/coverage_synth_gates.json");
+  ok(!/commonName\\":\\"v1\\",\\"daysToExpiry\\":\\"v1\\",\\"workflowName/.test(fx)
+     && /portal\.acme\.com/.test(fx),
+    "corpus: the Sectigo fixture named AppViewX's `workflowName`; it is now a real Sectigo order");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

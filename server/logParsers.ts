@@ -339,7 +339,10 @@ function normalizeAction(action: string | undefined | null): string | undefined 
   if (/^(allow|allowed|accept|accepted|permit|permitted|pass|passed|forward|forwarded|trust|trusted|ok|success|succeeded|built|build|open|opened|established|connect|connected|grant|granted|authorize|authorized|clean|safe|none|noaction|no.action|skip|skipped|exempt|exempted|whitelist|whitelisted)$/.test(a)) return "allow";
   if (/^(block|blocked|deny|denied|drop|dropped|reject|rejected|reset|reset-client|reset-server|reset-both|reset-both|discard|discarded|prevent|prevented|close|closed|kill|killed|abort|aborted|terminate|terminated|refuse|refused|teardown|blacklist|blacklisted|sinkhole|sinkhol)$/.test(a)) return "block";
   if (/^(alert|detected|detect|monitor|monitored|observe|observed|log|logged|scan|scanned|audit|audited|flag|flagged|mark|marked|inspect|inspected|warn|warned|threat-indicator|threat.indicator|indicator|ioc|suspicious|anomaly|anomalous)$/.test(a)) return "detect";
-  if (/^(quarantine|quarantined|isolate|isolated|sandbox|sandboxed|contain|contained|remediate|remediated|clean|cleaned)$/.test(a)) return "quarantine";
+  // `mitigated` is SentinelOne's word for it, and it was falling through
+  // unmapped — so the rule that fires on a canonical block/quarantine verdict
+  // could not see a SentinelOne mitigation at all.
+  if (/^(quarantine|quarantined|isolate|isolated|sandbox|sandboxed|contain|contained|remediate|remediated|mitigate|mitigated|clean|cleaned|cleanedup|cleaned.up|cleanup)$/.test(a)) return "quarantine";
   if (/^(fail|failed|failure|error|unauthorized|unauthenticated|invalid|invalid.credential|expire|expired|lockout|locked.out|locked|ban|banned|revoke|revoked)$/.test(a)) return "fail";
   if (/^(challenge|challenged|mfa|prompt|prompted|step.up|redirect|redirected|verify|verified|captcha|2fa|otp)$/.test(a)) return "challenge";
   return action;
@@ -4378,7 +4381,8 @@ function parseSentinelOne(obj: any): NormalizedLog | null {
     // Prefer the explicit verdict (firewallControl action / mitigationStatus),
     // then the threat classification (Malware / Ransomware / etc.) as the
     // canonical action pivot for detection rules.
-    action: obj.action ?? threat.mitigationStatus ?? threat.classification ?? (conf || undefined),
+    // Raw `mitigationStatus` never reached the canonical buckets — fold it.
+    action: normalizeAction(obj.action ?? threat.mitigationStatus ?? threat.classification ?? (conf || undefined)),
     iocs: extractHashIocs(JSON.stringify(obj)),
     rawLine: JSON.stringify(obj),
     parserUsed: "sentinelone",
@@ -6154,8 +6158,12 @@ function parseSophosCentral(obj: any): NormalizedLog | null {
     hostname: obj.location || obj.endpoint_id,
     // Explicit action when present (WebControlViolation), else the last
     // segment of the Event::Endpoint::Threat::CleanedUp type token.
-    action: obj.action
-      ?? (typeof obj.type === "string" ? obj.type.split("::").pop() : undefined),
+    // The last segment of `Event::Endpoint::Threat::CleanedUp` is "CleanedUp",
+    // which normalizeAction's anchored vocabulary does not recognise — so a
+    // Sophos cleanup never reached the canonical quarantine bucket and the rule
+    // that fires when an endpoint product stops malware could not see it.
+    action: normalizeAction(obj.action
+      ?? (typeof obj.type === "string" ? obj.type.split("::").pop() : undefined)),
     rawLine: JSON.stringify(obj), parserUsed: "sophos-central",
   };
 }
@@ -38484,20 +38492,27 @@ function parseSentinelOneJson(obj: any): NormalizedLog | null {
 //   { "event_id": "TRELLIX-5000", "threat_name": "Generic.Trojan", "device": "PC-001", "severity": "High", "rule": "DetectTrojan", "action": "Quarantined" }
 function parseTrellixJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
-  const eventId = obj.event_id ?? obj.eventId ?? "";
-  const threatName = obj.threat_name ?? obj.threatName ?? obj.name ?? "";
-  const device = obj.device ?? obj.hostname ?? "";
-  const severity = obj.severity ?? "";
-  const action = obj.action ?? obj.mitigation ?? "";
+  // Trellix ePO/ENS emits PascalCase — ThreatName, TargetHostName,
+  // ThreatSeverity, ThreatActionTaken, AnalyzerName — and only the lowerCamel
+  // API spellings were read, so a genuine Endpoint Security detection fell
+  // through to the generic JSON fallback and came out as category
+  // "application" with no action at all.
+  const eventId = obj.event_id ?? obj.eventId ?? obj.EventID ?? obj.AnalyzerName ?? "";
+  const threatName = obj.threat_name ?? obj.threatName ?? obj.ThreatName ?? obj.name ?? "";
+  const device = obj.device ?? obj.hostname ?? obj.TargetHostName ?? "";
+  const severity = obj.severity ?? obj.ThreatSeverity ?? "";
+  const action = obj.action ?? obj.mitigation ?? obj.ThreatActionTaken ?? "";
   const rule = obj.rule ?? obj.ruleName ?? "";
   if (!threatName || !eventId) return null;
-  if (!/^TRELLIX-/i.test(String(eventId)) && !/\b(?:McAfee|trellix|ePO|EPO_Agent)\b/i.test(String(obj.source ?? "") + String(rule))) return null;
+  if (!/^TRELLIX-/i.test(String(eventId))
+      && !/\b(?:McAfee|trellix|ePO|EPO_Agent)\b/i.test(String(obj.source ?? "") + String(rule) + String(obj.AnalyzerName ?? ""))) return null;
   const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "trellix",
     level: sevMap[String(severity).toLowerCase()] ?? "warn",
     category: "endpoint_protection",
+    action: normalizeAction(String(action)) || undefined,
     message: `Trellix: ${threatName}${severity ? ` severity=${severity}` : ""}${action ? ` action=${action}` : ""}${device ? ` device=${device}` : ""}`,
     hostname: device || undefined,
     rawLine: JSON.stringify(obj),
@@ -46125,6 +46140,14 @@ function parseSectigoJson(obj: any): NormalizedLog | null {
   // collides with device serial numbers (Jamf/MDM, asset inventories), so
   // {event, serialNumber} was mis-tagged as a Sectigo cert event.
   if (!cn && !obj.validTo && !obj.template) return null;
+  // …and `commonName` + `certId` is shared certificate-lifecycle vocabulary, not
+  // Sectigo's. An AppViewX record — a cert LIFECYCLE MANAGER, which orchestrates
+  // certificates across many CAs — was claimed as if Sectigo were the issuer,
+  // which mis-attributes the certificate authority itself. Require Sectigo's own
+  // marker or a Sectigo Certificate Manager field.
+  if (!obj.sectigo && obj.vendor !== "sectigo" && !obj.sectigo_ca && !obj.template
+      && !obj.orderNumber && !obj.sslId && !obj.certificateManager
+      && obj.issuer !== "Sectigo" && !/sectigo/i.test(String(obj.ca ?? obj.issuingCA ?? ""))) return null;
   const serial = obj.serialNumber ?? obj.serial ?? "";
   const validTo = obj.validTo ?? obj.expires ?? obj.expirationDate ?? "";
   const template = obj.template ?? obj.certificateType ?? "";
@@ -48734,7 +48757,19 @@ function parseCrowdStrikeLogscaleJson(obj: any): NormalizedLog | null {
     hostname: computer,
     // PatternDispositionDescription is the sensor's response verdict
     // ("Prevention, process killed.") on DetectionSummaryEvent records.
-    action: obj?.PatternDispositionDescription,
+    // …and it is a SENTENCE ("Prevention, process killed."), not a verdict, so
+    // it never matched normalizeAction's anchored vocabulary. The rule that
+    // fires when an endpoint product stops malware could not see a CrowdStrike
+    // prevention at all. Fold the phrase; keep the original in `fields`.
+    action: (() => {
+      const d = String(obj?.PatternDispositionDescription ?? "");
+      if (!d) return undefined;
+      if (/quarantin/i.test(d)) return "quarantine";
+      if (/kill|block|terminat|prevent|denied/i.test(d)) return "block";
+      if (/allowed to continue|detection/i.test(d)) return "detect";
+      return normalizeAction(d) ?? d;
+    })(),
+    fields: { dispositionDescription: String(obj?.PatternDispositionDescription ?? "") },
     rawLine: JSON.stringify(obj),
     iocs: extractHashIocs(JSON.stringify(obj)),
     parserUsed: "parseCrowdStrikeLogscaleJson",

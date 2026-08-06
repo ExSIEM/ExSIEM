@@ -1113,16 +1113,31 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     // "silently" is the problem: nobody notices the rule that stopped covering
     // a product.
     //
-    // This one reads the platform's OWN normalization instead: `category`
-    // (which the parsers set to malware/ransomware/edr) AND `action` (which
-    // normalizeAction folds to the canonical block/quarantine buckets). It
+    // This one reads the platform's OWN normalization instead: `category` AND
+    // `action` (which normalizeAction folds to the canonical block/quarantine
+    // buckets). It
     // fires when any security product reports that it stopped malware, whoever
     // makes it — including vendors added after this rule was written.
     name: "Endpoint Security Product Blocked Malware",
     description: "A security product reported that it blocked or quarantined malware, read from the normalized category and verdict rather than a vendor allowlist — so it covers EDR vendors the library has no specific rule for.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^(malware|ransomware|edr|endpoint-security)$" },
+      // The category list was written from an assumption about what the parsers
+      // emit — the comment above used to assert "malware/ransomware/edr" — and
+      // that assumption was never checked. `endpoint` is what 63 parsers
+      // actually set, including CrowdStrike and Microsoft Defender, and it was
+      // NOT in this list; `ransomware` was, and no parser emits it. So the rule
+      // that is supposed to fire whenever an endpoint product stops malware
+      // matched none of the five biggest EDR products.
+      //
+      // TRADE-OFF, stated rather than hidden: `endpoint` is broader than the
+      // rule's title. Paired with a block/quarantine verdict it will also match
+      // a device-control block (a USB refused), which is not malware. That is
+      // accepted deliberately — a rule that fires on some adjacent endpoint
+      // preventions is worth more than one that fires on nothing at all — and
+      // it is the reason the categories are listed explicitly here instead of
+      // being widened to every value a parser might emit.
+      { field: "category", operator: "regex", value: "(?i)^(malware|ransomware|edr|endpoint|endpoint-security|endpoint_protection|antivirus)$" },
       { field: "action", operator: "regex", value: "(?i)^(block|quarantine)" },
     ],
     ruleLogic: { threshold: 1 },
