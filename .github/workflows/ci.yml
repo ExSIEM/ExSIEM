@@ -641,6 +641,8 @@ jobs:
         run: npx tsx tests/brand-identity.test.ts
       - name: Shipped correlation-rule regexes are ReDoS-safe (every seeded rule under budget on a 4 KB adversarial input)
         run: npx tsx tests/redos-shipped-rules.test.ts
+      - name: Every shipped rule COMPILES (a pattern the shape gate rejects ships enabled and matches nothing — silently)
+        run: npx tsx tests/shipped-rules-compile.test.ts
       - name: Correlation regexes are execution-budgeted at compile time (catastrophic patterns rejected; zero vendor-rule regression)
         run: npx tsx tests/correlation-regex-execution-budget.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)

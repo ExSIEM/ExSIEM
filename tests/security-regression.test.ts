@@ -11098,6 +11098,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const oob = read("server/outOfBoxRules.ts");
   ok(/getResolvedRules\(\)/.test(oob) && /RESOLVED_RULES\.map\(r => \[r\.name/.test(oob) && /for \(const rule of RESOLVED_RULES\)/.test(oob),
     "outOfBoxRules: the seeder's refresh map AND insert loop must use RESOLVED_RULES, not raw OUT_OF_BOX_RULES");
+
+  // The generated names are DERIVED, and that has a consequence nobody declares.
+  // Whether a duplicate pair merges or is kept as "X (variant 2)" depends on
+  // whether their UNIONED regex passes the shape gate. Edit either pattern and
+  // that answer can flip — so "X (variant 2)" stops being generated while the row
+  // it created lives on in every seeded database. The refresh pass skips it (its
+  // name is not in the built-in map, so it reads as customer-authored) and it
+  // keeps obsolete logic forever. That is how a Tor rule was found sitting
+  // enabled with a regex the shape gate rejects, matching nothing.
+  //
+  // Pinned on BEHAVIOUR: the seeder must withdraw such rows, must recognise them
+  // by the generated-suffix shape with a base name that is still a built-in
+  // (so a customer's own "X (EU offices)" is never touched), and must respect the
+  // same untouched-since-creation guard the retirement map uses.
+  ok(/orphaned[- ]variant/i.test(oob),
+    "outOfBoxRules: the seeder must sweep variant rows the library no longer generates");
+  const sweep = oob.slice(oob.search(/── Orphaned generated-variant rows/));
+  ok(/builtinNames\.has\(row\.name\)/.test(sweep) && /builtinNames\.has\(m\[1\]\)/.test(sweep),
+    "orphan sweep: must require the base name to still be a built-in, so customer-named variants are never deleted");
+  ok(/updated - created > 2000/.test(sweep),
+    "orphan sweep: must leave customer-modified rows alone, like the retirement map does");
 }
 
 // ── 677. A rejected VPN credential must be attributable ─────────────────────
