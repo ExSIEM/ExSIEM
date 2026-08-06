@@ -219,6 +219,10 @@ jobs:
         run: npx tsx tests/ai-agent-identity-system.test.ts
       - name: API surface (alias table resolves to real handlers; canonical paths pinned so a checklist's 404 is self-diagnosing)
         run: npx tsx tests/api-surface.test.ts
+      - name: Agent runtime closure (the shipping manifest must equal the agent's real require() graph — a missing module means every installed agent exits with MODULE_NOT_FOUND)
+        run: npx tsx tests/agent-runtime-closure.test.ts
+      - name: Installer apt refresh (a failed package-index refresh never reads as "System up to date")
+        run: npx tsx tests/installer-apt-refresh.test.ts
       - name: AI agent identity against a REAL database (instance ids cannot be rebound, readers are tenant-scoped, a refused re-attestation does not extend the registration)
         run: npx tsx tests/ai-agent-identity-db.test.ts
       - name: Agent never reported (an agent enrolled and never started is as visible as one that stopped)

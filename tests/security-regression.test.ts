@@ -13432,6 +13432,40 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "office365: a FAILED operation in any workload differs from one that succeeded");
 }
 
+// ── 750. The agent shipping manifest is derived, not remembered ─────────────
+// RUNTIME_JS is the list of files every generated installer copies onto an
+// endpoint. It was hand-maintained and missing three modules that
+// exsiem-agent.js requires at TOP LEVEL, so every freshly installed agent —
+// Linux, macOS, Windows, Docker, Debian — exited with MODULE_NOT_FOUND before it
+// could register. CI stayed green throughout, because the installer test asserts
+// generated artifacts contain everything in RUNTIME_JS: an oracle that IS the
+// thing under test cannot fail in the direction that matters.
+{
+  const inst = read("server/agentInstaller.ts");
+  const closure = read("tests/agent-runtime-closure.test.ts");
+
+  for (const mod of ["exsiem-aiclient.js", "exsiem-multiline.js", "exsiem-otlp.js"]) {
+    ok(inst.includes(`"${mod}"`),
+      `installer: ${mod} is in RUNTIME_JS — it is required unconditionally by the agent entry point, and shipping without it produced an agent that could not start`);
+  }
+
+  // The manifest must be checked against the real dependency graph, rooted at the
+  // entry point. Seeding the walk from RUNTIME_JS would restore the tautology.
+  ok(/const stack = \[ENTRY\];/.test(closure) && /ENTRY = "exsiem-agent\.js"/.test(closure),
+    "closure test: the dependency walk is rooted at the agent entry point, not seeded from the manifest");
+  ok(/requiredNotShipped/.test(closure) && /shippedNotRequired/.test(closure),
+    "…and compares in BOTH directions, so a stale entry is caught as well as a missing one");
+
+  // install.sh: a failed index refresh must not read as success.
+  const sh = read("install.sh");
+  ok(/apt-get update -qq \|\| _urc=\$\?/.test(sh),
+    "install.sh: apt-get update's exit code is captured, not discarded with `|| true`");
+  ok(/_rc -eq 0 && \$_urc -eq 0/.test(sh),
+    "…and 'System up to date' requires BOTH the refresh and the upgrade to have succeeded");
+  ok(/ALLOW_STALE_INDEX/.test(sh) && /--allow-stale-package-index/.test(sh),
+    "…with an explicit opt-in for proceeding on a cached index, rather than doing it silently");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

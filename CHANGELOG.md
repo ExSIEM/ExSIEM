@@ -3,6 +3,25 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.828.0] - 2026-08-06
+
+Fixes the release-blocking packaging defect reported against 2.821.0 (F-001), the installer's false success signal (F-002), and the test gap that let both ship (F-003).
+
+### Fixed
+
+- **Every generated agent installer omitted three required modules, so no freshly installed agent could start** (`server/agentInstaller.ts`). `RUNTIME_JS` is the manifest each installer copies onto an endpoint. It listed 30 files; the agent's real dependency closure is 33. The missing `exsiem-aiclient.js`, `exsiem-multiline.js` and `exsiem-otlp.js` are required at **top level** by `exsiem-agent.js` (lines 49, 1291, 55), so Node resolves them before any of the agent's own error handling exists — the agent did not degrade, it exited with `Cannot find module './exsiem-aiclient'` and never registered. Linux, macOS, Windows, Docker and Debian artifacts were all affected. Verified end to end: with the old manifest the agent throws MODULE_NOT_FOUND at load; with the fix it reaches its own config validation, and the .deb payload now carries all 33 modules.
+- **A failed package-index refresh reported "System up to date"** (`install.sh`). The refresh's exit code was discarded, and success was judged on the upgrade alone — which exits 0 when there is nothing to upgrade against a stale or empty index. With every mirror lookup failing, the installer printed `[OK] System up to date` and then failed several steps later installing PostgreSQL, with the real cause long off-screen. The refresh is now checked on its own exit code and is fatal by default, because every later package install is otherwise a gamble on whatever index is on disk. `--allow-stale-package-index` is an explicit opt-in for operators with a known-good cached index, and even then the success banner is withheld: the run reports that it upgraded against a stale index.
+
+### Added
+
+- **`tests/agent-runtime-closure.test.ts`** (41 assertions). Parses `agent/exsiem-agent.js`, walks every local require/import transitively, and asserts the closure is **exactly** `RUNTIME_JS` — both directions, so a stale entry is caught as well as a missing one. The oracle is the source, not a list a human keeps in sync. Reverting the manifest fails it with four errors naming the three modules; the pre-existing agent-installer suite stays green at 91 passed, which is precisely the blindness being fixed.
+- **`tests/installer-apt-refresh.test.ts`** (10 assertions). Reproduces the reported scenario rather than grepping the script: a shimmed package manager on PATH makes the refresh exit non-zero and the upgrade exit zero, and the real `update_system()` is lifted out of `install.sh` and run against it. Asserts the success banner is absent, the install fails, the cause is named, the override is offered, and that the healthy path and the existing interrupted-upgrade (exit 143) behaviour are unchanged.
+- **Security-regression gate entry 750**, pinning the three modules by name, requiring the closure walk to stay rooted at the entry point rather than seeded from the manifest, and holding the install.sh refresh semantics.
+
+### Root cause worth recording
+
+`tests/agent-installer.test.ts` asserted that each generated artifact contains every entry in `RUNTIME_JS`. That is a self-consistency check — it compares the manifest against itself, so it is green by construction no matter how much the manifest omits. A test whose oracle is the thing under test cannot fail in the direction that matters. The new closure test derives the expected set from the code instead.
+
 ## [2.827.0] - 2026-08-06
 
 ### Fixed — 37 generic batch stubs made the vendor's real parser dead code
