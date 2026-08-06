@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.820.0] - 2026-08-06
+
+### The "Recent Alerts" dashboard widget showed descriptions instead of titles
+
+`RecentAlertsWidget` fetches `/api/offenses` and rendered each row's headline as `alert.name || alert.description || "Security Alert"`. But offenses have **no `name` column** — the field is `title` (confirmed in `shared/schema.ts`: the offenses table has `title` NOT NULL and no `name`). So `alert.name` was always `undefined` and every row fell back to the offense's **verbose description text** (truncated) instead of its concise title. Two offenses with the same description but different titles looked identical, and the list read as a wall of description sentences. The sibling recent-threats renderer in the same file already uses `t.title`, which made this an oversight rather than a design choice.
+
+The same wrong-field appeared in the widget's **MITRE-tactic heatmap**, which built its keyword-match text from `${category} ${description} ${o.name}` — again always-undefined — so every tactic keyword that lives in the title ("Brute Force", "Lateral Movement", …) was missed and the heatmap under-counted. Both now read `title`.
+
+Fixes: the alert headline prefers `alert.title`, and the tactic match reads `o.title`. Confirmed at the schema level that `title` is the real column and `name` does not exist on offenses.
+
+Gate invariant **#242** extended; gate **2335/0**; tsc clean; smoke **13728/0**.
+
 ## [2.819.0] - 2026-08-06
 
 ### Fixed — the category's shared words: `threatName`, `DeviceId`, `db_user`, `vendor`

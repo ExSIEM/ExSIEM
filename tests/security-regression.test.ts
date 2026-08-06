@@ -3368,6 +3368,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/refreshKey\]/.test(dwKey) &&
      /\blimit\b/.test(dwKey) && /\bseverity\b/.test(dwKey) && /\btimeRange\b/.test(dwKey),
     "DashboardWidget.tsx: the data query key must include configuration.limit/severity/timeRange (the fields the request URL uses), or an edited widget shows stale data");
+  // The Recent-Alerts widget and the MITRE-tactic heatmap both consume /api/offenses,
+  // whose items carry `title` (not `name`). Reading `.name` was always undefined —
+  // the alert headline fell back to the verbose description, and the tactic keyword
+  // match missed every keyword living in the title. Must read `title`.
+  ok(/alert\.title \|\| alert\.name \|\| alert\.description/.test(dw),
+    "DashboardWidget RecentAlertsWidget: headline prefers offense `title` (not the always-undefined `name`)");
+  ok(/\$\{o\.category \|\| ""\} \$\{o\.description \|\| ""\} \$\{o\.title \|\| ""\}/.test(dw),
+    "DashboardWidget MITRE tactic match: reads offense `title` (not `name`), so title keywords are counted");
 }
 
 // ── 243. detectUnusualCredentialUse must score against a per-HOUR distinct-IP baseline ─
