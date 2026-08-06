@@ -3,6 +3,76 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.829.0] - 2026-08-06
+
+### Fixed — the endpoint-malware rule matched none of the five biggest EDR products
+
+"Endpoint Security Product Blocked Malware" is designed correctly: it reads the
+platform's own normalized `category` and `action` rather than a vendor
+allowlist, so it covers EDR products the library has no specific rule for. Its
+category list, however, came from an assumption about what the parsers emit —
+its own comment asserted "malware/ransomware/edr" — that was never checked.
+
+- `endpoint` is what **63 parsers** set, including CrowdStrike and Microsoft Defender. It was not in the list.
+- `ransomware` was in the list. **No parser emits it.**
+
+Tested with realistic blocked-malware records, the rule fired for zero of five
+products. Four separate causes:
+
+| Vendor | Why it did not match |
+| --- | --- |
+| CrowdStrike Falcon | `PatternDispositionDescription` is a **sentence** — "Prevention, process killed." — passed into `action` raw, so `normalizeAction`'s anchored vocabulary never matched it |
+| SentinelOne | says `mitigated`, which `normalizeAction` did not know — and the parser never called `normalizeAction` at all |
+| Sophos Central | action is the last segment of `Event::Endpoint::Threat::CleanedUp` → "CleanedUp", also unknown and also unfolded |
+| Trellix ENS | ePO emits **PascalCase** (`ThreatName`, `ThreatActionTaken`, `AnalyzerName`); only lowerCamel spellings were read, so the record fell to the generic JSON fallback as `category: "application"` with no action |
+| Microsoft Defender | correct `action`, but `category: "endpoint"` was excluded by the rule |
+
+All five now satisfy the rule.
+
+### The category widening is broader than the rule's title — stated, not hidden
+
+`endpoint` paired with a block verdict will also match a **device-control block**
+(a USB refused), which is not malware. That is accepted deliberately: a rule that
+fires on some adjacent endpoint preventions is worth more than one that fires on
+nothing at all. The trade-off is written into the rule, which is also why the
+categories are listed explicitly rather than widened to everything a parser might
+emit.
+
+### Fixed — certificate-lifecycle vocabulary is not a CA's marker
+
+`parseSectigoJson` accepted `commonName` + `certId`. Both are shared across the
+certificate lifecycle, so it claimed an **AppViewX** record — a lifecycle manager
+that orchestrates certificates across many CAs — and reported Sectigo as the
+issuer. Mis-attributing the certificate authority is worse than not parsing the
+record: it makes the CA inventory wrong.
+
+Its corpus fixture was the **eighth** guard-derived fixture found in this audit,
+and it named AppViewX's own `workflowName` field:
+
+```json
+{"commonName":"v1","daysToExpiry":"v1","workflowName":"v1"}
+```
+
+Replaced with a real Sectigo Certificate Manager order carrying an `sslId`,
+`orderNumber`, `template` and issuer.
+
+### Added — behavioural block 3k
+
+Block 3k reads the **shipped rule's own predicates** out of `outOfBoxRules.ts`
+and asserts all five vendors' records satisfy them, so the test cannot drift from
+the rule it is about. Narrowing the rule's category list back fails it three
+times by name. Invariant 755 pins the rule, the stated trade-off, all four verdict
+fixes, the Sectigo gate and the replaced fixture.
+
+### Not changed — the `category` field is deliberately polymorphic
+
+Worth recording, since it was investigated and rejected as a defect: 2,078 of
+3,436 `category` literals are `"security"`. That looked like a field carrying no
+information, but `category` is dual-purpose by design here — some parsers set a
+controlled taxonomy value and others pass the vendor's own classification
+through, and rules key on both (`AuditLogs` from Azure, for instance). No
+normalisation was attempted, and the fix stayed scoped to the verified defect.
+
 ## [2.828.0] - 2026-08-06
 
 Fixes the release-blocking packaging defect reported against 2.821.0 (F-001), the installer's false success signal (F-002), and the test gap that let both ship (F-003).
