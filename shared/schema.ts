@@ -4128,6 +4128,80 @@ export type InsertEntitySighting = z.infer<typeof insertEntitySightingSchema>;
 export type EntityProfilingConfig = typeof entityProfilingConfigs.$inferSelect;
 export type InsertEntityProfilingConfig = z.infer<typeof insertEntityProfilingConfigSchema>;
 
+// ── Agent Identity Service (AIS) ──────────────────────────────────────────────
+// The registry behind zero-trust identity for AI agents. Each row is one running
+// agent INSTANCE that registered a public key. ExSIEM plays the Agent Identity
+// Service: it holds public keys, issues short-lived attestations signed with its
+// own derived key, verifies request signatures against the registered key, and
+// can revoke an instance (or a whole type) with instant effect.
+//
+// The private key never lives here — the agent holds it. That asymmetry is the
+// whole point: a request signature ExSIEM can verify but could never have forged,
+// because it never held the key that produced it. (ExSIEM's OWN in-process
+// investigator is signed with an HMAC instead — see server/aiAgentIdentity.ts,
+// which is honest that HMAC cannot attest a runtime sharing its address space.)
+export const agentIdentities = pgTable("agent_identities", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+
+  // Agent Type Identity — model family + version + fine-tune/config hash.
+  agentType: text("agent_type").notNull(),          // e.g. "claude-4-agent-v2.3-tooluse"
+  agentConfigHash: text("agent_config_hash"),       // hash of the fine-tune / config, when known
+
+  // Instance Identity — unique per running instance; the public half of a key
+  // pair the agent generated at spawn. `public_key` is Ed25519 SPKI, base64.
+  instanceId: varchar("instance_id").notNull(),
+  publicKey: text("public_key").notNull(),
+
+  // Principal / Owner — who is accountable for this instance.
+  ownerUserId: varchar("owner_user_id"),
+  ownerPrincipal: text("owner_principal"),          // human, org, or higher-level system
+
+  // Authorization context — the capabilities granted, least-privilege, and the
+  // hash that binds them. An attestation token is only valid while its embedded
+  // policy hash still matches this row.
+  allowedCapabilities: jsonb("allowed_capabilities").notNull(),  // string[]
+  policyHash: text("policy_hash").notNull(),
+
+  // Session / Task context — the current goal the instance operates under.
+  sessionContext: text("session_context"),
+
+  // Lifecycle. Tokens are short-lived; the identity has a longer expiry and can
+  // be revoked before it. Revocation is the containment channel.
+  status: text("status", { enum: ["active", "revoked", "expired"] }).default("active").notNull(),
+  issuedAt: timestamp("issued_at").defaultNow().notNull(),
+  expiresAt: timestamp("expires_at").notNull(),
+  lastAttestedAt: timestamp("last_attested_at"),
+  revokedAt: timestamp("revoked_at"),
+  revokedReason: text("revoked_reason"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => [
+  index("idx_agent_identities_tenant").on(table.tenantId),
+  index("idx_agent_identities_status").on(table.tenantId, table.status),
+  index("idx_agent_identities_type").on(table.tenantId, table.agentType),
+  uniqueIndex("idx_agent_identities_instance_uniq").on(table.tenantId, table.instanceId),
+]);
+
+// Type-level revocation. When a whole agent type is found compromised (bad
+// build, poisoned fine-tune), every instance of it must fail verification at
+// once, without enumerating instances. Checked alongside the per-instance status.
+export const agentTypeRevocations = pgTable("agent_type_revocations", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  agentType: text("agent_type").notNull(),
+  reason: text("reason"),
+  revokedBy: varchar("revoked_by"),
+  revokedAt: timestamp("revoked_at").defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("idx_agent_type_revocations_uniq").on(table.tenantId, table.agentType),
+]);
+
+export const insertAgentIdentitySchema = createInsertSchema(agentIdentities).omit({ id: true, createdAt: true });
+export const insertAgentTypeRevocationSchema = createInsertSchema(agentTypeRevocations).omit({ id: true, revokedAt: true });
+export type AgentIdentity = typeof agentIdentities.$inferSelect;
+export type InsertAgentIdentity = z.infer<typeof insertAgentIdentitySchema>;
+export type AgentTypeRevocation = typeof agentTypeRevocations.$inferSelect;
+
 // ── System settings (key-value store for server-side config) ──────────────────
 export const systemSettings = pgTable("system_settings", {
   key: varchar("key", { length: 255 }).primaryKey(),

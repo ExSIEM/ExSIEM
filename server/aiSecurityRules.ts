@@ -560,12 +560,184 @@ const CONTENT_DLP_RULES: AiRule[] = [
   },
 ];
 
+// ═══════════════════════════════════════════════════════════════════════════
+//  6. AGENT IDENTITY — the Agent Identity Service's own decisions
+//
+//  Every register / attest / verify / revoke / override that passes through
+//  server/agentIdentityService.ts is emitted as an ai-platform event, which
+//  makes the identity layer itself a detection surface. That is the point:
+//  an agent being DENIED is not a quiet operational non-event, it is the
+//  single most direct evidence that something is trying to act outside its
+//  authority — whether that is a compromised agent, a stolen key, a stale
+//  token, or a revoked instance that did not stop.
+//
+//  These rules are high-precision by construction and worth contrasting with
+//  the behavioural ones above. A prompt-injection detector is inferential:
+//  it looks at what an agent did and reasons about whether that was normal.
+//  These are not. `signature does not verify` is a cryptographic fact, and so
+//  is `already been used`. There is no benign interpretation to weigh, which
+//  is why they carry the severities they do with no threshold to soften them.
+//
+//  The one place judgement enters is CLOCK SKEW: an agent whose host clock has
+//  drifted produces timestamp denials that look like tampering to a human but
+//  are not. The service distinguishes them in the reason text, so the skew case
+//  is deliberately NOT folded into the signature-failure rule.
+// ═══════════════════════════════════════════════════════════════════════════
+
+const AGENT_IDENTITY_RULES: AiRule[] = [
+  {
+    name: "Revoked AI Agent Continued to Act",
+    description:
+      "An agent instance (or an entire agent type) was revoked, and a request arrived from it anyway. Revocation is the containment control for an agent that has been compromised or has gone wrong, so an attempt AFTER revocation is the clearest possible signal that containment is not holding: either the agent is not honouring the kill signal, or someone else is holding its key. The request was denied — this alert is about the attempt, which is the thing worth investigating.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)\\[AIS\\] decision=deny" },
+      { field: "message", operator: "regex", value: "(?i)reason=\"(?:instance|agent type) revoked" },
+    ],
+    ruleLogic: { type: "ai_agent_identity", sigmaId: "exsiem-ai-0060", atlasTechniqueId: "AML.T0053", owaspLlmId: "LLM06" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "AI Agent Identity",
+    alertTitle: "Revoked AI agent attempted an action",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1078"],
+  },
+  {
+    name: "AI Agent Request Signature Failed to Verify",
+    description:
+      "A request claimed an agent identity but its Ed25519 signature did not verify against that instance's registered public key. ExSIEM has never held the private key, so this is not a configuration mismatch it could have caused — it is a caller that cannot prove possession of the key it is claiming. The ordinary causes are impersonation and a key that was rotated on one side only; both need a person to look. Clock drift produces a DIFFERENT denial and is deliberately not matched here.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)\\[AIS\\] decision=deny" },
+      { field: "message", operator: "regex", value: "(?i)signature does not verify against the registered key" },
+    ],
+    ruleLogic: { type: "ai_agent_identity", sigmaId: "exsiem-ai-0061", atlasTechniqueId: "AML.T0053", owaspLlmId: "LLM06" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "AI Agent Identity",
+    alertTitle: "AI agent request signature did not verify",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1550"],
+  },
+  {
+    name: "AI Agent Request Signature Replayed",
+    description:
+      "A signature that had already been spent was presented a second time inside its validity window. A legitimate agent signs each request with a fresh timestamp and therefore never produces a duplicate, so a replay means someone captured a signed request and re-sent it. Note the honest limit carried by the control itself: replay suppression is per-worker, so this rule catches replays that land on the same worker as the original — it is evidence of replay, not a proof that none got through.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)\\[AIS\\] decision=deny" },
+      { field: "message", operator: "regex", value: "(?i)signature has already been used" },
+    ],
+    ruleLogic: { type: "ai_agent_identity", sigmaId: "exsiem-ai-0062", atlasTechniqueId: "AML.T0053", owaspLlmId: "LLM06" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "AI Agent Identity",
+    alertTitle: "AI agent request signature replayed",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1550"],
+  },
+  {
+    name: "AI Agent Presented an Attestation That No Longer Matches Its Grant",
+    description:
+      "The policy hash inside the presented attestation does not equal the hash of the instance's current capability grant. Two things produce this and both matter: a token minted before the grant changed (stale, and the agent is operating on an out-of-date belief about what it may do), or an attestation whose capability set was altered after issue. The service cannot tell these apart from the token alone, so it denies and reports rather than guessing which one it is looking at.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)\\[AIS\\] decision=deny" },
+      { field: "message", operator: "regex", value: "(?i)policy hash does not match" },
+    ],
+    ruleLogic: { type: "ai_agent_identity", sigmaId: "exsiem-ai-0063", atlasTechniqueId: "AML.T0018", owaspLlmId: "LLM06" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "AI Agent Identity",
+    alertTitle: "AI agent attestation does not match its current grant",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1548"],
+  },
+  {
+    name: "AI Agent Repeatedly Reached for Capabilities It Was Not Granted",
+    description:
+      "An authentically-signed agent kept attempting actions outside its capability set. A single occurrence is ordinary — an agent explores, and a correctly-scoped denial is the system working — so this fires only on repetition, which is the shape of an agent probing its boundaries rather than encountering one. Grouped by owning principal, because the answerable question is whose agent is doing this.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)\\[AIS\\] decision=deny" },
+      { field: "message", operator: "regex", value: "(?i)was not granted to this instance" },
+    ],
+    ruleLogic: { type: "ai_agent_identity", sigmaId: "exsiem-ai-0064", atlasTechniqueId: "AML.T0053", owaspLlmId: "LLM06", threshold: 5, groupBy: "user" },
+    ruleType: "threshold",
+    timeWindowMinutes: 15,
+    outputSeverity: "medium",
+    outputCategory: "AI Agent Identity",
+    alertTitle: "AI agent repeatedly attempted ungranted capabilities",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1548"],
+  },
+  {
+    name: "AI Agent Type Revoked",
+    description:
+      "An entire agent type was revoked, stopping every instance of it at once — including instances nobody has enumerated. This is the largest containment action the identity layer offers and is almost always taken in response to something serious (a compromised model version, a poisoned tool configuration). It is surfaced as an alert not because it is suspicious but because it must never happen without the SOC seeing it, and because the record of who did it and why belongs in the same timeline as whatever prompted it.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)\\[AIS\\] decision=revoke" },
+      { field: "message", operator: "regex", value: "(?i)action=revoke_type" },
+    ],
+    ruleLogic: { type: "ai_agent_identity", sigmaId: "exsiem-ai-0065", atlasTechniqueId: "AML.T0053", owaspLlmId: "LLM06" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "AI Agent Identity",
+    alertTitle: "An entire AI agent type was revoked",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1489"],
+  },
+  {
+    name: "AI Agent Peer Verification Refused",
+    description:
+      "One agent challenged another to prove its identity and the proof failed. Agent-to-agent messaging is the channel through which a compromised agent reaches its peers, and an agent that cannot answer a challenge is either not who it claims or is presenting a stale credential. Worth an alert on the first occurrence: unlike a capability denial, there is no exploratory reason for an agent to fail a challenge it should be able to answer.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)\\[AIS\\] decision=deny" },
+      { field: "message", operator: "regex", value: "(?i)peer verification refused" },
+    ],
+    ruleLogic: { type: "ai_agent_identity", sigmaId: "exsiem-ai-0066", atlasTechniqueId: "AML.T0053", owaspLlmId: "LLM06" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "AI Agent Identity",
+    alertTitle: "AI agent failed a peer identity challenge",
+    mitreTactics: ["TA0008"],
+    mitreTechniqueIds: ["T1550"],
+  },
+  {
+    name: "Human Approved a Consequential AI Agent Action",
+    description:
+      "A person authorised an action the policy had escalated. This is the system working as designed and is NOT a suspicious event — it is here because an override is the one path by which an agent does something its standing grant does not permit, and that path must be reviewable. The record names the approving human and carries their justification, so the question 'who let the agent do that' always has an answer.",
+    conditions: [
+      { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
+      { field: "message", operator: "regex", value: "(?i)\\[AIS\\] decision=override" },
+      { field: "message", operator: "regex", value: "(?i)human APPROVED by " },
+    ],
+    ruleLogic: { type: "ai_agent_identity", sigmaId: "exsiem-ai-0067", atlasTechniqueId: "AML.T0053", owaspLlmId: "LLM06" },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "AI Agent Identity",
+    alertTitle: "Human approved a consequential AI agent action",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1548"],
+  },
+];
+
 export const ALL_AI_SECURITY_RULES: AiRule[] = [
   ...AGENT_AUTHORITY_RULES,
   ...MODEL_ABUSE_RULES,
   ...AI_CONTROL_PLANE_RULES,
   ...PROMPT_CONTENT_RULES,
   ...CONTENT_DLP_RULES,
+  ...AGENT_IDENTITY_RULES,
 ];
 
 /**

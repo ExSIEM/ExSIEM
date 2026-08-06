@@ -434,9 +434,40 @@ export function isSafeRegex(pattern: string): boolean {
   // `[a-z]+[a-z]+`) — positive-shorthand/class runs the broad-degree counter
   // skips but which still backtrack polynomially with no separating literal.
   if (hasAdjacentOverlapQuantifiers(pattern)) return false;
-  const quantifierCount = (pattern.match(/[+*?]/g) || []).length;
-  if (quantifierCount > 10) return false;
+  if (quantifierCount(pattern) > 10) return false;
   return true;
+}
+
+/**
+ * Count the QUANTIFIERS in a pattern.
+ *
+ * The subtlety this exists for: `?` is overloaded in regex syntax. It is a
+ * quantifier in `a?`, but it is also the second character of every group
+ * modifier — `(?:`, `(?=`, `(?!`, `(?<=`, `(?<!`, `(?<name>`, and the `(?i)`
+ * inline-flag convention these rules use. A naive `[+*?]` count therefore scores
+ * a pattern by how many NON-CAPTURING GROUPS it has, which has nothing to do
+ * with backtracking.
+ *
+ * That was not theoretical. The shipped rule "Prompt Injection Pattern in
+ * Captured Prompt Text" has three real quantifiers and ten group modifiers; the
+ * naive count scored it 13 and the strict gate rejected it. The effect was a
+ * split brain — the ingest path (shape gate only) would have run the rule, while
+ * the authoring API returned 400 on it and the rule-test endpoint reported it
+ * matching nothing. A rule that behaves differently in test and in production is
+ * worse than one that is simply refused.
+ *
+ * Stripping group syntax before counting narrows the check to what it claims to
+ * measure. It does not weaken ReDoS protection: nested quantifiers, the broad
+ * unbounded-quantifier degree, adjacent overlapping quantifiers and the
+ * catastrophic-shape patterns are all still enforced above, and a pattern with
+ * more than ten GENUINE quantifiers is still rejected.
+ */
+function quantifierCount(pattern: string): number {
+  const withoutGroupSyntax = pattern.replace(
+    /\(\?(?:<[=!]|<[A-Za-z_][A-Za-z0-9_]*>|[:=!>]|[A-Za-z]*\))/g,
+    "(",
+  );
+  return (withoutGroupSyntax.match(/[+*?]/g) || []).length;
 }
 
 function safeRegex(pattern: string, context: string): RegExp {

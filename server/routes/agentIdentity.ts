@@ -1,0 +1,357 @@
+/**
+ * Agent Identity Service — HTTP surface.
+ *
+ * This is the "Request Interceptor / Gateway" of the design: the point every
+ * agent action passes through so that identity, attestation and policy are
+ * checked before the action happens rather than reconstructed afterwards.
+ *
+ * TWO AUTHENTICATION MODELS, ON PURPOSE. The split is the whole design, so it is
+ * worth stating plainly rather than leaving it to be inferred from middleware:
+ *
+ *   HUMAN-AUTHENTICATED (session + RBAC + tenant isolation)
+ *     register, revoke, override, status, list, pubkey
+ *     These are the acts of AUTHORITY. A human (or a human's automation, holding
+ *     a human's credentials) decides that an agent exists, what it may do, and
+ *     when it stops existing. An agent must never be able to grant itself
+ *     capabilities, un-revoke itself, or approve its own escalation — so those
+ *     routes are simply not reachable with an agent's credentials, which is a
+ *     structural guarantee rather than a check that could be forgotten.
+ *
+ *   SIGNATURE-AUTHENTICATED (Ed25519 proof of key possession, no session)
+ *     attest, verify, verify-peer
+ *     These are the acts of USE, and they are called by agents that live outside
+ *     ExSIEM's session world — a different process, host, or organisation's
+ *     runtime. Requiring a browser session here would defeat the point. The
+ *     signature IS the authentication: the caller proves possession of a private
+ *     key ExSIEM has never held, over a canonical payload that binds the
+ *     instance, the action, the parameters and a timestamp. An unauthenticated
+ *     caller cannot produce one, and a captured one is bounded by the skew
+ *     window and single-use replay suppression.
+ *
+ * The signature-authenticated routes are rate-limited independently. They are
+ * high-frequency by design (an attestation every few minutes per agent, a verify
+ * per action) so the standard API limiter would starve them, but they are also
+ * the only unauthenticated-by-session surface here and must not become a free
+ * signature-checking oracle.
+ */
+
+import { Router, Request, Response } from "express";
+import { isAuthenticated } from "../auth";
+import { requireAdmin, requireAnalyst } from "../rbac";
+import { enforceTenantIsolation, configTenantId, createRateLimiter } from "../security";
+import { createChildLogger } from "../logger";
+import {
+  registerAgent,
+  issueAttestation,
+  verifyRequest,
+  verifyPeer,
+  revokeInstance,
+  revokeType,
+  recordHumanOverride,
+  getIdentityStatus,
+  aisPublicKeyBase64,
+  KNOWN_CAPABILITIES,
+  ATTESTATION_TTL_SECS,
+  IDENTITY_TTL_SECS,
+  REQUEST_SKEW_SECS,
+} from "../agentIdentityService";
+import { db } from "../db";
+import { agentIdentities } from "@shared/schema";
+import { and, desc, eq } from "drizzle-orm";
+
+const log = createChildLogger("ais-routes");
+const router = Router();
+
+// Sized for agent traffic, not browser traffic: an agent re-attests every few
+// minutes and verifies once per action. Still a cap — this is the only route
+// group reachable without a session, so it must not be an unbounded oracle.
+const agentLimiter = createRateLimiter(
+  60 * 1000,
+  600,
+  "Too many agent identity requests — slow down or re-use your attestation until it expires",
+);
+
+/** Body-shape guard. Returns the missing field name, or null. */
+function missing(body: any, fields: string[]): string | null {
+  for (const f of fields) {
+    const v = body?.[f];
+    if (v === undefined || v === null || v === "") return f;
+  }
+  return null;
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+//  HUMAN-AUTHENTICATED — acts of authority
+// ══════════════════════════════════════════════════════════════════════════════
+
+/**
+ * Register an agent instance. Called by the spawner (which holds a human's
+ * credentials), not by the agent — the agent supplies its freshly generated
+ * public key and the spawner vouches for it.
+ *
+ * The owner is taken from the SESSION, never from the body. An agent's owner is
+ * the accountability link back to a human; letting the request name its own
+ * owner would let a spawner attribute an agent to someone else.
+ */
+router.post("/register", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const miss = missing(req.body, ["agentType", "publicKeyBase64"]);
+    if (miss) return res.status(400).json({ error: `${miss} is required` });
+
+    const user: any = (req as any).user;
+    const result = await registerAgent({
+      tenantId: configTenantId(req)!,
+      agentType: String(req.body.agentType),
+      agentConfigHash: req.body.agentConfigHash ? String(req.body.agentConfigHash) : undefined,
+      publicKeyBase64: String(req.body.publicKeyBase64),
+      ownerUserId: user?.id ?? user?.claims?.sub,
+      ownerPrincipal: user?.email ?? user?.claims?.email ?? user?.username,
+      requestedCapabilities: Array.isArray(req.body.requestedCapabilities) ? req.body.requestedCapabilities : [],
+      sessionContext: req.body.sessionContext ? String(req.body.sessionContext).slice(0, 500) : undefined,
+      identityTtlSecs: Number.isFinite(Number(req.body.identityTtlSecs)) ? Number(req.body.identityTtlSecs) : undefined,
+    });
+    if (!result.ok) return res.status(400).json(result);
+    return res.status(201).json({
+      ...result,
+      attestationTtlSecs: ATTESTATION_TTL_SECS,
+      requestSkewSecs: REQUEST_SKEW_SECS,
+      // Told explicitly so the agent does not have to discover its own limits by
+      // being denied. A refused capability is already returned with its reason.
+      note: "Re-attest before the token expires. Sign every request over the canonical form: instanceId|action|sha256(params)|timestampMs",
+    });
+  } catch (e: any) {
+    log.error("AIS register failed", { error: e?.message });
+    return res.status(500).json({ error: "registration failed" });
+  }
+});
+
+/** Revoke one instance. Instant: the next verify for that instance denies. */
+router.post("/revoke", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const miss = missing(req.body, ["instanceId", "reason"]);
+    if (miss) return res.status(400).json({ error: `${miss} is required` });
+    const user: any = (req as any).user;
+    const r = await revokeInstance(
+      configTenantId(req)!, String(req.body.instanceId), String(req.body.reason).slice(0, 500),
+      user?.email ?? user?.username ?? user?.id,
+    );
+    return res.status(r.ok ? 200 : 404).json(r);
+  } catch (e: any) {
+    log.error("AIS revoke failed", { error: e?.message });
+    return res.status(500).json({ error: "revocation failed" });
+  }
+});
+
+/**
+ * Revoke an entire agent TYPE. This is the containment action for "this model
+ * version / tool configuration is compromised" — it stops every instance of that
+ * type at once, including instances that have not been enumerated. Admin-only,
+ * because the blast radius is every agent of that type in the tenant.
+ */
+router.post("/revoke-type", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const miss = missing(req.body, ["agentType", "reason"]);
+    if (miss) return res.status(400).json({ error: `${miss} is required` });
+    const user: any = (req as any).user;
+    const r = await revokeType(
+      configTenantId(req)!, String(req.body.agentType), String(req.body.reason).slice(0, 500),
+      user?.email ?? user?.username ?? user?.id,
+    );
+    return res.json(r);
+  } catch (e: any) {
+    log.error("AIS revoke-type failed", { error: e?.message });
+    return res.status(500).json({ error: "type revocation failed" });
+  }
+});
+
+/**
+ * Record a human's decision on an escalated or denied action.
+ *
+ * Note what this route does NOT do: it does not grant the capability, and it
+ * does not return a token the agent can spend. It writes an attributed audit
+ * record. The calling gateway is what proceeds (or does not) — the AIS's job is
+ * to make sure that "a human said yes" is never an unattributed claim.
+ */
+router.post("/override", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const miss = missing(req.body, ["instanceId", "action", "justification"]);
+    if (miss) return res.status(400).json({ error: `${miss} is required` });
+    const user: any = (req as any).user;
+    const principal = user?.email ?? user?.claims?.email ?? user?.username ?? user?.id;
+    if (!principal) return res.status(400).json({ error: "session does not identify a principal to attribute the override to" });
+    const r = await recordHumanOverride({
+      tenantId: configTenantId(req)!,
+      instanceId: String(req.body.instanceId),
+      action: String(req.body.action),
+      approve: req.body.approve !== false,
+      actorUserId: user?.id ?? user?.claims?.sub,
+      actorPrincipal: String(principal),
+      justification: String(req.body.justification),
+    });
+    return res.status(r.ok ? 200 : 400).json(r);
+  } catch (e: any) {
+    log.error("AIS override failed", { error: e?.message });
+    return res.status(500).json({ error: "override failed" });
+  }
+});
+
+/** One instance's current state, including WHY it is not live when it is not. */
+router.get("/status/:instanceId", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const s = await getIdentityStatus(configTenantId(req)!, String(req.params.instanceId));
+    if (!s) return res.status(404).json({ error: "unknown instance" });
+    return res.json(s);
+  } catch (e: any) {
+    log.error("AIS status failed", { error: e?.message });
+    return res.status(500).json({ error: "status lookup failed" });
+  }
+});
+
+/** Registered instances for the tenant. Public keys are returned — they are public. */
+router.get("/identities", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = configTenantId(req)!;
+    const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
+    const wheres = [eq(agentIdentities.tenantId, tenantId)];
+    if (req.query.status) {
+      // Validated rather than passed through: an unrecognised status would
+      // silently return an empty list, which reads as "no such agents" when it
+      // actually means "you asked a question I don't understand".
+      const s = String(req.query.status);
+      if (s !== "active" && s !== "revoked" && s !== "expired") {
+        return res.status(400).json({ error: "status must be one of: active, revoked, expired" });
+      }
+      wheres.push(eq(agentIdentities.status, s));
+    }
+    if (req.query.agentType) wheres.push(eq(agentIdentities.agentType, String(req.query.agentType)));
+    const rows = await db.select().from(agentIdentities)
+      .where(and(...wheres)).orderBy(desc(agentIdentities.issuedAt)).limit(limit);
+    return res.json({ identities: rows, count: rows.length, limit });
+  } catch (e: any) {
+    log.error("AIS identities list failed", { error: e?.message });
+    return res.status(500).json({ error: "list failed" });
+  }
+});
+
+/**
+ * The AIS public key and the parameters of the protocol.
+ *
+ * The key is genuinely public — its whole purpose is to let a third party verify
+ * an ExSIEM-issued attestation WITHOUT asking ExSIEM, so that a gateway can
+ * check a token offline. It still sits behind authentication because every other
+ * route in this deployment does, and an anonymous endpoint that identifies the
+ * server's signing key is a needless fingerprinting surface.
+ */
+router.get("/pubkey", isAuthenticated, async (_req: Request, res: Response) => {
+  try {
+    return res.json({
+      algorithm: "Ed25519",
+      format: "spki-der-base64",
+      publicKey: aisPublicKeyBase64(),
+      issuer: "exsiem-ais",
+      attestationTtlSecs: ATTESTATION_TTL_SECS,
+      identityTtlSecsDefault: IDENTITY_TTL_SECS,
+      requestSkewSecs: REQUEST_SKEW_SECS,
+      capabilities: KNOWN_CAPABILITIES,
+    });
+  } catch (e: any) {
+    // The AIS key derives from the server secret; if that is unset this is the
+    // one place it surfaces as a clear message rather than a mysterious 500 at
+    // attestation time.
+    return res.status(503).json({ error: e?.message ?? "AIS signing key unavailable" });
+  }
+});
+
+// ══════════════════════════════════════════════════════════════════════════════
+//  SIGNATURE-AUTHENTICATED — acts of use, called by the agent itself
+// ══════════════════════════════════════════════════════════════════════════════
+
+/**
+ * Exchange proof of key possession for a short-lived attestation.
+ *
+ * The agent signs `instanceId|attest|sha256({})|timestampMs`. This is required
+ * rather than optional: an instanceId is not a secret — it is returned at
+ * registration and printed in every audit line — so without a signature anyone
+ * who could read a log could mint tokens for that instance.
+ */
+router.post("/attest", agentLimiter, async (req: Request, res: Response) => {
+  try {
+    const miss = missing(req.body, ["tenantId", "instanceId", "timestamp", "signatureBase64"]);
+    if (miss) return res.status(400).json({ error: `${miss} is required` });
+    const r = await issueAttestation(
+      String(req.body.tenantId), String(req.body.instanceId), new Date(),
+      { timestamp: Number(req.body.timestamp), signatureBase64: String(req.body.signatureBase64) },
+    );
+    // 403 not 404: distinguishing "unknown" from "revoked" to an unauthenticated
+    // caller would let one enumerate valid instance ids. The AUDIT record carries
+    // the real reason; the wire response does not.
+    if (!r.ok) return res.status(403).json({ ok: false, error: r.error });
+    return res.json(r);
+  } catch (e: any) {
+    log.error("AIS attest failed", { error: e?.message });
+    return res.status(500).json({ error: "attestation failed" });
+  }
+});
+
+/**
+ * The per-action check. Returns allow / deny / escalate with a reason.
+ *
+ * The response is deliberately a VERDICT, not an action: the AIS does not
+ * perform the agent's work, it says whether the caller should. A gateway that
+ * ignores an `escalate` has made its own choice, and the audit record shows what
+ * the AIS said.
+ */
+router.post("/verify", agentLimiter, async (req: Request, res: Response) => {
+  try {
+    const miss = missing(req.body, ["tenantId", "instanceId", "token", "action", "requestSignatureBase64", "timestamp"]);
+    if (miss) return res.status(400).json({ error: `${miss} is required` });
+    const result = await verifyRequest({
+      tenantId: String(req.body.tenantId),
+      instanceId: String(req.body.instanceId),
+      token: String(req.body.token),
+      action: String(req.body.action),
+      params: typeof req.body.params === "object" && req.body.params !== null ? req.body.params : undefined,
+      requestSignatureBase64: String(req.body.requestSignatureBase64),
+      timestamp: Number(req.body.timestamp),
+    });
+    // Always 200 with the verdict in the body: a deny is a successful check that
+    // returned "no", and collapsing it into an HTTP error loses the distinction
+    // between "denied" and "the check itself broke" — which is exactly the
+    // distinction a fail-closed gateway needs.
+    return res.json(result);
+  } catch (e: any) {
+    log.error("AIS verify failed", { error: e?.message });
+    // A check that could not run is not an allow.
+    return res.status(500).json({ outcome: "deny", reason: "verification could not complete" });
+  }
+});
+
+/**
+ * Agent A asks whether agent B is who it claims to be.
+ *
+ * A supplies the challenge nonce, so the exchange cannot be replayed from a
+ * captured transcript. On success A gets B's type, owner and capability set —
+ * enough to apply its OWN policy, because knowing a peer is authentic is not the
+ * same as agreeing to what it asks for.
+ */
+router.post("/verify-peer", agentLimiter, async (req: Request, res: Response) => {
+  try {
+    const miss = missing(req.body, ["tenantId", "verifierInstanceId", "peerInstanceId", "peerToken", "nonce", "peerSignatureBase64", "timestamp"]);
+    if (miss) return res.status(400).json({ error: `${miss} is required` });
+    const result = await verifyPeer({
+      tenantId: String(req.body.tenantId),
+      verifierInstanceId: String(req.body.verifierInstanceId),
+      peerInstanceId: String(req.body.peerInstanceId),
+      peerToken: String(req.body.peerToken),
+      nonce: String(req.body.nonce),
+      peerSignatureBase64: String(req.body.peerSignatureBase64),
+      timestamp: Number(req.body.timestamp),
+    });
+    return res.json(result);
+  } catch (e: any) {
+    log.error("AIS verify-peer failed", { error: e?.message });
+    return res.status(500).json({ ok: false, reason: "peer verification could not complete" });
+  }
+});
+
+export default router;

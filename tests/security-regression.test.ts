@@ -12957,6 +12957,111 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and a finding never reproduces the matched secret");
 }
 
+// ── 725. Agent identity: authority is proved, never asserted ────────────────
+{
+  // The Agent Identity Service exists to answer "is this agent allowed to do
+  // this, right now" for agents that live OUTSIDE this process. Every invariant
+  // here guards a way that answer could become worthless while still looking
+  // like it works.
+  const ais = read("server/agentIdentityService.ts");
+  const aisCode = stripComments(ais);
+  const routes = read("server/routes/agentIdentity.ts");
+  const routesCode = stripComments(routes);
+
+  // THE FOUNDATION. If ExSIEM ever holds the private key, a verified signature
+  // proves nothing it could not have forged itself, and the whole design
+  // collapses into a very elaborate access-control list.
+  ok(!/privateKey:\s*(?:agent|req)|agentPrivateKey|storePrivateKey/.test(aisCode),
+    "AIS: the agent's PRIVATE key is never accepted or stored — only the public half");
+  ok(/publicKey/.test(aisCode) && /never (?:holds|held)/i.test(ais),
+    "…and the module states that a verified signature means possession of a key ExSIEM never held");
+
+  // A signed timestamp that is never CHECKED is decoration. Without the skew
+  // gate a captured signature stays spendable for the token's whole lifetime.
+  ok(/REQUEST_SKEW_SECS/.test(aisCode) && /skewDenial/.test(aisCode),
+    "AIS: the request timestamp is validated against server time, not merely signed");
+  ok(/replayed\(/.test(aisCode),
+    "…and a signature cannot be spent twice inside that window");
+  // The replay cache is per-worker. Claiming more than that would be the exact
+  // kind of unearned assurance this suite exists to prevent.
+  ok(/per-process cache|per-worker/i.test(ais),
+    "…with the per-process limit of replay suppression stated, not implied");
+
+  // Fail-closed. Every branch of the verification flow must deny; an unmapped
+  // action must not fall through to a permissive default.
+  ok(!/return\s*\{\s*outcome:\s*["']allow["']/.test(
+      aisCode.slice(aisCode.indexOf("export async function verifyRequest"))
+        .split("actionToCapability")[0] ?? ""),
+    "AIS: verifyRequest has no early allow before the signature and policy checks");
+  ok(/does NOT\s*\n?\s*\*?\s*fall back to a permissive default|not fall back to a permissive/i.test(ais),
+    "AIS: an unmapped action needs an exactly-named grant, not an ambient one");
+
+  // Revocation is the containment channel. If it were checked after expiry, or
+  // after the crypto, a revoked agent could still be told something other than
+  // "you are revoked" — the one thing a responder needs to hear.
+  ok(/livenessDenial/.test(aisCode) && aisCode.indexOf("livenessDenial") < aisCode.indexOf("verifyAttestationToken(req.token"),
+    "AIS: revocation is checked BEFORE the cryptographic work, so containment bites first");
+
+  // Structural, not procedural: an agent must not be able to grant itself
+  // anything. register/revoke/override sit behind human authentication; the
+  // agent-facing routes are authenticated by signature alone.
+  for (const authorityRoute of ["/register", "/revoke", "/revoke-type", "/override"]) {
+    const line = routesCode.split("\n").find((l) => l.includes(`router.post("${authorityRoute}"`)) ?? "";
+    ok(/isAuthenticated/.test(line) && /require(?:Admin|Analyst)/.test(line),
+      `AIS route ${authorityRoute} requires a human session and a role — an agent cannot reach it`);
+  }
+  for (const agentRoute of ["/attest", "/verify", "/verify-peer"]) {
+    const line = routesCode.split("\n").find((l) => l.includes(`router.post("${agentRoute}"`)) ?? "";
+    ok(/agentLimiter/.test(line) && !/isAuthenticated/.test(line),
+      `AIS route ${agentRoute} is signature-authenticated and rate-limited, not session-gated`);
+  }
+
+  // An override that does not name a human is not an audit record.
+  ok(/must name the human who made it/.test(ais) && /must carry a justification/.test(ais),
+    "AIS: a human override is refused unless it is attributed AND justified");
+
+  // Every decision has to reach the detection layer, or the identity plane is
+  // an enforcement point nobody can investigate.
+  ok(/category:\s*["']ai-platform["']/.test(aisCode),
+    "AIS: allow/deny/escalate decisions are emitted as ai-platform events the AI rules read");
+  ok(/never throws|must not turn/i.test(ais),
+    "…and an audit failure never converts a fail-closed deny into a crash");
+
+  // The client SDK's canonical form IS the protocol. If it drifts from the
+  // server's, every signature fails and the system becomes a deny-all that
+  // still passes a smoke test.
+  const sdk = read("agent/exsiem-agentid.js");
+  ok(/CANONICAL_SEPARATOR/.test(sdk) && /instanceId, action, hash, timestamp/.test(sdk),
+    "agent SDK: the canonical signing form is explicit and matches the server's field order");
+  ok(/never (?:written to disk|persisted)|not writ/i.test(sdk),
+    "agent SDK: the private key stays in memory");
+  ok(/does not solve|open problem/i.test(sdk),
+    "…and the SDK says plainly that this is not protection against an attacker already in the process");
+}
+
+// ── 726. A ReDoS gate must measure what it claims to measure ────────────────
+{
+  // `?` is overloaded: a quantifier in `a?`, but also the second character of
+  // every group modifier — `(?:`, `(?=`, `(?<name>`, `(?i)`. Counting it
+  // naively scores a pattern by how many NON-CAPTURING GROUPS it has.
+  //
+  // The consequence was a split brain, not merely an over-strict check: the
+  // ingest path uses the shape gate and would run such a rule, while the
+  // authoring API and the rule-test endpoint use the strict gate and refused
+  // it. A rule that behaves differently in test and in production is worse
+  // than one that is simply rejected.
+  const engine = read("server/customParserEngine.ts");
+  ok(/function quantifierCount/.test(engine),
+    "ReDoS gate: quantifiers are counted by a named function, not an inline [+*?] match");
+  ok(/withoutGroupSyntax|group syntax/i.test(engine),
+    "…which strips group modifiers first, so (?:…) does not inflate the count");
+  // And the protections that actually bound backtracking are all still there.
+  for (const guard of ["hasNestedQuantifier", "broadUnboundedQuantifierCount", "hasAdjacentOverlapQuantifiers"]) {
+    ok(new RegExp(`${guard}\\(pattern\\)`).test(stripComments(engine)),
+      `…while ${guard} still runs — the fix narrows the count, it does not weaken the gate`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

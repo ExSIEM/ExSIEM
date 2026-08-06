@@ -38,6 +38,7 @@ import { setupLocalAuth, hashPassword, verifyPassword, claimTotpCode } from "./l
 import { healthCheck, readinessCheck, livenessCheck } from "./routes/health";
 import { prometheusMetrics } from "./routes/metrics";
 import productionSiemRoutes from "./routes/productionSiem";
+import agentIdentityRoutes from "./routes/agentIdentity";
 import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId } from "./security";
 import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs } from "@shared/schema";
 import { z } from "zod";
@@ -2573,6 +2574,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // Production SIEM Routes (alerts, correlation rules, compliance, integrations)
   app.use('/api/siem', productionSiemRoutes);
+
+  // Agent Identity Service — registration, attestation, per-action verification
+  // and revocation for EXTERNAL AI agents. Mixed auth by design: the acts of
+  // authority (register/revoke/override) are session-authenticated so an agent
+  // can never grant itself anything, while the acts of use (attest/verify) are
+  // authenticated by an Ed25519 signature because the callers live outside this
+  // process. The router applies its own middleware per route — do not add a
+  // blanket isAuthenticated at the mount or the agent-facing half stops working.
+  app.use('/api/ais', agentIdentityRoutes);
 
   // Mobile API Routes (optimized endpoints for mobile app consumption)
   // All mobile routes require authentication and tenant isolation

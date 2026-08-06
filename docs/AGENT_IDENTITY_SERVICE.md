@@ -1,0 +1,250 @@
+# Agent Identity Service (AIS)
+
+Zero-trust identity, attestation and per-action verification for AI agents.
+
+## The problem this solves
+
+Classic identity assumes the actor is a human, or a service account running fixed
+code. An AI agent is neither. Its behaviour is decided at runtime by text it was
+given, which means:
+
+- an agent's **instructions are an attack surface**, and
+- an agent's **tool calls are the blast radius**.
+
+An agent under someone else's influence produces a perfectly ordinary
+authentication record, an ordinary API call, an ordinary model invocation — and
+then reaches for a tool it has never touched. A static API key cannot tell you
+which agent instance made a request, whether that instance is still supposed to
+exist, or whether the request came from the agent at all rather than from someone
+who copied its key.
+
+The AIS answers five questions continuously, per action:
+
+| Question | How |
+| --- | --- |
+| Who or what is this agent? | Layered identity: type + instance + owner + session |
+| Is it the authentic instance? | Ed25519 request signature against a registered public key |
+| What may it do *right now*? | Least-privilege capabilities bound into a short-lived attestation |
+| Has its integrity changed? | Policy-hash drift here; behavioural drift in the UEBA agent detectors |
+| Can we revoke it instantly? | Per-instance and per-type revocation, effective on the next request |
+
+## Identity model
+
+Four layers, all bound into one record:
+
+- **Type** — model family, version and tool configuration (`claude-sonnet-5/support-tools@v3`), optionally with a config or fine-tune hash.
+- **Instance** — one running agent. Issued at spawn, holds its own key pair, expires.
+- **Owner** — the human or service the agent acts for. Taken from the registering session, never from the request body, because the owner is the accountability link back to a person.
+- **Session** — the task context the instance was spawned for.
+
+## Why asymmetric crypto, and what it actually proves
+
+The agent generates an Ed25519 key pair at spawn and registers only the **public**
+half. ExSIEM never holds the private key, so a valid request signature proves
+possession of a key ExSIEM could not have forged. That is a genuinely stronger
+claim than ExSIEM's own in-process AI investigator can make: that one signs with
+an HMAC and states plainly that a symmetric secret shared with a runtime in the
+same address space cannot attest that runtime. The two are complementary —
+`server/aiAgentIdentity.ts` for the agent inside this process,
+`server/agentIdentityService.ts` for agents outside it.
+
+### What it does **not** prove
+
+Stated here rather than implied:
+
+- **It does not attest the agent's runtime.** If the agent's host is compromised, the private key can be stolen and the thief signs valid requests. Secure key custody in an untrusted runtime is an open problem this does not solve. What you get instead is containment: every action is attributable to one instance, and one call stops it.
+- **It does not detect a self-modifying agent by its outputs.** Policy-hash drift catches a *mutated grant*. It says nothing about a model that still holds its key and has been steered to misbehave — that is the behavioural detector's job, and behavioural attestation is a signal, not a proof.
+- **It is a centralised AIS.** Cross-organisation identity without a single trusted authority is out of scope.
+- **Replay suppression is per-worker.** ExSIEM runs a cluster; each worker keeps its own spent-signature set, so a replay landing on a different worker than the original is not caught by the cache. What still bounds it: the ±120 s skew window, the 5-minute attestation TTL, and the fact that every verify is audited.
+
+## The verification flow
+
+Every step fails **closed**.
+
+1. **Identity exists** — unknown instance denies.
+2. **Liveness** — instance revoked, type revoked, or expired denies. Checked *before* any cryptographic work, so containment bites first and a revoked agent is told the reason a responder can act on.
+3. **Attestation** — AIS-signed, unexpired, bound to this instance.
+4. **Policy binding** — the attestation's policy hash must equal the hash of the instance's current grant. A mismatch is a mutated or stale grant; the service cannot tell which from the token alone, so it denies and reports rather than guessing.
+5. **Request signature** — Ed25519 over the canonical request, within the skew window, not previously spent.
+6. **Capability** — the action's capability must be granted. Granted-but-consequential escalates rather than allowing.
+
+Outcome is `allow`, `deny` or `escalate`, always with a reason.
+
+### The canonical request
+
+Both sides must produce identical bytes or every signature fails:
+
+```
+instanceId | action | sha256(JSON.stringify(params)) | timestampMs
+```
+
+Parameters are hashed, not sent. The hash binds the signature to exactly those
+arguments while the arguments themselves stay with the caller; a gateway that
+wants to inspect them still can, because it can recompute the same hash.
+
+## Capabilities
+
+Explicitly granted and revocable — never ambient. Each carries a minimum outcome
+tier, so routine authority is allowed and consequential authority still steps up:
+
+| Tier | Capabilities |
+| --- | --- |
+| `allow` | `read_data`, `search`, `call_tool`, `send_message` |
+| `escalate` | `execute_code`, `write_data`, `delete_data`, `transfer_funds`, `modify_policy`, `spawn_agent` |
+
+An unknown capability is **refused with a reason**, not silently dropped — a
+silently dropped capability is how an agent ends up believing it can do something
+it cannot. An action with no explicit mapping requires a grant of exactly that
+name; there is no permissive default, so a new action cannot slip in under an
+unrelated capability.
+
+## API
+
+Two authentication models, and the split is the design.
+
+### Human-authenticated — acts of authority
+
+An agent must never be able to grant itself capabilities, un-revoke itself, or
+approve its own escalation. These routes are simply not reachable with an agent's
+credentials, which is structural rather than a check that could be forgotten.
+
+| Route | Role | Purpose |
+| --- | --- | --- |
+| `POST /api/ais/register` | analyst | Register an instance; owner comes from the session |
+| `POST /api/ais/revoke` | analyst | Revoke one instance |
+| `POST /api/ais/revoke-type` | admin | Revoke every instance of a type at once |
+| `POST /api/ais/override` | analyst | Record an attributed, justified human decision |
+| `GET /api/ais/status/:instanceId` | any | Current state, including *why* it is not live |
+| `GET /api/ais/identities` | any | Registered instances for the tenant |
+| `GET /api/ais/pubkey` | any | AIS public key + protocol parameters |
+
+### Signature-authenticated — acts of use
+
+Called by agents that live outside ExSIEM's session world. Requiring a browser
+session here would defeat the point; the signature *is* the authentication.
+Rate-limited independently, because they are high-frequency by design but are
+also the only surface here reachable without a session.
+
+| Route | Purpose |
+| --- | --- |
+| `POST /api/ais/attest` | Exchange proof of key possession for a short-lived token |
+| `POST /api/ais/verify` | Per-action verdict: allow / deny / escalate |
+| `POST /api/ais/verify-peer` | Agent A verifies agent B against a challenge A chose |
+
+`/verify` always returns HTTP 200 with the verdict in the body. A deny is a
+successful check that returned "no"; collapsing it into an HTTP error would lose
+the distinction between *denied* and *the check itself broke* — exactly the
+distinction a fail-closed gateway needs.
+
+`/attest` returns 403 for every refusal without distinguishing unknown from
+revoked. The audit record carries the real reason; the wire response does not,
+because an unauthenticated caller must not be able to enumerate valid instance
+ids.
+
+## Spawn-time hook (agent side)
+
+`agent/exsiem-agentid.js` (CommonJS, ships to any runtime):
+
+```js
+const ais = require('./exsiem-agentid.js');
+
+// At spawn — the private key never leaves this process and is never written.
+const { privateKey, publicKeyBase64 } = ais.generateIdentityKeys();
+
+// The SPAWNER registers, using a human's credentials, and returns instanceId.
+
+const client = ais.createAgentIdentityClient({
+  baseUrl: 'https://siem.corp.example',
+  tenantId, instanceId, privateKey,
+});
+
+// The shape agents should actually use: the check and the effect are one call,
+// so there is no window in which the code checked and then did something else.
+await client.guarded('read_data', { doc: 42 }, async () => readDoc(42));
+```
+
+`guarded()` runs the function only on `allow`. An `escalate` throws — treating it
+as allow would erase the distinction the policy exists to draw. A consequential
+action needs a human decision recorded through `/api/ais/override`.
+
+## Mutual verification
+
+When agents talk to each other, one-directional trust is the whole problem:
+agent A accepting instructions from "agent B" without checking is exactly the
+channel an attacker uses to steer B's peers. So B proves itself the same way it
+proves itself to a gateway — a live identity, a valid attestation, and a
+signature over a **challenge A chose**. A nonce the peer could predict is not a
+challenge, and an answer to a different nonce is what a captured transcript
+contains.
+
+On success A receives B's type, owner and capability set, so A can apply its own
+policy. Knowing a peer is authentic is not the same as agreeing to what it asks
+for. A revoked agent cannot use this route to keep enumerating its peers.
+
+## Human override
+
+An override is **not a grant**. It authorises one action and does not widen the
+capability set or change the policy hash; an agent that needs a capability
+standing should be re-registered with it, which changes the hash and is visible.
+
+It is refused unless it names the approving human *and* carries a justification.
+"Someone approved it" is not an audit record.
+
+## Detection
+
+Every decision is emitted as an `ai-platform` log event, so the identity layer is
+itself a detection surface and the existing AI rules and behavioural detectors
+cover it with no extra wiring. An audit failure never converts a fail-closed deny
+into a crash.
+
+Eight shipped rules (`exsiem-ai-0060`–`0067`) read this audit:
+
+| Rule | Severity | Fires on |
+| --- | --- | --- |
+| Revoked AI Agent Continued to Act | critical | Containment is not holding |
+| AI Agent Request Signature Failed to Verify | high | Impersonation, or a one-sided key rotation |
+| AI Agent Request Signature Replayed | high | A captured request re-sent |
+| Attestation No Longer Matches Its Grant | high | Mutated or stale grant |
+| Repeatedly Reached for Ungranted Capabilities | medium | Boundary probing (threshold 5 / 15 min) |
+| AI Agent Type Revoked | high | Largest containment action — must never be invisible |
+| Peer Verification Refused | high | Agent-to-agent impersonation |
+| Human Approved a Consequential Action | medium | Review trail for the one path around a grant |
+
+These are unusually high-precision, and it is worth being clear why. A prompt-
+injection detector is inferential — it looks at what an agent did and reasons
+about whether that was normal. These are not: *signature does not verify* is a
+cryptographic fact, and so is *already been used*. There is no benign
+interpretation to weigh, which is why they carry these severities with no
+threshold to soften them. The one place judgement enters is clock skew, which
+produces a deliberately distinct denial so it is not mistaken for tampering.
+
+## Configuration
+
+The AIS signs attestations with its own Ed25519 key **derived** from
+`SESSION_SECRET` (or `FIELD_ENCRYPTION_KEY`) rather than stored. There is no
+additional secret to manage, the AIS key rotates when the server secret rotates,
+and any external verifier can fetch the public key from `/api/ais/pubkey` and
+check an ExSIEM-issued token offline. Signing fails loudly if no secret is set —
+an attacker who can predict the signing seed can mint attestations.
+
+| Parameter | Default | Rationale |
+| --- | --- | --- |
+| Attestation TTL | 300 s | Minutes, by design: a short token keeps the compromise window small and forces frequent re-attestation, which re-checks revocation each time |
+| Identity TTL | 24 h (max 7 d) | An agent instance is not a standing service account |
+| Request skew | ±120 s | A signed timestamp that is never checked is decoration |
+
+Tables: `agent_identities`, `agent_type_revocations`
+(`migrations/0016_agent_identity_service.sql`).
+
+## Tests
+
+`tests/agent-identity.test.ts` — 49 assertions. The happy path is one case; the
+rest is everything that must *not* work, each asserted with its **reason**,
+because a service that denies everything for the wrong reason passes a boolean
+check and is useless in an investigation.
+
+Its last section is the one that matters most over time: it takes the messages
+the service **actually emits** and runs the shipped rule regexes against them.
+The service and the rules live in different files and would otherwise drift
+silently — a reworded reason string turns a critical rule into permanent
+non-coverage with nothing failing. A rule that cannot fire is not coverage.

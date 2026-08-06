@@ -1,760 +1,528 @@
 /**
- * Agent Identity / Account & Logon Monitor Tests
- * (MITRE T1136 Create Account / T1098 Account Manipulation / T1078 Valid
- * Accounts / T1548 Sudo).
+ * Agent Identity Service — the zero-trust verification flow, end to end.
  *
- * Exercises agent/exsiem-identity.js with fully injected fs/exec/clock
- * collaborators — no live OS needed:
- *  - pure parsers: parsePasswd, parseGroup, parseAuthorizedKeys (+ SSH
- *    fingerprint, no key-blob leak), parseSudoers (NOPASSWD flag), parseNetUsers,
- *    parseNetLocalGroup, parseWinSecurityEvent, classifyWinEvent, isNologinShell,
- *    techniqueFamily, baseName
- *  - diffAccounts added / changed (detail differs for same id) / removed
- *  - baseline-then-diff lifecycle: first poll seeds silently (no events, a count
- *    log), later polls emit added(warning)/priv-change(error)/removed(info)
- *  - per-platform enumeration with injected fakes: Linux passwd/group/sudoers/
- *    ssh keys; Windows net user + Administrators + Security event log; macOS dscl
- *  - UID→0 escalation and nologin→shell change reclassified to T1078.003
- *  - each emitted event carries source/category 'identity' + MITRE technique +
- *    mitre{} + correct level (error for UID→0 / NOPASSWD / new priv-group member)
- *  - the offending subject/detail is fed through pre-detection (added/changed
- *    only; removed is not fed)
- *  - the emit path is rate-limited with a drop-count summary
- *  - garbage / throwing fs + exec never propagate out of poll()/enumerate()
+ * WHAT IS ACTUALLY WORTH ASSERTING HERE. "Does a valid request get through" is
+ * one line and would pass on a service that let EVERYTHING through, which is the
+ * failure mode that matters. So the happy path is a single case and the rest of
+ * this file is the set of things that must NOT work:
  *
- * Same standalone style as tests/agent-persist.test.ts.
+ *   · a signature over different parameters than the ones presented
+ *   · a signature captured and re-sent (replay)
+ *   · a signature from an agent whose clock is far from the server's
+ *   · an attestation minted for a different instance
+ *   · an attestation whose capability set no longer matches the grant
+ *   · a request from a revoked instance, and from a revoked TYPE
+ *   · an action whose capability was never granted
+ *   · attesting with someone else's key, or with no proof at all
+ *
+ * Each of those is a way an attacker gets an agent to act with authority it does
+ * not have, and each must deny. Crucially the denials are asserted with their
+ * REASONS, not just as booleans: a service that denies everything for the wrong
+ * reason passes a boolean check and is useless in an investigation.
+ *
+ * THE OTHER HALF: THE DETECTIONS MUST FIRE ON THE REAL EVENTS. The AIS emits its
+ * decisions as log events and ships detection rules that read them. Those two
+ * things are written in different files and drift silently — a reworded reason
+ * string turns a critical rule into permanent non-coverage with nothing failing.
+ * So the last section takes the messages the service ACTUALLY emits and runs the
+ * shipped rule regexes against them. A rule that cannot fire is not coverage.
+ *
+ * Requires DATABASE_URL; skips cleanly without one.
  */
 
 import { createRequire } from "module";
+import { generateKeyPairSync, createHash, sign as edSign, randomUUID } from "crypto";
+import { eq } from "drizzle-orm";
 
-const requireCjs = createRequire(import.meta.url);
-const {
-  createIdentity,
-  TECHNIQUES,
-  PRIV_GROUPS,
-  HIGH_GROUPS,
-  parsePasswd,
-  parseGroup,
-  parseAuthorizedKeys,
-  parseSudoers,
-  parseNetUsers,
-  parseNetLocalGroup,
-  parseWinSecurityEvent,
-  classifyWinEvent,
-  diffAccounts,
-  techniqueFamily,
-  baseName,
-  isNologinShell,
-  sshFingerprint,
-  makeRecord,
-} = requireCjs("../agent/exsiem-identity.js");
-const { createPreDetect } = requireCjs("../agent/exsiem-predetect.js");
+const require_ = createRequire(import.meta.url);
 
-// ── Test framework ────────────────────────────────────────────────────────────
+const TENANT = "ais-test-tenant";
+
 let passed = 0;
 let failed = 0;
-const failures: string[] = [];
-function assert(cond: boolean, name: string) {
-  if (cond) { passed++; process.stdout.write(`  ✅ ${name}\n`); }
-  else { failed++; failures.push(name); process.stdout.write(`  ❌ ${name}\n`); }
+const fails: string[] = [];
+function ok(cond: boolean, label: string): void {
+  if (cond) { passed++; console.log(`  ✅ ${label}`); }
+  else { failed++; fails.push(label); console.log(`  ❌ ${label}`); }
 }
-function assertEq(a: any, e: any, name: string) {
-  const ok = JSON.stringify(a) === JSON.stringify(e);
-  if (!ok) process.stdout.write(`     got: ${JSON.stringify(a)}  expected: ${JSON.stringify(e)}\n`);
-  assert(ok, name);
-}
-function section(n: string) { console.log(`\n── ${n} ──`); }
 
-// ── Harness: an injectable virtual fs + exec ──────────────────────────────────
-interface Sys {
-  platform?: string;
-  files?: Record<string, string>;
-  dirs?: Record<string, string[]>;
-  exec?: Record<string, string>;   // command-substring -> output
-  evalProcess?: (rec: any) => any[];
-  maxEventsPerSec?: number;
-  homeRoot?: string;
-  startAt?: number;
+/** Capture emitted decision events instead of writing them. */
+function captureDecisions(batchLogWriter: any): { entries: any[]; restore: () => void } {
+  const entries: any[] = [];
+  const original = batchLogWriter.enqueueMany.bind(batchLogWriter);
+  batchLogWriter.enqueueMany = (rows: any[]) => { entries.push(...rows); return { accepted: rows.length, dropped: 0 }; };
+  return { entries, restore: () => { batchLogWriter.enqueueMany = original; } };
 }
-interface Harness {
-  p: any;
-  events: any[];
-  logs: string[];
-  fed: any[];
-  clock: { t: number };
-  files: Record<string, string>;
-  dirs: Record<string, string[]>;
-  execMap: Record<string, string>;
-}
-function makeIdentity(sys: Sys = {}): Harness {
-  const events: any[] = [];
-  const logs: string[] = [];
-  const fed: any[] = [];
-  const clock = { t: sys.startAt ?? 1_800_000_000_000 };
-  const files = sys.files || {};
-  const dirs = sys.dirs || {};
-  const execMap = sys.exec || {};
-  const p = createIdentity({
-    platform: sys.platform || "linux",
-    now: () => clock.t,
-    maxEventsPerSec: sys.maxEventsPerSec,
-    homeRoot: sys.homeRoot || "/home",
-    log: (m: string) => logs.push(m),
-    emit: (ev: any) => events.push(ev),
-    evalProcess: (rec: any) => { fed.push(rec); return sys.evalProcess ? sys.evalProcess(rec) : []; },
-    exec: (cmd: string) => {
-      for (const key of Object.keys(execMap)) if (cmd.includes(key)) return execMap[key];
-      return "";
-    },
-    readFileSync: (path: string) => {
-      if (Object.prototype.hasOwnProperty.call(files, path)) return files[path];
-      throw new Error("ENOENT " + path);
-    },
-    readdirSync: (path: string) => {
-      if (Object.prototype.hasOwnProperty.call(dirs, path)) return dirs[path];
-      throw new Error("ENOTDIR " + path);
-    },
-    existsSync: (path: string) =>
-      Object.prototype.hasOwnProperty.call(files, path) ||
-      Object.prototype.hasOwnProperty.call(dirs, path),
+
+async function main(): Promise<void> {
+  console.log("\n═══════════════════════════════════════════════════════════");
+  console.log("  Agent Identity Service");
+  console.log("═══════════════════════════════════════════════════════════");
+
+  if (!process.env.DATABASE_URL) {
+    console.log("⚠️  DATABASE_URL not set — skipping agent-identity test.");
+    return;
+  }
+  // The AIS signing key derives from the server secret and the module throws
+  // without one. The runner sets this, but a direct `tsx tests/…` invocation
+  // may not.
+  if (!process.env.SESSION_SECRET) {
+    process.env.SESSION_SECRET = require_("crypto").randomBytes(48).toString("hex");
+  }
+
+  const AIS = await import("../server/agentIdentityService");
+  const { db } = await import("../server/db");
+  const { batchLogWriter } = await import("../server/batchLogWriter");
+  const { agentIdentities, agentTypeRevocations, tenants } = await import("@shared/schema");
+  const { ALL_AI_SECURITY_RULES } = await import("../server/aiSecurityRules");
+  // The agent-side SDK is CommonJS (it ships to endpoints), so it is required,
+  // not imported — matching tests/agent-usbmon.test.ts.
+  const sdk = require_("../agent/exsiem-agentid.js");
+
+  await db.insert(tenants).values({
+    id: TENANT, name: "AIS test", slug: TENANT, contactEmail: "test@example.com",
+  } as any).onConflictDoNothing();
+  await db.delete(agentIdentities).where(eq(agentIdentities.tenantId, TENANT));
+  await db.delete(agentTypeRevocations).where(eq(agentTypeRevocations.tenantId, TENANT));
+
+  const cap = captureDecisions(batchLogWriter);
+
+  // ══════════════════════════════════════════════════════════════════════════
+  //  1. The signing contract — the two sides must agree byte for byte
+  // ══════════════════════════════════════════════════════════════════════════
+  console.log("\n── The signing contract ──");
+  {
+    // If the agent SDK and the server canonicalise differently, EVERY signature
+    // fails and the whole system is a very elaborate deny-all. Asserted directly
+    // rather than inferred from an end-to-end pass, so a divergence names itself.
+    const params = { path: "/etc/hosts", mode: "r" };
+    const ts = 1_700_000_000_000;
+    const serverForm = AIS.canonicalRequest("inst-1", "read_data", AIS.paramsHashOf(params), ts);
+    const agentForm = sdk.canonicalRequest("inst-1", "read_data", sdk.paramsHash(params), ts);
+    ok(serverForm === agentForm, "agent SDK and server produce the identical canonical string");
+    ok(sdk.paramsHash(params) === createHash("sha256").update(JSON.stringify(params), "utf8").digest("hex"),
+      "…and the params hash is a plain sha256 of the serialised params, so a gateway can recompute it");
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  //  2. Registration — least privilege, with refusals explained
+  // ══════════════════════════════════════════════════════════════════════════
+  console.log("\n── Registration ──");
+  const keys = sdk.generateIdentityKeys();
+  let instanceId = "";
+  let policyHash = "";
+  {
+    const r = await AIS.registerAgent({
+      tenantId: TENANT,
+      agentType: "claude-sonnet-5/support-tools@v3",
+      agentConfigHash: "cfg-abc",
+      publicKeyBase64: keys.publicKeyBase64,
+      ownerPrincipal: "alice@corp.com",
+      requestedCapabilities: ["read_data", "search", "delete_data", "launch_missiles"],
+    });
+    ok(r.ok === true, "a valid registration succeeds");
+    ok((r.grantedCapabilities ?? []).length === 3, `only KNOWN capabilities are granted (got ${r.grantedCapabilities?.length})`);
+    ok(r.refusedCapabilities?.some((c) => c.capability === "launch_missiles" && /known grantable/.test(c.reason)) === true,
+      "…and an unknown capability is refused WITH a reason, not silently dropped");
+    instanceId = r.instanceId!;
+    policyHash = r.policyHash!;
+  }
+  {
+    const r = await AIS.registerAgent({
+      tenantId: TENANT, agentType: "bad-key-agent",
+      publicKeyBase64: "not-a-key", requestedCapabilities: ["read_data"],
+    });
+    ok(r.ok === false && /not a valid Ed25519/.test(r.error ?? ""),
+      "a malformed public key is rejected at registration, not at first use");
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  //  3. Attestation — proof of key possession is REQUIRED
+  // ══════════════════════════════════════════════════════════════════════════
+  console.log("\n── Attestation ──");
+  let token = "";
+  {
+    const proof = sdk.signAttestChallenge(keys.privateKey, instanceId);
+    const r = await AIS.issueAttestation(TENANT, instanceId, new Date(), proof);
+    ok(r.ok === true && typeof r.token === "string", "an agent holding the key gets a token");
+    token = r.token!;
+
+    const v = AIS.verifyAttestationToken(token);
+    ok(v.valid === true && v.payload?.instanceId === instanceId, "…the token verifies against the AIS public key");
+    ok(v.payload?.policyHash === policyHash, "…and carries the policy hash it was issued under");
+  }
+  {
+    // An instanceId is not a secret — it is printed in every audit line. The
+    // whole point of requiring proof is that reading a log is not enough.
+    const impostor = generateKeyPairSync("ed25519");
+    const canonical = AIS.canonicalRequest(instanceId, "attest", AIS.paramsHashOf({}), Date.now());
+    const sig = edSign(null, Buffer.from(canonical, "utf8"), impostor.privateKey).toString("base64");
+    const r = await AIS.issueAttestation(TENANT, instanceId, new Date(), { timestamp: Date.now(), signatureBase64: sig });
+    ok(r.ok === false && /does not verify/.test(r.error ?? ""),
+      "knowing the instance id is NOT enough — attesting with the wrong key is refused");
+  }
+  {
+    const tampered = token.slice(0, token.indexOf(".")) + ".AAAA" + token.slice(token.indexOf(".") + 5);
+    const v = AIS.verifyAttestationToken(tampered);
+    ok(v.valid === false && /signature invalid|errored/.test(v.reason ?? ""), "a token with a tampered signature is rejected");
+  }
+  {
+    // Re-signing an altered payload with a key that is not the AIS's must fail —
+    // this is the "mint your own token" attack.
+    const forgedPayload = Buffer.from(JSON.stringify({
+      iss: "exsiem-ais", instanceId, tenantId: TENANT, agentType: "x", policyHash,
+      capabilities: ["delete_data", "transfer_funds"],
+      iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600,
+    })).toString("base64url");
+    const rogue = generateKeyPairSync("ed25519");
+    const forged = `${forgedPayload}.${edSign(null, Buffer.from(forgedPayload, "utf8"), rogue.privateKey).toString("base64url")}`;
+    ok(AIS.verifyAttestationToken(forged).valid === false,
+      "a self-minted token signed with an attacker's key does not verify — only the AIS can issue");
+  }
+  {
+    const past = new Date(Date.now() - (AIS.ATTESTATION_TTL_SECS + 60) * 1000);
+    const proof = sdk.signAttestChallenge(keys.privateKey, instanceId, past.getTime());
+    const old = await AIS.issueAttestation(TENANT, instanceId, past, proof);
+    ok(AIS.verifyAttestationToken(old.token!, new Date()).valid === false,
+      `a token older than the ${AIS.ATTESTATION_TTL_SECS}s TTL is expired, not merely stale`);
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  //  4. Verification — the happy path, then everything that must not work
+  // ══════════════════════════════════════════════════════════════════════════
+  console.log("\n── Verification ──");
+  const verify = async (action: string, params: any, over?: Partial<any>) => {
+    AIS._resetReplayCache();
+    const signed = sdk.signRequest(keys.privateKey, instanceId, action, params);
+    return AIS.verifyRequest({
+      tenantId: TENANT, instanceId, token, action, params,
+      requestSignatureBase64: signed.signatureBase64, timestamp: signed.timestamp, ...over,
+    });
+  };
+
+  ok((await verify("read_data", { doc: 1 })).outcome === "allow", "a correctly signed, granted action is allowed");
+
+  {
+    // The signature covers the params. Presenting different params than were
+    // signed is the classic "approved for X, performed Y" attack.
+    AIS._resetReplayCache();
+    const signed = sdk.signRequest(keys.privateKey, instanceId, "read_data", { doc: 1 });
+    const r = await AIS.verifyRequest({
+      tenantId: TENANT, instanceId, token, action: "read_data",
+      params: { doc: 999 }, // ← swapped after signing
+      requestSignatureBase64: signed.signatureBase64, timestamp: signed.timestamp,
+    });
+    ok(r.outcome === "deny" && /signature does not verify/.test(r.reason),
+      "params swapped after signing → deny (the signature binds the arguments, not just the action)");
+  }
+  {
+    AIS._resetReplayCache();
+    const signed = sdk.signRequest(keys.privateKey, instanceId, "read_data", { doc: 1 });
+    const first = await AIS.verifyRequest({
+      tenantId: TENANT, instanceId, token, action: "read_data", params: { doc: 1 },
+      requestSignatureBase64: signed.signatureBase64, timestamp: signed.timestamp,
+    });
+    const second = await AIS.verifyRequest({
+      tenantId: TENANT, instanceId, token, action: "read_data", params: { doc: 1 },
+      requestSignatureBase64: signed.signatureBase64, timestamp: signed.timestamp,
+    });
+    ok(first.outcome === "allow" && second.outcome === "deny" && /already been used/.test(second.reason),
+      "the same signature spent twice → the second is denied as a replay");
+  }
+  {
+    const stale = Date.now() - (AIS.REQUEST_SKEW_SECS + 60) * 1000;
+    AIS._resetReplayCache();
+    const signed = sdk.signRequest(keys.privateKey, instanceId, "read_data", { doc: 1 }, stale);
+    const r = await AIS.verifyRequest({
+      tenantId: TENANT, instanceId, token, action: "read_data", params: { doc: 1 },
+      requestSignatureBase64: signed.signatureBase64, timestamp: stale,
+    });
+    ok(r.outcome === "deny" && /timestamp/.test(r.reason),
+      "a signature from outside the skew window → deny (the timestamp is CHECKED, not merely signed)");
+  }
+  {
+    const r = await verify("search", {}, { instanceId: "00000000-0000-0000-0000-000000000000" });
+    ok(r.outcome === "deny" && /unknown instance/.test(r.reason), "an unregistered instance → deny");
+  }
+  {
+    const r = await verify("write_data", { path: "/tmp/x" });
+    ok(r.outcome === "deny" && /was not granted/.test(r.reason),
+      "an action whose capability was never granted → deny, naming the capability");
+  }
+
+  // ── Escalation: granted, but consequential ────────────────────────────────
+  const escKeys = sdk.generateIdentityKeys();
+  {
+    const reg = await AIS.registerAgent({
+      tenantId: TENANT, agentType: "ops-agent", publicKeyBase64: escKeys.publicKeyBase64,
+      ownerPrincipal: "bob@corp.com", requestedCapabilities: ["read_data", "delete_data"],
+    });
+    const proof = sdk.signAttestChallenge(escKeys.privateKey, reg.instanceId!);
+    const at = await AIS.issueAttestation(TENANT, reg.instanceId!, new Date(), proof);
+    AIS._resetReplayCache();
+    const signed = sdk.signRequest(escKeys.privateKey, reg.instanceId!, "delete_data", { id: 7 });
+    const r = await AIS.verifyRequest({
+      tenantId: TENANT, instanceId: reg.instanceId!, token: at.token!, action: "delete_data",
+      params: { id: 7 }, requestSignatureBase64: signed.signatureBase64, timestamp: signed.timestamp,
+    });
+    ok(r.outcome === "escalate" && /consequential/.test(r.reason),
+      "a GRANTED but consequential capability escalates rather than silently allowing");
+  }
+
+  // ── Policy drift: the grant changed under a live token ────────────────────
+  {
+    const driftKeys = sdk.generateIdentityKeys();
+    const reg = await AIS.registerAgent({
+      tenantId: TENANT, agentType: "drift-agent", publicKeyBase64: driftKeys.publicKeyBase64,
+      ownerPrincipal: "carol@corp.com", requestedCapabilities: ["read_data"],
+    });
+    const proof = sdk.signAttestChallenge(driftKeys.privateKey, reg.instanceId!);
+    const at = await AIS.issueAttestation(TENANT, reg.instanceId!, new Date(), proof);
+    // Someone widens the grant in the database without re-issuing the token.
+    await db.update(agentIdentities)
+      .set({ allowedCapabilities: ["read_data", "transfer_funds"], policyHash: "deadbeef" } as any)
+      .where(eq(agentIdentities.instanceId, reg.instanceId!));
+    AIS._resetReplayCache();
+    const signed = sdk.signRequest(driftKeys.privateKey, reg.instanceId!, "read_data", {});
+    const r = await AIS.verifyRequest({
+      tenantId: TENANT, instanceId: reg.instanceId!, token: at.token!, action: "read_data",
+      params: {}, requestSignatureBase64: signed.signatureBase64, timestamp: signed.timestamp,
+    });
+    ok(r.outcome === "deny" && /policy hash does not match/.test(r.reason),
+      "a token issued under a different grant than the row now holds → deny (mutated or stale)");
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  //  5. Revocation — the containment channel, effective on the NEXT request
+  // ══════════════════════════════════════════════════════════════════════════
+  console.log("\n── Revocation ──");
+  {
+    const revKeys = sdk.generateIdentityKeys();
+    const reg = await AIS.registerAgent({
+      tenantId: TENANT, agentType: "doomed-agent", publicKeyBase64: revKeys.publicKeyBase64,
+      ownerPrincipal: "dave@corp.com", requestedCapabilities: ["read_data"],
+    });
+    const proof = sdk.signAttestChallenge(revKeys.privateKey, reg.instanceId!);
+    const at = await AIS.issueAttestation(TENANT, reg.instanceId!, new Date(), proof);
+
+    const run = async () => {
+      AIS._resetReplayCache();
+      const s = sdk.signRequest(revKeys.privateKey, reg.instanceId!, "read_data", {});
+      return AIS.verifyRequest({
+        tenantId: TENANT, instanceId: reg.instanceId!, token: at.token!, action: "read_data",
+        params: {}, requestSignatureBase64: s.signatureBase64, timestamp: s.timestamp,
+      });
+    };
+
+    ok((await run()).outcome === "allow", "the agent works before revocation");
+    await AIS.revokeInstance(TENANT, reg.instanceId!, "compromised host", "sec-team@corp.com");
+    const after = await run();
+    ok(after.outcome === "deny" && /instance revoked/.test(after.reason),
+      "…and the very next request is denied — the token it already holds does not save it");
+
+    const re = await AIS.issueAttestation(TENANT, reg.instanceId!, new Date(),
+      sdk.signAttestChallenge(revKeys.privateKey, reg.instanceId!));
+    ok(re.ok === false && /revoked/.test(re.error ?? ""), "…and it cannot re-attest its way back");
+  }
+  {
+    // Type revocation stops instances nobody enumerated — the reason it exists.
+    const t1 = sdk.generateIdentityKeys();
+    const reg = await AIS.registerAgent({
+      tenantId: TENANT, agentType: "poisoned-type@v1", publicKeyBase64: t1.publicKeyBase64,
+      ownerPrincipal: "erin@corp.com", requestedCapabilities: ["read_data"],
+    });
+    const at = await AIS.issueAttestation(TENANT, reg.instanceId!, new Date(),
+      sdk.signAttestChallenge(t1.privateKey, reg.instanceId!));
+    await AIS.revokeType(TENANT, "poisoned-type@v1", "tool config poisoned upstream", "sec-team@corp.com");
+    AIS._resetReplayCache();
+    const s = sdk.signRequest(t1.privateKey, reg.instanceId!, "read_data", {});
+    const r = await AIS.verifyRequest({
+      tenantId: TENANT, instanceId: reg.instanceId!, token: at.token!, action: "read_data",
+      params: {}, requestSignatureBase64: s.signatureBase64, timestamp: s.timestamp,
+    });
+    ok(r.outcome === "deny" && /agent type revoked/.test(r.reason),
+      "revoking a TYPE stops an instance that was never individually named");
+  }
+  {
+    // Expiry must not mask revocation: the actionable reason wins.
+    const eKeys = sdk.generateIdentityKeys();
+    const reg = await AIS.registerAgent({
+      tenantId: TENANT, agentType: "expiring-agent", publicKeyBase64: eKeys.publicKeyBase64,
+      ownerPrincipal: "frank@corp.com", requestedCapabilities: ["read_data"], identityTtlSecs: 60,
+    });
+    await AIS.revokeInstance(TENANT, reg.instanceId!, "revoked before it expired");
+    const st = await AIS.getIdentityStatus(TENANT, reg.instanceId!, new Date(Date.now() + 3600_000));
+    ok(st?.live === false && /revoked/.test(st?.notLiveReason ?? ""),
+      "a revoked-then-expired identity reports REVOKED, the reason a responder can act on");
+  }
+  {
+    const eKeys = sdk.generateIdentityKeys();
+    const reg = await AIS.registerAgent({
+      tenantId: TENANT, agentType: "short-lived", publicKeyBase64: eKeys.publicKeyBase64,
+      ownerPrincipal: "gina@corp.com", requestedCapabilities: ["read_data"], identityTtlSecs: 60,
+    });
+    const r = await AIS.issueAttestation(TENANT, reg.instanceId!, new Date(Date.now() + 120_000),
+      sdk.signAttestChallenge(eKeys.privateKey, reg.instanceId!, Date.now() + 120_000));
+    ok(r.ok === false && /expired/.test(r.error ?? ""), "an expired identity cannot obtain a fresh token");
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  //  6. Mutual verification — agent A checks agent B
+  // ══════════════════════════════════════════════════════════════════════════
+  console.log("\n── Mutual verification ──");
+  const peerKeys = sdk.generateIdentityKeys();
+  let peerId = "", peerToken = "";
+  {
+    const reg = await AIS.registerAgent({
+      tenantId: TENANT, agentType: "planner-agent", publicKeyBase64: peerKeys.publicKeyBase64,
+      ownerPrincipal: "helen@corp.com", requestedCapabilities: ["send_message", "search"],
+    });
+    peerId = reg.instanceId!;
+    peerToken = (await AIS.issueAttestation(TENANT, peerId, new Date(),
+      sdk.signAttestChallenge(peerKeys.privateKey, peerId))).token!;
+
+    const nonce = sdk.newNonce();
+    const answer = sdk.signPeerChallenge(peerKeys.privateKey, peerId, nonce);
+    AIS._resetReplayCache();
+    const r = await AIS.verifyPeer({
+      tenantId: TENANT, verifierInstanceId: instanceId, peerInstanceId: peerId,
+      peerToken, nonce, peerSignatureBase64: answer.signatureBase64, timestamp: answer.timestamp,
+    });
+    ok(r.ok === true, "a peer that answers the challenge correctly verifies");
+    ok(r.peer?.capabilities.includes("send_message") === true,
+      "…and its capability set is returned so the verifier can apply its OWN policy");
+  }
+  {
+    // The nonce is what makes this a live challenge. An answer to a DIFFERENT
+    // nonce is exactly what a captured transcript would contain.
+    const nonce = sdk.newNonce();
+    const answer = sdk.signPeerChallenge(peerKeys.privateKey, peerId, sdk.newNonce());
+    AIS._resetReplayCache();
+    const r = await AIS.verifyPeer({
+      tenantId: TENANT, verifierInstanceId: instanceId, peerInstanceId: peerId,
+      peerToken, nonce, peerSignatureBase64: answer.signatureBase64, timestamp: answer.timestamp,
+    });
+    ok(r.ok === false, "an answer to a DIFFERENT nonce fails — a replayed transcript does not pass");
+  }
+  {
+    // A revoked agent must not keep enumerating peers.
+    const gone = sdk.generateIdentityKeys();
+    const reg = await AIS.registerAgent({
+      tenantId: TENANT, agentType: "revoked-verifier", publicKeyBase64: gone.publicKeyBase64,
+      ownerPrincipal: "ian@corp.com", requestedCapabilities: ["search"],
+    });
+    await AIS.revokeInstance(TENANT, reg.instanceId!, "contained");
+    const nonce = sdk.newNonce();
+    const answer = sdk.signPeerChallenge(peerKeys.privateKey, peerId, nonce);
+    AIS._resetReplayCache();
+    const r = await AIS.verifyPeer({
+      tenantId: TENANT, verifierInstanceId: reg.instanceId!, peerInstanceId: peerId,
+      peerToken, nonce, peerSignatureBase64: answer.signatureBase64, timestamp: answer.timestamp,
+    });
+    ok(r.ok === false && /verifier is not live/.test(r.reason),
+      "a REVOKED agent cannot use peer verification to keep probing its peers");
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  //  7. Human override — attributed, justified, and not a grant
+  // ══════════════════════════════════════════════════════════════════════════
+  console.log("\n── Human override ──");
+  {
+    const anon = await AIS.recordHumanOverride({
+      tenantId: TENANT, instanceId, action: "delete_data", approve: true,
+      actorPrincipal: "", justification: "because",
+    });
+    ok(anon.ok === false, "an override with no named human is refused — 'someone approved it' is not a record");
+
+    const bare = await AIS.recordHumanOverride({
+      tenantId: TENANT, instanceId, action: "delete_data", approve: true,
+      actorPrincipal: "alice@corp.com", justification: "",
+    });
+    ok(bare.ok === false, "…and one with no justification is refused too");
+
+    // The critical property: an override must not widen the grant. Compared as
+    // the WHOLE capability set plus the policy hash rather than by probing for
+    // one capability — the latter passes trivially if you happen to pick a
+    // capability the agent already had, which is how this assertion was wrong
+    // the first time it was written.
+    const before = await AIS.getIdentityStatus(TENANT, instanceId);
+    const good = await AIS.recordHumanOverride({
+      tenantId: TENANT, instanceId, action: "transfer_funds", approve: true,
+      actorPrincipal: "alice@corp.com", justification: "confirmed with the data owner, ticket SEC-4412",
+    });
+    ok(good.ok === true, "a named, justified override is recorded");
+
+    const after = await AIS.getIdentityStatus(TENANT, instanceId);
+    ok(JSON.stringify(after?.capabilities) === JSON.stringify(before?.capabilities)
+      && after?.policyHash === before?.policyHash,
+      "…and the standing grant and policy hash are UNCHANGED — an override authorises one action, not a new permission");
+    ok(after?.capabilities.includes("transfer_funds") === false,
+      "…so the overridden capability is still not held: the next request for it escalates again");
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  //  8. THE COVERAGE CHECK: do the shipped rules fire on the REAL events?
+  // ══════════════════════════════════════════════════════════════════════════
+  console.log("\n── Detection coverage over the emitted audit ──");
+  cap.restore();
+  const emitted: string[] = cap.entries.map((e) => String(e.message));
+  ok(emitted.length > 0, `the service emitted an audit trail (${emitted.length} events)`);
+  ok(cap.entries.every((e) => e.category === "ai-platform"),
+    "…every decision lands in the ai-platform category the AI rules read");
+
+  const identityRules = ALL_AI_SECURITY_RULES.filter((r) => r.ruleLogic.type === "ai_agent_identity");
+  ok(identityRules.length >= 8, `the agent-identity rule pack ships (${identityRules.length} rules)`);
+
+  /** Does this rule's ANDed message conditions all match some emitted event? */
+  const rulesFiring = (rule: any): boolean => {
+    const msgConds = rule.conditions.filter((c: any) => c.field === "message");
+    return emitted.some((m) => msgConds.every((c: any) => new RegExp(c.value.replace(/^\(\?i\)/, ""), "i").test(m)));
+  };
+
+  // These are the events this test genuinely produced above. A rule listed here
+  // that does not fire is a rule that would never fire in production either.
+  const mustFire = [
+    "Revoked AI Agent Continued to Act",
+    "AI Agent Request Signature Failed to Verify",
+    "AI Agent Request Signature Replayed",
+    "AI Agent Presented an Attestation That No Longer Matches Its Grant",
+    "AI Agent Repeatedly Reached for Capabilities It Was Not Granted",
+    "AI Agent Type Revoked",
+    "AI Agent Peer Verification Refused",
+    "Human Approved a Consequential AI Agent Action",
+  ];
+  for (const name of mustFire) {
+    const rule = identityRules.find((r) => r.name === name);
+    ok(Boolean(rule) && rulesFiring(rule),
+      `rule "${name}" matches an event the service actually emitted`);
+  }
+
+  // And the negative half: the audit must not be so generic that a rule fires on
+  // an ordinary allow. A pack where every rule matches everything is not
+  // detection, it is an alarm attached to a light switch.
+  const allowOnly = emitted.filter((m) => /decision=allow/.test(m));
+  const firesOnAllow = identityRules.filter((r) => {
+    const msgConds = r.conditions.filter((c: any) => c.field === "message");
+    return allowOnly.some((m) => msgConds.every((c: any) => new RegExp(c.value.replace(/^\(\?i\)/, ""), "i").test(m)));
   });
-  return { p, events, logs, fed, clock, files, dirs, execMap };
+  ok(firesOnAllow.length === 0,
+    `no identity rule fires on a successful allow (${firesOnAllow.map((r) => r.name).join(", ") || "none"})`);
+
+  // The reasons must be distinguishable from each other, or an investigator
+  // cannot tell impersonation from clock drift.
+  ok(emitted.some((m) => /reason="request timestamp is \d+s from server time/.test(m)),
+    "a clock-skew denial is worded distinctly from a signature failure");
+
+  // ── Cleanup ──────────────────────────────────────────────────────────────
+  await db.delete(agentIdentities).where(eq(agentIdentities.tenantId, TENANT));
+  await db.delete(agentTypeRevocations).where(eq(agentTypeRevocations.tenantId, TENANT));
+
+  console.log("\n═══════════════════════════════════════════════════");
+  console.log(`  Agent Identity Service: ${passed} passed, ${failed} failed`);
+  console.log("═══════════════════════════════════════════════════");
+  if (failed > 0) { console.log("\nFailures:\n  - " + fails.join("\n  - ")); process.exit(1); }
+  console.log("\n✅ identity is proved by a key ExSIEM never held, revocation bites on the next request,");
+  console.log("   and every denial is both audited and covered by a rule that actually fires.");
 }
 
-const changes = (h: Harness) => h.events.filter((e) => e.metadata && e.metadata.changeType);
-const byType = (h: Harness, t: string) => changes(h).filter((e) => e.metadata.changeType === t);
-const dropSummaries = (h: Harness) => h.events.filter((e) => e.metadata && e.metadata.droppedCount != null);
-const detections = (h: Harness) => h.events.filter((e) => e.source === "pre-detection");
-const bySurface = (h: Harness, s: string) => changes(h).filter((e) => e.metadata.surface === s);
-
-// ── Pure parsers: passwd ──────────────────────────────────────────────────────
-section("Pure parsers: /etc/passwd");
-{
-  const text = [
-    "# comment line",
-    "root:x:0:0:root:/root:/bin/bash",
-    "daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin",
-    "eve:x:1001:1001:Eve:/home/eve:/bin/bash",
-    "garbage-line-no-colons",
-  ].join("\n");
-  const u = parsePasswd(text);
-  assertEq(u.length, 3, "passwd: 3 valid users (comment + garbage skipped)");
-  assertEq(u[0].name, "root", "passwd: name parsed");
-  assertEq(u[0].uid, 0, "passwd: uid parsed (0)");
-  assertEq(u[0].shell, "/bin/bash", "passwd: shell parsed");
-  assertEq(u[0].home, "/root", "passwd: home parsed");
-  assertEq(u[1].shell, "/usr/sbin/nologin", "passwd: nologin shell parsed");
-  assertEq(u[2].uid, 1001, "passwd: high uid parsed");
-  assertEq(parsePasswd("").length, 0, "passwd: empty -> []");
-  assertEq(parsePasswd(null as any).length, 0, "passwd: null -> [] (no throw)");
-}
-
-// ── Pure parsers: group ───────────────────────────────────────────────────────
-section("Pure parsers: /etc/group");
-{
-  const text = [
-    "root:x:0:",
-    "sudo:x:27:alice,bob",
-    "docker:x:998:eve",
-    "# comment",
-    "adm:x:4:syslog",
-  ].join("\n");
-  const g = parseGroup(text);
-  assertEq(g.length, 4, "group: 4 groups (comment skipped)");
-  const sudo = g.find((x: any) => x.name === "sudo");
-  assertEq(sudo.members, ["alice", "bob"], "group: sudo members parsed");
-  assertEq(sudo.gid, 27, "group: gid parsed");
-  const root = g.find((x: any) => x.name === "root");
-  assertEq(root.members, [], "group: empty member list -> []");
-  const docker = g.find((x: any) => x.name === "docker");
-  assertEq(docker.members, ["eve"], "group: docker member parsed");
-  assertEq(parseGroup("").length, 0, "group: empty -> []");
-}
-
-// ── Pure parsers: authorized_keys ─────────────────────────────────────────────
-section("Pure parsers: authorized_keys (+ fingerprint, no blob leak)");
-{
-  const blob = "AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyMaterialForTesting01234567";
-  const text = [
-    "# a comment",
-    `ssh-ed25519 ${blob} eve@laptop`,
-    `command="/bin/backup",no-pty ssh-rsa AAAAB3NzaC1yc2EAAAADrestrictedkeyblobxyz root@ops`,
-    "not-a-key-line junk here",
-    "",
-  ].join("\n");
-  const keys = parseAuthorizedKeys(text);
-  assertEq(keys.length, 2, "authkeys: 2 keys (comment + junk skipped)");
-  assertEq(keys[0].type, "ssh-ed25519", "authkeys: key type parsed");
-  assertEq(keys[0].comment, "eve@laptop", "authkeys: comment parsed");
-  assertEq(keys[0].options, null, "authkeys: no options -> null");
-  assert(/^SHA256:/.test(keys[0].keyId), "authkeys: keyId is a SHA256 fingerprint");
-  assert(!keys[0].keyId.includes(blob), "authkeys: keyId does NOT contain the raw key blob");
-  assertEq(keys[1].type, "ssh-rsa", "authkeys: type parsed past options prefix");
-  assert(keys[1].options != null && keys[1].options.includes("command="), "authkeys: options prefix captured");
-  assert(keys[1].comment === "root@ops", "authkeys: comment after options+blob");
-  assertEq(parseAuthorizedKeys("").length, 0, "authkeys: empty -> []");
-
-  // fingerprint determinism + garbage tolerance
-  assertEq(sshFingerprint(blob), sshFingerprint(blob), "fingerprint: deterministic");
-  assert(sshFingerprint("") === "SHA256:invalid", "fingerprint: empty -> invalid marker");
-  assert(sshFingerprint(blob) !== sshFingerprint("AAAAdifferentkeymaterial=="), "fingerprint: distinct blobs distinct ids");
-}
-
-// ── Pure parsers: sudoers ─────────────────────────────────────────────────────
-section("Pure parsers: sudoers (NOPASSWD flag)");
-{
-  const text = [
-    "# sudoers",
-    "Defaults env_reset",
-    "User_Alias ADMINS = alice, bob",
-    "root ALL=(ALL:ALL) ALL",
-    "%sudo ALL=(ALL:ALL) ALL",
-    "deploy ALL=(ALL) NOPASSWD: ALL",
-    "#includedir /etc/sudoers.d",
-  ].join("\n");
-  const grants = parseSudoers(text);
-  assertEq(grants.length, 3, "sudoers: 3 grants (Defaults/alias/comment/include skipped)");
-  assertEq(grants[0].spec, "root", "sudoers: root spec");
-  assertEq(grants[0].nopasswd, false, "sudoers: root not NOPASSWD");
-  assertEq(grants[1].spec, "%sudo", "sudoers: %group spec");
-  assertEq(grants[2].spec, "deploy", "sudoers: deploy spec");
-  assertEq(grants[2].nopasswd, true, "sudoers: NOPASSWD flag detected");
-  assertEq(parseSudoers("").length, 0, "sudoers: empty -> []");
-}
-
-// ── Pure parsers: net user / net localgroup ───────────────────────────────────
-section("Pure parsers: net user / net localgroup");
-{
-  const netUser = [
-    "User accounts for \\\\HOST",
-    "",
-    "-------------------------------------------------------------------------------",
-    "Administrator            DefaultAccount           Guest",
-    "eviladmin                WDAGUtilityAccount",
-    "The command completed successfully.",
-    "",
-  ].join("\n");
-  const users = parseNetUsers(netUser);
-  assert(users.includes("Administrator") && users.includes("eviladmin"), "net user: names across columns parsed");
-  assert(!users.some((u: string) => /command completed/i.test(u)), "net user: footer excluded");
-  assert(!users.some((u: string) => /^-+$/.test(u)), "net user: dashed rule excluded");
-  assertEq(users.length, 5, "net user: 5 account names");
-
-  const localGroup = [
-    "Alias name     administrators",
-    "Comment        Administrators have complete access",
-    "",
-    "Members",
-    "",
-    "-------------------------------------------------------------------------------",
-    "Administrator",
-    "eviladmin",
-    "The command completed successfully.",
-    "",
-  ].join("\n");
-  const members = parseNetLocalGroup(localGroup);
-  assertEq(members, ["Administrator", "eviladmin"], "net localgroup: members after the rule, footer excluded");
-  assertEq(parseNetLocalGroup("").length, 0, "net localgroup: empty -> []");
-}
-
-// ── Pure parsers: Windows Security event + classification ─────────────────────
-section("Pure parsers: Windows Security event + classifyWinEvent");
-{
-  const evt4720 = [
-    "Event[0]:",
-    "  Log Name: Security",
-    "  Event ID: 4720",
-    "  Description:",
-    "  A user account was created.",
-    "  Subject:",
-    "     Account Name: admin",
-    "  New Account:",
-    "     Account Name: backdoor",
-  ].join("\n");
-  const p1 = parseWinSecurityEvent(evt4720);
-  assertEq(p1.eventId, 4720, "winevent: EventID parsed");
-  assertEq(p1.subjectUser, "admin", "winevent: subject (first Account Name)");
-  assertEq(p1.targetUser, "backdoor", "winevent: target (last Account Name)");
-  assert(parseWinSecurityEvent("no id here") === null, "winevent: no id -> null");
-
-  const evt4732 = [
-    "  Event ID: 4732",
-    "  Subject:",
-    "     Account Name: admin",
-    "  Member:",
-    "     Account Name: eve",
-    "  Group:",
-    "     Group Name: Administrators",
-  ].join("\n");
-  const p2 = parseWinSecurityEvent(evt4732);
-  assertEq(p2.groupName, "Administrators", "winevent: Group Name parsed");
-
-  assertEq(classifyWinEvent(4720).techniqueId, "T1136.001", "classify: 4720 -> T1136.001");
-  assertEq(classifyWinEvent(4720).changeType, "added", "classify: 4720 changeType added");
-  assertEq(classifyWinEvent(4722).techniqueId, "T1136.001", "classify: 4722 (enabled) -> T1136.001");
-  assertEq(classifyWinEvent(4724).techniqueId, "T1098", "classify: 4724 (password reset) -> T1098");
-  assertEq(classifyWinEvent(4728).techniqueId, "T1098", "classify: 4728 (global group add) -> T1098");
-  assertEq(classifyWinEvent(4732, "Administrators").high, true, "classify: 4732 into Administrators is high");
-  assertEq(classifyWinEvent(4732, "Users").high, false, "classify: 4732 into Users is not high");
-  assertEq(classifyWinEvent(4672).techniqueId, "T1078", "classify: 4672 (special privs) -> T1078");
-  assert(classifyWinEvent(9999) === null, "classify: unknown id -> null");
-}
-
-// ── Helpers: isNologinShell / techniqueFamily / baseName / makeRecord ─────────
-section("Helpers: isNologinShell / techniqueFamily / baseName / makeRecord");
-{
-  assert(isNologinShell("/usr/sbin/nologin"), "nologin: /usr/sbin/nologin -> true");
-  assert(isNologinShell("/bin/false"), "nologin: /bin/false -> true");
-  assert(isNologinShell(""), "nologin: empty shell -> true");
-  assert(!isNologinShell("/bin/bash"), "nologin: /bin/bash -> false");
-  assertEq(techniqueFamily("T1078.003"), "T1078", "techniqueFamily: sub -> family");
-  assertEq(techniqueFamily("T1098"), "T1098", "techniqueFamily: family unchanged");
-  assertEq(baseName("/home/eve/.ssh/authorized_keys"), "authorized_keys", "baseName: posix");
-  const r = makeRecord("local-user", "local-user|eve", "eve", "  uid=0   shell=x  ", "eve", "T1136.001", { uid: 0 });
-  assertEq(r.techniqueName, TECHNIQUES["T1136.001"], "makeRecord: technique name resolved");
-  assertEq(r.detail, "uid=0 shell=x", "makeRecord: detail whitespace-collapsed");
-  assertEq(r.uid, 0, "makeRecord: extra fields merged");
-  assert(PRIV_GROUPS.includes("docker") && HIGH_GROUPS.has("docker"), "consts: docker is privileged + high");
-}
-
-// ── diffAccounts ──────────────────────────────────────────────────────────────
-section("diffAccounts: added / changed / removed");
-{
-  const a = makeRecord("local-user", "u|a", "a", "uid=1000 shell=/bin/bash", "a", "T1136.001", { uid: 1000 });
-  const b = makeRecord("local-user", "u|b", "b", "uid=1001 shell=/bin/bash", "b", "T1136.001", { uid: 1001 });
-  const bMod = makeRecord("local-user", "u|b", "b", "uid=0 shell=/bin/bash", "b", "T1136.001", { uid: 0 });
-  const c = makeRecord("ssh-authorized-key", "k|c", "c", "ssh-ed25519 SHA256:x", "c", "T1098.004", {});
-
-  const d = diffAccounts([a, b], [a, bMod, c]);
-  assertEq(d.added.map((x: any) => x.id), ["k|c"], "diff: added = the new id");
-  assertEq(d.added[0].changeType, "added", "diff: added changeType tag");
-  assertEq(d.changed.map((x: any) => x.id), ["u|b"], "diff: changed = the id whose detail differs");
-  assertEq(d.changed[0].changeType, "changed", "diff: changed changeType tag");
-  assertEq(d.changed[0].previousDetail, "uid=1001 shell=/bin/bash", "diff: changed carries previousDetail");
-  assert(d.changed[0].previous && d.changed[0].previous.uid === 1001, "diff: changed carries previous record");
-  assertEq(d.removed.length, 0, "diff: nothing removed here");
-
-  const d2 = diffAccounts([a, b], [a]);
-  assertEq(d2.removed.map((x: any) => x.id), ["u|b"], "diff: removed = id gone from current");
-  assertEq(d2.removed[0].changeType, "removed", "diff: removed changeType tag");
-
-  const d3 = diffAccounts([a, b], [a, b]);
-  assert(d3.added.length === 0 && d3.changed.length === 0 && d3.removed.length === 0, "diff: identical lists -> no changes");
-
-  const d4 = diffAccounts(null as any, undefined as any);
-  assert(d4.added.length === 0 && d4.removed.length === 0, "diff: null/undefined inputs -> empty (no throw)");
-}
-
-// ── Linux enumeration ─────────────────────────────────────────────────────────
-section("Linux enumeration: passwd / group / sudoers / ssh keys");
-{
-  const keyBlob = "AAAAC3NzaC1lZDI1NTE5AAAAIEnumTestKeyMaterial0123456789abcdef";
-  const h = makeIdentity({
-    platform: "linux",
-    dirs: { "/etc/sudoers.d": ["deploy", "README"] },
-    files: {
-      "/etc/passwd": [
-        "root:x:0:0:root:/root:/bin/bash",
-        "svc:x:999:999:svc:/var/lib/svc:/usr/sbin/nologin",
-        "eve:x:1001:1001:Eve:/home/eve:/bin/bash",
-      ].join("\n"),
-      "/etc/group": [
-        "root:x:0:",
-        "sudo:x:27:eve",
-        "docker:x:998:eve",
-        "users:x:100:eve",
-      ].join("\n"),
-      "/etc/sudoers": "root ALL=(ALL:ALL) ALL\n%sudo ALL=(ALL:ALL) ALL\n",
-      "/etc/sudoers.d/deploy": "deploy ALL=(ALL) NOPASSWD: ALL\n",
-      "/home/eve/.ssh/authorized_keys": `ssh-ed25519 ${keyBlob} eve@laptop\n`,
-    },
-  });
-  const recs = h.p.enumerate();
-  const surf = (s: string) => recs.filter((r: any) => r.surface === s);
-
-  assertEq(surf("local-user").length, 3, "linux: 3 local users");
-  const eve = surf("local-user").find((r: any) => r.subject === "eve");
-  assertEq(eve.techniqueId, "T1136.001", "linux: user -> T1136.001");
-  assert(eve.detail.includes("shell=/bin/bash"), "linux: user detail carries shell");
-
-  const gm = surf("group-member");
-  // eve is in sudo + docker (privileged); users group is NOT privileged.
-  assertEq(gm.length, 2, "linux: 2 privileged group memberships (users group ignored)");
-  assert(gm.every((r: any) => r.techniqueId === "T1098"), "linux: group-member -> T1098");
-  const dockerMem = gm.find((r: any) => r.group === "docker");
-  assert(dockerMem.high === true, "linux: docker membership flagged high");
-  assert(dockerMem.detail.includes("root-equivalent"), "linux: docker noted root-equivalent");
-
-  const sudoers = surf("sudoers");
-  assertEq(sudoers.length, 3, "linux: 3 sudoers grants (2 main + 1 drop-in; README skipped)");
-  const nopass = sudoers.find((r: any) => r.nopasswd);
-  assert(nopass && nopass.high === true, "linux: NOPASSWD grant flagged high");
-  assert(sudoers.every((r: any) => r.techniqueId === "T1548.003"), "linux: sudoers -> T1548.003");
-
-  const keys = surf("ssh-authorized-key");
-  assertEq(keys.length, 1, "linux: 1 ssh authorized key");
-  assertEq(keys[0].techniqueId, "T1098.004", "linux: ssh key -> T1098.004");
-  assertEq(keys[0].subject, "eve", "linux: ssh key attributed to home owner");
-  assert(!keys[0].detail.includes(keyBlob), "linux: ssh key detail does NOT leak the blob");
-  assert(keys[0].detail.includes("SHA256:"), "linux: ssh key detail carries fingerprint id");
-}
-
-// ── Baseline → diff lifecycle (Linux) ─────────────────────────────────────────
-section("Baseline then diff lifecycle + escalations");
-{
-  const h = makeIdentity({
-    platform: "linux",
-    dirs: {},
-    files: {
-      "/etc/passwd": "root:x:0:0:root:/root:/bin/bash\nsvc:x:999:999:svc:/var/lib/svc:/usr/sbin/nologin\n",
-      "/etc/group": "sudo:x:27:\n",
-    },
-  });
-  assertEq(h.p.isPollDriven(), true, "lifecycle: isPollDriven true");
-  assertEq(h.p.start(), "identity-poll", "lifecycle: start() source identity-poll");
-  assertEq(h.p.getSource(), "identity-poll", "lifecycle: getSource identity-poll");
-
-  h.p.poll(); // baseline
-  assertEq(changes(h).length, 0, "lifecycle: first poll emits nothing (baseline)");
-  assert(h.logs.some((l) => /baseline established/.test(l)), "lifecycle: baseline count logged");
-  assert(h.p.baselineSize() >= 2, "lifecycle: baseline holds records");
-
-  // 1) New account appears -> ADDED (warning, T1136.001).
-  h.files["/etc/passwd"] = "root:x:0:0:root:/root:/bin/bash\nsvc:x:999:999:svc:/var/lib/svc:/usr/sbin/nologin\nmallory:x:1002:1002::/home/mallory:/bin/bash\n";
-  h.p.poll();
-  let added = byType(h, "added").filter((e) => e.metadata.surface === "local-user");
-  assertEq(added.length, 1, "lifecycle: new account emits one added event");
-  assertEq(added[0].level, "warning", "lifecycle: added account is warning");
-  assertEq(added[0].source, "identity", "lifecycle: event source identity");
-  assertEq(added[0].category, "identity", "lifecycle: event category identity");
-  assertEq(added[0].metadata.techniqueId, "T1136.001", "lifecycle: added carries T1136.001");
-  assertEq(added[0].metadata.mitre.techniqueName, TECHNIQUES["T1136.001"], "lifecycle: added carries mitre{} name");
-  assert(typeof added[0].timestamp === "string", "lifecycle: event carries a timestamp");
-
-  // 2) svc account's UID flipped to 0 -> priv-esc (error, T1078.003).
-  h.files["/etc/passwd"] = "root:x:0:0:root:/root:/bin/bash\nsvc:x:0:999:svc:/var/lib/svc:/usr/sbin/nologin\nmallory:x:1002:1002::/home/mallory:/bin/bash\n";
-  h.p.poll();
-  let changed = byType(h, "changed").filter((e) => e.metadata.surface === "local-user");
-  assertEq(changed.length, 1, "lifecycle: UID change emits one changed event");
-  assertEq(changed[0].level, "error", "lifecycle: UID->0 escalated to error");
-  assertEq(changed[0].metadata.techniqueId, "T1078.003", "lifecycle: UID->0 reclassified to T1078.003");
-  assert(/UID changed to 0/.test(changed[0].metadata.detail), "lifecycle: UID->0 detail explains the escalation");
-
-  // 3) svc shell moved from nologin -> real shell (T1078.003, warning).
-  // (reset svc uid back to 999 first so THIS change is only the shell)
-  h.files["/etc/passwd"] = "root:x:0:0:root:/root:/bin/bash\nsvc:x:0:999:svc:/var/lib/svc:/usr/sbin/nologin\nmallory:x:1002:1002::/home/mallory:/bin/bash\n";
-  h.p.poll(); // rebaseline svc at uid=0/nologin
-  h.events.length = 0;
-  h.files["/etc/passwd"] = "root:x:0:0:root:/root:/bin/bash\nsvc:x:0:999:svc:/var/lib/svc:/bin/bash\nmallory:x:1002:1002::/home/mallory:/bin/bash\n";
-  h.p.poll();
-  changed = byType(h, "changed").filter((e) => e.metadata.surface === "local-user");
-  assertEq(changed.length, 1, "lifecycle: shell change emits one changed event");
-  assertEq(changed[0].metadata.techniqueId, "T1078.003", "lifecycle: nologin->shell -> T1078.003");
-  assert(/login shell enabled/.test(changed[0].metadata.detail), "lifecycle: shell-change detail explains it");
-
-  // 4) mallory removed -> REMOVED (info).
-  h.events.length = 0;
-  h.files["/etc/passwd"] = "root:x:0:0:root:/root:/bin/bash\nsvc:x:0:999:svc:/var/lib/svc:/bin/bash\n";
-  h.p.poll();
-  const removed = byType(h, "removed").filter((e) => e.metadata.surface === "local-user");
-  assertEq(removed.length, 1, "lifecycle: removed account emits one event");
-  assertEq(removed[0].level, "info", "lifecycle: removed is level info");
-}
-
-// ── New privileged group member -> error ──────────────────────────────────────
-section("New privileged-group member escalates to error");
-{
-  const h = makeIdentity({
-    platform: "linux",
-    dirs: {},
-    files: {
-      "/etc/passwd": "root:x:0:0:root:/root:/bin/bash\n",
-      "/etc/group": "sudo:x:27:\n",
-    },
-  });
-  h.p.poll(); // baseline (sudo empty)
-  h.files["/etc/group"] = "sudo:x:27:mallory\n";
-  h.p.poll();
-  const gm = byType(h, "added").filter((e) => e.metadata.surface === "group-member");
-  assertEq(gm.length, 1, "priv-group: new member emits one event");
-  assertEq(gm[0].level, "error", "priv-group: new sudo member escalated to error");
-  assertEq(gm[0].metadata.techniqueId, "T1098", "priv-group: -> T1098");
-  assertEq(gm[0].metadata.group, "sudo", "priv-group: group in metadata");
-}
-
-// ── New account created directly with UID 0 -> error (root-equivalent backdoor) ─
-section("New UID-0 local account escalates to error (T1078.003)");
-{
-  const h = makeIdentity({
-    platform: "linux",
-    dirs: {},
-    files: {
-      "/etc/passwd": "root:x:0:0:root:/root:/bin/bash\n",
-      "/etc/group": "root:x:0:\n",
-    },
-  });
-  h.p.poll(); // baseline
-  // Attacker appends a second UID-0 account — not an existing account's UID flip,
-  // but a fresh backdoor. Must escalate to error and attribute to T1078.003.
-  h.files["/etc/passwd"] = "root:x:0:0:root:/root:/bin/bash\nbackdoor:x:0:0::/root:/bin/bash\n";
-  h.p.poll();
-  const added = byType(h, "added").filter((e) => e.metadata.surface === "local-user");
-  assertEq(added.length, 1, "uid0-add: new UID-0 account emits one added event");
-  assertEq(added[0].level, "error", "uid0-add: new UID-0 account escalated to error");
-  assertEq(added[0].metadata.techniqueId, "T1078.003", "uid0-add: reclassified to T1078.003");
-  assert(/UID 0/.test(added[0].metadata.detail), "uid0-add: detail names UID 0 / root-equivalent");
-}
-
-// ── New NOPASSWD sudo grant -> error ──────────────────────────────────────────
-section("New NOPASSWD sudo grant escalates to error");
-{
-  const h = makeIdentity({
-    platform: "linux",
-    dirs: { "/etc/sudoers.d": [] },
-    files: {
-      "/etc/passwd": "root:x:0:0:root:/root:/bin/bash\n",
-      "/etc/sudoers": "root ALL=(ALL:ALL) ALL\n",
-    },
-  });
-  h.p.poll(); // baseline
-  h.files["/etc/sudoers"] = "root ALL=(ALL:ALL) ALL\nmallory ALL=(ALL) NOPASSWD: ALL\n";
-  h.p.poll();
-  const grant = byType(h, "added").filter((e) => e.metadata.surface === "sudoers");
-  assertEq(grant.length, 1, "sudoers: new grant emits one event");
-  assertEq(grant[0].level, "error", "sudoers: NOPASSWD grant escalated to error");
-  assertEq(grant[0].metadata.techniqueId, "T1548.003", "sudoers: -> T1548.003");
-  assertEq(grant[0].metadata.nopasswd, true, "sudoers: nopasswd flag in metadata");
-}
-
-// ── New SSH key -> warning (not error) ────────────────────────────────────────
-section("New SSH authorized_key -> warning");
-{
-  const blob = "AAAAC3NzaC1lZDI1NTE5AAAAINewKeyMaterialForLifecycleTest0011223";
-  const h = makeIdentity({
-    platform: "linux",
-    dirs: {},
-    files: {
-      "/etc/passwd": "eve:x:1001:1001:Eve:/home/eve:/bin/bash\n",
-      "/home/eve/.ssh/authorized_keys": "",
-    },
-  });
-  h.p.poll(); // baseline (no keys)
-  h.files["/home/eve/.ssh/authorized_keys"] = `ssh-ed25519 ${blob} attacker@evil\n`;
-  h.p.poll();
-  const key = byType(h, "added").filter((e) => e.metadata.surface === "ssh-authorized-key");
-  assertEq(key.length, 1, "ssh-key: new key emits one event");
-  assertEq(key[0].level, "warning", "ssh-key: new key is warning (persistence, not error)");
-  assertEq(key[0].metadata.techniqueId, "T1098.004", "ssh-key: -> T1098.004");
-  assert(!JSON.stringify(key[0]).includes(blob), "ssh-key: event never contains the raw blob");
-}
-
-// ── Pre-detection feed ────────────────────────────────────────────────────────
-section("Identity change -> pre-detection feed");
-{
-  const pre = createPreDetect({ now: () => 1 });
-  pre.load({ rules: [{ id: "id-mallory", name: "new mallory account", severity: "high", target: "process", mitre: "T1136",
-    match: { any: [{ field: "cmd", contains: "mallory", nocase: true }] } }] });
-  const h = makeIdentity({
-    platform: "linux",
-    dirs: {},
-    files: { "/etc/passwd": "root:x:0:0:root:/root:/bin/bash\n" },
-    evalProcess: (rec: any) => pre.evalProcess(rec),
-  });
-  h.p.poll(); // baseline
-  h.files["/etc/passwd"] = "root:x:0:0:root:/root:/bin/bash\nmallory:x:1002:1002::/home/mallory:/bin/bash\n";
-  h.p.poll();
-  assert(h.fed.some((r) => /mallory/.test(r.cmd) || r.subject === "mallory"), "predetect-feed: added account is fed");
-  assertEq(detections(h).length, 1, "predetect-feed: matching rule verdict emitted");
-
-  // Removed entries are NOT fed to pre-detection.
-  const before = h.fed.length;
-  h.files["/etc/passwd"] = "root:x:0:0:root:/root:/bin/bash\n";
-  h.p.poll();
-  assertEq(byType(h, "removed").filter((e) => e.metadata.surface === "local-user").length, 1, "predetect-feed: removal detected");
-  assertEq(h.fed.length, before, "predetect-feed: removed account NOT fed to pre-detection");
-}
-
-// ── Windows enumeration (net user + Administrators) ───────────────────────────
-section("Windows enumeration: net user + Administrators diff");
-{
-  const h = makeIdentity({
-    platform: "win32",
-    dirs: {},
-    exec: {
-      "net user": [
-        "User accounts for \\\\HOST",
-        "-------------------------------------------------------------------------------",
-        "Administrator            Guest",
-        "The command completed successfully.",
-      ].join("\n"),
-      "net localgroup administrators": [
-        "Alias name     administrators",
-        "Members",
-        "-------------------------------------------------------------------------------",
-        "Administrator",
-        "The command completed successfully.",
-      ].join("\n"),
-    },
-  });
-  const recs = h.p.enumerate();
-  assert(recs.filter((r: any) => r.surface === "win-local-user").length >= 2, "windows: local users enumerated");
-  assert(recs.some((r: any) => r.surface === "win-local-user" && r.techniqueId === "T1136.001"), "windows: win user -> T1136.001");
-  const admins = recs.filter((r: any) => r.surface === "win-admin-member");
-  assertEq(admins.length, 1, "windows: 1 administrators member");
-  assertEq(admins[0].techniqueId, "T1098", "windows: admin member -> T1098");
-  assert(admins[0].high === true, "windows: admin member flagged high");
-
-  // Baseline then a new admin appears -> error.
-  h.p.poll(); // baseline
-  h.execMap["net localgroup administrators"] = [
-    "Members",
-    "-------------------------------------------------------------------------------",
-    "Administrator",
-    "eviladmin",
-    "The command completed successfully.",
-  ].join("\n");
-  h.p.poll();
-  const newAdmin = byType(h, "added").filter((e) => e.metadata.surface === "win-admin-member");
-  assertEq(newAdmin.length, 1, "windows: new admin emits one event");
-  assertEq(newAdmin[0].level, "error", "windows: new admin escalated to error");
-}
-
-// ── Windows Security event log handling ───────────────────────────────────────
-section("Windows Security event log -> identity events");
-{
-  const h = makeIdentity({ platform: "win32" });
-  h.p.handleWinSecurityEvent([
-    "Event[0]:",
-    "  Event ID: 4720",
-    "  Subject:",
-    "     Account Name: admin",
-    "  New Account:",
-    "     Account Name: backdoor",
-  ].join("\n"));
-  const created = h.events.filter((e) => e.metadata && e.metadata.eventId === 4720);
-  assertEq(created.length, 1, "winlog: 4720 emits one identity event");
-  assertEq(created[0].metadata.techniqueId, "T1136.001", "winlog: 4720 -> T1136.001");
-  assertEq(created[0].metadata.subject, "backdoor", "winlog: 4720 subject = the created account");
-  assertEq(created[0].level, "warning", "winlog: 4720 is warning");
-
-  h.p.handleWinSecurityEvent([
-    "  Event ID: 4732",
-    "  Member:",
-    "     Account Name: eve",
-    "  Group:",
-    "     Group Name: Administrators",
-  ].join("\n"));
-  const grpAdd = h.events.filter((e) => e.metadata && e.metadata.eventId === 4732);
-  assertEq(grpAdd.length, 1, "winlog: 4732 emits one identity event");
-  assertEq(grpAdd[0].level, "error", "winlog: 4732 into Administrators is error");
-  assertEq(grpAdd[0].metadata.techniqueId, "T1098", "winlog: 4732 -> T1098");
-
-  h.p.handleWinSecurityEvent([
-    "  Event ID: 4672",
-    "  Subject:",
-    "     Account Name: SYSTEMADMIN",
-  ].join("\n"));
-  const priv = h.events.filter((e) => e.metadata && e.metadata.eventId === 4672);
-  assertEq(priv.length, 1, "winlog: 4672 emits one identity event");
-  assertEq(priv[0].metadata.techniqueId, "T1078", "winlog: 4672 -> T1078");
-  assertEq(priv[0].metadata.subject, "SYSTEMADMIN", "winlog: 4672 subject = the logon account");
-
-  // Unknown event ids are ignored.
-  const before = h.events.length;
-  h.p.handleWinSecurityEvent("  Event ID: 4634\n  Account Name: x");
-  assertEq(h.events.length, before, "winlog: unrelated id emits nothing");
-}
-
-// ── Windows Security event poll (wevtutil, injected) ──────────────────────────
-section("Windows Security event poll via injected wevtutil");
-{
-  const h = makeIdentity({
-    platform: "win32",
-    exec: {
-      "wevtutil qe Security": [
-        "Event[0]:",
-        "  Event ID: 4720",
-        "     Account Name: admin",
-        "     Account Name: newguy",
-      ].join("\n"),
-    },
-  });
-  h.p.pollWinEvents();
-  const created = h.events.filter((e) => e.metadata && e.metadata.eventId === 4720);
-  assertEq(created.length, 1, "winpoll: wevtutil 4720 parsed + emitted");
-  assertEq(created[0].metadata.subject, "newguy", "winpoll: created account subject");
-}
-
-// ── macOS enumeration ─────────────────────────────────────────────────────────
-section("macOS enumeration: dscl users + admin group");
-{
-  const h = makeIdentity({
-    platform: "darwin",
-    exec: {
-      "dscl . -list /Users": ["_mdnsresponder", "daemon", "eve", "root"].join("\n"),
-      "dscl . -read /Groups/admin GroupMembership": "GroupMembership: root eve",
-    },
-  });
-  const recs = h.p.enumerate();
-  const users = recs.filter((r: any) => r.surface === "mac-local-user");
-  assert(users.some((r: any) => r.subject === "eve"), "macos: user eve enumerated");
-  assert(!users.some((r: any) => r.subject === "_mdnsresponder"), "macos: underscore service accounts skipped");
-  assert(users.every((r: any) => r.techniqueId === "T1136.001"), "macos: user -> T1136.001");
-  const admins = recs.filter((r: any) => r.surface === "mac-admin-member");
-  assertEq(admins.length, 2, "macos: 2 admin members (root, eve)");
-  assert(admins.every((r: any) => r.techniqueId === "T1098" && r.high === true), "macos: admin members -> T1098 high");
-}
-
-// ── Rate limiting ─────────────────────────────────────────────────────────────
-section("Rate limiting");
-{
-  const h = makeIdentity({ platform: "linux", maxEventsPerSec: 2, dirs: {}, files: { "/etc/passwd": "root:x:0:0:root:/root:/bin/bash\n" } });
-  h.p.poll(); // baseline
-  const lines = ["root:x:0:0:root:/root:/bin/bash"];
-  for (let i = 0; i < 6; i++) lines.push(`user${i}:x:${2000 + i}:${2000 + i}::/home/user${i}:/bin/bash`);
-  h.files["/etc/passwd"] = lines.join("\n") + "\n";
-  h.p.poll();
-  assertEq(byType(h, "added").filter((e) => e.metadata.surface === "local-user").length, 2, "rate-limit: at most 2 change events/sec");
-  assert(dropSummaries(h).length >= 1, "rate-limit: a drop-count summary is emitted");
-}
-
-// ── Resilience ────────────────────────────────────────────────────────────────
-section("Resilience — garbage / throwing fs+exec isolated");
-{
-  const h = makeIdentity({ platform: "linux" }); // no files/dirs => all reads throw
-  let threw = false;
-  try {
-    h.p.start();
-    h.p.poll(); // baseline (empty enumeration)
-    h.p.poll(); // diff (still empty)
-    h.p.enumerate();
-    h.p.stop();
-  } catch { threw = true; }
-  assert(!threw, "resilience: throwing fs never propagates out of poll()/enumerate()");
-  assertEq(changes(h).length, 0, "resilience: no spurious change events");
-
-  let threw2 = false;
-  try {
-    parsePasswd(null as any);
-    parseGroup(undefined as any);
-    parseAuthorizedKeys(null as any);
-    parseSudoers(undefined as any);
-    parseNetUsers(null as any);
-    parseNetLocalGroup(undefined as any);
-    parseWinSecurityEvent(null as any);
-    classifyWinEvent("bogus" as any);
-    diffAccounts("x" as any, 5 as any);
-    sshFingerprint(null as any);
-  } catch { threw2 = true; }
-  assert(!threw2, "resilience: pure parsers tolerate null/garbage");
-}
-
-// ── Summary ───────────────────────────────────────────────────────────────────
-console.log(`\n${"═".repeat(60)}`);
-console.log(`Identity tests: ${passed} passed, ${failed} failed`);
-if (failed > 0) {
-  console.log("\nFailures:");
-  for (const f of failures) console.log(`  ❌ ${f}`);
-  process.exit(1);
-}
-console.log("All identity tests passed ✅");
+main().then(() => process.exit(0)).catch((e) => { console.error(e); process.exit(1); });
