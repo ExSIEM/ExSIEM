@@ -13105,6 +13105,52 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the SDK says plainly that this is not protection against an attacker already in the process");
 }
 
+// ── 728. A rule can only match what the PARSER kept ─────────────────────────
+{
+  // Rule conditions read log[cond.field] — top-level entry fields only, with no
+  // access to the raw payload and no fallback to message (evaluateCondition says
+  // so explicitly). So anything the parser drops is invisible to every rule
+  // forever, and a rule keyed on it looks like coverage while being none.
+  //
+  // These three were real, and each removed the single most important field in
+  // its record.
+  const parsers = read("server/logParsers.ts");
+
+  // Log4Shell's canonical vector is `${jndi:ldap://…}` in the User-Agent. The
+  // combined-format regex stopped at the response size, so the message was
+  // `GET /api/user 200 1234` and no header-borne attack — Log4Shell, exploit
+  // kits, scanners — could be matched. URL-borne attacks still worked, which is
+  // why it went unnoticed for so long.
+  ok(/const userAgent = /.test(parsers) && /const referrer = /.test(parsers),
+    "web access parser: the combined format's referrer and user-agent are captured");
+  ok(/ua="\$\{userAgent/.test(parsers),
+    "…and the user-agent reaches the message, where rule conditions can actually read it");
+  ok(/highest-volume logs|Capped instead/i.test(parsers),
+    "…capped, because these are the highest-volume logs in most estates");
+
+  // Sysmon ProcessAccess/CreateRemoteThread carry SourceImage (the actor) and
+  // TargetImage (the victim). Only TargetImage was read, so the classic LSASS
+  // dump recorded `lsass.exe` and discarded `mimikatz.exe`.
+  ok(/const srcImg = /.test(parsers),
+    "sysmon parser: SourceImage — the ACTING process on events 8 and 10 — is read");
+  ok(/\$\{srcImg\} -> \$\{targetImg/.test(parsers),
+    "…and the message names actor -> victim, so 'who did this' is answerable");
+
+  // 4769 without the requesting account cannot be counted per-account, and
+  // Kerberoasting is a per-account behaviour.
+  ok(/AccountName \?\?/.test(parsers) && /SubjectUserName/.test(parsers),
+    "kerberos parser: all three spellings of the requesting account are read");
+
+  // The durable half: a tool that finds the rest of this class.
+  const vocab = read("tools/audit-rule-vocabulary.ts");
+  ok(/parseLogLine/.test(vocab) && /raw && !parsed/.test(stripComments(vocab)),
+    "a rule-vocabulary audit compares raw vs parsed matching over the real corpus");
+  ok(/ruleKey/.test(stripComments(vocab)),
+    "…keyed by rule IDENTITY, since the shipped set contains duplicate rule NAMES");
+  ok(/CANDIDATE, not a proven defect/i.test(vocab),
+    "…and it calls its output candidates, not defects");
+}
+
 // ── 727. Automatic AI spending is bounded, and its refusals are countable ───
 {
   // Auto-investigation is the one path where ExSIEM spends LLM tokens with no

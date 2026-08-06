@@ -580,8 +580,15 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
       // and each half stays linear on its own — a single combined pattern that
       // sandwiched the two around a wildcard is the shape the ReDoS gate
       // rejects, and a rejected pattern is a rule that silently never runs.
-      { field: "message", operator: "regex", value: "(?i)\"(?:dns_)?query\"\\s*:\\s*\"[a-z0-9+/=_-]{30,}\\." },
-      { field: "message", operator: "regex", value: "(?i)\"q(?:type|uery_type)\"\\s*:\\s*\"(?:TXT|NULL)\"" },
+      // BOTH spellings, and that is the whole lesson of this rule. A JSON DNS
+      // line does not reach a rule as JSON: parseLogLine normalises it to
+      // `src=... dns_query=... qtype=TXT ...`, and rule conditions read
+      // log.message with no access to the raw payload. A pattern written against
+      // the wire format therefore matches in a fixture built from raw lines and
+      // never fires on a single real event. The JSON form is kept because the
+      // structured ingest path passes an explicit message through unparsed.
+      { field: "message", operator: "regex", value: "(?i)(?:\"(?:dns_)?query\"\\s*:\\s*\"|\\b(?:dns_)?query=)[a-z0-9+/=_-]{30,}\\." },
+      { field: "message", operator: "regex", value: "(?i)(?:\"q(?:type|uery_type)\"\\s*:\\s*\"(?:TXT|NULL)\"|\\bq(?:type|uery_type)=(?:TXT|NULL)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -28206,10 +28213,16 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
   },
   {
     name: "Kerberoasting - RC4 Service Ticket Request (Event 4769)",
-    description: "Detects a Kerberos TGS (Event 4769) service-ticket request using weak RC4 (0x17) encryption for an SPN — the hallmark of a Kerberoasting attack that cracks the extracted ticket offline.",
+    description:
+      "Detects a Kerberos TGS (Event 4769) service-ticket request using weak RC4 (0x17) encryption for an SPN — the hallmark of a Kerberoasting attack that cracks the extracted ticket offline. Matches both the RAW JSON field names and the NORMALIZED message: a 4769 record does not reach a rule as JSON, because parseWindowsKerberosJson rewrites it to `[EID 4769] ... enc=RC4-HMAC(weak)(0x17)` and conditions read log.message with no access to the raw payload. The original pattern required the literal strings `EventID` and `TicketEncryptionType`, so it matched a hand-written JSON fixture and never fired on a single parsed event.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)\"?EventID\"?\\s*[:=]\\s*\"?4769\"?.{0,200}TicketEncryptionType\"?\\s*[:=]\\s*\"?0x17" },
+      // Two ANDed conditions rather than one `A.{0,200}B` sandwich: the meaning
+      // is identical, each half stays linear, and neither depends on the two
+      // fields landing within 200 characters of each other in whichever
+      // vocabulary the record arrived in.
+      { field: "message", operator: "regex", value: "(?i)(?:\"?EventID\"?\\s*[:=]\\s*\"?4769\\b|\\bEID 4769\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(?:TicketEncryptionType\"?\\s*[:=]\\s*\"?0x17|enc=RC4-HMAC|\\(0x17\\))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

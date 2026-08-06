@@ -2075,17 +2075,41 @@ function parseWebAccessLog(line: string): NormalizedLog | null {
   // those lines were not recognised as web logs at all and fell through to the raw
   // parser, so `HEAD /admin` probes and 304-heavy traffic were invisible to every
   // web rule. The CLF spec allows "-" here.
-  const m = line.match(/^(\S+)\s+\S+\s+(\S+)\s+\[([^\]]+)\]\s+"(\S+)\s+(\S+)\s+\S+"\s+(\d+)\s+(\d+|-)/);
+  // The trailing `"referrer" "user-agent"` pair of the COMBINED format is now
+  // captured. It was not, and the cost was severe: the normalized message was
+  // `GET /api/user 200 1234` and rule conditions read log.message with no access
+  // to the raw line, so every header-borne attack was invisible to every rule.
+  // That includes Log4Shell — `${jndi:ldap://...}` in the User-Agent is THE
+  // canonical exploitation vector — along with exploit-kit, scanner and
+  // malicious-UA detection. URL-borne attacks still worked, which is why this
+  // went unnoticed: the half of web attack surface that lives in the path was
+  // covered and the half that lives in the headers was not.
+  //
+  // The group is OPTIONAL so the COMMON format (no referrer/UA) still parses
+  // exactly as before.
+  const m = line.match(/^(\S+)\s+\S+\s+(\S+)\s+\[([^\]]+)\]\s+"(\S+)\s+(\S+)\s+\S+"\s+(\d+)\s+(\d+|-)(?:\s+"([^"]*)"\s+"([^"]*)")?/);
   if (!m) return null;
 
   const status = parseInt(m[6]);
+  const referrer = m[8] && m[8] !== "-" ? m[8] : undefined;
+  const userAgent = m[9] && m[9] !== "-" ? m[9] : undefined;
+
+  // Carried UNCONDITIONALLY when present, not "only when it looks suspicious".
+  // A parser that decides which requests deserve their headers recorded has made
+  // the detection decision itself, and every rule is then limited to what the
+  // parser already suspected. Capped instead: these are the highest-volume logs
+  // in most estates, and an unbounded header would let one request dominate a
+  // batch. 300 chars comfortably holds a real UA and any injected payload's
+  // recognisable head.
+  const uaPart = userAgent ? ` ua="${userAgent.slice(0, 300)}"` : "";
+  const refPart = referrer ? ` ref="${referrer.slice(0, 200)}"` : "";
 
   return {
     timestamp: new Date(m[3].replace(/\//g, " ").replace(":", " ")),
     source: "webserver",
     level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
     category: status === 401 || status === 403 ? "authentication" : "web",
-    message: `${m[4]} ${m[5]} ${status} ${m[7]}`,
+    message: `${m[4]} ${m[5]} ${status} ${m[7]}${refPart}${uaPart}`,
     sourceIp: safeIp(m[1]),
     user: safeUser(m[2] !== "-" ? m[2] : undefined),
     port: 80,
@@ -48188,6 +48212,18 @@ function parseSysmonJson(obj: any): NormalizedLog | null {
   const computer = obj?.Computer ?? obj?.host?.name;
   const hashes = ed?.Hashes ?? obj?.Hashes;
   const targetImg = ed?.TargetImage ?? obj?.TargetImage;
+  // SourceImage is the ACTING process on the two events that have both halves —
+  // ProcessAccess (10) and CreateRemoteThread (8). It was never read at all, so
+  // the normalized message named only TargetImage: for the classic LSASS dump
+  // that is `lsass.exe`, the VICTIM, while `mimikatz.exe` — the entire point of
+  // the detection — was dropped before any rule saw it. Conditions read
+  // log.message and never the raw payload (evaluateCondition resolves
+  // log[cond.field] with no fallback), so every rule keyed on the attacking tool
+  // name silently could not fire on parsed Sysmon telemetry.
+  const srcImg = ed?.SourceImage ?? obj?.SourceImage;
+  // The access mask is the other half of the LSASS-dump signature: 0x1410 and
+  // 0x1010 are what a credential dumper requests, and a benign handle is not.
+  const grantedAccess = ed?.GrantedAccess ?? obj?.GrantedAccess;
   const destIp = ed?.DestinationIp ?? obj?.DestinationIp;
   const destPort = ed?.DestinationPort ?? obj?.DestinationPort;
   const queryName = ed?.QueryName ?? obj?.QueryName;
@@ -48217,14 +48253,21 @@ function parseSysmonJson(obj: any): NormalizedLog | null {
     "26": { desc: "File Delete Detected", level: "warn" },
   };
   const evtInfo = sysmonEventMap[eidStr] ?? { desc: `Sysmon ${eidStr}`, level: "info" as const };
-  const isShell = /cmd\.exe|powershell|wscript|cscript|mshta|regsvr32|rundll32/i.test(image ?? "");
+  // Shell detection reads the ACTOR. On 8/10 that is SourceImage, so a
+  // powershell.exe injecting into another process is recognised as a shell.
+  const isShell = /cmd\.exe|powershell|wscript|cscript|mshta|regsvr32|rundll32/i.test(image ?? srcImg ?? "");
   const isLsass = /lsass/i.test(targetImg ?? "");
+  // Actor → victim, in that order, for the events that have both. Reading it
+  // the other way round is what made "who did this" unanswerable.
+  const subject = (eidStr === "8" || eidStr === "10") && srcImg
+    ? `${srcImg} -> ${targetImg ?? "?"}`
+    : (image ?? targetImg ?? queryName ?? destIp ?? "?");
   return {
     timestamp: obj?.EventTime ? new Date(obj.EventTime) : obj?.["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
     source: computer ?? "sysmon",
     level: (eidStr === "10" && isLsass) ? "error" : isShell && eidStr === "1" ? "warn" : evtInfo.level,
     category: "endpoint",
-    message: `Sysmon [${eidStr}] ${evtInfo.desc}: ${image ?? targetImg ?? queryName ?? destIp ?? "?"} user=${user ?? "?"}${parent ? " parent=" + parent.split("\\").pop() : ""}${destIp ? " dst=" + destIp + ":" + (destPort ?? "?") : ""}${hashes ? " " + hashes.slice(0, 32) + "..." : ""}`,
+    message: `Sysmon [${eidStr}] ${evtInfo.desc}: ${subject} user=${user ?? "?"}${parent ? " parent=" + parent.split("\\").pop() : ""}${grantedAccess ? " access=" + grantedAccess : ""}${destIp ? " dst=" + destIp + ":" + (destPort ?? "?") : ""}${hashes ? " " + hashes.slice(0, 32) + "..." : ""}`,
     user: safeUser(user),
     hostname: computer,
     destinationIp: safeIp(destIp),
@@ -48334,7 +48377,15 @@ function parseWindowsKerberosJson(obj: any): NormalizedLog | null {
   const eidStr = String(eid);
   if (!["4768","4769","4770","4771","4820","4821"].includes(eidStr)) return null;
   const ed = obj?.event_data ?? obj?.winlog?.event_data ?? obj;
-  const targetUser = ed?.TargetUserName ?? obj?.TargetUserName;
+  // AccountName / SubjectUserName are the other two spellings shippers use for
+  // the REQUESTING account. Only TargetUserName was read, so a 4769 from an
+  // exporter using either of the others normalized to `user=?` with a NULL user
+  // column — and Kerberoasting is precisely a per-account behaviour: a threshold
+  // rule grouped by user cannot count a group key that is null on every row, so
+  // the detection could not fire and the finding had nobody to attribute it to.
+  const targetUser = ed?.TargetUserName ?? obj?.TargetUserName
+    ?? ed?.AccountName ?? obj?.AccountName
+    ?? ed?.SubjectUserName ?? obj?.SubjectUserName;
   const serviceName = ed?.ServiceName ?? obj?.ServiceName;
   const srcIp = ed?.IpAddress ?? obj?.IpAddress;
   const encType = ed?.TicketEncryptionType ?? obj?.TicketEncryptionType;
@@ -48355,7 +48406,13 @@ function parseWindowsKerberosJson(obj: any): NormalizedLog | null {
     source: computer ?? "windows-kerberos",
     level: (isWeak || isFail) ? "warn" : evt.level,
     category: "authentication",
-    message: `[EID ${eidStr}] ${evt.desc}: user=${targetUser ?? "?"} service=${serviceName ?? "?"} from=${srcIp ?? "?"} enc=${encDesc} status=${status ?? "0x0"}`,
+    // Both encryption-type vocabularies, deliberately. Translating 0x17 to
+    // RC4-HMAC(weak) is more readable for a human, but shipped Kerberoasting
+    // rules match the RAW hex — the number is what every reference and every
+    // Sigma rule uses. Emitting only the friendly name silently unmatched them.
+    // Carrying both costs a few characters and means a rule written against
+    // either spelling works.
+    message: `[EID ${eidStr}] ${evt.desc}: user=${targetUser ?? "?"} service=${serviceName ?? "?"} from=${srcIp ?? "?"} enc=${encDesc}${encType && encDesc !== encType ? `(${encType})` : ""} status=${status ?? "0x0"}`,
     user: safeUser(targetUser),
     sourceIp: safeIp(srcIp),
     hostname: computer,
