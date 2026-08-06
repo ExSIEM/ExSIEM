@@ -2644,6 +2644,72 @@ const covered = new Set<string>();
     "3l: no cloud rule keys `source` on a Log Analytics table name");
 }
 
+
+// ── 3m. The event's own timestamp must survive the parse ───────────────────
+// A parser that cannot read the line's timestamp falls back to INGEST time, and
+// the post-parse clamp does the same for an invalid or out-of-range one. Either
+// way the event silently moves into a different correlation window, a different
+// threshold bucket and a different retention age — and nothing reports it.
+{
+  const now = Date.now();
+  // A timestamp visible in the line itself, honouring any explicit UTC offset.
+  const RXS: RegExp[] = [
+    /"(?:@?timestamp|eventTime|time|createdAt|created_at|published|start_time|CreationTime|alertCreationTime|requestReceivedTimestamp|when|datetime|_time|isotimestamp)"\s*:\s*"([^"]{8,40})"/,
+    /\b(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:\s?[+-]\d{2}:?\d{2}|Z)?)/,
+  ];
+  const readLineTs = (line: string): number | null => {
+    for (const rx of RXS) {
+      const m = rx.exec(line);
+      if (!m) continue;
+      // "2026-07-02 14:23:11.456 -0700" — Date.parse needs the T and a colon in
+      // the offset. Without this the offset is dropped and a correct parse looks
+      // seven hours wrong, which is exactly the false positive this sweep hit.
+      let v = m[1].replace(" ", "T").replace(/\s+([+-]\d{2}):?(\d{2})$/, "$1:$2");
+      let d = Date.parse(v);
+      if (isNaN(d)) d = Date.parse(m[1]);
+      if (!isNaN(d)) return d;
+    }
+    return null;
+  };
+  let checked = 0, matched = 0;
+  const wrong: string[] = [];
+  for (const c of corpus) {
+    const lineTs = readLineTs(c.line);
+    if (lineTs == null) continue;
+    let p: any = null;
+    try { p = parseLogLine(c.line); } catch { continue; }
+    if (!p) continue;
+    checked++;
+    const got = new Date(p.timestamp as any).getTime();
+    if (isNaN(got)) { wrong.push(`${p.parserUsed}: INVALID DATE [${c.label}]`); continue; }
+    // Within a second of "now" while the line says otherwise means the event's
+    // own time was thrown away for the moment it happened to arrive.
+    if (Math.abs(got - now) < 120_000 && Math.abs(got - lineTs) > 120_000) {
+      wrong.push(`${p.parserUsed}: fell back to INGEST time [${c.label}]`); continue;
+    }
+    if (Math.abs(got - lineTs) > 36e5) {
+      wrong.push(`${p.parserUsed}: ${new Date(got).toISOString()} vs line ${new Date(lineTs).toISOString()} [${c.label}]`);
+      continue;
+    }
+    matched++;
+  }
+  console.log(`\n=== timestamp fidelity ===\n  corpus lines carrying a readable timestamp: ${checked}`);
+  console.log(`  parsed timestamp agrees with the line: ${matched}`);
+  ok(wrong.length === 0,
+    `3m: every corpus line's own timestamp survives the parse (${wrong.length} wrong: ${wrong.slice(0, 6).join(" | ")})`);
+
+  // The two shapes that were silently losing it, pinned directly.
+  const cf: any = parseLogLine('{"ClientIP":"203.0.113.120","ClientRequestHost":"www.example.com",' +
+    '"ClientRequestMethod":"GET","ClientRequestURI":"/api/v1/data","EdgeResponseStatus":200,' +
+    '"EdgeStartTimestamp":"2026-06-30T18:00:00Z","RayID":"7a1b2c3d4e5f6a7b"}');
+  ok(new Date(cf?.timestamp as any).toISOString().startsWith("2026-06-30T18:00"),
+    `3m: Cloudflare's RFC3339 EdgeStartTimestamp is read, not just the nanosecond form (got ${new Date(cf?.timestamp as any).toISOString()})`);
+  const fr: any = parseLogLine('2024-01-15 10:30:00.123 ForgeRock am.audit INFO result=SUCCESSFUL ' +
+    'userId=jsmith ipAddress=10.70.80.90 component=Authentication');
+  ok(new Date(fr?.timestamp as any).toISOString().startsWith("2024-01-15T10:30"),
+    `3m: ForgeRock keeps the DATE, not just the time of day (got ${new Date(fr?.timestamp as any).toISOString()})`);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) { console.log("\nFailures:\n  - " + fails.slice(0, 40).join("\n  - ")); process.exit(1); }
 process.exit(0);

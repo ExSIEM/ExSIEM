@@ -13626,6 +13626,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…across all six rules, keyed on what the Azure parsers actually emit");
 }
 
+
+// ── 757. The event's own timestamp must survive the parse ──────────────────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // A wrong timestamp is not a cosmetic error: it moves the event into a
+  // different correlation window, a different threshold bucket and a different
+  // retention age, and nothing reports that it happened.
+  ok(/comes in TWO formats depending on how Logpush is/.test(raw)
+     && /typeof e === "string"/.test(lp) && /new Date\(Number\(e\) \/ 1000000\)/.test(lp),
+    "cloudflare: an RFC3339 EdgeStartTimestamp is read, not divided into NaN");
+  ok(/throwing the date away/.test(raw)
+     && /const tsFull = line\.match/.test(lp),
+    "forgerock: the DATE is kept, not replaced with 1970-01-01");
+
+  // The ordering defect between the two post-parse guards.
+  ok(/only runs when the parser's timestamp is ALREADY/.test(raw)
+     && /const salvaged = new Date\(extractTimestamp\(line\)\);/.test(lp),
+    "post-parse: the clamp consults the line before stamping ingest time");
+  ok(/widens what is rescued, not\s*\n?\s*\/\/ what is accepted/.test(raw)
+     && /salvaged\.getTime\(\) <= now \+ oneYear && salvaged\.getTime\(\) >= now - fiftyY/.test(lp),
+    "…and the salvaged value clears the same range check, so nothing new is accepted");
+
+  // Fixtures that disagreed with themselves.
+  const cloud = read("tests/fixtures/parser-corpus/cloud.json");
+  ok(!/"timestamp":1656601800/.test(cloud) && !/"event_ts":1656620000000/.test(cloud),
+    "corpus: the Duo and Zoom fixtures no longer carry an epoch that contradicts their own ISO field");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
