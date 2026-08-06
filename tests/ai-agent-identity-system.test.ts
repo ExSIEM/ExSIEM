@@ -54,6 +54,7 @@ import {
 } from "../server/aiAgentService";
 import {
   verifyAgentAction, verifyDecisionRecord, __resetDecisionSinkForTests,
+  canonicalDecisionPayload, buildDecisionRecord, MAX_NONCE_LENGTH,
 } from "../server/aiAgentGateway";
 import { AI_AGENT_TYPE } from "../server/aiAgentIdentity";
 import { __setRevocationsForTests } from "../server/aiAgentRevocation";
@@ -594,6 +595,41 @@ async function gatewayChecks() {
   const forgedRecord = { ...sink.find(r => r.decision === "allow")!, decision: "deny" as const };
   ok(verifyDecisionRecord(forgedRecord) === false,
     "editing a decision record after the fact breaks its signature — the trail is tamper-evident");
+
+  // Tamper-evidence is only real if the record-to-bytes mapping is injective.
+  // `action` arrives in the request body and is checked for length, not content,
+  // and the reason quotes it. Under a bare "|" join, moving the separator between
+  // two adjacent fields yields the SAME canonical string and so the SAME HMAC —
+  // meaning a database edit that rewrites WHICH ACTION the record says was
+  // attempted would still verify.
+  const baseRec = {
+    binding: "b".repeat(64), instanceId: "i-1", agentFamily: AI_AGENT_TYPE,
+    agentVersion: "1", modelId: null, tenantId: "t1", userId: "u-1",
+    sessionId: "s-1", params: {}, decision: "allow" as const,
+    stage: "decide" as const, reason: "r", policyRuleId: null, behaviorScore: null,
+  };
+  // instanceId and agentFamily are ADJACENT in the payload and both arrive from
+  // the caller. Under a bare "|" join these two records serialise identically,
+  // so one HMAC covers both and an edit moving the boundary — rewriting which
+  // instance the record says acted — still verifies.
+  const at = new Date("2026-03-02T12:00:00.000Z");
+  const left = buildDecisionRecord({ ...baseRec, instanceId: "i-1|evil", agentFamily: AI_AGENT_TYPE, action: "isolate_host" }, at);
+  const right = buildDecisionRecord({ ...baseRec, instanceId: "i-1", agentFamily: `evil|${AI_AGENT_TYPE}`, action: "isolate_host" }, at);
+  const fix = (r: any) => canonicalDecisionPayload({ ...r, decisionId: "fixed" });
+  ok(fix(left) !== fix(right),
+    "two records differing only in where a separator sits between adjacent caller-controlled fields do NOT share a canonical payload");
+  // The attack itself: take the signed record and edit the stored row so the
+  // boundary moves, changing which instance it says acted. Its own signature
+  // must stop verifying.
+  ok(verifyDecisionRecord(left) === true, "a freshly built decision record verifies");
+  ok(verifyDecisionRecord({ ...left, instanceId: "i-1", agentFamily: `evil|${AI_AGENT_TYPE}` }) === false,
+    "…and re-partitioning its fields at the separator breaks it — which is what makes tamper-evidence real");
+
+  // Stage 1 must reject an over-long nonce itself, rather than spending a
+  // database read, an Ed25519 verification and a full attestation validation
+  // before refusing it — with a reason that names the wrong problem.
+  ok(MAX_NONCE_LENGTH <= 128,
+    "the gateway's nonce cap does not exceed the one the nonce store will actually accept");
 
   __resetDecisionSinkForTests();
   __resetInstancesForTests();

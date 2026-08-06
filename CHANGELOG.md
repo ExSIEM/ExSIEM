@@ -3,6 +3,13 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.817.0] - 2026-08-06
+
+### Fixed
+
+- **The decision-record HMAC covered an ambiguous encoding** (`server/aiAgentGateway.ts`). `canonicalDecisionPayload()` joined its fields on a bare `"|"`, and several of those fields arrive from the request body: `action` is `req.action.trim()`, checked for length but not content, and `safeText()` strips control characters but not `"|"`. Because `instanceId` and `agentFamily` sit next to each other in the payload, the records `(instanceId "i-1|evil", agentFamily "exsiem-investigator")` and `(instanceId "i-1", agentFamily "evil|exsiem-investigator")` serialised to the **same** string and therefore shared **one** signature. An edit in the database that only moved a separator between two adjacent columns — rewriting which instance the record says acted — would still verify, which is precisely what the tamper-evidence claim promises to catch. Every field is now length-prefixed, so each is self-delimiting and the record-to-bytes mapping is injective; the payload also carries a version tag. Reverting the change fails two assertions.
+- **The gateway's nonce cap exceeded the store's** (`server/aiAgentGateway.ts`). Stage 1 accepted nonces up to 200 characters while `consumeNonce()` refuses anything over 128. An over-long nonce therefore spent a database read, an Ed25519 verification and a full attestation validation before being refused — and was then refused with the wrong reason, "already used, unusable, or could not be recorded", about a nonce that was simply too long. The caps now agree.
+
 ## [2.816.0] - 2026-08-06
 
 Continuous verification hardening, from a hostile review of the behavioural scorer shipped in 2.815.0. Every item below is a way the detector could be quietly switched off or made to invent a finding.

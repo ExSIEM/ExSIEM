@@ -38,6 +38,17 @@
  * even when the policy was only going to ask a human. Severity never decreases
  * as stages progress.
  *
+ * ── NOTHING UNAUTHENTICATED STEERS ANYTHING ─────────────────────────────────
+ * A `deny` is cheap to produce: a request body alone earns one. So the two side
+ * effects a decision has — the row in `ai_agent_decisions` and the entry in the
+ * behaviour window — are taken ONLY from outcomes that survived stage 2, and the
+ * behaviour window additionally only from outcomes that judged the ACTION rather
+ * than the caller's identity or this node's ability to reach its dependencies.
+ * Otherwise the two sharpest tools here point the wrong way: an unauthenticated
+ * body would file signed rows under a tenant it merely claimed, and a database
+ * blip — which denies every action — would read as a fleet-wide behavioural
+ * anomaly and auto-contain healthy agents. See emitRecord() for both, in full.
+ *
  * ── WHAT THIS PROVIDES, AND WHAT IT DOES NOT ────────────────────────────────
  * Provides: authentication of the acting instance, binding of the action to all
  * four identity layers, bounded replay resistance, tenant-scoped decisions,
@@ -47,10 +58,12 @@
  * Does NOT provide: runtime attestation (see ATTESTATION_SCOPE in the
  * contract — anything running in the agent's process can sign with its key);
  * cross-node replay protection beyond the token TTL (the nonce store is
- * per-process, stated in aiAgentService); or any guarantee that the decision
- * record reached durable storage — the write is best-effort by design, so a
- * database outage cannot become an availability failure of the security
- * decision. A failed write is logged as an error, never swallowed.
+ * per-process, stated in aiAgentService); a durable trail of refusals that never
+ * authenticated (they reach `onDecision` and the log, not the table — see
+ * emitRecord); or any guarantee that the decision record reached durable
+ * storage — the write is best-effort by design, so a database outage cannot
+ * become an availability failure of the security decision. A failed write is
+ * logged as an error, never swallowed.
  */
 import { randomUUID, createHash, timingSafeEqual } from "crypto";
 import { sql } from "drizzle-orm";
@@ -94,7 +107,12 @@ const log = createChildLogger("ai-agent-gateway");
 // hashes, verifies or queries.
 
 export const MAX_ACTION_LENGTH = 200;
-export const MAX_NONCE_LENGTH = 200;
+/** Must not exceed aiAgentService's MAX_NONCE_LEN (128): a longer nonce is refused
+ *  by consumeNonce() anyway, and letting it through stage 1 spends a database read,
+ *  an Ed25519 verification and a full attestation validation before saying so — and
+ *  then says it with the wrong reason ("already used, unusable, or could not be
+ *  recorded") about a nonce that was simply too long. */
+export const MAX_NONCE_LENGTH = 128;
 export const MAX_SIGNATURE_LENGTH = 1024;
 export const MAX_ID_LENGTH = 200;
 /** How far in the past or future a `requestedAt` may sit. The token window is
@@ -149,9 +167,33 @@ export function hashParams(params: Record<string, any> | null | undefined): stri
  * Canonical string the decision HMAC covers. Field order is part of the contract
  * for this record — changing it invalidates every stored signature, so it lives
  * next to the builder and the verifier and nowhere else.
+ *
+ * Every field is LENGTH-PREFIXED rather than joined on a bare separator, and the
+ * reason is not cosmetic. Several of these fields are free text that arrives from
+ * a request body: `action` is `req.action.trim()`, checked only for length, and
+ * `reason` quotes a `safeText()` rendering of it — safeText strips control
+ * characters but NOT "|". Under a bare "|" join, the field lists
+ * (action "isolate_host|a1b2", paramsHash "c3d4") and
+ * (action "isolate_host",      paramsHash "a1b2|c3d4")
+ * produce the SAME canonical string and therefore the SAME HMAC. An edit in the
+ * database that only moves a separator between two adjacent columns — rewriting
+ * which action the record says was attempted — would then still verify, which is
+ * exactly the thing the tamper-evidence claim below promises to catch. A length
+ * prefix makes each field self-delimiting, so the mapping from record to bytes is
+ * injective and no re-partitioning is possible.
  */
+const DECISION_PAYLOAD_VERSION = "aiAgentGateway.decision.v2";
+
+/** `<byte-length-in-UTF-16-units>:<value>` — self-delimiting, so no value can
+ *  impersonate the boundary that follows it. */
+function lenPrefixed(value: unknown): string {
+  const s = String(value ?? "");
+  return `${s.length}:${s}`;
+}
+
 export function canonicalDecisionPayload(r: Omit<AgentDecisionRecord, "signature">): string {
   return [
+    DECISION_PAYLOAD_VERSION,
     r.decisionId, r.binding, r.instanceId,
     r.agentFamily, r.agentVersion, r.modelId ?? "",
     r.tenantId, r.userId ?? "", r.sessionId,
@@ -160,7 +202,7 @@ export function canonicalDecisionPayload(r: Omit<AgentDecisionRecord, "signature
     r.policyRuleId ?? "",
     r.behaviorScore === null || r.behaviorScore === undefined ? "" : String(r.behaviorScore),
     r.at,
-  ].join("|");
+  ].map(lenPrefixed).join("|");
 }
 
 export interface DecisionRecordInput {
@@ -402,6 +444,20 @@ interface FlowState {
   params: Record<string, any>;
   policyRuleId: string | null;
   behaviorScore: number | null;
+  /**
+   * Stage 2 verified the signature against the REGISTERED key, so tenantId,
+   * userId, agentFamily and agentVersion are now the row's rather than the request
+   * body's claims. Until this is true every one of those fields is attacker-chosen
+   * and must not be written into a tenant-scoped table or used as a window key.
+   */
+  authenticated: boolean;
+  /**
+   * The outcome is a judgement about the ACTION an authenticated instance asked
+   * for, rather than about whether it is who it says it is or whether this node
+   * could reach its dependencies. Only these outcomes are behavioural evidence —
+   * see emitRecord() for the two failure modes that gate exists to stop.
+   */
+  evidential: boolean;
 }
 
 /**
@@ -430,8 +486,14 @@ function revocationSubject(row: StoredInstance): AgentRunIdentity {
  * that is stable for the agent family; it is still tenant-scoped, because the
  * behaviour module namespaces every window by tenant.
  */
+function principalKey(userId: string | null, agentFamily: string): string {
+  return userId && userId.trim() ? userId.trim() : `agent:${agentFamily}`;
+}
+
+/** Read and write sides must agree exactly, or the gateway scores one window and
+ *  fills another and every principal looks permanently cold. One function. */
 function principalKeyFor(row: StoredInstance): string {
-  return row.userId && row.userId.trim() ? row.userId.trim() : `agent:${row.agentFamily}`;
+  return principalKey(row.userId, row.agentFamily);
 }
 
 /**
@@ -454,6 +516,7 @@ export async function verifyAgentAction(
     binding: "", instanceId: "", tenantId: "", userId: null, sessionId: "",
     agentFamily: "", agentVersion: "", modelId: null,
     action: "", params: {}, policyRuleId: null, behaviorScore: null,
+    authenticated: false, evidential: false,
   };
 
   const finish = (
@@ -579,6 +642,10 @@ export async function verifyAgentAction(
     state.modelId = row.modelId;
     state.userId = row.userId;
     state.tenantId = row.tenantId;
+    // Everything on `state` that identifies WHO is acting is now the registered
+    // row's. Only from here is it safe to write a record into a tenant-scoped
+    // table under that tenant's name — see emitRecord().
+    state.authenticated = true;
   } catch (err: any) {
     return finish("deny", "verify_signature", `signature verification failed: ${safeText(err?.message ?? err)}`);
   }
@@ -613,6 +680,11 @@ export async function verifyAgentAction(
     // too narrow and re-attesting is the fix.
     if (isDestructiveAction(state.action)
         && !(Array.isArray(req.token.capabilities) && req.token.capabilities.includes(state.action))) {
+      // Behavioural evidence: the instance authenticated and its token verified;
+      // what failed is the ACTION it chose against the grant it holds. An agent
+      // walking the boundary of its own capability list is exactly the pattern
+      // policy_probing exists to count.
+      state.evidential = true;
       return finish("deny", "check_attestation",
         `attestation does not carry the "${safeText(state.action)}" capability`);
     }
@@ -623,6 +695,10 @@ export async function verifyAgentAction(
     if (!consumeNonce(state.instanceId, req.nonce, req.token.expiresAt, now)) {
       return finish("deny", "check_attestation", "nonce was already used, unusable, or could not be recorded");
     }
+
+    // Authentication is complete. Every outcome from here on is a judgement about
+    // the action itself, so every outcome from here on is behavioural evidence.
+    state.evidential = true;
   } catch (err: any) {
     return finish("deny", "check_attestation", `attestation check failed: ${safeText(err?.message ?? err)}`);
   }
@@ -671,7 +747,7 @@ export async function verifyAgentAction(
     // Best-effort — a failed containment write must still deny this action, and
     // does, because the deny below is unconditional.
     const kinds = behavior.signals.map((s) => s.kind).sort().join(",") || "unspecified";
-    await containRun(row, state.sessionId, kinds, behavior.score, opts.containedBy ?? null);
+    await containRun(row, kinds, behavior.score, opts.containedBy ?? null);
     return finish("deny", "behavior", `behavioural containment: score ${Math.round(behavior.score)} from signals [${safeText(kinds)}]`);
   }
   if (behavior.escalate) {
@@ -702,15 +778,27 @@ export async function verifyAgentAction(
  * Best-effort by design: every failure is logged and swallowed here, and the
  * caller denies the action regardless. It is bounded work (at most two inserts)
  * and only runs on the containment path.
+ *
+ * Both values come from the REGISTERED row, never from the request body — the
+ * binding makes them equal by the time this runs, but reading the row removes the
+ * window in which a claimed value could steer what gets revoked.
+ *
+ * Stated rather than glossed: aiAgentRevocation keys `run` on (scope, value) in a
+ * single GLOBAL namespace with no tenant segment, and `session_id` is chosen by
+ * whoever registered the instance and is not unique across tenants. So a
+ * registration that named another tenant's instance id as its session id would,
+ * on containment, revoke that instance too. Closing that needs tenant-scoped
+ * revocation keys in aiAgentRevocation, which this module cannot do alone; what
+ * it can do is not pretend the hazard is absent.
  */
 async function containRun(
   row: StoredInstance,
-  sessionId: string,
   signalKinds: string,
   score: number,
   containedBy: string | null,
 ): Promise<void> {
   const reason = `auto-contained by behavioural verification: score ${Math.round(score)}, signals [${safeText(signalKinds)}]`;
+  const sessionId = row.sessionId;
   const values = sessionId && sessionId !== row.instanceId ? [row.instanceId, sessionId] : [row.instanceId];
   for (const value of values) {
     try {
@@ -729,13 +817,53 @@ async function containRun(
 
 /**
  * Build, sign, hand to the audit hook, feed to the behaviour windows and persist.
- * Every path through verifyAgentAction() goes through here, so there is no
- * outcome — allow, deny or escalate — that leaves no record.
+ * Every path through verifyAgentAction() goes through here, so every outcome —
+ * allow, deny or escalate — reaches `onDecision`. The one exception is stated
+ * where it happens: a record that cannot be SIGNED is logged and dropped, because
+ * an unsigned record is worse than none.
  *
- * Records with no authenticated tenant (a stage-1 failure before the tenant was
- * read) are signed and handed to the hook but NOT written: a row with a blank
- * tenant is unreadable by the tenant-scoped reader and would be an unattributable
- * row in a multi-tenant table.
+ * ── WHAT GETS WRITTEN ───────────────────────────────────────────────────────
+ * Only records whose tenant stage 2 AUTHENTICATED. Before that, `state.tenantId`
+ * is whatever `identity.principal.tenantId` claimed, and `ai_agent_decisions` is
+ * read back per tenant by an operator UI. Writing a pre-authentication record
+ * would therefore let any caller insert server-HMAC-signed rows into ANOTHER
+ * tenant's decision trail — rows naming an instance id, an agent family and a
+ * 200-character action of the caller's choosing, which verifyDecisionRecord()
+ * then reports as authentic. Fabricated evidence in an audit trail is worse than
+ * a gap in one. The evidence is not lost: the record is still built, still signed
+ * and still handed to `onDecision`, and the refusal is logged here.
+ *
+ * ── WHAT FEEDS THE BEHAVIOUR WINDOWS ────────────────────────────────────────
+ * Only `state.evidential` outcomes: a decision this gateway made about the ACTION
+ * an authenticated instance asked for. Two classes are deliberately excluded, and
+ * each was a live defect rather than a hypothetical one:
+ *
+ *   • PRE-AUTHENTICATION denials (stage 1, stage 2, and the revocation and
+ *     attestation checks at the head of stage 3). Their tenantId, userId and
+ *     agentFamily are still the request body's CLAIMED values, and those are the
+ *     window key. Recorded, they let any caller drive a window belonging to a
+ *     principal it does not control: five well-formed but unsigned requests
+ *     naming that principal produce `refusal_burst`, three distinct action names
+ *     produce `policy_probing`, and the victim's next genuine destructive action
+ *     adds `novel_destructive` and crosses BEHAVIOR_CONTAIN_SCORE — at which
+ *     point containRun() writes a durable revocation for a run the caller never
+ *     touched, in a tenant it never authenticated to.
+ *   • INFRASTRUCTURE refusals. isRevoked() fails closed until the revocation
+ *     mirror has loaded, and every outstanding token stops validating for one TTL
+ *     after a policy edit, so a database blip or a routine policy change denies
+ *     EVERY action from EVERY agent. Counted as refusals those become
+ *     refusal_burst + policy_probing + novel_destructive on the fleet's own
+ *     healthy agents and end in auto-containment plus an audit record blaming
+ *     "behavioural containment" for an outage. aiAgentBehavior's cold-start
+ *     floors cannot defend against this — they gate on sample count, and these
+ *     samples are real — so it is the gateway that must not present its own
+ *     unavailability as the agent's behaviour.
+ *
+ * The cost, stated rather than hidden: an agent probing beyond the capabilities
+ * its token carries IS still counted, because that refusal is about the action it
+ * chose. One probing with bad signatures, unknown instance ids or expired tokens
+ * is invisible to the behavioural windows. That belongs to a rate limiter on the
+ * transport, not to a per-principal window keyed on an unverified principal.
  */
 function emitRecord(
   state: FlowState,
@@ -773,13 +901,15 @@ function emitRecord(
     try { opts.onDecision(record); } catch { /* an audit consumer cannot veto a decision */ }
   }
 
-  // Feed the behaviour windows. Only outcomes with a real tenant and action are
-  // usable; recordDecision() rejects the rest and says so.
-  if (state.tenantId && state.action && state.instanceId) {
+  // Feed the behaviour windows — evidential outcomes only, for the two reasons
+  // above. The remaining guards are shape guards: recordDecision() rejects a
+  // blank tenant, principal or action and says so.
+  if (state.evidential && state.tenantId && state.action && state.instanceId) {
     try {
       const ok = recordDecision({
         tenantId: state.tenantId,
-        principalKey: state.userId && state.userId.trim() ? state.userId.trim() : `agent:${state.agentFamily}`,
+        // Identical to the key evaluateBehavior() was queried under in stage 5.
+        principalKey: principalKey(state.userId, state.agentFamily),
         action: state.action,
         decision: result.decision,
         destructive: isDestructiveAction(state.action),
@@ -791,7 +921,17 @@ function emitRecord(
     }
   }
 
-  if (opts.persist === false || !state.tenantId) return;
+  if (opts.persist === false) return;
+  if (!state.authenticated || !state.tenantId) {
+    // Not silent: an unauthenticated refusal is exactly the thing an operator
+    // wants to see a lot of, it just cannot be filed under a tenant nobody
+    // verified. onDecision() above already holds the signed record.
+    log.warn(
+      "agent decision not written — request was refused before its tenant was authenticated "
+      + `(stage ${safeText(result.stage, 40)}, decision ${safeText(result.decision, 16)})`,
+    );
+    return;
+  }
   const write = persistDecision(record);
   if (opts.awaitPersist) {
     // Deliberately not awaited by the caller: the decision is already returned.
