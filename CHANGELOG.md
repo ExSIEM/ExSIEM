@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.823.0] - 2026-08-06
+
+### Kill-chain logs weren't tenant-scoped, and the monthly threat chart doubled a month
+
+Two query-correctness fixes from a SQL audit.
+
+**`GET /api/offenses/:offenseId/kill-chain` — the mapped-logs join dropped the tenant predicate its sibling deliberately carries.** The handler's `relatedAlerts` branch re-asserts `alerts.tenantId = offense.tenantId` (defense-in-depth), but the `mappedLogs` branch joined `log_offense_mapping → security_logs` on `logId = id` **alone**. The authoritative `storage.getLogsByOffense` was hardened to join `security_logs` on **(id AND tenant = the offense's tenant)** precisely because a `log_offense_mapping` row can point at another tenant's log (a legacy/bad mapping), and its comment notes the join "neutralises any pre-existing bad mapping." The kill-chain query didn't, so such a row would surface a foreign tenant's log content — message, source IP, user, endpoint — in this tenant's kill-chain view and skew the per-phase/per-endpoint breakdown built from those rows. Now joined on id AND tenant, mirroring the sibling. (Scoped honestly: no current code path can *create* a cross-tenant mapping — the write paths are tenant-guarded — so this is latent/legacy-data defense-in-depth, not an actively reachable leak. It is fixed because the authoritative reader guards it and this one must not diverge.)
+
+**`GET /api/chart/cost-reduction` — the monthly threat chart collapsed same-named months across the year boundary.** It `GROUP BY date_trunc('month', timestamp)` (one bucket per year-month) but labelled each `to_char(…, 'Mon')` — month name only. A 12-month window spans ~13 calendar months, so the boundary month recurred and the chart rendered **two identically-labelled bars** (e.g. two "Aug") with different counts. The label — and the empty-state fallback — now carry the year (`'Mon YY'`). Verified live: labels come back `["Jul 26","Aug 26"]`, no duplicates.
+
+Gate invariants **#475** extended and **#710**; gate **2386/0**; tsc clean; smoke **13735/0**; kill-chain endpoint verified 200 with the tenant-scoped join.
+
 ## [2.822.0] - 2026-08-06
 
 Test the parts of the identity system that were taken on trust: the SQL, IPv6, and the cost of a policy decision.

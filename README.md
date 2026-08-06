@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.822.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.823.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -108,6 +108,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.823.0) — kill-chain logs weren't tenant-scoped, and the monthly threat chart doubled a month.** Two query-correctness fixes from a SQL audit. `GET /api/offenses/:id/kill-chain` re-asserts the tenant on its `relatedAlerts` branch but joined `log_offense_mapping → security_logs` on `logId` **alone** for `mappedLogs` — while the authoritative `storage.getLogsByOffense` joins on **(id AND tenant = the offense's tenant)** precisely because a mapping row can point at another tenant's log. A legacy/bad mapping would surface a foreign tenant's log content (message, source IP, user, endpoint) in this tenant's kill-chain view and skew the per-phase breakdown; now joined on id AND tenant like the sibling. (Latent defense-in-depth: no current write path can create a cross-tenant mapping, but the reader must not diverge from the guarded one.) And `GET /api/chart/cost-reduction` grouped by `date_trunc('month')` but labelled `to_char(…,'Mon')` — month name only — so a 12-month window (~13 calendar months) rendered **two identically-labelled bars** for the boundary month; the label now carries the year (`'Mon YY'`), verified live as `["Jul 26","Aug 26"]`. Gate **2386/0**; tsc clean; smoke **13735/0**. Invariants **#475** extended, **#710**. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.821.0) — the Agent Identity Service: zero-trust identity for AI agents outside this process.** An AI agent's behaviour is decided at runtime by text it was given, so a static API key cannot say which agent instance made a request, whether it should still exist, or whether the request came from the agent at all. External agents now generate their own Ed25519 key pair at spawn and register only the public half — ExSIEM never mints it and could not forge a signature with it — which closes the gap the in-process system (2.815.0) names as out of reach: *"the private key lives in the SAME Node process as the verifier."* Six-step, fail-closed verification with revocation checked ahead of the cryptography so containment bites first; capability-bound short-lived attestations where consequential authority **escalates** rather than allowing; mutual agent-to-agent challenges; attributed human overrides. Eight detection rules read the decision audit, verified through the real correlation engine. Fixed along the way: a request timestamp that was signed but never checked, attestation that needed no proof of key possession, identity decisions filed under the human's behavioural profile instead of the agent's, and a ReDoS gate counting `(?:` as a quantifier. Not claimed: runtime attestation. Gate **2383/0**. See [docs/AGENT_IDENTITY_SERVICE.md](docs/AGENT_IDENTITY_SERVICE.md) and [CHANGELOG.md](CHANGELOG.md).
 

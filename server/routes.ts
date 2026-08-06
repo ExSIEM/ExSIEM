@@ -8746,9 +8746,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       const tenantId = (req as any).tenantId;
       
       // Query monthly threat counts for the last 12 months
+      // Label carries the YEAR ('Mon YY'), not just the month name. GROUP BY
+      // date_trunc('month', …) produces one bucket per (year, month), but a
+      // 12-month window spans ~13 calendar months, so the boundary month recurs —
+      // a bare 'Mon' label rendered two identically-labeled bars (e.g. two "Aug")
+      // with different counts. Including the year disambiguates them.
       const monthlyData = await db.execute(sql`
-        SELECT 
-          to_char(date_trunc('month', timestamp), 'Mon') as month_label,
+        SELECT
+          to_char(date_trunc('month', timestamp), 'Mon YY') as month_label,
           count(*)::int as threat_count
         FROM security_logs
         WHERE level IN ('error', 'warn')
@@ -8767,7 +8772,9 @@ Be specific, actionable, and concise. Use security terminology.`;
         const now = new Date();
         for (let i = 11; i >= 0; i--) {
           const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-          labels.push(d.toLocaleString('en', { month: 'short' }));
+          // Match the data label format ('Mon YY') so the empty-state axis is
+          // consistent with a populated one.
+          labels.push(d.toLocaleString('en', { month: 'short', year: '2-digit' }));
           counts.push(0);
         }
       }
@@ -10327,7 +10334,17 @@ Be specific, actionable, and concise. Use security terminology.`;
           sourceAgentId: securityLogs.sourceAgentId,
         })
           .from(logOffenseMapping)
-          .innerJoin(securityLogs, eq(logOffenseMapping.logId, securityLogs.id))
+          // Join securityLogs on (id AND tenant = the offense's tenant), exactly as
+          // the authoritative storage.getLogsByOffense does. A log_offense_mapping
+          // row can point at ANOTHER tenant's log (e.g. a legacy/bad mapping); joining
+          // on logId alone would surface a foreign tenant's log content — message,
+          // sourceIp, user, endpoint — in this tenant's kill-chain view and miscount
+          // the per-phase/per-endpoint breakdown built from these rows. The sibling
+          // relatedAlerts branch above already re-asserts the tenant; this matches it.
+          .innerJoin(securityLogs, and(
+            eq(logOffenseMapping.logId, securityLogs.id),
+            eq(securityLogs.tenantId, (offense as any).tenantId as string),
+          ))
           .where(eq(logOffenseMapping.offenseId, offenseId))
           .orderBy(desc(securityLogs.timestamp))
           .limit(500),

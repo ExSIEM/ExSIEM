@@ -6387,6 +6387,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/const scopedIds = uniqueIds\.filter\(id => allowed\.has\(id\)\);/.test(st) &&
      /eq\(securityLogs\.tenantId, own\.tenantId\)/.test(st),
     "storage.linkLogsToOffense must only link logs belonging to the offense's tenant (cross-tenant write guard)");
+  // The kill-chain endpoint's mappedLogs join must carry the SAME tenant guard —
+  // a bare logId join would surface a foreign tenant's log (via a legacy/bad
+  // mapping) in this tenant's kill-chain view. Mirrors getLogsByOffense.
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/\.innerJoin\(securityLogs, and\(\s*eq\(logOffenseMapping\.logId, securityLogs\.id\),\s*eq\(securityLogs\.tenantId, \(offense as any\)\.tenantId as string\),?\s*\)\)/.test(rt),
+    "routes /offenses/:id/kill-chain: mappedLogs join scopes securityLogs to the offense's tenant (no cross-tenant log leak)");
+}
+
+// ── 710. Monthly threat chart label carries the year (no boundary-month collision) ─
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // GROUP BY date_trunc('month') buckets by (year, month); a 12-month window spans
+  // ~13 calendar months, so a bare 'Mon' label rendered two identically-labeled
+  // bars for the boundary month. The label — and the empty-state fallback — must
+  // include the year.
+  ok(/to_char\(date_trunc\('month', timestamp\), 'Mon YY'\) as month_label/.test(rt),
+    "routes /chart/cost-reduction: monthly label includes the year ('Mon YY'), disambiguating the boundary month");
+  ok(/month: 'short', year: '2-digit'/.test(rt),
+    "…and the empty-state fallback uses the same Mon-YY format");
 }
 
 // ── 476. Case by-id helper must not be a cross-tenant existence oracle ─────────
