@@ -12208,6 +12208,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and an archived report renders its ACTUAL span instead of being bucketed to 7-or-30");
   ok(/tiles rather than overlaps/.test(read("tests/scheduled-report-period-and-pdf-url.test.ts")),
     "…with a behavioural block requiring consecutive runs to tile the timeline");
+  // A saved report's PDF must cover the SAME window as its CSV/JSON. The PDF branch
+  // anchored collectMetrics to Date.now() (via periodDays only), so a historical
+  // report's PDF described [now-span, now] while the CSV filtered the stored
+  // [from, to] — often a non-overlapping period. collectMetrics must accept the
+  // stored end and bound the window to it; the download route must pass it.
+  ok(/async function collectMetrics\(tenantId: string, periodDays: number, periodEnd\?: Date\)/.test(gen)
+     && /const endAt = periodEnd \?\? new Date\(\)/.test(gen)
+     && (gen.match(/<= \$\{endAt\}/g) ?? []).length >= 4,
+    "reportGenerator.collectMetrics anchors to the stored window end and bounds every windowed query by it");
+  ok(/periodEnd\?: Date;/.test(gen) && /collectMetrics\(config\.tenantId, config\.periodDays, config\.periodEnd\)/.test(gen),
+    "reportGenerator: ReportConfig carries periodEnd and generateReport threads it to collectMetrics");
+  ok(/periodEnd,\s*\n\s*generatedBy:/.test(routes) || /periodEnd,/.test(routes),
+    "routes: the /reports/:id/download PDF branch passes the stored window end (periodEnd) so the PDF matches the CSV");
+  // Cosmetic-but-board-facing: the visible cover/header period labels go through
+  // periodLabel, so a daily report reads "24 hours", not "Last 1 Days".
+  ok(!/Last \$\{config\.periodDays\} Days/.test(gen) && /Last \$\{periodLabel\(config\.periodDays\)\}/.test(gen),
+    "reportGenerator: the cover/header period labels use periodLabel (no 'Last 1 Days')");
 }
 
 // ── 706. A rule must not claim an attack it has no evidence for ────────────

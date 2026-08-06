@@ -21,6 +21,11 @@ export interface ReportConfig {
   // CADENCE, so a daily report is genuinely 1 day. The old union made a correct
   // daily period unrepresentable.
   periodDays: number;
+  // The END of the report's window. Omit for a live report (defaults to now); set
+  // it when rendering a SAVED report's PDF so the metrics cover the stored
+  // [end − periodDays, end] window instead of drifting to [now − periodDays, now]
+  // and disagreeing with the CSV/JSON of the same report id.
+  periodEnd?: Date;
   generatedBy: string;
 }
 
@@ -52,8 +57,14 @@ export function periodLabel(periodDays: number): string {
   return `${periodDays} days`;
 }
 
-async function collectMetrics(tenantId: string, periodDays: number): Promise<ReportMetrics> {
-  const since = new Date(Date.now() - periodDays * 24 * 60 * 60 * 1000);
+async function collectMetrics(tenantId: string, periodDays: number, periodEnd?: Date): Promise<ReportMetrics> {
+  // Anchor the window to the report's stored END, not to "now". A saved report
+  // downloaded later (or its PDF rendered days after generation) must describe the
+  // SAME period as its CSV/JSON, which filter on the stored [from, to] range — not
+  // [today − span, today]. When periodEnd is omitted (a live scheduler run) endAt is
+  // "now", so the every-row `<= endAt` bound is a no-op and behaviour is unchanged.
+  const endAt = periodEnd ?? new Date();
+  const since = new Date(endAt.getTime() - periodDays * 24 * 60 * 60 * 1000);
 
   try {
     // Alert counts — single aggregate query instead of fetching all rows
@@ -67,6 +78,7 @@ async function collectMetrics(tenantId: string, periodDays: number): Promise<Rep
       FROM alerts
       WHERE tenant_id = ${tenantId}
         AND first_seen_at >= ${since}
+        AND first_seen_at <= ${endAt}
     `);
     const agg = (alertAgg.rows ?? alertAgg)[0] as Record<string, unknown>;
     const totalAlerts       = Number(agg.total        ?? 0);
@@ -82,6 +94,7 @@ async function collectMetrics(tenantId: string, periodDays: number): Promise<Rep
       FROM alerts
       WHERE tenant_id = ${tenantId}
         AND first_seen_at >= ${since}
+        AND first_seen_at <= ${endAt}
         AND category IS NOT NULL
       GROUP BY category
       ORDER BY cnt DESC
@@ -104,6 +117,7 @@ async function collectMetrics(tenantId: string, periodDays: number): Promise<Rep
       FROM offenses
       WHERE tenant_id = ${tenantId}
         AND created_at >= ${since}
+        AND created_at <= ${endAt}
     `);
     const oa = ((offAgg.rows ?? offAgg) as Array<Record<string, unknown>>)[0] ?? {};
     const offenseCount  = Number(oa.total      ?? 0);
@@ -129,7 +143,7 @@ async function collectMetrics(tenantId: string, periodDays: number): Promise<Rep
     try {
       const evtAgg = await db.execute(sql`
         SELECT COUNT(*) AS cnt FROM security_logs
-        WHERE tenant_id = ${tenantId} AND timestamp >= ${since}
+        WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND timestamp <= ${endAt}
       `);
       totalEvents = Number(((evtAgg.rows ?? evtAgg) as Array<Record<string, unknown>>)[0]?.cnt ?? 0);
     } catch (err: any) { reportLog.debug(`event count failed: ${err?.message ?? String(err)}`); totalEvents = 0; }
@@ -330,7 +344,7 @@ export async function generateReport(config: ReportConfig): Promise<Buffer> {
     periodDays: config.periodDays,
   });
 
-  const metrics = await collectMetrics(config.tenantId, config.periodDays);
+  const metrics = await collectMetrics(config.tenantId, config.periodDays, config.periodEnd);
   const narrative = await generateNarrative(metrics, config.periodDays, config.tenantName, config.tenantId);
 
   return buildPdf(config, metrics, narrative);
@@ -432,7 +446,7 @@ function buildPdf(
       .font('Helvetica')
       .fontSize(11)
       .fillColor(TEXT_GRAY)
-      .text(`Reporting Period: Last ${config.periodDays} Days`, marginL + 24, 234);
+      .text(`Reporting Period: Last ${periodLabel(config.periodDays)}`, marginL + 24, 234);
 
     doc
       .font('Helvetica')
@@ -520,7 +534,7 @@ function buildPdf(
       .font('Helvetica')
       .fontSize(9)
       .fillColor('#a0b8d8')
-      .text(`${config.tenantName}  •  Last ${config.periodDays} Days  •  ${dateStr}`, marginL, 36);
+      .text(`${config.tenantName}  •  Last ${periodLabel(config.periodDays)}  •  ${dateStr}`, marginL, 36);
 
     let y = 78;
 
@@ -595,7 +609,7 @@ function buildPdf(
         'Active Users',
         String(metrics.activeUsers),
       ],
-      ['Avg Daily Events', String(metrics.epsAverage), 'Reporting Period', `${config.periodDays} days`],
+      ['Avg Daily Events', String(metrics.epsAverage), 'Reporting Period', periodLabel(config.periodDays)],
     ];
 
     const colW = (contentW - 12) / 2;
@@ -777,7 +791,7 @@ function addPageHeader(
     .font('Helvetica')
     .fontSize(9)
     .fillColor(MUTED)
-    .text(`${config.tenantName}  •  Last ${config.periodDays} Days  •  ${dateStr}`, marginL, 36);
+    .text(`${config.tenantName}  •  Last ${periodLabel(config.periodDays)}  •  ${dateStr}`, marginL, 36);
 }
 
 function buildRecommendations(metrics: ReportMetrics): string[] {

@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.833.0] - 2026-08-06
+
+### A saved report's PDF described a different time period than its own CSV
+
+`GET /api/reports/:id/download.{csv,json,pdf}` renders the same stored report in three formats — but the PDF branch and the CSV/JSON branch disagreed on the **time window**. The CSV/JSON branches filter rows on the stored absolute range parsed from `report.dateRange` (`[from, to]`). The PDF branch parsed that range only to compute its **span in days**, then called `generateReport({ periodDays })`, and `collectMetrics` anchored the window to `Date.now() - periodDays·DAY` — so the PDF always covered **[today − span, today]**.
+
+Concrete failure: a report saved for `2026-01-01 to 2026-04-01`, its PDF downloaded in August, showed executive metrics computed over **≈ May–August** — a different, often non-overlapping period — while its own CSV showed the correct Jan–April rows and the cover read "Generated: today". The same report id produced two artifacts describing two different windows. Even for scheduler-generated reports, any PDF downloaded days after generation drifted off the stored window.
+
+`collectMetrics` now takes an optional `periodEnd` and anchors the window to it (`since = periodEnd − periodDays·DAY`), bounding **every** windowed query with `<= periodEnd`; `ReportConfig` carries `periodEnd` and `generateReport` threads it through; and the download route's PDF branch passes the stored range's end. When `periodEnd` is omitted (a live scheduler run) it defaults to now, so the `<= now` bound is a no-op and that path is unchanged. Verified live: a report saved for Jan–April now renders a PDF (valid `%PDF-`, 200) covering that same window — matching its (empty, for that historical range) CSV instead of the data-rich recent one.
+
+Also fixed the same file's board-facing labels: the cover page and every page header printed `Last ${periodDays} Days` raw, so a daily report read "**Last 1 Days**" — the exact wording `periodLabel()` was written to eliminate (the narrative body already said "24 hours"). All three labels now route through `periodLabel`.
+
+Gate invariant **#703** extended; gate **2443/0**; tsc clean; smoke **13749/0**.
+
 ## [2.832.0] - 2026-08-06
 
 Completes the packaging gate the 2.821.0 review asked for. 2.828.0 fixed the defect and added the static half; this adds the two gates that prove a customer's agent actually runs.
