@@ -3,6 +3,23 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.822.0] - 2026-08-06
+
+Test the parts of the identity system that were taken on trust: the SQL, IPv6, and the cost of a policy decision.
+
+The existing suite drives the decision logic through `__setInstancesForTests` and `persist: false`. That is the right shape for proving what the algebra does and the wrong shape for proving the system works — it never executes one line of the SQL. A `registerInstance()` that threw against real Postgres would have left every test green and the feature silently dead, because the route catches the error and refuses side effects. The wiring was pinned by regex over source text, which proves a string exists, not that a route runs.
+
+### Added
+
+- **`tests/ai-agent-identity-db.test.ts`** — 31 assertions, no test hooks, every call against a real database. Covers the guarantees that live in a query and nowhere else: the `ON CONFLICT DO NOTHING` that refuses to rebind an existing instance id (learning an id must not let you point it at your own key and tenant), the tenant filters on `getInstance`/`listInstances`/`listDecisions`, a decision record surviving a storage round trip with its HMAC still verifying and its params still hashed, and `expireInstance` treating a blank tenant as "nothing" rather than "everything".
+- **A startup dependency the mocked suite could not see.** The identity system cannot issue a token until the revocation mirror has loaded once, because `isRevoked()` fails closed until then and `issueAttestation()` consults it. Correct direction, but it means `ensureAgentServiceTables()` alone does not make the subsystem functional. The failure reads like a broken identity system rather than a mirror that has not loaded, so `server/index.ts` now states the ordering explicitly and the test asserts it.
+- **IPv6 CIDR coverage** (`tests/ai-agent-identity-system.test.ts`). The matcher is hand-rolled on BigInt with no dependency, and v6 is where hand-rolled address parsing goes wrong. Compressed and fully expanded forms of the same address, IPv4-mapped tails (`::ffff:10.0.0.5`), link-local `/10`, `/127` boundaries, and — importantly — that families do not cross: a v6 default route does not contain a v4 address, nor the reverse. Malformed prefixes leave a deny in force rather than matching nothing, which for a deny rule would be a bypass.
+
+### Changed
+
+- **A performance claim is now measured rather than quoted.** The changelog for 2.815.0 carried a figure taken from an implementation report and never re-run. Measured here on a full `MAX_POLICY_RULES` set where every rule carries a regex constraint: **1.425 ms per action**, asserted against a 5 ms budget, with the number printed on every run. The ReDoS gate rejects `(a+)+$` against a 61-character adversarial input in **1 ms** — and the rule still denies, because an unevaluable rule must not become a hole.
+>>>>>>> eadff6d (2.819.0 — test the parts that were taken on trust: the SQL, IPv6, and the cost)
+
 ## [2.821.0] - 2026-08-06
 
 ### Agent Identity Service — zero-trust identity for AI agents outside this process

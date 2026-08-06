@@ -1024,6 +1024,18 @@ async function startServer(): Promise<void> {
     // worker needs the instance registry, the token log and the decision trail.
     // A failure here is logged and left: the gateway denies while the tables are
     // unreadable, which halts side effects rather than waving them through.
+    //
+    // ORDERING: this block does not depend on the revocation setup above having
+    // FINISHED, but the subsystem it starts does depend on it having RUN.
+    // issueAttestation() consults isRevoked(), which fails closed until the
+    // mirror has loaded once — so until that first refresh lands, every
+    // attestation is correctly refused with "revocation list unavailable" and no
+    // agent can take a side-effecting action. That is the right direction and
+    // costs nothing here, because attestation only happens on a request, long
+    // after both have settled. It is stated because the failure it produces reads
+    // like a broken identity system rather than a revocation mirror that has not
+    // loaded yet: do not move the revocation setup below this without
+    // understanding that a startup-time attestation would then refuse.
     Promise.all([ensureAgentServiceTables(), ensureDecisionTable()])
       .then(() => startAgentIdentitySweeps())
       .catch((err: any) => {
