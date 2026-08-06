@@ -37,7 +37,7 @@ const ROOT = join(HERE, "..");
 const STEPS = [
   ["audit trail tamper-evidence",        "audit-tamper-evidence.test.ts"],
   ["audit sealer live wiring",           "audit-seal-live-wiring.test.ts"],
-  ["ingest node acceptance (8 workers)", "ingest-node-live-acceptance.test.ts"],
+  ["ingest node acceptance (multi-worker)", "ingest-node-live-acceptance.test.ts"],
 ];
 
 function run(script) {

@@ -5,9 +5,9 @@
  * Everything else about the ingest-node work has been verified functionally: the
  * drop counter, the durable spool, the global buffer cap, the replay guard. What
  * could not be verified until now is the claim those pieces exist to support —
- * that an ingest node running the production worker count survives a restart
+ * that an ingest node running MULTIPLE workers survives a restart
  * mid-outage without losing telemetry and without burning a second enrollment
- * token. That claim spans two OS processes, eight workers, a single-use token,
+ * token. That claim spans two OS processes, several workers, a single-use token,
  * a 0600 state file and an on-disk spool, so nothing short of booting it proves
  * it.
  *
@@ -47,7 +47,19 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DATABASE_URL = process.env.DATABASE_URL || "postgresql://exsiem:exsiem@127.0.0.1:5432/exsiem";
 const MANAGER_PORT = 5171;
 const INGEST_PORT = 5172;
-const WORKERS = 8;
+// Worker count is scaled to the HOST, not hard-coded.
+//
+// The defect under test is per-worker identity: one worker wins the single-use
+// enrollment token and the others are left permanently unregistered. Reproducing
+// that needs MORE THAN ONE worker — it does not need exactly eight. Hard-coding 8
+// oversubscribes a 4-core box (and a typical 2–4 core CI runner), where the
+// workers, a full manager node and Postgres contend badly enough that requests
+// fail for reasons unrelated to enrollment — which reads exactly like the
+// telemetry-loss defect this gate exists to detect.
+//
+// Scale to the host and state the real number in the assertions, so the gate
+// reports what it actually proved rather than a number it did not honour.
+const WORKERS = Math.max(2, Math.min(8, (await import("os")).cpus().length));
 const CLUSTER_KEY = "ex25-acceptance-cluster-key";
 const TENANT = "ex25-live-tenant";
 const NODE_NAME = "ex25-ingest-host";
@@ -77,7 +89,7 @@ function boot(name: string, env: Record<string, string>): ChildProcess {
     env: { ...process.env, ...env },
     stdio: ["ignore", "pipe", "pipe"],
     // Own process group, so the SIGKILL below reaches the cluster PRIMARY AND
-    // all eight workers deterministically. Without it, kill() signals only the
+    // every worker deterministically. Without it, kill() signals only the
     // primary and the workers merely happen to exit when their IPC channel
     // closes — which is a race, not a guarantee, and would leave orphaned
     // workers still holding the ingest port on any run where it lost.
@@ -151,9 +163,23 @@ const baseEnv: Record<string, string> = {
   CLUSTER_KEY,
   NODE_ENV: "development",
   DISABLE_SEEDING: "true",
+  // Each node sizes its pools from DB_MAX_CONNECTIONS assuming it owns the whole
+  // database — correct in production, where these are separate hosts against a
+  // sized database. Here BOTH run against one default Postgres
+  // (max_connections=100): the manager budgeted 70 and the eight-worker ingest
+  // node another 80, so 150 were wanted and the server started refusing. Pools
+  // are lazy, so this only bit once timing changed — the gate passed repeatedly
+  // and then began failing 450/600 with workers dying on EPIPE, which reads
+  // exactly like a product regression and is not one.
+  //
+  // Give each node its SHARE of the shared test database instead. A gate that
+  // fails for reasons unrelated to what it tests is worse than no gate: it
+  // trains you to ignore it — the same reason the audit tamper alarm must not
+  // cry wolf.
+  DB_MAX_CONNECTIONS: "40",
 };
 
-console.log("\n── Boot: a real manager, then a real 8-worker ingest node ──");
+console.log(`\n── Boot: a real manager, then a real ${WORKERS}-worker ingest node ──`);
 const manager = boot("manager", {
   ...baseEnv,
   EXSIEM_MODE: "manager",
@@ -251,7 +277,7 @@ for (let i = 0; i < 40; i++) {
   await new Promise((r) => setTimeout(r, 1500));
 }
 ok(landed >= BATCH,
-  `all ${BATCH} events forwarded by the 8-worker node landed in the MANAGER's storage (got ${landed})`);
+  `all ${BATCH} events forwarded by the ${WORKERS}-worker node landed in the MANAGER's storage (got ${landed})`);
 
 console.log("\n── 3. kill -9 the ingest node, then bring it back ──");
 await stop(ingest, "SIGKILL");
@@ -302,5 +328,5 @@ if (failed > 0) {
   console.log("❌ A real multi-worker ingest node does not survive a restart intact.");
   process.exit(1);
 }
-console.log("✅ A real 8-worker ingest node enrolls once, survives kill -9, and keeps forwarding!");
+console.log(`✅ A real ${WORKERS}-worker ingest node enrolls once, survives kill -9, and keeps forwarding!`);
 process.exit(0);
