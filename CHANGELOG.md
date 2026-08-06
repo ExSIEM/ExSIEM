@@ -3,6 +3,33 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.835.0] - 2026-08-06
+
+Documents the boundary between ExSIEM's two agent containment channels, and names the one real gap between them.
+
+### Changed
+
+- **Each containment channel now names the other** (`server/aiAgentRevocation.ts`, `server/agentIdentityService.ts`). ExSIEM has two agent identity systems, split on who generated the private key — in-process agents whose key ExSIEM mints (`/api/ai-agent/*`) and external agents that register only a public half (`/api/ais/*`). That split is deliberate and sound, and each file already explained it. What neither explained is that **containment is split the same way**, with separate stores read by separate verify paths:
+
+  | Scope | In-process | External |
+  | :--- | :--- | :--- |
+  | run / instance | yes | yes — correct, the populations differ |
+  | `agent_type` | yes | yes, but a **different switch** |
+  | `principal` | yes | **absent** |
+
+  Two consequences an incident responder has to know, and could previously only discover during an incident. Revoking an agent type in one channel does **not** stop an agent of the same type in the other, so a prompt-injection class affecting a type that runs in both places needs both levers pulled. And `principal` scope exists in only one channel: `agentIdentityService` records an `ownerPrincipal` and emits it on every decision, but nothing revokes by it, so revoking a compromised account stops that user's in-process investigations while their external agents keep verifying normally. That is a genuine gap in coverage rather than a deliberate boundary, and it is now stated as one in both files.
+
+- **Why they are deliberately not merged, recorded next to the decision.** The in-process revocation store fails closed until its mirror first loads — correct for that population, and stated in its header. Cross-importing it into the external verify path would make every external agent unverifiable during that window, so it would trade a coverage gap for a boot-time outage. Availability semantics for external agents belong to the module that owns them; changing them is a decision to take deliberately, not to inherit from an import. Recording the reasoning matters because the duplication otherwise reads as an oversight a future reader would "tidy up".
+
+### Added
+
+- **Security-regression gate entry 751**, pinning the cross-reference from both directions, the "separate switches" statement in both files, the principal-gap disclosure, and the recorded reason the two stores are not merged.
+
+### Verified, not changed
+
+- `tests/ais-http-surface.test.ts` reported two failures in a development database and they are **environmental, not defects**: `agent_identities` and `agent_type_revocations` had never been pushed to that database, so the reads threw and the routes returned 500. With the tables created from `shared/schema.ts`, the suite passes 9/9. All four identity suites pass together: agent-identity 55, ais-http-surface 9, ai-agent-revocation 38, ai-agent-identity-system 164, ai-agent-identity-db 31.
+- `agent/exsiem-agentid.js` is flagged as unreachable from the endpoint-agent entry point by `tests/agent-runtime-closure.test.ts`. That is correct and intentional: it is the external AIS client SDK for AI-agent processes, exercised by its own suites, and it is deliberately not shipped in the endpoint-agent runtime manifest.
+
 ## [2.834.0] - 2026-08-06
 
 ### Fixed — the event's own timestamp was being replaced with ingest time

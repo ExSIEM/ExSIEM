@@ -13655,6 +13655,42 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "corpus: the Duo and Zoom fixtures no longer carry an epoch that contradicts their own ISO field");
 }
 
+// ── 758. Two containment channels, and the operator is told so ──────────────
+// ExSIEM has two agent identity systems, split on who generated the private key
+// (see the headers of both files). That split is deliberate and sound. What is
+// NOT sound is that each has its own containment store, read by its own verify
+// path, with no cross-reference — so an incident responder can revoke an agent
+// type in one channel and reasonably believe the type is stopped everywhere.
+// Worse, `principal` scope exists in only ONE of them, so revoking a compromised
+// account leaves that account's external agents verifying normally.
+//
+// Not merged here on purpose: the in-process store fails closed until its mirror
+// first loads, so cross-importing it would make every external agent
+// unverifiable during that window. This pins the DOCUMENTATION instead, because
+// the trap is that an operator does not know there are two levers.
+{
+  const inproc = read("server/aiAgentRevocation.ts");
+  const external = read("server/agentIdentityService.ts");
+
+  ok(/agentIdentityService/.test(inproc),
+    "in-process containment names the external AIS, so a responder reading it learns there is a second lever");
+  ok(/aiAgentRevocation/.test(external),
+    "…and the external AIS names the in-process channel, so the cross-reference holds from either direction");
+
+  for (const src of [inproc, external]) {
+    ok(/DIFFERENT SWITCHES|SEPARATE SWITCHES/.test(src),
+      "…both state that agent_type is two separate switches rather than one shared one");
+  }
+  ok(/principal[\s\S]{0,400}(ONLY here|MISSING HERE)/.test(inproc) || /MISSING HERE/.test(external),
+    "…and the principal-scope gap is stated as a gap, not left for an incident to reveal");
+
+  // The claim about WHY they are not merged must stay attached to the reason,
+  // or a future reader will "tidy up" the duplication and inherit a boot-time
+  // outage for external agents.
+  ok(/fails closed until (its|the) mirror/.test(external) || /availability semantics/i.test(external),
+    "…with the reason they are not cross-imported recorded next to the decision");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

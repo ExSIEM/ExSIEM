@@ -71,6 +71,32 @@
  * ai-platform log event, so the AI detection rules and the behavioural detector
  * apply to identity decisions with no extra wiring, and a denied or revoked
  * agent's attempt is itself detectable.
+ *
+ * ── CONTAINMENT IS SPLIT THE SAME WAY, AND THE SPLIT HAS ONE REAL GAP ────────
+ *
+ * Revocation here (instance status, plus the agentTypeRevocations table read by
+ * livenessDenial) covers EXTERNAL agents only. ExSIEM's own in-process agents
+ * are contained by `server/aiAgentRevocation.ts` at /api/ai-agent/revocations,
+ * against a different table read by a different verify path. So:
+ *
+ *   instance         both, independently — correct, the populations differ.
+ *   agent_type       BOTH have it, as SEPARATE SWITCHES. Revoking a type here
+ *                    does not stop an in-process agent of the same type, and
+ *                    vice versa. An incident affecting a type that runs in both
+ *                    places needs both levers pulled.
+ *   principal        MISSING HERE. registerAgent records ownerPrincipal and the
+ *                    decision log emits it, but nothing revokes by it. The
+ *                    in-process channel has a principal scope precisely for the
+ *                    compromised-account case; an external agent registered
+ *                    under that same account keeps verifying. Adding it means a
+ *                    principal-scoped store and route in this module's own
+ *                    idiom, plus a check in livenessDenial() ahead of expiry.
+ *
+ * Deliberately NOT closed by importing the in-process revocation list: that
+ * store fails closed until its mirror first loads, so cross-importing it would
+ * make every external agent unverifiable during that window. Availability
+ * semantics for external agents belong to this module, and changing them is a
+ * decision to take on purpose rather than inherit from an import.
  */
 
 import {
