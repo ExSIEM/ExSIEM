@@ -318,6 +318,53 @@ ok(landed2 >= BATCH,
 // ── Teardown ────────────────────────────────────────────────────────────────
 await stop(ingest, "SIGKILL");
 await stop(manager, "SIGKILL");
+
+// ── 5. Leave nothing behind ─────────────────────────────────────────────────
+// A leaked test tenant is NOT inert. seedOutOfBoxRules tops every tenant up on
+// boot, and this gate boots a manager AND an ingest node on every run, so a
+// leaked tenant compounds: measured on this database before the cleanup existed
+// — 30 api_keys (one per run, no ON CONFLICT to collapse them), 16,352
+// security_logs, and 3,029 correlation_rules seeded onto a tenant that should
+// not have survived the first run. That is the same compounding leak the
+// verify:live suite was built around, reproduced by my own gate.
+//
+// Deleted child-first so foreign keys do not block it, and then ASSERTED — a
+// cleanup nobody checks is how the leak got established in the first place.
+console.log("\n── 5. The gate leaves no residue ──");
+// Catalog-driven, not a hand-written table list. 153 public tables carry a
+// tenant_id, and booting a manager seeds a fresh tenant across many of them
+// (soar_playbooks, correlation_rules, …) — my first attempt enumerated seven and
+// died on a foreign key from soar_playbooks it had never heard of. A hand list
+// rots the moment someone adds a table; asking the catalog cannot.
+await client.query(`
+  DO $$
+  DECLARE t text;
+  BEGIN
+    FOR t IN
+      SELECT table_name FROM information_schema.columns
+      WHERE table_schema = 'public' AND column_name = 'tenant_id'
+    LOOP
+      EXECUTE format('DELETE FROM public.%I WHERE tenant_id = %L', t, '${TENANT}');
+    END LOOP;
+  END $$;`);
+await client.query(`DELETE FROM cluster_nodes WHERE node_name LIKE $1`, [`${NODE_NAME}%`]);
+await client.query(`DELETE FROM tenants WHERE id = $1`, [TENANT]);
+
+const residue = await client.query(
+  `SELECT (SELECT count(*) FROM tenants        WHERE id = $1)                 AS tenants,
+          (SELECT count(*) FROM users          WHERE tenant_id = $1)          AS users,
+          (SELECT count(*) FROM api_keys       WHERE tenant_id = $1)          AS api_keys,
+          (SELECT count(*) FROM security_logs  WHERE tenant_id = $1)          AS logs,
+          (SELECT count(*) FROM correlation_rules WHERE tenant_id = $1)       AS rules,
+          (SELECT count(*) FROM soar_playbooks WHERE tenant_id = $1)          AS playbooks,
+          (SELECT count(*) FROM cluster_nodes  WHERE node_name LIKE $2)       AS nodes,
+          (SELECT count(*) FROM cluster_enrollment_tokens WHERE tenant_id=$1) AS tokens`,
+  [TENANT, `${NODE_NAME}%`]);
+const r = residue.rows[0];
+const total = Object.values(r).reduce((a: number, v: any) => a + Number(v), 0);
+ok(total === 0,
+  `every row this gate created is gone: ${JSON.stringify(r)}`);
+
 await client.end();
 
 console.log("\n═══════════════════════════════════════════════════");

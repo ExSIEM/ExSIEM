@@ -191,8 +191,21 @@ const finalV = await api("/api/admin/audit/verify");
 ok(finalV.status === 200 && finalV.json?.ok === true && Number(finalV.json?.checkpoints) > 0,
   `and what it sealed verifies clean over a NON-empty chain (got ${finalV.status}, ${finalV.json?.checkpoints} checkpoints)`);
 
+// Leave nothing behind. Each run mints a uniquely-named admin, so without this
+// they accumulate one per run — measured: 10 stray users before this existed.
+// Small next to a leaked TENANT (which seedOutOfBoxRules then tops up on every
+// boot), but the same class, and a cleanup nobody asserts is how a leak starts.
+console.log("\n── 5. The gate leaves no residue ──");
 await client.query("DELETE FROM audit_checkpoints");
 await client.query("DELETE FROM security_audit_events WHERE tenant_id='audit-wiring'");
+await client.query("DELETE FROM users WHERE email = $1", [ADMIN.email]);
+const left = await client.query(
+  `SELECT (SELECT count(*) FROM users WHERE email = $1) AS admins,
+          (SELECT count(*) FROM security_audit_events WHERE tenant_id='audit-wiring') AS events`,
+  [ADMIN.email]);
+ok(Number(left.rows[0].admins) === 0 && Number(left.rows[0].events) === 0,
+  `the admin and audit rows this gate created are gone: ${JSON.stringify(left.rows[0])}`);
+
 await client.end();
 cleanup();
 
