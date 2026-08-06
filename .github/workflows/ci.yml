@@ -215,6 +215,8 @@ jobs:
         run: npx tsx tests/ai-agent-capability-provenance.test.ts
       - name: AI investigator containment (revoke a run, a principal, or the agent type; fail-closed while unreadable)
         run: npx tsx tests/ai-agent-revocation.test.ts
+      - name: AI agent identity system (four bound layers, Ed25519 instance keys, attestation, policy, six-stage gateway; honest about not being runtime attestation)
+        run: npx tsx tests/ai-agent-identity-system.test.ts
       - name: Agent never reported (an agent enrolled and never started is as visible as one that stopped)
         run: npx tsx tests/agent-never-reported.test.ts
       - name: Agent rootkit & anomaly checks (hidden proc/port, SUID baseline)

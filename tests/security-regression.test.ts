@@ -12957,6 +12957,70 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and a finding never reproduces the matched secret");
 }
 
+// ── 749. The agent identity system states what it does NOT prove ────────────
+// The whole subsystem — Ed25519 instance keys, attestation tokens, a policy
+// engine, a six-stage gateway, behavioural scoring — is easy to describe as
+// "verified AI agents". It is not that, and the gap is the dangerous part: the
+// private key lives in the SAME process as the verifier, so anything running
+// there (a compromised runtime, a prompt-injected plan) can sign a request that
+// verifies perfectly. ATTESTATION_SCOPE says so in machine-readable form; this
+// pins the wording so it cannot quietly drift into an attestation claim, and
+// pins the enforcement points that make the rest of the claim true.
+{
+  const contract = read("server/aiAgentContract.ts");
+  const gw = read("server/aiAgentGateway.ts");
+  const beh = read("server/aiAgentBehavior.ts");
+  const pol = read("server/aiAgentPolicy.ts");
+  const ag = read("server/agenticAI.ts");
+  const rt = stripLineComments(read("server/routes.ts"));
+
+  for (const claim of [
+    "that the agent runtime holding the private key is uncompromised",
+    "that the model reasoning inside that runtime is the expected one",
+    "that the agent has not been prompt-injected into choosing this action",
+  ]) {
+    ok(contract.includes(claim),
+      `contract: ATTESTATION_SCOPE still disclaims "${claim.slice(0, 46)}…"`);
+  }
+  ok(/doesNotProve/.test(contract) && /as const/.test(contract),
+    "…as a machine-readable value rather than prose a reader may skip");
+
+  // Every layer must move the binding, or a token minted for one session is
+  // presentable under another.
+  ok(/id\.session\.sessionId, id\.session\.goalHash/.test(contract)
+     && /id\.principal\.tenantId/.test(contract)
+     && /id\.instance\.instanceId, id\.instance\.publicKey/.test(contract),
+    "…and bindingHash still commits to all four identity layers, not merely the instance");
+
+  // The gateway's ordering choices, each of which is a real property.
+  ok(gw.indexOf("const rev = isRevoked(revocationSubject(row))") < gw.indexOf("await validateAttestation("),
+    "gateway: revocation is checked BEFORE the token, so a contained agent reads as revoked, not as holding a bad token");
+  ok(gw.indexOf("await validateAttestation(") < gw.indexOf("consumeNonce(state.instanceId"),
+    "…and the nonce is consumed only after authentication, so an unauthenticated request cannot burn a legitimate one");
+  ok(/isDestructiveAction\(state\.action\)[\s\S]{0,200}capabilities\.includes\(state\.action\)/.test(gw),
+    "…and a token's capability list gates the action, so a narrow grant is not worth as much as a wide one");
+  ok(/verifyVerificationRequest\(row\.publicKey, req\)/.test(gw),
+    "…verifying against the REGISTERED key, never the one carried in the request");
+
+  // Behaviour: the two directions that are easy to get backwards.
+  ok(/if \(!w\) return nominal\(\);/.test(beh),
+    "behaviour: an unknown principal scores nominal — absence of history is not evidence of anomaly");
+  ok(/escalate: true/.test(beh) && /unevaluable/.test(beh),
+    "…while an unevaluable verdict escalates: could not be evaluated is not clean");
+
+  // Policy: role ranks must not resolve through Object.prototype, or a principal
+  // whose role string is "constructor" satisfies every minRole gate.
+  ok(/new Map/.test(pol) && !/const ROLE_RANK[^=]*=\s*\{/.test(pol),
+    "policy: role ranks live in a Map, so a role named constructor or __proto__ satisfies no minimum");
+
+  // The gateway must actually be reached, and must not be skippable.
+  ok(/await context\.verifyAction\(step\.action/.test(ag)
+     && /no verification gateway for this run/.test(ag),
+    "loop: side effects go through the gateway, and a run without one refuses rather than acting unverified");
+  ok(/side effects will be refused/.test(rt),
+    "routes: a failed instance registration refuses side effects instead of degrading to unverified");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

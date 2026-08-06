@@ -38,6 +38,10 @@ import { startIngestQueueDrain } from "./ingestQueueDrain";
 import { startCapacityMonitor } from "./capacityMonitor";
 import { startLeaderElection, stopLeaderElection, onBecomeLeader, onLoseLeader, isClusterLeader } from "./leaderElection";
 import { ensureRevocationTable, startRevocationRefresh } from "./aiAgentRevocation";
+import { ensureAgentServiceTables, sweepExpiredInstances } from "./aiAgentService";
+import { ensureDecisionTable } from "./aiAgentGateway";
+import { sweepExpiredInstanceKeys } from "./aiAgentKeys";
+import { sweepBehaviorWindows } from "./aiAgentBehavior";
 import { startAuditSealer } from "./auditSeal";
 import { startRollupRefresher } from "./rollupRefresher";
 import { startDistinctRollupRefresher } from "./distinctRollupRefresher";
@@ -993,6 +997,38 @@ async function startServer(): Promise<void> {
         // fail-closed rule means the agent stays halted until a read succeeds.
         startLog.error(`[AI containment] revocation table init failed — agent actions stay halted until it recovers: ${err?.message ?? String(err)}`);
         startRevocationRefresh();
+      });
+
+    // Housekeeping for the agent identity system. Each sweep is individually
+    // bounded (the modules cap how much they scan per call), and each is wrapped
+    // so one failing sweep cannot stop the others or kill the interval. None of
+    // them is load-bearing for correctness: reads filter by timestamp and the
+    // in-memory stores are capped, so a sweep that never runs costs memory, not
+    // a wrong decision.
+    const startAgentIdentitySweeps = () => {
+      const t = setInterval(() => {
+        void sweepExpiredInstances().catch((e: any) =>
+          startLog.warn(`[AI identity] instance sweep failed: ${e?.message ?? String(e)}`));
+        try { sweepExpiredInstanceKeys(); } catch (e: any) {
+          startLog.warn(`[AI identity] key sweep failed: ${e?.message ?? String(e)}`);
+        }
+        try { sweepBehaviorWindows(); } catch (e: any) {
+          startLog.warn(`[AI identity] behaviour sweep failed: ${e?.message ?? String(e)}`);
+        }
+      }, 5 * 60 * 1000);
+      t.unref?.();
+    };
+
+    // Agent identity system tables, per process for the same reason as the
+    // revocation mirror above: every worker verifies its OWN requests, so every
+    // worker needs the instance registry, the token log and the decision trail.
+    // A failure here is logged and left: the gateway denies while the tables are
+    // unreadable, which halts side effects rather than waving them through.
+    Promise.all([ensureAgentServiceTables(), ensureDecisionTable()])
+      .then(() => startAgentIdentitySweeps())
+      .catch((err: any) => {
+        startLog.error(`[AI identity] table init failed — agent side effects stay refused until it recovers: ${err?.message ?? String(err)}`);
+        startAgentIdentitySweeps();
       });
 
     // Start NetFlow/IPFIX collector (UDP ports 2055 + 4739, all workers bind via SO_REUSEPORT)
