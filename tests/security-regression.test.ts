@@ -10075,12 +10075,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // run one. It was also making the gate itself flaky, since every boot carried
   // the leaked seed.
   const acc = read("tests/ingest-node-live-acceptance.test.ts");
-  ok(/information_schema\.columns/.test(acc) && /column_name = 'tenant_id'/.test(acc),
-    "ingest acceptance: cleanup is CATALOG-driven — 153 tables carry tenant_id, and a hand list rots (mine died on an unknown FK from soar_playbooks)");
+  ok(/purgeTenant\(client, TENANT\)/.test(acc) && /tenantResidue\(client, TENANT\)/.test(acc),
+    "ingest acceptance: teardown goes through the SHARED helper, not copy-pasted SQL");
   ok(/every row this gate created is gone/.test(acc),
     "…and it ASSERTS zero residue, because a cleanup nobody checks is how the leak got established");
   ok(/the admin and audit rows this gate created are gone/.test(read("tests/audit-seal-live-wiring.test.ts")),
     "audit live-wiring: also asserts zero residue (it minted one stray admin per run)");
+
+  // The teardown is SHARED, so a fourth gate does not re-invent it (and does not
+  // re-make the mistake: my first hand-written version enumerated seven tables
+  // and died on an unknown FK). And the repo-wide leak is now MEASURABLE rather
+  // than invisible — 65 test files create tenants and most never delete them.
+  const helper = read("tests/_tenant-cleanup.ts");
+  ok(/export async function purgeTenant/.test(helper) && /export async function tenantResidue/.test(helper),
+    "tests/_tenant-cleanup.ts: teardown is a shared helper, not copy-pasted SQL per test");
+  ok(/information_schema\.columns/.test(helper) && /format\('DELETE FROM public\.%I/.test(helper),
+    "…catalog-driven and identifier-quoted, so it cannot rot as tables are added");
+  ok(/"verify:leaks":/.test(read("package.json")),
+    "package.json: npm run verify:leaks reports leaked test tenants, so the compounding leak is measurable");
 
   ok(/_stagger\(\(\) => startAuditSealer\(\)\)/.test(i) && /stopAuditSealer/.test(i),
     "index.ts: the sealer is a leader-gated singleton and stops on demotion (no overlapping checkpoint ranges)");
