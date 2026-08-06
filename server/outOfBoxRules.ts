@@ -16779,7 +16779,23 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects bulk removal of service accounts causing application disruption.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(service.*account.*delete.*bulk|Remove-ADUser.*service.*mass|service.*account.*remove.*disruption|IAM.*service.*account.*delete.*bulk|service.*account.*destroy.*multiple)" },
+      { field: "message",       // Was `service.*account.*delete.*bulk` / `Remove-ADUser.*service.*mass` /
+      // `service.*account.*remove.*disruption` — no directory, cloud IAM or Linux
+      // log contains the words "bulk", "mass" or "disruption". The rule described
+      // the analyst's conclusion, so it matched nothing.
+      //
+      // Worse, the evidence it should have used was covered NOWHERE in the
+      // library: a keyword sweep found ZERO rules mentioning Windows event 4726
+      // ("A user account was deleted"), the primary signal for T1531. 4720
+      // (created), 4728 (group added) and 4740 (locked out) were all covered;
+      // deletion was not. Deleting an account is how an intruder removes the
+      // account they burned, and how a disgruntled insider disrupts a business.
+      //
+      // Found by the coverage probe: a benign offboarding template reached zero
+      // rules, which sent me looking for the rule that should have seen it.
+      // Bulk-ness stays in the THRESHOLD, where it belongs — a single deletion is
+      // ordinary offboarding.
+operator: "regex", value: "(?i)((?:^|\\D)(4726|4743)\\b|Remove-ADUser|Remove-ADServiceAccount|Remove-LocalUser|\\buserdel\\b|\\bdeluser\\b|DeleteUser\\b|DeleteServiceAccount\\b|Delete\\s+user\\b|account was deleted)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "admin_user" },
     timeWindowMinutes: 10,

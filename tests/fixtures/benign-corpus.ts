@@ -140,6 +140,27 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<14>Aug  3 12:00:00 WKS-{i} TeamViewer: Remote control session established, partner ID 1{i}, user {user}` },
   { id: "backup-rclone", bucket: "clean", why: "Nightly rclone backup to the org's own object storage.",
     line: `<14>Aug  3 12:00:00 backup01 rclone[{i}]: Transferred: 4.211 GiB / 4.211 GiB, 100%, 21.4 MiB/s, ETA 0s (corp-backups:nightly/{i})` },
+  // ── Second batch of routine-IT-that-looks-like-an-attack ──────────────────
+  // Same purpose as the batch below: put traffic in front of threshold rules the
+  // corpus could not reach. Chosen against the LOW-threshold unexercised rules,
+  // since those are the ones ordinary volume can actually trip.
+  { id: "ci-slack-webhook", bucket: "clean", why: "CI posting a build result to Slack — every engineering org does this hundreds of times a day.",
+    line: `<14>Aug  3 12:00:00 build{i} curl: POST https://hooks.slack.com/services/T0/B0/xxx{i} 200 payload_bytes=412 job=build-{i}` },
+  { id: "offboard-service-account", bucket: "policy", why: "Decommissioning a service account during offboarding. Expected, and worth an audit trail.",
+    line: `<13>Aug  3 12:00:00 DC01 Microsoft-Windows-Security-Auditing: 4726 A user account was deleted. Target Account Name: svc_legacy{i} Subject Account Name: svc_hr_provision` },
+  { id: "winrm-remote-admin", bucket: "policy", why: "An admin managing a server over WinRM/PowerShell Remoting — the sanctioned remote-management path on Windows.",
+    line: `<13>Aug  3 12:00:00 SRV{i} Microsoft-Windows-WinRM: 91 Creating WSMan shell on server with ResourceUri http://schemas.microsoft.com/powershell/Microsoft.PowerShell User: CORP\\{user}` },
+  { id: "scheduled-task-backup-agent", bucket: "clean", why: "The backup agent registering its nightly job. Every monitoring and backup product creates scheduled tasks.",
+    line: `<13>Aug  3 12:00:00 SRV{i} Microsoft-Windows-TaskScheduler: 106 User CORP\\svc_backup registered Task Scheduler task \\\\Veeam\\\\NightlyBackup-{i}` },
+  { id: "published-service-inbound", bucket: "clean", why: "An inbound connection to the company's own published web service — what a firewall publish rule is for.",
+    line: `<134>Aug  3 12:00:00 fw01 %ASA-6-302013: Built inbound TCP connection {i} for outside:203.0.113.{i}/44{i} to dmz:10.20.0.10/443 (www-prod)` },
+  { id: "acme-cert-renewal", bucket: "clean", why: "Automated TLS certificate renewal. Runs unattended on a schedule.",
+    line: `<14>Aug  3 03:00:00 lb0{i} certbot: Certificate renewed for www.corp.example.com (account {i}) — reloading nginx` },
+  { id: "git-clone-ci", bucket: "clean", why: "CI cloning the org's own repository for a build — hundreds of times a day.",
+    line: `<14>Aug  3 12:00:00 build{i} git: clone git@github.com:acme/app.git succeeded ref=refs/heads/main by=ci-runner-{i} bytes=48213` },
+  { id: "av-definition-update", bucket: "clean", why: "Endpoint protection updating its signatures — unattended, several times a day.",
+    line: `<13>Aug  3 12:00:00 WKS-{i} Microsoft-Windows-Windows Defender: 2000 Security intelligence version updated. Current version: 1.42{i}.0 User: NT AUTHORITY\\SYSTEM` },
+
   // ── Routine IT work that LOOKS like an attack primitive ───────────────────
   // These exist because tools/bench-threshold-false-positives.ts measured only
   // 3.1% of threshold rules — the corpus simply did not contain the traffic most

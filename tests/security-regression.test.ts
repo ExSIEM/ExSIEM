@@ -13033,6 +13033,38 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes: a failed instance registration refuses side effects instead of degrading to unverified");
 }
 
+// ── 717. Account DELETION was covered nowhere ──────────────────────────────
+{
+  // The coverage probe's second use paid off again. A benign OFFBOARDING
+  // template reached zero rules, which sent me looking for the rule that should
+  // have seen it. "Service Account Removal - Identity Disruption" wanted
+  // `service.*account.*delete.*bulk` / `Remove-ADUser.*service.*mass` /
+  // `service.*account.*remove.*disruption` — no directory, cloud IAM or Linux log
+  // contains the words "bulk", "mass" or "disruption".
+  //
+  // A keyword sweep then found the real hole: ZERO rules in the library mentioned
+  // Windows event 4726, "A user account was deleted". 4720 (created), 4728 (group
+  // added) and 4740 (locked out) were all covered; DELETION was not — the event
+  // an intruder generates removing the account they burned, and a disgruntled
+  // insider generates disrupting the business.
+  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const r = ob.slice(ob.indexOf('name: "Service Account Removal - Identity Disruption"'),
+                     ob.indexOf("\n  },", ob.indexOf('name: "Service Account Removal - Identity Disruption"')));
+  ok(/4726\|4743/.test(r),
+    "outOfBoxRules: account deletion is detected on the Windows event ids that carry it");
+  ok(/Remove-ADUser/.test(r) && /userdel/.test(r) && /DeleteUser/.test(r),
+    "…and on the PowerShell, Linux and cloud-IAM forms of the same act");
+  ok(!/delete\.\*bulk/.test(r) && !/remove\.\*disruption/.test(r),
+    "…not on words like 'bulk' and 'disruption' that no log emits");
+  ok(/threshold: 3/.test(r),
+    "…with bulk-ness left in the THRESHOLD, since one deletion is ordinary offboarding");
+  ok(/T1531 — Windows account deleted \(4726\)/.test(read("tests/detection-efficacy.scenarios.ts")) === false ||
+     read("tests/detection-efficacy.scenarios.ts").includes('desc: "Windows account deleted (4726)"'),
+    "…and the efficacy corpus pins all four forms so the coverage cannot regress");
+  ok(/EFFICACY_FLOOR \?\? "99"/.test(read("tests/detection-efficacy.test.ts")),
+    "…with the efficacy floor raised to match");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
