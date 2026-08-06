@@ -11151,6 +11151,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "orphan sweep: must require the base name to still be a built-in, so customer-named variants are never deleted");
   ok(/updated - created > 2000/.test(sweep),
     "orphan sweep: must leave customer-modified rows alone, like the retirement map does");
+
+  // ── Sequences written as single-event ANDs ────────────────────────────────
+  // The engine ANDs every condition against ONE log line (`conditions.every`),
+  // and `ruleType` is not read by the pipeline at all — so declaring
+  // `ruleType: "sequence"` buys nothing, and two conditions describing events
+  // from different systems make a rule that cannot fire. Two shipped rules were
+  // exactly that: "Ransomware Kill Chain Sequence" wanted a phishing click AND a
+  // shadow-copy deletion in one line; "Kill Chain Indicator" wanted an
+  // initial-access alert AND a lateral-movement alert. Each half was probed
+  // against a real vendor record and fired the RIGHT existing rule while the
+  // kill-chain rule stayed silent, so both were withdrawn losing no coverage.
+  ok(/"Ransomware Kill Chain Sequence":\s*null/.test(oob) &&
+     /"Kill Chain Indicator - Multi-Stage Attack Detected":\s*null/.test(oob) &&
+     !/name: "Ransomware Kill Chain Sequence"/.test(oob),
+    "the two kill-chain rules that could never fire stay withdrawn");
+  // The engine property that made them dead. If a real sequence correlator is
+  // ever added, this assertion is the thing to revisit — deliberately, not by
+  // accident.
+  const rt = stripComments(read("server/realtimePipeline.ts"));
+  ok(/rule\.conditions\.every\(/.test(rt),
+    "correlation: rule conditions are ANDed against a SINGLE log — a multi-condition rule is not a sequence");
+
+  // "Impossible Travel" was the same shape and IS a real detection, so it was
+  // rewritten rather than withdrawn: one condition on the identity provider's
+  // own verdict. Probing it found an Okta velocity behaviour raised NO alert
+  // from any rule in the library, so this closed a gap as well as a dead rule.
+  ok(/impossible\[ _-\]\?travel/.test(oob) && /New Geo-Location/.test(oob),
+    "impossible-travel reads the provider verdict (Azure riskEventType, Okta behaviours), not a login+verdict AND");
 }
 
 // ── 677. A rejected VPN credential must be attributable ─────────────────────
@@ -12360,9 +12388,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // "RootDeviceName" and an S3 key "RootFolder/report.csv" raised CRITICALs while
   // an actual root API call identified by arn:…:root was MISSED — wrong in both
   // directions.
+  //
+  // This used to be pinned on cloudDetectionRules.ts. That file's root rule was a
+  // DUPLICATE of "AWS Root Account Usage Detected" — one root API call raised two
+  // criticals — and has been withdrawn, so the property is now pinned on the
+  // survivor. Pinned on the BEHAVIOUR (a principal-shaped match), not the file it
+  // happens to live in, so the next consolidation does not fail this again.
+  // Matched on the literal text, not on quoting: the source escapes its own
+  // quotes (`\\"userIdentity\\"`), so a pattern that assumed a bare `"` fails on
+  // a rule that is perfectly correct.
+  ok(/arn:aws:iam::[^"]*root/i.test(ob) && /userIdentity/.test(ob),
+    "outOfBoxRules: the surviving root-account rule reads the root PRINCIPAL, not the substring \"Root\"");
   const cd = stripComments(read("server/cloudDetectionRules.ts"));
-  ok(cd.includes("arn:aws:iam::") && cd.includes("userIdentity"),
-    "cloudDetectionRules: the root-account rule reads the root PRINCIPAL, not the substring \"Root\"");
+  ok(!/name:\s*"AWS Root Account Used"/.test(cd),
+    "cloudDetectionRules: the duplicate root-account rule stays withdrawn (its regex was a strict subset of the survivor's)");
 
   for (const n of ["Log4Shell Exploitation Attempt", "Log4Shell Exploitation Attempt (CVE-2021-44228)",
                    "Process Hollowing or Injection Detected", "Remote Thread Creation in Sensitive Process",
@@ -13401,7 +13440,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/T1531 — Windows account deleted \(4726\)/.test(read("tests/detection-efficacy.scenarios.ts")) === false ||
      read("tests/detection-efficacy.scenarios.ts").includes('desc: "Windows account deleted (4726)"'),
     "…and the efficacy corpus pins all four forms so the coverage cannot regress");
-  ok(/EFFICACY_FLOOR \?\? "105"/.test(read("tests/detection-efficacy.test.ts")),
+  ok(/EFFICACY_FLOOR \?\? "112"/.test(read("tests/detection-efficacy.test.ts")),
     "…with the efficacy floor raised to match");
 }
 

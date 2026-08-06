@@ -285,6 +285,14 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<14>Aug  3 12:00:00 lb01 haproxy[{i}]: {ip}:52180 [03/Aug/2026:12:00:00.000] fe_https be_app/web01 0/0/0/9150/9150 200 4310 - - ---- 12/12/0/0/0 0/0 "GET /health HTTP/1.1"` },
   { id: "asa-flow-port-4625", bucket: "clean", why: "Cisco ASA flow to port 4625. Every ASA line contains 'ASA-', which an unanchored service-account prefix read as a service account.",
     line: `<134>Aug  3 12:00:00 fw01 %ASA-6-302013: Built outbound TCP connection {i} for outside:52.113.194.132/443 to inside:{ip}/4625` },
+  // The impossible-travel rule now reads the identity provider's own verdict, so
+  // the routine shape of that same record has to be here or the rule's precision
+  // is unmeasured. Okta emits the behaviours map on EVERY session start — almost
+  // always NEGATIVE — so this is high-volume traffic, not an edge case.
+  { id: "okta-behaviors-negative", bucket: "clean", why: "Ordinary Okta sign-in. The velocity and new-geo behaviours are evaluated and come back NEGATIVE, which is what they do all day.",
+    line: `{"eventType":"user.session.start","outcome":{"result":"SUCCESS"},"actor":{"alternateId":"{user}@corp.com"},"client":{"ipAddress":"{ip}","geographicalContext":{"country":"United States"}},"debugContext":{"debugData":{"logOnlySecurityData":"{\\"risk\\":{\\"level\\":\\"LOW\\"},\\"behaviors\\":{\\"New Geo-Location\\":\\"NEGATIVE\\",\\"New Device\\":\\"NEGATIVE\\",\\"Velocity\\":\\"NEGATIVE\\"}}"}},"displayMessage":"User login to Okta"}` },
+  { id: "order-velocity-check", bucket: "clean", why: "An e-commerce fraud check that passed. Shares the word 'velocity' with the travel rule and means something entirely different.",
+    line: `<14>Aug  3 12:00:00 shop01 checkout: velocity check passed for order {i} user={user} country=US amount=42.10` },
   { id: "auditpol-get-readonly", bucket: "clean", why: "Compliance script READING the audit policy — the read-only verb an over-broad auditpol rule would flag as tampering.",
     line: `<13>Aug  3 12:00:00 WIN-{i} Sysmon: Process Create: CommandLine: auditpol.exe /get /category:* Image: C:\\Windows\\System32\\auditpol.exe ParentImage: C:\\Windows\\System32\\cmd.exe` },
 

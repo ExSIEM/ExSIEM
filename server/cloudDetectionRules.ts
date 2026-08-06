@@ -44,28 +44,15 @@ interface CloudRule {
 // ── AWS Rules (25) ───────────────────────────────────────────────────────────
 
 const AWS_RULES: CloudRule[] = [
-  // 1. AWS Root Account Used
-  {
-    name: "AWS Root Account Used",
-    description: "Detects use of the AWS root account for any API action — a critical security violation",
-    outputCategory: "Authentication",
-    outputSeverity: "critical",
-    conditions: [
-      { field: "source", operator: "contains", value: "amazonaws.com" },
-      // `contains "Root"` matched the substring ANYWHERE in a CloudTrail record,
-      // so a DescribeInstances response carrying "RootDeviceName" and an S3 key
-      // called "RootFolder/report.csv" both raised a CRITICAL — while an actual
-      // root API call identified only by arn:aws:iam::…:root was MISSED. Wrong in
-      // both directions. The root principal has to be read as a principal.
-      { field: "message", operator: "regex", value: "(?i)(\"userIdentity\"[^\\n]{0,80}\"type\"\\s*:\\s*\"Root\"|arn:aws:iam::\\d{12}:root|ConsoleLogin[^\\n]{0,120}\\broot\\b|userType[^\\n]{0,6}Root)" },
-    ],
-    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-001", threshold: 1 },
-    ruleType: "pattern_match",
-    timeWindowMinutes: 5,
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078.004"],
-    alertTitle: "AWS Root Account Activity Detected",
-  },
+  // 1. AWS Root Account Used — WITHDRAWN, folded into the out-of-box library.
+  // It duplicated "AWS Root Account Usage Detected" exactly: one root API call
+  // raised both at CRITICAL, and the multiplicity bench showed the pair firing
+  // together on 100% of their joint events. The survivor's regex is a strict
+  // SUPERSET (same four principal shapes plus `root … (console|API) … (login|
+  // call)`), and the only thing this one added was `source contains
+  // amazonaws.com`, which can only ever NARROW — a CloudTrail record whose
+  // parsed source is not that string was missed here and is caught there. So
+  // nothing detected before is lost; one of two identical criticals is.
   // 2. AWS IAM User Created
   {
     name: "AWS IAM User Created (Cloud Audit)",
