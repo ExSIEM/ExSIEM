@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.818.0] - 2026-08-06
+
+Regression coverage for the two most severe defects the adversarial review of the gateway found. Both fixes shipped in 2.817.0; neither was pinned by a test, so nothing stopped them being undone.
+
+### Added
+
+- **A deny is cheap, and nothing unauthenticated may steer anything** (`tests/ai-agent-identity-system.test.ts`, gate entry 749). A decision has two side effects: a row in `ai_agent_decisions` and an entry in a behaviour window. Before stage 2 completes, `tenantId`, `userId` and `agentFamily` are still the request body's **claimed** values — and those are the window key. Six well-formed but unsigned requests naming a victim principal now demonstrably leave that principal's behaviour window untouched. Without the guard they would have produced `refusal_burst` (five denials) plus `policy_probing` (three distinct action names), so the victim's next genuine destructive action would add `novel_destructive`, cross `BEHAVIOR_CONTAIN_SCORE`, and write a **durable revocation for a run the caller never touched, in a tenant it never authenticated to**.
+- **Infrastructure refusals are not the agent's behaviour** (same). `isRevoked()` fails closed until the revocation mirror loads, and every outstanding token stops validating for one TTL after a policy edit — so a database blip or a routine policy change denies *every* action from *every* agent. Counted as refusals, those become `refusal_burst` + `policy_probing` + `novel_destructive` on the fleet's own healthy agents, ending in auto-containment and an audit record blaming "behavioural containment" for an outage. A fleet-wide revocation denying six actions now provably leaves the behaviour score at zero. The behavioural module's cold-start floors cannot defend against this — they gate on sample count and these samples are real — so it has to be the gateway that declines to present its own unavailability as the agent's conduct.
+- **The cost of that choice is asserted too, not just the benefit** (same). An *authenticated* agent probing beyond the capabilities its own token carries **is** still counted, because that refusal is a judgement about the action it chose. Probing with bad signatures or unknown instance ids is invisible to the behavioural windows by design; that belongs to a transport rate limiter, not to a window keyed on an unverified principal.
+
+Reverting the `state.evidential` guard fails both new assertions.
+
 ## [2.817.0] - 2026-08-06
 
 ### Fixed

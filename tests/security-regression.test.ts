@@ -13013,6 +13013,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/new Map/.test(pol) && !/const ROLE_RANK[^=]*=\s*\{/.test(pol),
     "policy: role ranks live in a Map, so a role named constructor or __proto__ satisfies no minimum");
 
+  // Nothing unauthenticated may steer the two side effects a decision has. A
+  // deny costs a request body, so pre-authentication denials must not file audit
+  // rows under a tenant they merely CLAIMED, nor drive that principal's
+  // behaviour window — five of them name a victim, three distinct action names
+  // add policy_probing, and the victim's next real action crosses the
+  // containment threshold on evidence the caller manufactured.
+  ok(/state\.evidential && state\.tenantId/.test(gw),
+    "gateway: only authenticated outcomes feed the behaviour windows, so an unauthenticated body cannot contain another tenant's agent");
+  ok(/state\.evidential = true;/.test(gw)
+     && gw.indexOf("consumeNonce(state.instanceId") < gw.lastIndexOf("state.evidential = true;"),
+    "…set only once authentication is complete, so an infrastructure refusal is never counted as the agent's behaviour");
+
   // The gateway must actually be reached, and must not be skippable.
   ok(/await context\.verifyAction\(step\.action/.test(ag)
      && /no verification gateway for this run/.test(ag),

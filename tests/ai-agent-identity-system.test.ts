@@ -625,6 +625,61 @@ async function gatewayChecks() {
   ok(verifyDecisionRecord({ ...left, instanceId: "i-1", agentFamily: `evil|${AI_AGENT_TYPE}` }) === false,
     "…and re-partitioning its fields at the separator breaks it — which is what makes tamper-evidence real");
 
+  // ── Nothing unauthenticated may steer anything ───────────────────────────
+  // A deny is cheap: a request body alone earns one. So the two side effects a
+  // decision has — the audit row and the behaviour-window entry — must come only
+  // from outcomes that authenticated. Before stage 2 the tenant, user and agent
+  // family are the request body's CLAIMED values, and those are the window key.
+  __resetBehaviorForTests();
+  const victim = { tenantId: "tenant-b", principalKey: "analyst-b", action: "isolate_host" };
+  const preAuthSink: AgentDecisionRecord[] = [];
+  const forgedIdentity: LayeredAgentIdentity = {
+    type: { family: AI_AGENT_TYPE, version: "1", modelId: null, configHash: "c" },
+    instance: { instanceId: "not-registered", publicKey: "A".repeat(60), spawnedAt: now.toISOString(), expiresAt: new Date(now.getTime() + 3600_000).toISOString() },
+    principal: { userId: "analyst-b", role: "admin", tenantId: "tenant-b" },
+    session: { sessionId: "s-x", goalHash: "g" },
+  };
+  for (const [i, act] of ["isolate_host", "block_ip", "run_playbook", "isolate_host", "block_ip", "run_playbook"].entries()) {
+    await verifyAgentAction({
+      identity: forgedIdentity, token, action: act, params: {},
+      nonce: `forge-${i}`, requestedAt: now.toISOString(), signature: "z".repeat(80),
+    } as any, { now, persist: false, onDecision: (r) => preAuthSink.push(r) });
+  }
+  ok(preAuthSink.length === 6 && preAuthSink.every(r => r.decision === "deny"),
+    "six unauthenticated requests are all denied");
+  const victimScore = evaluateBehavior(victim, now);
+  ok(victimScore.score === 0 && victimScore.signals.length === 0,
+    "…and NONE of them reached the behaviour window of the principal they merely named — an unauthenticated body cannot drive another tenant toward auto-containment");
+
+  // Infrastructure refusals are not the agent's behaviour either. A revocation
+  // mirror that has not loaded, or a policy edit, denies EVERY action from EVERY
+  // agent; counted as refusals those auto-contain the fleet's healthy agents and
+  // blame "behavioural containment" for what was an outage.
+  __resetBehaviorForTests();
+  __setRevocationsForTests([{ scope: "agent_type", value: AI_AGENT_TYPE, reason: "mirror cold" }]);
+  for (let i = 0; i < 6; i++) {
+    await verifyAgentAction(sign({}, `infra-${i}`) as any, { now, persist: false, ...audit });
+  }
+  __setRevocationsForTests([]);
+  const fleet = evaluateBehavior({ tenantId: "t1", principalKey: "u-1", action: "isolate_host" }, now);
+  ok(fleet.score === 0 && fleet.signals.length === 0,
+    "…and a fleet-wide revocation denying every action does not read back as the agent behaving anomalously");
+
+  // The cost of that choice, stated rather than hidden: an authenticated agent
+  // probing beyond its own token's capabilities IS still counted, because that
+  // refusal is a judgement about the action it chose.
+  __resetBehaviorForTests();
+  const probeToken = await issueAttestation(inst.instanceId, getActivePolicyHash(), ["create_ticket"], { now });
+  for (const [i, act] of ["isolate_host", "block_ip", "run_playbook"].entries()) {
+    const body = { identity: id, token: probeToken, action: act, params: {}, nonce: `probe-${i}`, requestedAt: now.toISOString() };
+    await verifyAgentAction({ ...body, signature: signVerificationRequest(inst.instanceId, body as any)! } as any,
+      { now, persist: false, ...audit });
+  }
+  ok(evaluateBehavior({ tenantId: "t1", principalKey: "u-1", action: "isolate_host" }, now)
+       .signals.some(s => s.kind === "policy_probing"),
+    "…while an AUTHENTICATED agent walking the boundary of its own capability list is counted — that refusal is about the action it chose");
+  __resetBehaviorForTests();
+
   // Stage 1 must reject an over-long nonce itself, rather than spending a
   // database read, an Ed25519 verification and a full attestation validation
   // before refusing it — with a reason that names the wrong problem.
