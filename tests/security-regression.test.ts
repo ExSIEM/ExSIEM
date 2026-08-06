@@ -1666,6 +1666,11 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/!clickhouse\.isEnabled\) return \{ status: "disabled"/.test(mm) &&
      /r\.status === "ok" \|\| r\.status === "disabled"/.test(mm),
     "maintenanceMonitor.ts: unconfigured ClickHouse must report status 'disabled' (non-alerting), not a green 'ok'");
+  // Maintenance/escalation alerts carry platform-internal detail and must not go to
+  // a DEACTIVATED operator (getAllUsers applies no isActive filter, and deactivation
+  // is meant to cut off all access). The operator target set must exclude isActive===false.
+  ok(/u\.role === "superadmin" && u\.isActive !== false/.test(mm),
+    "maintenanceMonitor.ts: operatorTargets excludes deactivated superadmins (no maintenance alerts to an offboarded account)");
 }
 
 // ── 123. ClickHouse must be wired into the deploy production stack ───────────────

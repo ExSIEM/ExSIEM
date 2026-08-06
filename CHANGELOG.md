@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.830.0] - 2026-08-06
+
+### Maintenance alerts kept notifying a deactivated superadmin
+
+`maintenanceMonitor`'s `operatorTargets()` builds the recipient set for platform maintenance / escalation alerts by filtering the user list to `role === "superadmin"` — with **no `isActive` check**. `getAllUsers()` applies no `isActive` filter either, and deactivating a user (`isActive=false`) is meant to cut off all access ("An admin 'deactivating' a user must actually block login," per the schema). So an **offboarded superadmin kept receiving every maintenance/escalation alert** — by email *and* pushed to that operator's tenant channels (Slack/PagerDuty/…). Those alerts carry platform-internal operational detail the code itself enumerates as sensitive — absolute install paths, TLS cert subject/CN, DB/ClickHouse health, license and backup status — so this both over-notifies and leaks that detail to an account that was intentionally shut out.
+
+`operatorTargets` now excludes `isActive === false` operators (`u.role === "superadmin" && u.isActive !== false`), matching how auth rejects a deactivated account and leaving legacy NULL rows included. Verified against the live DB: both current superadmins are active and still selected (no regression); a deactivated one would now be dropped.
+
+Gate invariant **#122** extended; gate **2420/0**; tsc clean; smoke **13749/0**.
+
 ## [2.829.0] - 2026-08-06
 
 ### Fixed — the endpoint-malware rule matched none of the five biggest EDR products
