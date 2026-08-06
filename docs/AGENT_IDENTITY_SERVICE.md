@@ -110,6 +110,24 @@ it cannot. An action with no explicit mapping requires a grant of exactly that
 name; there is no permissive default, so a new action cannot slip in under an
 unrelated capability.
 
+### Known gap: there are two ways to express authority
+
+The in-process system has a full declarative policy engine
+(`server/aiAgentPolicy.ts`) that can say things like *"block_ip is admin-only, and
+in tenant X never against 10.20.0.0/16"*. External agents get this simpler
+capability-tier model instead, so an operator has two places to look.
+
+Unifying them is worth doing and is not a small change. `evaluatePolicy()`
+default-**denies** when no rule matches, which is correct for the investigator —
+its action catalogue is known and covered by the default rule set — but external
+agents use arbitrary action names, so routing them through it unchanged would
+deny every action no rule happens to mention. The likely shape is that the
+cryptographically-bound capability grant stays the primary authority (it is
+already least-privilege and default-deny) and policy becomes a veto layer that
+can only ever narrow. That needs a policy-engine mode distinguishing "no opinion"
+from "deny", which is a semantic change to a heavily-pinned module and deserves
+its own design pass.
+
 ## API
 
 Two authentication models, and the split is the design.

@@ -13028,6 +13028,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     ok(/agentLimiter/.test(line) && !/isAuthenticated/.test(line),
       `AIS route ${agentRoute} is signature-authenticated and rate-limited, not session-gated`);
   }
+  // The shared limiter keys on `${ip}:${userId}`, and these routes have no
+  // session — so every caller collapses to `${ip}:anonymous` and a whole fleet
+  // of agents egressing from one address shares one bucket. A throttled agent
+  // cannot verify, and an agent that cannot verify fails CLOSED, so the security
+  // control would be the cause of the outage. Per-instance keying is the fix; the
+  // per-IP tier underneath bounds a caller inventing instance ids.
+  ok(/instanceId.*\n?.*return `ais:\$\{req\.ip\}:\$\{instanceId\}`/.test(routes)
+     || /`ais:\$\{req\.ip\}:\$\{instanceId\}`/.test(routes),
+    "AIS: agent routes are rate-limited per INSTANCE, not per source address");
+  ok(/agentIpLimiter/.test(routesCode) && /agentInstanceLimiter/.test(routesCode),
+    "…with a per-address ceiling underneath it, since the instance id is caller-supplied");
 
   // An override that does not name a human is not an audit record.
   ok(/must name the human who made it/.test(aisProse) && /must carry a justification/.test(aisProse),

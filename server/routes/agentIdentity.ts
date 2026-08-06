@@ -36,6 +36,7 @@
  */
 
 import { Router, Request, Response } from "express";
+import rateLimit from "express-rate-limit";
 import { isAuthenticated } from "../auth";
 import { requireAdmin, requireAnalyst } from "../rbac";
 import { enforceTenantIsolation, configTenantId, createRateLimiter } from "../security";
@@ -62,14 +63,45 @@ import { and, desc, eq } from "drizzle-orm";
 const log = createChildLogger("ais-routes");
 const router = Router();
 
+// ── Rate limiting for the agent-facing routes ────────────────────────────────
 // Sized for agent traffic, not browser traffic: an agent re-attests every few
-// minutes and verifies once per action. Still a cap — this is the only route
-// group reachable without a session, so it must not be an unbounded oracle.
-const agentLimiter = createRateLimiter(
+// minutes and verifies once per action. Two tiers, because one is wrong either
+// way round:
+//
+//   PER INSTANCE — the shared createRateLimiter keys on `${ip}:${userId}`, and
+//   these routes have no session, so every caller collapses to `${ip}:anonymous`.
+//   A fleet of agents in one cluster egresses from one address and would share a
+//   single bucket. That is not merely unfair: a throttled agent cannot verify,
+//   and a correctly-written agent fails CLOSED when it cannot verify — so the
+//   security control would cause the outage. Keying on the instance gives each
+//   agent its own budget.
+//
+//   PER IP — but an instance id is caller-supplied, so per-instance alone lets
+//   one host mint unlimited buckets by varying it. (Those requests all deny at
+//   step 1 as an unknown instance, so it buys no authority — but it would still
+//   be unbounded work.) A generous per-address ceiling sits underneath and bounds
+//   that, while staying far above what any real fleet behind one NAT needs.
+const agentInstanceLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 600,
+  message: JSON.stringify({ error: "Too many requests for this agent instance — re-use your attestation until it expires" }),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: Request) => {
+    const instanceId = typeof req.body?.instanceId === "string" ? req.body.instanceId.slice(0, 100) : "none";
+    return `ais:${req.ip}:${instanceId}`;
+  },
+  validate: { keyGeneratorIpFallback: false },
+});
+
+const agentIpLimiter = createRateLimiter(
   60 * 1000,
-  600,
-  "Too many agent identity requests — slow down or re-use your attestation until it expires",
+  5000,
+  "Too many agent identity requests from this address",
 );
+
+/** Both tiers, in the order that gives the more specific message first. */
+const agentLimiter = [agentIpLimiter, agentInstanceLimiter];
 
 /** Body-shape guard. Returns the missing field name, or null. */
 function missing(body: any, fields: string[]): string | null {
