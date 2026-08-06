@@ -3,6 +3,45 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.825.0] - 2026-08-06
+
+### Kill-chain logs weren't tenant-scoped, and the monthly threat chart doubled a month
+
+Two query-correctness fixes from a SQL audit.
+
+**`GET /api/offenses/:offenseId/kill-chain` — the mapped-logs join dropped the tenant predicate its sibling deliberately carries.** The handler's `relatedAlerts` branch re-asserts `alerts.tenantId = offense.tenantId` (defense-in-depth), but the `mappedLogs` branch joined `log_offense_mapping → security_logs` on `logId = id` **alone**. The authoritative `storage.getLogsByOffense` was hardened to join `security_logs` on **(id AND tenant = the offense's tenant)** precisely because a `log_offense_mapping` row can point at another tenant's log (a legacy/bad mapping), and its comment notes the join "neutralises any pre-existing bad mapping." The kill-chain query didn't, so such a row would surface a foreign tenant's log content — message, source IP, user, endpoint — in this tenant's kill-chain view and skew the per-phase/per-endpoint breakdown built from those rows. Now joined on id AND tenant, mirroring the sibling. (Scoped honestly: no current code path can *create* a cross-tenant mapping — the write paths are tenant-guarded — so this is latent/legacy-data defense-in-depth, not an actively reachable leak. It is fixed because the authoritative reader guards it and this one must not diverge.)
+
+**`GET /api/chart/cost-reduction` — the monthly threat chart collapsed same-named months across the year boundary.** It `GROUP BY date_trunc('month', timestamp)` (one bucket per year-month) but labelled each `to_char(…, 'Mon')` — month name only. A 12-month window spans ~13 calendar months, so the boundary month recurred and the chart rendered **two identically-labelled bars** (e.g. two "Aug") with different counts. The label — and the empty-state fallback — now carry the year (`'Mon YY'`). Verified live: labels come back `["Jul 26","Aug 26"]`, no duplicates.
+
+Gate invariants **#475** extended and **#710**; gate **2386/0**; tsc clean; smoke **13735/0**; kill-chain endpoint verified 200 with the tenant-scoped join.
+=======
+## [2.823.0] - 2026-08-06
+
+Triage of an external sweep of v2.821 (31 failures, 106 checks) and a code audit. Most reported failures were not defects; one was, and it was hiding in plain sight.
+
+### Fixed
+
+- **Health diagnostics were computed on every probe and thrown away** (`server/routes/health.ts`). `healthCheck` calculated database reachability and latency, replica topology, heap, module readiness and ingest state, then returned only `status` and `timestamp`. Minimal is right for an unauthenticated probe — the rest is recon detail — but the code comment claimed the full picture "remains available to operators on the admin-gated /api/metrics route", and it does not: `/api/metrics` reports ingest and pipeline throughput from an entirely different source and carries no database latency, replica state, heap or module readiness at all. The fields an operator most wants when a node is sick were reachable from nowhere. Added `GET /api/health/detailed` (admin-gated), built from the *same* `buildHealthData()` call the public probe uses, so the operator view cannot drift from the status the probe reports. The public body is unchanged.
+
+### Changed
+
+- **Eight path aliases**, so a conventional guess reaches the canonical handler instead of a bare 404 (`server/routes.ts`). This extends the existing `PREFIX_ALIASES` rewriter — the mechanism this codebase already grew in response to earlier QA reports — and adds no behaviour: the real handler stays authoritative with its own auth and tenant guards. `/api/offenses/recycle-bin` → `/api/offenses/deleted`, `/api/dashboards` → `/api/custom-dashboards`, `/api/logs/stats` → `/api/logs/statistics`, `/api/logs/sources` → `/api/siem/log-sources`, `/api/threat-intel/indicators` → `/api/iocs`, `/api/network/hierarchy` → `/api/ai/network-hierarchy`, `/api/playbooks/executions` → `/api/soar/executions`, `/api/observability` → `/api/enterprise/observability`. A guard keeps the pre-existing `/api/dashboards/{distinct,top}` endpoints — which serve log-field widgets and are unrelated to custom dashboards — from being rewritten away to make a guessed path work.
+- **Guesses with no honest target are deliberately NOT aliased.** `/api/blade/*` and `/api/ueba/{risk-scores,baselines}` name concepts this product does not have; `/api/cases/:id/notes` asks for something cases genuinely lack (they carry activities and evidence); `/api/system/settings` has no target at all, since `/api/settings` appears only as an API-key scope prefix and is not a registered route. Aliasing any of them would answer a question with the wrong data, or rewrite one 404 into another a hop further from the cause. A 404 on these is the correct answer.
+
+### Added
+
+- **`tests/api-surface.test.ts`** — 69 assertions pinning the canonical path for every domain a generic checklist tends to guess at, and asserting every alias in the rewriter resolves to a registered handler. A dangling alias is worse than none: it turns a clear 404 into a rewrite to another 404, one indirection further from the cause.
+
+### Not defects
+
+Triaged and confirmed correct behaviour, recorded so the next sweep does not re-raise them:
+
+- **18 of the 31 reported failures were wrong paths**, not missing endpoints. Each returned a truthful 404 for a path this product never claimed to serve. The canonical paths are now pinned by the test above.
+- **7 were the API correctly rejecting bad input.** `isolate_host`/`kill_process` were refused for want of a reason string — that requirement exists so containment is explainable after the fact. `collect_file`/`run_script` are not in the supported action set and the error says so. Alert and detection-rule creation rejected category values outside their enums; network-asset creation required `assetType`; a case update sent an invalid status; a fleet query omitted `target.mode`. In every case the server named the problem precisely.
+- **30 `Not implemented` handlers flagged at MEDIUM are in `MemStorage`**, a test double used by ~15 test files. `DatabaseStorage` is what ships (`export const storage = new DatabaseStorage()`), and it implements them.
+- **Frontend "page loads" checks prove nothing.** The SPA returns 200 for any path, including `/blade`, for which no page exists.
+>>>>>>> d9e2348 (2.823.0 — triage an external sweep, fix the one real defect it surfaced)
+
 ## [2.824.0] - 2026-08-06
 
 ### Fixed — a denial was indistinguishable from a success on `action`

@@ -52,70 +52,126 @@ async function getCachedModuleStatuses(): Promise<Record<string, 'ready' | 'degr
 }
 
 /**
+ * Build the full diagnostic picture: database reachability and latency, replica
+ * topology, heap, module readiness and ingest state.
+ *
+ * Split out from healthCheck() because the two consumers need DIFFERENT amounts
+ * of it. The unauthenticated probe publishes a deliberately minimal body (see
+ * healthCheck); an operator diagnosing a sick node needs all of it. Computing it
+ * in one place means the detailed view cannot drift from the status the probe
+ * reports — they are the same object, not two calculations that agree by
+ * coincidence.
+ */
+export interface DetailedHealth {
+  status: 'healthy' | 'degraded';
+  timestamp: string;
+  uptime: number;
+  version: string;
+  environment: string;
+  database: {
+    status: string;
+    responseTime: number;
+    replica: { configured: boolean; healthy?: boolean };
+  };
+  memory: { used: number; total: number; external: number };
+  modules: Record<string, 'ready' | 'degraded'>;
+  ingest: any;
+  responseTime: number;
+}
+
+async function buildHealthData(): Promise<DetailedHealth> {
+  const startTime = Date.now();
+
+  let dbStatus = 'healthy';
+  let dbResponseTime = 0;
+  try {
+    const dbStart = Date.now();
+    await interactiveDb.execute(sql`SELECT 1`);
+    dbResponseTime = Date.now() - dbStart;
+  } catch (error) {
+    dbStatus = 'unhealthy';
+    healthLog.error(`Health check - Database error: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
+  }
+
+  const memoryUsage = process.memoryUsage();
+  const uptime = process.uptime();
+  const modules = await getCachedModuleStatuses();
+
+  // Ingest capacity block. A `spilling`/`backing_up` node is WORKING (draining
+  // its durable spool/queue) — it must stay in the load balancer, so it does
+  // NOT degrade the top-level status or the HTTP code. Only `critical` (active
+  // loss / spool disk near full / deep queue not draining) is surfaced as a
+  // degraded status; readiness is what pulls it from rotation.
+  const ingest = getIngestMetrics();
+
+  return {
+    status: dbStatus === 'healthy'
+      ? (ingest.state === 'critical' ? 'degraded' : 'healthy')
+      : 'degraded',
+    timestamp: new Date().toISOString(),
+    uptime: Math.floor(uptime),
+    version: _appVersion,
+    environment: process.env.NODE_ENV || 'development',
+    database: {
+      status: dbStatus,
+      responseTime: dbResponseTime,
+      // Read-replica routing (Tier 2 HA). When a replica is configured but
+      // unhealthy, reads have transparently failed over to the primary — the
+      // node is still fully serving, so this never degrades overall status.
+      replica: isReplicaConfigured()
+        ? { configured: true, healthy: isReplicaHealthy() }
+        : { configured: false },
+    },
+    memory: {
+      used: Math.round(memoryUsage.heapUsed / 1024 / 1024),
+      total: Math.round(memoryUsage.heapTotal / 1024 / 1024),
+      external: Math.round(memoryUsage.external / 1024 / 1024),
+    },
+    modules,
+    ingest,
+    responseTime: Date.now() - startTime,
+  };
+}
+
+/**
+ * The operator's view: everything buildHealthData() computes.
+ *
+ * This exists because the diagnostics were previously calculated on EVERY probe
+ * and then discarded — the public body carries only status and timestamp, and
+ * the comment below it claimed the rest "remains available on /api/metrics".
+ * It did not: /api/metrics reports ingest and pipeline throughput from a
+ * different source and carries no database latency, replica topology, heap or
+ * module readiness at all. So the fields an operator most wants when a node is
+ * sick — is the DB slow, has the replica failed over, is a module degraded —
+ * were computed several times a second and thrown away, reachable from nowhere.
+ *
+ * Admin-gated at the route, because this is exactly the recon detail the public
+ * probe withholds. Always 200 when it can answer: this reports health, and an
+ * unhealthy node still has a healthy answer to give about being unhealthy.
+ * Returning 503 here would make a monitoring tool treat the diagnosis as an
+ * outage of the diagnostic itself.
+ */
+export async function detailedHealthCheck(_req: Request, res: Response) {
+  try {
+    res.status(200).json(await buildHealthData());
+  } catch (error) {
+    healthLog.error(`Detailed health check error: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
+    res.status(503).json({
+      status: 'unhealthy',
+      timestamp: new Date().toISOString(),
+      error: 'Health check failed',
+      uptime: Math.floor(process.uptime()),
+    });
+  }
+}
+
+/**
  * Health check endpoint for monitoring and load balancers
  * Returns system status and basic metrics
  */
 export async function healthCheck(req: Request, res: Response) {
   try {
-    const startTime = Date.now();
-    
-    // Test database connection
-    let dbStatus = 'healthy';
-    let dbResponseTime = 0;
-    
-    try {
-      const dbStart = Date.now();
-      await interactiveDb.execute(sql`SELECT 1`);
-      dbResponseTime = Date.now() - dbStart;
-    } catch (error) {
-      dbStatus = 'unhealthy';
-      healthLog.error(`Health check - Database error: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
-    }
-
-    // Get basic system metrics
-    const memoryUsage = process.memoryUsage();
-    const uptime = process.uptime();
-
-    // Module readiness — the underlying tables don't appear/disappear at
-    // runtime, so cache the result. The previous version issued three
-    // information_schema lookups per /api/health call, which were the
-    // dominant cost of the endpoint (p99 ~900ms under load).
-    const modules = await getCachedModuleStatuses();
-
-    // Ingest capacity block. A `spilling`/`backing_up` node is WORKING (draining
-    // its durable spool/queue) — it must stay in the load balancer, so it does
-    // NOT degrade the top-level status or the HTTP code. Only `critical` (active
-    // loss / spool disk near full / deep queue not draining) is surfaced as a
-    // degraded status; readiness (below) is what pulls it from rotation.
-    const ingest = getIngestMetrics();
-
-    const healthData = {
-      status: dbStatus === 'healthy'
-        ? (ingest.state === 'critical' ? 'degraded' : 'healthy')
-        : 'degraded',
-      timestamp: new Date().toISOString(),
-      uptime: Math.floor(uptime),
-      version: _appVersion,
-      environment: process.env.NODE_ENV || 'development',
-      database: {
-        status: dbStatus,
-        responseTime: dbResponseTime,
-        // Read-replica routing (Tier 2 HA). When a replica is configured but
-        // unhealthy, reads have transparently failed over to the primary — the
-        // node is still fully serving, so this never degrades overall status.
-        replica: isReplicaConfigured()
-          ? { configured: true, healthy: isReplicaHealthy() }
-          : { configured: false },
-      },
-      memory: {
-        used: Math.round(memoryUsage.heapUsed / 1024 / 1024), // MB
-        total: Math.round(memoryUsage.heapTotal / 1024 / 1024), // MB
-        external: Math.round(memoryUsage.external / 1024 / 1024) // MB
-      },
-      modules,
-      ingest,
-      responseTime: Date.now() - startTime
-    };
+    const healthData = await buildHealthData();
 
     // Set appropriate status code. Note: a healthy DB + spilling ingest stays 200
     // — the node is absorbing a burst durably, not failing. Only a DB failure or
@@ -126,13 +182,19 @@ export async function healthCheck(req: Request, res: Response) {
     // so load balancers and orchestration can probe it without a session). Those
     // consumers only need the status + HTTP code, so the PUBLIC body is minimal —
     // it must NOT leak recon detail (exact version, environment tier, DB internals /
-    // response time, replica topology, heap/memory, ingest metrics). Full diagnostics
-    // remain available to operators on the admin-gated /api/metrics route.
+    // response time, replica topology, heap/memory, ingest metrics).
+    //
+    // The withheld detail is served by GET /api/health/detailed, admin-gated, from
+    // the SAME buildHealthData() call this uses — so the two can never disagree.
+    // (This previously pointed operators at /api/metrics, which does not carry any
+    // of it: that route reports ingest and pipeline throughput from a different
+    // source, with no database latency, replica state, heap or module readiness.
+    // The diagnostics were computed on every probe and discarded.)
     res.status(statusCode).json({ status: healthData.status, timestamp: healthData.timestamp });
-    
+
   } catch (error) {
     healthLog.error(`Health check error: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
-    
+
     res.status(503).json({
       status: 'unhealthy',
       timestamp: new Date().toISOString(),

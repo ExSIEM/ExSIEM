@@ -217,6 +217,8 @@ jobs:
         run: npx tsx tests/ai-agent-revocation.test.ts
       - name: AI agent identity system (four bound layers, Ed25519 instance keys, attestation, policy, six-stage gateway; honest about not being runtime attestation)
         run: npx tsx tests/ai-agent-identity-system.test.ts
+      - name: API surface (alias table resolves to real handlers; canonical paths pinned so a checklist's 404 is self-diagnosing)
+        run: npx tsx tests/api-surface.test.ts
       - name: AI agent identity against a REAL database (instance ids cannot be rebound, readers are tenant-scoped, a refused re-attestation does not extend the registration)
         run: npx tsx tests/ai-agent-identity-db.test.ts
       - name: Agent never reported (an agent enrolled and never started is as visible as one that stopped)
