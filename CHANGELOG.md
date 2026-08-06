@@ -3,6 +3,65 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.824.0] - 2026-08-06
+
+### Fixed — a denial was indistinguishable from a success on `action`
+
+`action` is the verdict field. The schema states it three ways: the CSV synonym
+map reads `outcome: "action"`, `normalizeAction` maps to
+allow/block/detect/quarantine/fail/challenge, and 225 rule predicates key on it.
+
+Four sources were putting the operation there instead:
+
+| Source | The denial | Old `action` | Same as success? | Recoverable from `fields.outcome`? |
+| --- | --- | --- | --- | --- |
+| AWS CloudTrail | `errorCode: AccessDenied` on `sts:AssumeRole` | `AssumeRole` | identical | no — the extractor never reads `errorCode` |
+| Okta | `outcome.result: FAILURE` | `user.session.start` | identical | by accident only |
+| HashiCorp Vault | `error: permission denied` | `read` | identical | no — never reads `error` |
+| Kubernetes audit | `responseStatus.code: 403` | `create` | identical | no — never reads the status code |
+
+Each of those is a privilege-escalation signal. A denied `AssumeRole`, a 403 on
+pod creation in a production namespace, a refused read of a prod secret path —
+these are among the highest-value events their platforms emit, and no rule
+keying on a verdict could see any of them.
+
+Each parser now reports the verdict on failure and keeps the operation name on
+success, where the existing operation-name rules expect it. Nothing is lost: the
+operation stays in `message` and is now queryable in `fields.operation`, and
+`fields.outcome` records the verdict independently of `action`.
+
+### Fixed — the test suite had pinned two of these in place
+
+`tests/parser-completeness.test.ts` asserted `action: "AttachUserPolicy"` for a
+CloudTrail call that was **denied**, and `action: /user\.session/` for an Okta
+admin access that **failed**. That is the defect written down as a contract — the
+same pattern as the seven guard-derived corpus fixtures replaced earlier in this
+audit, but in a test rather than a fixture.
+
+The legitimate half of that contract — the operation must not vanish — is kept
+and now asserted explicitly, via `messageHas` and `fields.operation`.
+
+### Fixed — pre-populating `fields` was all-or-nothing
+
+The post-parse detection-field sweep was guarded by `if (result.fields == null)`.
+The comment above it says a parser "may pre-populate to override the extractor",
+which describes a merge. The guard implemented an opt-out: the twelve parsers
+that set two or three keys of their own silently forfeited the other ten —
+`eventId`, `processName`, `commandLine`, `parentProcess`, `userAgent`,
+`targetUser`, `mitreTechniqueId`, `outcome`. Setting `httpMethod` cost a parser
+its Sysmon process lineage.
+
+It is now a merge, with the parser winning per key — which is what the contract
+already said.
+
+### Added — behavioural blocks 3h and 3i
+
+- **3h** parses an allowed/denied pair for each of the four sources and asserts they differ on `action`, that the denial matches a verdict a rule can read, that the operation survives in `fields.operation`, and that `fields.outcome` agrees.
+- **3i** parses a McAfee Web Gateway line and asserts it keeps the parser's own `httpMethod`/`httpStatus`/`requestUrl` **and** gains the extractor's `outcome`.
+
+Reverting either fix fails its block by name. Invariant 752 pins all four
+parsers, the merge, and the corrected completeness case.
+
 ## [2.823.0] - 2026-08-06
 
 ### Kill-chain logs weren't tenant-scoped, and the monthly threat chart doubled a month
