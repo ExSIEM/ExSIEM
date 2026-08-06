@@ -5865,8 +5865,7 @@ ExSIEM covers three layers of this, and each one is a different question:
 guardrails say.** Parsers normalise Bedrock, Azure OpenAI, Vertex, OpenAI,
 Anthropic and raw MCP JSON-RPC into the same `ai_*` fields, so a provider added
 to the parser layer next year is covered by the existing rules on the day it
-lands. 31 detection rules mapped to **MITRE ATLAS** (the ATT&CK counterpart for
-AI systems) and the **OWASP LLM Top 10**.
+lands.
 
 **2. Conversation content — what people are actually putting into AI.** Pull
 Claude Enterprise activity and chat content through the Compliance API and scan
@@ -5887,6 +5886,17 @@ messaging is the channel a compromised agent uses to reach its peers.
 Every identity decision is a log event, so the identity layer is itself a
 detection surface: a revoked agent that keeps trying, a signature that does not
 verify, a replayed request, an attestation that no longer matches its grant.
+
+**The detection content**, across all three layers: **31 rules mapped to MITRE
+ATLAS** (the ATT&CK counterpart for AI systems, 13 techniques) and the **OWASP
+LLM Top 10** (7 categories). 28 are enabled. The other **3 ship deliberately
+disabled**, each carrying the reason on the rule itself — they need prompt or
+completion *text*, which no first-party provider audit log exports, so on
+metadata-only ingest they could never fire. Shipping them enabled would present
+coverage the platform does not have, and `/api/siem/ai-security/coverage`
+reports the same split rather than a single flattering number. It also reports
+whether the tenant has ingested any AI telemetry at all, because rules with
+nothing to evaluate are potential coverage, not actual coverage.
 
 What this does **not** claim: it cannot attest an agent's runtime. An attacker
 who already controls the agent's host can steal the key and sign valid requests.
