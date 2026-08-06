@@ -10067,6 +10067,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/results\.every\(\(\[, p\]\) => p\)/.test(dbg),
     "…and the runner exits 0 only if every gate passed, so it is CI-usable");
 
+  // Self-cleaning, on the same principle verify:live was built around. A leaked
+  // test TENANT is not inert — seedOutOfBoxRules tops every tenant up on boot,
+  // and the acceptance gate boots two nodes per run. Measured on a real database
+  // before this existed: 30 api_keys, 16,352 security_logs and 3,029
+  // correlation_rules accumulated onto a tenant that should not have survived
+  // run one. It was also making the gate itself flaky, since every boot carried
+  // the leaked seed.
+  const acc = read("tests/ingest-node-live-acceptance.test.ts");
+  ok(/information_schema\.columns/.test(acc) && /column_name = 'tenant_id'/.test(acc),
+    "ingest acceptance: cleanup is CATALOG-driven — 153 tables carry tenant_id, and a hand list rots (mine died on an unknown FK from soar_playbooks)");
+  ok(/every row this gate created is gone/.test(acc),
+    "…and it ASSERTS zero residue, because a cleanup nobody checks is how the leak got established");
+  ok(/the admin and audit rows this gate created are gone/.test(read("tests/audit-seal-live-wiring.test.ts")),
+    "audit live-wiring: also asserts zero residue (it minted one stray admin per run)");
+
   ok(/_stagger\(\(\) => startAuditSealer\(\)\)/.test(i) && /stopAuditSealer/.test(i),
     "index.ts: the sealer is a leader-gated singleton and stops on demotion (no overlapping checkpoint ranges)");
   ok(/app\.get\("\/api\/admin\/audit\/verify", apiLimiter, isAuthenticated, requireAdmin/.test(r),
