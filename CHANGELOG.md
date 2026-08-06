@@ -3,6 +3,63 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.834.0] - 2026-08-06
+
+### Fixed — the event's own timestamp was being replaced with ingest time
+
+A wrong timestamp is not a cosmetic error. It moves the event into a different
+correlation window, a different threshold bucket and a different retention age,
+and nothing reports that it happened — the row looks perfectly well-formed.
+
+All 2,822 corpus lines were swept. 1,659 carry a timestamp readable from the line
+itself; 9 disagreed with what the parser produced. The breakdown mattered,
+because only two were parser bugs:
+
+| | what it was | verdict |
+| --- | --- | --- |
+| `parseCloudFlare` | divides `EdgeStartTimestamp` by 1,000,000 — correct for the nanosecond form, `NaN` for the RFC3339 string form Logpush also emits | **parser bug**: Invalid Date → clamped to ingest time |
+| `parseForgeRock` | matched the time of day only, built `1970-01-01T${ts}Z` | **parser bug**: every event stamped 1 Jan 1970 → clamped to ingest time |
+| Duo ×2, Zoom ×2 | fixture `timestamp`/`event_ts` epoch four years apart from the fixture's own `isotimestamp`/`join_time` | **fixture bug** — the parsers were reading the epoch field correctly |
+| Barracuda | line ends `-0700`; probe compared against naive local time | **the sweep's own bug** — a correct parse looked seven hours wrong |
+
+Both parsers fixed; the four fixtures made self-consistent; the permanent version
+of the sweep normalises an explicit UTC offset before comparing.
+
+### Fixed — the post-parse backfill could not reach the cases that needed it
+
+There are two post-parse guards: a **backfill** that re-reads the line, and a
+**clamp** that rejects invalid or out-of-range timestamps.
+
+The backfill only runs when the parser's timestamp is already within a second of
+`now` — that is, only when the parser declared its own fallback. A parser that
+produced a wrong-but-not-near-now value (ForgeRock's 1970, Cloudflare's Invalid
+Date) skipped the backfill entirely and landed in the clamp, which stamped ingest
+time and discarded the event's timestamp that was sitting in plain text at the
+start of the line.
+
+The clamp now consults the line before giving up. The salvaged value must clear
+the same range check, so this widens what is **rescued**, not what is accepted.
+
+### The two fixes overlap — stated, because the revert check showed it
+
+Reverting the parser fixes alone leaves block 3m green: `extractTimestamp`
+rescues both vendors through the clamp. Reverting the clamp salvage alone also
+leaves it green: the parsers now read their own fields. Only reverting **both**
+fails the block by name.
+
+So the choke-point fix is the load-bearing one, and the parser fixes are the
+precise ones — reading the vendor's own field rather than a generic regex over
+the line. That is the same lesson the empty-message backstop taught earlier in
+this audit: chasing expressions cannot close a class, but a choke point can.
+
+### Added — behavioural block 3m
+
+Keeps the sweep permanently: every corpus line carrying a readable timestamp must
+parse to that timestamp, with an explicit UTC offset honoured. It also pins both
+vendor shapes directly, so a regression names the vendor rather than a count.
+All 1,659 lines currently agree. Invariant 757 pins both parsers, the clamp
+salvage and its range check, and the corrected fixtures.
+
 ## [2.833.0] - 2026-08-06
 
 ### A saved report's PDF described a different time period than its own CSV
