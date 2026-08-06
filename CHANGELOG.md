@@ -3,6 +3,76 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.827.0] - 2026-08-06
+
+### Fixed — 37 generic batch stubs made the vendor's real parser dead code
+
+A dispatch-order scan paired every generic batch stub `parseXxxB<NNN>Json` with
+its purpose-written twin `parseXxxJson`. 74 stubs are dispatched earlier in the
+chain than their twin; 37 of those are generic, meaning the stub emits
+`category: "security"`, a `_msgOrSummary` key=value dump, and reads only
+`src_ip` / `dst_ip` / `user` / `hostname`.
+
+For those 37 vendors the stub claimed the record first, so the parser written to
+read the vendor's actual fields never ran:
+
+| | via the stub | via the real parser |
+| --- | --- | --- |
+| parser | `parseIstioJsonB159` | `parseIstioJson` |
+| category | `security` | `network` |
+| action | *(none)* | the verdict |
+| sourceIp | *(none)* | `10.4.0.21` |
+| message | `method=GET path=/health istio=true response_code=200 …` | `Istio POST /api/orders code=403 src=gateway dst=orders ip=10.4.0.21` |
+
+Each generic stub now defers to its twin and falls through to the summary only
+when the twin declines — so a vendor whose twin does not recognise the record
+keeps exactly the behaviour it had.
+
+### Fixed — a purpose-written twin can carry the same over-broad gate as its stub
+
+2.806.0 tightened `parseCheckovB166Json`: `check_id` + `check_type` is precisely
+what Pingdom and Checkly emit, so a synthetic-monitoring result was becoming an
+infrastructure-as-code finding. `parseCheckovJson` still carried the loose gate.
+The earlier fix had only held because the stub stood in front of it — the moment
+the deferral was added, a Checkly fixture stopped routing to `checkly-json`. The
+coverage ratchet caught it. The same `CKV`/`CKV2` gate now applies to the twin.
+
+### Fixed — an Istio RBAC denial reported the HTTP method
+
+`parseIstioJson` set `action` to the request method. A 403 with
+`response_flags=RBAC` is Istio's authorization policy refusing the call — the
+single most interesting event a service mesh emits — and it read as `POST`,
+identical to the request that succeeded. This is the Squid defect (fixed
+earlier for the proxy) reappearing in a service mesh.
+
+### Fixed — Office 365 ignored `ResultStatus`
+
+`ResultStatus` is the Unified Audit Log's verdict for **every** Microsoft 365
+workload: Exchange, SharePoint, Teams, Entra, Purview. It was being dropped in
+favour of the operation, so a failed file download, a failed mailbox access and
+a failed sign-in each reported the same string as the ones that succeeded.
+
+### A first pass at this over-reached — recorded rather than quietly corrected
+
+The initial scan classified pairs by whether the **stub** looked generic. That
+paired `parseAquaWaveB196Json` with `parseAquaWaveJson`, which is equally
+generic, so the delegation bought nothing and cost a covered identity. The scan
+now also requires the twin to be genuinely purpose-written.
+
+A second concern — that some twins emit an all-blank template and so would be a
+downgrade from the stub's summary — turned out to be an artifact of the minimal
+synthetic records used to probe them. Given a record carrying Venafi's real
+field names (`CertificateDN`, `EventName`, `Result`, `RequestedBy`, `CN`), the
+twin fills them. No guard was needed, and none was added.
+
+### Added — behavioural block 3j
+
+Asserts the routing and category for the delegated parsers, that the twin fills
+more fields than it blanks (so a delegation cannot be a downgrade), the Checkly
+gate, the Istio verdict and the Microsoft 365 verdict. Removing the Istio
+deferral fails the block three ways by name. Invariant 753 pins the deferral
+count, the Checkov gate and both verdict fixes.
+
 ## [2.826.0] - 2026-08-06
 
 ### Category-triggered SOAR playbooks never fired on a correlation detection
