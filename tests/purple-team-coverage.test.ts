@@ -35,6 +35,8 @@ import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import { OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
+import { parseLogLine } from "../server/logParsers";
+import { normalizeGroupByField } from "../server/realtimePipeline";
 import type { CompiledRule } from "../server/realtimePipeline";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -90,25 +92,48 @@ function ruleMatchesLine(rule: any, entry: any): boolean {
 }
 // Injected purple-team logs populate only source/level/category/message/timestamp.
 // A threshold>1 rule grouped by an unpopulated entity can never reach count.
-const POPULATED_GROUP = new Set(["source", "level", "category", "message", ""]);
+// Which groupBy keys a threshold rule can actually count on. A rule grouped by a
+// field that is NULL on every injected row can never reach its threshold, so
+// pretending otherwise would let this test claim coverage the engine does not
+// have. The set is per-scenario now, because whether sourceIp/user are populated
+// depends on what the PARSER extracted from that scenario's templates — which is
+// exactly what purpleTeamEngine does at injection time.
+const ALWAYS_POPULATED = ["source", "level", "category", "message", ""];
 
 // Returns the alert text ("correlation: <name> ... <trigger line>", lowercased) for
 // every enabled out-of-box rule that ACTUALLY fires on this scenario's injected logs.
 function firedAlertTexts(sc: any): string[] {
-  const entries = sc.logTemplates.map((line: string) => ({
-    source: "purple-team-simulator", level: "info", category: sc.category, message: line,
-  }));
+  // Mirrors purpleTeamEngine's injection EXACTLY, parser included. The engine
+  // runs each template through parseLogLine and carries the extracted
+  // sourceIp/user/action onto the injected row; a harness that skipped that step
+  // would be testing a pipeline the product does not have — and would report
+  // zero firing rules for every threshold rule grouped per source or per
+  // account, which is precisely the class brute-force detection lives in.
+  const entries = sc.logTemplates.map((line: string) => {
+    let p: any = null;
+    try { p = parseLogLine(line); } catch { p = null; }
+    return {
+      source: "purple-team-simulator", level: "info", category: sc.category,
+      message: line,
+      sourceIp: p?.sourceIp ?? null, user: p?.user ?? null, action: p?.action ?? null,
+    };
+  });
+  // A group key counts only if the parser actually populated it on these rows.
+  const populated = new Set(ALWAYS_POPULATED);
+  if (entries.some((e: any) => e.sourceIp)) populated.add("sourceIp");
+  if (entries.some((e: any) => e.user)) { populated.add("user"); populated.add("userId"); }
+
   const texts: string[] = [];
   for (const rule of OUT_OF_BOX_RULES as any[]) {
     if (rule.isEnabled === false) continue;
     const threshold = rule.ruleLogic?.threshold || 1;
-    const groupBy = String(rule.ruleLogic?.groupBy ?? "");
+    const groupBy = normalizeGroupByField(String(rule.ruleLogic?.groupBy ?? "")) ?? "";
     const matchingLines: string[] = [];
     for (const e of entries) if (ruleMatchesLine(rule, e)) matchingLines.push(e.message);
     if (matchingLines.length === 0) continue;
     const fires = threshold <= 1
       ? true
-      : (matchingLines.length >= threshold && POPULATED_GROUP.has(groupBy));
+      : (matchingLines.length >= threshold && populated.has(groupBy));
     if (!fires) continue;
     // The engine's alert carries the rule name (title + description) plus ONE trigger
     // line; be conservative and let any matching line be the trigger.

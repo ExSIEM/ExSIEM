@@ -45,6 +45,23 @@ export interface RuleFixture {
 }
 
 export const RULE_FIXTURES: RuleFixture[] = [
+  // ── DNS tunnelling on JSON resolver telemetry ──────────────────────────────
+  {
+    rule: "DNS Tunneling over TXT/NULL Records - Long Encoded Label",
+    technique: "T1048.003",
+    fire: [
+      `{"time":"2026-05-13T21:00:01Z","src":"10.10.1.45","dns_query":"dGhpcyBpcyBzZW5zaXRpdmUgZGF0YQ.exfil.attacker.example","qtype":"TXT","response":"NXDOMAIN"}`,
+      `{"time":"2026-05-13T21:00:02Z","src":"10.10.1.45","dns_query":"Y29uZmlkZW50aWFsIGRhdGEgY2h1bmsgMw.exfil.attacker.example","qtype":"TXT","response":"NXDOMAIN"}`,
+    ],
+    nearMiss: [
+      // A CDN hostname IS a 32-character hashed label, and entirely ordinary.
+      // This is the line that stops the obvious "just match long labels" fix,
+      // which would fire on every CloudFront lookup in the estate.
+      `{"time":"2026-05-13T21:00:03Z","src":"10.10.1.45","dns_query":"d1234567890abcdef1234567890abcdef.cloudfront.net","qtype":"A","response":"NOERROR"}`,
+      // A TXT lookup with a short label — SPF/DKIM verification, all day long.
+      `{"time":"2026-05-13T21:00:04Z","src":"10.10.1.45","dns_query":"example.com","qtype":"TXT","response":"NOERROR"}`,
+    ],
+  },
   // ── Ransomware precursors / defense evasion ────────────────────────────────
   {
     rule: "Shadow Copy Deletion",

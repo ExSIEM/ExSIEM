@@ -20,6 +20,7 @@
 
 import { randomUUID } from "crypto";
 import { batchLogWriter } from "./batchLogWriter";
+import { parseLogLine } from "./logParsers";
 import { db } from "./db";
 import { alerts, correlationRules } from "@shared/schema";
 import { createChildLogger } from "./logger";
@@ -897,6 +898,30 @@ async function runSingleScenario(
     const entries = scenario.logTemplates.map((template) => {
       const id = randomUUID();
       injectedLogIds.add(id);
+      // PARSE THE TEMPLATE, as real ingestion would.
+      //
+      // These templates are genuine vendor log lines, and every one of them
+      // carries the fields detection actually keys on — an sshd failure names
+      // its source address and the account tried. Injecting them as bare
+      // `message` text threw all of that away: every injected row had NULL
+      // source_ip and NULL user.
+      //
+      // The consequence was not cosmetic. Brute-force, spray and scan rules are
+      // THRESHOLD rules grouped per source or per account — that is what makes
+      // them brute-force rules rather than "one failed login" rules — and a
+      // group key that is NULL on every row can never reach a threshold. So the
+      // simulator reported "not detected" for SSH brute force and DNS tunnelling
+      // on a deployment whose detection for both works perfectly against real
+      // logs. A purple-team run exists to tell an operator which detections
+      // work; under-reporting sends them off to build coverage they already
+      // have, which is the same class of harm as over-reporting.
+      //
+      // Attribution is preserved deliberately: `source` stays
+      // "purple-team-simulator" and `category` stays the scenario's declared
+      // one, so a run remains attributable and scenario-scoped. Only the fields
+      // the parser genuinely extracts from the line are adopted.
+      let parsed: any = null;
+      try { parsed = parseLogLine(template); } catch { parsed = null; }
       return {
         id,
         tenantId,
@@ -905,6 +930,10 @@ async function runSingleScenario(
         level: severityToLevel(scenario.difficulty) as "error" | "warn" | "info" | "debug",
         category: scenario.category,
         message: template,
+        sourceIp: parsed?.sourceIp ?? null,
+        destinationIp: parsed?.destinationIp ?? null,
+        user: parsed?.user ?? null,
+        action: parsed?.action ?? null,
         rawPayload: {
           purpleTeamRunId: runId,
           scenarioId: scenario.id,
@@ -912,6 +941,11 @@ async function runSingleScenario(
           tacticId: scenario.tacticId,
           simulatedAttack: true,
           parserUsed: "purple-team",
+          // Which real parser claimed the line, so a scenario that stops being
+          // parsed (a renamed vendor format, a tightened gate) is diagnosable
+          // rather than silently becoming undetectable again.
+          templateParser: parsed?.parserUsed ?? null,
+          rawTemplate: template,
         },
         sourceAgentType: "direct_api" as const,
       };

@@ -525,6 +525,28 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTechniqueIds: ["T1048", "T1071.004"],
   },
 
+  {
+    name: "DNS Tunneling over TXT/NULL Records - Long Encoded Label",
+    description:
+      "A DNS query whose FIRST label is 30+ characters of encoded data, asked as TXT or NULL. Both halves are required and that is the point. 'DNS Tunneling Indicator' already covers BIND/named text logs, but its patterns assume that format throughout — `qtype[= ]*TXT` cannot match JSON's `\"qtype\":\"TXT\"`, and its long-label branch requires a literal TAB that only BIND's query log emits — so a resolver exporting JSON matched nothing at all. Matching the long label ALONE was the obvious fix and is wrong: a CDN hostname like `d1234567890abcdef1234567890abcdef.cloudfront.net` is a 32-character label and entirely ordinary, which is how a DNS rule becomes a noise cannon that gets muted before it ever catches anything. Requiring TXT/NULL alongside it is what separates chunked exfiltration from a hashed CDN name, because a CDN lookup is an A or AAAA query.",
+    ruleType: "pattern_match",
+    conditions: [
+      // Split into two ANDed conditions rather than one pattern. Both must hold,
+      // and each half stays linear on its own — a single combined pattern that
+      // sandwiched the two around a wildcard is the shape the ReDoS gate
+      // rejects, and a rejected pattern is a rule that silently never runs.
+      { field: "message", operator: "regex", value: "(?i)\"(?:dns_)?query\"\\s*:\\s*\"[a-z0-9+/=_-]{30,}\\." },
+      { field: "message", operator: "regex", value: "(?i)\"q(?:type|uery_type)\"\\s*:\\s*\"(?:TXT|NULL)\"" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Exfiltration / C2",
+    alertTitle: "DNS Tunneling Detected - Encoded Data in TXT Query",
+    mitreTactics: ["TA0010", "TA0011"],
+    mitreTechniqueIds: ["T1048.003", "T1071.004"],
+  },
+
   // ── Reconnaissance ─────────────────────────────────────────────────────
   {
     name: "Port Scan Detected",
