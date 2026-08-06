@@ -7464,6 +7464,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "realtimePipeline: simulated alerts never auto-create an offense (no metric pollution)");
   ok(/const _isSimulated = Array\.isArray\(_tags\)[\s\S]{0,160}if \(_isSimulated\) return;/.test(rp),
     "realtimePipeline: dispatchAlertNotifications has a defense-in-depth simulated-tag short-circuit");
+  // The alert row's category is hard-coded "other" (createAlertFromRule), so the
+  // SOAR soarContext must carry the rule's DETECTION category (output_category)
+  // for category-based playbook triggers to match — otherwise alertCategory
+  // triggers (the out-of-box "Brute Force"/"C2 Communication" packs) compare
+  // against "other" and the primary auto-containment path never fires.
+  ok(/category: rule\.outputCategory \|\| \(alert as any\)\.category/.test(rp),
+    "realtimePipeline: soarContext.category = rule.outputCategory (detection category), not the synthetic 'other' — so category-based playbook triggers fire");
+  // The compiled rule must carry outputCategory from the DB for the above to work.
+  ok(/outputCategory\?: string \| null;/.test(rp) && /outputCategory: rule\.outputCategory \?\? null/.test(rp),
+    "realtimePipeline: CompiledRule threads output_category through from the DB");
 }
 
 // ── 537. SmartScore never re-scores a self-scoring engine offense (Round 306) ──

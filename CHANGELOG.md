@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.826.0] - 2026-08-06
+
+### Category-triggered SOAR playbooks never fired on a correlation detection
+
+`createAlertFromRule` hard-codes every correlation alert's `category` column to the literal `"other"`. The SOAR auto-trigger (`checkPlaybookTriggers`) matches a playbook's `alertCategory` / `alertCategories` conditions against that alert category — so the comparison was always `"other" !== "Brute Force"` and **every category-triggered playbook was skipped**. The out-of-box playbook pack keys almost entirely on `alertCategory` — "Brute Force", "Malware", "Phishing", "C2 Communication", "Data Exfiltration", "Privilege Abuse", … — so the **primary automated-containment path silently never ran on any correlation-engine detection**.
+
+This was a live asymmetry, not a design choice: the *suppression* consumer of the same alert was already fixed to read the trigger log's real category instead of the synthetic `"other"` (with a comment explaining exactly this), while the SOAR trigger path was left reading it.
+
+The correct category for playbook triggering is the **detection's** category — the correlation rule's `output_category`, whose values (verified against the live DB) are *exactly* the playbook strings: "Brute Force", "C2 Communication", "Data Exfiltration", … So `output_category` is now threaded through the compiled-rule cache (`CompiledRule.outputCategory`) and the SOAR `soarContext.category` is set from `rule.outputCategory` (falling back to the alert's own category) rather than the hard-coded `"other"`. The stored alert row is unchanged — this only affects trigger matching, mirroring how the suppression fix built a separate match object.
+
+Measured effect on shipped content: **15 categories are matched by both an enabled correlation rule and an enabled playbook** — "Brute Force", "Malware", "Phishing", "Privilege Abuse", "Data Exfiltration", "Credential Attack", "C2 Communication", "Insider Threat", "Web Attack", "Cloud Security", "network", "exploitation", "intrusion", … — every one of which matched **nothing** before (all compared against `"other"`). Detection hot path regression-tested green end-to-end (ingest → alert → offense 7/7).
+
+Gate invariant **#536** extended; gate **2397/0**; tsc clean; smoke **13749/0**.
+
 ## [2.825.0] - 2026-08-06
 
 ### Kill-chain logs weren't tenant-scoped, and the monthly threat chart doubled a month
