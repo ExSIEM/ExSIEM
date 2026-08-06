@@ -1,0 +1,143 @@
+/**
+ * Agent Identity Service — the HTTP surface.
+ *
+ * WHY THIS EXISTS SEPARATELY FROM tests/agent-identity.test.ts. That file proves
+ * the crypto and the verification flow by calling the service directly. It cannot
+ * prove the thing that actually protects a deployment: that the ROUTER enforces
+ * the split between the two authentication models. Those are middleware
+ * decisions, and middleware is exactly what a module-level test steps over.
+ *
+ * The split is the design, and it is structural rather than procedural:
+ *
+ *   Acts of AUTHORITY — register, revoke, revoke-type, override — sit behind a
+ *   human session and a role. An agent that could register itself is an agent
+ *   with a self-service permissions API; an agent that could approve its own
+ *   escalation makes the override meaningless. Making those routes unreachable
+ *   with an agent's credentials is a guarantee nobody can forget to check.
+ *
+ *   Acts of USE — attest, verify, verify-peer — are reachable with no session at
+ *   all, because their callers live outside this process. The Ed25519 signature
+ *   is the authentication.
+ *
+ * A single misplaced `isAuthenticated` in either direction breaks the system in a
+ * way nothing else notices: added to the agent half, every external agent stops
+ * working; removed from the authority half, agents can grant themselves
+ * capabilities. Both directions are asserted.
+ *
+ * Runs the real router in a minimal Express app with real passport (which is what
+ * supplies req.isAuthenticated) — stubbing that would mean testing the stub.
+ */
+
+import express from "express";
+import { createRequire } from "module";
+
+const require_ = createRequire(import.meta.url);
+
+let passed = 0;
+let failed = 0;
+const fails: string[] = [];
+function ok(cond: boolean, label: string): void {
+  if (cond) { passed++; console.log(`  ✅ ${label}`); }
+  else { failed++; fails.push(label); console.log(`  ❌ ${label}`); }
+}
+
+async function main(): Promise<void> {
+  console.log("\n═══════════════════════════════════════════════════════════");
+  console.log("  Agent Identity Service — HTTP surface");
+  console.log("═══════════════════════════════════════════════════════════");
+
+  if (!process.env.DATABASE_URL) {
+    console.log("⚠️  DATABASE_URL not set — skipping AIS HTTP surface test.");
+    return;
+  }
+  if (!process.env.SESSION_SECRET) {
+    process.env.SESSION_SECRET = require_("crypto").randomBytes(48).toString("hex");
+  }
+
+  const sdk = require_("../agent/exsiem-agentid.js");
+  const router = (await import("../server/routes/agentIdentity")).default;
+  const passport = (await import("passport")).default;
+
+  const app = express();
+  app.use(express.json());
+  app.use(passport.initialize());
+  app.use("/api/ais", router);
+
+  const server = app.listen(0);
+  await new Promise<void>((r) => server.once("listening", () => r()));
+  const port = (server.address() as any).port;
+  const BASE = `http://127.0.0.1:${port}`;
+
+  async function post(path: string, body: any) {
+    const res = await fetch(`${BASE}${path}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    let json: any = {};
+    try { json = await res.json(); } catch { /* status carries the answer */ }
+    return { status: res.status, json };
+  }
+
+  // ── Acts of authority are unreachable without a human session ─────────────
+  console.log("\n── Authority routes require a human ──");
+  const authorityRoutes: Array<[string, any]> = [
+    ["/api/ais/register", { agentType: "x", publicKeyBase64: "x" }],
+    ["/api/ais/revoke", { instanceId: "x", reason: "x" }],
+    ["/api/ais/revoke-type", { agentType: "x", reason: "x" }],
+    ["/api/ais/override", { instanceId: "x", action: "x", justification: "xyz" }],
+  ];
+  for (const [path, body] of authorityRoutes) {
+    const r = await post(path, body);
+    ok(r.status === 401 || r.status === 403,
+      `${path} refuses an unauthenticated caller (HTTP ${r.status}) — an agent cannot grant itself anything`);
+  }
+
+  // ── Acts of use are reachable WITHOUT a session, and still fail closed ─────
+  console.log("\n── Agent routes are signature-authenticated ──");
+  {
+    const keys = sdk.generateIdentityKeys();
+    const unknown = "00000000-0000-0000-0000-000000000000";
+    const proof = sdk.signAttestChallenge(keys.privateKey, unknown);
+    const r = await post("/api/ais/attest", {
+      tenantId: "no-such-tenant", instanceId: unknown,
+      timestamp: proof.timestamp, signatureBase64: proof.signatureBase64,
+    });
+    ok(r.status === 403 && r.json?.ok === false,
+      `/attest is reachable with no session and denies an unknown instance (HTTP ${r.status})`);
+    // Every refusal is 403 with the same shape. Distinguishing "unknown" from
+    // "revoked" to an unauthenticated caller would turn this into an oracle for
+    // enumerating valid instance ids; the AUDIT record carries the real reason.
+    ok(!/revoked|expired/i.test(JSON.stringify(r.json)),
+      "…without disclosing WHICH refusal it was, so instance ids cannot be enumerated");
+  }
+  {
+    const r = await post("/api/ais/verify", {
+      tenantId: "no-such-tenant", instanceId: "00000000-0000-0000-0000-000000000000",
+      token: "bogus.token", action: "read_data",
+      requestSignatureBase64: "AAAA", timestamp: Date.now(),
+    });
+    // A deny is a check that ran and said "no". Collapsing it into an HTTP error
+    // would lose the distinction between "denied" and "the check itself broke" —
+    // which is precisely the distinction a fail-closed gateway needs in order to
+    // behave differently in the two cases.
+    ok(r.status === 200 && r.json?.outcome === "deny",
+      `/verify returns 200 with a deny VERDICT rather than an HTTP error (HTTP ${r.status}, outcome=${r.json?.outcome})`);
+  }
+  {
+    const r = await post("/api/ais/verify", { tenantId: "no-such-tenant" });
+    ok(r.status === 400, `/verify rejects a malformed body with 400, not a 500 (HTTP ${r.status})`);
+  }
+  {
+    const r = await post("/api/ais/verify-peer", { tenantId: "no-such-tenant" });
+    ok(r.status === 400, `/verify-peer rejects a malformed body with 400 (HTTP ${r.status})`);
+  }
+
+  server.close();
+
+  console.log("\n═══════════════════════════════════════════════════");
+  console.log(`  AIS HTTP surface: ${passed} passed, ${failed} failed`);
+  console.log("═══════════════════════════════════════════════════");
+  if (failed > 0) { console.log("\nFailures:\n  - " + fails.join("\n  - ")); process.exit(1); }
+  console.log("\n✅ authority needs a human, use needs a signature, and neither half leaks into the other.");
+}
+
+main().then(() => process.exit(0)).catch((e) => { console.error(e); process.exit(1); });
