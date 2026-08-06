@@ -161,7 +161,11 @@ import { isPrivateHost, isPublicFetchUrlSafe, safeFetchJson, guardedFetch } from
 import { aiDashboardService } from './aiDashboardService';
 import { enrichAlert } from './alertEnrichmentPipeline';
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification, sendTwilioNotification, isAllowedWebhookUrl } from './integrationService';
-import { resolveGrantedCapabilities, newAgentRun } from './aiAgentIdentity';
+import { resolveGrantedCapabilities, newAgentRun, computePolicyHash } from './aiAgentIdentity';
+import { generateInstanceKeyPair, signVerificationRequest, dropInstanceKey } from './aiAgentKeys';
+import { registerInstance, issueAttestation, expireInstance, listInstances } from './aiAgentService';
+import { getActivePolicyHash, getActivePolicyRules, setActivePolicyRules, DEFAULT_POLICY_RULES } from './aiAgentPolicy';
+import { verifyAgentAction, listDecisions } from './aiAgentGateway';
 import { revokeAgent, clearRevocation, listRevocations, revocationCacheAge } from './aiAgentRevocation';
 import { detectHardware } from './hardwareDetector';
 import { autoDiscoverLocalAi, probeAnyEndpoint, registerDiscoveredModels } from './localAiDiscovery';
@@ -19447,8 +19451,61 @@ Be specific, actionable, and concise. Use security terminology.`;
         );
       };
 
-      const context = { tenantId, userId, offenseId, agentRun, recordProvenance };
+      // Register this investigation as an AGENT INSTANCE with its own Ed25519 key
+      // pair, and route every side-effecting action through the zero-trust
+      // gateway. The run identity above is minted in-process and can only be
+      // checked in-process; an instance key is what lets a verifier holding
+      // nothing but the public half tell a genuine agent action from one
+      // fabricated by any other component.
+      //
+      // Registration failure is NOT degraded into "carry on unverified": without
+      // a gateway the loop refuses every side effect, which is the fail-closed
+      // direction. Read-only enrichment still runs, so an investigation still
+      // returns findings.
+      let verifyAction: ((action: string, params: Record<string, any>) => Promise<any>) | undefined;
+      let agentInstanceId: string | null = null;
+      try {
+        const kp = generateInstanceKeyPair();
+        const { identity: layered } = await registerInstance({
+          tenantId, userId: userId ?? null, role: req.user?.role ?? null,
+          instanceId: kp.instanceId, publicKey: kp.publicKey,
+          configHash: computePolicyHash(granted),
+          goal: query.trim(),
+          sessionId: agentRun.runId,
+        });
+        agentInstanceId = layered.instance.instanceId;
+
+        verifyAction = async (action: string, params: Record<string, any>) => {
+          // A token per action, minted for exactly the capability being used, so a
+          // captured token is worth one narrow action inside a five-minute window
+          // rather than the whole grant for the life of the run.
+          const token = await issueAttestation(
+            layered.instance.instanceId, getActivePolicyHash(),
+            granted.includes(action as any) ? [action] : [],
+            { tenantId },
+          );
+          const body = {
+            identity: layered, token, action, params,
+            nonce: randomUUID(), requestedAt: new Date().toISOString(),
+          };
+          const signature = signVerificationRequest(layered.instance.instanceId, body as any);
+          if (!signature) return { allowed: false, reason: "instance could not sign the request", stage: "present" };
+          const verdict = await verifyAgentAction({ ...body, signature } as any, { containedBy: userId ?? null });
+          return { allowed: verdict.decision === "allow", reason: verdict.reason, stage: verdict.stage };
+        };
+      } catch (e: any) {
+        routeLog.error(`agent instance registration failed: ${e?.message ?? String(e)} — side effects will be refused`);
+      }
+
+      const context = { tenantId, userId, offenseId, agentRun, recordProvenance, verifyAction };
       const result = await agenticInvestigate(query.trim(), context);
+      // The instance dies with the request. Its private key never outlives the
+      // investigation, so a key lifted from a later heap dump authorises nothing.
+      if (agentInstanceId) {
+        dropInstanceKey(agentInstanceId);
+        await expireInstance(agentInstanceId, tenantId).catch((e: any) =>
+          routeLog.warn(`agent instance expiry failed: ${e?.message ?? String(e)}`));
+      }
 
       await auditLog(SecurityEvents.AI_SEARCH_QUERY, { query: query.substring(0, 200), tenantId });
       res.json({
@@ -19536,6 +19593,75 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`AI agent revocation clear failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to clear revocation" });
+    }
+  });
+
+  // ─── AI agent identity: instances, policy, and the decision trail ─────────
+  // Read paths are tenant-scoped by the modules themselves (listInstances and
+  // listDecisions both refuse to run without a tenant), so there is no call shape
+  // here that can read across tenants.
+
+  app.get("/api/ai-agent/instances", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      res.json({ instances: await listInstances((req as any).tenantId) });
+    } catch (error: any) {
+      routeLog.error(`List agent instances failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to list agent instances" });
+    }
+  });
+
+  // The decision trail: every allow, deny and escalate the gateway produced, with
+  // params hashed rather than stored. This is the record that answers "what did
+  // the agent try to do, and who decided it could?".
+  app.get("/api/ai-agent/decisions", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const limit = Math.max(1, Math.min(Number(req.query.limit) || 100, 500));
+      res.json({ decisions: await listDecisions((req as any).tenantId, limit) });
+    } catch (error: any) {
+      routeLog.error(`List agent decisions failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to list agent decisions" });
+    }
+  });
+
+  app.get("/api/ai-agent/policy", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      res.json({
+        rules: getActivePolicyRules(),
+        policyHash: getActivePolicyHash(),
+        defaults: DEFAULT_POLICY_RULES,
+      });
+    } catch (error: any) {
+      routeLog.error(`Read agent policy failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to read agent policy" });
+    }
+  });
+
+  // Installing a rule set is all-or-nothing: one bad rule refuses the whole set
+  // and the previous one stays in force, because a partly-applied policy is a
+  // policy nobody wrote. Changing it also changes the policy hash, which
+  // invalidates every outstanding attestation token — that is the point.
+  app.put("/api/ai-agent/policy", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const rules = req.body?.rules;
+      if (!Array.isArray(rules)) return res.status(400).json({ error: "rules must be an array" });
+      const before = getActivePolicyHash();
+      const result = setActivePolicyRules(rules);
+      if (!result.installed) {
+        return res.status(400).json({ error: "Policy refused — no rule was applied", problems: result.problems });
+      }
+      await storage.createSecurityAuditEvent({
+        eventType: "ai_agent_policy_changed", severity: "high", source: "ai-agent-identity",
+        description: `AI agent policy replaced: ${rules.length} rules, hash ${before.slice(0, 12)} -> ${result.hash.slice(0, 12)}`,
+        details: { ruleCount: rules.length, previousHash: before, newHash: result.hash },
+        userId: req.user?.claims?.sub ?? req.user?.id ?? "system",
+        tenantId: (req as any).tenantId ?? null,
+        ipAddress: req.ip ?? "unknown", userAgent: String(req.get?.("User-Agent") ?? "unknown"),
+        outcome: "success",
+      } as any).catch((e: any) => routeLog.error(`policy audit write failed: ${e?.message ?? String(e)}`));
+      res.json({ installed: true, policyHash: result.hash, ruleCount: rules.length });
+    } catch (error: any) {
+      routeLog.error(`Set agent policy failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to set agent policy" });
     }
   });
 

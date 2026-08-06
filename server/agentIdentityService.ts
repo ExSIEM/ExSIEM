@@ -24,15 +24,32 @@
  *   Can we revoke it instantly?      → per-instance and per-type revocation that
  *                                       takes effect on the very next verify.
  *
- * WHY ASYMMETRIC CRYPTO, AND WHAT IT ACTUALLY PROVES. This service is for
- * EXTERNAL agents: the agent generates an Ed25519 key pair at spawn and registers
- * only the PUBLIC half. ExSIEM never holds the private key, so a valid request
- * signature proves possession of that key — it authenticates the instance. That
- * is a genuinely stronger claim than ExSIEM's OWN in-process investigator can
- * make (see server/aiAgentIdentity.ts, which signs with an HMAC and states
- * plainly that a symmetric secret cannot attest a runtime sharing its address
- * space). The two modules are complementary, not duplicative: HMAC for the agent
- * inside this process, asymmetric for agents outside it.
+ * ── WHICH IDENTITY SYSTEM IS THIS? THERE ARE TWO, AND THE SPLIT IS THE POINT ──
+ *
+ * ExSIEM has two agent identity systems. They are complementary, not duplicative,
+ * and the line between them is exactly one question: WHO GENERATED THE PRIVATE
+ * KEY.
+ *
+ *   server/aiAgent{Contract,Keys,Service,Policy,Gateway,Behavior}.ts
+ *     For ExSIEM's OWN in-process agents — the AI investigator. ExSIEM mints the
+ *     Ed25519 instance key itself and holds the private half in a process-local
+ *     map. That gives real non-repudiation across a MODULE boundary, and
+ *     aiAgentKeys.ts is admirably plain about the ceiling: "the private key lives
+ *     in the SAME Node process as the verifier … Separating those trust domains
+ *     needs a key this process cannot mint." Its HTTP surface is /api/ai-agent/*.
+ *
+ *   THIS FILE
+ *     Is that key. It is for EXTERNAL agents — a different process, host, or
+ *     organisation's runtime. The agent generates its own key pair at spawn and
+ *     registers only the PUBLIC half; ExSIEM never mints it, never receives it,
+ *     and could not forge a signature with it. That closes precisely the gap the
+ *     in-process system names as out of reach. Its HTTP surface is /api/ais/*.
+ *
+ * So: a valid request signature here proves possession of a key ExSIEM has never
+ * held, which authenticates the INSTANCE rather than merely establishing that
+ * something inside this process signed. Neither system attests a runtime; see
+ * below, and see ATTESTATION_SCOPE in server/aiAgentContract.ts, which states the
+ * same boundary in machine-readable form for the in-process half.
  *
  * WHAT IT DOES NOT PROVE — stated here rather than implied, because unearned
  * assurance is the thing this codebase keeps removing:

@@ -3557,7 +3557,7 @@
   },
   {
     "label": "gen-parseCoralogixJson",
-    "line": "{\"rule_name\":\"jdoe\",\"severity\":\"high\",\"app_name\":\"jdoe\"}"
+    "line": "{\"applicationName\": \"payments-api\", \"subsystemName\": \"checkout\", \"severity\": 5, \"text\": \"Declined card attempt burst from 203.0.113.9\", \"computerName\": \"ip-10-4-0-21\", \"category\": \"security\", \"className\": \"PaymentGuard\", \"threadId\": \"pool-3-thread-7\"}"
   },
   {
     "label": "gen-contrast-security-json",
@@ -6845,7 +6845,7 @@
   },
   {
     "label": "gen-parseTenableOTJson",
-    "line": "{\"vendor\":\"rapid7\",\"source\":\"rapid7-insightidr\",\"ingested_at\":\"v1\",\"rapid7\":\"v1\",\"insightidr\":\"v1\",\"user\":\"v1\",\"source_ip\":\"203.0.113.5\",\"destination_ip\":\"203.0.113.5\",\"asset\":\"v1\"}"
+    "line": "{\"asset\": \"PLC-LINE3-S71500\", \"ip\": \"10.20.30.41\", \"vendor\": \"Siemens\", \"protocol\": \"S7Comm\", \"cve\": \"CVE-2023-38380\", \"severity\": \"high\", \"firmware_version\": \"V2.9.2\", \"purdue_level\": 2, \"event_type\": \"Unauthorized Configuration Change\", \"controller\": \"CPU 1516-3 PN/DP\"}"
   },
   {
     "label": "gen-parseRapid7InsightOpsSyslog",

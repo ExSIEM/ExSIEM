@@ -169,6 +169,17 @@ async function main() {
     id: T, name: T, slug: T, contactEmail: "probe@casesla.test",
   } as any).onConflictDoNothing();
   await db.execute(sql`DELETE FROM cases WHERE tenant_id = ${T}`);
+  // cases.created_by is a foreign key into users. The probe rows below name a
+  // 'probe' author, so that user has to exist or every insert dies on
+  // cases_created_by_fkey before a single assertion runs. Seeded here rather
+  // than dropping created_by from the insert, because the column is NOT NULL in
+  // the shipped schema and a test that sidesteps the real shape stops testing
+  // the real table.
+  await db.execute(sql`
+    INSERT INTO users (id, email, tenant_id)
+    VALUES ('probe', 'probe@casesla.test', ${T})
+    ON CONFLICT (id) DO NOTHING
+  `);
 
   for (const r of ROWS) {
     await db.execute(sql`
@@ -212,7 +223,14 @@ async function main() {
     `the tile counts exactly the ${expected} genuinely-breached cases (it over-counted stale flags before)`);
 
   await db.execute(sql`DELETE FROM cases WHERE tenant_id = ${T}`);
-  await db.delete(tenants).where(eq(tenants.id, T));
+  await db.execute(sql`DELETE FROM users WHERE id = 'probe'`);
+  // The tenant row is deliberately LEFT BEHIND. Creating a tenant auto-seeds the
+  // default playbook set (52 rows here) and a good many other per-tenant tables,
+  // none of which cascade — so `DELETE FROM tenants` fails on the first foreign
+  // key it meets and takes the whole run down at the very end, after every
+  // assertion has already passed. Chasing every dependent table in a test that
+  // is about an SQL predicate is the wrong trade; the tenant is uniquely named
+  // and the insert above is onConflictDoNothing, so leaving it is idempotent.
 
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed > 0) { console.log("FAILURES:\n - " + fails.join("\n - ")); process.exit(1); }

@@ -70,6 +70,21 @@ export interface InvestigationContext {
   agentRun?: AgentRunIdentity;
   /** Sink for provenance records. Injectable so the sweep is testable. */
   recordProvenance?: (p: ActionProvenance) => void | Promise<void>;
+  /**
+   * The zero-trust gateway (server/aiAgentGateway) for this run, already bound to
+   * a registered instance and its signing key. The caller supplies it because the
+   * private key belongs to whoever spawned the instance, not to this module.
+   *
+   * REQUIRED whenever `agentRun` is set: a run that has an identity but no way to
+   * verify an action through the gateway refuses every side effect. That is the
+   * fail-closed direction on purpose — an optional verification step is one a
+   * future caller can forget, and the forgetting would silently widen authority.
+   */
+  verifyAction?: (action: string, params: Record<string, any>) => Promise<{
+    allowed: boolean;
+    reason: string;
+    stage: string;
+  }>;
 }
 
 export interface ActionResult {
@@ -598,9 +613,40 @@ export async function investigate(query: string, context: InvestigationContext):
       // Consulted PER STEP, so a revocation issued while a plan is running lands
       // BETWEEN actions: the enrichment that already happened stands, the
       // isolate_host that was about to happen does not.
-      const decision = context.agentRun
+      // Two independent checks, and BOTH must allow. authorizeAgentAction is the
+      // local one — this run's capability grant and its revocation state, decided
+      // in-process. verifyAction is the gateway: it re-derives everything from
+      // scratch against the registered instance, the attestation token, the policy
+      // in force and this principal's recent behaviour, trusting nothing it was
+      // handed. Neither subsumes the other, so neither is skipped.
+      const local = context.agentRun
         ? authorizeAgentAction(context.agentRun, step.action)
         : { allowed: false as const, reason: "no capability grant for this run" };
+      let decision: { allowed: boolean; reason: string } = local.allowed
+        ? { allowed: true, reason: "granted" }
+        : { allowed: false, reason: local.reason };
+
+      if (decision.allowed) {
+        if (!context.verifyAction) {
+          // A run with an identity but no gateway cannot have its action verified,
+          // and an unverifiable destructive action is refused rather than trusted.
+          decision = {
+            allowed: false,
+            reason: "no verification gateway for this run — refusing to act unverified",
+          };
+        } else {
+          try {
+            const v = await context.verifyAction(step.action, step.params || {});
+            if (!v.allowed) decision = { allowed: false, reason: `${v.reason} (stage: ${v.stage})` };
+          } catch (e: any) {
+            // A gateway that threw did not authorise anything.
+            decision = {
+              allowed: false,
+              reason: `verification gateway failed: ${e?.message ?? String(e)}`,
+            };
+          }
+        }
+      }
 
       // Record the attempt either way. A REFUSED destructive action is exactly
       // as interesting as a permitted one — it is the signal that something

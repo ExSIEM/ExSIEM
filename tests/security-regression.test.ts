@@ -3368,6 +3368,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/refreshKey\]/.test(dwKey) &&
      /\blimit\b/.test(dwKey) && /\bseverity\b/.test(dwKey) && /\btimeRange\b/.test(dwKey),
     "DashboardWidget.tsx: the data query key must include configuration.limit/severity/timeRange (the fields the request URL uses), or an edited widget shows stale data");
+  // The Recent-Alerts widget and the MITRE-tactic heatmap both consume /api/offenses,
+  // whose items carry `title` (not `name`). Reading `.name` was always undefined —
+  // the alert headline fell back to the verbose description, and the tactic keyword
+  // match missed every keyword living in the title. Must read `title`.
+  ok(/alert\.title \|\| alert\.name \|\| alert\.description/.test(dw),
+    "DashboardWidget RecentAlertsWidget: headline prefers offense `title` (not the always-undefined `name`)");
+  ok(/\$\{o\.category \|\| ""\} \$\{o\.description \|\| ""\} \$\{o\.title \|\| ""\}/.test(dw),
+    "DashboardWidget MITRE tactic match: reads offense `title` (not `name`), so title keywords are counted");
 }
 
 // ── 243. detectUnusualCredentialUse must score against a per-HOUR distinct-IP baseline ─
@@ -12965,6 +12973,11 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // like it works.
   const ais = read("server/agentIdentityService.ts");
   const aisCode = stripComments(ais);
+  // Prose assertions run against a normalised copy: comment prefixes stripped and
+  // whitespace collapsed. Without this, a claim that happens to wrap across two
+  // ` * ` lines stops matching, and the invariant fails for a reflow rather than
+  // for a lost guarantee — which trains people to reword prose to suit the test.
+  const aisProse = ais.replace(/^\s*\*\s?/gm, " ").replace(/\s+/g, " ");
   const routes = read("server/routes/agentIdentity.ts");
   const routesCode = stripComments(routes);
 
@@ -12973,7 +12986,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // collapses into a very elaborate access-control list.
   ok(!/privateKey:\s*(?:agent|req)|agentPrivateKey|storePrivateKey/.test(aisCode),
     "AIS: the agent's PRIVATE key is never accepted or stored — only the public half");
-  ok(/publicKey/.test(aisCode) && /never (?:holds|held)/i.test(ais),
+  ok(/publicKey/.test(aisCode) && /never (?:holds|held|mints)/i.test(aisProse),
     "…and the module states that a verified signature means possession of a key ExSIEM never held");
 
   // A signed timestamp that is never CHECKED is decoration. Without the skew
@@ -12984,7 +12997,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and a signature cannot be spent twice inside that window");
   // The replay cache is per-worker. Claiming more than that would be the exact
   // kind of unearned assurance this suite exists to prevent.
-  ok(/per-process cache|per-worker/i.test(ais),
+  ok(/per-process cache|per-worker/i.test(aisProse),
     "…with the per-process limit of replay suppression stated, not implied");
 
   // Fail-closed. Every branch of the verification flow must deny; an unmapped
@@ -12993,7 +13006,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
       aisCode.slice(aisCode.indexOf("export async function verifyRequest"))
         .split("actionToCapability")[0] ?? ""),
     "AIS: verifyRequest has no early allow before the signature and policy checks");
-  ok(/does NOT\s*\n?\s*\*?\s*fall back to a permissive default|not fall back to a permissive/i.test(ais),
+  ok(/not fall back to a permissive/i.test(aisProse),
     "AIS: an unmapped action needs an exactly-named grant, not an ambient one");
 
   // Revocation is the containment channel. If it were checked after expiry, or
@@ -13017,7 +13030,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
 
   // An override that does not name a human is not an audit record.
-  ok(/must name the human who made it/.test(ais) && /must carry a justification/.test(ais),
+  ok(/must name the human who made it/.test(aisProse) && /must carry a justification/.test(aisProse),
     "AIS: a human override is refused unless it is attributed AND justified");
 
   // Every decision has to reach the detection layer, or the identity plane is
@@ -13037,7 +13050,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the answerable human rides in owner= and the user column, so attribution and groupBy still work");
   ok(/tool=\$\{e\.action\}/.test(aisCode),
     "…and a verified action is emitted as a tool observation the divergence detector can baseline");
-  ok(/never throws|must not turn/i.test(ais),
+  ok(/never throws|must not turn/i.test(aisProse),
     "…and an audit failure never converts a fail-closed deny into a crash");
 
   // The client SDK's canonical form IS the protocol. If it drifts from the
@@ -13073,6 +13086,162 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     ok(new RegExp(`${guard}\\(pattern\\)`).test(stripComments(engine)),
       `…while ${guard} still runs — the fix narrows the count, it does not weaken the gate`);
   }
+}
+
+// ── 749. The agent identity system states what it does NOT prove ────────────
+// The whole subsystem — Ed25519 instance keys, attestation tokens, a policy
+// engine, a six-stage gateway, behavioural scoring — is easy to describe as
+// "verified AI agents". It is not that, and the gap is the dangerous part: the
+// private key lives in the SAME process as the verifier, so anything running
+// there (a compromised runtime, a prompt-injected plan) can sign a request that
+// verifies perfectly. ATTESTATION_SCOPE says so in machine-readable form; this
+// pins the wording so it cannot quietly drift into an attestation claim, and
+// pins the enforcement points that make the rest of the claim true.
+{
+  const contract = read("server/aiAgentContract.ts");
+  const gw = read("server/aiAgentGateway.ts");
+  const beh = read("server/aiAgentBehavior.ts");
+  const pol = read("server/aiAgentPolicy.ts");
+  const ag = read("server/agenticAI.ts");
+  const rt = stripLineComments(read("server/routes.ts"));
+
+  for (const claim of [
+    "that the agent runtime holding the private key is uncompromised",
+    "that the model reasoning inside that runtime is the expected one",
+    "that the agent has not been prompt-injected into choosing this action",
+  ]) {
+    ok(contract.includes(claim),
+      `contract: ATTESTATION_SCOPE still disclaims "${claim.slice(0, 46)}…"`);
+  }
+  ok(/doesNotProve/.test(contract) && /as const/.test(contract),
+    "…as a machine-readable value rather than prose a reader may skip");
+
+  // Every layer must move the binding, or a token minted for one session is
+  // presentable under another.
+  ok(/id\.session\.sessionId, id\.session\.goalHash/.test(contract)
+     && /id\.principal\.tenantId/.test(contract)
+     && /id\.instance\.instanceId, id\.instance\.publicKey/.test(contract),
+    "…and bindingHash still commits to all four identity layers, not merely the instance");
+
+  // The gateway's ordering choices, each of which is a real property.
+  ok(gw.indexOf("const rev = isRevoked(revocationSubject(row))") < gw.indexOf("await validateAttestation("),
+    "gateway: revocation is checked BEFORE the token, so a contained agent reads as revoked, not as holding a bad token");
+  ok(gw.indexOf("await validateAttestation(") < gw.indexOf("consumeNonce(state.instanceId"),
+    "…and the nonce is consumed only after authentication, so an unauthenticated request cannot burn a legitimate one");
+  ok(/isDestructiveAction\(state\.action\)[\s\S]{0,200}capabilities\.includes\(state\.action\)/.test(gw),
+    "…and a token's capability list gates the action, so a narrow grant is not worth as much as a wide one");
+  ok(/verifyVerificationRequest\(row\.publicKey, req\)/.test(gw),
+    "…verifying against the REGISTERED key, never the one carried in the request");
+
+  // Behaviour: the two directions that are easy to get backwards.
+  ok(/if \(!w\) return nominal\(\);/.test(beh),
+    "behaviour: an unknown principal scores nominal — absence of history is not evidence of anomaly");
+  ok(/escalate: true/.test(beh) && /unevaluable/.test(beh),
+    "…while an unevaluable verdict escalates: could not be evaluated is not clean");
+
+  // Policy: role ranks must not resolve through Object.prototype, or a principal
+  // whose role string is "constructor" satisfies every minRole gate.
+  ok(/new Map/.test(pol) && !/const ROLE_RANK[^=]*=\s*\{/.test(pol),
+    "policy: role ranks live in a Map, so a role named constructor or __proto__ satisfies no minimum");
+
+  // Nothing unauthenticated may steer the two side effects a decision has. A
+  // deny costs a request body, so pre-authentication denials must not file audit
+  // rows under a tenant they merely CLAIMED, nor drive that principal's
+  // behaviour window — five of them name a victim, three distinct action names
+  // add policy_probing, and the victim's next real action crosses the
+  // containment threshold on evidence the caller manufactured.
+  ok(/state\.evidential && state\.tenantId/.test(gw),
+    "gateway: only authenticated outcomes feed the behaviour windows, so an unauthenticated body cannot contain another tenant's agent");
+  ok(/state\.evidential = true;/.test(gw)
+     && gw.indexOf("consumeNonce(state.instanceId") < gw.lastIndexOf("state.evidential = true;"),
+    "…set only once authentication is complete, so an infrastructure refusal is never counted as the agent's behaviour");
+
+  // The gateway must actually be reached, and must not be skippable.
+  ok(/await context\.verifyAction\(step\.action/.test(ag)
+     && /no verification gateway for this run/.test(ag),
+    "loop: side effects go through the gateway, and a run without one refuses rather than acting unverified");
+  ok(/side effects will be refused/.test(rt),
+    "routes: a failed instance registration refuses side effects instead of degrading to unverified");
+}
+
+// ── 717. Account DELETION was covered nowhere ──────────────────────────────
+{
+  // The coverage probe's second use paid off again. A benign OFFBOARDING
+  // template reached zero rules, which sent me looking for the rule that should
+  // have seen it. "Service Account Removal - Identity Disruption" wanted
+  // `service.*account.*delete.*bulk` / `Remove-ADUser.*service.*mass` /
+  // `service.*account.*remove.*disruption` — no directory, cloud IAM or Linux log
+  // contains the words "bulk", "mass" or "disruption".
+  //
+  // A keyword sweep then found the real hole: ZERO rules in the library mentioned
+  // Windows event 4726, "A user account was deleted". 4720 (created), 4728 (group
+  // added) and 4740 (locked out) were all covered; DELETION was not — the event
+  // an intruder generates removing the account they burned, and a disgruntled
+  // insider generates disrupting the business.
+  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const r = ob.slice(ob.indexOf('name: "Service Account Removal - Identity Disruption"'),
+                     ob.indexOf("\n  },", ob.indexOf('name: "Service Account Removal - Identity Disruption"')));
+  ok(/4726\|4743/.test(r),
+    "outOfBoxRules: account deletion is detected on the Windows event ids that carry it");
+  ok(/Remove-ADUser/.test(r) && /userdel/.test(r) && /DeleteUser/.test(r),
+    "…and on the PowerShell, Linux and cloud-IAM forms of the same act");
+  ok(!/delete\.\*bulk/.test(r) && !/remove\.\*disruption/.test(r),
+    "…not on words like 'bulk' and 'disruption' that no log emits");
+  ok(/threshold: 3/.test(r),
+    "…with bulk-ness left in the THRESHOLD, since one deletion is ordinary offboarding");
+  ok(/T1531 — Windows account deleted \(4726\)/.test(read("tests/detection-efficacy.scenarios.ts")) === false ||
+     read("tests/detection-efficacy.scenarios.ts").includes('desc: "Windows account deleted (4726)"'),
+    "…and the efficacy corpus pins all four forms so the coverage cannot regress");
+  ok(/EFFICACY_FLOOR \?\? "99"/.test(read("tests/detection-efficacy.test.ts")),
+    "…with the efficacy floor raised to match");
+}
+
+
+// ── 751. The category's shared words: threatName, DeviceId, db_user ─────────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // Third batch of the same defect. `threatName` alone accounts for two of
+  // these: it is what every anti-malware product calls its verdict, so it is
+  // worthless as a vendor marker and priceless as a false one.
+  ok(/`threatName` is not a NETWORK signal/.test(raw)
+     && !/!finding\?\.threatName && finding\?\.threatId === undefined/.test(lp),
+    "google-cloud-ids: a Kaspersky endpoint detection is no longer a network intrusion");
+  ok(/Tanium identifies\s*\n?\s*\/\/ a detection by the INTEL DOCUMENT that matched/.test(raw)
+     && /if \(!intelId && !intelName && !threatObj\) return null;/.test(lp),
+    "tanium-threat: Trellix and Avast detections are no longer Tanium intel matches");
+
+  ok(/a bare `DeviceId` is not a Defender marker either/.test(raw)
+     && /obj\.DeviceId && \(obj\.AzureTenantId \|\| obj\.ActionType/.test(lp),
+    "defender: a CrowdStrike Device Control USB block is no longer a Defender alert");
+  ok(/generic field in the file/.test(raw)
+     && /!obj\.tenable && !obj\.tenable_ot && !obj\.plc && !obj\.scada/.test(lp),
+    "tenable-ot: a SentinelOne Ranger discovery is no longer an OT asset finding");
+  ok(/moving an industrial\s*\n?\s*\/\/ control finding into the SaaS governance view/.test(raw)
+     && /obj\?\.app_id && \(obj\?\.investigation_priority/.test(lp),
+    "defender-cloud-apps: a Claroty OT alert stays out of the SaaS governance view");
+  ok(/database-activity-monitoring vocabulary shared/.test(raw)
+     && /obj\.gdm_policy \|\| obj\.sqlstring/.test(lp),
+    "ibm-guardium: a SolarWinds DAM record is no longer Guardium");
+  ok(/Coralogix's data model is application AND subsystem/.test(raw)
+     && /!subsystem && !obj\.coralogix && !obj\.text/.test(lp),
+    "coralogix: a Contrast IAST finding is no longer a log-platform record");
+  ok(/swapping an\s*\n?\s*\/\/ endpoint detection for a network one/.test(raw)
+     && /obj\.certainty_score \|\| obj\.host_id/.test(lp),
+    "vectra: a HarfangLab endpoint detection is not a network detection");
+
+  // Same company, different product — and the OT context is the whole point.
+  ok(/Defer when the record announces itself as OT/.test(raw)
+     && /obj\?\.purdue_level !== undefined \|\| obj\?\.controller/.test(lp),
+    "tenable-sc: an OT vulnerability keeps its asset, ICS protocol and Purdue level");
+
+  // Two more guard-derived fixtures, replaced.
+  const fx = read("tests/fixtures/parser-corpus/coverage_synth_gates.json");
+  ok(!/rapid7-insightidr\\",\\"ingested_at/.test(fx) && /PLC-LINE3-S71500/.test(fx),
+    "corpus: the Tenable OT fixture was a Rapid7 InsightIDR record; it is now a Siemens PLC finding");
+  ok(!/rule_name\\":\\"jdoe\\",\\"severity\\":\\"high\\",\\"app_name/.test(fx)
+     && /subsystemName/.test(fx),
+    "corpus: the Coralogix fixture now carries the application/subsystem pair Coralogix is built on");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

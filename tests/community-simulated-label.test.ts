@@ -28,7 +28,14 @@ const { simulationEnabled } = await import("../server/communityThreatNetwork.ts"
 console.log("\n=== simulationEnabled flag ===");
 {
   delete process.env.COMMUNITY_SIMULATE_FEED;
-  ok(simulationEnabled() === true, "default ON (out-of-box demo value preserved)");
+  // OPT-IN, not opt-out. This assertion used to require the opposite, back when
+  // simulation defaulted ON — which meant a production install silently carried
+  // invented IOCs (fabricated IPs, invented malware families, random first-seen
+  // dates) that the UI could not distinguish from intelligence contributed by
+  // real peers. Threat intel is what operators BLOCK on, so a fabricated
+  // indicator is a fabricated block. A deployment that says nothing must get
+  // nothing invented.
+  ok(simulationEnabled() === false, "default OFF — simulation requires an explicit opt-in");
   process.env.COMMUNITY_SIMULATE_FEED = "false";
   ok(simulationEnabled() === false, "COMMUNITY_SIMULATE_FEED=false → real-data-only");
   process.env.COMMUNITY_SIMULATE_FEED = "true";

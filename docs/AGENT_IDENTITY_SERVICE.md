@@ -37,16 +37,28 @@ Four layers, all bound into one record:
 - **Owner** — the human or service the agent acts for. Taken from the registering session, never from the request body, because the owner is the accountability link back to a person.
 - **Session** — the task context the instance was spawned for.
 
-## Why asymmetric crypto, and what it actually proves
+## There are two agent identity systems. Which is this?
 
-The agent generates an Ed25519 key pair at spawn and registers only the **public**
-half. ExSIEM never holds the private key, so a valid request signature proves
-possession of a key ExSIEM could not have forged. That is a genuinely stronger
-claim than ExSIEM's own in-process AI investigator can make: that one signs with
-an HMAC and states plainly that a symmetric secret shared with a runtime in the
-same address space cannot attest that runtime. The two are complementary —
-`server/aiAgentIdentity.ts` for the agent inside this process,
-`server/agentIdentityService.ts` for agents outside it.
+The dividing question is exactly one: **who generated the private key.**
+
+| | In-process | External (this document) |
+| --- | --- | --- |
+| Modules | `server/aiAgent{Contract,Keys,Service,Policy,Gateway,Behavior}.ts` | `server/agentIdentityService.ts` |
+| HTTP | `/api/ai-agent/*` | `/api/ais/*` |
+| For | ExSIEM's own agents — the AI investigator | Agents in another process, host, or organisation |
+| Key | ExSIEM mints it; the private half sits in a process-local map | The agent mints it; ExSIEM only ever sees the public half |
+| A signature proves | the bytes came from that registered instance and not another module — non-repudiation across a **module** boundary | possession of a key ExSIEM has **never held** — authentication of the instance itself |
+
+They are complementary, not duplicative. The in-process system is admirably plain
+about its own ceiling: *"the private key lives in the SAME Node process as the
+verifier … Separating those trust domains needs a key this process cannot mint."*
+This system **is** that key — not because ExSIEM acquired an HSM, but because the
+key is generated somewhere ExSIEM has no reach, and only its public half ever
+arrives.
+
+Neither system attests a runtime. See below, and see `ATTESTATION_SCOPE` in
+`server/aiAgentContract.ts`, which states the same boundary in machine-readable
+form for the in-process half.
 
 ### What it does **not** prove
 

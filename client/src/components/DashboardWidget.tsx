@@ -397,7 +397,11 @@ function RecentAlertsWidget({ config }: { config: any }) {
             style={{ backgroundColor: SEV_COLORS[alert.severity] || "#6b7280" }}
           />
           <div className="flex-1 min-w-0">
-            <div className="font-medium truncate">{alert.name || alert.description || "Security Alert"}</div>
+            {/* Offenses (this widget's data source) expose `title`, not `name` — so
+                the old `alert.name` was always undefined and every row fell back to
+                the verbose description. Prefer the concise title (the sibling
+                recent-threats renderer below already uses `t.title`). */}
+            <div className="font-medium truncate">{alert.title || alert.name || alert.description || "Security Alert"}</div>
             <div className="text-xs text-muted-foreground">
               {alert.createdAt && !isNaN(new Date(alert.createdAt).getTime()) ? new Date(alert.createdAt).toLocaleString() : "—"}
             </div>
@@ -426,7 +430,10 @@ function MitreCoverageWidget() {
     MITRE_TACTICS.forEach((t) => { counts[t] = 0; });
 
     (offensesRaw || []).forEach((o: any) => {
-      const text = `${o.category || ""} ${o.description || ""} ${o.name || ""}`.toLowerCase();
+      // Offenses expose `title`, not `name`; the old `o.name` was always undefined,
+      // so the MITRE-tactic keyword match missed every keyword that lives in the
+      // title (e.g. "Brute Force", "Lateral Movement") and under-counted the heatmap.
+      const text = `${o.category || ""} ${o.description || ""} ${o.title || ""}`.toLowerCase();
       MITRE_TACTIC_KEYWORDS.forEach((kw, i) => {
         if (text.includes(kw)) {
           counts[MITRE_TACTICS[i]] += 1;

@@ -122,4 +122,14 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1499", desc: "Application DoS / resource exhaustion", line: "<11>Jul  2 12:07:00 app01 kernel: TCP: out of memory -- consider tuning tcp_mem; possible SYN flooding on port 443. Sending cookies." },
 
   { technique: "T1556", desc: "VPN brute force / repeated auth failure", line: "<38>Jul  2 11:23:00 vpn01 openvpn: AUTH_FAILED user=contractor from 203.0.113.7:44210 reason=bad_password" },
+
+  // ── Batch: gaps found by tools/rule-coverage-probe.mjs ─────────────────────
+  // A benign OFFBOARDING template reached zero rules, which sent me looking for
+  // the rule that should have seen it. A keyword sweep then found ZERO rules in
+  // the library mentioning Windows event 4726 — account DELETION was uncovered
+  // while creation, group-add and lockout all were. These pin the repair.
+  { technique: "T1531", desc: "Windows account deleted (4726)", line: "<13>Jul  2 12:30:00 DC01 Microsoft-Windows-Security-Auditing: 4726 A user account was deleted. Target Account Name: svc_billing Subject Account Name: attacker" },
+  { technique: "T1531", desc: "AD account removed via PowerShell", line: "<13>Jul  2 12:31:00 DC01 Sysmon: Process Create: CommandLine: powershell.exe Remove-ADUser -Identity svc_billing -Confirm:$false" },
+  { technique: "T1531", desc: "Linux account deleted", line: "<85>Jul  2 12:32:00 app01 userdel[4821]: delete user 'deploy'" },
+  { technique: "T1531", desc: "Cloud IAM user deleted", line: '{"eventVersion":"1.08","eventSource":"iam.amazonaws.com","eventName":"DeleteUser","userIdentity":{"userName":"attacker"},"sourceIPAddress":"203.0.113.7","requestParameters":{"userName":"svc-prod"}}' },
 ];

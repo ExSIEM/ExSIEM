@@ -3,6 +3,154 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.820.0] - 2026-08-06
+
+### The "Recent Alerts" dashboard widget showed descriptions instead of titles
+
+`RecentAlertsWidget` fetches `/api/offenses` and rendered each row's headline as `alert.name || alert.description || "Security Alert"`. But offenses have **no `name` column** — the field is `title` (confirmed in `shared/schema.ts`: the offenses table has `title` NOT NULL and no `name`). So `alert.name` was always `undefined` and every row fell back to the offense's **verbose description text** (truncated) instead of its concise title. Two offenses with the same description but different titles looked identical, and the list read as a wall of description sentences. The sibling recent-threats renderer in the same file already uses `t.title`, which made this an oversight rather than a design choice.
+
+The same wrong-field appeared in the widget's **MITRE-tactic heatmap**, which built its keyword-match text from `${category} ${description} ${o.name}` — again always-undefined — so every tactic keyword that lives in the title ("Brute Force", "Lateral Movement", …) was missed and the heatmap under-counted. Both now read `title`.
+
+Fixes: the alert headline prefers `alert.title`, and the tactic match reads `o.title`. Confirmed at the schema level that `title` is the real column and `name` does not exist on offenses.
+
+Gate invariant **#242** extended; gate **2335/0**; tsc clean; smoke **13728/0**.
+
+## [2.819.0] - 2026-08-06
+
+### Fixed — the category's shared words: `threatName`, `DeviceId`, `db_user`, `vendor`
+
+Third batch of the over-broad-gate class. `threatName` accounts for two on its
+own: it is what every anti-malware product calls its verdict.
+
+| Parser | Accepted | Shared with | Consequence |
+| --- | --- | --- | --- |
+| `google-cloud-ids-json` | `threatName` as a *network* signal | Kaspersky, Defender, Trend Micro, every AV | An endpoint detection reported as a network intrusion — a fabricated kill-chain stage |
+| `parseTaniumThreatJson` | `threatName` | Trellix ENS, Avast/AVG | Another vendor's AV verdict reported as a Tanium intel match |
+| `defender` | bare `DeviceId` | every MDM, EDR, device-control product | A CrowdStrike Falcon USB block reported as a Microsoft Defender alert |
+| `parseTenableOTJson` | `ip` + `vendor` | everything | A SentinelOne Ranger record — which names SentinelOne in its own payload |
+| `parseMSDefenderCloudAppsJson` | `alert_id` + `policy_id` | every alerting product | A Claroty industrial-control finding moved into the SaaS governance view |
+| `parseIbmGuardiumExtJson` | `db_user`, `db_name` | every DAM product | A SolarWinds DAM record reported as IBM Guardium |
+| `parseCoralogixJson` | `applicationName` alone | Contrast, AppDynamics, SailPoint, CyberArk EPM | An IAST vulnerability report turned into a log-platform record |
+| `parseVectraB226Json` | `detection_id`, `threat_score` | every detection product | A HarfangLab **endpoint** detection swapped for a **network** one |
+
+Each now requires the vendor's own marker or the shared word alongside a vendor
+context — Cloud IDS's network 5-tuple, Tanium's intel document, Defender's
+tenant/action pair, Tenable's OT/ICS signals, Guardium's S-TAP vocabulary,
+Coralogix's application **and** subsystem pair, Vectra's certainty score.
+
+### Fixed — Tenable.sc was claiming Tenable OT records
+
+Same company, different product, and found by the same run. Tenable.ot plugins
+carry plugin ids, and `parseTenableSCJson` runs first, so a Siemens S7-1500 PLC
+vulnerability was flattened to `TenableSC: plugin=500412 severity=high` — asset,
+device vendor, ICS protocol and Purdue level all dropped. That context is
+precisely what an ICS analyst needs. Tenable.sc now defers when the record
+announces itself as OT.
+
+### Fixed — two more guard-derived corpus fixtures
+
+The coverage ratchet failed mid-fix and led to both.
+
+- `gen-parseTenableOTJson` was `{"vendor":"rapid7","source":"rapid7-insightidr","rapid7":"v1","insightidr":"v1",…}` — **a Rapid7 InsightIDR record**, pinning Tenable OT's claim on a competitor's telemetry as a contract. Now a Siemens S7-1500 PLC finding with an ICS protocol and Purdue level.
+- `gen-parseCoralogixJson` was `{"rule_name":"jdoe","severity":"high","app_name":"jdoe"}`. Now a real Coralogix entry carrying the application/subsystem pair the product is built on.
+
+That is six and seven of these replaced in this audit. The corrective remains
+emission-derived synthesis: a fixture written from the gate can only ever
+certify the gate.
+
+### Changed — coverage ratchet raised to 2412
+
+### Added — behavioural block 3g
+
+`tests/parser-universe.test.ts` block 3g feeds eleven realistic records — a
+Kaspersky detection, a Trellix ENS verdict, an Avast detection, a Matrix42
+Empirum event, a CrowdStrike Device Control USB block, a SentinelOne Ranger
+discovery, a Claroty OT alert, a SolarWinds DAM violation, a Contrast IAST
+finding, a HarfangLab detection and a Tenable OT PLC vulnerability — and asserts
+the wrong parser claims none of them. Reverting any one fix fails the block with
+a named record. Invariant 751 pins all nine gates and both fixtures.
+
+## [2.818.0] - 2026-08-06
+
+Regression coverage for the two most severe defects the adversarial review of the gateway found. Both fixes shipped in 2.817.0; neither was pinned by a test, so nothing stopped them being undone.
+
+### Added
+
+- **A deny is cheap, and nothing unauthenticated may steer anything** (`tests/ai-agent-identity-system.test.ts`, gate entry 749). A decision has two side effects: a row in `ai_agent_decisions` and an entry in a behaviour window. Before stage 2 completes, `tenantId`, `userId` and `agentFamily` are still the request body's **claimed** values — and those are the window key. Six well-formed but unsigned requests naming a victim principal now demonstrably leave that principal's behaviour window untouched. Without the guard they would have produced `refusal_burst` (five denials) plus `policy_probing` (three distinct action names), so the victim's next genuine destructive action would add `novel_destructive`, cross `BEHAVIOR_CONTAIN_SCORE`, and write a **durable revocation for a run the caller never touched, in a tenant it never authenticated to**.
+- **Infrastructure refusals are not the agent's behaviour** (same). `isRevoked()` fails closed until the revocation mirror loads, and every outstanding token stops validating for one TTL after a policy edit — so a database blip or a routine policy change denies *every* action from *every* agent. Counted as refusals, those become `refusal_burst` + `policy_probing` + `novel_destructive` on the fleet's own healthy agents, ending in auto-containment and an audit record blaming "behavioural containment" for an outage. A fleet-wide revocation denying six actions now provably leaves the behaviour score at zero. The behavioural module's cold-start floors cannot defend against this — they gate on sample count and these samples are real — so it has to be the gateway that declines to present its own unavailability as the agent's conduct.
+- **The cost of that choice is asserted too, not just the benefit** (same). An *authenticated* agent probing beyond the capabilities its own token carries **is** still counted, because that refusal is a judgement about the action it chose. Probing with bad signatures or unknown instance ids is invisible to the behavioural windows by design; that belongs to a transport rate limiter, not to a window keyed on an unverified principal.
+
+Reverting the `state.evidential` guard fails both new assertions.
+
+## [2.817.0] - 2026-08-06
+
+### Fixed
+
+- **The decision-record HMAC covered an ambiguous encoding** (`server/aiAgentGateway.ts`). `canonicalDecisionPayload()` joined its fields on a bare `"|"`, and several of those fields arrive from the request body: `action` is `req.action.trim()`, checked for length but not content, and `safeText()` strips control characters but not `"|"`. Because `instanceId` and `agentFamily` sit next to each other in the payload, the records `(instanceId "i-1|evil", agentFamily "exsiem-investigator")` and `(instanceId "i-1", agentFamily "evil|exsiem-investigator")` serialised to the **same** string and therefore shared **one** signature. An edit in the database that only moved a separator between two adjacent columns — rewriting which instance the record says acted — would still verify, which is precisely what the tamper-evidence claim promises to catch. Every field is now length-prefixed, so each is self-delimiting and the record-to-bytes mapping is injective; the payload also carries a version tag. Reverting the change fails two assertions.
+- **The gateway's nonce cap exceeded the store's** (`server/aiAgentGateway.ts`). Stage 1 accepted nonces up to 200 characters while `consumeNonce()` refuses anything over 128. An over-long nonce therefore spent a database read, an Ed25519 verification and a full attestation validation before being refused — and was then refused with the wrong reason, "already used, unusable, or could not be recorded", about a nonce that was simply too long. The caps now agree.
+
+## [2.816.0] - 2026-08-06
+
+Continuous verification hardening, from a hostile review of the behavioural scorer shipped in 2.815.0. Every item below is a way the detector could be quietly switched off or made to invent a finding.
+
+### Fixed
+
+- **A single future-dated decision emptied a principal's window** (`server/aiAgentBehavior.ts`). The write path derives its prune cutoff from the incoming entry's own timestamp, so one decision stamped a year ahead dropped every real entry for that principal — erasing a live refusal burst — and parked the window far enough forward that the sweeper never reclaimed it. Detection went quiet with nothing in the record but a debug line, which is exactly the failure this module exists to make loud. Timestamps more than `MAX_FUTURE_SKEW_MS` ahead of this node's clock are now refused as malformed rather than recorded; the read path already skipped them, so accepting one was never useful and only ever destructive. Reverting the guard fails two assertions.
+- **A non-finite score came back as "clean"** (`server/aiAgentBehavior.ts`). `Math.round(NaN)` is `NaN`, both clamps propagate it, and `NaN >= BEHAVIOR_ESCALATE_SCORE` is `false` — so an unscored verdict returned `escalate: false`, indistinguishable from a nominal one. That is the one arithmetic the clamp would launder into a pass. A total that is not finite now returns the unevaluable verdict, which escalates.
+- **The exported weight table was a runtime disable switch** (`server/aiAgentBehavior.ts`). `BEHAVIOR_SIGNAL_WEIGHTS` is exported for tests and the audit trail, and it was mutable: `BEHAVIOR_SIGNAL_WEIGHTS.refusal_burst = 0` silently zeroes a detector and `= NaN` poisons every total. `checkBehaviorWeightInvariants()` is a test hook and cannot see either at runtime, so the object is now frozen and refuses the write.
+- **`checkBehaviorWeightInvariants()` was blind to the values that mattered** (`server/aiAgentBehavior.ts`). `w <= 0` compares `false` for both `NaN` and `undefined`, so the check passed a table with a missing signal kind or a poisoned weight — the two states that make every verdict non-finite. It now requires every weight to be a finite positive number and the table to carry every kind.
+- **`off_hours` fabricated findings on a thin profile** (`server/aiAgentBehavior.ts`). The sample floor alone is not a baseline: fifty blocks issued during one incident all land in one or two hour buckets, and every other hour of the day is then "unprecedented" for a principal that has simply never been observed idle. The profile must now be populated across at least `MIN_HOUR_PROFILE_DISTINCT_HOURS` distinct hours — the same shape gate `destructive_velocity` already had via its span requirement — and the detail reports the spread so an operator can judge it.
+- **A truncated action name read as the whole name** (`server/aiAgentBehavior.ts`). `safeAction()` capped names at 40 characters unmarked, and `novel_destructive` quotes that value back as the thing the principal has never done — naming an action nobody requested. Truncation is now marked.
+
+### Changed
+
+- **The memory bound in the header was wrong** (`server/aiAgentBehavior.ts`). It counted entries and hour buckets but omitted each principal's novelty set, which at the current caps is the larger of the two string terms, not a rounding error.
+- **Multi-tenancy is now scoped honestly** (`server/aiAgentBehavior.ts`). Evidence is isolated per tenant and always was. Capacity is not: `MAX_TRACKED_PRINCIPALS` is one global LRU, so a tenant churning through distinct principal keys evicts other tenants' windows and silences their baseline-dependent signals until those rebuild. It cannot fabricate or read another tenant's signal — eviction only removes evidence, so the failure direction is silence — but it is a real cross-tenant detection-availability limit, and it is stated rather than left to be discovered.
+
+
+## [2.815.0] - 2026-08-06
+
+The agent identity system. Five new modules turn the AI investigator from something this process vouches for into something a verifier can check: four bound identity layers, per-instance Ed25519 keys, short-lived attestation, an operator-writable policy engine, a six-stage verification gateway, and continuous behavioural verification.
+
+### Added
+
+- **The four-layer binding** (`server/aiAgentContract.ts` new). An agent's identity is not one id. It is a binding of what kind of thing it is (model family, version, configuration hash), which running instance it is, who is accountable for having spawned it, and what goal it is currently pursuing. `bindingHash()` folds all four into one digest that every attestation and every signed action commits to, so a token minted for one session cannot be replayed under another — the replay a long-lived ambient token would allow.
+- **Per-instance Ed25519 keys** (`server/aiAgentKeys.ts` new). Generated at spawn; the private half never leaves the process that owns the instance and is never persisted, serialised or logged. This is what lets a verifier holding only the public key tell a genuine agent action from one fabricated by another component or another tenant's agent. The store is bounded and evicts oldest-first, logging each eviction, because an evicted instance silently loses the ability to sign.
+- **The AIS registry and attestation** (`server/aiAgentService.ts` new). Registration, short-lived tokens (5 minutes), silent re-attestation, and a hard cap on total instance lifetime so re-attesting keeps tokens short without making instances immortal. Re-registering an id already in use is refused rather than upserted: an upsert would let anyone who learned an instance id rebind it to their own session, tenant or public key and inherit the tokens minted against it.
+- **A policy engine an operator can write** (`server/aiAgentPolicy.ts` new), replacing the hardcoded role table. Deny always beats allow whatever the priorities, escalate sits between them, a tenant-scoped rule never decides another tenant's action, and the default with no matching rule is deny. A rule set containing one bad rule is refused entirely — a partly applied policy is a policy nobody wrote. Rule sets hash order-independently, so re-ordering rules does not needlessly invalidate every outstanding token but adding one does.
+- **The zero-trust gateway** (`server/aiAgentGateway.ts` new). Six stages in order — present, verify_signature, check_attestation, policy, behavior, decide — with the stage that decided named in the result. Revocation is checked before the token, so a contained agent reads as revoked rather than as holding a bad token. The signature is verified against the key the AIS registered, never the one the request carries. The nonce is consumed only after authentication, so an unauthenticated request cannot burn a legitimate agent's nonce. Every outcome, allow and deny alike, produces an HMAC-signed decision record with params hashed rather than embedded.
+- **Continuous verification** (`server/aiAgentBehavior.ts` new). Refusal bursts, policy probing, destructive velocity against the principal's own norm, first-ever destructive actions, and off-hours activity. Two directions are stated rather than left implicit: an unknown principal scores **nominal**, because absence of history is not evidence of anomaly and the alternative is auto-containing every new analyst on day one; but a scoring failure **escalates**, because "could not be evaluated" is not "clean". Weight invariants are checked in code, not asserted in prose — no single signal can escalate and no pair can contain, so one noisy counter cannot halt a working agent.
+- **Operator surface** (`server/routes.ts`). `GET /api/ai-agent/instances`, `GET /api/ai-agent/decisions` (the trail answering "what did the agent try, and who decided it could?"), and `GET`/`PUT /api/ai-agent/policy`. All admin-only and tenant-scoped; a policy change is audited as a security event in its own right.
+
+### Fixed
+
+- **A token's capability list did not gate anything** (`server/aiAgentGateway.ts`). The AIS issued tokens declaring "authorised for exactly these capabilities", and the gateway never compared the requested action against that list. A token minted for `create_ticket` authorised `isolate_host` as long as policy would permit the caller to isolate hosts — which made the narrowest grant the system can issue worth exactly as much as the widest, and per-action capabilities decoration. Destructive actions absent from the presented token are now refused at the attestation stage, naming the missing capability so re-attesting is the obvious fix. Reverting the check fails two assertions in `tests/ai-agent-identity-system.test.ts`.
+
+### Fixed — hardening found reviewing the new modules
+
+- **A role named `constructor` satisfied every `minRole` gate** (`server/aiAgentPolicy.ts`). Role ranks were looked up in an object literal, which inherits from `Object.prototype`, so `ROLE_RANK["constructor"]` is the `Object` function rather than `undefined`. The `?? -1` fallback therefore never fired, and the resulting `rank < need` comparison was `NaN`-false — i.e. "the minimum is satisfied". Any principal whose stored role string happened to be `constructor`, `__proto__`, `toString`, `valueOf` or `hasOwnProperty` passed every `minRole` rule in the set, including the admin gate on `isolate_host`. Ranks now live in a `Map`, which has no prototype keys at all.
+- **An undecidable argument disarmed a deny** (`server/aiAgentPolicy.ts`). A constraint the engine could not evaluate — a `cidr_in` argument like `"127.1"`, `"0x7f000001"` or `"0177.0.0.1"`, an array where a string was expected, or a `matches` subject over the length cap — reported "does not match", which for a **deny** rule meant the deny did not fire. Since those arguments are caller-controlled, that was a direct bypass of every CIDR deny including the shipped loopback guard: send `"127.1"` instead of `"127.0.0.1"` and the guard never fires. Constraints now have three outcomes rather than two, and an unevaluable one makes a deny **apply** while granting nothing for an allow. An *absent* field remains a decided fact, deliberately distinguished, or every constrained deny would fire on every action that happens not to carry that field.
+- **One public key could masquerade as unboundedly many identities** (`server/aiAgentKeys.ts`). OpenSSL accepts SPKI DER with trailing bytes and ignores them, so `<der>`, `<der>\0`, `<der>\0\0` … all parse to the *same* Ed25519 key while being *different* base64url strings. `bindingHash()` commits to the public key as a string and callers compare keys as strings, so this was an identity-aliasing bug — and a way to flood the parsed-key cache with aliases of one key and evict the real entries. The encoding must now be the unique canonical SPKI for the key it parsed to.
+- **A non-finite TTL wiped every live signing key** (`server/aiAgentKeys.ts`). `sweepExpiredInstanceKeys(NaN)` made the cutoff `NaN`, every `createdAtMs > NaN` false, so the loop never broke and deleted every key in the process — silently disarming every running agent. `Number(process.env.SOMETHING_UNSET)` is exactly `NaN`, so this was a config typo away. A non-finite TTL or unusable clock is now refused rather than swept on. The same `NaN` hazard removed the eviction cap in `__setMaxInstanceKeysForTests`, the very property the module claims holds by construction.
+- **Re-minting a key at capacity evicted an unrelated instance** (`server/aiAgentKeys.ts`). `makeRoom()` ran before the existing entry for that id was dropped, so a re-mint threw away another instance's key — quite possibly another tenant's — to make space it never needed, logging a spurious "can no longer sign" warning about it. At capacity, a respawn loop for one id became a slow wipe of everybody else.
+- **A refused re-attestation still extended the registration** (`server/aiAgentService.ts`). Token arguments were validated after the instance expiry had already been pushed out, so an instance that could not be issued a token nonetheless outlived its own containment by another hour. Every refusal reason is now re-checked before anything is written.
+- **Single-use nonces reopened for the skew window** (`server/aiAgentService.ts`). Nonces were retained until the token's `expiresAt`, but `validateAttestation` accepts a token until `expiresAt + CLOCK_SKEW_SECS`. A nonce could be replayed in that gap. Retention now covers the full acceptance window.
+- **`validateAttestation` threw instead of returning a verdict** (`server/aiAgentService.ts`) when the presented identity was missing a whole layer, because `bindingHash()` dereferences `identity.type.family`. A caller that did not wrap it in a `try`/`catch` got an exception rather than a denial, which is not the same thing as failing closed.
+- **A blank tenant meant "every tenant"** (`server/aiAgentService.ts`). `expireInstance` used a truthiness test on `tenantId`, so a request whose tenant resolution had failed dropped the tenant filter entirely — the direction that ends with one tenant expiring another's instance. The filter is now dropped only for the explicitly unscoped internal call.
+- **Control characters were accepted in identity fields** (`server/aiAgentService.ts`). NUL separates the halves of a nonce-store key, and that store's collision argument is only sound if NUL genuinely cannot appear in an instance id — which a JSON body can carry perfectly well. Now checked rather than assumed, which also keeps newlines out of log lines and turns a Postgres driver error into a named validation failure.
+
+
+### Changed
+
+- **The execution loop now runs two independent checks, and both must allow** (`server/agenticAI.ts`, `server/routes.ts`). `authorizeAgentAction()` remains the local one — this run's capability grant and revocation state, decided in-process. The gateway is the second: it re-derives everything from scratch against the registered instance, the token, the policy in force and the principal's recent behaviour, trusting nothing it was handed. Neither subsumes the other.
+- **A run that cannot be verified refuses to act.** `/api/ai/investigate` registers an instance with its own key pair and mints a token per action, scoped to that one capability rather than the whole grant. If registration fails, side effects are refused rather than degrading to unverified — read-only enrichment still runs, so an investigation still returns findings. The instance is expired and its key dropped when the request ends, so a key lifted from a later heap dump authorises nothing.
+- **Identity tables are provisioned per process** (`server/index.ts`), like the revocation mirror, because every worker verifies its own requests. A failed init leaves the gateway denying rather than unguarded.
+
+### Honest scope
+
+`ATTESTATION_SCOPE` in the contract states in machine-readable form what this does **not** prove, and the regression gate pins the wording so it cannot drift into an attestation claim. What the cryptography buys is non-repudiation across a boundary, a real credential lifecycle, and binding of an action to all four identity layers. What it does **not** buy is runtime attestation: the private key lives in the same process as the verifier, so anything executing there — a compromised runtime, or a plan steered by attacker-authored text pasted into a query — can produce a signature that verifies perfectly. Separating those trust domains needs a key this process cannot mint. The behavioural module addresses a bounded, deterministic slice of the detection problem (action patterns), not the semantic one.
+
+
 ## [2.810.0] - 2026-08-05
 
 Containment for the AI investigator: a run can now be stopped mid-flight. This completes the last of the identity model's five core requirements.
