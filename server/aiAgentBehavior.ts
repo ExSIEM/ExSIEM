@@ -44,7 +44,15 @@
  *   novel_destructive     needs >= MIN_BASELINE_SAMPLES recorded decisions for
  *                         this principal.
  *   off_hours             needs >= MIN_HOUR_PROFILE_SAMPLES destructive actions
- *                         already in this principal's hour profile.
+ *                         already in this principal's hour profile, AND that
+ *                         profile must be populated in at least
+ *                         MIN_HOUR_PROFILE_DISTINCT_HOURS distinct hours. A count
+ *                         floor alone is not enough: 50 blocks issued during one
+ *                         incident all land in one or two buckets, and every
+ *                         other hour of the day is then "unprecedented" for a
+ *                         principal that has simply never been observed idle.
+ *                         That is a manufactured finding, so the shape of the
+ *                         profile is gated as well as its size.
  *
  * An unknown principal scores 0 with no signals. `refusal_burst` and
  * `policy_probing` need no baseline — they count events inside their own window,
@@ -74,15 +82,33 @@
  *     That is a real blind spot of a bounded window; it is not fixed here.
  *   • "Never taken before" means "not in this process's per-principal action set
  *     since it was created", not "never in the platform's history".
+ *   • A decision timestamped more than MAX_FUTURE_SKEW_MS ahead of this process's
+ *     clock is REJECTED, not recorded. The read path already refuses to score a
+ *     future-dated entry, so recording one would buy nothing — and it would let a
+ *     single bad `at` advance the write-path prune cutoff past every real entry
+ *     and empty the window, deleting live evidence and leaving `lastAt` so far
+ *     ahead that the sweeper never reclaims it.
  * Worst-case footprint is bounded by MAX_TRACKED_PRINCIPALS x
- * MAX_ENTRIES_PER_PRINCIPAL entries (~15 MB at the current caps) plus 24 hour
- * buckets per principal.
+ * MAX_ENTRIES_PER_PRINCIPAL entries (~15 MB at the current caps), plus 24 hour
+ * buckets per principal, plus each principal's novelty set — up to
+ * MAX_SEEN_ACTIONS names of at most MAX_KEY_LENGTH chars, which at the current
+ * caps is the LARGER of the two string terms (~25 MB) and not a rounding error
+ * on the entry figure.
  *
- * ── MULTI-TENANCY ───────────────────────────────────────────────────────────
+ * ── MULTI-TENANCY, AND THE ONE THING IT DOES NOT COVER ──────────────────────
  * Every window is keyed by (tenantId, principalKey) with a length-prefixed
  * tenant segment, so no concatenation of one tenant's id with another's
  * principal can collide. Nothing in this module reads or aggregates across
  * tenants; a query for tenant A can only ever see entries recorded for tenant A.
+ *
+ * That is isolation of EVIDENCE, not of CAPACITY, and the difference is worth
+ * stating. MAX_TRACKED_PRINCIPALS is one global LRU across every tenant, so a
+ * tenant churning through distinct principal keys evicts other tenants' windows
+ * and silences their baseline-dependent signals until those rebuild. It cannot
+ * fabricate a signal for another tenant or read one — eviction only ever removes
+ * evidence — so the failure direction is silence, the same direction a restart
+ * fails in. It is a real cross-tenant detection-availability limit and it is not
+ * fixed here; a per-tenant reservation would change the memory bound above.
  */
 import { createChildLogger } from "./logger";
 import { SIDE_EFFECT_CAPABILITIES } from "./aiAgentIdentity";
@@ -108,6 +134,13 @@ export const HISTORY_RETENTION_MS = 24 * 60 * 60 * 1000;
 export const MAX_SEEN_ACTIONS = 64;
 /** Longest tenant/principal/action string accepted. Longer => malformed => rejected. */
 export const MAX_KEY_LENGTH = 200;
+/**
+ * How far ahead of this process's clock a decision timestamp may be before it is
+ * treated as malformed rather than skewed. Generous enough for ordinary NTP drift
+ * between the caller and this node, small enough that it cannot be used to jump
+ * the prune cutoff past a principal's live window.
+ */
+export const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
 
 // ── Window and threshold constants ──────────────────────────────────────────
 
@@ -131,6 +164,13 @@ export const VELOCITY_MULTIPLE = 3;
 export const MIN_BASELINE_SAMPLES = 24;
 export const MIN_BASELINE_SPAN_MS = 15 * 60 * 1000;
 export const MIN_HOUR_PROFILE_SAMPLES = 50;
+/**
+ * …and the hour profile must be SHAPED like a profile, not like one incident. A
+ * principal whose entire destructive history landed in one or two buckets tells
+ * us nothing about the other twenty-two, so `off_hours` stays silent until at
+ * least this many distinct hours are populated.
+ */
+export const MIN_HOUR_PROFILE_DISTINCT_HOURS = 3;
 
 /** Hour profile counts are halved when the total reaches this, which keeps the
  *  buckets bounded and quietly recency-weights them. Halving 4096 leaves 2048,
@@ -148,14 +188,20 @@ const HOUR_PROFILE_HALVE_AT = 4096;
  *     always needs at least three.
  * That is the whole defence against a single noisy counter halting an agent, and
  * it is a property of these numbers only — change one and re-check the invariant.
+ *
+ * FROZEN. The table is exported for tests and for the audit trail, and an exported
+ * mutable object is a runtime disable switch: `BEHAVIOR_SIGNAL_WEIGHTS.x = 0`
+ * silently zeroes a detector, and `= NaN` poisons the total so every verdict
+ * scores non-finite. `checkBehaviorWeightInvariants()` is a test hook and cannot
+ * see either at runtime, so the object refuses the write instead.
  */
-export const BEHAVIOR_SIGNAL_WEIGHTS: Record<BehaviorSignalKind, number> = {
+export const BEHAVIOR_SIGNAL_WEIGHTS: Record<BehaviorSignalKind, number> = Object.freeze({
   refusal_burst: 30,
   policy_probing: 30,
   destructive_velocity: 25,
   novel_destructive: 25,
   off_hours: 15,
-};
+});
 
 // ── Inputs ──────────────────────────────────────────────────────────────────
 
@@ -232,10 +278,15 @@ function windowKey(tenantId: string, principalKey: string): string {
  * They are useful in the audit trail, so they are sanitised rather than dropped:
  * anything outside a conservative charset, or over 40 chars, becomes a
  * placeholder. Never echo the raw string into a detail or a log line.
+ *
+ * A truncation is marked. An unmarked 40-char prefix reads to an operator as the
+ * whole action name, and `novel_destructive` quotes this value back as the thing
+ * the principal has never done — naming an action nobody requested.
  */
 function safeAction(action: string): string {
   const trimmed = action.slice(0, 40);
-  return /^[A-Za-z0-9_.:-]+$/.test(trimmed) ? trimmed : "<unprintable-action>";
+  if (!/^[A-Za-z0-9_.:-]+$/.test(trimmed)) return "<unprintable-action>";
+  return trimmed.length < action.length ? `${trimmed}...(truncated)` : trimmed;
 }
 
 /**
@@ -302,9 +353,22 @@ export function recordDecision(entry: BehaviorDecisionInput): boolean {
     log.debug("behaviour entry rejected: missing tenant, principal or action");
     return false;
   }
-  const at = entry.at instanceof Date ? entry.at.getTime() : Date.now();
+  const nowMs = Date.now();
+  const at = entry.at instanceof Date ? entry.at.getTime() : nowMs;
   if (!Number.isFinite(at)) {
     log.debug("behaviour entry rejected: unparseable timestamp");
+    return false;
+  }
+  // A timestamp meaningfully ahead of this node's clock is malformed, not skewed,
+  // and accepting one is not merely useless — the read path skips future-dated
+  // entries, so it could never score — it is DESTRUCTIVE. The prune cutoff below
+  // is derived from this entry's own `at`, so one decision stamped a year out
+  // drops every real entry in the window, erasing a live refusal burst, and
+  // parks `lastAt` far enough ahead that sweepBehaviorWindows() never reclaims
+  // the principal. Detection would go quiet with nothing in the record but a
+  // debug line, which is the failure this module is supposed to make loud.
+  if (at > nowMs + MAX_FUTURE_SKEW_MS) {
+    log.debug("behaviour entry rejected: timestamp is ahead of this node's clock beyond tolerated skew");
     return false;
   }
 
@@ -487,19 +551,35 @@ export function evaluateBehavior(query: BehaviorQuery, now: Date = new Date()): 
     //    here. That is fine for a per-principal profile (it is self-consistent)
     //    and wrong for any human-readable claim about "working hours", so the
     //    detail says UTC. The +/-1h band absorbs ordinary drift.
+    //    The sample floor alone is not a baseline: 50 blocks issued during one
+    //    incident sit in one bucket, and every other hour of the day is then
+    //    "unprecedented" for a principal that has only ever been observed busy.
+    //    That is a fabricated finding on a thin profile — the same defect the
+    //    span gate exists to prevent for destructive_velocity — so the profile
+    //    must also be populated across MIN_HOUR_PROFILE_DISTINCT_HOURS hours.
     if (pendingDestructive && w.hourTotal >= MIN_HOUR_PROFILE_SAMPLES) {
+      let populatedHours = 0;
+      for (let h = 0; h < 24; h++) if (w.hourCounts[h] > 0) populatedHours++;
       const hour = new Date(nowMs).getUTCHours();
       const band = w.hourCounts[(hour + 23) % 24] + w.hourCounts[hour] + w.hourCounts[(hour + 1) % 24];
-      if (band === 0) {
+      if (populatedHours >= MIN_HOUR_PROFILE_DISTINCT_HOURS && band === 0) {
         signals.push(signal(
           "off_hours",
-          `no destructive activity by this principal in the ${hour}:00 UTC +/-1h band across ${w.hourTotal} samples`,
+          `no destructive activity by this principal in the ${hour}:00 UTC +/-1h band across ${w.hourTotal} samples spanning ${populatedHours} distinct hours`,
         ));
       }
     }
 
     let score = 0;
     for (const s of signals) score += s.weight;
+    // A non-finite total is the one arithmetic that the clamp below would launder
+    // into a PASS: Math.round(NaN) is NaN, both clamps propagate it, and NaN >= 50
+    // is false, so an unscored verdict would come back escalate=false — clean.
+    // Any weight that is not a usable number makes the check unevaluable, not nil.
+    if (!Number.isFinite(score)) {
+      log.error(`behaviour score was not finite (${String(score)}) — signal weights are unusable`);
+      return unevaluable();
+    }
     score = Math.max(0, Math.min(100, Math.round(score)));
 
     const verdict: BehaviorVerdict = {
@@ -572,7 +652,12 @@ export function behaviorStats(): BehaviorStats {
 export function checkBehaviorWeightInvariants(): string[] {
   const problems: string[] = [];
   const weights = Object.values(BEHAVIOR_SIGNAL_WEIGHTS).sort((a, b) => b - a);
-  if (weights.some((w) => w <= 0)) problems.push("every signal weight must be positive");
+  // `w <= 0` alone is blind to NaN and to undefined (a missing kind): both compare
+  // false, so the old form passed a table that scores every verdict non-finite.
+  if (weights.length !== Object.keys(BEHAVIOR_SIGNAL_WEIGHTS).length
+      || weights.some((w) => !Number.isFinite(w) || w <= 0)) {
+    problems.push("every signal weight must be a finite positive number");
+  }
   if ((weights[0] ?? 0) >= BEHAVIOR_ESCALATE_SCORE) {
     problems.push(`a single signal (${weights[0]}) reaches BEHAVIOR_ESCALATE_SCORE (${BEHAVIOR_ESCALATE_SCORE})`);
   }

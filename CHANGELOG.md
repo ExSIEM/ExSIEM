@@ -3,6 +3,25 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.816.0] - 2026-08-06
+
+Continuous verification hardening, from a hostile review of the behavioural scorer shipped in 2.815.0. Every item below is a way the detector could be quietly switched off or made to invent a finding.
+
+### Fixed
+
+- **A single future-dated decision emptied a principal's window** (`server/aiAgentBehavior.ts`). The write path derives its prune cutoff from the incoming entry's own timestamp, so one decision stamped a year ahead dropped every real entry for that principal — erasing a live refusal burst — and parked the window far enough forward that the sweeper never reclaimed it. Detection went quiet with nothing in the record but a debug line, which is exactly the failure this module exists to make loud. Timestamps more than `MAX_FUTURE_SKEW_MS` ahead of this node's clock are now refused as malformed rather than recorded; the read path already skipped them, so accepting one was never useful and only ever destructive. Reverting the guard fails two assertions.
+- **A non-finite score came back as "clean"** (`server/aiAgentBehavior.ts`). `Math.round(NaN)` is `NaN`, both clamps propagate it, and `NaN >= BEHAVIOR_ESCALATE_SCORE` is `false` — so an unscored verdict returned `escalate: false`, indistinguishable from a nominal one. That is the one arithmetic the clamp would launder into a pass. A total that is not finite now returns the unevaluable verdict, which escalates.
+- **The exported weight table was a runtime disable switch** (`server/aiAgentBehavior.ts`). `BEHAVIOR_SIGNAL_WEIGHTS` is exported for tests and the audit trail, and it was mutable: `BEHAVIOR_SIGNAL_WEIGHTS.refusal_burst = 0` silently zeroes a detector and `= NaN` poisons every total. `checkBehaviorWeightInvariants()` is a test hook and cannot see either at runtime, so the object is now frozen and refuses the write.
+- **`checkBehaviorWeightInvariants()` was blind to the values that mattered** (`server/aiAgentBehavior.ts`). `w <= 0` compares `false` for both `NaN` and `undefined`, so the check passed a table with a missing signal kind or a poisoned weight — the two states that make every verdict non-finite. It now requires every weight to be a finite positive number and the table to carry every kind.
+- **`off_hours` fabricated findings on a thin profile** (`server/aiAgentBehavior.ts`). The sample floor alone is not a baseline: fifty blocks issued during one incident all land in one or two hour buckets, and every other hour of the day is then "unprecedented" for a principal that has simply never been observed idle. The profile must now be populated across at least `MIN_HOUR_PROFILE_DISTINCT_HOURS` distinct hours — the same shape gate `destructive_velocity` already had via its span requirement — and the detail reports the spread so an operator can judge it.
+- **A truncated action name read as the whole name** (`server/aiAgentBehavior.ts`). `safeAction()` capped names at 40 characters unmarked, and `novel_destructive` quotes that value back as the thing the principal has never done — naming an action nobody requested. Truncation is now marked.
+
+### Changed
+
+- **The memory bound in the header was wrong** (`server/aiAgentBehavior.ts`). It counted entries and hour buckets but omitted each principal's novelty set, which at the current caps is the larger of the two string terms, not a rounding error.
+- **Multi-tenancy is now scoped honestly** (`server/aiAgentBehavior.ts`). Evidence is isolated per tenant and always was. Capacity is not: `MAX_TRACKED_PRINCIPALS` is one global LRU, so a tenant churning through distinct principal keys evicts other tenants' windows and silences their baseline-dependent signals until those rebuild. It cannot fabricate or read another tenant's signal — eviction only removes evidence, so the failure direction is silence — but it is a real cross-tenant detection-availability limit, and it is stated rather than left to be discovered.
+
+
 ## [2.815.0] - 2026-08-06
 
 The agent identity system. Five new modules turn the AI investigator from something this process vouches for into something a verifier can check: four bound identity layers, per-instance Ed25519 keys, short-lived attestation, an operator-writable policy engine, a six-stage verification gateway, and continuous behavioural verification.

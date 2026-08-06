@@ -413,6 +413,29 @@ const identity = (over: Partial<LayeredAgentIdentity> = {}): LayeredAgentIdentit
   ok(w1 + w2 < BEHAVIOR_CONTAIN_SCORE,
     "…and auto-containment at least three");
 
+  // A future-dated decision must be REFUSED, not recorded. The prune cutoff is
+  // derived from the entry's own timestamp, so one decision stamped a year out
+  // drops every real entry in the window — erasing a live refusal burst — and
+  // parks the window far enough ahead that the sweeper never reclaims it.
+  // Detection would go quiet with nothing in the record but a debug line.
+  __resetBehaviorForTests();
+  for (let i = 0; i < REFUSAL_BURST_MIN_DENIALS; i++) {
+    recordDecision({ tenantId: "t1", principalKey: "u-1", action: "isolate_host", decision: "deny", destructive: true, at: new Date(t0.getTime() + i * 1000) });
+  }
+  const farFuture = new Date(t0.getTime() + 365 * 24 * 3600 * 1000);
+  ok(recordDecision({ tenantId: "t1", principalKey: "u-1", action: "isolate_host", decision: "allow", destructive: true, at: farFuture }) === false,
+    "a decision timestamped far ahead of this node's clock is refused, not recorded");
+  ok(evaluateBehavior(Q, new Date(t0.getTime() + 60_000)).signals.some(s => s.kind === "refusal_burst"),
+    "…and the burst already in the window survives it — a bad timestamp cannot erase live evidence");
+
+  // The weights table is exported for tests and the audit trail, which makes an
+  // unfrozen one a runtime disable switch: `= 0` silently zeroes a detector and
+  // `= NaN` poisons every total.
+  const before = BEHAVIOR_SIGNAL_WEIGHTS.refusal_burst;
+  try { (BEHAVIOR_SIGNAL_WEIGHTS as any).refusal_burst = 0; } catch { /* frozen throws in strict mode */ }
+  ok(BEHAVIOR_SIGNAL_WEIGHTS.refusal_burst === before,
+    "the signal weight table is frozen — an exported mutable one is a runtime switch for turning detectors off");
+
   // Bounded: a hostile principal cannot grow the window map without limit.
   __resetBehaviorForTests();
   for (let i = 0; i < MAX_TRACKED_PRINCIPALS + 200; i++) {
