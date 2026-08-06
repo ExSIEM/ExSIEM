@@ -3,6 +3,61 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.819.0] - 2026-08-06
+
+### Fixed — the category's shared words: `threatName`, `DeviceId`, `db_user`, `vendor`
+
+Third batch of the over-broad-gate class. `threatName` accounts for two on its
+own: it is what every anti-malware product calls its verdict.
+
+| Parser | Accepted | Shared with | Consequence |
+| --- | --- | --- | --- |
+| `google-cloud-ids-json` | `threatName` as a *network* signal | Kaspersky, Defender, Trend Micro, every AV | An endpoint detection reported as a network intrusion — a fabricated kill-chain stage |
+| `parseTaniumThreatJson` | `threatName` | Trellix ENS, Avast/AVG | Another vendor's AV verdict reported as a Tanium intel match |
+| `defender` | bare `DeviceId` | every MDM, EDR, device-control product | A CrowdStrike Falcon USB block reported as a Microsoft Defender alert |
+| `parseTenableOTJson` | `ip` + `vendor` | everything | A SentinelOne Ranger record — which names SentinelOne in its own payload |
+| `parseMSDefenderCloudAppsJson` | `alert_id` + `policy_id` | every alerting product | A Claroty industrial-control finding moved into the SaaS governance view |
+| `parseIbmGuardiumExtJson` | `db_user`, `db_name` | every DAM product | A SolarWinds DAM record reported as IBM Guardium |
+| `parseCoralogixJson` | `applicationName` alone | Contrast, AppDynamics, SailPoint, CyberArk EPM | An IAST vulnerability report turned into a log-platform record |
+| `parseVectraB226Json` | `detection_id`, `threat_score` | every detection product | A HarfangLab **endpoint** detection swapped for a **network** one |
+
+Each now requires the vendor's own marker or the shared word alongside a vendor
+context — Cloud IDS's network 5-tuple, Tanium's intel document, Defender's
+tenant/action pair, Tenable's OT/ICS signals, Guardium's S-TAP vocabulary,
+Coralogix's application **and** subsystem pair, Vectra's certainty score.
+
+### Fixed — Tenable.sc was claiming Tenable OT records
+
+Same company, different product, and found by the same run. Tenable.ot plugins
+carry plugin ids, and `parseTenableSCJson` runs first, so a Siemens S7-1500 PLC
+vulnerability was flattened to `TenableSC: plugin=500412 severity=high` — asset,
+device vendor, ICS protocol and Purdue level all dropped. That context is
+precisely what an ICS analyst needs. Tenable.sc now defers when the record
+announces itself as OT.
+
+### Fixed — two more guard-derived corpus fixtures
+
+The coverage ratchet failed mid-fix and led to both.
+
+- `gen-parseTenableOTJson` was `{"vendor":"rapid7","source":"rapid7-insightidr","rapid7":"v1","insightidr":"v1",…}` — **a Rapid7 InsightIDR record**, pinning Tenable OT's claim on a competitor's telemetry as a contract. Now a Siemens S7-1500 PLC finding with an ICS protocol and Purdue level.
+- `gen-parseCoralogixJson` was `{"rule_name":"jdoe","severity":"high","app_name":"jdoe"}`. Now a real Coralogix entry carrying the application/subsystem pair the product is built on.
+
+That is six and seven of these replaced in this audit. The corrective remains
+emission-derived synthesis: a fixture written from the gate can only ever
+certify the gate.
+
+### Changed — coverage ratchet raised to 2412
+
+### Added — behavioural block 3g
+
+`tests/parser-universe.test.ts` block 3g feeds eleven realistic records — a
+Kaspersky detection, a Trellix ENS verdict, an Avast detection, a Matrix42
+Empirum event, a CrowdStrike Device Control USB block, a SentinelOne Ranger
+discovery, a Claroty OT alert, a SolarWinds DAM violation, a Contrast IAST
+finding, a HarfangLab detection and a Tenable OT PLC vulnerability — and asserts
+the wrong parser claims none of them. Reverting any one fix fails the block with
+a named record. Invariant 751 pins all nine gates and both fixtures.
+
 ## [2.818.0] - 2026-08-06
 
 Regression coverage for the two most severe defects the adversarial review of the gateway found. Both fixes shipped in 2.817.0; neither was pinned by a test, so nothing stopped them being undone.
