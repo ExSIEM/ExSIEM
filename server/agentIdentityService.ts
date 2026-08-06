@@ -11,8 +11,16 @@
  *                                       can check but never could have forged.
  *   What is it allowed to do NOW?    → least-privilege capabilities bound into a
  *                                       short-lived attestation, checked per action.
- *   Has its integrity changed?       → policy-hash drift here; behavioural drift
- *                                       in the UEBA agent-divergence detector.
+ *   Has its integrity changed?       → policy-hash drift here. Behavioural drift
+ *                                       is the UEBA agent-divergence detector's
+ *                                       job, and this service FEEDS it: every
+ *                                       verified action is emitted keyed the way
+ *                                       that detector builds its profiles, so an
+ *                                       agent's baseline comes from the gateway
+ *                                       rather than from self-reported client
+ *                                       telemetry. Still a signal, not a proof —
+ *                                       a steered model that still holds its key
+ *                                       signs perfectly valid requests.
  *   Can we revoke it instantly?      → per-instance and per-type revocation that
  *                                       takes effect on the very next verify.
  *
@@ -708,6 +716,9 @@ interface DecisionEvent {
   decision: VerifyOutcome | "register" | "revoke" | "override";
   instanceId: string;
   agentType?: string | null;
+  /** The human this record is about: the agent's owner for a verify, the person
+   *  who acted for a revoke or an override. Written to the `user` column, which
+   *  is what attributes an alert to someone answerable. */
   principal?: string | null;
   action: string;
   reason: string;
@@ -715,17 +726,42 @@ interface DecisionEvent {
 }
 
 /**
- * Emit an AIS decision as an ai-platform log event. Shaped like the other AI
- * events so the detection rules and the behavioural detector cover identity
- * decisions with no extra wiring. Never throws — an audit failure must not turn
- * a fail-closed deny into a crash.
+ * Emit an AIS decision as an ai-platform log event. Never throws — an audit
+ * failure must not turn a fail-closed deny into a crash.
+ *
+ * TWO IDENTIFIERS, AND WHY THEY ARE NOT THE SAME ONE. The AI/MCP records this
+ * sits alongside use `principal=` for the AGENT (parseMCPJson fills it from
+ * clientInfo.name), and the UEBA agent-divergence detector builds its per-agent
+ * behavioural profile by reading exactly that field. Emitting the human owner as
+ * `principal=` — the obvious first thing to do — quietly filed every identity
+ * decision under the OWNER's profile instead: it inflated that profile's
+ * historical-event count without contributing a single tool observation, which
+ * pushes the detector's 50-event confidence gate in the wrong direction, and it
+ * meant AIS-verified agents were never actually covered by the behavioural
+ * detector this module's header points at.
+ *
+ * So `principal=` is the agent type, matching the convention the profile builder
+ * already reads, and the human rides in `owner=` and in the `user` column where
+ * alert attribution and the threshold rules' groupBy look for them.
+ *
+ * `tool=` on a verify is the other half of that fix. The gateway sees every
+ * action an agent attempts, which is precisely the stream the divergence
+ * detector wants — and it is better telemetry than the MCP path, because it is
+ * cryptographically authenticated rather than self-reported by the client.
  */
 function emitDecision(e: DecisionEvent): void {
   try {
+    const agentKey = e.agentType ?? "unknown-agent";
+    const isAction = e.decision === "allow" || e.decision === "deny" || e.decision === "escalate";
     const message =
-      `[AIS] decision=${e.decision} instance=${e.instanceId} agentType=${e.agentType ?? "?"}` +
+      `[AIS] decision=${e.decision} instance=${e.instanceId} agentType=${agentKey}` +
       ` action=${e.action}` +
-      (e.principal ? ` principal=${e.principal}` : "") +
+      // Profile key — the AGENT, matching parseMCPJson's spelling.
+      ` principal=${agentKey}` +
+      // Behavioural observation: what the agent reached for.
+      (isAction ? ` tool=${e.action}` : "") +
+      // The answerable human.
+      (e.principal ? ` owner=${e.principal}` : "") +
       ` reason="${String(e.reason).slice(0, 300)}"`;
     batchLogWriter.enqueueMany([{
       tenantId: e.tenantId,

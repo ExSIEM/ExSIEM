@@ -89,6 +89,7 @@ const BreachCalculator    = lazyWithReload(() => import("@/pages/breach-calculat
 const SOCMetrics          = lazyWithReload(() => import("@/pages/soc-metrics"));
 const CommunityIntel      = lazyWithReload(() => import("@/pages/community-intel"));
 const MitreCoverage       = lazyWithReload(() => import("@/pages/mitre-coverage"));
+const AgentIdentity       = lazyWithReload(() => import("@/pages/agent-identity"));
 const ExecutiveDashboard  = lazyWithReload(() => import("@/pages/executive-dashboard"));
 const SupplyChain         = lazyWithReload(() => import("@/pages/supply-chain"));
 const ZeroTrust           = lazyWithReload(() => import("@/pages/zero-trust"));
@@ -264,6 +265,7 @@ function Router() {
       <Route path="/soc-metrics" component={SOCMetrics} />
       <Route path="/community-intel" component={CommunityIntel} />
       <Route path="/mitre-coverage" component={MitreCoverage} />
+      <Route path="/agent-identity" component={AgentIdentity} />
       <Route path="/executive-dashboard" component={ExecutiveDashboard} />
       <Route path="/supply-chain" component={SupplyChain} />
       <Route path="/zero-trust" component={ZeroTrust} />

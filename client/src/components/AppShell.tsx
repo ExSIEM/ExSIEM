@@ -105,6 +105,7 @@ const NAV_SECTIONS: NavSection[] = [
       { icon: UserSearch, label: "Entity Profiling",        href: "/entity-profiling" },
       { icon: Calculator, label: "Breach Calculator",       href: "/breach-calculator" },
       { icon: Bot,        label: "Autonomous Investigator", href: "/offenses" },
+      { icon: Fingerprint, label: "Agent Identity",         href: "/agent-identity", minRole: "analyst" as const },
     ],
   },
   {

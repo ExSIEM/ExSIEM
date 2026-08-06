@@ -5845,6 +5845,50 @@ CPU/RAM/disk usage, and bulk revoke.
 
 ---
 
+## AI Security — monitoring the systems that are becoming the attackers
+
+Classic SIEM content assumes the actor is a human or a service account running
+fixed code. An AI agent is neither: its behaviour is decided at runtime by text
+it was given, which makes the *instructions* an attack surface and the *tool
+calls* the blast radius. An agent under someone else's influence emits a
+perfectly ordinary authentication record, an ordinary API call, an ordinary
+model invocation — and then reaches for a tool it has never touched. None of the
+1,800 classic rules look at that.
+
+ExSIEM covers three layers of this, and each one is a different question:
+
+**1. The AI control plane — who is calling which model, and what did the
+guardrails say.** Parsers normalise Bedrock, Azure OpenAI, Vertex, OpenAI,
+Anthropic and raw MCP JSON-RPC into the same `ai_*` fields, so a provider added
+to the parser layer next year is covered by the existing rules on the day it
+lands. 31 detection rules mapped to **MITRE ATLAS** (the ATT&CK counterpart for
+AI systems) and the **OWASP LLM Top 10**.
+
+**2. Conversation content — what people are actually putting into AI.** Pull
+Claude Enterprise activity and chat content through the Compliance API and scan
+it for credentials, validated card numbers and SSNs, and bulk internal
+addressing. Findings are written; the conversation text never is. A SIEM must
+not become a second copy of the company's AI corpus.
+
+**3. Agent identity — proving which agent is acting, and stopping it.** The
+[Agent Identity Service](docs/AGENT_IDENTITY_SERVICE.md) gives every agent
+instance an Ed25519 key pair it generates at spawn, registering only the public
+half — so a verified request signature proves possession of a key ExSIEM has
+never held. Per-action verification against a short-lived, capability-bound
+attestation returns allow / deny / **escalate**, and one call revokes an instance
+or an entire agent type with effect on the very next request. Agents verify each
+other with a challenge before accepting instructions, because agent-to-agent
+messaging is the channel a compromised agent uses to reach its peers.
+
+Every identity decision is a log event, so the identity layer is itself a
+detection surface: a revoked agent that keeps trying, a signature that does not
+verify, a replayed request, an attestation that no longer matches its grant.
+
+What this does **not** claim: it cannot attest an agent's runtime. An attacker
+who already controls the agent's host can steal the key and sign valid requests.
+What you get is attribution and instant containment, not proof that the runtime
+is honest — and the docs say so in the same words.
+
 ## What Makes ExSIEM Different
 
 - **100% Free** — no license fees, no EPS caps, no feature gates

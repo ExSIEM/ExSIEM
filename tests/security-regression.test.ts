@@ -13024,6 +13024,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // an enforcement point nobody can investigate.
   ok(/category:\s*["']ai-platform["']/.test(aisCode),
     "AIS: allow/deny/escalate decisions are emitted as ai-platform events the AI rules read");
+
+  // The behavioural handshake. The UEBA profile builder keys agents on
+  // `principal=` (parseMCPJson fills it from clientInfo.name). Emitting the
+  // human owner there files every identity decision under the OWNER's profile:
+  // it inflates that profile's event count with no tool observations, pushing
+  // the 50-event confidence gate the wrong way, and leaves AIS agents outside
+  // the detector this module points at.
+  ok(/principal=\$\{agentKey\}/.test(aisCode),
+    "AIS: principal= carries the AGENT, matching the field the UEBA profile builder reads");
+  ok(/owner=\$\{e\.principal\}/.test(aisCode) && /user:\s*e\.principal/.test(aisCode),
+    "…and the answerable human rides in owner= and the user column, so attribution and groupBy still work");
+  ok(/tool=\$\{e\.action\}/.test(aisCode),
+    "…and a verified action is emitted as a tool observation the divergence detector can baseline");
   ok(/never throws|must not turn/i.test(ais),
     "…and an audit failure never converts a fail-closed deny into a crash");
 

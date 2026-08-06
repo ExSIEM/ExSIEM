@@ -31,7 +31,8 @@
  */
 
 import { createRequire } from "module";
-import { generateKeyPairSync, createHash, sign as edSign, randomUUID } from "crypto";
+import { readFileSync } from "fs";
+import { generateKeyPairSync, createHash, sign as edSign } from "crypto";
 import { eq } from "drizzle-orm";
 
 const require_ = createRequire(import.meta.url);
@@ -512,6 +513,40 @@ async function main(): Promise<void> {
   // cannot tell impersonation from clock drift.
   ok(emitted.some((m) => /reason="request timestamp is \d+s from server time/.test(m)),
     "a clock-skew denial is worded distinctly from a signature failure");
+
+  // ── The behavioural-detector handshake ────────────────────────────────────
+  // The module's header claims AIS-verified agents are covered by the UEBA
+  // agent-divergence detector. That is only true if these events are keyed the
+  // way that detector builds profiles — it reads `principal=` as the AGENT
+  // (parseMCPJson fills it from clientInfo.name) and `tool=` as the observation.
+  // Asserted against the detector's OWN extractors rather than by eyeballing the
+  // format, so a change on either side fails here instead of silently filing
+  // every agent's history under the wrong profile.
+  {
+    const ueba = readFileSync(new URL("../server/uebaEngine.ts", import.meta.url), "utf8");
+    const idRe = /function _agentIdOf[\s\S]*?exec\(l\.message[^)]*\)/.exec(ueba)?.[0] ?? "";
+    ok(/principal=/.test(idRe),
+      "the UEBA profile builder still keys agents on principal= (the assumption below)");
+
+    const verifyEvents = emitted.filter((m) => /decision=(?:allow|deny|escalate)/.test(m));
+    // Assert the real property — principal IS the agent type and is NOT the
+    // owner — rather than a proxy for it. ("contains no @" was the first
+    // attempt and is wrong: an agent type legitimately carries a version
+    // suffix like `poisoned-type@v1`.)
+    const field = (m: string, k: string) => new RegExp(`\\b${k}=([^\\s]+)`).exec(m)?.[1] ?? "";
+    const misfiled = verifyEvents.filter((m) => {
+      const principal = field(m, "principal");
+      return principal === "" || principal !== field(m, "agentType") || principal === field(m, "owner");
+    });
+    ok(verifyEvents.length > 0 && misfiled.length === 0,
+      `AIS: principal= carries the AGENT, not the human — otherwise every identity decision lands on the OWNER's behavioural profile (${misfiled.length} misfiled)`);
+    ok(verifyEvents.every((m) => /\btool=/.test(m)),
+      "…and every verified action is emitted as a tool observation the divergence detector can baseline");
+    ok(emitted.some((m) => /\bowner=[^\s]+@/.test(m)),
+      "…while the answerable human rides in owner=, so attribution is not lost");
+    ok(cap.entries.some((e) => typeof e.user === "string" && e.user.includes("@")),
+      "…and the user column still holds the human, which is what groupBy and alert attribution read");
+  }
 
   // ── Cleanup ──────────────────────────────────────────────────────────────
   await db.delete(agentIdentities).where(eq(agentIdentities.tenantId, TENANT));
