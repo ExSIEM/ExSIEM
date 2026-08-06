@@ -13274,6 +13274,48 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "corpus: the Coralogix fixture now carries the application/subsystem pair Coralogix is built on");
 }
 
+
+// ── 752. `action` is the VERDICT field, and a denial must look like one ─────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // The schema says so in its own words: the CSV synonym map reads
+  // `outcome: "action"`, normalizeAction's vocabulary is allow/block/detect/
+  // quarantine/fail/challenge, and 225 rule predicates key on it. Four of the
+  // most security-critical sources there are were putting the OPERATION there,
+  // so a denied call was byte-identical to a successful one on the only field
+  // a rule can ask "was this allowed?".
+  ok(/action` is this schema's VERDICT field/.test(raw)
+     && /AccessDenied\|Unauthorized\|Forbidden\|NotAuthorized/.test(lp),
+    "cloudtrail: an AccessDenied on sts:AssumeRole no longer reads like a successful role assumption");
+  ok(/refusal in `error`/.test(raw)
+     && /permission denied\|forbidden\|unauthorized/.test(lp),
+    "vault: a denied read of a prod secret path is distinguishable from one that succeeded");
+  ok(/A 403 Forbidden on `create pods`/.test(raw)
+     && /Number\(code\) === 401 \|\| Number\(code\) === 403 \? "block" : "fail"/.test(lp),
+    "kube-audit: a 403 on pod creation reports a verdict, not the verb");
+  ok(/Okta states the verdict in `outcome\.result`/.test(raw)
+     && /\^\(FAILURE\|DENY\|SKIPPED\)\$/.test(lp),
+    "okta: a failed login no longer reports the same action string as a successful one");
+  // The legitimate half of the old contract: the operation is not lost.
+  ok((lp.match(/fields: \{ operation:/g) ?? []).length >= 3,
+    "…and each keeps the operation queryable in fields.operation rather than dropping it");
+  ok(/outcome: obj\.errorCode \? "failure" : "success"/.test(lp),
+    "…with fields.outcome recording the verdict independently of `action`");
+
+  // Pre-populating `fields` was all-or-nothing.
+  ok(/may OVERRIDE the extractor, not that it opts/.test(raw)
+     && /result\.fields = result\.fields \? \{ \.\.\.extracted, \.\.\.result\.fields \} : extracted/.test(lp),
+    "detection fields: a parser that sets two keys no longer forfeits the extractor's other ten");
+  ok(!/if \(result\.fields == null\)/.test(lp),
+    "…the opt-out guard is gone, not merely commented");
+
+  // The completeness suite had encoded the old semantics as a contract.
+  const pc = read("tests/parser-completeness.test.ts");
+  ok(/action: "block",/.test(pc) && /messageHas: \["AttachUserPolicy"\]/.test(pc),
+    "parser-completeness: the CloudTrail case asserts the denial AND that the API name survives");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -3302,7 +3302,21 @@ function parseCloudTrail(obj: any): NormalizedLog | null {
     // The AWS API operation is the canonical detection pivot — ConsoleLogin,
     // AssumeRole, AttachUserPolicy, etc. — so detection rules can match on
     // action=ConsoleLogin instead of a substring scan over message.
-    action: obj.eventName,
+    // `action` is this schema's VERDICT field — the CSV synonym map spells it
+    // out (`outcome: "action"`) and 225 rule predicates read it that way. Putting
+    // the API name here made a DENIED call byte-identical to a successful one on
+    // the only field a rule can ask "was this allowed?", and CloudTrail's denial
+    // is not recoverable from `fields.outcome` either: it lives in `errorCode`,
+    // which the generic extractor never looks at. An AccessDenied on
+    // sts:AssumeRole is one of the highest-signal events AWS emits — it is a
+    // privilege-escalation attempt — and it was indistinguishable from a routine
+    // role assumption. Report the verdict on failure; keep the API name on
+    // success, where the operation-name rules expect it. Either way the API name
+    // stays in `message` and in `fields.operation`.
+    action: obj.errorCode
+      ? (/AccessDenied|Unauthorized|Forbidden|NotAuthorized/i.test(String(obj.errorCode)) ? "block" : "fail")
+      : obj.eventName,
+    fields: { operation: String(obj.eventName ?? ""), outcome: obj.errorCode ? "failure" : "success" },
     // CloudTrail's recipientAccountId is the target AWS account; promote it
     // to hostname so cross-account abuse is visible in the standard field.
     hostname: obj.recipientAccountId,
@@ -4488,7 +4502,17 @@ function parseOkta(obj: any): NormalizedLog | null {
     // Okta eventType is the canonical action — user.session.start /
     // user.account.lock / policy.evaluate_sign_on / etc. — detection rules
     // pivot on it directly.
-    action: obj.eventType,
+    // Okta states the verdict in `outcome.result` (SUCCESS | FAILURE | DENY |
+    // CHALLENGE). It was being dropped in favour of the event type, so a failed
+    // login reported `action: "user.session.start"` — the same string a
+    // successful one reports.
+    action: /^(FAILURE|DENY|SKIPPED)$/i.test(String(obj.outcome?.result ?? ""))
+      ? (/^DENY$/i.test(String(obj.outcome?.result)) ? "block" : "fail")
+      : /^CHALLENGE$/i.test(String(obj.outcome?.result ?? "")) ? "challenge"
+      : obj.eventType,
+    fields: { operation: String(obj.eventType ?? ""),
+              outcome: /^SUCCESS$/i.test(String(obj.outcome?.result ?? "")) ? "success"
+                     : obj.outcome?.result ? "failure" : "success" },
     application: targetApp,
     rawLine: JSON.stringify(obj), parserUsed: "okta",
   };
@@ -9841,7 +9865,13 @@ function parseVaultAudit(obj: any): NormalizedLog | null {
     category: "iam",
     message: `Vault ${obj.type}: ${obj.request.operation} ${obj.request?.path || ""}`,
     sourceIp: safeIp(obj.request?.remote_address),
-    action: obj.request?.operation,
+    // Same defect: a Vault read of secret/data/prod/db that was DENIED reported
+    // `action: "read"`, exactly like the one that succeeded. Vault states the
+    // refusal in `error`, which no generic extractor reads.
+    action: obj.error
+      ? (/permission denied|forbidden|unauthorized/i.test(String(obj.error)) ? "block" : "fail")
+      : obj.request?.operation,
+    fields: { operation: String(obj.request?.operation ?? ""), outcome: obj.error ? "failure" : "success" },
     // `display_name` is the AUTH METHOD for token auth — literally the string
     // "token" — not an identity, so every token-authenticated Vault operation
     // collapsed onto one synthetic principal in UEBA and entity search. Prefer a
@@ -38935,7 +38965,14 @@ function parseKubeAuditJson(obj: any): NormalizedLog | null {
     message: `K8s Audit ${verb} ${resource}/${name} ns=${namespace} user=${user} src=${srcIp} code=${code}`,
     user: safeUser(user),
     sourceIp: safeIp(String(srcIp)),
-    action: verb,
+    // A 403 Forbidden on `create pods` in a production namespace is a
+    // privilege-escalation attempt; with `action: verb` it read as "create",
+    // identical to the request that succeeded. The apiserver states the refusal
+    // in `responseStatus.code`, which no generic extractor reads.
+    action: Number(code) >= 400
+      ? (Number(code) === 401 || Number(code) === 403 ? "block" : "fail")
+      : verb,
+    fields: { operation: String(verb ?? ""), outcome: Number(code) >= 400 ? "failure" : "success" },
     rawLine: JSON.stringify(obj),
     parserUsed: "parseKubeAuditJson",
   };
@@ -104758,10 +104795,17 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
   // uniform `fields` map (eventId, processName, commandLine, parentProcess,
   // httpStatus, httpMethod, requestUrl, userAgent, fileName, filePath,
   // targetUser, mitreTechniqueId, outcome) without per-parser plumbing.
-  // Skipped if the parser already populated `fields`.
-  if (result.fields == null) {
-    const fields = _extractDetectionFields(result.rawLine ?? line, result.message ?? "");
-    if (fields) result.fields = fields;
+  // The contract is that a parser may OVERRIDE the extractor, not that it opts
+  // out of it. `result.fields == null` made pre-population all-or-nothing: the
+  // twelve parsers that set two or three fields of their own silently gave up
+  // the other ten — eventId, processName, commandLine, parentProcess,
+  // userAgent, targetUser, mitreTechniqueId, outcome — so populating
+  // `httpMethod` cost a parser its Sysmon process lineage. Merge instead, with
+  // the parser winning per key, which is what "may pre-populate to override"
+  // actually says.
+  {
+    const extracted = _extractDetectionFields(result.rawLine ?? line, result.message ?? "");
+    if (extracted) result.fields = result.fields ? { ...extracted, ...result.fields } : extracted;
   }
   return result;
 }

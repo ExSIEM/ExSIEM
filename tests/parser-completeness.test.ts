@@ -294,7 +294,13 @@ async function main(): Promise<void> {
       parserUsed: "cloudtrail",
       sourceIp: "203.0.113.42",
       user: /evil/,
-      action: "AttachUserPolicy",
+      // `action` is the VERDICT field. This case is an AccessDenied, so it must
+      // report the denial — reporting "AttachUserPolicy" made a blocked
+      // privilege escalation byte-identical to a successful one on the field
+      // 225 rule predicates read. The API name is not lost: it stays in
+      // `message` and in `fields.operation`.
+      action: "block",
+      messageHas: ["AttachUserPolicy"],
       hostname: "123456789012",
       level: /warn|error/,
     }, parseLogLine);
@@ -347,7 +353,9 @@ async function main(): Promise<void> {
       parserUsed: "okta",
       user: "alice@corp.com",
       sourceIp: "203.0.113.21",
-      action: /user\.session/,
+      // Okta states the verdict in outcome.result; this case is a FAILURE.
+      action: "fail",
+      messageHas: ["user.session"],
       application: /Salesforce/,
       level: "warn",
     }, parseLogLine);
