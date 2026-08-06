@@ -18,6 +18,7 @@ import {
   getRunningInvestigations,
   investigationInFlight,
 } from "./autonomousInvestigator";
+import { autoInvestigationStats, autoInvestigateScope, maxPerHour } from "./autoInvestigationTrigger";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("investigator-routes");
@@ -113,6 +114,38 @@ export function registerInvestigatorRoutes(
     } catch (err: any) {
       log.error(`GET /api/investigate/running failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Failed to list running investigations" });
+    }
+  });
+
+  // GET /api/investigate/auto-status — what the automatic trigger is doing.
+  //
+  // This endpoint is the reason the counters exist. Auto-investigation declines
+  // to run for several legitimate reasons — over budget, rate cap reached, no
+  // model assigned, already investigated — and every one of them looks
+  // identical from the console: an offense with no report attached. Without a
+  // readable breakdown an operator cannot tell "the cap did its job during a
+  // burst" from "the investigator is broken", and a silent cap reads as
+  // "nothing needed doing".
+  app.get("/api/investigate/auto-status", apiLimiter, isAuthenticated, enforceTenantIsolation, async (_req: any, res) => {
+    try {
+      const s = autoInvestigationStats();
+      res.json({
+        scope: autoInvestigateScope(),
+        maxPerHour: maxPerHour(),
+        ...s,
+        // Counters are PER WORKER, and saying so matters: in a cluster these are
+        // this process's share, not the deployment total. Presenting a fraction
+        // as a total is the kind of quiet misreport this platform keeps removing.
+        scopeNote: "counters are per worker process, not cluster-wide totals",
+        configuredBy: {
+          scope: "AI_AUTO_INVESTIGATE (off | ai-platform | all)",
+          minSeverity: "AI_AUTO_INVESTIGATE_MIN_SEVERITY",
+          rateCap: "AI_AUTO_INVESTIGATE_MAX_PER_HOUR",
+        },
+      });
+    } catch (err: any) {
+      log.error(`GET /api/investigate/auto-status failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ error: "Failed to read auto-investigation status" });
     }
   });
 }

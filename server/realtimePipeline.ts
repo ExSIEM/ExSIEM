@@ -41,6 +41,7 @@ import { createChildLogger } from "./logger";
 import { ClusterRateLimiter } from "./clusterRateLimiter";
 import { getSuppressionRules, shouldSuppress, recordSuppressionHit } from "./suppressionEngine";
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
+import { enqueueAutoInvestigation } from "./autoInvestigationTrigger";
 import { recordOffenseLogMappings, drainPendingOffenseMappings } from "./offenseEvidence";
 import { sendNotificationToAllIntegrations, sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification, sendTwilioNotification } from "./integrationService";
 import { safeFetchJson } from "./lib/ssrfGuard";
@@ -2763,6 +2764,15 @@ export async function createOffenseFromAlert(alert: any, tenantId: string, log: 
     if (offense.severity === "critical" || offense.severity === "high") {
       enqueueNarrativeGeneration(offense.id, tenantId);
     }
+
+    // Auto-investigate AI control-plane offenses. Gated inside the trigger
+    // module (scope, severity, per-tenant rate cap, budget, dedup) so the hot
+    // path pays only a synchronous eligibility check, and never throws — an
+    // investigation that cannot run must not cost log ingestion. `log.category`
+    // is the trigger telemetry's own category, the same field the AI detection
+    // content keys on, so a provider added to the parser layer is in scope with
+    // no edit here.
+    enqueueAutoInvestigation(offense.id, tenantId, String(offense.severity), log.category);
   } catch (err: any) {
     plog.error(` createOffenseFromAlert error: ${err?.message ?? String(err)}${(err as any)?.cause?.message ? ` | cause: ${(err as any).cause.message}` : ''}`, { stack: err?.stack });
   } finally {

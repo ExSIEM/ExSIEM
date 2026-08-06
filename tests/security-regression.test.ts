@@ -13076,6 +13076,59 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the SDK says plainly that this is not protection against an attacker already in the process");
 }
 
+// ── 727. Automatic AI spending is bounded, and its refusals are countable ───
+{
+  // Auto-investigation is the one path where ExSIEM spends LLM tokens with no
+  // human in the loop. Two things must hold or it becomes a liability during
+  // exactly the incident it exists for.
+  const trig = read("server/autoInvestigationTrigger.ts");
+  const trigCode = stripComments(trig);
+  const pipeline = stripComments(read("server/realtimePipeline.ts"));
+
+  // THE ORDERING THAT MATTERS. The model must never be what decides something
+  // is worth investigating: the telemetry it reads is attacker-influenced text
+  // (prompts, tool arguments), so a model choosing its own targets would be the
+  // prompt-injection surface the AI rules exist to catch. A rule or a
+  // cryptographic fact decides; the model only explains.
+  ok(/never makes one|explains a finding/i.test(trig),
+    "auto-investigation states that the model explains a finding and never makes one");
+  ok(!/aiModelProvider|claudeService/.test(stripComments(read("server/realtimePipeline.ts"))),
+    "…and no model runs on the ingest path itself");
+
+  // A burst must be bounded WITHOUT relying on the database. A compromised agent
+  // type can raise hundreds of criticals in a minute, each carrying a multi-call
+  // pipeline; unbounded, one incident drains the month's tokens in its opening
+  // minutes and leaves no AI for the incident that needed it.
+  ok(/MAX_QUEUE/.test(trigCode) && /maxPerHour/.test(trigCode),
+    "auto-investigation bounds a burst by both a queue cap and a per-tenant hourly rate cap");
+  ok(/withinRateLimit/.test(trigCode),
+    "…the rate cap is enforced in code, not merely configured");
+  // The budget check inherits isOverBudget's fail-open behaviour, so it cannot
+  // be the guarantee. Saying so is the difference between a bound and a hope.
+  ok(/swallows its own database errors|best-effort/i.test(trig),
+    "…and the budget check's fail-open limit is stated rather than assumed away");
+
+  // Every refusal renders identically in the console — an offense with no report
+  // — so they must be separately countable or a working cap is indistinguishable
+  // from a broken investigator.
+  for (const counter of ["skippedRateLimited", "skippedOverBudget", "skippedNoModel", "droppedQueueFull"]) {
+    ok(new RegExp(counter).test(trigCode), `auto-investigation counts "${counter}" distinctly`);
+  }
+  ok(/autoInvestigationStats/.test(stripComments(read("server/investigatorRoutes.ts"))),
+    "…and the counters are actually READ by a route — an unread counter is not observability");
+  ok(/per worker/i.test(read("server/investigatorRoutes.ts")),
+    "…which says the counters are per-worker, not cluster totals");
+
+  // It runs inside createOffenseFromAlert. An exception there costs INGESTION,
+  // not just an investigation.
+  ok(/never throws|NEVER throws/.test(trig),
+    "auto-investigation promises not to throw on the ingest path");
+  ok(/enqueueAutoInvestigation\(/.test(pipeline),
+    "…and the pipeline calls it at offense creation");
+  ok(/AI_AUTO_INVESTIGATE/.test(trigCode),
+    "…with an operator kill switch");
+}
+
 // ── 726. A ReDoS gate must measure what it claims to measure ────────────────
 {
   // `?` is overloaded: a quantifier in `a?`, but also the second character of
