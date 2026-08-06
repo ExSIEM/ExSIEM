@@ -517,7 +517,7 @@ const RESERVED_HONEYPOT_ROOTS = new Set([
 // (tests/deception-spa-reserved-roots.test.ts): a new SPA route not listed here
 // fails the build. The built-in decoy paths are verified disjoint from this set.
 const SPA_CLIENT_ROOTS = new Set([
-  "agent-detection-rules", "agent-groups", "agents", "ai-analyst", "ai-harness", "ai-models",
+  "agent-detection-rules", "agent-groups", "agent-identity", "agents", "ai-analyst", "ai-harness", "ai-models",
   "ai-task-assignments", "api-documentation", "api-keys", "artifacts", "assets", "attack-chains",
   "attack-path", "backup-dashboard", "billing", "branding", "breach-calculator", "cases",
   "cluster-management", "community-intel", "compliance", "correlation-rules", "custom-dashboards", "dark-web-monitoring",

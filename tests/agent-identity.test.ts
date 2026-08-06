@@ -75,7 +75,9 @@ async function main(): Promise<void> {
   const { db } = await import("../server/db");
   const { batchLogWriter } = await import("../server/batchLogWriter");
   const { agentIdentities, agentTypeRevocations, tenants } = await import("@shared/schema");
-  const { ALL_AI_SECURITY_RULES } = await import("../server/aiSecurityRules");
+  const { ALL_AI_SECURITY_RULES, seedAiSecurityRules } = await import("../server/aiSecurityRules");
+  const { ensureRulesLoaded, _fullScanMatchIds, _compiledRulesSnapshot } = await import("../server/realtimePipeline");
+  const { correlationRules } = await import("@shared/schema");
   // The agent-side SDK is CommonJS (it ships to endpoints), so it is required,
   // not imported — matching tests/agent-usbmon.test.ts.
   const sdk = require_("../agent/exsiem-agentid.js");
@@ -474,10 +476,39 @@ async function main(): Promise<void> {
   const identityRules = ALL_AI_SECURITY_RULES.filter((r) => r.ruleLogic.type === "ai_agent_identity");
   ok(identityRules.length >= 8, `the agent-identity rule pack ships (${identityRules.length} rules)`);
 
-  /** Does this rule's ANDed message conditions all match some emitted event? */
+  // Matching runs through the REAL correlation engine, not a regex
+  // reimplementation. That distinction is the whole value of this section: a
+  // hand-rolled `new RegExp(cond.value)` agrees with itself no matter what the
+  // engine does with the same string — operator handling, the `(?i)` prefix
+  // convention, the ReDoS gate that can reject a pattern outright — so it would
+  // happily report coverage for a rule the engine never compiles.
+  await seedAiSecurityRules(TENANT);
+  await ensureRulesLoaded();
+  const compiled = _compiledRulesSnapshot() as any[];
+  const idsByName = new Map<string, string>(
+    compiled.filter((r) => r.tenantId === TENANT || !r.tenantId).map((r) => [r.name, r.id]),
+  );
+
+  /** Rule ids the engine fires for one emitted audit message. */
+  const engineMatches = (message: string): Set<string> =>
+    _fullScanMatchIds({
+      tenantId: TENANT, source: "agent-identity-service", level: "warn",
+      category: "ai-platform", message, rawPayload: {}, timestamp: new Date(),
+    } as any) as Set<string>;
+
+  const firedIds = new Set<string>();
+  for (const m of emitted) for (const id of engineMatches(m)) firedIds.add(id);
+
+  // Named separately so a compile failure reports itself as one. Without this,
+  // an empty snapshot would surface as "every rule fails to match", which sends
+  // the reader hunting through regexes for a problem that is actually seeding.
+  const compiledIdentityRules = identityRules.filter((r) => idsByName.has(r.name));
+  ok(compiledIdentityRules.length === identityRules.length,
+    `all ${identityRules.length} identity rules seeded and COMPILED into the engine (${compiledIdentityRules.length} did)`);
+
   const rulesFiring = (rule: any): boolean => {
-    const msgConds = rule.conditions.filter((c: any) => c.field === "message");
-    return emitted.some((m) => msgConds.every((c: any) => new RegExp(c.value.replace(/^\(\?i\)/, ""), "i").test(m)));
+    const id = idsByName.get(rule.name);
+    return Boolean(id) && firedIds.has(id!);
   };
 
   // These are the events this test genuinely produced above. A rule listed here
@@ -502,9 +533,11 @@ async function main(): Promise<void> {
   // an ordinary allow. A pack where every rule matches everything is not
   // detection, it is an alarm attached to a light switch.
   const allowOnly = emitted.filter((m) => /decision=allow/.test(m));
+  const allowFiredIds = new Set<string>();
+  for (const m of allowOnly) for (const id of engineMatches(m)) allowFiredIds.add(id);
   const firesOnAllow = identityRules.filter((r) => {
-    const msgConds = r.conditions.filter((c: any) => c.field === "message");
-    return allowOnly.some((m) => msgConds.every((c: any) => new RegExp(c.value.replace(/^\(\?i\)/, ""), "i").test(m)));
+    const id = idsByName.get(r.name);
+    return Boolean(id) && allowFiredIds.has(id!);
   });
   ok(firesOnAllow.length === 0,
     `no identity rule fires on a successful allow (${firesOnAllow.map((r) => r.name).join(", ") || "none"})`);
@@ -551,6 +584,7 @@ async function main(): Promise<void> {
   // ── Cleanup ──────────────────────────────────────────────────────────────
   await db.delete(agentIdentities).where(eq(agentIdentities.tenantId, TENANT));
   await db.delete(agentTypeRevocations).where(eq(agentTypeRevocations.tenantId, TENANT));
+  await db.delete(correlationRules).where(eq(correlationRules.tenantId, TENANT));
 
   console.log("\n═══════════════════════════════════════════════════");
   console.log(`  Agent Identity Service: ${passed} passed, ${failed} failed`);
