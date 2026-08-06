@@ -3,6 +3,66 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.831.0] - 2026-08-06
+
+### Fixed — six Azure rules keyed `source` on a Log Analytics table name
+
+`evaluateCondition` resolves a rule condition as `log[field]`, with no fallback
+to `message` — a fallback the code comments record as deliberately removed. So a
+`source` predicate naming something no parser writes is dead, however good the
+rest of the rule is.
+
+Six Azure cloud rules required `source` to contain `AzureActiveDirectory` or
+`AzureActivity`. Those are **Log Analytics table names**, not parser output:
+
+| | emits `source` |
+| --- | --- |
+| `parseAzureAD` | `azure-ad` |
+| `parseAzureLog` | `azure` |
+
+All six already ship **disabled**, each with an honest recorded reason, so
+nothing was failing silently in production. The problem is that every recorded
+reason is about the rule's **message** condition — a nested property the compact
+message drops, or an `operationName` Azure does not emit — and none mentions the
+source predicate.
+
+That makes the recorded reason incomplete in a way that sets a trap. Those notes
+invite exactly one follow-up: enrich the message, re-enable the rule. Doing so
+would have produced a rule that still silently fired for nothing. All six now key
+on what the Azure parsers emit, and carry a note saying why they changed.
+
+### Two negative results, recorded rather than dropped
+
+Both cost real time. Writing them down is what stops them being re-run.
+
+**A static `source` scan reported 46 dead rules; 40 were false positives.**
+`parseCloudTrail` and `parseGCPAuditLog` set `source` from the record's own
+`eventSource` / `serviceName` — one of 3,649 dynamic assignments a static scan
+cannot enumerate. Checked empirically instead: an AWS IAM record emits
+`iam.amazonaws.com`, an STS record `sts.amazonaws.com`, a GCP record
+`cloudresourcemanager.googleapis.com`. The rules match all of them. Only Azure
+was genuinely wrong.
+
+**A scan for `message` regexes naming tokens absent from the parser file
+returned 1,762 hits and is worthless.** Those tokens are process and malware
+names — `vssadmin.exe`, `HermeticWiper`, `PowerSploit`, `NtCreateThreadEx` —
+which legitimately appear in raw log text, and raw log text is what `message`
+carries. The axis is not statically decidable. It was abandoned, not reported.
+
+### Added — behavioural instrument 3l
+
+`tests/parser-universe.test.ts` block 3l parses a representative record per cloud
+provider (AWS IAM, AWS STS, GCP Cloud Resource Manager, GCP BigQuery, Azure AD
+sign-in, Azure Activity) through the real dispatcher, and asserts that every
+literal a cloud rule requires `source` to contain is actually emitted by one of
+them.
+
+It earned its keep immediately: it demanded a witness for
+`bigquery.googleapis.com` that the sample set did not have. That was the
+instrument being right and the samples being incomplete, so a BigQuery record was
+added rather than the assertion weakened. Restoring either table name fails the
+block twice by name. Invariant 756 pins all six rules and the recorded rationale.
+
 ## [2.830.0] - 2026-08-06
 
 ### Maintenance alerts kept notifying a deactivated superadmin
