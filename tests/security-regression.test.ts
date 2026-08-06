@@ -1666,6 +1666,11 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/!clickhouse\.isEnabled\) return \{ status: "disabled"/.test(mm) &&
      /r\.status === "ok" \|\| r\.status === "disabled"/.test(mm),
     "maintenanceMonitor.ts: unconfigured ClickHouse must report status 'disabled' (non-alerting), not a green 'ok'");
+  // Maintenance/escalation alerts carry platform-internal detail and must not go to
+  // a DEACTIVATED operator (getAllUsers applies no isActive filter, and deactivation
+  // is meant to cut off all access). The operator target set must exclude isActive===false.
+  ok(/u\.role === "superadmin" && u\.isActive !== false/.test(mm),
+    "maintenanceMonitor.ts: operatorTargets excludes deactivated superadmins (no maintenance alerts to an offboarded account)");
 }
 
 // ── 123. ClickHouse must be wired into the deploy production stack ───────────────
@@ -10062,6 +10067,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/results\.every\(\(\[, p\]\) => p\)/.test(dbg),
     "…and the runner exits 0 only if every gate passed, so it is CI-usable");
 
+  // Self-cleaning, on the same principle verify:live was built around. A leaked
+  // test TENANT is not inert — seedOutOfBoxRules tops every tenant up on boot,
+  // and the acceptance gate boots two nodes per run. Measured on a real database
+  // before this existed: 30 api_keys, 16,352 security_logs and 3,029
+  // correlation_rules accumulated onto a tenant that should not have survived
+  // run one. It was also making the gate itself flaky, since every boot carried
+  // the leaked seed.
+  const acc = read("tests/ingest-node-live-acceptance.test.ts");
+  ok(/information_schema\.columns/.test(acc) && /column_name = 'tenant_id'/.test(acc),
+    "ingest acceptance: cleanup is CATALOG-driven — 153 tables carry tenant_id, and a hand list rots (mine died on an unknown FK from soar_playbooks)");
+  ok(/every row this gate created is gone/.test(acc),
+    "…and it ASSERTS zero residue, because a cleanup nobody checks is how the leak got established");
+  ok(/the admin and audit rows this gate created are gone/.test(read("tests/audit-seal-live-wiring.test.ts")),
+    "audit live-wiring: also asserts zero residue (it minted one stray admin per run)");
+
   ok(/_stagger\(\(\) => startAuditSealer\(\)\)/.test(i) && /stopAuditSealer/.test(i),
     "index.ts: the sealer is a leader-gated singleton and stops on demotion (no overlapping checkpoint ranges)");
   ok(/app\.get\("\/api\/admin\/audit\/verify", apiLimiter, isAuthenticated, requireAdmin/.test(r),
@@ -11098,6 +11118,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const oob = read("server/outOfBoxRules.ts");
   ok(/getResolvedRules\(\)/.test(oob) && /RESOLVED_RULES\.map\(r => \[r\.name/.test(oob) && /for \(const rule of RESOLVED_RULES\)/.test(oob),
     "outOfBoxRules: the seeder's refresh map AND insert loop must use RESOLVED_RULES, not raw OUT_OF_BOX_RULES");
+
+  // The generated names are DERIVED, and that has a consequence nobody declares.
+  // Whether a duplicate pair merges or is kept as "X (variant 2)" depends on
+  // whether their UNIONED regex passes the shape gate. Edit either pattern and
+  // that answer can flip — so "X (variant 2)" stops being generated while the row
+  // it created lives on in every seeded database. The refresh pass skips it (its
+  // name is not in the built-in map, so it reads as customer-authored) and it
+  // keeps obsolete logic forever. That is how a Tor rule was found sitting
+  // enabled with a regex the shape gate rejects, matching nothing.
+  //
+  // Pinned on BEHAVIOUR: the seeder must withdraw such rows, must recognise them
+  // by the generated-suffix shape with a base name that is still a built-in
+  // (so a customer's own "X (EU offices)" is never touched), and must respect the
+  // same untouched-since-creation guard the retirement map uses.
+  ok(/orphaned[- ]variant/i.test(oob),
+    "outOfBoxRules: the seeder must sweep variant rows the library no longer generates");
+  const sweep = oob.slice(oob.search(/── Orphaned generated-variant rows/));
+  ok(/builtinNames\.has\(row\.name\)/.test(sweep) && /builtinNames\.has\(m\[1\]\)/.test(sweep),
+    "orphan sweep: must require the base name to still be a built-in, so customer-named variants are never deleted");
+  ok(/updated - created > 2000/.test(sweep),
+    "orphan sweep: must leave customer-modified rows alone, like the retirement map does");
 }
 
 // ── 677. A rejected VPN credential must be attributable ─────────────────────
@@ -13423,6 +13464,140 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const pc = read("tests/parser-completeness.test.ts");
   ok(/action: "block",/.test(pc) && /messageHas: \["AttachUserPolicy"\]/.test(pc),
     "parser-completeness: the CloudTrail case asserts the denial AND that the API name survives");
+}
+
+
+// ── 753. A generic batch stub must not shadow the vendor's real parser ─────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // Structural, not per-vendor: 37 auto-generated batch stubs were dispatched
+  // EARLIER in the chain than the parser written to read that vendor's actual
+  // fields, so the stub claimed the record and the real parser was dead code.
+  // An Istio access log came out as `category: "security"` with no action, no
+  // source IP and a key=value dump, when a parser existed that reads the
+  // method, path, response code and both workloads.
+  ok(/A generic batch stub, dispatched EARLIER in the chain/.test(raw),
+    "batch stubs: the shadowing is documented where the deferral lives");
+  const delegations = (lp.match(/\{ const specific = parse\w+\((?:obj|line)\); if \(specific\) return specific; \}/g) ?? []).length;
+  ok(delegations >= 35,
+    `batch stubs: every generic stub with a purpose-written twin defers to it (${delegations} deferrals)`);
+
+  // Delegating exposed that a twin can carry the SAME over-broad gate the stub
+  // had already been fixed for — the fix only held while the stub was in front.
+  ok(/tightened the\s*\n?\s*\/\/ BATCH STUB for exactly this/.test(raw)
+     && /if \(!obj\.checkov && obj\.source !== "checkov" && !\/\^CKV/.test(lp),
+    "checkov: the purpose-written parser carries the same CKV gate as the stub, not a looser one");
+
+  // The Squid defect in a service mesh, and the Microsoft 365 verdict field.
+  ok(/this is the Squid defect in a service\s*\n?\s*\/\/ mesh/.test(raw)
+     && /Number\(responseCode\) === 401 \|\| Number\(responseCode\) === 403/.test(lp),
+    "istio: an RBAC denial reports a verdict, not the HTTP method");
+  ok(/`ResultStatus` is the Unified Audit Log's verdict for EVERY/.test(raw)
+     && /\^\(Failed\|Failure\|PartiallySucceeded\)\$/.test(lp),
+    "office365: a FAILED operation in any workload differs from one that succeeded");
+}
+
+// ── 750. The agent shipping manifest is derived, not remembered ─────────────
+// RUNTIME_JS is the list of files every generated installer copies onto an
+// endpoint. It was hand-maintained and missing three modules that
+// exsiem-agent.js requires at TOP LEVEL, so every freshly installed agent —
+// Linux, macOS, Windows, Docker, Debian — exited with MODULE_NOT_FOUND before it
+// could register. CI stayed green throughout, because the installer test asserts
+// generated artifacts contain everything in RUNTIME_JS: an oracle that IS the
+// thing under test cannot fail in the direction that matters.
+{
+  const inst = read("server/agentInstaller.ts");
+  const closure = read("tests/agent-runtime-closure.test.ts");
+
+  for (const mod of ["exsiem-aiclient.js", "exsiem-multiline.js", "exsiem-otlp.js"]) {
+    ok(inst.includes(`"${mod}"`),
+      `installer: ${mod} is in RUNTIME_JS — it is required unconditionally by the agent entry point, and shipping without it produced an agent that could not start`);
+  }
+
+  // The manifest must be checked against the real dependency graph, rooted at the
+  // entry point. Seeding the walk from RUNTIME_JS would restore the tautology.
+  ok(/const stack = \[ENTRY\];/.test(closure) && /ENTRY = "exsiem-agent\.js"/.test(closure),
+    "closure test: the dependency walk is rooted at the agent entry point, not seeded from the manifest");
+  ok(/requiredNotShipped/.test(closure) && /shippedNotRequired/.test(closure),
+    "…and compares in BOTH directions, so a stale entry is caught as well as a missing one");
+
+  // install.sh: a failed index refresh must not read as success.
+  const sh = read("install.sh");
+  ok(/apt-get update -qq \|\| _urc=\$\?/.test(sh),
+    "install.sh: apt-get update's exit code is captured, not discarded with `|| true`");
+  ok(/_rc -eq 0 && \$_urc -eq 0/.test(sh),
+    "…and 'System up to date' requires BOTH the refresh and the upgrade to have succeeded");
+  ok(/ALLOW_STALE_INDEX/.test(sh) && /--allow-stale-package-index/.test(sh),
+    "…with an explicit opt-in for proceeding on a cached index, rather than doing it silently");
+}
+
+
+// ── 755. A rule written against an unchecked assumption fired for nothing ───
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  const rules = read("server/outOfBoxRules.ts");
+  // "Endpoint Security Product Blocked Malware" was written to read the
+  // platform's own normalization rather than a vendor allowlist — the right
+  // design — but its category list came from an assumption about what the
+  // parsers emit ("malware/ransomware/edr", said the comment) that was never
+  // checked against them. `endpoint` is what 63 parsers actually set, including
+  // CrowdStrike and Microsoft Defender, and it was absent; `ransomware` was
+  // present and no parser emits it. The rule matched none of the five biggest
+  // EDR products.
+  ok(/that assumption was never checked/.test(rules)
+     && /\^\(malware\|ransomware\|edr\|endpoint\|endpoint-security\|endpoint_protection\|antivirus\)\$/.test(rules),
+    "outOfBoxRules: the endpoint-malware rule lists the categories the parsers actually emit");
+  // The widening is broader than the rule's title; that trade-off is stated in
+  // the rule rather than left for a reader to discover.
+  ok(/TRADE-OFF, stated rather than hidden/.test(rules),
+    "…and says plainly that `endpoint` + a block verdict can also match a device-control block");
+
+  // Four verdicts that never reached the canonical buckets.
+  ok(/it is a SENTENCE \("Prevention, process killed\."\), not a verdict/.test(raw),
+    "crowdstrike: the sensor's disposition SENTENCE is folded to a verdict");
+  ok(/`mitigated` is SentinelOne's word for it/.test(raw)
+     && /mitigate\|mitigated/.test(lp),
+    "sentinelone: a mitigation reaches the quarantine bucket");
+  ok(/normalizeAction's anchored vocabulary does not recognise/.test(raw)
+     && /cleanedup\|cleaned\.up\|cleanup/.test(lp),
+    "sophos: `CleanedUp` from the Event:: token reaches the quarantine bucket");
+  ok(/Trellix ePO\/ENS emits PascalCase/.test(raw)
+     && /obj\.ThreatName/.test(lp) && /obj\.ThreatActionTaken/.test(lp),
+    "trellix: an ePO Endpoint Security detection is parsed instead of falling to generic JSON");
+
+  // Certificate-lifecycle vocabulary is not a CA's marker.
+  ok(/shared certificate-lifecycle vocabulary, not\s*\n?\s*\/\/ Sectigo's/.test(raw)
+     && /!obj\.sectigo && obj\.vendor !== "sectigo"/.test(lp),
+    "sectigo: an AppViewX record no longer mis-attributes the certificate authority");
+  const fx = read("tests/fixtures/parser-corpus/coverage_synth_gates.json");
+  ok(!/commonName\\":\\"v1\\",\\"daysToExpiry\\":\\"v1\\",\\"workflowName/.test(fx)
+     && /portal\.acme\.com/.test(fx),
+    "corpus: the Sectigo fixture named AppViewX's `workflowName`; it is now a real Sectigo order");
+}
+
+
+// ── 756. A disabled rule's recorded reason must be the WHOLE reason ─────────
+{
+  const cr = read("server/cloudDetectionRules.ts");
+  // Six Azure cloud rules required `source` to contain "AzureActiveDirectory" or
+  // "AzureActivity" — Log Analytics TABLE names. parseAzureAD emits "azure-ad"
+  // and parseAzureLog emits "azure", and evaluateCondition reads log[field] with
+  // no fallback to message, so that condition could never be true.
+  //
+  // All six already ship DISABLED, each with an honest recorded reason — but
+  // every one of those reasons is about the rule's MESSAGE condition (a nested
+  // property the compact message drops, or an operationName Azure does not
+  // emit). None mentioned the source predicate. So the recorded reason was not
+  // the whole reason, and acting on it — enriching the message, re-enabling —
+  // would have produced a rule that still silently fired for nothing.
+  ok(!/value: "AzureActiveDirectory"/.test(cr) && !/value: "AzureActivity"/.test(cr),
+    "cloudDetectionRules: no rule keys `source` on a Log Analytics table name");
+  ok(/those are Log Analytics TABLE/.test(cr) && /a second, unrecorded\s*\n?\s*\/\/ trap/.test(cr),
+    "…and the fix records that the disabled reason had been incomplete, not merely wrong");
+  ok((cr.match(/field: "source", operator: "contains", value: "azure"/g) ?? []).length === 6,
+    "…across all six rules, keyed on what the Azure parsers actually emit");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

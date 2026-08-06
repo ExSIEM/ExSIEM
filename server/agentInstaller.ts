@@ -22,7 +22,25 @@ import { gzipSync } from "zlib";
 // agent/exsiem-agent.js — the signed self-upgrade version endpoint
 // (GET /api/agents/version) advertises this and agents semver-compare it.
 export const AGENT_VERSION = "1.29.6";
-export const RUNTIME_JS = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js", "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js", "exsiem-identity.js", "exsiem-usbmon.js", "exsiem-fwmon.js", "exsiem-kmod.js", "exsiem-dnsmon.js", "exsiem-cryptomine.js", "exsiem-ktelemetry.js", "exsiem-ktelfetch.js"];
+// Every local module the agent entry point can reach, transitively.
+//
+// THIS LIST IS NOT DOCUMENTATION — it is the shipping manifest. Every generated
+// installer (Linux, macOS, Windows, Docker, Debian) copies exactly these files,
+// so a module missing here is a module missing on every endpoint, and because
+// exsiem-agent.js requires its collectors at TOP LEVEL the agent does not
+// degrade: it exits immediately with MODULE_NOT_FOUND and never registers.
+//
+// That is not hypothetical. exsiem-aiclient.js, exsiem-multiline.js and
+// exsiem-otlp.js were absent here while being required unconditionally at
+// exsiem-agent.js:49, :1291 and :55 — so every installer this server generated
+// produced an agent that could not start. The installer tests passed throughout,
+// because they checked that generated artifacts contain everything in THIS list
+// and the list was itself the thing that was wrong.
+//
+// tests/agent-runtime-closure.test.ts now parses the real require()/import()
+// graph from agent/exsiem-agent.js and fails if it is not exactly this set, so
+// adding a collector without shipping it can no longer reach a release.
+export const RUNTIME_JS = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js", "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js", "exsiem-identity.js", "exsiem-usbmon.js", "exsiem-fwmon.js", "exsiem-kmod.js", "exsiem-dnsmon.js", "exsiem-cryptomine.js", "exsiem-ktelemetry.js", "exsiem-ktelfetch.js", "exsiem-aiclient.js", "exsiem-multiline.js", "exsiem-otlp.js"];
 const RUNTIME_POLICY = "sca-policies/linux-baseline.json";
 
 // Node.js runtime the script installers auto-download when the host has no

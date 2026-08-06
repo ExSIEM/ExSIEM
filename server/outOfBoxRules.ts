@@ -1120,16 +1120,31 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     // "silently" is the problem: nobody notices the rule that stopped covering
     // a product.
     //
-    // This one reads the platform's OWN normalization instead: `category`
-    // (which the parsers set to malware/ransomware/edr) AND `action` (which
-    // normalizeAction folds to the canonical block/quarantine buckets). It
+    // This one reads the platform's OWN normalization instead: `category` AND
+    // `action` (which normalizeAction folds to the canonical block/quarantine
+    // buckets). It
     // fires when any security product reports that it stopped malware, whoever
     // makes it — including vendors added after this rule was written.
     name: "Endpoint Security Product Blocked Malware",
     description: "A security product reported that it blocked or quarantined malware, read from the normalized category and verdict rather than a vendor allowlist — so it covers EDR vendors the library has no specific rule for.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "category", operator: "regex", value: "(?i)^(malware|ransomware|edr|endpoint-security)$" },
+      // The category list was written from an assumption about what the parsers
+      // emit — the comment above used to assert "malware/ransomware/edr" — and
+      // that assumption was never checked. `endpoint` is what 63 parsers
+      // actually set, including CrowdStrike and Microsoft Defender, and it was
+      // NOT in this list; `ransomware` was, and no parser emits it. So the rule
+      // that is supposed to fire whenever an endpoint product stops malware
+      // matched none of the five biggest EDR products.
+      //
+      // TRADE-OFF, stated rather than hidden: `endpoint` is broader than the
+      // rule's title. Paired with a block/quarantine verdict it will also match
+      // a device-control block (a USB refused), which is not malware. That is
+      // accepted deliberately — a rule that fires on some adjacent endpoint
+      // preventions is worth more than one that fires on nothing at all — and
+      // it is the reason the categories are listed explicitly here instead of
+      // being widened to every value a parser might emit.
+      { field: "category", operator: "regex", value: "(?i)^(malware|ransomware|edr|endpoint|endpoint-security|endpoint_protection|antivirus)$" },
       { field: "action", operator: "regex", value: "(?i)^(block|quarantine)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1661,7 +1676,11 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Multiple service accounts experiencing authentication failures from the same source",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(svc[-_]|service.account|sa[-_]).*(login.*fail|auth.*fail|bad.password|4625)" },
+      // `sa[-_]` was unanchored, so it matched the "SA-" inside "%ASA-6-302013" —
+      // i.e. EVERY Cisco ASA line. Paired with a bare `4625`, a firewall flow to
+      // destination port 4625 counted as a service-account auth failure and fed the
+      // spray window. Both ends are now anchored.
+      { field: "message", operator: "regex", value: "(?i)(?=[^\\n]*(?:\\bsvc[-_]|service[ _-]?account|\\bsa[-_]))(?=[^\\n]*(?:login[^\\n]{0,20}fail|auth[^\\n]{0,20}fail|bad[ _-]?password|account failed to log on|(?:^|Event\\s?ID\\D{0,4})4625\\b))" },
     ],
     ruleLogic: { threshold: 10, groupBy: "sourceIp" },
     timeWindowMinutes: 10,
@@ -2268,7 +2287,23 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Detects network connections to known Tor exit nodes, which are commonly used to anonymize attacker traffic.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(tor.*exit.*node|9001|9050|9150|torbrowser|torproject\\.org)" },
+      // The three ports were bare, so ANY log containing the integer alerted — a
+      // 9050-byte HTTP response, a process id of 9001, a 9150ms request all raised
+      // "Tor Network Communication" at CRITICAL (this name is seeded twice and the
+      // seeder merges the strategies, taking the higher severity). The ports are
+      // real signal, but only when they ARE ports, so they now require port
+      // syntax: `10.0.0.1:9050`, `10.0.0.1/9050` (ASA), `dport=9050`, `->9050`.
+      // The slash form is anchored to an IPv4-shaped run so haproxy's timer field
+      // `0/0/0/9150/9150` — five slash-separated durations — stays quiet. That run
+      // is written flat (`\\d[\\d.]{6,14}`) rather than as `\\d{1,3}(?:\\.\\d{1,3}){3}`.
+      // The readable form is rejected by the ReDoS shape guard, and not for the
+      // reason it looks like: the guard's "alternation group followed by a
+      // quantifier" check is TEXTUAL, scanning from `(` to the first `)`. The inner
+      // group's closing `){3}` is that first `)`, so the whole outer alternation
+      // reads as quantified. Rejection is silent — no error, no warning, the
+      // condition compiles to nothing and the rule ships enabled and dead.
+      // tests/shipped-rules-compile.test.ts now fails the build on that.
+      { field: "message", operator: "regex", value: "(?i)(tor[^\\n]{0,20}exit[^\\n]{0,20}node|torbrowser|torproject\\.org|\\btor2web\\b|(?:\\d[\\d.]{6,14}[:\\/]|:|->|\\b(?:d(?:e?st)?_?port|port|dpt)\\s*[=: ]\\s*)(?:9001|9050|9150)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -28774,6 +28809,51 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
       if (refreshed > 0 || skippedUserEdited > 0) {
         rulesLog.info(`[Seed] Refreshed ${refreshed} built-in rule(s) to current detection logic` +
           (skippedUserEdited > 0 ? `; left ${skippedUserEdited} customer-modified rule(s) untouched` : ""));
+      }
+
+      // ── Orphaned generated-variant rows ────────────────────────────────────
+      // RETIRED_RULE_NAMES handles renames someone DECLARED. This handles the
+      // ones nobody declares because nobody knows they happened.
+      //
+      // When two shipped rules share a name, resolveRuleLibrary either merges
+      // them into one or keeps both under generated names — "X (variant 2)",
+      // "X (threshold)". Which branch it takes depends on whether the UNIONED
+      // regex passes the ReDoS shape gate. So the generated names are DERIVED:
+      // edit one of the two patterns, the union's shape changes, the merge that
+      // used to fail now succeeds, and "X (variant 2)" stops being generated.
+      //
+      // The row does not stop existing. It sits in every database that was ever
+      // seeded, under a name no longer in the built-in map, so the refresh pass
+      // above skips it as "user-authored" and it keeps its old logic forever.
+      // That is exactly how it was found: flattening one nested quantifier in
+      // the Tor rule made the merge succeed, and left behind a row whose regex
+      // the shape gate rejects — enabled, matching nothing, invisible.
+      //
+      // Scoped tightly. A row is withdrawn only when its name has the generated
+      // suffix shape AND the base name is still a built-in (so it is ours, not a
+      // customer's "Tor Exit Node Communication (EU offices)") AND the current
+      // library does not generate that name AND the row is untouched since
+      // creation. Anything a customer edited is theirs and is reported instead.
+      try {
+        const builtinNames = new Set(RESOLVED_RULES.map(r => r.name));
+        const generated = /^(.+?) \((?:variant \d+|[a-z][a-z ]*[a-z](?: \d+)?)\)$/;
+        let orphaned = 0, orphanKeptTuned = 0;
+        for (const row of existingRows) {
+          if (builtinNames.has(row.name)) continue;         // still generated — leave it
+          const m = generated.exec(row.name);
+          if (!m || !builtinNames.has(m[1])) continue;      // not a variant of a rule we ship
+          const created = row.createdAt ? new Date(row.createdAt).getTime() : 0;
+          const updated = row.updatedAt ? new Date(row.updatedAt).getTime() : created;
+          if (updated - created > 2000) { orphanKeptTuned++; continue; }
+          await db.delete(correlationRules).where(eq(correlationRules.id, row.id));
+          orphaned++;
+        }
+        if (orphaned || orphanKeptTuned) {
+          rulesLog.info(`[Seed] Withdrew ${orphaned} orphaned rule variant(s) the library no longer generates` +
+            (orphanKeptTuned ? `; left ${orphanKeptTuned} customer-modified variant(s) in place` : ""));
+        }
+      } catch (e: any) {
+        rulesLog.warn(`[Seed] orphaned-variant sweep failed: ${e?.message ?? String(e)}`);
       }
 
       const ruleValues = (allTenants as Array<{ id: string }>).flatMap(tenant => {

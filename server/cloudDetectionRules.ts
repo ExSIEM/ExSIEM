@@ -556,7 +556,15 @@ const AZURE_RULES: CloudRule[] = [
     outputSeverity: "high",
     conditions: [
       { field: "message", operator: "contains", value: "riskState" },
-      { field: "source", operator: "contains", value: "AzureActiveDirectory" },
+      { field: "source", operator: "contains", value: "azure" },
+      // WAS "AzureActiveDirectory"/"AzureActivity" — those are Log Analytics TABLE
+      // names, not values any parser writes to `source`: parseAzureAD emits
+      // "azure-ad" and parseAzureLog emits "azure". evaluateCondition reads
+      // log[field] with no fallback to message, so this condition could never be
+      // true. Each of these rules is disabled for a DIFFERENT, recorded reason
+      // about its message condition — so the source bug was a second, unrecorded
+      // trap: fixing the recorded reason and re-enabling would still have
+      // produced a rule that silently never fired.
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-003", threshold: 1 },
     ruleType: "pattern_match",
@@ -591,7 +599,15 @@ const AZURE_RULES: CloudRule[] = [
     outputSeverity: "critical",
     conditions: [
       { field: "message", operator: "contains", value: "Global Administrator" },
-      { field: "source", operator: "contains", value: "AzureActiveDirectory" },
+      { field: "source", operator: "contains", value: "azure" },
+      // WAS "AzureActiveDirectory"/"AzureActivity" — those are Log Analytics TABLE
+      // names, not values any parser writes to `source`: parseAzureAD emits
+      // "azure-ad" and parseAzureLog emits "azure". evaluateCondition reads
+      // log[field] with no fallback to message, so this condition could never be
+      // true. Each of these rules is disabled for a DIFFERENT, recorded reason
+      // about its message condition — so the source bug was a second, unrecorded
+      // trap: fixing the recorded reason and re-enabling would still have
+      // produced a rule that silently never fired.
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-005", threshold: 1 },
     ruleType: "pattern_match",
@@ -660,7 +676,15 @@ const AZURE_RULES: CloudRule[] = [
     outputSeverity: "critical",
     conditions: [
       { field: "message", operator: "contains", value: "Delete ActivityLog" },
-      { field: "source", operator: "contains", value: "AzureActivity" },
+      { field: "source", operator: "contains", value: "azure" },
+      // WAS "AzureActiveDirectory"/"AzureActivity" — those are Log Analytics TABLE
+      // names, not values any parser writes to `source`: parseAzureAD emits
+      // "azure-ad" and parseAzureLog emits "azure". evaluateCondition reads
+      // log[field] with no fallback to message, so this condition could never be
+      // true. Each of these rules is disabled for a DIFFERENT, recorded reason
+      // about its message condition — so the source bug was a second, unrecorded
+      // trap: fixing the recorded reason and re-enabling would still have
+      // produced a rule that silently never fired.
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-009", threshold: 1 },
     ruleType: "pattern_match",
@@ -697,7 +721,15 @@ const AZURE_RULES: CloudRule[] = [
     outputSeverity: "high",
     conditions: [
       { field: "message", operator: "contains", value: "Reset user password" },
-      { field: "source", operator: "contains", value: "AzureActiveDirectory" },
+      { field: "source", operator: "contains", value: "azure" },
+      // WAS "AzureActiveDirectory"/"AzureActivity" — those are Log Analytics TABLE
+      // names, not values any parser writes to `source`: parseAzureAD emits
+      // "azure-ad" and parseAzureLog emits "azure". evaluateCondition reads
+      // log[field] with no fallback to message, so this condition could never be
+      // true. Each of these rules is disabled for a DIFFERENT, recorded reason
+      // about its message condition — so the source bug was a second, unrecorded
+      // trap: fixing the recorded reason and re-enabling would still have
+      // produced a rule that silently never fired.
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-011", threshold: 1 },
     ruleType: "pattern_match",
@@ -751,7 +783,15 @@ const AZURE_RULES: CloudRule[] = [
     outputSeverity: "medium",
     conditions: [
       { field: "message", operator: "contains", value: "unfamiliarFeatures" },
-      { field: "source", operator: "contains", value: "AzureActiveDirectory" },
+      { field: "source", operator: "contains", value: "azure" },
+      // WAS "AzureActiveDirectory"/"AzureActivity" — those are Log Analytics TABLE
+      // names, not values any parser writes to `source`: parseAzureAD emits
+      // "azure-ad" and parseAzureLog emits "azure". evaluateCondition reads
+      // log[field] with no fallback to message, so this condition could never be
+      // true. Each of these rules is disabled for a DIFFERENT, recorded reason
+      // about its message condition — so the source bug was a second, unrecorded
+      // trap: fixing the recorded reason and re-enabling would still have
+      // produced a rule that silently never fired.
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-014", threshold: 1 },
     ruleType: "pattern_match",
@@ -770,7 +810,15 @@ const AZURE_RULES: CloudRule[] = [
     outputSeverity: "critical",
     conditions: [
       { field: "message", operator: "contains", value: "transferSubscription" },
-      { field: "source", operator: "contains", value: "AzureActivity" },
+      { field: "source", operator: "contains", value: "azure" },
+      // WAS "AzureActiveDirectory"/"AzureActivity" — those are Log Analytics TABLE
+      // names, not values any parser writes to `source`: parseAzureAD emits
+      // "azure-ad" and parseAzureLog emits "azure". evaluateCondition reads
+      // log[field] with no fallback to message, so this condition could never be
+      // true. Each of these rules is disabled for a DIFFERENT, recorded reason
+      // about its message condition — so the source bug was a second, unrecorded
+      // trap: fixing the recorded reason and re-enabling would still have
+      // produced a rule that silently never fired.
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-015", threshold: 1 },
     ruleType: "pattern_match",

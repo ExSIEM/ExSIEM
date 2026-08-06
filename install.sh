@@ -74,6 +74,10 @@ AI_ENDPOINTS=""
 INGEST_NODE_IPS=""
 ALLOWED_DB_CLIENTS=""
 OFFLINE_MODE=false      # phone-home suppression (written to config as EXSIEM_OFFLINE)
+ALLOW_STALE_INDEX=false # proceed when `apt-get update` fails, using whatever package
+                        # index is already on disk. Off by default: a failed refresh
+                        # makes every later apt install a gamble, and the resulting
+                        # failure surfaces far from its cause.
 NETWORK_OFFLINE=false   # true air-gapped mode: skip every outbound network operation
                         # (apt update/upgrade, Node download, PM2 global install). --offline
                         # sets BOTH; --no-phone-home sets only OFFLINE_MODE.
@@ -111,6 +115,7 @@ parse_args() {
                 ;;
             --offline)       OFFLINE_MODE=true; NETWORK_OFFLINE=true; shift ;;  # true air-gapped: no phone-home AND no network ops
             --no-phone-home) OFFLINE_MODE=true; shift ;;  # suppress phone-home/registration only (network still used for install)
+            --allow-stale-package-index) ALLOW_STALE_INDEX=true; shift ;;  # continue when apt-get update fails
             --yes|-y)        ASSUME_YES=true;    shift ;;  # non-interactive mode
             --pull)          FORCE_PULL=true;    shift ;;  # ignore local source; fetch latest from GitHub
             --manager-ip)    MANAGER_IP="$2";        shift 2 ;;
@@ -132,6 +137,9 @@ parse_args() {
                 echo "  --db-name <name>          Database name         (default: exsiem_db)"
                 echo "  --db-user <user>          DB user               (default: exsiem_user)"
                 echo "  --service-user <u>        System user           (default: exsiem)"
+                echo "  --allow-stale-package-index  Continue when 'apt-get update' fails, using the"
+                echo "                            package index already on disk. Packages may be"
+                echo "                            outdated, including missing security updates."
                 echo "  --offline                 True air-gapped install: makes ZERO outbound"
                 echo "                            calls — skips apt update/upgrade, Node download,"
                 echo "                            and PM2 install (fails fast if Node 22 is not"
@@ -754,7 +762,36 @@ update_system() {
     # operations below don't fail mid-stream. Noninteractive is already exported
     # globally so this can't prompt.
     dpkg --configure -a 2>/dev/null || true
-    apt-get update -qq || true
+
+    # The metadata refresh is checked on its OWN exit code. `apt-get update || true`
+    # hid the single most consequential failure in this function: when every mirror
+    # lookup fails (no DNS, blocked egress, expired mirror), apt still exits 0 from
+    # `upgrade` because there is nothing to upgrade against a stale or empty index —
+    # so the installer printed "[OK] System up to date" and then failed several steps
+    # later trying to install PostgreSQL, with the real cause hundreds of lines back.
+    #
+    # A failed refresh means every apt install below is a gamble on whatever index
+    # happens to be on disk, so by default this is fatal. An operator who knows the
+    # cached index is good (an internal mirror snapshot, a golden image) can proceed
+    # with --allow-stale-package-index, which is deliberately explicit: the risk is
+    # installing packages from an index that may be months old, including missing
+    # security updates.
+    local _urc=0
+    apt-get update -qq || _urc=$?
+    if [[ $_urc -ne 0 ]]; then
+        if [[ "$ALLOW_STALE_INDEX" == "true" ]]; then
+            print_warning "apt-get update failed (exit $_urc) — continuing with the package index already on disk because --allow-stale-package-index was given. Packages may be outdated and may be missing security updates."
+        else
+            print_error "apt-get update failed (exit $_urc): the package index could not be refreshed."
+            echo "  Every package install below would use whatever index is already on disk," >&2
+            echo "  which is how a mirror/DNS outage turns into a confusing PostgreSQL failure" >&2
+            echo "  much later in the install. Fix connectivity, or re-run with:" >&2
+            echo "    --offline                     air-gapped install, skips apt entirely" >&2
+            echo "    --allow-stale-package-index   proceed with the cached index anyway" >&2
+            exit 1
+        fi
+    fi
+
     # Capture the real exit code instead of `|| true`-swallowing it, so an
     # interrupted/killed upgrade (e.g. SIGTERM → 'Terminated', exit 143) is not
     # followed by a misleading "[OK] System up to date" success message.
@@ -762,10 +799,14 @@ update_system() {
     DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -q \
         -o Dpkg::Options::="--force-confdef" \
         -o Dpkg::Options::="--force-confold" || _rc=$?
-    if [[ $_rc -eq 0 ]]; then
+    # "System up to date" requires BOTH steps to have succeeded. Upgrade alone
+    # exiting 0 says nothing when the index it consulted was never refreshed.
+    if [[ $_rc -eq 0 && $_urc -eq 0 ]]; then
         print_success "System up to date"
-    else
+    elif [[ $_rc -ne 0 ]]; then
         print_warning "apt-get upgrade exited with code $_rc (interrupted or partial) — continuing, but the base system may not be fully up to date."
+    else
+        print_warning "Upgrade completed against a STALE package index (refresh failed earlier) — the base system is not verified up to date."
     fi
 }
 

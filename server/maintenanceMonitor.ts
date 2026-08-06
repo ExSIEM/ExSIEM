@@ -279,7 +279,14 @@ async function operatorTargets(): Promise<{ tenantIds: string[]; emails: string[
     // operator (rbac.ts); `admin` is per-tenant, so including admins would leak
     // shared-infrastructure detail to individual customer tenants in a
     // multi-tenant deployment. Target true platform operators only.
-    const ops = (users as any[]).filter((u) => u.role === "superadmin");
+    // Exclude DEACTIVATED operators. getAllUsers applies no isActive filter, and
+    // deactivating a user (isActive=false) is meant to cut off all access — but an
+    // offboarded superadmin was still emailed every maintenance/escalation alert
+    // and had it pushed to their tenant's channels, leaking the platform-internal
+    // detail above (install paths, TLS CN, DB/license/backup status) to an account
+    // that was intentionally shut out. `!== false` matches how auth rejects a
+    // deactivated account (isActive === false), leaving legacy NULL rows included.
+    const ops = (users as any[]).filter((u) => u.role === "superadmin" && u.isActive !== false);
     const tenantIds = Array.from(new Set(ops.map((u) => u.tenantId).filter(Boolean))) as string[];
     const emails = Array.from(new Set(ops.map((u) => u.email).filter(Boolean))) as string[];
     return { tenantIds, emails };

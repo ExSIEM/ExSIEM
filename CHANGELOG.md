@@ -3,6 +3,235 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.831.0] - 2026-08-06
+
+### Fixed — six Azure rules keyed `source` on a Log Analytics table name
+
+`evaluateCondition` resolves a rule condition as `log[field]`, with no fallback
+to `message` — a fallback the code comments record as deliberately removed. So a
+`source` predicate naming something no parser writes is dead, however good the
+rest of the rule is.
+
+Six Azure cloud rules required `source` to contain `AzureActiveDirectory` or
+`AzureActivity`. Those are **Log Analytics table names**, not parser output:
+
+| | emits `source` |
+| --- | --- |
+| `parseAzureAD` | `azure-ad` |
+| `parseAzureLog` | `azure` |
+
+All six already ship **disabled**, each with an honest recorded reason, so
+nothing was failing silently in production. The problem is that every recorded
+reason is about the rule's **message** condition — a nested property the compact
+message drops, or an `operationName` Azure does not emit — and none mentions the
+source predicate.
+
+That makes the recorded reason incomplete in a way that sets a trap. Those notes
+invite exactly one follow-up: enrich the message, re-enable the rule. Doing so
+would have produced a rule that still silently fired for nothing. All six now key
+on what the Azure parsers emit, and carry a note saying why they changed.
+
+### Two negative results, recorded rather than dropped
+
+Both cost real time. Writing them down is what stops them being re-run.
+
+**A static `source` scan reported 46 dead rules; 40 were false positives.**
+`parseCloudTrail` and `parseGCPAuditLog` set `source` from the record's own
+`eventSource` / `serviceName` — one of 3,649 dynamic assignments a static scan
+cannot enumerate. Checked empirically instead: an AWS IAM record emits
+`iam.amazonaws.com`, an STS record `sts.amazonaws.com`, a GCP record
+`cloudresourcemanager.googleapis.com`. The rules match all of them. Only Azure
+was genuinely wrong.
+
+**A scan for `message` regexes naming tokens absent from the parser file
+returned 1,762 hits and is worthless.** Those tokens are process and malware
+names — `vssadmin.exe`, `HermeticWiper`, `PowerSploit`, `NtCreateThreadEx` —
+which legitimately appear in raw log text, and raw log text is what `message`
+carries. The axis is not statically decidable. It was abandoned, not reported.
+
+### Added — behavioural instrument 3l
+
+`tests/parser-universe.test.ts` block 3l parses a representative record per cloud
+provider (AWS IAM, AWS STS, GCP Cloud Resource Manager, GCP BigQuery, Azure AD
+sign-in, Azure Activity) through the real dispatcher, and asserts that every
+literal a cloud rule requires `source` to contain is actually emitted by one of
+them.
+
+It earned its keep immediately: it demanded a witness for
+`bigquery.googleapis.com` that the sample set did not have. That was the
+instrument being right and the samples being incomplete, so a BigQuery record was
+added rather than the assertion weakened. Restoring either table name fails the
+block twice by name. Invariant 756 pins all six rules and the recorded rationale.
+
+## [2.830.0] - 2026-08-06
+
+### Maintenance alerts kept notifying a deactivated superadmin
+
+`maintenanceMonitor`'s `operatorTargets()` builds the recipient set for platform maintenance / escalation alerts by filtering the user list to `role === "superadmin"` — with **no `isActive` check**. `getAllUsers()` applies no `isActive` filter either, and deactivating a user (`isActive=false`) is meant to cut off all access ("An admin 'deactivating' a user must actually block login," per the schema). So an **offboarded superadmin kept receiving every maintenance/escalation alert** — by email *and* pushed to that operator's tenant channels (Slack/PagerDuty/…). Those alerts carry platform-internal operational detail the code itself enumerates as sensitive — absolute install paths, TLS cert subject/CN, DB/ClickHouse health, license and backup status — so this both over-notifies and leaks that detail to an account that was intentionally shut out.
+
+`operatorTargets` now excludes `isActive === false` operators (`u.role === "superadmin" && u.isActive !== false`), matching how auth rejects a deactivated account and leaving legacy NULL rows included. Verified against the live DB: both current superadmins are active and still selected (no regression); a deactivated one would now be dropped.
+
+Gate invariant **#122** extended; gate **2420/0**; tsc clean; smoke **13749/0**.
+
+## [2.829.0] - 2026-08-06
+
+### Fixed — the endpoint-malware rule matched none of the five biggest EDR products
+
+"Endpoint Security Product Blocked Malware" is designed correctly: it reads the
+platform's own normalized `category` and `action` rather than a vendor
+allowlist, so it covers EDR products the library has no specific rule for. Its
+category list, however, came from an assumption about what the parsers emit —
+its own comment asserted "malware/ransomware/edr" — that was never checked.
+
+- `endpoint` is what **63 parsers** set, including CrowdStrike and Microsoft Defender. It was not in the list.
+- `ransomware` was in the list. **No parser emits it.**
+
+Tested with realistic blocked-malware records, the rule fired for zero of five
+products. Four separate causes:
+
+| Vendor | Why it did not match |
+| --- | --- |
+| CrowdStrike Falcon | `PatternDispositionDescription` is a **sentence** — "Prevention, process killed." — passed into `action` raw, so `normalizeAction`'s anchored vocabulary never matched it |
+| SentinelOne | says `mitigated`, which `normalizeAction` did not know — and the parser never called `normalizeAction` at all |
+| Sophos Central | action is the last segment of `Event::Endpoint::Threat::CleanedUp` → "CleanedUp", also unknown and also unfolded |
+| Trellix ENS | ePO emits **PascalCase** (`ThreatName`, `ThreatActionTaken`, `AnalyzerName`); only lowerCamel spellings were read, so the record fell to the generic JSON fallback as `category: "application"` with no action |
+| Microsoft Defender | correct `action`, but `category: "endpoint"` was excluded by the rule |
+
+All five now satisfy the rule.
+
+### The category widening is broader than the rule's title — stated, not hidden
+
+`endpoint` paired with a block verdict will also match a **device-control block**
+(a USB refused), which is not malware. That is accepted deliberately: a rule that
+fires on some adjacent endpoint preventions is worth more than one that fires on
+nothing at all. The trade-off is written into the rule, which is also why the
+categories are listed explicitly rather than widened to everything a parser might
+emit.
+
+### Fixed — certificate-lifecycle vocabulary is not a CA's marker
+
+`parseSectigoJson` accepted `commonName` + `certId`. Both are shared across the
+certificate lifecycle, so it claimed an **AppViewX** record — a lifecycle manager
+that orchestrates certificates across many CAs — and reported Sectigo as the
+issuer. Mis-attributing the certificate authority is worse than not parsing the
+record: it makes the CA inventory wrong.
+
+Its corpus fixture was the **eighth** guard-derived fixture found in this audit,
+and it named AppViewX's own `workflowName` field:
+
+```json
+{"commonName":"v1","daysToExpiry":"v1","workflowName":"v1"}
+```
+
+Replaced with a real Sectigo Certificate Manager order carrying an `sslId`,
+`orderNumber`, `template` and issuer.
+
+### Added — behavioural block 3k
+
+Block 3k reads the **shipped rule's own predicates** out of `outOfBoxRules.ts`
+and asserts all five vendors' records satisfy them, so the test cannot drift from
+the rule it is about. Narrowing the rule's category list back fails it three
+times by name. Invariant 755 pins the rule, the stated trade-off, all four verdict
+fixes, the Sectigo gate and the replaced fixture.
+
+### Not changed — the `category` field is deliberately polymorphic
+
+Worth recording, since it was investigated and rejected as a defect: 2,078 of
+3,436 `category` literals are `"security"`. That looked like a field carrying no
+information, but `category` is dual-purpose by design here — some parsers set a
+controlled taxonomy value and others pass the vendor's own classification
+through, and rules key on both (`AuditLogs` from Azure, for instance). No
+normalisation was attempted, and the fix stayed scoped to the verified defect.
+
+## [2.828.0] - 2026-08-06
+
+Fixes the release-blocking packaging defect reported against 2.821.0 (F-001), the installer's false success signal (F-002), and the test gap that let both ship (F-003).
+
+### Fixed
+
+- **Every generated agent installer omitted three required modules, so no freshly installed agent could start** (`server/agentInstaller.ts`). `RUNTIME_JS` is the manifest each installer copies onto an endpoint. It listed 30 files; the agent's real dependency closure is 33. The missing `exsiem-aiclient.js`, `exsiem-multiline.js` and `exsiem-otlp.js` are required at **top level** by `exsiem-agent.js` (lines 49, 1291, 55), so Node resolves them before any of the agent's own error handling exists — the agent did not degrade, it exited with `Cannot find module './exsiem-aiclient'` and never registered. Linux, macOS, Windows, Docker and Debian artifacts were all affected. Verified end to end: with the old manifest the agent throws MODULE_NOT_FOUND at load; with the fix it reaches its own config validation, and the .deb payload now carries all 33 modules.
+- **A failed package-index refresh reported "System up to date"** (`install.sh`). The refresh's exit code was discarded, and success was judged on the upgrade alone — which exits 0 when there is nothing to upgrade against a stale or empty index. With every mirror lookup failing, the installer printed `[OK] System up to date` and then failed several steps later installing PostgreSQL, with the real cause long off-screen. The refresh is now checked on its own exit code and is fatal by default, because every later package install is otherwise a gamble on whatever index is on disk. `--allow-stale-package-index` is an explicit opt-in for operators with a known-good cached index, and even then the success banner is withheld: the run reports that it upgraded against a stale index.
+
+### Added
+
+- **`tests/agent-runtime-closure.test.ts`** (41 assertions). Parses `agent/exsiem-agent.js`, walks every local require/import transitively, and asserts the closure is **exactly** `RUNTIME_JS` — both directions, so a stale entry is caught as well as a missing one. The oracle is the source, not a list a human keeps in sync. Reverting the manifest fails it with four errors naming the three modules; the pre-existing agent-installer suite stays green at 91 passed, which is precisely the blindness being fixed.
+- **`tests/installer-apt-refresh.test.ts`** (10 assertions). Reproduces the reported scenario rather than grepping the script: a shimmed package manager on PATH makes the refresh exit non-zero and the upgrade exit zero, and the real `update_system()` is lifted out of `install.sh` and run against it. Asserts the success banner is absent, the install fails, the cause is named, the override is offered, and that the healthy path and the existing interrupted-upgrade (exit 143) behaviour are unchanged.
+- **Security-regression gate entry 750**, pinning the three modules by name, requiring the closure walk to stay rooted at the entry point rather than seeded from the manifest, and holding the install.sh refresh semantics.
+
+### Root cause worth recording
+
+`tests/agent-installer.test.ts` asserted that each generated artifact contains every entry in `RUNTIME_JS`. That is a self-consistency check — it compares the manifest against itself, so it is green by construction no matter how much the manifest omits. A test whose oracle is the thing under test cannot fail in the direction that matters. The new closure test derives the expected set from the code instead.
+
+## [2.827.0] - 2026-08-06
+
+### Fixed — 37 generic batch stubs made the vendor's real parser dead code
+
+A dispatch-order scan paired every generic batch stub `parseXxxB<NNN>Json` with
+its purpose-written twin `parseXxxJson`. 74 stubs are dispatched earlier in the
+chain than their twin; 37 of those are generic, meaning the stub emits
+`category: "security"`, a `_msgOrSummary` key=value dump, and reads only
+`src_ip` / `dst_ip` / `user` / `hostname`.
+
+For those 37 vendors the stub claimed the record first, so the parser written to
+read the vendor's actual fields never ran:
+
+| | via the stub | via the real parser |
+| --- | --- | --- |
+| parser | `parseIstioJsonB159` | `parseIstioJson` |
+| category | `security` | `network` |
+| action | *(none)* | the verdict |
+| sourceIp | *(none)* | `10.4.0.21` |
+| message | `method=GET path=/health istio=true response_code=200 …` | `Istio POST /api/orders code=403 src=gateway dst=orders ip=10.4.0.21` |
+
+Each generic stub now defers to its twin and falls through to the summary only
+when the twin declines — so a vendor whose twin does not recognise the record
+keeps exactly the behaviour it had.
+
+### Fixed — a purpose-written twin can carry the same over-broad gate as its stub
+
+2.806.0 tightened `parseCheckovB166Json`: `check_id` + `check_type` is precisely
+what Pingdom and Checkly emit, so a synthetic-monitoring result was becoming an
+infrastructure-as-code finding. `parseCheckovJson` still carried the loose gate.
+The earlier fix had only held because the stub stood in front of it — the moment
+the deferral was added, a Checkly fixture stopped routing to `checkly-json`. The
+coverage ratchet caught it. The same `CKV`/`CKV2` gate now applies to the twin.
+
+### Fixed — an Istio RBAC denial reported the HTTP method
+
+`parseIstioJson` set `action` to the request method. A 403 with
+`response_flags=RBAC` is Istio's authorization policy refusing the call — the
+single most interesting event a service mesh emits — and it read as `POST`,
+identical to the request that succeeded. This is the Squid defect (fixed
+earlier for the proxy) reappearing in a service mesh.
+
+### Fixed — Office 365 ignored `ResultStatus`
+
+`ResultStatus` is the Unified Audit Log's verdict for **every** Microsoft 365
+workload: Exchange, SharePoint, Teams, Entra, Purview. It was being dropped in
+favour of the operation, so a failed file download, a failed mailbox access and
+a failed sign-in each reported the same string as the ones that succeeded.
+
+### A first pass at this over-reached — recorded rather than quietly corrected
+
+The initial scan classified pairs by whether the **stub** looked generic. That
+paired `parseAquaWaveB196Json` with `parseAquaWaveJson`, which is equally
+generic, so the delegation bought nothing and cost a covered identity. The scan
+now also requires the twin to be genuinely purpose-written.
+
+A second concern — that some twins emit an all-blank template and so would be a
+downgrade from the stub's summary — turned out to be an artifact of the minimal
+synthetic records used to probe them. Given a record carrying Venafi's real
+field names (`CertificateDN`, `EventName`, `Result`, `RequestedBy`, `CN`), the
+twin fills them. No guard was needed, and none was added.
+
+### Added — behavioural block 3j
+
+Asserts the routing and category for the delegated parsers, that the twin fills
+more fields than it blanks (so a delegation cannot be a downgrade), the Checkly
+gate, the Istio verdict and the Microsoft 365 verdict. Removing the Istio
+deferral fails the block three ways by name. Invariant 753 pins the deferral
+count, the Checkov gate and both verdict fixes.
+
 ## [2.826.0] - 2026-08-06
 
 ### Category-triggered SOAR playbooks never fired on a correlation detection

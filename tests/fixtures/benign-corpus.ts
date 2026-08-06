@@ -272,6 +272,19 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `{ip} - - [03/Aug/2026:12:00:00 +0000] "GET /api/v2/inventory/{i} HTTP/1.1" 200 4726 "-" "python-requests/2.32.3"` },
   { id: "collide-port-4743", bucket: "clean", why: "Permitted firewall flow whose destination port happens to be 4743.",
     line: `<134>Aug  3 12:00:00 fw01 %ASA-6-302013: Built outbound TCP connection {i} for outside:52.113.194.132/443 to inside:{ip}/4743` },
+  // From tools/rule-integer-collision-audit.mjs, which generates decoys from the
+  // library's own numeric constants instead of waiting for someone to think of
+  // them. These four are the shapes it caught: the Tor rule listed 9001/9050/9150
+  // bare, so a response size, a pid and a haproxy timer each raised "Tor Network
+  // Communication" at critical.
+  { id: "collide-bytes-9050", bucket: "clean", why: "HTTP 200 whose response size happens to be 9050 bytes — not a Tor connection.",
+    line: `{ip} - - [03/Aug/2026:12:00:00 +0000] "GET /assets/bundle.{i}.css HTTP/1.1" 200 9050 "-" "Mozilla/5.0 Chrome/126.0"` },
+  { id: "collide-pid-9001", bucket: "clean", why: "Cron job whose process id happens to be 9001.",
+    line: `<78>Aug  3 12:00:00 app01 CRON[9001]: ({user}) CMD (/usr/local/bin/rotate-logs.sh >/dev/null 2>&1)` },
+  { id: "collide-duration-9150", bucket: "clean", why: "haproxy timer field — five slash-separated durations, one of which is 9150ms. Reads exactly like ip/port to a rule that is not looking.",
+    line: `<14>Aug  3 12:00:00 lb01 haproxy[{i}]: {ip}:52180 [03/Aug/2026:12:00:00.000] fe_https be_app/web01 0/0/0/9150/9150 200 4310 - - ---- 12/12/0/0/0 0/0 "GET /health HTTP/1.1"` },
+  { id: "asa-flow-port-4625", bucket: "clean", why: "Cisco ASA flow to port 4625. Every ASA line contains 'ASA-', which an unanchored service-account prefix read as a service account.",
+    line: `<134>Aug  3 12:00:00 fw01 %ASA-6-302013: Built outbound TCP connection {i} for outside:52.113.194.132/443 to inside:{ip}/4625` },
   { id: "auditpol-get-readonly", bucket: "clean", why: "Compliance script READING the audit policy — the read-only verb an over-broad auditpol rule would flag as tampering.",
     line: `<13>Aug  3 12:00:00 WIN-{i} Sysmon: Process Create: CommandLine: auditpol.exe /get /category:* Image: C:\\Windows\\System32\\auditpol.exe ParentImage: C:\\Windows\\System32\\cmd.exe` },
 

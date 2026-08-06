@@ -2476,6 +2476,174 @@ const covered = new Set<string>();
     `3i: …AND the extractor's keys are merged in rather than discarded (outcome=${f.outcome})`);
 }
 
+
+// ── 3j. A generic batch stub must not shadow the vendor's real parser ──────
+// 37 auto-generated batch stubs were dispatched EARLIER in the chain than the
+// parser someone wrote to read that vendor's actual fields. The stub claimed
+// the record first — emitting `category: "security"`, a key=value summary, and
+// reading only src_ip/dst_ip/user/hostname — so the real parser was dead code.
+{
+  const cases: Array<{ what: string; line: string; want: string; wantCat?: string }> = [
+    { what: "Istio access log", want: "parseIstioJson", wantCat: "network",
+      line: JSON.stringify({ istio: true, method: "POST", path: "/api/orders",
+        response_code: 403, response_flags: "RBAC",
+        upstream_cluster: "outbound|8080||orders.prod.svc", source_workload: "gateway",
+        destination_workload: "orders", source_address: "10.4.0.21",
+        start_time: "2026-08-03T10:00:00Z" }) },
+    { what: "Venafi TLS Protect", want: "parseVenafiJson",
+      line: JSON.stringify({ venafi: true, CertificateDN: "\\VED\\Policy\\Prod\\tls.acme.com",
+        EventName: "Certificate Expiration Warning", Result: "Success",
+        RequestedBy: "svc_pki", CN: "tls.acme.com", ValidTo: "2026-08-18T00:00:00Z",
+        IssuingCA: "DigiCert G2" }) },
+  ];
+  for (const c of cases) {
+    const r: any = parseLogLine(c.line);
+    ok(r?.parserUsed === c.want,
+      `3j: ${c.what} reaches its purpose-written parser (got ${r?.parserUsed})`);
+    if (c.wantCat) ok(r?.category === c.wantCat,
+      `3j: ${c.what} is categorised by that parser, not as generic "security" (got ${r?.category})`);
+    // The purpose-written parser must actually extract, or the delegation is a
+    // downgrade from the stub's summary of the real keys.
+    const msg = String(r?.message ?? "");
+    let filled = 0, empty = 0;
+    for (const m of msg.matchAll(/([\w.]+)=("([^"]*)"|\S*)/g)) {
+      const v = m[3] !== undefined ? m[3] : m[2];
+      if (v && v.trim()) filled++; else empty++;
+    }
+    ok(filled > empty, `3j: ${c.what} — the parser fills more than it blanks (${filled} filled / ${empty} empty: ${msg.slice(0, 70)})`);
+  }
+
+  // Delegating exposed that the purpose-written twin can carry the SAME
+  // over-broad gate the stub was already fixed for. This one did.
+  const checkly: any = parseLogLine(
+    '{"check_id": "9f2e4b7c", "check_type": "browser", "checkly_version": "3.2.1", "result": "passing"}');
+  ok(checkly?.parserUsed === "checkly-json",
+    `3j: a Checkly synthetic-monitoring result is not an IaC finding (got ${checkly?.parserUsed})`);
+
+  // Istio's own verdict field — the Squid defect in a service mesh.
+  const denied: any = parseLogLine(JSON.stringify({ istio: true, method: "POST", path: "/api/orders",
+    response_code: 403, response_flags: "RBAC", upstream_cluster: "outbound|8080||orders",
+    source_workload: "gateway", destination_workload: "orders", source_address: "10.4.0.21" }));
+  const allowed: any = parseLogLine(JSON.stringify({ istio: true, method: "POST", path: "/api/orders",
+    response_code: 200, upstream_cluster: "outbound|8080||orders",
+    source_workload: "gateway", destination_workload: "orders", source_address: "10.4.0.21" }));
+  ok(denied?.action !== allowed?.action && /^block$/.test(String(denied?.action)),
+    `3j: an Istio RBAC denial reports a verdict, not the HTTP method (${allowed?.action} vs ${denied?.action})`);
+
+  // Office 365 states its verdict in ResultStatus, for every workload.
+  const spOk: any = parseLogLine(JSON.stringify({ Workload: "SharePoint", Operation: "FileDownloaded",
+    ResultStatus: "Succeeded", RecordType: 6, UserId: "jdoe@contoso.com",
+    CreationTime: "2026-08-03T10:00:00", ClientIP: "203.0.113.9", OrganizationId: "1234abcd" }));
+  const spBad: any = parseLogLine(JSON.stringify({ Workload: "SharePoint", Operation: "FileDownloaded",
+    ResultStatus: "Failed", RecordType: 6, UserId: "jdoe@contoso.com",
+    CreationTime: "2026-08-03T10:00:00", ClientIP: "203.0.113.9", OrganizationId: "1234abcd" }));
+  ok(spOk?.action !== spBad?.action,
+    `3j: a FAILED Microsoft 365 operation differs from one that succeeded (${spOk?.action} vs ${spBad?.action})`);
+}
+
+
+// ── 3k. The rule that fires when an endpoint product stops malware ─────────
+// Reads the SHIPPED rule's own predicates out of outOfBoxRules.ts, so this test
+// cannot drift from the rule it is about. Before this round the rule matched
+// NONE of the five biggest EDR products: its category list had been written
+// from an assumption about what the parsers emit that was never checked.
+{
+  const rulesSrc = fs.readFileSync(path.join(process.cwd(), "server/outOfBoxRules.ts"), "utf8");
+  const blk = rulesSrc.slice(rulesSrc.indexOf('name: "Endpoint Security Product Blocked Malware"'));
+  const catSrc = /field: "category", operator: "regex", value: "\(\?i\)([^"]+)"/.exec(blk)?.[1] ?? "";
+  const actSrc = /field: "action", operator: "regex", value: "\(\?i\)([^"]+)"/.exec(blk)?.[1] ?? "";
+  ok(!!catSrc && !!actSrc, "3k: the rule's own predicates are readable from source");
+  const CAT = new RegExp(catSrc, "i"), ACT = new RegExp(actSrc, "i");
+
+  const detections: Array<[string, any]> = [
+    ["CrowdStrike Falcon", { event_simpleName: "DetectionSummaryEvent", DetectName: "Credential Theft",
+      DetectDescription: "Process accessed LSASS", Severity: 5, ComputerName: "FIN-WS-014",
+      UserName: "jdoe", FileName: "procdump64.exe",
+      PatternDispositionDescription: "Prevention, process blocked.", aid: "9f2c11ee", cid: "7c1de4a0" }],
+    ["SentinelOne", { sentinelone: true, threatInfo: { threatName: "Trojan.GenericKD",
+      classification: "Malware", mitigationStatus: "mitigated", confidenceLevel: "malicious" },
+      agentRealtimeInfo: { agentComputerName: "FIN-WS-014" }, siteName: "HQ" }],
+    ["Microsoft Defender", { ThreatID: 2147735503, ThreatName: "Trojan:Win32/Wacatac.B!ml",
+      SeverityName: "Severe", ActionName: "Quarantine", DetectionSource: "Real-Time Protection",
+      ComputerName: "FIN-WS-014", ProcessName: "invoice.exe" }],
+    ["Sophos Central", { type: "Event::Endpoint::Threat::CleanedUp", name: "Mal/Generic-S",
+      endpoint_type: "computer", endpoint_id: "9f2c-11ee", customer_id: "c-4471",
+      severity: "high", location: "FIN-WS-014", threat: "Mal/Generic-S",
+      when: "2026-08-03T10:00:00Z" }],
+    ["Trellix ENS", { ThreatName: "GenericRXAA-FA!8C2E", ThreatType: "trojan",
+      ThreatActionTaken: "Cleaned", ThreatSeverity: "2", AnalyzerName: "Trellix Endpoint Security",
+      AnalyzerDetectionMethod: "On-Access Scan", TargetHostName: "FIN-WS-014",
+      SourceProcessName: "invoice.exe", TargetUserName: "jdoe" }],
+  ];
+  for (const [what, rec] of detections) {
+    const r: any = parseLogLine(JSON.stringify(rec));
+    const catOk = CAT.test(String(r?.category ?? ""));
+    const actOk = ACT.test(String(r?.action ?? ""));
+    ok(catOk && actOk,
+      `3k: ${what} — a blocked detection satisfies the rule (parser=${r?.parserUsed} category=${r?.category} action=${r?.action})`);
+  }
+}
+
+
+// ── 3l. A cloud rule's `source` predicate must match what the parser emits ──
+// evaluateCondition reads `log[field]` with NO fallback to message, so a rule
+// whose `source` condition names something no parser writes is dead however
+// good the rest of it is. Six Azure rules named the Log Analytics TABLE names
+// (`AzureActiveDirectory`, `AzureActivity`) instead of the parser's `source`.
+{
+  const cloudRules = fs.readFileSync(path.join(process.cwd(), "server/cloudDetectionRules.ts"), "utf8");
+  // Every literal a cloud rule requires `source` to contain.
+  const wanted = [...cloudRules.matchAll(/field: "source", operator: "contains", value: "([^"]+)"/g)]
+    .map(m => m[1].toLowerCase());
+  const distinct = [...new Set(wanted)];
+  ok(distinct.length > 0, "3l: cloud rules constrain `source`");
+
+  // One representative record per provider, through the real dispatcher.
+  const samples: Array<[string, any]> = [
+    ["aws", { eventVersion: "1.08", eventTime: "2026-08-03T10:00:00Z",
+      eventSource: "iam.amazonaws.com", eventName: "AttachUserPolicy", awsRegion: "us-east-1",
+      userIdentity: { type: "IAMUser", arn: "arn:aws:iam::123456789012:user/jdoe", userName: "jdoe" },
+      sourceIPAddress: "203.0.113.9", recipientAccountId: "123456789012" }],
+    ["aws-sts", { eventTime: "2026-08-03T10:00:00Z", eventSource: "sts.amazonaws.com",
+      eventName: "AssumeRole", awsRegion: "us-east-1",
+      userIdentity: { type: "IAMUser", arn: "arn:aws:iam::123456789012:user/jdoe" },
+      sourceIPAddress: "203.0.113.9", recipientAccountId: "123456789012" }],
+    ["gcp", { protoPayload: { "@type": "type.googleapis.com/google.cloud.audit.AuditLog",
+      serviceName: "cloudresourcemanager.googleapis.com", methodName: "SetIamPolicy",
+      authenticationInfo: { principalEmail: "jdoe@acme.com" },
+      requestMetadata: { callerIp: "203.0.113.9" }, resourceName: "projects/prod-1" },
+      logName: "projects/prod-1/logs/cloudaudit.googleapis.com%2Factivity",
+      timestamp: "2026-08-03T10:00:00Z" }],
+    ["gcp-bigquery", { protoPayload: { "@type": "type.googleapis.com/google.cloud.audit.AuditLog",
+      serviceName: "bigquery.googleapis.com", methodName: "google.cloud.bigquery.v2.DatasetService.UpdateDataset",
+      authenticationInfo: { principalEmail: "jdoe@acme.com" },
+      requestMetadata: { callerIp: "203.0.113.9" },
+      resourceName: "projects/prod-1/datasets/customers" },
+      logName: "projects/prod-1/logs/cloudaudit.googleapis.com%2Factivity",
+      timestamp: "2026-08-03T10:00:00Z" }],
+    ["azure-ad", { category: "SignInLogs", operationName: "Sign-in activity",
+      properties: { userPrincipalName: "jdoe@acme.com", ipAddress: "203.0.113.9",
+        riskLevelDuringSignIn: "high", conditionalAccessStatus: "failure" },
+      time: "2026-08-03T10:00:00Z", resourceId: "/tenants/aaa/providers/Microsoft.aadiam" }],
+    ["azure-activity", { category: "Administrative",
+      operationName: "Microsoft.Insights/activityLogAlerts/delete",
+      resourceId: "/subscriptions/aaa/resourceGroups/rg1/providers/Microsoft.Insights/x",
+      caller: "admin@acme.com", callerIpAddress: "203.0.113.9", resultType: "Success",
+      time: "2026-08-03T10:00:00Z" }],
+  ];
+  const emitted = samples.map(([, rec]) => {
+    const r: any = parseLogLine(JSON.stringify(rec));
+    return String(r?.source ?? "").toLowerCase();
+  });
+  for (const w of distinct) {
+    ok(emitted.some(e => e.includes(w)),
+      `3l: some provider record actually emits a source containing "${w}" (emitted: ${emitted.join(", ")})`);
+  }
+  // The specific regression: the Log Analytics table names must not come back.
+  ok(!/value: "AzureActiveDirectory"/.test(cloudRules) && !/value: "AzureActivity"/.test(cloudRules),
+    "3l: no cloud rule keys `source` on a Log Analytics table name");
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) { console.log("\nFailures:\n  - " + fails.slice(0, 40).join("\n  - ")); process.exit(1); }
 process.exit(0);

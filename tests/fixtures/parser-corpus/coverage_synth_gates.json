@@ -4381,7 +4381,7 @@
   },
   {
     "label": "gen-parseSectigoJson",
-    "line": "{\"commonName\":\"v1\",\"daysToExpiry\":\"v1\",\"workflowName\":\"v1\"}"
+    "line": "{\"event\": \"Certificate Issued\", \"sslId\": 4471223, \"orderNumber\": \"ORD-8812\", \"commonName\": \"portal.acme.com\", \"subjectDN\": \"CN=portal.acme.com,O=Acme Corp,C=US\", \"serialNumber\": \"00A91F4C2B7D8E3F\", \"validTo\": \"2027-08-03T23:59:59Z\", \"template\": \"Acme OV Multi-Domain\", \"issuer\": \"Sectigo\", \"certType\": \"OV SSL\"}"
   },
   {
     "label": "gen-parseAppViewXJsonB144",

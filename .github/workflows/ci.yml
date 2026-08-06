@@ -219,6 +219,10 @@ jobs:
         run: npx tsx tests/ai-agent-identity-system.test.ts
       - name: API surface (alias table resolves to real handlers; canonical paths pinned so a checklist's 404 is self-diagnosing)
         run: npx tsx tests/api-surface.test.ts
+      - name: Agent runtime closure (the shipping manifest must equal the agent's real require() graph — a missing module means every installed agent exits with MODULE_NOT_FOUND)
+        run: npx tsx tests/agent-runtime-closure.test.ts
+      - name: Installer apt refresh (a failed package-index refresh never reads as "System up to date")
+        run: npx tsx tests/installer-apt-refresh.test.ts
       - name: AI agent identity against a REAL database (instance ids cannot be rebound, readers are tenant-scoped, a refused re-attestation does not extend the registration)
         run: npx tsx tests/ai-agent-identity-db.test.ts
       - name: Agent never reported (an agent enrolled and never started is as visible as one that stopped)
@@ -641,6 +645,8 @@ jobs:
         run: npx tsx tests/brand-identity.test.ts
       - name: Shipped correlation-rule regexes are ReDoS-safe (every seeded rule under budget on a 4 KB adversarial input)
         run: npx tsx tests/redos-shipped-rules.test.ts
+      - name: Every shipped rule COMPILES (a pattern the shape gate rejects ships enabled and matches nothing — silently)
+        run: npx tsx tests/shipped-rules-compile.test.ts
       - name: Correlation regexes are execution-budgeted at compile time (catastrophic patterns rejected; zero vendor-rule regression)
         run: npx tsx tests/correlation-regex-execution-budget.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)
@@ -833,7 +839,7 @@ jobs:
       - name: 'Audit sealer live wiring — the singleton really runs and the admin verify/seal routes really work in a booted server (source shape is not behaviour)'
         run: npx tsx tests/audit-seal-live-wiring.test.ts
         timeout-minutes: 12
-      - name: 'EX25-001 acceptance — a REAL 8-worker ingest node: one enrollment token for the host, survives kill -9, keeps forwarding (regressing to per-worker identity delivers only ~1/8 of telemetry)'
+      - name: 'EX25-001 acceptance — a REAL multi-worker ingest node (scaled to the runner): one enrollment token for the host, survives kill -9, keeps forwarding (regressing to per-worker identity delivers only ~1/8 of telemetry)'
         run: npx tsx tests/ingest-node-live-acceptance.test.ts
         timeout-minutes: 12
       - name: Build the production artifact (client + server)
