@@ -3,6 +3,54 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.821.0] - 2026-08-06
+
+### Agent Identity Service — zero-trust identity for AI agents outside this process
+
+Classic identity assumes the actor is a human or a service account running fixed code. An AI agent is neither: its behaviour is decided at runtime by text it was given, which makes the *instructions* an attack surface and the *tool calls* the blast radius. A static API key cannot say which agent instance made a request, whether that instance should still exist, or whether the request came from the agent at all rather than from someone holding its key.
+
+**There are now two agent identity systems, and the dividing question is exactly one: who generated the private key.** 2.815.0 shipped one for ExSIEM's *own* in-process agents, where ExSIEM mints the instance key and holds the private half in a process-local map — real non-repudiation across a module boundary, and `aiAgentKeys.ts` is admirably plain about the ceiling: *"the private key lives in the SAME Node process as the verifier … Separating those trust domains needs a key this process cannot mint."*
+
+`server/agentIdentityService.ts` **is** that key. It serves EXTERNAL agents: the agent generates its own Ed25519 pair at spawn and registers only the public half, so ExSIEM never mints it, never receives it, and could not forge a signature with it. Both module headers now carry the boundary and point at each other, so a reader landing on either finds the other rather than concluding the codebase has two of the same thing.
+
+Six-step verification, fail-closed on every branch: identity exists → liveness (revocation checked *before* any cryptographic work, so containment bites first and a revoked agent hears the reason a responder can act on) → attestation signed by the AIS and unexpired → policy hash still matches the grant → request signature within the skew window and not previously spent → capability granted. A granted-but-consequential capability **escalates** rather than allowing.
+
+| Component | Where |
+| --- | --- |
+| Registry, attestation, verification, revocation | `server/agentIdentityService.ts` |
+| Gateway (mixed auth by design) | `server/routes/agentIdentity.ts` → `/api/ais/*` |
+| Spawn-time hook (agent side) | `agent/exsiem-agentid.js` |
+| Console: roster + revoke | `client/src/pages/agent-identity.tsx` |
+| Tables | `migrations/0016_agent_identity_service.sql` |
+
+Acts of **authority** (register, revoke, revoke-type, override) sit behind a human session and a role; acts of **use** (attest, verify, verify-peer) are reachable with no session at all because their callers live outside this process. That split is structural rather than procedural: an agent that could register itself is an agent with a self-service permissions API.
+
+Agents verify **each other** against a challenge the verifier chooses, because agent-to-agent messaging is the channel a compromised agent uses to reach its peers. A human override is refused unless it names the approving person *and* carries a justification, and it authorises one action without widening the grant.
+
+### Fixed while building it
+
+**The request timestamp was signed but never checked**, leaving a captured signature replayable for the token's whole lifetime. Added a ±120 s skew gate and single-use suppression — with the per-worker limit of that cache stated rather than implied.
+
+**Attestation required no proof of key possession.** An instanceId is not a secret; it is printed in every audit line, so reading a log was enough to mint tokens. It now requires a signature.
+
+**Identity decisions were filed under the wrong behavioural profile.** The UEBA agent-divergence detector keys on `principal=`, which `parseMCPJson` fills with the *agent*. The AIS emitted the human *owner* there — inflating that person's profile event count with no tool observations, pushing the 50-event confidence gate toward alerting on them, while AIS agents were never covered by the detector at all. `principal=` is now the agent, the human rides in `owner=` and the `user` column, and verify decisions emit `tool=` so the gateway becomes a source of *authenticated* behavioural telemetry rather than self-reported client telemetry.
+
+**The strict ReDoS gate counted `(?:` as a quantifier.** `?` is overloaded — a quantifier in `a?`, but also the second character of every group modifier. Shipped rule `exsiem-ai-0030` has three real quantifiers and was scored 13. The effect was a split brain: the ingest path (shape gate) would run such a rule while the authoring API returned 400 and the rule-test endpoint reported it matching nothing. Counting now strips group syntax first; every actual backtracking guard is untouched.
+
+**Agent routes would have throttled a fleet into failing closed.** With no session, the shared limiter's key collapses to `${ip}:anonymous`, so every agent egressing from one cluster address shared a single bucket — and an agent that cannot verify fails closed, making the security control the cause of the outage. Now keyed per instance, with a per-address ceiling underneath since the instance id is caller-supplied.
+
+**Two tests were already failing on main.** `community-simulated-label` asserted simulation defaults ON after the module deliberately flipped to opt-in (a fabricated indicator is a fabricated block), so the test was what needed changing. `case-sla-breach-derivation` seeded cases authored by a `probe` user it never created, and behind that a cleanup that cannot succeed because creating a tenant auto-seeds 52 playbooks and none of the per-tenant tables cascade.
+
+### Detection
+
+Eight rules (`exsiem-ai-0060`–`0067`) read the decision audit: revoked agent still acting, signature failed to verify, signature replayed, attestation no longer matching its grant, repeated ungranted-capability attempts, agent type revoked, peer verification refused, human approved a consequential action. These are unusually high-precision because they are not inferential — *signature does not verify* is a cryptographic fact. Clock skew produces a deliberately distinct denial so it is not mistaken for tampering.
+
+`tests/agent-identity.test.ts` (55) matches those rules through the **real correlation engine**, not a regex reimplementation, against the messages the service actually emits — a hand-rolled matcher agrees with itself no matter what the engine does with the same string. `tests/ais-http-surface.test.ts` (9) pins the two-auth-model split at the HTTP layer, which a module-level test steps straight over.
+
+**Not claimed:** runtime attestation. An attacker who already controls the agent's host can steal the key and sign valid requests. What this gives you is attribution and instant containment, not proof that the runtime is honest — and `docs/AGENT_IDENTITY_SERVICE.md` says so in those words.
+
+Gate **2383/0**.
+
 ## [2.820.0] - 2026-08-06
 
 ### The "Recent Alerts" dashboard widget showed descriptions instead of titles
