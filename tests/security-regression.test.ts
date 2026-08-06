@@ -13522,6 +13522,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/requiredNotShipped/.test(closure) && /shippedNotRequired/.test(closure),
     "…and compares in BOTH directions, so a stale entry is caught as well as a missing one");
 
+  // Three legs, each catching what the others cannot. The packaging defect
+  // survived because there was only ever one leg, and it was self-consistent.
+  ok(read("tests/agent-installed-startup.test.ts").includes("materialiseInstalledAgent"),
+    "there is a gate that BUILDS an agent from the shipping manifest and starts it — the only check that answers 'does a customer's agent run'");
+  ok(/RUNTIME_JS ONLY|RUNTIME_JS only/.test(read("tests/agent-installed-startup.test.ts")),
+    "…built from the manifest alone, never from agent/ wholesale, which would silently repair the defect under test");
+  ok(/ar", \["x"|tar", \["tf"/.test(read("tests/agent-installer-artifacts.test.ts")),
+    "…and a gate that UNPACKS the generated .deb and inspects real payload contents, rather than grepping compressed bytes");
+
   // install.sh: a failed index refresh must not read as success.
   const sh = read("install.sh");
   ok(/apt-get update -qq \|\| _urc=\$\?/.test(sh),

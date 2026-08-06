@@ -3,6 +3,31 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.832.0] - 2026-08-06
+
+Completes the packaging gate the 2.821.0 review asked for. 2.828.0 fixed the defect and added the static half; this adds the two gates that prove a customer's agent actually runs.
+
+### Added
+
+- **`tests/agent-installed-startup.test.ts`** — the gate the review named: *"Start an installed agent in CI against a mock server."* It materialises an agent directory from `RUNTIME_JS` **only** (copying `agent/` wholesale would silently repair the exact defect under test), starts `node exsiem-agent.js` against a mock manager, and asserts the process resolves every module, does not exit, registers, and keeps talking afterwards. Reverting the manifest fails it with `Cannot find module './exsiem-aiclient'` and zero endpoints reached — the customer-visible failure, reproduced in CI.
+- **`tests/agent-installer-artifacts.test.ts`** — the other half: *"Generate all five installer formats and inspect their contents."* All five must generate, the script installers must request every manifest file, and the Debian package is **unpacked with `ar`/`tar` and its real payload listed** rather than substring-searched over compressed bytes, which would pass on anything. Missing `ar`/`tar` is reported as a failed check, not quietly skipped.
+
+### Why three separate gates
+
+Each catches what the others cannot, and the original defect survived because there was only ever one leg — and it was self-consistent:
+
+| Gate | Question it answers |
+| :--- | :--- |
+| `agent-runtime-closure` | Is the **manifest** right? (static, against the real require graph) |
+| `agent-installer-artifacts` | Does each **artifact** deliver the manifest? |
+| `agent-installed-startup` | Does an agent built from it **run**? |
+
+The closure test cannot catch a module that resolves and then throws at import time, or a startup path that dies before reaching the network. The startup test builds from the manifest, so it cannot see an artifact whose download list has drifted. The artifact test's script-installer check is itself generated from `RUNTIME_JS` and therefore self-consistent — verified: with the broken 30-file manifest those particular assertions still pass. That limitation is recorded in the file rather than left for the next reviewer to discover, and it is why the deb payload inspection and the closure test carry the weight.
+
+### Reviewed and not changed
+
+The two review documents and the test matrix were read in full. They confirm the same three findings already fixed in 2.828.0 and record **zero** confirmed product-test failures beyond them: security regression 2,383/2,383, ExQL 438/438, parser universe 132/132 across 2,822 corpus events and 8,497 adversarial inputs with no throw, 1,033 TS/TSX files with no syntax error, no missing imports, no orphan pages, no source-confirmed broken navigation. The remaining items in the report — a clean Ubuntu install reaching PostgreSQL, live browser click-through, production build, Go tests, online dependency audit — are environment blocks on the reviewer's isolated sandbox, not defects, and need a networked supported host rather than a code change.
+
 ## [2.831.0] - 2026-08-06
 
 ### Fixed — six Azure rules keyed `source` on a Log Analytics table name
@@ -257,7 +282,6 @@ Two query-correctness fixes from a SQL audit.
 **`GET /api/chart/cost-reduction` — the monthly threat chart collapsed same-named months across the year boundary.** It `GROUP BY date_trunc('month', timestamp)` (one bucket per year-month) but labelled each `to_char(…, 'Mon')` — month name only. A 12-month window spans ~13 calendar months, so the boundary month recurred and the chart rendered **two identically-labelled bars** (e.g. two "Aug") with different counts. The label — and the empty-state fallback — now carry the year (`'Mon YY'`). Verified live: labels come back `["Jul 26","Aug 26"]`, no duplicates.
 
 Gate invariants **#475** extended and **#710**; gate **2386/0**; tsc clean; smoke **13735/0**; kill-chain endpoint verified 200 with the tenant-scoped join.
-=======
 ## [2.823.0] - 2026-08-06
 
 Triage of an external sweep of v2.821 (31 failures, 106 checks) and a code audit. Most reported failures were not defects; one was, and it was hiding in plain sight.
@@ -283,7 +307,6 @@ Triaged and confirmed correct behaviour, recorded so the next sweep does not re-
 - **7 were the API correctly rejecting bad input.** `isolate_host`/`kill_process` were refused for want of a reason string — that requirement exists so containment is explainable after the fact. `collect_file`/`run_script` are not in the supported action set and the error says so. Alert and detection-rule creation rejected category values outside their enums; network-asset creation required `assetType`; a case update sent an invalid status; a fleet query omitted `target.mode`. In every case the server named the problem precisely.
 - **30 `Not implemented` handlers flagged at MEDIUM are in `MemStorage`**, a test double used by ~15 test files. `DatabaseStorage` is what ships (`export const storage = new DatabaseStorage()`), and it implements them.
 - **Frontend "page loads" checks prove nothing.** The SPA returns 200 for any path, including `/blade`, for which no page exists.
->>>>>>> d9e2348 (2.823.0 — triage an external sweep, fix the one real defect it surfaced)
 
 ## [2.824.0] - 2026-08-06
 
@@ -371,7 +394,6 @@ The existing suite drives the decision logic through `__setInstancesForTests` an
 ### Changed
 
 - **A performance claim is now measured rather than quoted.** The changelog for 2.815.0 carried a figure taken from an implementation report and never re-run. Measured here on a full `MAX_POLICY_RULES` set where every rule carries a regex constraint: **1.425 ms per action**, asserted against a 5 ms budget, with the number printed on every run. The ReDoS gate rejects `(a+)+$` against a 61-character adversarial input in **1 ms** — and the rule still denies, because an unevaluable rule must not become a hole.
->>>>>>> eadff6d (2.819.0 — test the parts that were taken on trust: the SQL, IPv6, and the cost)
 
 ## [2.821.0] - 2026-08-06
 
