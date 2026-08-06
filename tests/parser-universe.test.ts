@@ -2212,7 +2212,7 @@ const covered = new Set<string>();
 
   // The measured floor. Raising it requires adding corpus lines; lowering it
   // requires deleting this line in review — never silent.
-  const FLOOR = 2411;
+  const FLOOR = 2412;
   ok(exercised.length >= FLOOR,
     `coverage may only grow: ${exercised.length} exercised ≥ floor ${FLOOR} (raise the floor when you add corpus lines)`);
   if (exercised.length >= FLOOR) console.log(`  ✓ ratchet holds (floor ${FLOOR})`);
@@ -2343,6 +2343,63 @@ const covered = new Set<string>();
     ok(r?.parserUsed !== c.mustNotBe,
       `3f: ${c.what} is not claimed by ${c.mustNotBe} (got ${r?.parserUsed})`);
     ok(!!String(r?.message ?? "").trim(), `3f: ${c.what} still carries a message`);
+  }
+}
+
+
+// ── 3g. `threatName`, `DeviceId`, `db_user`: the category's shared words ────
+{
+  const notClaimedBy: Array<{ what: string; line: string; mustNotBe: string }> = [
+    { what: "Kaspersky endpoint detection", mustNotBe: "google-cloud-ids-json",
+      line: JSON.stringify({ threatName: "HEUR:Trojan.Multi.GenBadur.genw",
+        detectionResult: "Blocked", severity: "High", host: "FIN-WS-014",
+        objectName: "C:\\Users\\jdoe\\Downloads\\invoice.exe" }) },
+    { what: "Trellix ENS detection", mustNotBe: "parseTaniumThreatJson",
+      line: JSON.stringify({ threatName: "GenericRXAA-FA!8C2E", mitigation: "Cleaned",
+        hostname: "FIN-WS-014", severity: "high", productName: "Trellix Endpoint Security" }) },
+    { what: "Avast/AVG detection", mustNotBe: "parseTaniumThreatJson",
+      line: JSON.stringify({ threatType: "Win32:Malware-gen", threatName: "Win32:Malware-gen",
+        filePath: "C:\\Temp\\svc.exe", hostname: "FIN-WS-014", action: "quarantined" }) },
+    { what: "Matrix42 Empirum UEM event", mustNotBe: "defender",
+      line: JSON.stringify({ matrix42_version: "10.1", empirum: true, uem: "Empirum",
+        DeviceId: "D-8812", event: "SoftwareDeploymentFailed", severity: "medium" }) },
+    { what: "CrowdStrike Falcon Device Control USB block", mustNotBe: "defender",
+      line: JSON.stringify({ DeviceId: "9f2c11ee4a7b48d1", USBVendorId: "0781",
+        USBProductId: "5583", Policy: "Block Mass Storage", action: "blocked",
+        falcon: true, ComputerName: "FIN-WS-014" }) },
+    { what: "SentinelOne Ranger discovery", mustNotBe: "parseTenableOTJson",
+      line: JSON.stringify({ sentinelone: true, deviceType: "IoT Camera",
+        macAddress: "00:1a:2b:3c:4d:5e", ip: "10.20.30.99", vendor: "Axis Communications",
+        openPorts: [80, 554], severity: "medium" }) },
+    { what: "Claroty OT platform alert", mustNotBe: "parseMSDefenderCloudAppsJson",
+      line: JSON.stringify({ claroty_version: "4.6", network_id: "OT-ZONE-3",
+        asset_type: "PLC", alert_id: "A-9911", policy_id: "P-42",
+        description: "Unauthorized configuration download" }) },
+    { what: "SolarWinds DAM record", mustNotBe: "parseIbmGuardiumExtJson",
+      line: JSON.stringify({ swdam_instance: "SQL-PROD-01", swdam_event: "PolicyViolation",
+        swdam_severity: "high", swdam_policy: "PII Table Access",
+        db_user: "svc_report", db_name: "customers" }) },
+    { what: "Contrast Security IAST finding", mustNotBe: "parseCoralogixJson",
+      line: JSON.stringify({ applicationName: "payments-api", cwe: "CWE-89",
+        cweId: 89, ruleName: "sql-injection", severity: "Critical",
+        request: { uri: "/api/orders", verb: "POST" } }) },
+    { what: "HarfangLab EDR detection", mustNotBe: "parseVectraB226Json",
+      line: JSON.stringify({ agent_id: "hlab-8812", local_ip: "10.4.0.21",
+        detection_id: "D-4471", threat_score: 78, process_name: "rundll32.exe",
+        rule_name: "Suspicious LOLBin execution" }) },
+    { what: "Tenable OT PLC vulnerability", mustNotBe: "parseTenableSCJson",
+      line: JSON.stringify({ asset: "PLC-LINE3-S71500", ip: "10.20.30.41",
+        vendor: "Siemens", protocol: "S7Comm", plugin_id: "500412",
+        cve: "CVE-2023-38380", severity: "high", purdue_level: 2,
+        controller: "CPU 1516-3 PN/DP" }) },
+  ];
+  for (const c of notClaimedBy) {
+    let r: any = null;
+    try { r = parseLogLine(c.line); } catch { /* recorded as a miss below */ }
+    ok(!!r, `3g: ${c.what} parses without throwing`);
+    ok(r?.parserUsed !== c.mustNotBe,
+      `3g: ${c.what} is not claimed by ${c.mustNotBe} (got ${r?.parserUsed})`);
+    ok(!!String(r?.message ?? "").trim(), `3g: ${c.what} still carries a message`);
   }
 }
 

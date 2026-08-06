@@ -13065,6 +13065,54 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with the efficacy floor raised to match");
 }
 
+
+// ── 751. The category's shared words: threatName, DeviceId, db_user ─────────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // Third batch of the same defect. `threatName` alone accounts for two of
+  // these: it is what every anti-malware product calls its verdict, so it is
+  // worthless as a vendor marker and priceless as a false one.
+  ok(/`threatName` is not a NETWORK signal/.test(raw)
+     && !/!finding\?\.threatName && finding\?\.threatId === undefined/.test(lp),
+    "google-cloud-ids: a Kaspersky endpoint detection is no longer a network intrusion");
+  ok(/Tanium identifies\s*\n?\s*\/\/ a detection by the INTEL DOCUMENT that matched/.test(raw)
+     && /if \(!intelId && !intelName && !threatObj\) return null;/.test(lp),
+    "tanium-threat: Trellix and Avast detections are no longer Tanium intel matches");
+
+  ok(/a bare `DeviceId` is not a Defender marker either/.test(raw)
+     && /obj\.DeviceId && \(obj\.AzureTenantId \|\| obj\.ActionType/.test(lp),
+    "defender: a CrowdStrike Device Control USB block is no longer a Defender alert");
+  ok(/generic field in the file/.test(raw)
+     && /!obj\.tenable && !obj\.tenable_ot && !obj\.plc && !obj\.scada/.test(lp),
+    "tenable-ot: a SentinelOne Ranger discovery is no longer an OT asset finding");
+  ok(/moving an industrial\s*\n?\s*\/\/ control finding into the SaaS governance view/.test(raw)
+     && /obj\?\.app_id && \(obj\?\.investigation_priority/.test(lp),
+    "defender-cloud-apps: a Claroty OT alert stays out of the SaaS governance view");
+  ok(/database-activity-monitoring vocabulary shared/.test(raw)
+     && /obj\.gdm_policy \|\| obj\.sqlstring/.test(lp),
+    "ibm-guardium: a SolarWinds DAM record is no longer Guardium");
+  ok(/Coralogix's data model is application AND subsystem/.test(raw)
+     && /!subsystem && !obj\.coralogix && !obj\.text/.test(lp),
+    "coralogix: a Contrast IAST finding is no longer a log-platform record");
+  ok(/swapping an\s*\n?\s*\/\/ endpoint detection for a network one/.test(raw)
+     && /obj\.certainty_score \|\| obj\.host_id/.test(lp),
+    "vectra: a HarfangLab endpoint detection is not a network detection");
+
+  // Same company, different product — and the OT context is the whole point.
+  ok(/Defer when the record announces itself as OT/.test(raw)
+     && /obj\?\.purdue_level !== undefined \|\| obj\?\.controller/.test(lp),
+    "tenable-sc: an OT vulnerability keeps its asset, ICS protocol and Purdue level");
+
+  // Two more guard-derived fixtures, replaced.
+  const fx = read("tests/fixtures/parser-corpus/coverage_synth_gates.json");
+  ok(!/rapid7-insightidr\\",\\"ingested_at/.test(fx) && /PLC-LINE3-S71500/.test(fx),
+    "corpus: the Tenable OT fixture was a Rapid7 InsightIDR record; it is now a Siemens PLC finding");
+  ok(!/rule_name\\":\\"jdoe\\",\\"severity\\":\\"high\\",\\"app_name/.test(fx)
+     && /subsystemName/.test(fx),
+    "corpus: the Coralogix fixture now carries the application/subsystem pair Coralogix is built on");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

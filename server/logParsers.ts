@@ -3705,7 +3705,14 @@ function parseEDRJson(obj: any): NormalizedLog | null {
   // discarded to a raw JSON dump. Require it alongside an actual Defender field,
   // and never claim a record that names a Purview/DLP operation.
   const isDlpRecord = typeof obj.Operation === "string" && /^Dlp/i.test(obj.Operation);
-  if (!isDlpRecord && (obj.AlertId || obj.AzureTenantId || obj.MachineId || obj.DeviceId
+  // …and a bare `DeviceId` is not a Defender marker either: every MDM, EDR and
+  // device-control product emits one. It claimed a Matrix42 Empirum UEM record
+  // and a CrowdStrike Falcon Device Control USB event — a competitor's blocked
+  // USB insertion reported as a Microsoft Defender alert. Pair it, as `IncidentId`
+  // already is.
+  if (!isDlpRecord && (obj.AlertId || obj.AzureTenantId || obj.MachineId
+      || (obj.DeviceId && (obj.AzureTenantId || obj.ActionType || obj.alertProductName
+                           || obj.ThreatFamilyName || obj.DetectionSource || obj.MachineGroup))
       || obj.alertProductName
       || (obj.IncidentId && (obj.ViolatedRuleName || obj.PolicyName || obj.MachineName || obj.DeviceName || obj.Severity))
       || (obj.Category === "Malware" && (obj.MachineName || obj.DeviceName))
@@ -32101,6 +32108,14 @@ function parseRapid7InsightVMJson(obj: any): NormalizedLog | null {
 function parseTenableSCJson(obj: any): NormalizedLog | null {
   if (!obj?.tsc_version && !obj?.plugin_id && !obj?.repository_id) return null;
   if (!obj?.scan_policy && !obj?.severity) return null;
+  // Tenable.ot plugins carry plugin ids too, and this parser runs first, so an
+  // OT vulnerability on a Siemens PLC was flattened to "TenableSC: plugin=… " —
+  // asset, device vendor, ICS protocol and Purdue level all dropped. Same
+  // company, different product, and the OT context is exactly what an ICS
+  // analyst needs. Defer when the record announces itself as OT.
+  if (!obj?.tsc_version && !obj?.repository_id
+      && (obj?.purdue_level !== undefined || obj?.controller || obj?.ot_protocol
+          || obj?.plc || obj?.scada || obj?.firmware_version)) return null;
   const level = obj.severity === "Critical" || obj.severity === "High" ? "error" : obj.severity === "Medium" ? "warn" : "info";
   return {
     timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -32505,7 +32520,13 @@ function parseSymantecCloudSOCJson(obj: any): NormalizedLog | null {
 }
 
 function parseMSDefenderCloudAppsJson(obj: any): NormalizedLog | null {
-  if (!obj?.mcas_version && !obj?.alert_id && !obj?.app_id) return null;
+  // `alert_id` + `policy_id` is the vocabulary of every alerting product. A
+  // Claroty OT platform record — which names `claroty_version` in its own payload
+  // — was reported as a Microsoft cloud-app-security alert, moving an industrial
+  // control finding into the SaaS governance view. Require MCAS's own marker or
+  // its app/investigation pair.
+  if (!obj?.mcas_version && !obj?.mcas && !obj?.cloud_app_security
+      && !(obj?.app_id && (obj?.investigation_priority || obj?.app_name || obj?.saas_app))) return null;
   if (!obj?.investigation_priority && !obj?.policy_id) return null;
   const alertId = obj.alert_id;
   const appId = obj.app_id;
@@ -38638,6 +38659,13 @@ function parseTenableOTJson(obj: any): NormalizedLog | null {
   if ((!asset && !ip) || (!cve && !protocol && !vendor)) return null;
   // Distinguish from generic Tenable.sc — OT-specific protocols or vendor
   if (!protocol && !vendor && !obj.protocol && !obj.vendor) return null;
+  // `ip` + `vendor` is not a Tenable OT record — `vendor` is the single most
+  // generic field in the file. A SentinelOne Ranger device-discovery record was
+  // claimed, and it names SentinelOne in its own payload. Require Tenable's own
+  // marker or an OT/ICS signal a generic asset inventory would not carry.
+  if (!obj.tenable && !obj.tenable_ot && !obj.plc && !obj.scada && !obj.purdue_level
+      && !obj.ot_protocol && !obj.controller && !obj.firmware_version
+      && !obj.plugin_id && !cve) return null;
   const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
@@ -45704,8 +45732,13 @@ function parseGoogleCloudIDSJson(obj: any): NormalizedLog | null {
   // Require a Cloud IDS network-threat signal. The old `createTime` fallback was
   // generic to every GCP finding, so this greedily stole GCP SCC findings
   // (category+severity+createTime) — and it runs before the SCC parser.
+  // …and `threatName` is not a NETWORK signal — it is universal anti-malware
+  // vocabulary that Kaspersky, Defender, Trend Micro and every AV emit. Leaving
+  // it in this list let a Kaspersky endpoint detection be reported as a Google
+  // Cloud IDS network intrusion, inventing both a vendor and a kill-chain stage.
+  // A Cloud IDS record always carries the network 5-tuple or a threat id.
   if (!finding?.networkInfo && !finding?.clientIp && !finding?.serverIp
-      && !finding?.threatName && finding?.threatId === undefined) return null;
+      && finding?.threatId === undefined) return null;
   const category = String(finding.category ?? finding.threatName ?? "");
   const severity = String(finding.severity ?? finding.Severity ?? "").toUpperCase();
   const srcIp = String(finding.networkInfo?.clientIp ?? finding.clientIp ?? "");
@@ -45967,6 +46000,13 @@ function parseCoralogixJson(obj: any): NormalizedLog | null {
   const subsystem = obj.subsystemName ?? obj.subsystem_name ?? "";
   if (!appName && !subsystem) return null;
   if (!obj.severity && !obj.text && !obj.computerName) return null;
+  // `applicationName` alone is the same universal word that had AppDynamics
+  // claiming three unrelated products; here it claimed a Contrast Security IAST
+  // finding, turning an application-vulnerability report into a log-platform
+  // record. Coralogix's data model is application AND subsystem — require the
+  // pair, its own marker, or the log body it exists to carry.
+  if (!subsystem && !obj.coralogix && !obj.text && !obj.computerName
+      && obj.vendor !== "coralogix") return null;
   const severity = Number(obj.severity ?? 0);
   const text = obj.text ?? obj.message ?? "";
   const computer = obj.computerName ?? obj.computer_name ?? obj.host ?? "";
@@ -47275,7 +47315,10 @@ function parseTaniumThreatJson(obj: any): NormalizedLog | null {
   const intelName  = obj.intel?.name ?? obj.intelDocName ?? obj.intelName ?? "";
   const threatName = obj.threatName ?? "";
   const threatObj  = (typeof obj.threat === "object" && obj.threat) || null;
-  if (!intelId && !intelName && !threatName && !threatObj) return null;
+  // …and `threatName` is that same universal AV word: Trellix and Avast/AVG
+  // records were claimed as Tanium Threat Response detections. Tanium identifies
+  // a detection by the INTEL DOCUMENT that matched, so require one.
+  if (!intelId && !intelName && !threatObj) return null;
   const computer = obj.computerName ?? obj.hostname ?? "";
   if (!computer && !intelId) return null;
   const severity = obj.severity ?? obj.threat?.severity ?? "medium";
@@ -66343,7 +66386,13 @@ function parseIbmGuardiumExtSyslog(line: string): NormalizedLog | null {
 function parseIbmGuardiumExtJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.guardium_datasource && !obj.db_user && !obj.db_name) return null;
+    // `db_user` and `db_name` are database-activity-monitoring vocabulary shared
+    // by every product in the category — a SolarWinds DAM record, which names
+    // itself in `swdam_instance`/`swdam_event`, was claimed as IBM Guardium.
+    if (!obj.guardium_datasource && !obj.guardium
+        && !((obj.db_user || obj.db_name) && (obj.gdm_policy || obj.sqlstring
+                                              || obj.guardium_policy || obj.collector
+                                              || obj.s_tap || obj.datasource_type))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "IBM Guardium",
@@ -67294,7 +67343,14 @@ function parseVectraB226Syslog(line: string): NormalizedLog | null {
 function parseVectraB226Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.vectra_id && !obj.detection_id && !obj.threat_score) return null;
+    // `detection_id` and `threat_score` belong to every detection product. A
+    // HarfangLab EDR record was claimed and re-sourced to Vectra, swapping an
+    // endpoint detection for a network one — which changes where an analyst
+    // looks for the evidence.
+    if (!obj.vectra_id && !obj.vectra
+        && !((obj.detection_id || obj.threat_score) && (obj.certainty_score || obj.host_id
+                                                        || obj.detection_type || obj.triaged
+                                                        || obj.src_host || obj.cognito))) return null;
     return {
       timestamp: obj.timestamp || obj.last_timestamp || new Date().toISOString(),
       source: "Vectra AI",
