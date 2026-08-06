@@ -4851,8 +4851,15 @@ function parseOffice365(obj: any): NormalizedLog | null {
     user: safeUser(obj.UserId || obj.UserKey || obj.MailboxOwnerUPN || obj.Actor?.[0]?.ID),
     // Prefer the explicit verdict/action fields (EOP DeliveryAction, DLP
     // Actions[]) and fall back to the audit Operation itself.
+    // `ResultStatus` is the Unified Audit Log's verdict for EVERY Microsoft 365
+    // workload — Exchange, SharePoint, Teams, Entra, Purview — and it was being
+    // ignored, so a FAILED file download, a failed mailbox access and a failed
+    // sign-in each reported the operation name, identical to the ones that
+    // succeeded. Prefer an explicit verdict field, then the failure, then the
+    // operation.
     action: obj.DeliveryAction
       || (Array.isArray(obj.Actions) ? obj.Actions[0] : undefined)
+      || (/^(Failed|Failure|PartiallySucceeded)$/i.test(String(obj.ResultStatus ?? "")) ? "fail" : undefined)
       || obj.Operation,
     rawLine: JSON.stringify(obj), parserUsed: "office365",
   };
@@ -25404,6 +25411,11 @@ function parseDataDomeJsonB141(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.datadome && obj.vendor !== 'datadome') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseDataDomeJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "DataDome",
@@ -25526,6 +25538,11 @@ function parseDigitalGuardianJsonB142(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj['digital-guardian'] && obj.vendor !== 'digital-guardian') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseDigitalGuardianJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Digital Guardian",
@@ -25546,6 +25563,11 @@ function parseNightfallJsonB142(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.nightfall && obj.vendor !== 'nightfall') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseNightfallJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Nightfall",
@@ -25710,6 +25732,11 @@ function parseVenafiJsonB144(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.venafi && obj.vendor !== 'venafi') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseVenafiJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Venafi",
@@ -25730,6 +25757,11 @@ function parseDigiCertJsonB144(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.digicert && obj.vendor !== 'digicert') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseDigiCertJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "DigiCert",
@@ -25750,6 +25782,11 @@ function parseSectigoJsonB144(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.sectigo && obj.vendor !== 'sectigo') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseSectigoJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Sectigo",
@@ -25770,6 +25807,11 @@ function parseAppViewXJsonB144(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.appviewx && obj.vendor !== 'appviewx') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseAppViewXJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "AppViewX",
@@ -25790,6 +25832,11 @@ function parseCertManagerJsonB144(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj['cert-manager'] && obj.vendor !== 'cert-manager') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseCertManagerJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "cert-manager",
@@ -25852,6 +25899,11 @@ function parseCloudFrontJsonB161(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.cloudfront && obj.vendor !== 'cloudfront' && obj.source !== 'cloudfront') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseCloudFrontJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "AWS CloudFront",
@@ -26248,6 +26300,11 @@ function parseCheckovB166Json(line: string): NormalizedLog | null {
       || (typeof obj.check_id === "string" && /^CKV\d?_/.test(obj.check_id))
       || (obj.check_id && (obj.bc_check_id || obj.guideline || obj.check_class
                            || obj.check_result || obj.resource));
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseCheckovJson(obj); if (specific) return specific; }
     if (!looksCheckov) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26315,6 +26372,11 @@ function parseTfsecB166Json(line: string): NormalizedLog | null {
     const looksTfsec = obj.tfsec || obj.source === 'tfsec'
       || (obj.rule_id && (obj.short_code || obj.long_id || obj.location || obj.resource));
     if (!looksTfsec) return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseTfsecJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "tfsec",
@@ -26378,6 +26440,11 @@ function parseTetragonB167Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.tetragon && obj.source !== 'tetragon' && !obj.process_exec) return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseTetragonJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Tetragon",
@@ -26760,6 +26827,11 @@ function parseD3SecurityB171Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.d3security && obj.source !== 'd3security' && obj.source !== 'D3-SECURITY') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseD3SecurityJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "D3 Security",
@@ -26954,6 +27026,11 @@ function parseCywareB173Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.cyware && obj.source !== 'cyware') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseCywareJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Cyware",
@@ -27420,6 +27497,11 @@ function parseCrossplaneB189Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.crossplane && obj.source !== 'crossplane') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseCrossplaneJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Crossplane",
@@ -27576,6 +27658,11 @@ function parseSecurityScorecardB192Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!(/securityscorecard/i.test(obj.source || "") || obj.securityscorecard)) return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseSecurityScorecardJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "SecurityScorecard",
@@ -27595,6 +27682,11 @@ function parseRiskReconB192Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!(/riskrecon/i.test(obj.source || "") || obj.riskrecon)) return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseRiskReconJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "RiskRecon",
@@ -27770,6 +27862,11 @@ function parseKubeHunterB194Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!(/kube-hunter/i.test(obj.source || "") || obj["kube-hunter"] || obj.kubehunter)) return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseKubeHunterJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "KubeHunter",
@@ -27827,6 +27924,11 @@ function parseKyvernoB194Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!(/kyverno/i.test(obj.source || "") || obj.kyverno)) return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseKyvernoJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Kyverno",
@@ -27867,6 +27969,11 @@ function parseLaceworkB196Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!(/lacework/i.test(obj.source || obj.vendor || "") || obj.lacework) || !(/workload|cwpp|agent|runtime/i.test(JSON.stringify(obj)))) return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseLaceworkJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "LaceworkExtended",
@@ -28021,6 +28128,11 @@ function parseAcronisB197Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!(/acronis/i.test(obj.source || obj.vendor || "") || obj.acronis) || !(/backup|protection|cyber|agent/i.test(JSON.stringify(obj)))) return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseAcronisJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Acronis",
@@ -28972,6 +29084,11 @@ function parseMcAfeeDamB181Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.mcafee_dam && obj.source !== 'mcafee-dam') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseMcAfeeDamJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "McAfee DAM",
@@ -29901,6 +30018,11 @@ function parseIstioJsonB159(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.istio && obj.vendor !== 'istio' && obj.source !== 'istio') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseIstioJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Istio",
@@ -29974,6 +30096,11 @@ function parseLinkerdJsonB159(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.linkerd && obj.vendor !== 'linkerd' && obj.source !== 'linkerd') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseLinkerdJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Linkerd",
@@ -29993,6 +30120,11 @@ function parseConsulConnectJsonB159(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.consul_connect && obj.vendor !== 'consul' && obj.source !== 'consul') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseConsulConnectJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Consul Connect",
@@ -30170,6 +30302,11 @@ function parseBitbucketJsonB157(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.bitbucket && obj.vendor !== 'bitbucket' && obj.source !== 'bitbucket') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseBitbucketJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Bitbucket",
@@ -30268,6 +30405,11 @@ function parseInTotoJsonB156(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.in_toto && obj.vendor !== 'in-toto' && obj.source !== 'in-toto') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseInTotoJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "in-toto",
@@ -30328,6 +30470,11 @@ function parseKnowBe4JsonB155(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.knowbe4 && obj.vendor !== 'knowbe4' && obj.source !== 'knowbe4') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseKnowBe4Json(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "KnowBe4",
@@ -30366,6 +30513,11 @@ function parseCofenseB155Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.cofense && obj.vendor !== 'cofense' && obj.source !== 'cofense') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseCofenseJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Cofense",
@@ -30943,6 +31095,11 @@ function parseActimizeJsonB149(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.actimize && obj.vendor !== 'actimize') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseActimizeJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Actimize",
@@ -31003,6 +31160,11 @@ function parseFeaturespaceJsonB149(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.featurespace && obj.vendor !== 'featurespace') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseFeaturespaceJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Featurespace",
@@ -31147,6 +31309,11 @@ function parseLogstashJsonB147(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.logstash && obj.vendor !== 'logstash') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseLogstashJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Logstash",
@@ -31167,6 +31334,11 @@ function parseFluentdJsonB147(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.fluentd && obj.vendor !== 'fluentd') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseFluentdJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Fluentd",
@@ -31295,6 +31467,11 @@ function parseAquaSecurityJsonB146(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.aqua_security && obj.vendor !== 'aqua') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseAquaSecurityJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Aqua Security",
@@ -31315,6 +31492,11 @@ function parseAnchoreJsonB146(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.anchore && obj.vendor !== 'anchore') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseAnchoreJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Anchore",
@@ -31588,6 +31770,11 @@ function parseCohesityB139Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.cohesity && obj.vendor !== 'cohesity') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseCohesityJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Cohesity",
@@ -31648,6 +31835,11 @@ function parseZertoB139Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.zerto && obj.vendor !== 'zerto') return null;
+    // A generic batch stub, dispatched EARLIER in the chain than the parser
+    // written for this vendor — so the stub claimed the record and the parser
+    // that reads the vendor's real fields was dead code. Defer to it; fall
+    // through to the summary only when it declines.
+    { const specific = parseZertoJson(obj); if (specific) return specific; }
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Zerto",
@@ -39021,7 +39213,15 @@ function parseIstioJson(obj: any): NormalizedLog | null {
     category: "network",
     message: `Istio ${method} ${path} code=${responseCode} src=${srcWorkload} dst=${dstWorkload} ip=${srcIp} duration=${duration}ms`,
     sourceIp: safeIp(String(srcIp)),
-    action: method,
+    // The HTTP METHOD is not a verdict — this is the Squid defect in a service
+    // mesh. A 403 with response_flags=RBAC is Istio's authorization policy
+    // REFUSING the call, which is the single most interesting thing a mesh
+    // emits, and it read as "POST" exactly like the request that succeeded.
+    action: Number(responseCode) >= 400
+      ? (Number(responseCode) === 401 || Number(responseCode) === 403 ? "block" : "fail")
+      : method,
+    fields: { operation: String(method ?? ""), httpStatus: Number(responseCode) || 0,
+              outcome: Number(responseCode) >= 400 ? "failure" : "success" },
     rawLine: JSON.stringify(obj),
     parserUsed: "parseIstioJson",
   };
@@ -50092,8 +50292,20 @@ function parseScoutSuite(obj: any): NormalizedLog | null {
 //   { "check_id": "CKV_AWS_1", "check_type": "terraform", "resource": "...", "check_result": { "result": "failed" },
 //     "file_path": "main.tf", "severity": "HIGH" }
 function parseCheckovJson(obj: any): NormalizedLog | null {
+  // `check_id` + `result` is what every checker emits. 2.806.0 tightened the
+  // BATCH STUB for exactly this — a Checkly synthetic-monitoring result was
+  // becoming an infrastructure-as-code finding — but the purpose-written parser
+  // it now defers to carried the same over-broad gate, so the fix only held
+  // while the stub was in front. Key on Checkov's own `CKV`/`CKV2` identifier
+  // or its Bridgecrew envelope here too.
   if (!obj?.check_id && !obj?.check?.id) return null;
   if (!obj?.check_result && !obj?.result) return null;
+  {
+    const cid = String(obj.check_id ?? obj.check?.id ?? "");
+    if (!obj.checkov && obj.source !== "checkov" && !/^CKV\d?_/.test(cid)
+        && !obj.bc_check_id && !obj.guideline && !obj.check_class
+        && !obj.check_result && !obj.resource && !obj.check?.resource) return null;
+  }
   const checkId = String(obj.check_id ?? obj.check?.id ?? "");
   const result = String(obj.check_result?.result ?? obj.result ?? "");
   const resource = String(obj.resource ?? obj.check?.resource ?? "");

@@ -2476,6 +2476,71 @@ const covered = new Set<string>();
     `3i: …AND the extractor's keys are merged in rather than discarded (outcome=${f.outcome})`);
 }
 
+
+// ── 3j. A generic batch stub must not shadow the vendor's real parser ──────
+// 37 auto-generated batch stubs were dispatched EARLIER in the chain than the
+// parser someone wrote to read that vendor's actual fields. The stub claimed
+// the record first — emitting `category: "security"`, a key=value summary, and
+// reading only src_ip/dst_ip/user/hostname — so the real parser was dead code.
+{
+  const cases: Array<{ what: string; line: string; want: string; wantCat?: string }> = [
+    { what: "Istio access log", want: "parseIstioJson", wantCat: "network",
+      line: JSON.stringify({ istio: true, method: "POST", path: "/api/orders",
+        response_code: 403, response_flags: "RBAC",
+        upstream_cluster: "outbound|8080||orders.prod.svc", source_workload: "gateway",
+        destination_workload: "orders", source_address: "10.4.0.21",
+        start_time: "2026-08-03T10:00:00Z" }) },
+    { what: "Venafi TLS Protect", want: "parseVenafiJson",
+      line: JSON.stringify({ venafi: true, CertificateDN: "\\VED\\Policy\\Prod\\tls.acme.com",
+        EventName: "Certificate Expiration Warning", Result: "Success",
+        RequestedBy: "svc_pki", CN: "tls.acme.com", ValidTo: "2026-08-18T00:00:00Z",
+        IssuingCA: "DigiCert G2" }) },
+  ];
+  for (const c of cases) {
+    const r: any = parseLogLine(c.line);
+    ok(r?.parserUsed === c.want,
+      `3j: ${c.what} reaches its purpose-written parser (got ${r?.parserUsed})`);
+    if (c.wantCat) ok(r?.category === c.wantCat,
+      `3j: ${c.what} is categorised by that parser, not as generic "security" (got ${r?.category})`);
+    // The purpose-written parser must actually extract, or the delegation is a
+    // downgrade from the stub's summary of the real keys.
+    const msg = String(r?.message ?? "");
+    let filled = 0, empty = 0;
+    for (const m of msg.matchAll(/([\w.]+)=("([^"]*)"|\S*)/g)) {
+      const v = m[3] !== undefined ? m[3] : m[2];
+      if (v && v.trim()) filled++; else empty++;
+    }
+    ok(filled > empty, `3j: ${c.what} — the parser fills more than it blanks (${filled} filled / ${empty} empty: ${msg.slice(0, 70)})`);
+  }
+
+  // Delegating exposed that the purpose-written twin can carry the SAME
+  // over-broad gate the stub was already fixed for. This one did.
+  const checkly: any = parseLogLine(
+    '{"check_id": "9f2e4b7c", "check_type": "browser", "checkly_version": "3.2.1", "result": "passing"}');
+  ok(checkly?.parserUsed === "checkly-json",
+    `3j: a Checkly synthetic-monitoring result is not an IaC finding (got ${checkly?.parserUsed})`);
+
+  // Istio's own verdict field — the Squid defect in a service mesh.
+  const denied: any = parseLogLine(JSON.stringify({ istio: true, method: "POST", path: "/api/orders",
+    response_code: 403, response_flags: "RBAC", upstream_cluster: "outbound|8080||orders",
+    source_workload: "gateway", destination_workload: "orders", source_address: "10.4.0.21" }));
+  const allowed: any = parseLogLine(JSON.stringify({ istio: true, method: "POST", path: "/api/orders",
+    response_code: 200, upstream_cluster: "outbound|8080||orders",
+    source_workload: "gateway", destination_workload: "orders", source_address: "10.4.0.21" }));
+  ok(denied?.action !== allowed?.action && /^block$/.test(String(denied?.action)),
+    `3j: an Istio RBAC denial reports a verdict, not the HTTP method (${allowed?.action} vs ${denied?.action})`);
+
+  // Office 365 states its verdict in ResultStatus, for every workload.
+  const spOk: any = parseLogLine(JSON.stringify({ Workload: "SharePoint", Operation: "FileDownloaded",
+    ResultStatus: "Succeeded", RecordType: 6, UserId: "jdoe@contoso.com",
+    CreationTime: "2026-08-03T10:00:00", ClientIP: "203.0.113.9", OrganizationId: "1234abcd" }));
+  const spBad: any = parseLogLine(JSON.stringify({ Workload: "SharePoint", Operation: "FileDownloaded",
+    ResultStatus: "Failed", RecordType: 6, UserId: "jdoe@contoso.com",
+    CreationTime: "2026-08-03T10:00:00", ClientIP: "203.0.113.9", OrganizationId: "1234abcd" }));
+  ok(spOk?.action !== spBad?.action,
+    `3j: a FAILED Microsoft 365 operation differs from one that succeeded (${spOk?.action} vs ${spBad?.action})`);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) { console.log("\nFailures:\n  - " + fails.slice(0, 40).join("\n  - ")); process.exit(1); }
 process.exit(0);

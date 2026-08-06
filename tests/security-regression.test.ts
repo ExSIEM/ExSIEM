@@ -13379,6 +13379,38 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "parser-completeness: the CloudTrail case asserts the denial AND that the API name survives");
 }
 
+
+// ── 753. A generic batch stub must not shadow the vendor's real parser ─────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // Structural, not per-vendor: 37 auto-generated batch stubs were dispatched
+  // EARLIER in the chain than the parser written to read that vendor's actual
+  // fields, so the stub claimed the record and the real parser was dead code.
+  // An Istio access log came out as `category: "security"` with no action, no
+  // source IP and a key=value dump, when a parser existed that reads the
+  // method, path, response code and both workloads.
+  ok(/A generic batch stub, dispatched EARLIER in the chain/.test(raw),
+    "batch stubs: the shadowing is documented where the deferral lives");
+  const delegations = (lp.match(/\{ const specific = parse\w+\((?:obj|line)\); if \(specific\) return specific; \}/g) ?? []).length;
+  ok(delegations >= 35,
+    `batch stubs: every generic stub with a purpose-written twin defers to it (${delegations} deferrals)`);
+
+  // Delegating exposed that a twin can carry the SAME over-broad gate the stub
+  // had already been fixed for — the fix only held while the stub was in front.
+  ok(/tightened the\s*\n?\s*\/\/ BATCH STUB for exactly this/.test(raw)
+     && /if \(!obj\.checkov && obj\.source !== "checkov" && !\/\^CKV/.test(lp),
+    "checkov: the purpose-written parser carries the same CKV gate as the stub, not a looser one");
+
+  // The Squid defect in a service mesh, and the Microsoft 365 verdict field.
+  ok(/this is the Squid defect in a service\s*\n?\s*\/\/ mesh/.test(raw)
+     && /Number\(responseCode\) === 401 \|\| Number\(responseCode\) === 403/.test(lp),
+    "istio: an RBAC denial reports a verdict, not the HTTP method");
+  ok(/`ResultStatus` is the Unified Audit Log's verdict for EVERY/.test(raw)
+     && /\^\(Failed\|Failure\|PartiallySucceeded\)\$/.test(lp),
+    "office365: a FAILED operation in any workload differs from one that succeeded");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
