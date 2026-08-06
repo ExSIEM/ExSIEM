@@ -69,6 +69,12 @@ export interface CompiledRule {
   // When set (and mappable to a real column), the threshold is compared against
   // COUNT(DISTINCT uniqueField) — "N distinct users from one IP", not N events.
   uniqueField?: string | null;
+  // The rule's DETECTION category (correlation_rules.output_category, e.g.
+  // "Brute Force", "C2 Communication"). The alert row's own category column is
+  // hard-coded "other" by createAlertFromRule, so SOAR playbook triggers keyed on
+  // alertCategory must read THIS, not the synthetic alert category — otherwise
+  // category-triggered auto-containment never fires on a correlation detection.
+  outputCategory?: string | null;
   enabled: boolean;
   // Compiled closure (built at refresh time). One tight function per rule
   // that returns true if every condition matches the log. Pre-lowered
@@ -969,6 +975,7 @@ async function refreshCorrelationRules(): Promise<void> {
         threshold: ruleLogic.threshold || 1,
         groupByField: normalizeGroupByField(ruleLogic.groupBy),
         uniqueField: normalizeGroupByField(ruleLogic.uniqueField),
+        outputCategory: rule.outputCategory ?? null,
         enabled: true,
       };
       // Build the tight match closure once per rule. See compileRule.
@@ -2471,6 +2478,15 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
     // Check SOAR playbook triggers — enrich alert with trigger log fields for variable resolution
     const soarContext = {
       ...alert,
+      // The alert row's category is the synthetic "other" (hard-coded in the
+      // INSERT above), so category-based playbook triggers (alertCategory /
+      // alertCategories, e.g. the out-of-box "Brute Force" / "C2 Communication"
+      // packs) matched NOTHING on correlation detections — the primary
+      // auto-containment path silently never ran. Surface the rule's DETECTION
+      // category (output_category, whose values are exactly those playbook
+      // strings) so those triggers fire. Mirrors the suppression path, which was
+      // already fixed to read the real category rather than "other".
+      category: rule.outputCategory || (alert as any).category,
       sourceIp: triggerLog.sourceIp || triggerLog.source,
       hostname: triggerLog.source,
       user: (triggerLog as any).user,
