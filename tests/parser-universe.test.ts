@@ -2584,6 +2584,66 @@ const covered = new Set<string>();
   }
 }
 
+
+// ── 3l. A cloud rule's `source` predicate must match what the parser emits ──
+// evaluateCondition reads `log[field]` with NO fallback to message, so a rule
+// whose `source` condition names something no parser writes is dead however
+// good the rest of it is. Six Azure rules named the Log Analytics TABLE names
+// (`AzureActiveDirectory`, `AzureActivity`) instead of the parser's `source`.
+{
+  const cloudRules = fs.readFileSync(path.join(process.cwd(), "server/cloudDetectionRules.ts"), "utf8");
+  // Every literal a cloud rule requires `source` to contain.
+  const wanted = [...cloudRules.matchAll(/field: "source", operator: "contains", value: "([^"]+)"/g)]
+    .map(m => m[1].toLowerCase());
+  const distinct = [...new Set(wanted)];
+  ok(distinct.length > 0, "3l: cloud rules constrain `source`");
+
+  // One representative record per provider, through the real dispatcher.
+  const samples: Array<[string, any]> = [
+    ["aws", { eventVersion: "1.08", eventTime: "2026-08-03T10:00:00Z",
+      eventSource: "iam.amazonaws.com", eventName: "AttachUserPolicy", awsRegion: "us-east-1",
+      userIdentity: { type: "IAMUser", arn: "arn:aws:iam::123456789012:user/jdoe", userName: "jdoe" },
+      sourceIPAddress: "203.0.113.9", recipientAccountId: "123456789012" }],
+    ["aws-sts", { eventTime: "2026-08-03T10:00:00Z", eventSource: "sts.amazonaws.com",
+      eventName: "AssumeRole", awsRegion: "us-east-1",
+      userIdentity: { type: "IAMUser", arn: "arn:aws:iam::123456789012:user/jdoe" },
+      sourceIPAddress: "203.0.113.9", recipientAccountId: "123456789012" }],
+    ["gcp", { protoPayload: { "@type": "type.googleapis.com/google.cloud.audit.AuditLog",
+      serviceName: "cloudresourcemanager.googleapis.com", methodName: "SetIamPolicy",
+      authenticationInfo: { principalEmail: "jdoe@acme.com" },
+      requestMetadata: { callerIp: "203.0.113.9" }, resourceName: "projects/prod-1" },
+      logName: "projects/prod-1/logs/cloudaudit.googleapis.com%2Factivity",
+      timestamp: "2026-08-03T10:00:00Z" }],
+    ["gcp-bigquery", { protoPayload: { "@type": "type.googleapis.com/google.cloud.audit.AuditLog",
+      serviceName: "bigquery.googleapis.com", methodName: "google.cloud.bigquery.v2.DatasetService.UpdateDataset",
+      authenticationInfo: { principalEmail: "jdoe@acme.com" },
+      requestMetadata: { callerIp: "203.0.113.9" },
+      resourceName: "projects/prod-1/datasets/customers" },
+      logName: "projects/prod-1/logs/cloudaudit.googleapis.com%2Factivity",
+      timestamp: "2026-08-03T10:00:00Z" }],
+    ["azure-ad", { category: "SignInLogs", operationName: "Sign-in activity",
+      properties: { userPrincipalName: "jdoe@acme.com", ipAddress: "203.0.113.9",
+        riskLevelDuringSignIn: "high", conditionalAccessStatus: "failure" },
+      time: "2026-08-03T10:00:00Z", resourceId: "/tenants/aaa/providers/Microsoft.aadiam" }],
+    ["azure-activity", { category: "Administrative",
+      operationName: "Microsoft.Insights/activityLogAlerts/delete",
+      resourceId: "/subscriptions/aaa/resourceGroups/rg1/providers/Microsoft.Insights/x",
+      caller: "admin@acme.com", callerIpAddress: "203.0.113.9", resultType: "Success",
+      time: "2026-08-03T10:00:00Z" }],
+  ];
+  const emitted = samples.map(([, rec]) => {
+    const r: any = parseLogLine(JSON.stringify(rec));
+    return String(r?.source ?? "").toLowerCase();
+  });
+  for (const w of distinct) {
+    ok(emitted.some(e => e.includes(w)),
+      `3l: some provider record actually emits a source containing "${w}" (emitted: ${emitted.join(", ")})`);
+  }
+  // The specific regression: the Log Analytics table names must not come back.
+  ok(!/value: "AzureActiveDirectory"/.test(cloudRules) && !/value: "AzureActivity"/.test(cloudRules),
+    "3l: no cloud rule keys `source` on a Log Analytics table name");
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) { console.log("\nFailures:\n  - " + fails.slice(0, 40).join("\n  - ")); process.exit(1); }
 process.exit(0);

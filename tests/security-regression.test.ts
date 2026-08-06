@@ -13531,6 +13531,29 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "corpus: the Sectigo fixture named AppViewX's `workflowName`; it is now a real Sectigo order");
 }
 
+
+// ── 756. A disabled rule's recorded reason must be the WHOLE reason ─────────
+{
+  const cr = read("server/cloudDetectionRules.ts");
+  // Six Azure cloud rules required `source` to contain "AzureActiveDirectory" or
+  // "AzureActivity" — Log Analytics TABLE names. parseAzureAD emits "azure-ad"
+  // and parseAzureLog emits "azure", and evaluateCondition reads log[field] with
+  // no fallback to message, so that condition could never be true.
+  //
+  // All six already ship DISABLED, each with an honest recorded reason — but
+  // every one of those reasons is about the rule's MESSAGE condition (a nested
+  // property the compact message drops, or an operationName Azure does not
+  // emit). None mentioned the source predicate. So the recorded reason was not
+  // the whole reason, and acting on it — enriching the message, re-enabling —
+  // would have produced a rule that still silently fired for nothing.
+  ok(!/value: "AzureActiveDirectory"/.test(cr) && !/value: "AzureActivity"/.test(cr),
+    "cloudDetectionRules: no rule keys `source` on a Log Analytics table name");
+  ok(/those are Log Analytics TABLE/.test(cr) && /a second, unrecorded\s*\n?\s*\/\/ trap/.test(cr),
+    "…and the fix records that the disabled reason had been incomplete, not merely wrong");
+  ok((cr.match(/field: "source", operator: "contains", value: "azure"/g) ?? []).length === 6,
+    "…across all six rules, keyed on what the Azure parsers actually emit");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
