@@ -3573,7 +3573,14 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects unusually high volume file downloads or copies by an employee who has recently submitted a resignation or is in a notice period.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(file.*download|file.*copy|sharepoint.*download|onedrive.*sync|google.*drive.*download)" },
+      // `file.*download` matched the WINDOWS DOWNLOADS FOLDER. Every Sysmon
+      // FileCreate and every Defender verdict for anything under
+      // `C:\Users\<who>\Downloads\` counted toward this rule's 100-events-per-
+      // user threshold — so an ordinary busy user accrued an alert titled "High
+      // Volume File Download Before Resignation". That is a high-severity
+      // accusation about a named employee, raised because they saved files in the
+      // default folder. `download` now has to be an ACTION, not a path segment.
+      { field: "message", operator: "regex", value: "(?i)(file[^\\n]{0,40}(?<![\\\\/])\\bdownload(?:ed|ing|s)?\\b(?![\\\\/])|file[^\\n]{0,40}\\bcopy\\b|sharepoint[^\\n]{0,40}download|onedrive[^\\n]{0,40}sync|google[^\\n]{0,20}drive[^\\n]{0,20}download)" },
     ],
     ruleLogic: { threshold: 100, groupBy: "user" },
     timeWindowMinutes: 60,
@@ -6241,7 +6248,13 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
     description: "Detects use of executable packers, crypters, or obfuscation tools commonly used to evade antivirus detection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(UPX.*packed|PE.*packer.*detected|crypter.*applied|Themida|VMProtect.*packer|MPRESS|Enigma.*protector|packer.*entropy.*high)" },
+      // MPRESS is a real PE packer, and it was listed unanchored — so it matched
+      // inside "co(mpress)ion". Cisco ASA logs an AnyConnect session as
+      // "%ASA-6-722022: … TCP SVC connection established without compression",
+      // which meant every VPN login raised "Packing or Obfuscation Tool Detected".
+      // Anchored on the left only: a packer name never starts mid-word, but
+      // "MPRESSv2" and "mpress.exe" are the same tool and must still match.
+      { field: "message", operator: "regex", value: "(?i)(UPX.*packed|PE.*packer.*detected|crypter.*applied|Themida|VMProtect.*packer|\\bMPRESS|Enigma.*protector|packer.*entropy.*high)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -12908,7 +12921,11 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
       // the message instead. (The compiled engine doesn't implement `uniqueField`,
       // so this is a per-user VOLUME threshold — 50 access events/60m — rather than
       // a distinct-resource count; still a meaningful bulk-collection signal.)
-      { field: "message", operator: "regex", value: "(?i)(resource[_ ]?access|object[_ ]?access|file[_ ]?access|data[_ ]?access|getobject|readfile|download|retrieve|\\bfile (read|opened|accessed)\\b)" },
+      // Same path-vs-action confusion as "High Volume File Download Before
+      // Resignation": a bare `download` matched `\Downloads\` in any endpoint
+      // file path, inflating this per-user access count with events that are not
+      // resource accesses at all.
+      { field: "message", operator: "regex", value: "(?i)(resource[_ ]?access|object[_ ]?access|file[_ ]?access|data[_ ]?access|getobject|readfile|(?<![\\\\/])\\bdownload(?:ed|ing|s)?\\b(?![\\\\/])|retrieve|\\bfile (read|opened|accessed)\\b)" },
     ],
     ruleLogic: { threshold: 50, groupBy: "user", uniqueField: "resource" },
     timeWindowMinutes: 60,

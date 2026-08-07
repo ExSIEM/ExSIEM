@@ -89,7 +89,18 @@ for (let k = 0; k < idx.length; k++) {
       if (seen.has(key)) continue;
       seen.add(key);
       const loose = new RegExp(alt, "i");
-      const tight = new RegExp("\\b" + alt + "\\b", "i");
+      // LEFT boundary only. The first version required both (`\balt\b`) and was
+      // wrong on 6 of the 7 rules it accused: `\bchang\b` fails on "changed",
+      // `\bwebshell\b` on an EDR verdict named "Webshell_Dropper", and
+      // `\bvolatility\b` on "Volatility3" — all three are the literal doing
+      // exactly its job, matched as a stem or a prefix. A trailing word character
+      // is a SUFFIX; that is where stemming lives and it is legitimate.
+      //
+      // Every genuine collision found so far violated the LEFT boundary and only
+      // that: "emotet" inside CreateRem[emotet]hread, "MPRESS" inside
+      // co[mpress]ion, "add" inside sourceIPA[add]ress. A literal starting
+      // mid-word is never what an author meant by naming a tool or a family.
+      const tight = new RegExp("\\b" + alt, "i");
       let substringOnly = 0, proper = 0;
       const examples = [];
       for (const line of corpus) {
