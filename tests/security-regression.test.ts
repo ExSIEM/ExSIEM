@@ -4844,12 +4844,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const cc = read("server/clickhouseClient.ts");
   ok(/export const CH_RAW_TTL_DAYS = parseInt\(process\.env\.CH_RAW_TTL_DAYS \?\? "90", 10\);/.test(cc),
     "clickhouseClient: CH_RAW_TTL_DAYS must be a single exported constant (the CH horizon source of truth)");
-  ok(/TTL toDateTime\(timestamp\) \+ INTERVAL \$\{CH_RAW_TTL_DAYS\} DAY/.test(cc),
-    "clickhouseClient: the security_logs DDL TTL must be driven by CH_RAW_TTL_DAYS, not a bare literal");
+  // The TTL is driven by the EFFECTIVE horizon, which starts at CH_RAW_TTL_DAYS
+  // and may be RAISED (never lowered) to cover a tenant whose logRetentionDays
+  // is longer. ClickHouse holds the only copy of the raw log line after the warm
+  // window, so a global TTL shorter than a tenant's policy silently destroyed
+  // evidence the console said was retained. CH_RAW_TTL_DAYS is now the FLOOR.
+  ok(/TTL toDateTime\(timestamp\) \+ INTERVAL \$\{_chEffectiveTtlDays\} DAY/.test(cc),
+    "clickhouseClient: the security_logs DDL TTL is driven by the effective horizon variable, not a bare literal");
+  ok(/let _chEffectiveTtlDays = CH_RAW_TTL_DAYS;/.test(cc),
+    "clickhouseClient: …and that horizon is initialised from CH_RAW_TTL_DAYS, so the env var remains the floor and the single configured source");
+  ok(/if \(want <= _chEffectiveTtlDays\) return false;/.test(cc),
+    "clickhouseClient: …and it is raise-only — silently shortening the safety net beneath per-tenant deletion is how evidence disappears");
   ok(/ALTER TABLE security_logs MODIFY \$\{_chTtlClause\(\)\} SETTINGS materialize_ttl_after_modify = 0/.test(cc),
     "clickhouseClient: initSchema must reconcile an existing table's TTL via _chTtlClause() (CREATE TABLE IF NOT EXISTS won't)");
-  ok(/return `TTL toDateTime\(timestamp\) \+ INTERVAL \$\{CH_RAW_TTL_DAYS\} DAY`;/.test(cc),
-    "clickhouseClient: _chTtlClause() bottoms out at the CH_RAW_TTL_DAYS single-DELETE TTL (S3 tiering off)");
+  ok(/return `TTL toDateTime\(timestamp\) \+ INTERVAL \$\{_chEffectiveTtlDays\} DAY`;/.test(cc),
+    "clickhouseClient: _chTtlClause() bottoms out at the effective-horizon single-DELETE TTL (S3 tiering off)");
   // The three ROLLUP tables (eps_counters / source_hourly / threat_hourly) had
   // hardcoded 30/90/90-day TTLs while the raw table's is operator-configurable, so
   // raising CH_RAW_TTL_DAYS left the rollups expiring FIRST — a dashboard reading
@@ -7612,9 +7621,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // helpers must be gated on the flag and the force-move route admin-gated.
   const ch = read("server/clickhouseClient.ts");
   // Off path: plain single-DELETE TTL, no storage_policy setting appended.
-  ok(/if \(_CH_S3_TIER && _CH_S3_TIER_DAYS < CH_RAW_TTL_DAYS\)/.test(ch),
-    "clickhouseClient: TTL move-clause only when S3 tiering on AND move horizon < delete horizon");
-  ok(/return `TTL toDateTime\(timestamp\) \+ INTERVAL \$\{CH_RAW_TTL_DAYS\} DAY`;/.test(ch),
+  ok(/if \(_CH_S3_TIER && _CH_S3_TIER_DAYS < _chEffectiveTtlDays\)/.test(ch),
+    "clickhouseClient: TTL move-clause only when S3 tiering on AND move horizon < the effective delete horizon");
+  ok(/return `TTL toDateTime\(timestamp\) \+ INTERVAL \$\{_chEffectiveTtlDays\} DAY`;/.test(ch),
     "clickhouseClient: OFF path emits the unchanged single-DELETE TTL");
   ok(/const _chStorageSetting = _CH_S3_TIER \? `, storage_policy = '\$\{_CH_STORAGE_POLICY\}'` : "";/.test(ch),
     "clickhouseClient: storage_policy only appended when S3 tiering on (off = empty)");

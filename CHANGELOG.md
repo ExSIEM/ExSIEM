@@ -3,6 +3,39 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.842.0] - 2026-08-07
+
+The ClickHouse retention horizon was global, tenant-blind and hold-blind, while ClickHouse held the only copy of the raw log line.
+
+### Fixed
+
+- **A tenant under legal hold had its raw evidence deleted on schedule, while the system logged that it was being retained** (`server/retentionEngine.ts`, `server/clickhouseClient.ts`).
+
+  Three facts combined into a compliance failure. `_chTtlClause()` emits **one global** `TTL … INTERVAL CH_RAW_TTL_DAYS DAY` (default 90) — tenant-blind, policy-blind, hold-blind. `batchLogWriter` NULLs Postgres's `rawPayload` as soon as the ClickHouse insert succeeds ("CH becomes the store of record"), and the cold NDJSON/Parquet export never carried `rawPayload` at all — so after the warm window the raw log line exists in **exactly one place**. And nothing anywhere reconciled `CH_RAW_TTL_DAYS` against tenant policy: every reference to it lived inside `clickhouseClient` itself.
+
+  So a tenant with `logRetentionDays = 730` had its raw lines destroyed at day 90 while the retention console showed 730. Worse, a tenant under `legal_hold`/`WORM` was told, hourly, *"retention purge SKIPPED — complianceMode legal-hold/WORM active (data retained regardless of window)"* while the TTL merge deleted the held evidence on schedule, with nothing recording that it had happened.
+
+  `reconcileClickHouseHorizon()` now runs on the retention cadence and raises the ClickHouse horizon to cover the longest tenant `logRetentionDays`. It runs **before** the purge loop and outside it, because that loop returns early for auto-delete-off and held tenants — precisely the population at risk. Per-tenant early deletion (`deleteLogsOlderThan`) is unchanged, so short-retention tenants are unaffected: the table TTL is the safety net beneath it, and a net must be at least as long as what it catches.
+
+  A hold has no end date and so cannot be satisfied by a day count. When one exists this logs an **error** and writes a `retention_hold_exceeds_raw_horizon` security audit event naming the tenants, because silently destroying evidence under a preservation order is the one outcome worth being loud about.
+
+  The horizon is **raise-only**. Lowering it stays an explicit operator act via `CH_RAW_TTL_DAYS`, which remains the configured floor — quietly shortening a safety net is how evidence disappears.
+
+- **The legal-hold log line no longer over-claims.** It now says the purge is skipped *by this engine* and that raw-log preservation additionally depends on the ClickHouse horizon. The previous wording promised something this engine does not control.
+
+### Changed
+
+- **Four security-regression assertions now encode the real invariant.** They pinned the TTL to the literal `${CH_RAW_TTL_DAYS}`; with the horizon mutable that constant is the floor rather than the sole truth. They now assert the TTL is driven by the effective horizon, that it is initialised from `CH_RAW_TTL_DAYS`, and that it is raise-only — a stricter property than the one they replaced.
+- **A legal-hold assertion no longer breaks when the code it guards gains a comment.** `tests/retention-legal-hold.test.ts` matched a 220-character window between `if (ret.legalHold)` and `continue`, so documenting the block failed the test. It now strips comments first and asserts the control flow, which is what it was always about.
+
+### Added
+
+- Nine further assertions in `tests/clickhouse-guardrails.test.ts` (62 total): the reconcile exists and is raise-only, the TTL clause reads the effective horizon rather than the env constant, a hold raises a critical audit event, and the reconcile runs ahead of the purge loop.
+
+### Environment note
+
+Two retention suites (`retention-engine-purge-behavior`, `retention-policy-precedence`) fail in this development database on missing schema, identically with and without these changes — verified by baselining against a stash. They are environment gaps, not regressions.
+
 ## [2.840.0] - 2026-08-07
 
 ### PostgreSQL index audit: `security_logs` carried more index than heap, and four of its indexes were redundant

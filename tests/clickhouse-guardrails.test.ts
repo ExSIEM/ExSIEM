@@ -217,6 +217,38 @@ const liveSuite = join(here, "clickhouse-live.test.ts");
 ok(!existsSync(liveSuite) || !/EXPLAIN/.test(readFileSync(liveSuite, "utf8")),
   "…and that remains true: if an EXPLAIN assertion is ever added, this pairing must be revisited rather than left asserting the opposite");
 
+// ── The raw-log horizon must cover what tenants were promised ───────────────
+// ClickHouse's table TTL is ONE global expression. After the warm window
+// ClickHouse holds the ONLY copy of the raw log line — batchLogWriter nulls
+// Postgres's rawPayload once the ClickHouse insert succeeds, and the cold export
+// never carried it. So a tenant with logRetentionDays=730, or one under legal
+// hold, had its raw evidence deleted at the global 90 days while the console and
+// the retention log said otherwise.
+const retention = readFileSync(join(here, "..", "server", "retentionEngine.ts"), "utf8");
+
+ok(/export async function reconcileClickHouseHorizon/.test(retention),
+  "there is a reconcile that raises the ClickHouse horizon to cover the longest tenant retention — the table TTL is the safety net under per-tenant deletion, and a net must be at least as long as what it catches");
+ok(/setRawRetentionDays/.test(src) && /want <= _chEffectiveTtlDays\) return false/.test(src),
+  "…and the horizon is RAISE-ONLY: silently shortening the net is how evidence disappears, so lowering stays an explicit operator act via CH_RAW_TTL_DAYS");
+ok(/_chEffectiveTtlDays/.test(src) && !/INTERVAL \$\{CH_RAW_TTL_DAYS\} DAY/.test(src),
+  "…and the TTL clause reads the EFFECTIVE horizon, not the raw env constant — otherwise the reconcile would update a number the DDL never consults");
+ok(/retention_hold_exceeds_raw_horizon/.test(retention),
+  "a legal hold that outruns the horizon raises a critical audit event: a hold has no end date, so it cannot be satisfied by a day count and an operator must act");
+ok(/holds\.length/.test(retention) && /rlog\.error/.test(retention),
+  "…and is logged at error, because silently deleting evidence under a preservation order is the one outcome worth being loud about");
+
+// The old wording promised something this engine does not control.
+const retentionCode = retention.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+ok(!/data retained regardless of window/.test(retentionCode),
+  "the legal-hold log line no longer claims 'data retained regardless of window' — this engine's purge is skipped, but ClickHouse's global TTL is not, and it holds the only copy");
+ok(/SKIPPED by this engine/.test(retention),
+  "…it now scopes the claim to what it actually controls");
+
+// It must run even for tenants the purge loop skips — those are precisely the
+// ones at risk.
+ok(/reconcileClickHouseHorizon\(\)[\s\S]{0,200}runRetentionEnforcement\(\)/.test(retention),
+  "the reconcile runs on the retention cadence and BEFORE the purge loop, which returns early for auto-delete-off and held tenants — the exact population whose evidence the global TTL would destroy");
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) { console.log("FAILURES:\n - " + fails.join("\n - ")); process.exit(1); }
 console.log("ALL PASS");
