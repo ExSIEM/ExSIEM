@@ -13288,6 +13288,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/const targetObject = /.test(parsers) && /eidStr === "13"/.test(parsers),
     "sysmon parser: TargetObject — the registry key — reaches the message on events 12/13/14");
 
+  // GuardDuty Runtime Monitoring (EKS/ECS/EC2) reports the PROCESS, and it was
+  // dropped whole — a finding whose payload read `{name: "xmrig",
+  // executablePath: "/tmp/xmrig"}` normalized to its title alone, "A new binary
+  // executed in a container". The finding TYPE was also lost to a `title || type`
+  // chain, and the type is GuardDuty's canonical identifier — what every AWS
+  // runbook and Sigma rule keys on, while the title is prose.
+  ok(/runtimeDetails\?\.\process|runtimeProc/.test(parsers),
+    "guardduty parser: Runtime Monitoring's process name and executable path reach the message");
+  ok(/obj\.type \? `type=/.test(parsers),
+    "…and the finding TYPE is carried alongside the title, not suppressed by it");
+  ok(/obj\.severity !== undefined/.test(parsers),
+    "…and severity reaches the message, so a rule thresholding on it has something to read");
+
   // Cylance memory-protection events describe a behaviour, not a file. The
   // command line is the evidence; without it the message was an empty `file=`.
   ok(/Command Line/.test(parsers) && /Detection Rule/.test(parsers),

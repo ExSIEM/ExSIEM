@@ -5476,18 +5476,39 @@ function parseGuardDuty(obj: any): NormalizedLog | null {
   // DNS_REQUEST / PORT_PROBE name the malicious indicator in their own sub-shapes;
   // without them the finding reported only the victim's own address.
   const dnsReq = obj.service?.action?.dnsRequestAction;
+  // GuardDuty Runtime Monitoring (EKS / ECS / EC2) reports the PROCESS, and it
+  // was dropped whole. A finding whose payload read
+  // `runtimeDetails.process = { name: "xmrig", executablePath: "/tmp/xmrig" }`
+  // normalized to the title alone — "A new binary executed in a container" —
+  // so the miner's name and the /tmp path, which are the entire finding, never
+  // reached the only text a rule can read. Five shipped rules were dark on it:
+  // two cryptomining, two /tmp-execution, one malicious-container-image.
+  const runtimeProc = obj.service?.runtimeDetails?.process
+    ?? obj.service?.action?.runtimeDetails?.process;
   const portProbe = obj.service?.action?.portProbeAction?.portProbeDetails?.[0];
   const instanceNets = obj.resource?.instanceDetails?.networkInterfaces;
   return {
     timestamp: obj.updatedAt || obj.createdAt ? new Date(obj.updatedAt || obj.createdAt) : new Date(),
     source: "guardduty", level: sev >= 7 ? "error" : sev >= 4 ? "warn" : "info", category: "cloud_threat",
-    message: [obj.title || obj.type || "",
+    // `title || type` dropped the finding TYPE whenever a title existed, which
+    // is always. The type — `UnauthorizedAccess:EC2/SSHBruteForce` — is
+    // GuardDuty's canonical identifier: it is what every AWS runbook, Sigma rule
+    // and detection reference keys on, while the title is prose that varies with
+    // the resource name. Severity reached `level` but never the message, so a
+    // rule thresholding on it had nothing to read. Both are now carried
+    // alongside the title rather than instead of it.
+    message: [obj.title || "",
+              obj.type ? `type=${obj.type}` : "",
+              obj.severity !== undefined && obj.severity !== null ? `severity=${obj.severity}` : "",
               obj.description ? `— ${obj.description}` : "",
               k8sUser?.username ? `k8sUser=${k8sUser.username}` : "",
               Array.isArray(k8sUser?.groups) && k8sUser.groups.length ? `k8sGroups=${k8sUser.groups.join(",")}` : "",
               k8sCluster ? `cluster=${k8sCluster}` : "",
               k8sWorkload?.namespace ? `ns=${k8sWorkload.namespace}` : "",
               k8sCall ? `${k8sCall.verb ?? ""} ${k8sCall.requestUri ?? ""} status=${k8sCall.statusCode ?? ""}`.trim() : "",
+              runtimeProc?.executablePath ? `exec=${runtimeProc.executablePath}` : "",
+              runtimeProc?.name && runtimeProc.name !== runtimeProc.executablePath ? `proc=${runtimeProc.name}` : "",
+              runtimeProc?.parentUuid || runtimeProc?.parent?.name ? `parent=${runtimeProc.parent?.name ?? runtimeProc.parentUuid}` : "",
               dnsReq?.domain ? `domain=${dnsReq.domain}` : "",
               portProbe?.remoteIpDetails?.ipAddressV4 ? `probeFrom=${portProbe.remoteIpDetails.ipAddressV4}` : "",
              ].filter(Boolean).join(" ").substring(0, 500),

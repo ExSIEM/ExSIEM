@@ -45,6 +45,37 @@ export interface RuleFixture {
 }
 
 export const RULE_FIXTURES: RuleFixture[] = [
+  // ── GuardDuty Runtime Monitoring: the process IS the finding ───────────────
+  {
+    rule: "Cryptomining Process Detected",
+    technique: "T1496",
+    fire: [
+      // GuardDuty's runtime findings (EKS/ECS/EC2) carry the process in
+      // service.runtimeDetails.process, which was dropped whole — so this
+      // normalized to the title alone, "A new binary executed in a container",
+      // and the miner's name and its /tmp path never reached a rule.
+      `{"schemaVersion":"2.0","detectorId":"d1","type":"Execution:Runtime/NewBinaryExecuted","severity":8,"accountId":"111","region":"us-east-1","service":{"serviceName":"guardduty","action":{"actionType":"RUNTIME_MONITORING"},"runtimeDetails":{"process":{"executablePath":"/tmp/xmrig","name":"xmrig"}}},"resource":{"resourceType":"Instance","instanceDetails":{"instanceId":"i-abc"}},"title":"A new binary executed in a container","updatedAt":"2026-08-03T10:00:00Z"}`,
+    ],
+    nearMiss: [
+      // The same runtime finding for an ordinary binary. Now that the process
+      // reaches the message, the rule has to key on WHICH process.
+      `{"schemaVersion":"2.0","detectorId":"d1","type":"Execution:Runtime/NewBinaryExecuted","severity":5,"accountId":"111","region":"us-east-1","service":{"serviceName":"guardduty","action":{"actionType":"RUNTIME_MONITORING"},"runtimeDetails":{"process":{"executablePath":"/usr/bin/curl","name":"curl"}}},"resource":{"resourceType":"Instance","instanceDetails":{"instanceId":"i-abc"}},"title":"A new binary executed in a container","updatedAt":"2026-08-03T10:00:00Z"}`,
+    ],
+  },
+  {
+    rule: "Kubernetes Pod Exec into Running Container",
+    technique: "T1609",
+    fire: [
+      `{"kind":"Event","verb":"create","requestURI":"/api/v1/namespaces/prod/pods/web-1/exec?command=%2Fbin%2Fsh","user":{"username":"dev@corp.com"},"sourceIPs":["10.2.3.4"],"stage":"ResponseComplete","responseStatus":{"code":101}}`,
+    ],
+    nearMiss: [
+      // PROSE, not an exec. `exec.*container` matched the English phrase "a new
+      // binary executed in a container" — a pre-existing over-broad branch that
+      // only became visible once GuardDuty's runtime findings started carrying
+      // real content. \bexec\b separates the verb from the adjective.
+      `{"schemaVersion":"2.0","detectorId":"d1","type":"Execution:Runtime/NewBinaryExecuted","severity":8,"accountId":"111","region":"us-east-1","service":{"serviceName":"guardduty","action":{"actionType":"RUNTIME_MONITORING"},"runtimeDetails":{"process":{"executablePath":"/tmp/xmrig","name":"xmrig"}}},"resource":{"resourceType":"Instance","instanceDetails":{"instanceId":"i-abc"}},"title":"A new binary executed in a container","updatedAt":"2026-08-03T10:00:00Z"}`,
+    ],
+  },
   // ── EDR behavioural detections: the evidence is the command line ───────────
   {
     rule: "Mimikatz LSASS Memory Dump",

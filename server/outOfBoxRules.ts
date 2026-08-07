@@ -2105,7 +2105,7 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Detects kubectl exec commands into running containers, which may indicate an attacker exploring the environment.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(pods/exec|kubectl.*exec|exec.*container|create.*pods.*exec)" },
+      { field: "message", operator: "regex", value: "(?i)(pods/exec|kubectl[^\\n]{0,40}\\bexec\\b|\\bexec\\b[^\\n]{0,40}container|create[^\\n]{0,40}pods[^\\n]{0,20}exec)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
