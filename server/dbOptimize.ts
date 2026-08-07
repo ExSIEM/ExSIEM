@@ -20,6 +20,20 @@ const CRITICAL_INDEXES = [
   // pg_trgm extension — always create the extension (cheap; needed even without trgm indexes)
   `CREATE EXTENSION IF NOT EXISTS pg_trgm`,
 
+  // Query observability. Having this already collecting when an incident starts is
+  // the difference between "which query is slow" being a measurement and being
+  // guesswork.
+  //
+  // Verified behaviour (PG 16), because the intuitive guess is wrong: CREATE
+  // EXTENSION *succeeds* even when the module is NOT in shared_preload_libraries
+  // — it is only SELECTing from the view that then errors with "pg_stat_statements
+  // must be loaded via shared_preload_libraries". So this statement is harmless
+  // either way, and the extension sits ready for the moment an operator runs
+  // scripts/pg-tune.sh (which adds the preload and restarts). Any consumer of the
+  // view must therefore tolerate that error rather than assume presence of the
+  // extension means presence of the data.
+  `CREATE EXTENSION IF NOT EXISTS pg_stat_statements`,
+
   // securityLogs — the most queried table (btree only; GIN trgm in TRGM_INDEXES below)
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_tenant_level_ts ON security_logs (tenant_id, level, timestamp DESC)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_errors_only ON security_logs (tenant_id, timestamp DESC) WHERE level IN ('error', 'warn')`,

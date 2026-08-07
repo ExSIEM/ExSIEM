@@ -11063,6 +11063,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "pg-tune: systemd drop-in guarantees restart after any kill");
   ok(/TimeoutStartSec=600/.test(pt),
     "…with recovery headroom so WAL replay is never killed mid-flight");
+
+  // wal_compression compresses FULL-PAGE IMAGES, so it must be version-aware: the
+  // `zstd`/`lz4` method names only exist from PG 15, and an unrecognised value
+  // makes the server REFUSE TO START. A tuning script must never be able to
+  // produce a config that won't boot, so the major version is detected and the
+  // pre-15 path falls back to the boolean form.
+  ok(/PG_MAJOR=/.test(pt) && /if \[\[ "\$PG_MAJOR" -ge 15 \]\]; then WAL_COMPRESSION="zstd"; else WAL_COMPRESSION="on"; fi/.test(pt),
+    "pg-tune: wal_compression is version-aware (zstd only on PG 15+, never a value that stops the server booting)");
+  ok(/wal_compression = \$\{WAL_COMPRESSION\}/.test(pt),
+    "…and is actually emitted into the config");
+  // Measured, and recorded so the asymmetry cannot be forgotten: it does ~nothing
+  // for append-only INSERT (new pages carry no FPI) and ~55% for UPDATE.
+  ok(/0\.1% — no benefit/.test(pt) && /55% less/.test(pt),
+    "…with the measured INSERT-vs-UPDATE asymmetry recorded at the setting");
+
+  // pg_stat_statements: postmaster-context, so it needs the restart pg-tune
+  // already performs; the extension itself is created by dbOptimize at boot.
+  ok(/shared_preload_libraries = 'pg_stat_statements'/.test(pt),
+    "pg-tune: preloads pg_stat_statements (without it, 'which query is slow' is guesswork)");
+  ok(/CREATE EXTENSION IF NOT EXISTS pg_stat_statements/.test(read("server/dbOptimize.ts")),
+    "…and dbOptimize creates the extension at boot (skipped harmlessly when not preloaded)");
 }
 
 // ── 673. Database logs must distinguish a failed logon from a successful one ─

@@ -3,6 +3,29 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.843.0] - 2026-08-07
+
+### wal_compression and pg_stat_statements in the shipped tuning — and a correction to last round's own recommendation
+
+Continuing the PostgreSQL audit into `scripts/pg-tune.sh`, the production tuning the product ships. Two settings were missing; measuring the first **disproved the reason 2.840.0 gave for wanting it**, which is the more useful half of this entry.
+
+**`wal_compression` — right setting, wrong workload.** 2.840.0's roadmap recommended it as a "direct win for ingest". It isn't. `wal_compression` compresses **full-page images** — the copy of a whole page WAL-logged on its *first modification after a checkpoint* — and a bulk `INSERT` allocates **new** pages, which carry no full-page image, so there is nothing to compress. Measured on this schema (PG 16, `CHECKPOINT` before each run so FPIs are genuinely paid, interleaved trials, median):
+
+| Workload | WAL off | WAL zstd | Change |
+| --- | --- | --- | --- |
+| bulk `INSERT` 40k rows | 17.8 MB | 17.8 MB | **0.1% — no benefit** |
+| `UPDATE` 40k rows | 30.3 MB | 13.7 MB | **55% less WAL** |
+
+So it is genuinely valuable — on the **UPDATE-heavy** paths (offense/alert status transitions, AI enrichment write-back, case updates, correlation-rule `last_triggered` bumps), where WAL volume drives replication lag and PITR archive size — and worth ~nothing on the append-only ingest path it was credited to. `pg-tune.sh` now sets it, and the measured asymmetry is recorded at the setting so it cannot be forgotten.
+
+It is set **version-aware**: `zstd` on PG 15+, `on` (pglz) on 13/14, because the method names don't exist before 15 and an unrecognised value makes the server **refuse to start**. A tuning script must never be able to emit a config that won't boot; the detection was exercised across 16/15/14/13 and an unparseable path (which falls back to the always-legal `on`), and PG 16 confirms the emitted value is in `enumvals` `{pglz,lz4,zstd,on,off}`.
+
+**`pg_stat_statements` — the gap that made this audit harder than it needed to be.** Without it, "which query is slow" is guesswork: both PostgreSQL rounds had to reason from schema and `EXPLAIN` rather than measured top-N-by-total-time. `pg-tune.sh` now adds it to `shared_preload_libraries` (postmaster-context — it needs the restart the script already performs, verified present) and `dbOptimize` creates the extension at boot.
+
+One verified subtlety, recorded because the intuitive guess is wrong and an inaccurate comment was written first: `CREATE EXTENSION pg_stat_statements` **succeeds even when the module is not preloaded** — it is only `SELECT`ing from the view that errors with *"must be loaded via shared_preload_libraries"*. So creating it is harmless either way, but a consumer must tolerate that error rather than treat "extension exists" as "data exists". (The probe extension created while establishing this was dropped again; the database is unchanged.)
+
+Gate invariant **#738** ("PostgreSQL resilience") extended (version-aware `wal_compression`, the recorded INSERT-vs-UPDATE asymmetry, the preload + boot-time extension pair); gate **2535/0**; tsc clean; smoke **13735/0**; `bash -n` clean; index ratchet still green.
+
 ## [2.842.0] - 2026-08-07
 
 The ClickHouse retention horizon was global, tenant-blind and hold-blind, while ClickHouse held the only copy of the raw log line.

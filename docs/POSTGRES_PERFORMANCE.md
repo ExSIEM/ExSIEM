@@ -116,10 +116,32 @@ lockout row on a crash is not an acceptable trade for ingest speed.
 
 ## What to do next
 
-**1. Turn on `wal_compression`.** Currently `off`. Full-page writes after each
-checkpoint dominate WAL volume on an insert-heavy workload; `wal_compression=on`
-(or `zstd` on PG 15+) typically cuts WAL bytes substantially for a few percent of
-CPU. Direct win for ingest, replication lag and PITR archive size.
+**1. `wal_compression` — DONE, but not for the reason first claimed.** ⚠️
+
+An earlier revision of this document recommended `wal_compression` as a "direct
+win for ingest". **Measurement disproved that**, and the correction is worth more
+than the original advice.
+
+`wal_compression` compresses **full-page images** — the copy of an entire page
+WAL-logged on its *first modification after a checkpoint*. A bulk `INSERT`
+allocates **new** pages, which carry no full-page image, so there is nothing to
+compress. Measured on this schema (PG 16, `CHECKPOINT` before each run so FPIs are
+genuinely paid, median of interleaved trials):
+
+| Workload | WAL off | WAL zstd | Change |
+| --- | --- | --- | --- |
+| bulk `INSERT` 40k rows | 17.8 MB | 17.8 MB | **0.1% — no benefit** |
+| `UPDATE` 40k rows | 30.3 MB | 13.7 MB | **55% less WAL** |
+
+So it is genuinely valuable — on the **UPDATE-heavy** paths (offense/alert status
+transitions, AI enrichment write-back, case updates, correlation-rule
+`last_triggered` bumps), where WAL volume drives replication lag and PITR archive
+size. It does approximately nothing for the append-only ingest path it was
+originally credited to.
+
+`scripts/pg-tune.sh` now sets it, version-aware: `zstd` on PG 15+, `on` (pglz) on
+13/14, because the method names don't exist before 15 and an unknown value makes
+the server **refuse to start** — a tuning script must never be able to do that.
 
 **2. Raise `shared_buffers`.** 128 MB against an 8 GB `effective_cache_size` is
 very low — the conventional starting point is ~25% of RAM. The hot table's indexes
@@ -147,9 +169,17 @@ instant metadata operation instead of a bulk `DELETE` that generates dead tuples
 and vacuum pressure. `startPartitionScheduler` already exists in `dbOptimize`;
 this is about making it the default for the warm tier.
 
-**6. Add `pg_stat_statements`.** Without it, "which query is slow" is guesswork —
-this audit had to reason from schema and `EXPLAIN` rather than from measured
-top-N-by-total-time. It is the single highest-value observability addition.
+**6. Add `pg_stat_statements` — DONE.** Without it, "which query is slow" is
+guesswork — this audit had to reason from schema and `EXPLAIN` rather than from
+measured top-N-by-total-time. `pg-tune.sh` now adds it to
+`shared_preload_libraries` (postmaster-context, so it needs the restart the script
+already performs) and `dbOptimize` creates the extension at boot.
+
+One verified subtlety, because the intuitive guess is wrong: `CREATE EXTENSION
+pg_stat_statements` **succeeds even when the module is not preloaded** — it is
+only `SELECT`ing from the view that errors (`must be loaded via
+shared_preload_libraries`). So creating it is harmless either way, but any consumer
+must tolerate that error rather than treat "extension exists" as "data exists".
 
 **7. Re-check the sub-1 MB prefix overlaps.** The audit found 38 more prefix
 overlaps below the 1 MB reporting threshold. Individually trivial, but several sit
