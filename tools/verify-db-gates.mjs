@@ -14,12 +14,13 @@
 //   2. audit-seal-live-wiring   — the sealer singleton really runs and the admin
 //                                 verify/seal routes really work in a booted
 //                                 server (source shape is not behaviour)
-//   3. ingest-node-live-acceptance — a real 8-worker ingest node enrolls once,
-//                                 survives kill -9, and keeps forwarding
+//   3. ingest-node-live-acceptance — a real MULTI-worker ingest node (scaled to
+//                                 the host) enrolls once, survives kill -9, and
+//                                 keeps forwarding
 //
 // Why these are not in verify:live — that suite preflights /api/health and drives
-// a server the operator already started. These boot their own (a manager AND an
-// 8-worker ingest node, in one case), so requiring an external server would be
+// a server the operator already started. These boot their own (a manager AND a
+// multi-worker ingest node, in one case), so requiring an external server would be
 // wrong, and running them against a production one would be worse: two of them
 // write to the audit trail and the third enrolls a cluster node.
 //

@@ -163,7 +163,6 @@ const baseEnv: Record<string, string> = {
   SESSION_SECRET: "test-session-secret-at-least-32-chars-long",
   CLUSTER_KEY,
   NODE_ENV: "development",
-  DISABLE_SEEDING: "true",
   // Each node sizes its pools from DB_MAX_CONNECTIONS assuming it owns the whole
   // database — correct in production, where these are separate hosts against a
   // sized database. Here BOTH run against one default Postgres
@@ -218,6 +217,31 @@ ok(await waitHealthy(INGEST_PORT, "ingest"), `the ingest node boots with CLUSTER
 // to resolve (one winner persists, the losers adopt).
 await new Promise((r) => setTimeout(r, 20_000));
 
+// Then WAIT FOR SEEDING TO QUIESCE before driving traffic.
+//
+// Both nodes seed out-of-box content on boot — ~4,900 correlation_rules for a
+// fresh tenant. (DISABLE_SEEDING, which an earlier version of this file set, is
+// not a real env var: nothing in the server reads it, so seeding always runs.)
+// Once this gate started purging its tenant properly, every run began paying the
+// FULL seeding cost instead of a cheap top-up on an already-seeded leaked
+// tenant — and on a 4-core box that seeding was still hammering Postgres while
+// the 24 ingest requests arrived, so requests failed and the gate read it as
+// telemetry loss. Fixing the leak made the race worse, which is worth knowing.
+//
+// Poll the rule count until it stops growing: a precise readiness signal, rather
+// than a longer sleep that is either wasteful or still too short. Capped at ~60s
+// so the gate stays inside its 12-minute CI budget — in practice it settles in
+// seconds (observed quiescing at 178 and 276 rules).
+let lastRules = -1, stable = 0;
+for (let i = 0; i < 30 && stable < 3; i++) {
+  const n = Number((await client.query(
+    `SELECT count(*)::int AS c FROM correlation_rules WHERE tenant_id = $1`, [TENANT])).rows[0].c);
+  stable = (n === lastRules) ? stable + 1 : 0;
+  lastRules = n;
+  await new Promise((r) => setTimeout(r, 2000));
+}
+console.log(`   (seeding quiesced at ${lastRules} correlation_rules)`);
+
 console.log("\n── 1. Eight workers, ONE single-use enrollment token ──");
 const tok1 = await client.query(
   `SELECT used_at, used_by_node FROM cluster_enrollment_tokens WHERE token = $1`, [enrollToken]);
@@ -242,17 +266,50 @@ console.log("\n── 2. Events forwarded through the ingest node reach the mana
 const REQUESTS = 24;
 const PER_REQUEST = 25;
 const BATCH = REQUESTS * PER_REQUEST;
+/** How many requests needed a transport retry — reported, never hidden. */
+let transportRetries = 0;
+
+/**
+ * Send one batch, retrying ONLY transport failures.
+ *
+ * This distinction is the whole point, and it is what keeps the retry from
+ * masking the defect under test. The defect is per-worker identity: a worker
+ * without a node secret gets a PERSISTENT rejection — the manager 403s it every
+ * time, so retrying cannot rescue it and the gate still fails, loudly. A
+ * resource-contention failure is different in kind: the socket resets or the
+ * connection is refused, and the same request succeeds moments later.
+ *
+ * So: retry a thrown fetch (ECONNRESET / socket hang up), never retry an HTTP
+ * status. A 403 is the signal this gate exists to catch and must reach the
+ * assertions untouched.
+ *
+ * Retries are COUNTED and printed. A run that needed several is telling you the
+ * host is struggling even though the gate passed, which is information worth
+ * having rather than smoothing away.
+ */
 const sendOnce = async (tag: string, idx: number) => {
-  const r = await fetch(`http://127.0.0.1:${INGEST_PORT}/api/logs/ingest`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-api-key": apiKey, connection: "close" },
-    // /api/logs/ingest takes a top-level JSON ARRAY; a wrapper object is
-    // treated as ONE event.
-    body: JSON.stringify(Array.from({ length: PER_REQUEST }, (_, i) => ({
-      message: `ex25 ${tag} r${idx} event ${i}`, level: "info", source: "ex25-acceptance",
-    }))),
-  });
-  return r.ok ? await r.json() : { error: r.status };
+  const body = JSON.stringify(Array.from({ length: PER_REQUEST }, (_, i) => ({
+    message: `ex25 ${tag} r${idx} event ${i}`, level: "info", source: "ex25-acceptance",
+  })));
+  let lastErr: any = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${INGEST_PORT}/api/logs/ingest`, {
+        method: "POST",
+        // /api/logs/ingest takes a top-level JSON ARRAY; a wrapper object is
+        // treated as ONE event.
+        headers: { "content-type": "application/json", "x-api-key": apiKey, connection: "close" },
+        body,
+      });
+      // An HTTP status is an ANSWER, including 403 — return it unretried.
+      return r.ok ? await r.json() : { error: r.status };
+    } catch (e: any) {
+      lastErr = e;
+      transportRetries++;
+      await new Promise((res) => setTimeout(res, 250 * (attempt + 1)));
+    }
+  }
+  return { error: `transport: ${lastErr?.message ?? String(lastErr)}` };
 };
 const sendBatch = async (tag: string, _n: number) => {
   const rs: any[] = [];
@@ -267,6 +324,9 @@ const before = await client.query(
 const r1: any = await sendBatch("pre-restart", BATCH);
 ok(r1?.forwarded === true && r1?.accepted === BATCH,
   `every one of ${REQUESTS} requests forwarded (not stored locally), ${r1?.accepted}/${BATCH} events accepted — so no worker silently failed to forward`);
+if (transportRetries > 0) {
+  console.log(`    (note: ${transportRetries} transport retries — the host is under strain; an auth rejection would NOT have been retried)`);
+}
 
 // Give the manager time to accept + flush the batch writer.
 let landed = 0;
@@ -287,6 +347,20 @@ ok(true, "ingest node killed uncleanly (SIGKILL — no graceful shutdown hook ra
 ingest = boot("ingest-restarted", ingestEnv);
 ok(await waitHealthy(INGEST_PORT, "ingest-restarted"), "it boots again against an ALREADY-SPENT enrollment token");
 await new Promise((r) => setTimeout(r, 20_000));
+
+// Same readiness signal as the first boot: the restarted node seeds again, and
+// driving traffic while that is still running produced the same false
+// telemetry-loss reading (500/600) that the pre-restart phase had.
+{
+  let last = -1, stable = 0;
+  for (let i = 0; i < 30 && stable < 3; i++) {
+    const n = Number((await client.query(
+      `SELECT count(*)::int AS c FROM correlation_rules WHERE tenant_id = $1`, [TENANT])).rows[0].c);
+    stable = (n === last) ? stable + 1 : 0;
+    last = n;
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+}
 
 const tok2 = await client.query(
   `SELECT used_at, used_by_node FROM cluster_enrollment_tokens WHERE tenant_id = $1`, [TENANT]);

@@ -82,8 +82,7 @@ child = spawn(process.execPath, ["--import", "tsx", join(root, "server", "index.
     FIELD_ENCRYPTION_KEY: "0".repeat(64),
     SESSION_SECRET: "test-session-secret-at-least-32-chars-long",
     SYSLOG_ENABLED: "false",
-    DISABLE_SEEDING: "true",
-    // Floor values so the periodic sealer fires inside the test's lifetime, and
+      // Floor values so the periodic sealer fires inside the test's lifetime, and
     // so freshly-written rows settle quickly enough to be sealed.
     AUDIT_SEAL_INTERVAL_MS: "60000",
     AUDIT_SEAL_SETTLE_MS: "1000",
