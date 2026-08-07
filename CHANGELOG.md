@@ -3,6 +3,66 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.836.0] - 2026-08-07
+
+### Fixed — a numeric-unit assumption on a field that also arrives as a string
+
+`parseCheckPointInfinityJson` did `new Date(obj.time * 1000)`. Check Point's
+`time` is epoch seconds from Log Exporter and an **ISO string** from other
+Smart-1 / Infinity exports, and `"2026-03-15T12:34:56Z" * 1000` is `NaN` — so an
+ISO-configured deployment produced an Invalid Date and was stamped with **ingest
+time**. This is the same shape as the Cloudflare `EdgeStartTimestamp` defect
+fixed in the previous release.
+
+It now accepts the string form, and treats a 13-digit value as milliseconds
+rather than multiplying it into the year 58000.
+
+All 49 sites that commit to a numeric unit were probed with each of the three
+real-world forms — ISO, epoch seconds, epoch milliseconds. No others were wrong:
+the rest read values extracted by regex from text, which are numeric by
+construction.
+
+### Added — block 3n, a round-trip over every parser that carries a timestamp
+
+The corpus-based sweep can only check the lines it happens to contain. Block 3n
+synthesises a record for **every** parser whose `timestamp:` expression names a
+field — built from that parser's own gate keys so the record self-routes to it —
+stamps a known instant into the field, and requires the parse to return that
+instant.
+
+- **1,183** parsers self-route and are probed; all 1,183 now return the instant.
+- It derives the gate keys and timestamp fields from `server/logParsers.ts` **at test time**, not from a generated file, so a parser added tomorrow is probed automatically with no maintenance.
+
+### What proves what
+
+Stated because the revert check showed it, and the same thing happened last
+release: the post-parse clamp salvage rescues Check Point on its own, so
+reverting the parser fix does **not** fail block 3n.
+
+- The **choke point** (the clamp consulting the line) is what holds the end-to-end property.
+- The **source invariant** (759) is what holds the parser correct in its own right.
+
+Both are wanted. Conflating them would overstate what the behavioural test
+proves, so invariant 759 records the distinction in the file rather than leaving
+it implicit.
+
+### Note — a false alarm about the typecheck gate, and why nothing was changed
+
+Partway through this round `tsc --noEmit` began exiting 2 with three errors:
+`Cannot find type definition file for 'node'`, the same for `vite/client`, and a
+`baseUrl` deprecation warning naming TypeScript 7.0 — despite the repo pinning
+TypeScript 5.6.3.
+
+The cause was environmental, not a repo defect: this session's `node_modules` had
+been reduced to a single entry by a container rollback, so `npx` was fetching a
+**newer** TypeScript than the pinned one and no type packages were resolvable.
+Reinstalling dependencies restored `tsc` 5.6.3 and a clean exit 0.
+
+`tsconfig.json` was **not** modified. Silencing the deprecation or dropping the
+`types` entries would have papered over a missing install and broken real setups.
+The only file the reinstall changed is `package-lock.json`, whose `version` field
+had drifted to 2.760.0 and now matches the package; no dependency versions moved.
+
 ## [2.835.0] - 2026-08-06
 
 Documents the boundary between ExSIEM's two agent containment channels, and names the one real gap between them.
