@@ -73,6 +73,11 @@ ok(/CONCURRENTLY/.test(applier) && /splitStatements/.test(applier),
 ok(/server", "migrations"/.test(applier) || /server\/migrations/.test(applier),
   "applies server/migrations/ as well as migrations/");
 
+console.log("drizzle.config.ts: the applier's ledger is excluded from push diffing");
+const drizzleConfig = readFileSync(join(root, "drizzle.config.ts"), "utf8");
+ok(/tablesFilter:\s*\[[^\]]*"!schema_migrations"/.test(drizzleConfig),
+  "tablesFilter excludes schema_migrations — without it, every db:push after the first proposes to DROP the ledger (a data-loss prompt the non-TTY guard turns into a hard failure on every upgrade)");
+
 console.log("package.json: db scripts route through the full chain");
 const pkg = readFileSync(join(root, "package.json"), "utf8");
 ok(/"db:migrate":\s*"node tools\/db-push\.cjs"/.test(pkg), "db:migrate runs the verified chain");

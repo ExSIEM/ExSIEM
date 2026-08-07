@@ -3,6 +3,25 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.844.0] - 2026-08-07
+
+Executed the deployment chain the readiness report said was never proven — and the second `db:push` broke against the product's own migration ledger.
+
+### Fixed
+
+- **Every `db:push` after the first proposed to DROP the migration ledger** (`drizzle.config.ts`). `tools/apply-sql-migrations.cjs` records applied files in a `schema_migrations` table that is deliberately not part of `shared/schema.ts` — it belongs to the applier, not the product schema. But `drizzle-kit push` diffs the live database against `shared/schema.ts`, so on every run after the first it found a table the schema doesn't declare and proposed `DROP TABLE schema_migrations` — "You're about to delete schema_migrations table with 20 items" — a data-loss confirmation prompt on what should be a no-op. Under the non-TTY guard 2.711.0 added (correctly — that guard stays), this made **every unattended upgrade fail hard**: Docker's one-shot migrate service, CI, and the install.sh update helper all run without a TTY. An operator answering the prompt interactively with "yes" would have destroyed the ledger, causing every supplemental migration to re-apply on the next run. `tablesFilter: ["!schema_migrations"]` now excludes the ledger from push diffing; the fresh-first-push → idempotent-re-run cycle was re-executed live and the re-run is a clean no-op with the ledger's rows intact. The two fixes compose rather than conflict: the guard turns silent corruption into a loud failure, and the filter removes the false positive that was tripping it. `tests/deploy-migration-lifecycle.test.ts` gains the pin (23rd assertion, revert-proven: removing the filter fails it by name).
+
+### Verified — the delivery chain the 2.821.0 readiness assessment listed as unproven, executed live on Ubuntu 24.04
+
+The consumer-readiness report's central open item was that "a complete clean installation has not been proven": prior audit environments could not reach package repositories, PostgreSQL, or ClickHouse. This round ran the chain on a real Ubuntu 24.04 host:
+
+- **Dependency install from a clean tree**: `npm ci` (the repo's own lockfile, no drift).
+- **Real PostgreSQL 16.13 provisioning**: fresh cluster, empty database → `npm run db:push` created **133 tables** and applied + ledgered all 20 supplemental migrations; the idempotent re-run reports every file `up-to-date` (after the fix above — the re-run is what surfaced the defect).
+- **Real ClickHouse (chdb engine)**: `npm run verify:clickhouse` **21/21**, and the previously-dormant `tests/clickhouse-live.test.ts` **19/19** — the first time both live suites have run in an audit environment; `tests/clickhouse-guardrails.test.ts` **54/54**.
+- **Source gates on current main**: security-regression **2535/0**, smoke **13735/0**, agent-runtime-closure **41/41**, installer-apt-refresh **10/10**, `tsc` clean.
+
+Still unexecuted from the report's list, honestly: the production frontend build + live browser click-through (`tests/ui-clickthrough.e2e.ts` exists but needs a built bundle), the five-platform agent package matrix on real endpoints, `install.sh` end-to-end as root on a disposable host, and any time-based soak.
+
 ## [2.843.0] - 2026-08-07
 
 ### wal_compression and pg_stat_statements in the shipped tuning — and a correction to last round's own recommendation
