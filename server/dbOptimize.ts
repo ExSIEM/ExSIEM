@@ -302,6 +302,28 @@ const DROP_HEAVY_INDEXES = [
   `DROP INDEX CONCURRENTLY IF EXISTS idx_alerts_dashboard`,
   `DROP INDEX CONCURRENTLY IF EXISTS idx_log_offense_map_offense`,
   `DROP INDEX CONCURRENTLY IF EXISTS idx_log_offense_map_log`,
+
+  // ── Round: measured against a live 627k-row security_logs (see
+  // `npm run verify:pg-indexes`, which re-derives all of this from pg_index and
+  // fails when a new redundancy appears). security_logs carried 31 indexes —
+  // more index bytes than heap — and it is the 500k-EPS ingest path, so every
+  // redundant index is write amplification on the hottest write in the product.
+  //
+  // (tenant_id, timestamp) is redundant with (tenant_id, timestamp DESC): a
+  // btree is scanned backwards at no cost, so with the leading column pinned by
+  // equality the two are interchangeable. Keep the DESC one created above —
+  // SIEM reads are newest-first. The schema.ts declaration is removed too, or
+  // db:push would just recreate it.
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_tenant_timestamp`,
+  // (source_ip) is a strict PREFIX of (source_ip, category, timestamp), which
+  // the planner uses for a bare `source_ip = ?` lookup just as well.
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_source_ip`,
+  // Orphans: present in deployed databases but declared NOWHERE in the current
+  // code — leftovers from renames (idx_soar_exec_status and
+  // idx_soar_playbooks_tenant are the surviving definitions). They can never be
+  // recreated, so this is a one-way cleanup.
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_soar_executions_status`,
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_soar_playbooks_tenant_enabled`,
 ];
 
 export async function optimizeDatabase(): Promise<{ applied: number; errors: number }> {

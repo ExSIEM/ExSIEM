@@ -76,6 +76,15 @@ var insertSettings = clickhouse.Settings{
 	"wait_for_async_insert":        1,
 	"async_insert_max_data_size":   10_000_000,
 	"async_insert_busy_timeout_ms": 200,
+	// insertBatch below retries up to 3 times on failure, which is exactly how
+	// the same block gets presented twice. Opt these inserts into block-hash
+	// dedup so the retry is idempotent rather than duplicating the batch; a
+	// plain MergeTree has no key to collapse a duplicate afterwards, so it is
+	// permanent and inflates every count an analyst sees. The server-side half
+	// (non_replicated_deduplication_window on the table, or Keeper for
+	// ReplicatedMergeTree) is set by the Node client's DDL — this setting alone
+	// is inert without it.
+	"async_insert_deduplicate": 1,
 }
 
 func NewBatchWriter(dsn, cfgUser, cfgPass, cfgDB string, flushSize int, flushTimeoutMs int) (*BatchWriter, error) {

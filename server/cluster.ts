@@ -105,6 +105,14 @@ function resolveWorkerCount(): number {
     // total that blew past PostgreSQL's max_connections at boot. 8 is the
     // documented scaling sweet spot; operators with a provisioned high
     // max_connections raise it explicitly via CLUSTER_WORKERS / CLUSTER_WORKERS_MAX.
+    //
+    // Raising it is bounded by PostgreSQL, not by cores. Each worker needs at
+    // minimum 4 connections (main 1 + copy 1 + interactive 2), which the db.ts
+    // clamp cannot squeeze below, so a cluster needs roughly
+    // `workers × 4 / 0.85 + superuser_reserved_connections` slots. Past that the
+    // clamp bottoms out and db.ts logs the supported worker count and the
+    // max_connections to raise to — raise max_connections FIRST, then the worker
+    // count, or the extra workers will contend for slots that do not exist.
     const cap = Math.max(1, parseInt(process.env.CLUSTER_WORKERS_MAX ?? "8", 10) || 8);
     return Math.min(os.cpus().length, cap);
   }

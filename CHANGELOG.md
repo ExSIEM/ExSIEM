@@ -3,6 +3,48 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.840.0] - 2026-08-07
+
+### PostgreSQL index audit: `security_logs` carried more index than heap, and four of its indexes were redundant
+
+Indexes are declared in **two places that don't know about each other** — `shared/schema.ts` (Drizzle, applied by `db:push`) and `server/dbOptimize.ts` (raw `CREATE INDEX CONCURRENTLY` on every boot). Both use "if not exists" semantics, so a duplicate never *errors*; it just silently costs an extra index update on every insert, forever. Measured against a live 627k-row database, `security_logs` — the 500k-EPS ingest target — carried **31 indexes, 649 MB of indexes against 568 MB of heap**.
+
+Four redundancies, all removed from **both** declaration sites (removing one alone means the other recreates it):
+
+- **`idx_security_logs_tenant_timestamp` `(tenant_id, timestamp)`** — an exact duplicate of `idx_security_logs_tenant_ts` `(tenant_id, timestamp DESC)`. With the leading column pinned by equality a btree is scanned *backward* at no cost, so the two are interchangeable; `EXPLAIN` says so literally (`Index Scan Backward using idx_security_logs_tenant_ts`). The DESC one survives — SIEM reads are newest-first.
+- **`idx_security_logs_source_ip` `(source_ip)`** — a strict prefix of `(source_ip, category, timestamp)`. After the drop the bare `source_ip = ?` lookup got *faster*: the 3-column index covers it, so it became an **Index Only Scan** (0.77 ms).
+- **`idx_soar_executions_status`** and **`idx_soar_playbooks_tenant_enabled`** — orphans: byte-identical twins present in deployed databases but declared nowhere in the current code (rename leftovers), so dropping them is one-way.
+
+**Write throughput, measured honestly.** A first attempt benchmarked the real table by inserting and deleting in a loop; throughput degraded monotonically (2882 → 2124 → 1899 rows/s) because the benchmark's own dead tuples and autovacuum churn dominated the signal — that measurement was **discarded, not reported**. The controlled version used two identical scratch tables differing *only* by the two removed indexes, three interleaved trials each: **27,959 → 35,309 rows/s, 26.3% faster inserts**, with every "without" trial beating its paired "with" trial. Scoped honestly: that isolates those two indexes on a 4-index table where removing 2 halves index maintenance; on the production table they are 2 of 31, so the marginal gain is proportionally smaller. The experiment proves the direction and mechanism, not a 26% production jump.
+
+**New `npm run verify:pg-indexes`** (`tools/pg-index-audit.mjs`) makes this a **ratchet** rather than a one-time cleanup: two detectors (exact duplicates, prefix redundancy) re-derived entirely from `pg_index`, exiting non-zero when a new redundancy appears. Both group by **access method** on purpose — `ioc_entries` carries a btree *and* a GIN/trgm index on the same `value` column, which a column-only comparison calls duplicates and which are nothing of the sort (exact IOC matching vs substring search). That was a false positive in the audit's first pass and dropping either would have cost real detection capability.
+
+New **`docs/POSTGRES_PERFORMANCE.md`** documents the two-declaration-site problem, every finding with its measurement and `EXPLAIN` output, the discarded benchmark and why, and a 7-item roadmap (`wal_compression` is off; `shared_buffers` is 128 MB against an 8 GB `effective_cache_size`; time-partition `security_logs` so retention becomes `DROP PARTITION`; add `pg_stat_statements`).
+
+Verified: gate invariant **#316** ("Postgres quick wins: connection budget, N+1 rollup, index dedup") extended; gate **2521/0**; tsc clean; smoke **13735/0**; `drizzle-kit generate` clean; live ingest→alert→offense **7/7**; and the boot-time drops confirmed to hold (0 of the 4 recreated after a real server start).
+
+## [2.839.0] - 2026-08-07
+
+Second ClickHouse pass, from an adversarially-verified audit (40 findings raised, 22 survived refutation). Includes a correction to 2.838.0: a fix shipped there did nothing.
+
+### Fixed
+
+- **`async_insert_deduplicate` was inert, and 2.838.0 claimed otherwise** (`server/clickhouseClient.ts`, `go-processor/internal/writer/clickhouse.go`, `clickhouse/001_init.sql`). That setting opts an insert *into* the block-hash dedup mechanism; it does not create one. `ReplicatedMergeTree` keeps a dedup log in Keeper, but a **non-replicated** MergeTree keeps one only when the table setting `non_replicated_deduplication_window` is non-zero — and it defaults to 0, so no log is instantiated and no session setting can change that. In the default single-node posture the fix therefore did nothing, while the comment asserted the deployment had a property it did not: exactly the defect class this codebase exists to remove, introduced by the previous release. The table now sets the window (env-tunable via `CH_DEDUP_WINDOW`), reconciles it onto already-created tables, and the Go processor — which has a real 3-attempt retry loop, the precise way a block gets presented twice — opts in as well. Previously *neither* posture deduplicated the lane that actually retries.
+- **A projection with no consumer was maintained on every write** (`server/clickhouseClient.ts`). `proj_by_user` was declared for the "everything from user Y" pivot, but nothing in this repo filters ClickHouse on `user`: neither `CHQueryOptions` nor `CHCountOptions` has the field, and the ExQL fan-out pushes down only level, source, sourceIp and search. The planner could never choose it, yet every part write and every merge materialised a second sorted copy of 20 of the 22 columns (all but `raw_line`) — storage and merge CPU spent on a query shape that cannot occur. New tables no longer create it and existing tables shed it, with the `DROP` placed deliberately **outside** the `CH_PIVOT_PROJECTIONS` gate: gated, it would never run on deployments using the default (projections on), which are exactly the ones paying the cost. `proj_by_source_ip` is kept — `queryLogs` really does push a `sourceIp` predicate.
+- **A comment cited a test that does not exist** (`server/clickhouseClient.ts`). The projection column list claimed to be "locked by the live suite's EXPLAIN assertion". There is no `EXPLAIN` anywhere in `tests/clickhouse-live.test.ts`; the check there is a `SHOW CREATE TABLE` string match plus a row-set comparison, neither of which establishes that a projection is ever *chosen*. Nothing locked it — which is how a projection for a nonexistent query shape survived review. The comment now says so, and notes that locking it honestly needs a `system.query_log` read rather than an `EXPLAIN`, whose projection reporting varies by version.
+
+### Added
+
+- Eleven further assertions in `tests/clickhouse-guardrails.test.ts` (54 total): the dedup window exists, is reconciled onto existing tables, is scoped to the non-replicated engine, and reaches the Go writer and the bootstrap SQL; the dead projection is not created and *is* dropped, with the drop outside the gate; and the corrected EXPLAIN comment stays corrected.
+
+### On the refuted findings
+
+Of 40 raised, 18 were refuted by the verification pass. Several were refuted only because they had already been fixed in 2.838.0 while the audit was still running — the skeptics read the repaired code. They are not evidence that those defects were imaginary. One was genuinely wrong on the merits and is worth recording: `hostname: log.source` was reported as populating the hostname column with a source name, but this file's own comment documents that `log.source` *is* the originating hostname here, so no change was made.
+
+### Still not measured
+
+No ClickHouse is reachable from this environment, so nothing in this release is benchmarked either. The claims above rest on ClickHouse's documented deduplication and projection semantics plus what this codebase's read paths demonstrably do — the "no consumer" finding, for instance, is established by grepping every predicate the client and the fan-out can emit, which needs no running server.
+
 ## [2.838.0] - 2026-08-07
 
 ClickHouse: three defects that lost or duplicated data, two that could take the cluster down under load, and the dead index that made every analyst search a full scan.

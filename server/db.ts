@@ -39,7 +39,89 @@ const isNeon = process.env.DATABASE_URL.includes("neon.tech") ||
 // exceed the server ceiling. Operators who provisioned a higher max_connections
 // set DB_POOL_MAX explicitly.
 const POOL_TOTAL_MAX  = parseInt(process.env.DB_POOL_MAX     ?? "50",    10);
-const DB_MAX_CONNECTIONS = parseInt(process.env.DB_MAX_CONNECTIONS ?? "100", 10); // server ceiling, for the budget check
+const DB_MAX_CONNECTIONS_ASSUMED = parseInt(process.env.DB_MAX_CONNECTIONS ?? "100", 10);
+
+// ── The ceiling is MEASURED, not assumed ────────────────────────────────────
+// The F-001 clamp below calls the "total < max_connections" invariant
+// "machine-true instead of advisory". It was not: the ceiling it clamped
+// against was this env var, defaulting to 100, and nothing ever asked
+// PostgreSQL what its max_connections actually is.
+//
+// The harmless direction is over-provisioning — an operator who raised
+// max_connections to 500 and did not set the env var merely throttled
+// themselves. The dangerous direction had no protection at all: tune a small
+// box DOWN to max_connections=50, leave the env var unset, and the app sizes
+// pools for 85 against a 50-connection server. It boots fine, serves fine when
+// idle, and fails under exactly the sustained load a soak produces — with
+// "remaining connection slots are reserved for non-replication superuser
+// connections", which is the precise failure the clamp exists to prevent.
+//
+// So ask the server. One short-lived connection at boot, bounded by a timeout,
+// closed immediately. If the probe cannot run (PG briefly down, restarting,
+// unreachable) we fall back to the assumption AND say so, because a silent
+// fallback to a guess is how this was wrong in the first place.
+//
+// Skipped for Neon: it is a serverless pooler whose max_connections reflects
+// the proxy, not a fixed backend ceiling, so the env value remains the right
+// input there.
+/** Slots carved out by superuser_reserved_connections, once measured. */
+let _measuredReservedConnections = 0;
+
+async function probeServerMaxConnections(): Promise<number | null> {
+  if (isNeon) return null;
+  try {
+    const { Client } = await import("pg");
+    const probe = new Client({
+      connectionString: process.env.DATABASE_URL,
+      connectionTimeoutMillis: 4_000,
+      // The probe must never be the thing that exhausts the ceiling it is
+      // measuring, so it holds exactly one connection for a few milliseconds.
+      statement_timeout: 4_000,
+    });
+    await probe.connect();
+    try {
+      const r = await probe.query("SELECT setting::int AS m FROM pg_settings WHERE name = 'max_connections'");
+      const m = Number(r.rows?.[0]?.m);
+      // superuser_reserved_connections is carved out of max_connections and is
+      // NOT available to us, so subtract it rather than discovering it as a
+      // failed connect under load.
+      const rr = await probe.query("SELECT setting::int AS r FROM pg_settings WHERE name = 'superuser_reserved_connections'");
+      const reserved = Number(rr.rows?.[0]?.r);
+      if (!Number.isFinite(m) || m <= 0) return null;
+      const usable = Number.isFinite(reserved) && reserved > 0 && reserved < m ? m - reserved : m;
+      // Retained so remediation advice can be phrased in terms of the knob the
+      // operator actually edits (max_connections), not the usable figure. They
+      // differ by exactly the reserved slots, and advising the usable number
+      // sends them to set a value that still fails.
+      _measuredReservedConnections = m - usable;
+      return usable;
+    } finally {
+      await probe.end().catch(() => {});
+    }
+  } catch {
+    return null;
+  }
+}
+
+const _measuredMaxConnections = await probeServerMaxConnections();
+const DB_MAX_CONNECTIONS = _measuredMaxConnections ?? DB_MAX_CONNECTIONS_ASSUMED;
+
+if (_measuredMaxConnections === null) {
+  if (!isNeon) {
+    dbConnLog.warn(
+      `[DB] could not read max_connections from the server — sizing pools against the ASSUMED ceiling ` +
+      `${DB_MAX_CONNECTIONS_ASSUMED} (set DB_MAX_CONNECTIONS to match your server if this is wrong)`,
+    );
+  }
+} else if (_measuredMaxConnections < DB_MAX_CONNECTIONS_ASSUMED) {
+  // The dangerous direction, now caught at boot instead of under load.
+  dbConnLog.warn(
+    `[DB] server max_connections (usable ${_measuredMaxConnections}) is BELOW the assumed ${DB_MAX_CONNECTIONS_ASSUMED} — ` +
+    `sizing pools against the real ceiling. Raise max_connections or expect reduced pool sizes.`,
+  );
+} else {
+  dbConnLog.info(`[DB] server max_connections measured: ${_measuredMaxConnections} usable (assumed ${DB_MAX_CONNECTIONS_ASSUMED})`);
+}
 const POOL_MIN        = parseInt(process.env.DB_POOL_MIN     ?? "2",     10);
 const IDLE_TIMEOUT    = parseInt(process.env.DB_IDLE_TIMEOUT ?? "30000", 10);
 
@@ -74,8 +156,28 @@ let INTERACTIVE_POOL_SIZE = Math.max(2, parseInt(process.env.INTERACTIVE_POOL_SI
 // (e.g. 56 CPUs) hit "remaining connection slots reserved" under load. Now the
 // per-worker main+copy shares are scaled DOWN (each floored at 1) so the resolved
 // total (main × replica-factor + copy, across all workers) fits DB_MAX_CONNECTIONS
-// with 15% headroom reserved for admin/session/replication/backup sessions. This
-// makes the "total < max_connections" invariant machine-true instead of advisory.
+// with 15% headroom reserved for admin/session/replication/backup sessions.
+//
+// The clamp has a FLOOR, and the floor can lose. Each worker needs at minimum
+// main 1 (× replica factor) + copy 1 + interactive 2, so a cluster cannot be
+// squeezed below `minPerWorker × workers` no matter what the ceiling is. Past
+// `maxSupportableWorkers()` the scale-down runs, hits the floors, and leaves the
+// total ABOVE budget — and the old message still announced "clamped to fit
+// DB_MAX_CONNECTIONS=97" while printing "= 128" in the same breath. An operator
+// reading that reasonably concludes the budget is safe; it is not, and the
+// failure lands later as "remaining connection slots are reserved" under load.
+//
+// A guarantee the code did not deliver must not be reported as delivered. So the
+// two outcomes are now distinguished: a clamp that fit says it fit, and a clamp
+// that could not fit says exactly that, with the numbers needed to act on it.
+/**
+ * The most workers whose floored per-worker pools still fit `budget`.
+ * Pure and exported so the property is testable without booting a pool.
+ */
+export function maxSupportableWorkers(budget: number, replicaFactor: number = 1): number {
+  const minPerWorker = 1 * replicaFactor + 1 + 2; // main + copy + interactive floors
+  return Math.max(1, Math.floor(budget / minPerWorker));
+}
 {
   const replicaFactor = (process.env.DATABASE_REPLICA_URL?.trim()) ? 2 : 1;
   const budget = Math.max(1, Math.floor(DB_MAX_CONNECTIONS * 0.85));
@@ -88,7 +190,25 @@ let INTERACTIVE_POOL_SIZE = Math.max(2, parseInt(process.env.INTERACTIVE_POOL_SI
     // session lookup + a health ping concurrently even on a tight budget — that
     // isolation is the whole reason it exists.
     INTERACTIVE_POOL_SIZE = Math.max(2, Math.floor(INTERACTIVE_POOL_SIZE * scale));
-    dbConnLog.warn(`[DB] connection budget clamped to fit DB_MAX_CONNECTIONS=${DB_MAX_CONNECTIONS} (15% headroom → ${budget}): main ${POOL_PER_WORKER} + copy ${COPY_POOL_SIZE} + interactive ${INTERACTIVE_POOL_SIZE} per worker × ${RESOLVED_WORKER_COUNT} workers${replicaFactor > 1 ? " + replica" : ""} = ${resolvedTotal()}`);
+
+    const shape = `main ${POOL_PER_WORKER} + copy ${COPY_POOL_SIZE} + interactive ${INTERACTIVE_POOL_SIZE} per worker × ${RESOLVED_WORKER_COUNT} workers${replicaFactor > 1 ? " + replica" : ""} = ${resolvedTotal()}`;
+    if (resolvedTotal() <= budget) {
+      dbConnLog.warn(`[DB] connection budget clamped to fit DB_MAX_CONNECTIONS=${DB_MAX_CONNECTIONS} (15% headroom → ${budget}): ${shape}`);
+    } else {
+      // The floors won. Say so plainly rather than claiming a fit.
+      const maxWorkers = maxSupportableWorkers(budget, replicaFactor);
+      // What the operator must set max_connections TO. The budget is 85% of the
+      // USABLE ceiling, and usable = max_connections − superuser_reserved, so the
+      // reserved slots have to be added back or the advised value still fails.
+      const neededMax = Math.ceil(resolvedTotal() / 0.85) + _measuredReservedConnections;
+      dbConnLog.error(
+        `[DB] connection budget CANNOT fit the server ceiling: ${shape}, which exceeds the ${budget} usable budget ` +
+        `(85% of DB_MAX_CONNECTIONS=${DB_MAX_CONNECTIONS}). The pools are already at their minimum sizes, so ${RESOLVED_WORKER_COUNT} ` +
+        `workers cannot be served by this server. Expect "remaining connection slots are reserved for non-replication superuser ` +
+        `connections" under sustained load. Fix by EITHER setting CLUSTER_WORKERS=${maxWorkers} or lower, OR raising PostgreSQL ` +
+        `max_connections to at least ${neededMax} (postgresql.conf, then restart) to keep ${RESOLVED_WORKER_COUNT} workers.`,
+      );
+    }
   }
 }
 

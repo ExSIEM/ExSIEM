@@ -70,6 +70,12 @@ PARTITION BY toYYYYMM(timestamp)
 ORDER BY (tenant_id, timestamp, source)
 TTL toDateTime(timestamp) + INTERVAL 90 DAY
 SETTINGS
+    -- Non-replicated MergeTree keeps a block-hash dedup log ONLY when this is
+    -- non-zero (it defaults to 0). Both writers retry failed inserts, so
+    -- without it a transient timeout stores the batch twice and nothing can
+    -- collapse the duplicate. Must match _chDedupSetting in
+    -- server/clickhouseClient.ts.
+    non_replicated_deduplication_window = 1000,
     index_granularity          = 8192,
     merge_with_ttl_timeout     = 3600,
     min_compress_block_size    = 65536,

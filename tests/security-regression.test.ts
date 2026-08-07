@@ -4361,6 +4361,44 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
      /idx_attack_paths_offense ON attack_paths \(offense_id, created_at DESC\)/.test(opt) &&
      /idx_webhook_logs_webhook_created ON webhook_logs \(webhook_id, created_at DESC\)/.test(opt),
     "dbOptimize.ts must create the three query-verified indexes (offenses list sort, attack_paths by offense, webhook_logs history)");
+
+  // security_logs is the 500k-EPS ingest table, so a redundant index there is
+  // write amplification on the hottest write in the product. Two were measured
+  // redundant against a live 627k-row table:
+  //   (tenant_id, timestamp)  ==  (tenant_id, timestamp DESC)  — a btree is
+  //     scanned BACKWARD at no cost (EXPLAIN confirms "Index Scan Backward"), so
+  //     with the leading column pinned by equality the two are interchangeable.
+  //   (source_ip)  is a strict PREFIX of  (source_ip, category, timestamp).
+  // Both must be gone from BOTH declaration sites — schema.ts (db:push) and
+  // dbOptimize (boot) — or one silently recreates what the other drops.
+  const sch = read("shared/schema.ts");
+  ok(!/index\("idx_security_logs_tenant_timestamp"\)/.test(sch)
+     && /DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_tenant_timestamp/.test(opt),
+    "security_logs (tenant_id, timestamp) is not declared in schema.ts and IS dropped at boot (redundant with the DESC twin)");
+  ok(!/index\("idx_security_logs_source_ip"\)\.on\(table\.sourceIp\)/.test(sch)
+     && /DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_source_ip/.test(opt),
+    "security_logs (source_ip) is not declared in schema.ts and IS dropped at boot (prefix of source_ip_category_ts)");
+  // …and the index each drop RELIES on must still be created, or the drop turns
+  // a redundant index into a missing one.
+  ok(/idx_security_logs_tenant_ts ON security_logs \(tenant_id, timestamp DESC\)/.test(opt),
+    "…the surviving (tenant_id, timestamp DESC) index is still created");
+  ok(/index\("idx_security_logs_source_ip_category_ts"\)/.test(sch),
+    "…the surviving (source_ip, category, timestamp) index is still declared");
+  // Orphans: in deployed databases but declared nowhere in code (rename leftovers).
+  for (const orphan of ["idx_soar_executions_status", "idx_soar_playbooks_tenant_enabled"]) {
+    ok(new RegExp(`DROP INDEX CONCURRENTLY IF EXISTS ${orphan}`).test(opt)
+       && !new RegExp(`CREATE INDEX[^\\n]*${orphan} `).test(opt) && !sch.includes(`"${orphan}"`),
+      `orphan index ${orphan} is dropped at boot and declared nowhere`);
+  }
+  // The ratchet that re-derives all of the above from pg_index, so the two
+  // declaration sites can never silently drift back apart.
+  const audit = read("tools/pg-index-audit.mjs");
+  ok(/GROUP BY tbl, cols, amname, pred, exprs, indisunique/.test(audit),
+    "pg-index-audit groups duplicates by ACCESS METHOD too (a btree and a GIN on one column are not duplicates)");
+  ok(/a\.cols = b\.cols\[1:array_length\(a\.cols, 1\)\]/.test(audit),
+    "…and detects prefix redundancy, not just exact duplicates");
+  ok(JSON.parse(read("package.json")).scripts?.["verify:pg-indexes"]?.includes("pg-index-audit.mjs"),
+    "…and is exposed as npm run verify:pg-indexes");
 }
 
 // ── 317. UI must not hardcode the app version (display drift v2.0.0 vs 2.29x) ─
@@ -4862,8 +4900,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Cold read must be capped at the CH horizon so CH and cold never overlap (no double count).
   ok(/const coldEnd = qEnd && qEnd < chHorizon \? qEnd : chHorizon;/.test(ee),
     "exqlEngine gap-fill: the cold read window must be capped at the CH horizon (no overlap with the CH window)");
-  ok(/queryPlan\.tiers = \["hot_warm", "clickhouse", "cold_parquet"\];/.test(ee),
-    "exqlEngine gap-fill: when cold serves the older slice the query plan must report all three tiers");
+  // Asserts the PROPERTY — all three tiers are reported when all three served —
+  // not one spelling of it. It previously pinned the literal assignment, so
+  // making the list conditional on whether ClickHouse actually ANSWERED failed
+  // the gate, while a change that silently dropped a tier to a different
+  // expression would have passed. Same lesson as the carbonblack cmdline pin.
+  ok(/queryPlan\.tiers = [\s\S]{0,120}\["hot_warm", "clickhouse", "cold_parquet"\]/.test(ee),
+    "exqlEngine gap-fill: when cold serves the older slice the query plan reports all three tiers");
 }
 
 // ── 361. First-install user count must exclude the seeded 'system' user (both count sites) ─
@@ -7334,10 +7377,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Pivot projections: cover exactly the queryLogs column set (planner only
   // uses a projection that covers every referenced column) and exclude
   // raw_line (the fattest column, never selected by queryLogs).
-  ok(/proj_by_source_ip/.test(ch) && /proj_by_user/.test(ch)
-     && /ORDER BY \(tenant_id, source_ip, timestamp\)/.test(ch)
-     && /ORDER BY \(tenant_id, user, timestamp\)/.test(ch),
-    "clickhouseClient: pivot projections for source_ip and user exist with tenant-first sort");
+  ok(/ADD PROJECTION IF NOT EXISTS proj_by_source_ip/.test(ch)
+     && !/ADD PROJECTION IF NOT EXISTS proj_by_user/.test(ch)
+     && /DROP PROJECTION IF EXISTS proj_by_user/.test(ch),
+    "clickhouse: the source_ip pivot is created and the user pivot is DROPPED — nothing filters ClickHouse on `user`, so it was a second sorted copy of 20 of 22 columns maintained on every write and merge for a query shape that cannot occur")
   ok(!/_PROJECTION_COLS[\s\S]{0,400}raw_line/.test(ch),
     "clickhouseClient: projections exclude raw_line (storage cost bounded; queryLogs never selects it)");
   ok(/CH_PIVOT_PROJECTIONS/.test(ch),
@@ -13286,6 +13329,62 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "agent SDK: the private key stays in memory");
   ok(/does not solve|open problem/i.test(sdk),
     "…and the SDK says plainly that this is not protection against an attacker already in the process");
+}
+
+// ── 730. The connection ceiling is measured, not assumed ────────────────────
+{
+  // db.ts's F-001 clamp scales pool sizes so the cluster total fits the server
+  // ceiling, and its comment calls that "machine-true instead of advisory". It
+  // was not: the ceiling came from DB_MAX_CONNECTIONS, an env var defaulting to
+  // 100, and nothing ever asked PostgreSQL what its max_connections is.
+  //
+  // Over-provisioning was harmless. The dangerous direction had no protection at
+  // all: tune a small box DOWN to 50, leave the env unset, and the app sizes
+  // pools for 85 against a 50-connection server — clean boot, fine while idle,
+  // and "remaining connection slots are reserved for non-replication superuser
+  // connections" under exactly the sustained load a soak produces. Which is the
+  // failure the clamp exists to prevent.
+  const dbsrc = read("server/db.ts");
+  const dbcode = stripComments(dbsrc);
+  ok(/probeServerMaxConnections/.test(dbcode),
+    "db: the server's real max_connections is probed at boot");
+  ok(/superuser_reserved_connections/.test(dbcode),
+    "…and superuser_reserved_connections is subtracted — those slots are not ours to take");
+  ok(/_measuredMaxConnections \?\? DB_MAX_CONNECTIONS_ASSUMED/.test(dbcode),
+    "…with the assumed value used only as a fallback");
+  ok(/could not read max_connections/.test(dbsrc),
+    "…and a failed probe SAYS it fell back, because a silent fallback to a guess is the original bug");
+  ok(/is BELOW the assumed/.test(dbsrc),
+    "…and a server ceiling lower than assumed is surfaced at boot, not discovered under load");
+  // Neon is a serverless pooler — its max_connections describes the proxy, so
+  // the env value stays the right input there.
+  ok(/if \(isNeon\) return null;/.test(dbcode),
+    "…and the probe is skipped for Neon, whose ceiling is a proxy property");
+}
+
+// ── 729. A search that lost a tier must not look complete ───────────────────
+{
+  // Postgres retains ~7 days; ClickHouse is the 90-day store. When the fan-out
+  // leg throws on a long-range query, the engine correctly degrades to Postgres
+  // — but it used to keep listing `clickhouse` among the tiers that served the
+  // query. A three-month search answered from one week, presented as complete.
+  //
+  // That is worse than an error: an error sends the analyst back to look again,
+  // while a complete-looking empty result ends the investigation. Found by
+  // tools/bench-cross-tier.ts, where eight fan-out failures still reported
+  // tiers=[hot_warm,clickhouse,cold_parquet].
+  const exql = read("server/exqlEngine.ts");
+  const exqlCode = stripComments(exql);
+  ok(/const chError = /.test(exqlCode),
+    "exql: a rejected ClickHouse fan-out is captured, not merely logged and forgotten");
+  ok(/tiers: chError \?/.test(exqlCode),
+    "…the failed tier is dropped from the tier list rather than reported as serving");
+  ok(/degraded: \[\{ tier: "clickhouse"/.test(exqlCode) && /incomplete: true/.test(exqlCode),
+    "…and the plan is marked incomplete, naming the tier that failed");
+  ok(/queryPlan\.tiers = chError/.test(exqlCode),
+    "…including on the cold gap-fill path, which re-sets the tier list");
+  ok(/worst outcome a SIEM search can produce|presented as complete/i.test(exql),
+    "…with the reason it matters stated where the next reader will see it");
 }
 
 // ── 728. A rule can only match what the PARSER kept ─────────────────────────
