@@ -1,0 +1,180 @@
+/**
+ * ClickHouse guardrails: the search predicate must mean what it says, and no
+ * read may escape the per-query cost limits.
+ *
+ * Both properties fail INVISIBLY, which is why they get a test rather than a
+ * comment:
+ *
+ *   • A LIKE pattern built without escaping still returns rows. It returns the
+ *     WRONG rows, and looks exactly like a search that found different things.
+ *     An analyst searching `user_name` silently gets `username` too; searching
+ *     `%` returns the tenant's entire retention window.
+ *   • A query issued without the cost limits still works — right up until the
+ *     day several analysts run broad searches at once and the tier holding every
+ *     log the company owns stops answering. The failure appears under incident
+ *     load, which is the worst possible time to discover it.
+ *
+ * Run:
+ *   npx tsx tests/clickhouse-guardrails.test.ts
+ */
+import { readFileSync } from "fs";
+import { dirname, join } from "path";
+import { fileURLToPath } from "url";
+import { escapeLikeNeedle, messageContainsPredicate } from "../server/clickhouseClient";
+
+let passed = 0, failed = 0;
+const fails: string[] = [];
+function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; fails.push(msg); console.log("  ❌ " + msg); } }
+
+const here = dirname(fileURLToPath(import.meta.url));
+const src = readFileSync(join(here, "..", "server", "clickhouseClient.ts"), "utf8");
+
+// ── LIKE escaping ───────────────────────────────────────────────────────────
+// ClickHouse LIKE: `%` = any sequence, `_` = any single char, `\` escapes.
+ok(escapeLikeNeedle("plain") === "plain", "an ordinary needle is unchanged");
+ok(escapeLikeNeedle("100%") === "100\\%",
+  "a literal % is escaped — unescaped it is a wildcard, and a search for \"100%\" would match anything starting 100");
+ok(escapeLikeNeedle("user_name") === "user\\_name",
+  "a literal _ is escaped — unescaped it matches any single character, so user_name would also match username");
+ok(escapeLikeNeedle("C:\\Windows") === "C:\\\\Windows",
+  "a literal backslash is escaped — Windows paths are routine in security logs");
+ok(escapeLikeNeedle("%") === "\\%",
+  "a bare % is escaped rather than becoming match-everything: that one is a whole-tenant scan AND a wrong answer");
+
+// Order matters: backslash must be escaped before the characters we introduce.
+ok(escapeLikeNeedle("a\\%b") === "a\\\\\\%b",
+  "backslash is escaped FIRST — escaping % first would then double-escape the backslash we just added and change the meaning");
+
+// ── The predicate as a whole ────────────────────────────────────────────────
+const p = messageContainsPredicate("Failed Password");
+ok(p.sql === "lowerUTF8(message) LIKE {search:String}",
+  "the predicate is a bound-parameter LIKE — the needle never reaches the SQL text, so it cannot be injected");
+ok(p.param === "%failed password%",
+  "the needle is lowercased and wrapped for a substring match, preserving the case-insensitive `contains` semantics the old positionCaseInsensitive had");
+
+const tricky = messageContainsPredicate("50%_off\\x");
+ok(tricky.param === "%50\\%\\_off\\\\x%",
+  "a needle full of LIKE metacharacters is fully escaped inside the wrapping wildcards");
+
+ok(messageContainsPredicate("").param === "%%",
+  "an empty needle degenerates to match-all rather than throwing — callers gate on opts.search being non-empty");
+
+// ── The index must be declared on the SAME expression the predicate uses ────
+// This is the whole reason the swap is worth anything: ClickHouse only considers
+// a skip index when the query expression matches the index expression. A
+// mismatch here does not fail — it silently reverts to a full scan.
+ok(/INDEX idx_message_lower lowerUTF8\(message\) TYPE ngrambf_v1/.test(src),
+  "the search index is declared on lowerUTF8(message), matching the predicate exactly — a mismatch silently degrades to a full scan with no error");
+const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/^\s*--.*$/gm, "");
+ok(!/TYPE tokenbf_v1/.test(codeOnly),
+  "the tokenbf_v1 index is gone: no predicate in this codebase could use it, so it was write amplification on every insert for zero reads");
+ok(/DROP INDEX IF EXISTS idx_message\b/.test(src),
+  "…and an already-created table has it dropped, or existing deployments keep paying for it forever");
+ok(/ADD INDEX IF NOT EXISTS idx_message_lower/.test(src),
+  "…and gains the new one");
+ok(!/positionCaseInsensitive/.test(codeOnly),
+  "no live code path still uses positionCaseInsensitive — one straggler would be an unindexable full scan hiding behind an indexed sibling");
+
+// ── Every read carries the cost limits ──────────────────────────────────────
+for (const setting of [
+  "max_execution_time",
+  "cancel_http_readonly_queries_on_client_close",
+  "max_memory_usage",
+  "max_bytes_before_external_group_by",
+]) {
+  ok(new RegExp(setting).test(src), `read guard ${setting} is set`);
+}
+
+// The guards are worthless if a call site can bypass them, so every read must go
+// through the wrapper. `this.client.query(` outside the wrapper is the bypass.
+const bodyWithoutComments = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+const directReads = (bodyWithoutComments.match(/this\.client\.query\(/g) ?? []).length;
+ok(directReads === 0,
+  `no read bypasses the guard wrapper (found ${directReads} direct this.client.query calls) — a bypassed read is an unbounded query nobody notices until it is the one that saturates the cluster`);
+ok(/private read\(/.test(src) && /this\.client!\.query\(/.test(src),
+  "…the wrapper itself is the single place that touches the raw client");
+
+// DDL and maintenance must NOT inherit a 30-second cap: OPTIMIZE, MATERIALIZE
+// and TTL reconciles legitimately run for minutes, and killing them looks like
+// corruption.
+ok(/command\(\{/.test(src),
+  "maintenance still goes through command(), which the read guards deliberately do not touch");
+const guardBlock = src.slice(src.indexOf("const CH_READ_SETTINGS"), src.indexOf("class ClickHouseService"));
+ok(!/command/.test(guardBlock),
+  "…and the guard definition does not reach commands");
+
+// ── The bootstrap SQL and the code DDL must define the SAME table ───────────
+// Both use CREATE TABLE IF NOT EXISTS, so they never conflict — whichever runs
+// first wins and the other silently does nothing. A divergence therefore does
+// not error; it makes the physical layout of the product's largest table depend
+// on whether a Go ingest node or the Node app booted first. This diffs the
+// properties that actually change the physical table.
+const bootstrap = readFileSync(join(here, "..", "clickhouse", "001_init.sql"), "utf8");
+const sqlNoComments = bootstrap.replace(/^\s*--.*$/gm, "");
+
+const norm = (x: string) => x.replace(/\s+/g, " ").trim();
+const codeOrderBy = (src.match(/ORDER BY \((tenant_id[^)]*)\)/) ?? [])[1];
+const sqlOrderBy  = (sqlNoComments.match(/ORDER BY \((tenant_id, timestamp[^)]*)\)/) ?? [])[1];
+ok(!!codeOrderBy && !!sqlOrderBy && norm(codeOrderBy) === norm(sqlOrderBy),
+  `security_logs ORDER BY matches in both definitions (code: ${codeOrderBy}, sql: ${sqlOrderBy}) — the sort key is the single most consequential physical property, and a mismatch is decided by boot order`);
+
+const codePartition = (src.match(/PARTITION BY ([^\n]+)/) ?? [])[1];
+const sqlPartition  = (sqlNoComments.match(/PARTITION BY ([^\n]+)/) ?? [])[1];
+ok(!!codePartition && !!sqlPartition && norm(codePartition) === norm(sqlPartition),
+  "…and so does PARTITION BY");
+
+for (const idx of ["idx_source_ip", "idx_message_lower", "idx_source"]) {
+  ok(sqlNoComments.includes(idx), `bootstrap SQL declares ${idx}, matching the code's index set`);
+}
+ok(!/tokenbf_v1/.test(sqlNoComments),
+  "…and no longer declares a tokenbf_v1 the query layer cannot use");
+ok(/raw_line[^\n]*ZSTD\(3\)/.test(sqlNoComments),
+  "raw_line uses the same codec in both — a differing codec silently changes compression ratio and CPU per insert depending on who created the table");
+ok(/tenant_id\s+String,/.test(sqlNoComments),
+  "tenant_id has the same type in both — it is the leading sort key, so a LowCardinality/String mismatch changes the index layout");
+
+// ── Ingest path: the write side must not amplify its own failures ───────────
+const writer = readFileSync(join(here, "..", "server", "batchLogWriter.ts"), "utf8");
+const indexTs = readFileSync(join(here, "..", "server", "index.ts"), "utf8");
+const classifier = readFileSync(join(here, "..", "server", "aiStreamClassifier.ts"), "utf8");
+
+// One flush per lane. The critical lane ticks every 10ms and flush() awaits two
+// databases; without a guard, slowness stacks concurrency onto the thing that is
+// already slow.
+ok(/if \(lane\.flushing\) \{ lane\.skippedTicks\+\+; return; \}/.test(writer),
+  "a lane skips its tick while its own flush is still running — otherwise a slow database is answered with MORE concurrent writes, which is a feedback loop, not backpressure");
+ok(/lane\.flushing = true;[\s\S]{0,400}finally \{[\s\S]{0,120}lane\.flushing = false;/.test(writer),
+  "…and the flag is cleared in a finally, so one thrown flush cannot wedge the lane forever");
+ok(/flushSkippedTicks/.test(writer),
+  "…and skipped ticks are reported, because a silently skipping lane looks exactly like a healthy idle one");
+
+// Spool replay must reach ClickHouse. Postgres-only replay silently loses the
+// raw line for every event that was in flight during a crash.
+ok(/toClickHouseRow/.test(writer) && /export function toClickHouseRow/.test(writer),
+  "the entry -> ClickHouse row mapping is extracted, so every writer shares one shape");
+ok(/replayFromSpool\(async \(logs\)/.test(indexTs) && /clickhouse\.insertLogs\(logs\.map\(\(l\) => toClickHouseRow\(l\)\)\)/.test(indexTs),
+  "spool replay DUAL-writes: replaying only into Postgres left every spooled event permanently absent from the raw store of record — i.e. exactly the events in flight during a crash");
+ok(indexTs.indexOf("createSecurityLogBatch(logs as any, { idempotent: true })") < indexTs.indexOf("clickhouse.insertLogs(logs.map"),
+  "…with the durable Postgres write FIRST, so a ClickHouse outage cannot stall the spool drain or replay a batch forever");
+
+// AI enrichment must not mutate per event.
+ok(/queueAIEnrichment/.test(classifier) && !/updateAIEnrichment/.test(classifier.replace(/\/\/.*$/gm, "")),
+  "the classifier QUEUES enrichment instead of issuing one ALTER…UPDATE per classified event — each of those is a mutation that rewrites every part, and the rate of them tracked the rate of interesting events");
+ok(/multiIf\(/.test(src) && /flushEnrichment/.test(src),
+  "…and the client coalesces the queue into one mutation per window using multiIf over the batch");
+ok(/CH_ENRICH_MAX_PENDING/.test(src),
+  "…with a bounded queue, so a classifier storm costs a capped amount of memory rather than an unbounded one");
+
+// Retries must not duplicate rows.
+ok(/async_insert_deduplicate/.test(src),
+  "async inserts are deduplicated — without it a retried block is stored twice, and plain MergeTree has no key to collapse the duplicate, so every count an analyst sees is quietly inflated");
+
+// Retention horizon must not be extended silently.
+ok(/CH_TTL_ONLY_DROP_PARTS/.test(src),
+  "ttl_only_drop_parts is opt-in: dropping whole parts is far cheaper than rewriting them, but it lets rows outlive the stated retention horizon, and this product states that horizon to operators");
+ok(/compliance decision rather than a performance/.test(src),
+  "…and the trade is written down where the setting is defined, not left for an auditor to discover");
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed > 0) { console.log("FAILURES:\n - " + fails.join("\n - ")); process.exit(1); }
+console.log("ALL PASS");
