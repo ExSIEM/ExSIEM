@@ -2710,6 +2710,83 @@ const covered = new Set<string>();
     `3m: ForgeRock keeps the DATE, not just the time of day (got ${new Date(fr?.timestamp as any).toISOString()})`);
 }
 
+
+// ── 3n. A known instant must round-trip through every parser ───────────────
+// The corpus can only check the ~1,650 lines it happens to contain. This
+// synthesises a record for EVERY parser that names a timestamp field — from its
+// own gate keys, so it self-routes — stamps a known instant into that field, and
+// asserts the parse returns it. Two parsers were losing it: parseCloudFlare
+// divided an RFC3339 string by 1,000,000, and parseCheckPointInfinityJson
+// multiplied one by 1000; both produced Invalid Date and were stamped with
+// INGEST time, which is silent and looks well-formed.
+{
+  const src = fs.readFileSync(path.join(process.cwd(), "server/logParsers.ts"), "utf8");
+  const srcLines = src.split("\n");
+  const WANT_ISO = "2026-03-15T12:34:56.000Z", WANT = Date.parse(WANT_ISO);
+
+  // Per parser: its gate keys (so a synthesised record reaches it) and the
+  // fields its `timestamp:` expression reads.
+  type P = { name: string; gate: string[]; ts: string[] };
+  const parsers: P[] = [];
+  let cur: { name: string; start: number } | null = null;
+  for (let i = 0; i < srcLines.length; i++) {
+    const fm = srcLines[i].match(/^(?:export\s+)?function\s+(parse\w+)\s*\(/);
+    if (fm) cur = { name: fm[1], start: i };
+    if (!cur) continue;
+    const tm = srcLines[i].match(/^\s*timestamp:\s*(.*)$/);
+    if (!tm) continue;
+    let expr = tm[1], j = i;
+    while (!/,\s*$/.test(expr) && j - i < 12) { j++; expr += " " + (srcLines[j] ?? "").trim(); }
+    const tsFields = [...new Set([...expr.matchAll(/\bobj\??\.(\w+)/g)].map(x => x[1]))];
+    if (tsFields.length) {
+      const body = srcLines.slice(cur.start, i).join("\n");
+      const gateSrc = body.slice(0, body.indexOf("return {") > 0 ? body.indexOf("return {") : body.length);
+      const gate = [...new Set([...gateSrc.matchAll(/obj\??\.(\w+)/g)].map(x => x[1]))].filter(k => k.length > 1);
+      parsers.push({ name: cur.name, gate, ts: tsFields });
+    }
+    cur = null;
+  }
+  ok(parsers.length > 800, `3n: found parsers naming a timestamp field (${parsers.length})`);
+
+  let probed = 0, agreed = 0;
+  const wrong: string[] = [];
+  const now = Date.now();
+  for (const p of parsers) {
+    const rec: Record<string, any> = {};
+    for (const k of p.gate.slice(0, 10)) rec[k] = "v-" + k;
+    for (const f of p.ts) rec[f] = WANT_ISO;
+    let r: any = null;
+    try { r = parseLogLine(JSON.stringify(rec)); } catch { continue; }
+    if (!r || r.parserUsed !== p.name) continue;   // did not self-route: out of scope here
+    probed++;
+    const got = new Date(r.timestamp as any).getTime();
+    if (isNaN(got)) { wrong.push(`${p.name}: INVALID DATE (reads ${p.ts.join("|")})`); continue; }
+    if (Math.abs(got - WANT) <= 1000) { agreed++; continue; }
+    wrong.push(Math.abs(got - now) < 120_000
+      ? `${p.name}: fell back to INGEST time (reads ${p.ts.join("|")})`
+      : `${p.name}: ${new Date(got).toISOString()} (reads ${p.ts.join("|")})`);
+  }
+  console.log(`\n=== timestamp round-trip ===\n  parsers probed with a known instant: ${probed}`);
+  console.log(`  returned that instant: ${agreed}`);
+  ok(wrong.length === 0,
+    `3n: every parser returns the instant it was given (${wrong.length} wrong: ${wrong.slice(0, 6).join(" | ")})`);
+
+  // The two numeric-unit assumptions, pinned by shape rather than by count.
+  const cf: any = parseLogLine(JSON.stringify({ ClientIP: "203.0.113.9", ClientRequestHost: "a.example.com",
+    ClientRequestMethod: "GET", ClientRequestURI: "/x", EdgeResponseStatus: 200,
+    EdgeStartTimestamp: WANT_ISO, RayID: "7a1b2c3d4e5f6a7b" }));
+  ok(Math.abs(new Date(cf?.timestamp as any).getTime() - WANT) <= 1000,
+    `3n: Cloudflare accepts the RFC3339 form as well as nanoseconds (got ${new Date(cf?.timestamp as any).toISOString()})`);
+  const cp: any = parseLogLine(JSON.stringify({ product: "Check Point SmartConsole", blade: "Firewall",
+    action: "Drop", src: "203.0.113.9", dst: "10.4.0.21", time: WANT_ISO }));
+  ok(Math.abs(new Date(cp?.timestamp as any).getTime() - WANT) <= 1000,
+    `3n: Check Point accepts the ISO form as well as epoch seconds (got ${new Date(cp?.timestamp as any).toISOString()})`);
+  const cpSec: any = parseLogLine(JSON.stringify({ product: "Check Point SmartConsole", blade: "Firewall",
+    action: "Drop", src: "203.0.113.9", dst: "10.4.0.21", time: Math.floor(WANT / 1000) }));
+  ok(Math.abs(new Date(cpSec?.timestamp as any).getTime() - WANT) <= 1000,
+    `3n: …and still reads epoch seconds (got ${new Date(cpSec?.timestamp as any).toISOString()})`);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) { console.log("\nFailures:\n  - " + fails.slice(0, 40).join("\n  - ")); process.exit(1); }
 process.exit(0);

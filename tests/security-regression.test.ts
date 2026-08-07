@@ -13787,6 +13787,31 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with the reason they are not cross-imported recorded next to the decision");
 }
 
+
+// ── 759. A numeric-unit assumption on a field that also arrives as a string ─
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // Same shape as the Cloudflare fix: a vendor field that is epoch seconds in
+  // one export configuration and an ISO string in another, multiplied blindly.
+  // `"2026-03-15T12:34:56Z" * 1000` is NaN, so the ISO-configured deployment
+  // produced an Invalid Date and was stamped with INGEST time.
+  ok(/`time` arrives in more than one shape depending on the export/.test(raw)
+     && /new Date\(n > 1e11 \? n : n \* 1000\)/.test(lp),
+    "checkpoint-infinity: an ISO `time` is read, and a 13-digit value is milliseconds not seconds");
+
+  // NOTE ON WHAT PROVES WHAT. The post-parse clamp now salvages a timestamp from
+  // the raw line, and that salvage alone keeps the behavioural round-trip green
+  // for these vendors — reverting the parser fix does NOT fail block 3n. So the
+  // choke point is what holds the end-to-end property, and these source
+  // invariants are what hold the parsers correct in their own right. Both are
+  // wanted; conflating them would overstate the behavioural test.
+  ok(/comes in TWO formats depending on how Logpush is/.test(raw),
+    "cloudflare: the RFC3339/nanosecond ambiguity is recorded at the parser");
+  ok(/const salvaged = new Date\(extractTimestamp\(line\)\);/.test(lp),
+    "post-parse: the clamp salvage — the load-bearing half — is still in place");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
