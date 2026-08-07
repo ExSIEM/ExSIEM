@@ -4125,7 +4125,11 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const eq = read("server/exqlEngine.ts");
   // chTotal counts only the pushed-down predicates; with residual filters (action/port/…)
   // Math.max(pgTotal, chTotal) reported the entire window. Use pgTotal + filtered CH rows.
-  ok(/tierResidualFilters\.length > 0\s*\?\s*pgTotal \+ chFiltered\.length\s*:\s*Math\.max\(pgTotal, chTotal\)/.test(eq),
+  // The condition also admits `|| chTotal < 0`: the count is now SKIPPED on exactly
+  // that branch (withTotal:false — its answer was discarded anyway), and -1 marks
+  // "not computed", so the guard keeps the sentinel out of a reported total even if
+  // the two conditions ever drift.
+  ok(/tierResidualFilters\.length > 0(?: \|\| chTotal < 0)?\s*\?\s*pgTotal \+ chFiltered\.length\s*:\s*Math\.max\(pgTotal, chTotal\)/.test(eq),
     "exqlEngine.ts CH long-range: totalCount must use pgTotal + residual-filtered CH count when residual filters exist, not Math.max(pgTotal, chTotal)");
 }
 
@@ -4808,6 +4812,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "clickhouseClient: initSchema must reconcile an existing table's TTL via _chTtlClause() (CREATE TABLE IF NOT EXISTS won't)");
   ok(/return `TTL toDateTime\(timestamp\) \+ INTERVAL \$\{CH_RAW_TTL_DAYS\} DAY`;/.test(cc),
     "clickhouseClient: _chTtlClause() bottoms out at the CH_RAW_TTL_DAYS single-DELETE TTL (S3 tiering off)");
+  // The three ROLLUP tables (eps_counters / source_hourly / threat_hourly) had
+  // hardcoded 30/90/90-day TTLs while the raw table's is operator-configurable, so
+  // raising CH_RAW_TTL_DAYS left the rollups expiring FIRST — a dashboard reading
+  // them shows less history than the raw store can still serve. A rollup is orders
+  // of magnitude smaller than the table it summarizes, so it must never have the
+  // shorter horizon. And, like security_logs, it needs a MODIFY TTL reconcile:
+  // CREATE TABLE IF NOT EXISTS is a no-op once the table exists, so without it a
+  // changed horizon only ever reached FRESH installs.
+  ok(/const _chRollupTtl = \(envVar: string, historicalDefault: number\)/.test(cc)
+     && /return Math\.max\(historicalDefault, CH_RAW_TTL_DAYS\);/.test(cc),
+    "clickhouseClient: rollup TTLs floor at CH_RAW_TTL_DAYS (a rollup never expires before its raw table)");
+  for (const [tbl, env] of [
+    ["eps_counters", "CH_EPS_TTL_DAYS"],
+    ["source_hourly", "CH_SOURCE_HOURLY_TTL_DAYS"],
+    ["threat_hourly", "CH_THREAT_HOURLY_TTL_DAYS"],
+  ]) {
+    ok(new RegExp(`INTERVAL \\$\\{_chRollupTtl\\("${env}", \\d+\\)\\} DAY`).test(cc),
+      `clickhouseClient: ${tbl} DDL TTL is derived (_chRollupTtl), not a bare literal`);
+  }
+  ok(/ALTER TABLE \$\{table\} MODIFY TTL \$\{col\} \+ INTERVAL \$\{days\} DAY SETTINGS materialize_ttl_after_modify = 0/.test(cc),
+    "clickhouseClient: initSchema reconciles the ROLLUP TTLs on an existing table too (upgrade path)");
+  // queryLogs' count is an UNBOUNDED scan of the filtered range (the whole message
+  // column when `search` is set) while the rows query stops early at LIMIT. Measured
+  // on a 200k-row corpus: the count is LIMIT-independent (72ms) and cost 3.3x the
+  // LIMIT-100 rows fetch it accompanied. It must be skippable when discarded.
+  ok(/withTotal\?: boolean;/.test(cc) && /const wantTotal = opts\.withTotal !== false;/.test(cc),
+    "clickhouseClient.queryLogs: the count scan is opt-out via withTotal");
+  ok(/let total = -1;/.test(cc),
+    "…and a skipped count reports -1 (not computed), never a fake 0 a caller could trust");
 }
 
 // ── 360. ExQL fan-out must gap-fill the (CH_RAW_TTL_DAYS, retention] window from cold tier ─
@@ -4817,6 +4850,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exqlEngine: must import CH_RAW_TTL_DAYS (the authoritative CH horizon)");
   ok(/const chHorizon = new Date\(Date\.now\(\) - CH_RAW_TTL_DAYS \* 86_400_000\);/.test(ee),
     "exqlEngine useFanout: must compute the CH horizon from CH_RAW_TTL_DAYS");
+  // With residual filters the fan-out recomputes the total as pgTotal +
+  // chFiltered.length and DISCARDS chTotal — so requesting CH's exact count there
+  // paid for a full-range scan whose answer was thrown away, on exactly the common
+  // SOC shapes (`action:denied last 60d`). Ask for the count only when it is used,
+  // and never let the -1 "not computed" sentinel reach a reported total.
+  ok(/withTotal: tierResidualFilters\.length === 0,/.test(ee),
+    "exqlEngine fan-out: requests CH's count only when it will actually be used (no discarded full scan)");
+  ok(/tierResidualFilters\.length > 0 \|\| chTotal < 0/.test(ee),
+    "…and the total guards against the -1 sentinel so the two conditions cannot drift apart");
   // Cold read must be capped at the CH horizon so CH and cold never overlap (no double count).
   ok(/const coldEnd = qEnd && qEnd < chHorizon \? qEnd : chHorizon;/.test(ee),
     "exqlEngine gap-fill: the cold read window must be capped at the CH horizon (no overlap with the CH window)");

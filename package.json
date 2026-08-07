@@ -1,6 +1,6 @@
 {
   "name": "exsiem",
-  "version": "2.836.0",
+  "version": "2.837.0",
   "description": "ExSIEM — a free and open source multi-tenant SIEM/XDR platform for MSSPs and security operations centers.",
   "author": "Stump Industries, LLC",
   "homepage": "https://github.com/Arkus626/ExSIEM-fixed#readme",
@@ -25,6 +25,7 @@
     "verify:live": "node --env-file-if-exists=.env tools/verify-live.mjs",
     "verify:db": "node --env-file-if-exists=.env tools/verify-db-gates.mjs",
     "verify:leaks": "node --env-file-if-exists=.env tools/leaked-test-tenants.mjs",
+    "verify:clickhouse": "node --env-file-if-exists=.env --import tsx tools/verify-clickhouse.ts",
     "verify:audit": "node --env-file-if-exists=.env --import tsx tests/audit-tamper-evidence.test.ts",
     "verify:audit-wiring": "node --env-file-if-exists=.env --import tsx tests/audit-seal-live-wiring.test.ts",
     "verify:ingest-node": "node --env-file-if-exists=.env --import tsx tests/ingest-node-live-acceptance.test.ts",

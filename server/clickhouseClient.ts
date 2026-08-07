@@ -28,6 +28,21 @@ const chLog = createChildLogger("clickhouse");
 // constant genuinely authoritative for the live table.
 export const CH_RAW_TTL_DAYS = parseInt(process.env.CH_RAW_TTL_DAYS ?? "90", 10);
 
+// Rollup horizons for the three aggregate tables (eps_counters / source_hourly /
+// threat_hourly). These were hardcoded 30/90/90-day TTLs while the RAW table's TTL
+// is operator-configurable via CH_RAW_TTL_DAYS — so raising the raw horizon (say to
+// 365) left the rollups silently expiring first, and a dashboard reading them would
+// show LESS history than the raw store can still serve. A rollup must never have a
+// shorter horizon than the table it summarizes: it is orders of magnitude smaller
+// (SummingMergeTree over minute/hour buckets), so there is no cost argument for
+// aging it out sooner. Floor each at its historical default and at the raw horizon,
+// with an explicit env override for operators who want them longer still.
+const _chRollupTtl = (envVar: string, historicalDefault: number): number => {
+  const raw = parseInt(process.env[envVar] ?? "", 10);
+  if (Number.isFinite(raw) && raw >= 1) return raw;
+  return Math.max(historicalDefault, CH_RAW_TTL_DAYS);
+};
+
 // CH_REPLICATED=on switches the security_logs engine to ReplicatedMergeTree —
 // the production HA posture: every part exists on >=2 replicas coordinated by
 // ClickHouse Keeper, a node death is a non-event, and replica-side block
@@ -124,6 +139,13 @@ export interface CHQueryOptions {
   offset?: number;
   orderBy?: "timestamp" | "ai_threat_score";
   orderDir?: "ASC" | "DESC";
+  // Compute the exact `total` alongside the rows. Default true (back-compat).
+  // Set FALSE when the caller will discard it: the count is an UNBOUNDED scan of
+  // the whole filtered range — with a `search` term it reads the entire message
+  // column over that range — while the rows query stops early at LIMIT using the
+  // (tenant_id, timestamp) primary key. It is by far the most expensive half of
+  // this call, so paying for it and throwing the answer away is pure waste.
+  withTotal?: boolean;
 }
 
 export interface CHCountOptions {
@@ -303,6 +325,12 @@ class ClickHouseService {
     const orderBy = SAFE_COLS.has(opts.orderBy ?? "") ? opts.orderBy! : "timestamp";
     const orderDir = opts.orderDir === "ASC" ? "ASC" : "DESC";
 
+    // The count is opt-out (see CHQueryOptions.withTotal). When the caller has
+    // residual filters this client cannot express, it recomputes the total from
+    // the materialized rows anyway and discards `total` — so issuing the scan is
+    // work with no consumer. `total: -1` marks "not computed" so a future caller
+    // can't mistake a skipped count for a genuine zero.
+    const wantTotal = opts.withTotal !== false;
     const [rowsResult, countResult] = await Promise.all([
       this.client.query({
         // timestamp is returned as epoch milliseconds (toUnixTimestamp64Milli),
@@ -326,11 +354,13 @@ class ClickHouseService {
         query_params: { ...params, limit, offset },
         format: "JSONEachRow",
       }),
-      this.client.query({
-        query: `SELECT count() AS total FROM security_logs WHERE ${where}`,
-        query_params: params,
-        format: "JSONEachRow",
-      }),
+      wantTotal
+        ? this.client.query({
+            query: `SELECT count() AS total FROM security_logs WHERE ${where}`,
+            query_params: params,
+            format: "JSONEachRow",
+          })
+        : Promise.resolve(null),
     ]);
 
     const rawRows = (await rowsResult.json<any>()) as any[];
@@ -340,8 +370,11 @@ class ClickHouseService {
       const { timestamp_ms, ...rest } = r;
       return { ...rest, timestamp: new Date(Number(timestamp_ms)).toISOString() };
     });
-    const countRows = await countResult.json<{ total: string }>();
-    const total = parseInt((countRows as any)[0]?.total || "0");
+    let total = -1;
+    if (countResult) {
+      const countRows = await countResult.json<{ total: string }>();
+      total = parseInt((countRows as any)[0]?.total || "0");
+    }
 
     return { rows, total };
   }
@@ -775,7 +808,7 @@ class ClickHouseService {
             count      UInt64
           ) ENGINE = SummingMergeTree(count)
           ORDER BY (tenant_id, minute, level)
-          TTL minute + INTERVAL 30 DAY
+          TTL minute + INTERVAL ${_chRollupTtl("CH_EPS_TTL_DAYS", 30)} DAY
         `,
       });
 
@@ -804,7 +837,7 @@ class ClickHouseService {
             error_count UInt64
           ) ENGINE = SummingMergeTree((count, error_count))
           ORDER BY (tenant_id, hour, source)
-          TTL hour + INTERVAL 90 DAY
+          TTL hour + INTERVAL ${_chRollupTtl("CH_SOURCE_HOURLY_TTL_DAYS", 90)} DAY
         `,
       });
 
@@ -835,7 +868,7 @@ class ClickHouseService {
             total_score     Float64
           ) ENGINE = SummingMergeTree((count, total_score))
           ORDER BY (tenant_id, hour, ai_category, mitre_technique)
-          TTL hour + INTERVAL 90 DAY
+          TTL hour + INTERVAL ${_chRollupTtl("CH_THREAT_HOURLY_TTL_DAYS", 90)} DAY
         `,
       });
 
@@ -855,6 +888,27 @@ class ClickHouseService {
           GROUP BY tenant_id, hour, ai_category, mitre_technique
         `,
       });
+
+      // Reconcile the ROLLUP TTLs on an already-existing table, exactly as the
+      // security_logs reconcile above does. CREATE TABLE IF NOT EXISTS is a no-op
+      // once the table exists, so without this a changed CH_RAW_TTL_DAYS (or a
+      // CH_*_TTL_DAYS override) only ever applied to a fresh install — every
+      // upgraded deployment kept the original 30/90/90-day horizons forever while
+      // the code believed otherwise. Metadata-only + materialize_ttl_after_modify=0,
+      // best-effort: a failure here must never block init.
+      for (const [table, col, days] of [
+        ["eps_counters",  "minute", _chRollupTtl("CH_EPS_TTL_DAYS", 30)],
+        ["source_hourly", "hour",   _chRollupTtl("CH_SOURCE_HOURLY_TTL_DAYS", 90)],
+        ["threat_hourly", "hour",   _chRollupTtl("CH_THREAT_HOURLY_TTL_DAYS", 90)],
+      ] as Array<[string, string, number]>) {
+        try {
+          await this.client.command({
+            query: `ALTER TABLE ${table} MODIFY TTL ${col} + INTERVAL ${days} DAY SETTINGS materialize_ttl_after_modify = 0`,
+          });
+        } catch (rollupTtlErr) {
+          chLog.warn(`${table} MODIFY TTL reconcile skipped: ${(rollupTtlErr as any)?.message ?? String(rollupTtlErr)}`);
+        }
+      }
 
       chLog.info("ClickHouse schema initialized");
     } catch (err: any) {

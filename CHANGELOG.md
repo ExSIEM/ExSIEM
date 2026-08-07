@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.837.0] - 2026-08-07
+
+### ClickHouse audit: a full-range count scan whose answer was thrown away, and rollups that expired before the data they summarize
+
+A component-by-component audit of the ClickHouse tier (client, schema/TTLs, projections, materialized views, dual-write, ExQL fan-out, reparse, retention, health), verified against a **real engine** — `chdb` is ClickHouse compiled as a library, so DDL, MergeTree, TTL, projections, MVs and mutations are the true semantics. Two defects, both fixed and both proven live.
+
+**1. `queryLogs` issued an unbounded count scan the caller then discarded.** Every call ran `SELECT count() … WHERE <filters>` in parallel with the rows query. That count scans the **whole filtered range** — the entire `message` column when `search` is set — while the rows query stops early at `LIMIT` using the `(tenant_id, timestamp)` primary key. The ExQL row fan-out then **threw the answer away** whenever residual filters were present, recomputing the total as `pgTotal + chFiltered.length`. Residual filters are the *common* SOC shapes (`action:denied`, `port:`, `user:`, `protocol:`, any `| where`) because ClickHouse only receives `level`/`source`/`sourceIp`/`search` as push-downs — so `action:denied last 60d` paid for a full-range scan that was guaranteed to be dropped.
+
+Measured on a 200k-row corpus (90-day range + substring search): rows-only `LIMIT 100` **22 ms**, rows-only `LIMIT 5000` **74 ms**, count-only **72 ms** — the count is **LIMIT-independent**, so for a typical UI page the discarded scan cost **3.3× the rows fetch it accompanied**, and unlike that fetch its cost grows with retention. `CHQueryOptions.withTotal` (default true, back-compatible) makes it opt-out; the fan-out passes `withTotal: tierResidualFilters.length === 0`. A skipped count returns `total: -1` ("not computed") rather than a fake `0` a caller could trust, and the fan-out's total guards on `chTotal < 0` so the two conditions cannot drift apart.
+
+**2. The three rollup tables ignored the configurable raw horizon — and had no upgrade path.** `security_logs` has an operator-configurable TTL (`CH_RAW_TTL_DAYS`) *and* a `MODIFY TTL` reconcile so an existing table tracks a changed constant. `eps_counters`/`source_hourly`/`threat_hourly` had **neither**: hardcoded 30/90/90-day TTLs and no reconcile. Raising `CH_RAW_TTL_DAYS` to 365 gave a raw store covering a year while `eps_counters` silently expired at 30 days — a rollup with a *shorter* horizon than the table it summarizes, though it is orders of magnitude smaller (SummingMergeTree over minute/hour buckets), so nothing justifies aging it out first. `_chRollupTtl()` now floors each at `max(historicalDefault, CH_RAW_TTL_DAYS)` with per-table env overrides, plus a `MODIFY TTL … materialize_ttl_after_modify = 0` reconcile for each. **Proven live**: a simulated legacy install pinned at 30/90/90 was reconciled to 365/365/365 by one `initSchema()` — the upgrade path `CREATE TABLE IF NOT EXISTS` cannot reach. Scoped honestly: the three readers currently have no callers, so the defect was latent — fixed because the first dashboard to read them would have shown a silently truncated history.
+
+**New `npm run verify:clickhouse`** (`tools/verify-clickhouse.ts`) drives the real client against a real engine — 21 checks covering schema idempotency, TTL derivation, timezone-exact round-trips, case-insensitive search, the `withTotal` contract, count/row agreement — and cleans up after itself. The repo's dormant `tests/clickhouse-live.test.ts` (19 checks, previously skipped for want of an engine) also passes. New **`docs/CLICKHOUSE.md`** documents the architecture, both findings with their measurements, and a 10-item prioritized performance roadmap.
+
+Gate invariants **#359** and **#360** extended; gate **2498/0**; tsc clean; smoke **13735/0**; live CH **21/21** + **19/19**.
+
 ## [2.836.0] - 2026-08-07
 
 ### Fixed — a numeric-unit assumption on a field that also arrives as a string
