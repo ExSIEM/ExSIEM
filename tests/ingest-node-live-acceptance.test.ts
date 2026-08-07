@@ -29,6 +29,25 @@
  *  3. Nothing is lost across the restart. Events forwarded before the kill must
  *     be in the manager's storage afterwards.
  *
+ * MEASURED RELIABILITY — read this before trusting a green run.
+ *
+ * On a 4-core container this gate is NOT reliable. Measured over two consecutive
+ * runs WITH every mitigation in place (host-scaled worker count, per-node database
+ * budgets, seeding-quiesce waits on both boots, transport-only retry): 13/1 and
+ * 12/2 — zero clean passes. Earlier in the same session, on the same code, it
+ * passed 14/14 several times; the difference is host load, not the gate's logic.
+ *
+ * What IS verified, independently of that: the gate still catches the defect it
+ * exists to catch. Regressing nodeStateFile() to per-worker identity fails four
+ * assertions at 125/600 and 50/600 — about 1/4, matching one enrolled worker of
+ * four — so the retry and the waits do not mask it.
+ *
+ * The failures are delivery shortfalls (e.g. 500/600) under contention, not
+ * enrollment failures. Treat a red run on a small host as inconclusive rather
+ * than as a product regression, and re-run on a machine with headroom before
+ * drawing a conclusion. Do NOT relax the assertions to make it green: the exact
+ * numbers are what distinguish contention from the 1/N signature of the defect.
+ *
  * Requires a live Postgres. Skips (exit 0) when DATABASE_URL is unreachable, so
  * it is safe in a DB-less CI lane.
  *
