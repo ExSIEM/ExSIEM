@@ -25,7 +25,7 @@
  * Requires DATABASE_URL; skips cleanly without one.
  */
 
-import { execFileSync } from "child_process";
+import { spawnSync } from "child_process";
 import { writeFileSync, unlinkSync } from "fs";
 import { join } from "path";
 
@@ -59,20 +59,26 @@ console.log("BUDGET_JSON:" + JSON.stringify({
 process.exit(0);
 `;
 
-function resolveBudget(env: Record<string, string>): { perWorker: number; total: number; workers: number } | null {
-  try {
-    const out = execFileSync("npx", ["tsx", PROBE_PATH], {
-      env: { ...process.env, ...env },
-      encoding: "utf8",
-      timeout: 180_000,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const m = /BUDGET_JSON:(\{.*\})/.exec(out);
-    return m ? JSON.parse(m[1]) : null;
-  } catch (e: any) {
-    const m = /BUDGET_JSON:(\{.*\})/.exec(String(e?.stdout ?? ""));
-    return m ? JSON.parse(m[1]) : null;
-  }
+type Budget = { perWorker: number; total: number; workers: number; log: string };
+
+function resolveBudget(env: Record<string, string>): Budget | null {
+  // spawnSync, not execFileSync: the boot diagnostics this test inspects go to
+  // stderr, and execFileSync's return value is stdout only.
+  const r = spawnSync("npx", ["tsx", PROBE_PATH], {
+    env: { ...process.env, ...env },
+    encoding: "utf8",
+    timeout: 180_000,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const out = String(r.stdout ?? "") + String(r.stderr ?? "");
+  const m = /BUDGET_JSON:(\{.*\})/.exec(out);
+  // The boot log matters as much as the number: a clamp that reports success it
+  // did not achieve is the failure mode this test exists to catch.
+  return m ? { ...JSON.parse(m[1]), log: stripAnsi(out) } : null;
+}
+
+function stripAnsi(s: string): string {
+  return s.replace(/\[[0-9;]*m/g, "");
 }
 
 async function main(): Promise<void> {
@@ -127,6 +133,66 @@ async function main(): Promise<void> {
     const b = resolveBudget({ CLUSTER_WORKERS: "8", DB_MAX_CONNECTIONS: "" });
     ok(!!b && b.total <= Math.floor(usable * 0.85) + 1,
       `the promised 15% headroom is honoured against the REAL ceiling (budget ${b?.total}, 85% of ${usable} = ${Math.floor(usable * 0.85)})`);
+  }
+
+  // ── The clamp must never claim a fit it did not achieve ───────────────────
+  //
+  // The clamp scales the per-worker pools down, but each is FLOORED (main 1,
+  // copy 1, interactive 2). Past ~budget/4 workers the floors win: the scale-down
+  // runs, bottoms out, and leaves the total ABOVE budget. The old message still
+  // said "connection budget clamped to fit DB_MAX_CONNECTIONS=97" while printing
+  // "= 128" in the same line. An operator reading that concludes they are safe,
+  // and the truth arrives later as "remaining connection slots are reserved"
+  // under sustained load — the exact failure the clamp exists to prevent.
+  //
+  // This asserts the honesty property directly, not the wording of either branch:
+  // whenever the resolved total exceeds the budget, the boot log must not report
+  // a successful clamp.
+  const budget = Math.floor(usable * 0.85);
+  const maxSupportable = Math.floor(budget / 4); // main 1 + copy 1 + interactive 2
+  console.log(`\n  budget=${budget} (85% of ${usable}) → max supportable workers = ${maxSupportable}\n`);
+
+  {
+    const over = String(maxSupportable + 8); // comfortably into the floor-bound regime
+    const b = resolveBudget({ CLUSTER_WORKERS: over, DB_MAX_CONNECTIONS: "" });
+    if (!b) { ok(false, `resolved a budget for CLUSTER_WORKERS=${over}`); }
+    else {
+      ok(b.total > budget,
+        `CLUSTER_WORKERS=${over} really is floor-bound (total ${b.total} > budget ${budget}) — the scenario under test is reachable`);
+      ok(!/clamped to fit/.test(b.log),
+        `an over-budget cluster does NOT report "clamped to fit" (would be a guarantee the code did not deliver)`);
+      ok(/CANNOT fit/.test(b.log),
+        `an over-budget cluster says plainly that it cannot fit the ceiling`);
+
+      // The remedy must actually work. Both numbers the message offers are
+      // checked against reality rather than re-derived from the same arithmetic
+      // that produced them.
+      const wm = /CLUSTER_WORKERS=(\d+) or lower/.exec(b.log);
+      ok(!!wm, `the message names a concrete supported worker count`);
+      if (wm) {
+        const advised = resolveBudget({ CLUSTER_WORKERS: wm[1], DB_MAX_CONNECTIONS: "" });
+        ok(!!advised && advised.total <= budget,
+          `taking the advice (CLUSTER_WORKERS=${wm[1]}) actually fits: ${advised?.total} <= ${budget}`);
+      }
+
+      const cm = /max_connections to at least (\d+)/.exec(b.log);
+      ok(!!cm, `the message names a concrete max_connections to raise to`);
+      if (cm) {
+        // Advising the USABLE figure is the off-by-reserved trap: the operator
+        // edits max_connections, from which the server carves the reserved slots
+        // back out, so the advised value must include them.
+        const needed = Math.ceil(b.total / 0.85) + reserved;
+        ok(Number(cm[1]) >= needed,
+          `the advised max_connections (${cm[1]}) accounts for superuser_reserved_connections (needs >= ${needed}, i.e. ceil(${b.total}/0.85) + ${reserved})`);
+      }
+    }
+  }
+
+  // The boundary itself: the largest count the message would recommend must fit.
+  {
+    const b = resolveBudget({ CLUSTER_WORKERS: String(maxSupportable), DB_MAX_CONNECTIONS: "" });
+    ok(!!b && b.total <= budget,
+      `the boundary worker count ${maxSupportable} fits the budget (${b?.total} <= ${budget})`);
   }
 
   try { unlinkSync(PROBE_PATH); } catch { /* best effort */ }
