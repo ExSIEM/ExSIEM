@@ -294,7 +294,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "A user was added to an administrative group (admin, sudo, wheel, root, Domain Admins)",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((add|added|member\\s+added|was\\s+added).{0,200}(domain\\s+admin|enterprise\\s+admin|schema\\s+admin|administrators|\\badmin\\b|\\bsudo\\b|\\bwheel\\b|\\broot\\b)|(usermod\\s+-aG|gpasswd\\s+-a).{0,60}(sudo|wheel|admin))" },
+      // `add` was unanchored, and every CloudTrail record carries the field
+      // `sourceIPAddress` — so "add" matched inside "Address", and any AWS event
+      // naming root or admin within 200 characters raised this rule at CRITICAL.
+      // An AssumeRole by an external root principal reported "User Added to Admin
+      // Group" as its evidence, which is not what happened. Word-anchored.
+      { field: "message", operator: "regex", value: "(?i)((?:\\badd(?:ed|s)?\\b|\\bmember\\s+added\\b).{0,200}(domain\\s+admin|enterprise\\s+admin|schema\\s+admin|administrators|\\badmin\\b|\\bsudo\\b|\\bwheel\\b|\\broot\\b)|(usermod\\s+-aG|gpasswd\\s+-a).{0,60}(sudo|wheel|admin))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -2706,11 +2711,25 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
   },
   {
     name: "Impossible Travel Login Detected",
-    description: "Detects logins from geographically impossible locations within a short timeframe, indicating account compromise or VPN misuse.",
-    ruleType: "sequence",
+    description: "An identity provider flagged a sign-in as impossible travel or failed a location-velocity check — the same account authenticating from two places no journey connects.",
+    ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(successful.*login|authentication.*success|session.*created)" },
-      { field: "message", operator: "regex", value: "(?i)(geo.*impossible|impossible.*travel|login.*different.*country|location.*anomaly|velocity.*check.*failed)" },
+      // Was TWO conditions ANDed on ONE log line: "successful login" AND
+      // "impossible travel". The engine requires every condition to hold on a
+      // single event (realtimePipeline: conditions.every(...)), and no provider
+      // writes both halves in one record — the risk verdict is its own event.
+      // Measured SILENT against a real Azure AD Identity Protection risk
+      // detection (cond1 never matched) and against a real Okta velocity
+      // behaviour (neither matched, and NO rule in the library fired on it).
+      //
+      // Rewritten as the one thing that is actually observable: the provider's
+      // own verdict. Okta writes it as a `behaviors` map, which is why the
+      // Velocity / New Geo-Location POSITIVE shapes are matched with a small gap
+      // rather than an explicit `":"`: Okta nests that map as an ESCAPED JSON
+      // string, so the real bytes are `\\"Velocity\\":\\"POSITIVE\\"` and a
+      // quote-anchored pattern misses on the backslashes. "NEGATIVE" — the
+      // overwhelmingly common value — stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(impossible[ _-]?travel|geo[^\\n]{0,12}impossible|velocity[^\\n]{0,20}check[^\\n]{0,12}fail|\\bVelocity[^\\n]{0,8}POSITIVE|New Geo-Location[^\\n]{0,8}POSITIVE|login[^\\n]{0,30}different[^\\n]{0,15}country|atypical[ _-]?travel)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,
@@ -13686,38 +13705,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     alertTitle: "Alert Cluster on Single Host - Possible Active Compromise",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1078"],
-  },
-  {
-    name: "Kill Chain Indicator - Multi-Stage Attack Detected",
-    description: "Detects alerts spanning multiple kill chain phases indicating multi-stage attack in progress.",
-    ruleType: "sequence",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(initial.*access.*alert|recon.*alert.*fired|phishing.*detected)" },
-      { field: "message", operator: "regex", value: "(?i)(lateral.*movement.*alert|privilege.*escalation.*detect|credential.*theft.*alert)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 120,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Multi-Stage Kill Chain Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
-  {
-    name: "Ransomware Kill Chain Sequence",
-    description: "Detects complete ransomware kill chain: delivery → execution → discovery → encryption.",
-    ruleType: "sequence",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(phish.*email.*click|malware.*initial.*drop|malicious.*attachment.*exec)" },
-      { field: "message", operator: "regex", value: "(?i)(shadow.*copy.*delete|backup.*destroy|VSS.*delete|encryption.*start)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 240,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Ransomware Kill Chain Sequence Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1486"],
   },
 
   // ── Application Logging & Audit ───────────────────────────────────────────
@@ -28455,6 +28442,40 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   "Midnight Blizzard (Russian APT) Tactics": "APT29 Cozy Bear TTPs Detected",
   "Cobalt Strike Beacon Activity": "Cobalt Strike Beacon Indicator",
   "Cobalt Strike Beacon Detected": "Cobalt Strike Beacon Indicator",
+
+  // ── Sequences written as single-event ANDs (tools/rule-conjunction-audit) ──
+  // The engine requires EVERY condition of a rule to hold on ONE log line
+  // (realtimePipeline: `rule.conditions.every(...)`), and `ruleType` is not read
+  // anywhere in the pipeline — so `ruleType: "sequence"` was decorative. These
+  // two declared it and were built from two conditions describing events from
+  // DIFFERENT systems, minutes to days apart. Neither could ever fire.
+  //
+  // Both were probed against the most favourable real vendor line each could
+  // ever see, and each half fired the RIGHT existing rule while the kill-chain
+  // rule itself stayed silent:
+  //
+  //   vssadmin delete shadows      → "Shadow Copy Deletion", "Ransomware
+  //                                   Pre-Deployment Reconnaissance"
+  //   mail-gateway phishing click  → "Phishing Link / Malicious URL Clicked",
+  //                                   "Phishing Email Detected"
+  //
+  // So withdrawing them removes no coverage — it removes two critical-severity
+  // entries from the console that promised ransomware and multi-stage-intrusion
+  // detection and delivered neither. Withdrawn, not renamed: there is nothing to
+  // rename them TO, and the observable halves already have owners.
+  //
+  // Not every multi-condition rule is like this. Six others the audit flagged
+  // were checked the same way and every one fired on a real vendor record —
+  // "Exfiltration via Email Attachment Chain" among them. They were left alone.
+  "Ransomware Kill Chain Sequence": null,
+  "Kill Chain Indicator - Multi-Stage Attack Detected": null,
+
+  // One root API call raised "AWS Root Account Used" (cloud library) AND "AWS
+  // Root Account Usage Detected" (this one) — both critical, both saying the
+  // same thing. The survivor's regex is a strict superset of the withdrawn
+  // rule's, so this loses no detection; see cloudDetectionRules.ts where the
+  // duplicate was removed from the source library.
+  "AWS Root Account Used": "AWS Root Account Usage Detected",
 
   // ── Co-firing families found by tools/bench-alert-multiplicity.ts ─────────
   // That benchmark asks how many alerts ONE real attack raises, and reports rule

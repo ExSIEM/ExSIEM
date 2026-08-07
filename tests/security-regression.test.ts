@@ -10075,12 +10075,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // run one. It was also making the gate itself flaky, since every boot carried
   // the leaked seed.
   const acc = read("tests/ingest-node-live-acceptance.test.ts");
-  ok(/information_schema\.columns/.test(acc) && /column_name = 'tenant_id'/.test(acc),
-    "ingest acceptance: cleanup is CATALOG-driven — 153 tables carry tenant_id, and a hand list rots (mine died on an unknown FK from soar_playbooks)");
+  ok(/purgeTenant\(client, TENANT\)/.test(acc) && /tenantResidue\(client, TENANT\)/.test(acc),
+    "ingest acceptance: teardown goes through the SHARED helper, not copy-pasted SQL");
   ok(/every row this gate created is gone/.test(acc),
     "…and it ASSERTS zero residue, because a cleanup nobody checks is how the leak got established");
   ok(/the admin and audit rows this gate created are gone/.test(read("tests/audit-seal-live-wiring.test.ts")),
     "audit live-wiring: also asserts zero residue (it minted one stray admin per run)");
+
+  // The teardown is SHARED, so a fourth gate does not re-invent it (and does not
+  // re-make the mistake: my first hand-written version enumerated seven tables
+  // and died on an unknown FK). And the repo-wide leak is now MEASURABLE rather
+  // than invisible — 65 test files create tenants and most never delete them.
+  const helper = read("tests/_tenant-cleanup.ts");
+  ok(/export async function purgeTenant/.test(helper) && /export async function tenantResidue/.test(helper),
+    "tests/_tenant-cleanup.ts: teardown is a shared helper, not copy-pasted SQL per test");
+  ok(/information_schema\.columns/.test(helper) && /format\('DELETE FROM public\.%I/.test(helper),
+    "…catalog-driven and identifier-quoted, so it cannot rot as tables are added");
+  ok(/"verify:leaks":/.test(read("package.json")),
+    "package.json: npm run verify:leaks reports leaked test tenants, so the compounding leak is measurable");
 
   ok(/_stagger\(\(\) => startAuditSealer\(\)\)/.test(i) && /stopAuditSealer/.test(i),
     "index.ts: the sealer is a leader-gated singleton and stops on demotion (no overlapping checkpoint ranges)");
@@ -11153,6 +11165,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "orphan sweep: must require the base name to still be a built-in, so customer-named variants are never deleted");
   ok(/updated - created > 2000/.test(sweep),
     "orphan sweep: must leave customer-modified rows alone, like the retirement map does");
+
+  // ── Sequences written as single-event ANDs ────────────────────────────────
+  // The engine ANDs every condition against ONE log line (`conditions.every`),
+  // and `ruleType` is not read by the pipeline at all — so declaring
+  // `ruleType: "sequence"` buys nothing, and two conditions describing events
+  // from different systems make a rule that cannot fire. Two shipped rules were
+  // exactly that: "Ransomware Kill Chain Sequence" wanted a phishing click AND a
+  // shadow-copy deletion in one line; "Kill Chain Indicator" wanted an
+  // initial-access alert AND a lateral-movement alert. Each half was probed
+  // against a real vendor record and fired the RIGHT existing rule while the
+  // kill-chain rule stayed silent, so both were withdrawn losing no coverage.
+  ok(/"Ransomware Kill Chain Sequence":\s*null/.test(oob) &&
+     /"Kill Chain Indicator - Multi-Stage Attack Detected":\s*null/.test(oob) &&
+     !/name: "Ransomware Kill Chain Sequence"/.test(oob),
+    "the two kill-chain rules that could never fire stay withdrawn");
+  // The engine property that made them dead. If a real sequence correlator is
+  // ever added, this assertion is the thing to revisit — deliberately, not by
+  // accident.
+  const rt = stripComments(read("server/realtimePipeline.ts"));
+  ok(/rule\.conditions\.every\(/.test(rt),
+    "correlation: rule conditions are ANDed against a SINGLE log — a multi-condition rule is not a sequence");
+
+  // "Impossible Travel" was the same shape and IS a real detection, so it was
+  // rewritten rather than withdrawn: one condition on the identity provider's
+  // own verdict. Probing it found an Okta velocity behaviour raised NO alert
+  // from any rule in the library, so this closed a gap as well as a dead rule.
+  ok(/impossible\[ _-\]\?travel/.test(oob) && /New Geo-Location/.test(oob),
+    "impossible-travel reads the provider verdict (Azure riskEventType, Okta behaviours), not a login+verdict AND");
 }
 
 // ── 677. A rejected VPN credential must be attributable ─────────────────────
@@ -12222,6 +12262,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and an archived report renders its ACTUAL span instead of being bucketed to 7-or-30");
   ok(/tiles rather than overlaps/.test(read("tests/scheduled-report-period-and-pdf-url.test.ts")),
     "…with a behavioural block requiring consecutive runs to tile the timeline");
+  // A saved report's PDF must cover the SAME window as its CSV/JSON. The PDF branch
+  // anchored collectMetrics to Date.now() (via periodDays only), so a historical
+  // report's PDF described [now-span, now] while the CSV filtered the stored
+  // [from, to] — often a non-overlapping period. collectMetrics must accept the
+  // stored end and bound the window to it; the download route must pass it.
+  ok(/async function collectMetrics\(tenantId: string, periodDays: number, periodEnd\?: Date\)/.test(gen)
+     && /const endAt = periodEnd \?\? new Date\(\)/.test(gen)
+     && (gen.match(/<= \$\{endAt\}/g) ?? []).length >= 4,
+    "reportGenerator.collectMetrics anchors to the stored window end and bounds every windowed query by it");
+  ok(/periodEnd\?: Date;/.test(gen) && /collectMetrics\(config\.tenantId, config\.periodDays, config\.periodEnd\)/.test(gen),
+    "reportGenerator: ReportConfig carries periodEnd and generateReport threads it to collectMetrics");
+  ok(/periodEnd,\s*\n\s*generatedBy:/.test(routes) || /periodEnd,/.test(routes),
+    "routes: the /reports/:id/download PDF branch passes the stored window end (periodEnd) so the PDF matches the CSV");
+  // Cosmetic-but-board-facing: the visible cover/header period labels go through
+  // periodLabel, so a daily report reads "24 hours", not "Last 1 Days".
+  ok(!/Last \$\{config\.periodDays\} Days/.test(gen) && /Last \$\{periodLabel\(config\.periodDays\)\}/.test(gen),
+    "reportGenerator: the cover/header period labels use periodLabel (no 'Last 1 Days')");
 }
 
 // ── 706. A rule must not claim an attack it has no evidence for ────────────
@@ -12345,9 +12402,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // "RootDeviceName" and an S3 key "RootFolder/report.csv" raised CRITICALs while
   // an actual root API call identified by arn:…:root was MISSED — wrong in both
   // directions.
+  //
+  // This used to be pinned on cloudDetectionRules.ts. That file's root rule was a
+  // DUPLICATE of "AWS Root Account Usage Detected" — one root API call raised two
+  // criticals — and has been withdrawn, so the property is now pinned on the
+  // survivor. Pinned on the BEHAVIOUR (a principal-shaped match), not the file it
+  // happens to live in, so the next consolidation does not fail this again.
+  // Matched on the literal text, not on quoting: the source escapes its own
+  // quotes (`\\"userIdentity\\"`), so a pattern that assumed a bare `"` fails on
+  // a rule that is perfectly correct.
+  ok(/arn:aws:iam::[^"]*root/i.test(ob) && /userIdentity/.test(ob),
+    "outOfBoxRules: the surviving root-account rule reads the root PRINCIPAL, not the substring \"Root\"");
   const cd = stripComments(read("server/cloudDetectionRules.ts"));
-  ok(cd.includes("arn:aws:iam::") && cd.includes("userIdentity"),
-    "cloudDetectionRules: the root-account rule reads the root PRINCIPAL, not the substring \"Root\"");
+  ok(!/name:\s*"AWS Root Account Used"/.test(cd),
+    "cloudDetectionRules: the duplicate root-account rule stays withdrawn (its regex was a strict subset of the survivor's)");
 
   for (const n of ["Log4Shell Exploitation Attempt", "Log4Shell Exploitation Attempt (CVE-2021-44228)",
                    "Process Hollowing or Injection Detected", "Remote Thread Creation in Sensitive Process",
@@ -13399,7 +13467,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/T1531 — Windows account deleted \(4726\)/.test(read("tests/detection-efficacy.scenarios.ts")) === false ||
      read("tests/detection-efficacy.scenarios.ts").includes('desc: "Windows account deleted (4726)"'),
     "…and the efficacy corpus pins all four forms so the coverage cannot regress");
-  ok(/EFFICACY_FLOOR \?\? "105"/.test(read("tests/detection-efficacy.test.ts")),
+  ok(/EFFICACY_FLOOR \?\? "112"/.test(read("tests/detection-efficacy.test.ts")),
     "…with the efficacy floor raised to match");
 }
 
@@ -13634,6 +13702,71 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the fix records that the disabled reason had been incomplete, not merely wrong");
   ok((cr.match(/field: "source", operator: "contains", value: "azure"/g) ?? []).length === 6,
     "…across all six rules, keyed on what the Azure parsers actually emit");
+}
+
+
+// ── 757. The event's own timestamp must survive the parse ──────────────────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // A wrong timestamp is not a cosmetic error: it moves the event into a
+  // different correlation window, a different threshold bucket and a different
+  // retention age, and nothing reports that it happened.
+  ok(/comes in TWO formats depending on how Logpush is/.test(raw)
+     && /typeof e === "string"/.test(lp) && /new Date\(Number\(e\) \/ 1000000\)/.test(lp),
+    "cloudflare: an RFC3339 EdgeStartTimestamp is read, not divided into NaN");
+  ok(/throwing the date away/.test(raw)
+     && /const tsFull = line\.match/.test(lp),
+    "forgerock: the DATE is kept, not replaced with 1970-01-01");
+
+  // The ordering defect between the two post-parse guards.
+  ok(/only runs when the parser's timestamp is ALREADY/.test(raw)
+     && /const salvaged = new Date\(extractTimestamp\(line\)\);/.test(lp),
+    "post-parse: the clamp consults the line before stamping ingest time");
+  ok(/widens what is rescued, not\s*\n?\s*\/\/ what is accepted/.test(raw)
+     && /salvaged\.getTime\(\) <= now \+ oneYear && salvaged\.getTime\(\) >= now - fiftyY/.test(lp),
+    "…and the salvaged value clears the same range check, so nothing new is accepted");
+
+  // Fixtures that disagreed with themselves.
+  const cloud = read("tests/fixtures/parser-corpus/cloud.json");
+  ok(!/"timestamp":1656601800/.test(cloud) && !/"event_ts":1656620000000/.test(cloud),
+    "corpus: the Duo and Zoom fixtures no longer carry an epoch that contradicts their own ISO field");
+}
+
+// ── 758. Two containment channels, and the operator is told so ──────────────
+// ExSIEM has two agent identity systems, split on who generated the private key
+// (see the headers of both files). That split is deliberate and sound. What is
+// NOT sound is that each has its own containment store, read by its own verify
+// path, with no cross-reference — so an incident responder can revoke an agent
+// type in one channel and reasonably believe the type is stopped everywhere.
+// Worse, `principal` scope exists in only ONE of them, so revoking a compromised
+// account leaves that account's external agents verifying normally.
+//
+// Not merged here on purpose: the in-process store fails closed until its mirror
+// first loads, so cross-importing it would make every external agent
+// unverifiable during that window. This pins the DOCUMENTATION instead, because
+// the trap is that an operator does not know there are two levers.
+{
+  const inproc = read("server/aiAgentRevocation.ts");
+  const external = read("server/agentIdentityService.ts");
+
+  ok(/agentIdentityService/.test(inproc),
+    "in-process containment names the external AIS, so a responder reading it learns there is a second lever");
+  ok(/aiAgentRevocation/.test(external),
+    "…and the external AIS names the in-process channel, so the cross-reference holds from either direction");
+
+  for (const src of [inproc, external]) {
+    ok(/DIFFERENT SWITCHES|SEPARATE SWITCHES/.test(src),
+      "…both state that agent_type is two separate switches rather than one shared one");
+  }
+  ok(/principal[\s\S]{0,400}(ONLY here|MISSING HERE)/.test(inproc) || /MISSING HERE/.test(external),
+    "…and the principal-scope gap is stated as a gap, not left for an incident to reveal");
+
+  // The claim about WHY they are not merged must stay attached to the reason,
+  // or a future reader will "tidy up" the duplication and inherit a boot-time
+  // outage for external agents.
+  ok(/fails closed until (its|the) mirror/.test(external) || /availability semantics/i.test(external),
+    "…with the reason they are not cross-imported recorded next to the decision");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

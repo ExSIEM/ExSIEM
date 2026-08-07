@@ -8500,11 +8500,18 @@ Be specific, actionable, and concise. Use security terminology.`;
         // as a 7-day PDF, so the same report id described a different window in PDF
         // than the CSV/JSON branch below, which filters on the stored range.
         const periodDays = Number.isFinite(spanDays) && spanDays >= 1 ? spanDays : 30;
+        // Anchor the PDF to the stored window's END, so its metrics cover the same
+        // [from, to] period the CSV/JSON branch below filters on — not [now-span, now].
+        // Without this a saved historical report's PDF described a different (often
+        // non-overlapping) period than its own CSV.
+        const storedEnd = m0 ? new Date(m0[2]) : undefined;
+        const periodEnd = storedEnd && !isNaN(+storedEnd) ? storedEnd : undefined;
         const tenant = await storage.getTenantById(tenantId);
         const pdf = await generateReport({
           tenantId,
           tenantName: (tenant as any)?.name || tenantId,
           periodDays,
+          periodEnd,
           generatedBy: req.user?.claims?.sub ?? req.user?.id ?? "system",
         });
         const safeName = String((report as any).title || "report").replace(/[^\w.-]+/g, "_").slice(0, 80);

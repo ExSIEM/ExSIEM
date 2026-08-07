@@ -36,6 +36,34 @@
  * FAIL-CLOSED ON THE BIG SWITCH: if the revocation list cannot be read at all,
  * agent-type revocation is assumed ACTIVE until a refresh succeeds. Being unable
  * to verify that the emergency stop is off is not a reason to keep driving.
+ *
+ * ── THIS IS ONE OF TWO CONTAINMENT CHANNELS. READ THIS BEFORE AN INCIDENT ────
+ *
+ * This module contains ExSIEM's OWN in-process agents (the AI investigator). It
+ * does NOT reach external agents — a different process, host or organisation's
+ * runtime — which register with `server/agentIdentityService.ts` and are
+ * contained through its own store at /api/ais/revoke and /api/ais/revoke-type.
+ * The two are separate tables consulted by separate verify paths. Concretely:
+ *
+ *   run / instance   both have it, independently.
+ *   agent_type       BOTH have it, and they are DIFFERENT SWITCHES. Revoking a
+ *                    type here does not stop an external agent of the same type,
+ *                    and vice versa. A prompt-injection class affecting a type
+ *                    that runs in both places needs BOTH levers pulled.
+ *   principal        ONLY here. agentIdentityService records an ownerPrincipal
+ *                    but has no principal-scoped revocation, so revoking a
+ *                    compromised account stops that user's in-process
+ *                    investigations and does NOT stop external agents
+ *                    registered under them. That is a real gap in coverage, not
+ *                    a deliberate boundary; it is stated here because an
+ *                    incident responder who assumes otherwise will believe a
+ *                    compromised account is contained when it is not.
+ *
+ * These are not merged here on purpose. Wiring this list into the external
+ * verify path would change that subsystem's availability semantics — its agents
+ * would start failing closed on a store this module owns, including during the
+ * window before the mirror first loads — and that is a decision for whoever owns
+ * the external AIS, made deliberately, not a side effect of a cross-import.
  */
 import { sql } from "drizzle-orm";
 import { db } from "./db";

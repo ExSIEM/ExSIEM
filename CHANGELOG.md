@@ -3,6 +3,104 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.835.0] - 2026-08-06
+
+Documents the boundary between ExSIEM's two agent containment channels, and names the one real gap between them.
+
+### Changed
+
+- **Each containment channel now names the other** (`server/aiAgentRevocation.ts`, `server/agentIdentityService.ts`). ExSIEM has two agent identity systems, split on who generated the private key — in-process agents whose key ExSIEM mints (`/api/ai-agent/*`) and external agents that register only a public half (`/api/ais/*`). That split is deliberate and sound, and each file already explained it. What neither explained is that **containment is split the same way**, with separate stores read by separate verify paths:
+
+  | Scope | In-process | External |
+  | :--- | :--- | :--- |
+  | run / instance | yes | yes — correct, the populations differ |
+  | `agent_type` | yes | yes, but a **different switch** |
+  | `principal` | yes | **absent** |
+
+  Two consequences an incident responder has to know, and could previously only discover during an incident. Revoking an agent type in one channel does **not** stop an agent of the same type in the other, so a prompt-injection class affecting a type that runs in both places needs both levers pulled. And `principal` scope exists in only one channel: `agentIdentityService` records an `ownerPrincipal` and emits it on every decision, but nothing revokes by it, so revoking a compromised account stops that user's in-process investigations while their external agents keep verifying normally. That is a genuine gap in coverage rather than a deliberate boundary, and it is now stated as one in both files.
+
+- **Why they are deliberately not merged, recorded next to the decision.** The in-process revocation store fails closed until its mirror first loads — correct for that population, and stated in its header. Cross-importing it into the external verify path would make every external agent unverifiable during that window, so it would trade a coverage gap for a boot-time outage. Availability semantics for external agents belong to the module that owns them; changing them is a decision to take deliberately, not to inherit from an import. Recording the reasoning matters because the duplication otherwise reads as an oversight a future reader would "tidy up".
+
+### Added
+
+- **Security-regression gate entry 751**, pinning the cross-reference from both directions, the "separate switches" statement in both files, the principal-gap disclosure, and the recorded reason the two stores are not merged.
+
+### Verified, not changed
+
+- `tests/ais-http-surface.test.ts` reported two failures in a development database and they are **environmental, not defects**: `agent_identities` and `agent_type_revocations` had never been pushed to that database, so the reads threw and the routes returned 500. With the tables created from `shared/schema.ts`, the suite passes 9/9. All four identity suites pass together: agent-identity 55, ais-http-surface 9, ai-agent-revocation 38, ai-agent-identity-system 164, ai-agent-identity-db 31.
+- `agent/exsiem-agentid.js` is flagged as unreachable from the endpoint-agent entry point by `tests/agent-runtime-closure.test.ts`. That is correct and intentional: it is the external AIS client SDK for AI-agent processes, exercised by its own suites, and it is deliberately not shipped in the endpoint-agent runtime manifest.
+
+## [2.834.0] - 2026-08-06
+
+### Fixed — the event's own timestamp was being replaced with ingest time
+
+A wrong timestamp is not a cosmetic error. It moves the event into a different
+correlation window, a different threshold bucket and a different retention age,
+and nothing reports that it happened — the row looks perfectly well-formed.
+
+All 2,822 corpus lines were swept. 1,659 carry a timestamp readable from the line
+itself; 9 disagreed with what the parser produced. The breakdown mattered,
+because only two were parser bugs:
+
+| | what it was | verdict |
+| --- | --- | --- |
+| `parseCloudFlare` | divides `EdgeStartTimestamp` by 1,000,000 — correct for the nanosecond form, `NaN` for the RFC3339 string form Logpush also emits | **parser bug**: Invalid Date → clamped to ingest time |
+| `parseForgeRock` | matched the time of day only, built `1970-01-01T${ts}Z` | **parser bug**: every event stamped 1 Jan 1970 → clamped to ingest time |
+| Duo ×2, Zoom ×2 | fixture `timestamp`/`event_ts` epoch four years apart from the fixture's own `isotimestamp`/`join_time` | **fixture bug** — the parsers were reading the epoch field correctly |
+| Barracuda | line ends `-0700`; probe compared against naive local time | **the sweep's own bug** — a correct parse looked seven hours wrong |
+
+Both parsers fixed; the four fixtures made self-consistent; the permanent version
+of the sweep normalises an explicit UTC offset before comparing.
+
+### Fixed — the post-parse backfill could not reach the cases that needed it
+
+There are two post-parse guards: a **backfill** that re-reads the line, and a
+**clamp** that rejects invalid or out-of-range timestamps.
+
+The backfill only runs when the parser's timestamp is already within a second of
+`now` — that is, only when the parser declared its own fallback. A parser that
+produced a wrong-but-not-near-now value (ForgeRock's 1970, Cloudflare's Invalid
+Date) skipped the backfill entirely and landed in the clamp, which stamped ingest
+time and discarded the event's timestamp that was sitting in plain text at the
+start of the line.
+
+The clamp now consults the line before giving up. The salvaged value must clear
+the same range check, so this widens what is **rescued**, not what is accepted.
+
+### The two fixes overlap — stated, because the revert check showed it
+
+Reverting the parser fixes alone leaves block 3m green: `extractTimestamp`
+rescues both vendors through the clamp. Reverting the clamp salvage alone also
+leaves it green: the parsers now read their own fields. Only reverting **both**
+fails the block by name.
+
+So the choke-point fix is the load-bearing one, and the parser fixes are the
+precise ones — reading the vendor's own field rather than a generic regex over
+the line. That is the same lesson the empty-message backstop taught earlier in
+this audit: chasing expressions cannot close a class, but a choke point can.
+
+### Added — behavioural block 3m
+
+Keeps the sweep permanently: every corpus line carrying a readable timestamp must
+parse to that timestamp, with an explicit UTC offset honoured. It also pins both
+vendor shapes directly, so a regression names the vendor rather than a count.
+All 1,659 lines currently agree. Invariant 757 pins both parsers, the clamp
+salvage and its range check, and the corrected fixtures.
+
+## [2.833.0] - 2026-08-06
+
+### A saved report's PDF described a different time period than its own CSV
+
+`GET /api/reports/:id/download.{csv,json,pdf}` renders the same stored report in three formats — but the PDF branch and the CSV/JSON branch disagreed on the **time window**. The CSV/JSON branches filter rows on the stored absolute range parsed from `report.dateRange` (`[from, to]`). The PDF branch parsed that range only to compute its **span in days**, then called `generateReport({ periodDays })`, and `collectMetrics` anchored the window to `Date.now() - periodDays·DAY` — so the PDF always covered **[today − span, today]**.
+
+Concrete failure: a report saved for `2026-01-01 to 2026-04-01`, its PDF downloaded in August, showed executive metrics computed over **≈ May–August** — a different, often non-overlapping period — while its own CSV showed the correct Jan–April rows and the cover read "Generated: today". The same report id produced two artifacts describing two different windows. Even for scheduler-generated reports, any PDF downloaded days after generation drifted off the stored window.
+
+`collectMetrics` now takes an optional `periodEnd` and anchors the window to it (`since = periodEnd − periodDays·DAY`), bounding **every** windowed query with `<= periodEnd`; `ReportConfig` carries `periodEnd` and `generateReport` threads it through; and the download route's PDF branch passes the stored range's end. When `periodEnd` is omitted (a live scheduler run) it defaults to now, so the `<= now` bound is a no-op and that path is unchanged. Verified live: a report saved for Jan–April now renders a PDF (valid `%PDF-`, 200) covering that same window — matching its (empty, for that historical range) CSV instead of the data-rich recent one.
+
+Also fixed the same file's board-facing labels: the cover page and every page header printed `Last ${periodDays} Days` raw, so a daily report read "**Last 1 Days**" — the exact wording `periodLabel()` was written to eliminate (the narrative body already said "24 hours"). All three labels now route through `periodLabel`.
+
+Gate invariant **#703** extended; gate **2443/0**; tsc clean; smoke **13749/0**.
+
 ## [2.832.0] - 2026-08-06
 
 Completes the packaging gate the 2.821.0 review asked for. 2.828.0 fixed the defect and added the static half; this adds the two gates that prove a customer's agent actually runs.

@@ -296,7 +296,7 @@
   },
   {
     "label": "duo-auth-log",
-    "line": "{\"timestamp\":1656601800,\"isotimestamp\":\"2026-06-30T16:30:00+00:00\",\"access_device\":{\"browser\":\"Chrome\",\"os\":\"Windows\",\"ip\":\"203.0.113.80\"},\"auth_device\":{\"ip\":\"203.0.113.81\",\"location\":{\"city\":\"Seattle\",\"country\":\"US\"},\"name\":\"iPhone\"},\"application\":{\"key\":\"DIABCDEF1234567890\",\"name\":\"Corporate VPN\"},\"event_type\":\"authentication\",\"factor\":\"duo_push\",\"reason\":\"user_approved\",\"result\":\"success\",\"user\":{\"key\":\"DUABCDEF12345\",\"name\":\"jsmith@example.com\"},\"eventtype\":\"authentication\",\"txid\":\"abcd1234-5678-90ef-ghij-klmnopqrstuv\"}",
+    "line": "{\"timestamp\":1782837000,\"isotimestamp\":\"2026-06-30T16:30:00+00:00\",\"access_device\":{\"browser\":\"Chrome\",\"os\":\"Windows\",\"ip\":\"203.0.113.80\"},\"auth_device\":{\"ip\":\"203.0.113.81\",\"location\":{\"city\":\"Seattle\",\"country\":\"US\"},\"name\":\"iPhone\"},\"application\":{\"key\":\"DIABCDEF1234567890\",\"name\":\"Corporate VPN\"},\"event_type\":\"authentication\",\"factor\":\"duo_push\",\"reason\":\"user_approved\",\"result\":\"success\",\"user\":{\"key\":\"DUABCDEF12345\",\"name\":\"jsmith@example.com\"},\"eventtype\":\"authentication\",\"txid\":\"abcd1234-5678-90ef-ghij-klmnopqrstuv\"}",
     "wantSourceIp": "203.0.113.80",
     "wantFields": {
       "category": "*",
@@ -306,7 +306,7 @@
   },
   {
     "label": "duo-auth-denied",
-    "line": "{\"timestamp\":1656601900,\"isotimestamp\":\"2026-06-30T16:31:40+00:00\",\"access_device\":{\"ip\":\"185.220.101.9\",\"os\":\"Unknown\"},\"application\":{\"key\":\"DIABCDEF1234567890\",\"name\":\"Corporate VPN\"},\"event_type\":\"authentication\",\"factor\":\"duo_push\",\"reason\":\"user_denied\",\"result\":\"denied\",\"user\":{\"name\":\"jsmith@example.com\"},\"eventtype\":\"authentication\",\"txid\":\"deadbeef-0000-1111-2222-333344445555\"}",
+    "line": "{\"timestamp\":1782837100,\"isotimestamp\":\"2026-06-30T16:31:40+00:00\",\"access_device\":{\"ip\":\"185.220.101.9\",\"os\":\"Unknown\"},\"application\":{\"key\":\"DIABCDEF1234567890\",\"name\":\"Corporate VPN\"},\"event_type\":\"authentication\",\"factor\":\"duo_push\",\"reason\":\"user_denied\",\"result\":\"denied\",\"user\":{\"name\":\"jsmith@example.com\"},\"eventtype\":\"authentication\",\"txid\":\"deadbeef-0000-1111-2222-333344445555\"}",
     "wantSourceIp": "185.220.101.9",
     "wantFields": {
       "category": "*",
@@ -453,7 +453,7 @@
   },
   {
     "label": "zoom-operationlog-signin",
-    "line": "{\"event\":\"user.signed_in\",\"event_ts\":1656620000000,\"payload\":{\"account_id\":\"aBcD1234EfGh\",\"object\":{\"id\":\"z8s8Xa1bCdEfGh\",\"email\":\"jsmith@example.com\",\"first_name\":\"Jane\",\"last_name\":\"Smith\",\"date_time\":\"2026-06-30T20:15:00Z\"},\"operator\":\"jsmith@example.com\",\"operator_id\":\"z8s8Xa1bCdEfGh\"}}",
+    "line": "{\"event\":\"user.signed_in\",\"event_ts\":1782850500000,\"payload\":{\"account_id\":\"aBcD1234EfGh\",\"object\":{\"id\":\"z8s8Xa1bCdEfGh\",\"email\":\"jsmith@example.com\",\"first_name\":\"Jane\",\"last_name\":\"Smith\",\"date_time\":\"2026-06-30T20:15:00Z\"},\"operator\":\"jsmith@example.com\",\"operator_id\":\"z8s8Xa1bCdEfGh\"}}",
     "wantFields": {
       "category": "*",
       "action": "*",
@@ -616,7 +616,7 @@
   },
   {
     "label": "zoom-meeting-participant-joined",
-    "line": "{\"event\":\"meeting.participant_joined\",\"event_ts\":1656623700000,\"payload\":{\"account_id\":\"aBcD1234EfGh\",\"object\":{\"id\":\"98765432101\",\"uuid\":\"abcdEFGH1234==\",\"host_id\":\"z8s8Xa1bCdEfGh\",\"topic\":\"Board Meeting\",\"participant\":{\"user_id\":\"16778240\",\"user_name\":\"External Guest\",\"id\":\"\",\"join_time\":\"2026-07-01T00:15:00Z\",\"email\":\"guest@partner.com\"}}}}",
+    "line": "{\"event\":\"meeting.participant_joined\",\"event_ts\":1782864900000,\"payload\":{\"account_id\":\"aBcD1234EfGh\",\"object\":{\"id\":\"98765432101\",\"uuid\":\"abcdEFGH1234==\",\"host_id\":\"z8s8Xa1bCdEfGh\",\"topic\":\"Board Meeting\",\"participant\":{\"user_id\":\"16778240\",\"user_name\":\"External Guest\",\"id\":\"\",\"join_time\":\"2026-07-01T00:15:00Z\",\"email\":\"guest@partner.com\"}}}}",
     "wantFields": {
       "category": "*",
       "action": "*",

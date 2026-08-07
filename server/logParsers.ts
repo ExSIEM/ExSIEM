@@ -3670,8 +3670,23 @@ function parseCloudflare(obj: any): NormalizedLog | null {
       !obj.EdgeResponseStatus && !obj.RayID && !obj.CacheCacheStatus) return null;
 
   return {
-    timestamp: obj.EdgeStartTimestamp ? new Date(obj.EdgeStartTimestamp / 1000000) :
-               obj.Datetime ? new Date(obj.Datetime) : new Date(),
+    // `EdgeStartTimestamp` comes in TWO formats depending on how Logpush is
+    // configured: nanoseconds since epoch, or an RFC3339 string. Only the
+    // nanosecond form was handled, and `"2026-06-30T18:00:00Z" / 1000000` is
+    // NaN — so every RFC3339-configured Cloudflare deployment produced an
+    // Invalid Date, which the post-parse clamp then replaced with INGEST time.
+    // The event's own time was sitting in the record and was silently swapped
+    // for the moment it happened to arrive, which moves it into a different
+    // correlation window and a different retention bucket.
+    timestamp: (() => {
+      const e = obj.EdgeStartTimestamp;
+      if (typeof e === "number") return new Date(e / 1000000);
+      if (typeof e === "string") {
+        const d = /^\d+$/.test(e) ? new Date(Number(e) / 1000000) : new Date(e);
+        if (!isNaN(d.getTime())) return d;
+      }
+      return obj.Datetime ? new Date(obj.Datetime) : new Date();
+    })(),
     source: "cloudflare",
     level: obj.Action === "block" || obj.Action === "challenge" ? "warn" : "info",
     category: obj.Source === "waf" ? "waf" : "cdn",
@@ -7831,6 +7846,11 @@ function parseManageEngine(line: string): NormalizedLog | null {
 function parseForgeRock(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/forgerock|ForgeRock|openam|openidm|opendj|am\.audit|idm\.audit/i.test(line)) return null;
+  // This matched the TIME OF DAY only and then built `1970-01-01T${ts}Z`,
+  // throwing the date away — so every ForgeRock event was stamped 1 January
+  // 1970, which the post-parse clamp (>50 years past) replaced with ingest
+  // time. Read the whole leading datetime.
+  const tsFull = line.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)/);
   const ts = line.match(/(\d{2}:\d{2}:\d{2}\.\d+)/)?.[1];
   const level = line.match(/\b(ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\b/i)?.[1] || "info";
   const userId = line.match(/"userId"\s*:\s*"([^"]+)"/)?.[1] || line.match(/userId=(\S+)/)?.[1];
@@ -7838,7 +7858,8 @@ function parseForgeRock(line: string): NormalizedLog | null {
   const result = line.match(/"result"\s*:\s*"([^"]+)"/)?.[1] || line.match(/result=(\S+)/)?.[1];
   const isFailure = /fail|FAIL|denied|DENIED|reject/i.test(result || line);
   return {
-    timestamp: ts ? new Date(`1970-01-01T${ts}Z`) : new Date(),
+    timestamp: tsFull ? new Date(`${tsFull[1]}T${tsFull[2]}Z`)
+             : ts ? new Date(`1970-01-01T${ts}Z`) : new Date(),
     source: "forgerock",
     level: isFailure ? "warn" : normalizeLevel(level),
     category: "authentication",
@@ -105112,7 +105133,20 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
       const oneYear  = 365 * 24 * 3600 * 1000;
       const fiftyY   = 50 * oneYear;
       if (ts.getTime() > now + oneYear || ts.getTime() < now - fiftyY) {
-        result.timestamp = new Date();
+        // The backfill above only runs when the parser's timestamp is ALREADY
+        // within a second of now — i.e. when it declared its own fallback. A
+        // parser that produced a wrong-but-not-near-now value (ForgeRock stamped
+        // 1970 because it read the time of day and dropped the date; Cloudflare
+        // produced Invalid Date on RFC3339 input) skipped the backfill entirely
+        // and landed here, where it was stamped with INGEST time — throwing away
+        // the event's own timestamp, which was sitting in plain text at the start
+        // of the line. Consult the line before giving up. The re-extracted value
+        // must clear the same range check, so this widens what is rescued, not
+        // what is accepted.
+        const salvaged = new Date(extractTimestamp(line));
+        result.timestamp = (!isNaN(salvaged.getTime())
+          && salvaged.getTime() <= now + oneYear && salvaged.getTime() >= now - fiftyY)
+          ? salvaged : new Date();
       } else {
         // Coerce the TYPE, not just the range. Dozens of parsers return the
         // vendor's raw ISO string (`timestamp: obj.timestamp`) — this block

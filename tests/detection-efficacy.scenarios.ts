@@ -146,4 +146,23 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1098", desc: "DSRM password set on a domain controller (4794)", line: "<13>Jul  2 18:03:00 DC01 Microsoft-Windows-Security-Auditing: 4794 An attempt was made to set the Directory Services Restore Mode administrator password. Subject Account Name: attacker" },
   { technique: "T1098", desc: "DSRM logon behavior enabled for network use", line: "<13>Jul  2 18:04:00 DC01 Sysmon: Registry value set: Key: HKLM\\System\\CurrentControlSet\\Control\\Lsa\\DsrmAdminLogonBehavior Value: 2" },
   { technique: "T1543.003", desc: "Service installed, seen on the Security log (4697)", line: "<13>Jul  2 18:05:00 WIN01 Microsoft-Windows-Security-Auditing: EventID=4697 A service was installed by the system. Service Name: mssecsvc Service File Name: C:\\Users\\Public\\svc.exe" },
+
+  // ── From tools/rule-conjunction-audit.mjs ─────────────────────────────────
+  // That audit asks which multi-condition rules have halves the corpus never
+  // saw together. Six it flagged turned out to be FINE — each fired on a real
+  // vendor record the corpus simply lacked. Those records are pinned here, so
+  // the next run of the audit clears them on evidence instead of re-accusing
+  // them, and so a future edit that breaks one is caught by the efficacy gate.
+  { technique: "T1078.004", desc: "AWS console login failure (CloudTrail)", line: '{"eventVersion":"1.08","userIdentity":{"type":"IAMUser","arn":"arn:aws:iam::123456789012:user/alice","userName":"alice"},"eventTime":"2026-08-03T12:00:00Z","eventSource":"signin.amazonaws.com","eventName":"ConsoleLogin","awsRegion":"us-east-1","sourceIPAddress":"203.0.113.9","errorMessage":"Failed authentication","responseElements":{"ConsoleLogin":"Failure"},"additionalEventData":{"MFAUsed":"No"}}' },
+  { technique: "T1020", desc: "SQL dump of PII to a file (INTO OUTFILE)", line: "<14>Aug  3 12:00:00 db01 mysqld: [Query] user=app@10.0.0.9 SELECT ssn, date_of_birth, card_number FROM customers INTO OUTFILE '/tmp/dump.csv'" },
+  { technique: "T1203", desc: "Browser spawning a shell (Sysmon parent/child)", line: "<13>Aug  3 12:00:00 WIN01 Sysmon: Process Create: Image: C:\\Windows\\System32\\cmd.exe CommandLine: cmd.exe /c powershell -enc SQBFAFgA ParentImage: C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" },
+  { technique: "T1199", desc: "Role assumed by an external root principal (STS)", line: '{"eventVersion":"1.08","eventSource":"sts.amazonaws.com","eventName":"AssumeRole","awsRegion":"us-east-1","sourceIPAddress":"203.0.113.9","userIdentity":{"type":"Root","accountId":"999988887777","arn":"arn:aws:iam::999988887777:root"},"requestParameters":{"roleArn":"arn:aws:iam::123456789012:role/ProdAdmin","externalId":"abc-123"}}' },
+  { technique: "T1530", desc: "Confidential file read at 02:14 (SMB)", line: "<14>Aug  3 02:14:00 fs01 smbd: user=jsmith file access read path=/finance/confidential/2026-financial-report.xlsx bytes=482000" },
+
+  // And the gap the same audit opened up. "Impossible Travel Login Detected"
+  // was two conditions ANDed on one line and could not fire; probing it found
+  // that an Okta velocity/new-geo behaviour raised NO alert from any rule in the
+  // library. Both providers' shapes are pinned.
+  { technique: "T1078", desc: "Impossible travel — Azure AD Identity Protection", line: '{"time":"2026-08-03T12:00:00Z","category":"RiskyUsers","resourceId":"/tenants/8f3a/providers/Microsoft.aadiam","operationName":"User at risk","properties":{"riskEventType":"impossibleTravel","riskLevel":"high","riskState":"atRisk","userPrincipalName":"alice@corp.com","ipAddress":"203.0.113.9","location":{"countryOrRegion":"RU"},"activity":"signin"}}' },
+  { technique: "T1078", desc: "Impossible travel — Okta velocity behaviour", line: '{"eventType":"user.session.start","outcome":{"result":"SUCCESS"},"actor":{"alternateId":"alice@corp.com"},"client":{"ipAddress":"203.0.113.9","geographicalContext":{"country":"Russia"}},"debugContext":{"debugData":{"logOnlySecurityData":"{\\"risk\\":{\\"level\\":\\"HIGH\\"},\\"behaviors\\":{\\"New Geo-Location\\":\\"POSITIVE\\",\\"Velocity\\":\\"POSITIVE\\"}}"}},"displayMessage":"User login to Okta"}' },
 ];
