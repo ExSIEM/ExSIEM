@@ -7334,10 +7334,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Pivot projections: cover exactly the queryLogs column set (planner only
   // uses a projection that covers every referenced column) and exclude
   // raw_line (the fattest column, never selected by queryLogs).
-  ok(/proj_by_source_ip/.test(ch) && /proj_by_user/.test(ch)
-     && /ORDER BY \(tenant_id, source_ip, timestamp\)/.test(ch)
-     && /ORDER BY \(tenant_id, user, timestamp\)/.test(ch),
-    "clickhouseClient: pivot projections for source_ip and user exist with tenant-first sort");
+  ok(/ADD PROJECTION IF NOT EXISTS proj_by_source_ip/.test(ch)
+     && !/ADD PROJECTION IF NOT EXISTS proj_by_user/.test(ch)
+     && /DROP PROJECTION IF EXISTS proj_by_user/.test(ch),
+    "clickhouse: the source_ip pivot is created and the user pivot is DROPPED — nothing filters ClickHouse on `user`, so it was a second sorted copy of 20 of 22 columns maintained on every write and merge for a query shape that cannot occur")
   ok(!/_PROJECTION_COLS[\s\S]{0,400}raw_line/.test(ch),
     "clickhouseClient: projections exclude raw_line (storage cost bounded; queryLogs never selects it)");
   ok(/CH_PIVOT_PROJECTIONS/.test(ch),

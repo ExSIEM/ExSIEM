@@ -17,7 +17,7 @@
  * Run:
  *   npx tsx tests/clickhouse-guardrails.test.ts
  */
-import { readFileSync } from "fs";
+import { readFileSync, existsSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { escapeLikeNeedle, messageContainsPredicate } from "../server/clickhouseClient";
@@ -174,6 +174,48 @@ ok(/CH_TTL_ONLY_DROP_PARTS/.test(src),
   "ttl_only_drop_parts is opt-in: dropping whole parts is far cheaper than rewriting them, but it lets rows outlive the stated retention horizon, and this product states that horizon to operators");
 ok(/compliance decision rather than a performance/.test(src),
   "…and the trade is written down where the setting is defined, not left for an auditor to discover");
+
+// ── Dedup must be real, not merely requested ────────────────────────────────
+// `async_insert_deduplicate` is a session setting that opts an insert INTO the
+// dedup mechanism. It does not CREATE one. A non-replicated MergeTree keeps a
+// block-hash log only when the TABLE setting non_replicated_deduplication_window
+// is non-zero (default 0), so without it the session setting is inert and both
+// writers' retry loops can store a batch twice — permanently, since plain
+// MergeTree has no key to collapse it.
+ok(/non_replicated_deduplication_window/.test(src),
+  "the table sets a dedup window for the single-node engine, so async_insert_deduplicate is not inert");
+ok(/MODIFY SETTING non_replicated_deduplication_window/.test(src),
+  "…and already-created tables are reconciled, or every existing deployment keeps a 0 window while the code looks fixed");
+ok(/!_CH_REPLICATED/.test(src),
+  "…applied to the non-replicated engine specifically — ReplicatedMergeTree keeps its own dedup log in Keeper");
+const goWriter = readFileSync(join(here, "..", "go-processor", "internal", "writer", "clickhouse.go"), "utf8");
+ok(/async_insert_deduplicate/.test(goWriter),
+  "the Go processor opts in too — it has a 3-attempt retry loop, which is precisely how the same block gets presented twice");
+ok(/non_replicated_deduplication_window/.test(bootstrap),
+  "and the bootstrap SQL sets it, so a Go-only ingest node does not create a table without a dedup log");
+
+// ── A projection with no consumer is pure write amplification ───────────────
+ok(/ADD PROJECTION IF NOT EXISTS proj_by_source_ip/.test(src),
+  "the source_ip pivot projection is created — queryLogs really does push a sourceIp predicate");
+ok(!/ADD PROJECTION IF NOT EXISTS proj_by_user/.test(src),
+  "the user pivot is NOT created: no read path in this codebase filters ClickHouse on `user`, so it was a second sorted copy of 20 of 22 columns maintained on every write for a query shape that cannot occur");
+ok(/DROP PROJECTION IF EXISTS proj_by_user/.test(src),
+  "…and existing tables shed it");
+const dropIdx = src.indexOf("DROP PROJECTION IF EXISTS proj_by_user");
+const gateIdx = src.indexOf("if (_CH_PIVOT_PROJECTIONS)");
+const gateEnd = src.indexOf("}", src.indexOf("proj_by_source_ip", gateIdx));
+ok(!(dropIdx > gateIdx && dropIdx < gateEnd),
+  "…with the drop OUTSIDE the projections gate — gated, it would never run on a deployment using the default (projections ON), which is exactly the population paying the cost");
+
+// A comment must not claim a test that does not exist.
+// Assert the CORRECTION is present rather than the absence of the old phrase:
+// the corrected comment quotes the false claim in order to explain it, so a
+// naive "substring is gone" check fails on the very text that fixes it.
+ok(/There is no EXPLAIN anywhere in/.test(src),
+  "the projection column list no longer claims to be locked by an EXPLAIN assertion, and says why — there is no EXPLAIN in the live suite, and citing a check that does not exist is how the dead projection survived review");
+const liveSuite = join(here, "clickhouse-live.test.ts");
+ok(!existsSync(liveSuite) || !/EXPLAIN/.test(readFileSync(liveSuite, "utf8")),
+  "…and that remains true: if an EXPLAIN assertion is ever added, this pairing must be revisited rather than left asserting the opposite");
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) { console.log("FAILURES:\n - " + fails.join("\n - ")); process.exit(1); }

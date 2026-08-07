@@ -3,6 +3,28 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.839.0] - 2026-08-07
+
+Second ClickHouse pass, from an adversarially-verified audit (40 findings raised, 22 survived refutation). Includes a correction to 2.838.0: a fix shipped there did nothing.
+
+### Fixed
+
+- **`async_insert_deduplicate` was inert, and 2.838.0 claimed otherwise** (`server/clickhouseClient.ts`, `go-processor/internal/writer/clickhouse.go`, `clickhouse/001_init.sql`). That setting opts an insert *into* the block-hash dedup mechanism; it does not create one. `ReplicatedMergeTree` keeps a dedup log in Keeper, but a **non-replicated** MergeTree keeps one only when the table setting `non_replicated_deduplication_window` is non-zero — and it defaults to 0, so no log is instantiated and no session setting can change that. In the default single-node posture the fix therefore did nothing, while the comment asserted the deployment had a property it did not: exactly the defect class this codebase exists to remove, introduced by the previous release. The table now sets the window (env-tunable via `CH_DEDUP_WINDOW`), reconciles it onto already-created tables, and the Go processor — which has a real 3-attempt retry loop, the precise way a block gets presented twice — opts in as well. Previously *neither* posture deduplicated the lane that actually retries.
+- **A projection with no consumer was maintained on every write** (`server/clickhouseClient.ts`). `proj_by_user` was declared for the "everything from user Y" pivot, but nothing in this repo filters ClickHouse on `user`: neither `CHQueryOptions` nor `CHCountOptions` has the field, and the ExQL fan-out pushes down only level, source, sourceIp and search. The planner could never choose it, yet every part write and every merge materialised a second sorted copy of 20 of the 22 columns (all but `raw_line`) — storage and merge CPU spent on a query shape that cannot occur. New tables no longer create it and existing tables shed it, with the `DROP` placed deliberately **outside** the `CH_PIVOT_PROJECTIONS` gate: gated, it would never run on deployments using the default (projections on), which are exactly the ones paying the cost. `proj_by_source_ip` is kept — `queryLogs` really does push a `sourceIp` predicate.
+- **A comment cited a test that does not exist** (`server/clickhouseClient.ts`). The projection column list claimed to be "locked by the live suite's EXPLAIN assertion". There is no `EXPLAIN` anywhere in `tests/clickhouse-live.test.ts`; the check there is a `SHOW CREATE TABLE` string match plus a row-set comparison, neither of which establishes that a projection is ever *chosen*. Nothing locked it — which is how a projection for a nonexistent query shape survived review. The comment now says so, and notes that locking it honestly needs a `system.query_log` read rather than an `EXPLAIN`, whose projection reporting varies by version.
+
+### Added
+
+- Eleven further assertions in `tests/clickhouse-guardrails.test.ts` (54 total): the dedup window exists, is reconciled onto existing tables, is scoped to the non-replicated engine, and reaches the Go writer and the bootstrap SQL; the dead projection is not created and *is* dropped, with the drop outside the gate; and the corrected EXPLAIN comment stays corrected.
+
+### On the refuted findings
+
+Of 40 raised, 18 were refuted by the verification pass. Several were refuted only because they had already been fixed in 2.838.0 while the audit was still running — the skeptics read the repaired code. They are not evidence that those defects were imaginary. One was genuinely wrong on the merits and is worth recording: `hostname: log.source` was reported as populating the hostname column with a source name, but this file's own comment documents that `log.source` *is* the originating hostname here, so no change was made.
+
+### Still not measured
+
+No ClickHouse is reachable from this environment, so nothing in this release is benchmarked either. The claims above rest on ClickHouse's documented deduplication and projection semantics plus what this codebase's read paths demonstrably do — the "no consumer" finding, for instance, is established by grepping every predicate the client and the fan-out can emit, which needs no running server.
+
 ## [2.838.0] - 2026-08-07
 
 ClickHouse: three defects that lost or duplicated data, two that could take the cluster down under load, and the dead index that made every analyst search a full scan.

@@ -38,5 +38,5 @@ SETTINGS index_granularity = 8192;
 -- Pivot projections (CH_PIVOT_PROJECTIONS default-on in the app client).
 ALTER TABLE exsiem.security_logs ADD PROJECTION IF NOT EXISTS proj_by_source_ip (
   SELECT id, tenant_id, timestamp, source, level, category, message, source_ip, dest_ip, port, protocol, action, user, hostname, application, parser_used, ai_threat_score, ai_category, ai_mitre_technique, ai_confidence, ai_action ORDER BY (tenant_id, source_ip, timestamp));
-ALTER TABLE exsiem.security_logs ADD PROJECTION IF NOT EXISTS proj_by_user (
-  SELECT id, tenant_id, timestamp, source, level, category, message, source_ip, dest_ip, port, protocol, action, user, hostname, application, parser_used, ai_threat_score, ai_category, ai_mitre_technique, ai_confidence, ai_action ORDER BY (tenant_id, user, timestamp));
+-- proj_by_user removed: nothing in the product filters ClickHouse on `user`,
+-- so it was a second sorted copy maintained on every write for no reader.

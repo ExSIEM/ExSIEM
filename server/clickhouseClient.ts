@@ -82,6 +82,24 @@ function _chTtlClause(): string {
   }
   return `TTL toDateTime(timestamp) + INTERVAL ${CH_RAW_TTL_DAYS} DAY`;
 }
+// Block-hash deduplication window for the SINGLE-NODE engine.
+//
+// ReplicatedMergeTree dedups inserted blocks via Keeper and needs nothing here.
+// A non-replicated MergeTree only keeps a deduplication log when this table
+// setting is non-zero — the default of 0 means the server instantiates no log,
+// so `async_insert_deduplicate` (and insert_deduplicate) are inert no matter
+// what the client sends. Both the Node client and the Go processor retry failed
+// inserts, so without this a transient timeout stores the batch twice, and a
+// plain MergeTree has no key to ever collapse it.
+//
+// 1000 blocks is a window over recent inserts, not a global set: it covers a
+// retry that lands seconds later (the Go writer backs off 0.5s/1.0s across 3
+// attempts) without asking the server to remember hashes forever.
+const _CH_DEDUP_WINDOW = Math.max(0, parseInt(process.env.CH_DEDUP_WINDOW ?? "1000", 10) || 0);
+const _chDedupSetting = !_CH_REPLICATED && _CH_DEDUP_WINDOW > 0
+  ? `, non_replicated_deduplication_window = ${_CH_DEDUP_WINDOW}`
+  : "";
+
 const _chStorageSetting = _CH_S3_TIER ? `, storage_policy = '${_CH_STORAGE_POLICY}'` : "";
 
 // CH_TTL_ONLY_DROP_PARTS=on makes TTL expiry DROP whole parts instead of
@@ -114,8 +132,16 @@ const _CH_PIVOT_PROJECTIONS = !/^(0|off|false)$/i.test(process.env.CH_PIVOT_PROJ
 
 // The exact column set queryLogs/countTotal/countBy touch (SELECT + WHERE).
 // A projection is only chosen by the planner when it covers every referenced
-// column, so this list and queryLogs must stay in sync (locked by the live
-// suite's EXPLAIN assertion).
+// column, so this list and queryLogs must stay in sync.
+//
+// This previously claimed to be "locked by the live suite's EXPLAIN assertion".
+// There is no EXPLAIN anywhere in tests/clickhouse-live.test.ts — the check
+// there is a SHOW CREATE TABLE string match plus a row-set comparison, neither
+// of which establishes that a projection is ever CHOSEN. Nothing locks this
+// today; saying otherwise invited exactly the drift that left proj_by_user in
+// the schema for a query shape that does not exist. Locking it honestly needs a
+// query_log read (system.query_log.projections for a known query_id), not an
+// EXPLAIN, whose projection reporting varies by ClickHouse version.
 const _PROJECTION_COLS =
   "id, tenant_id, timestamp, source, level, category, message, source_ip, dest_ip, " +
   "port, protocol, action, user, hostname, application, parser_used, " +
@@ -345,12 +371,21 @@ class ClickHouseService {
           // while guaranteeing the awaited insert only resolves once persisted.
           async_insert: 1,
           wait_for_async_insert: 1,
-          // Without this, async inserts are NOT deduplicated: a retry after a
-          // timeout or a dropped connection re-presents the same block and
-          // ClickHouse happily stores it twice. Plain MergeTree has no key to
-          // collapse on, so the duplicate is permanent and silently inflates
-          // every count an analyst sees. (ReplicatedMergeTree dedups blocks on
-          // its own; this makes the single-node posture match.)
+          // Opt async inserts INTO the block-hash dedup mechanism, so a retry
+          // after a timeout or a dropped connection does not store the same
+          // block twice. Plain MergeTree has no key to collapse a duplicate, so
+          // it is permanent and silently inflates every count an analyst sees.
+          //
+          // THIS SESSION SETTING IS NOT SUFFICIENT ON ITS OWN, and an earlier
+          // version of this comment claimed it was. Dedup needs somewhere to
+          // remember block hashes: ReplicatedMergeTree keeps one in Keeper
+          // (replicated_deduplication_window), and a NON-replicated MergeTree
+          // keeps one only when the TABLE setting
+          // non_replicated_deduplication_window is non-zero — it defaults to 0,
+          // meaning no dedup log is instantiated at all and no session setting
+          // can change that. The DDL now sets it for the single-node engine
+          // (see _chDedupSetting), so this line does what it says in both
+          // postures rather than only under CH_REPLICATED.
           async_insert_deduplicate: 1,
           async_insert_max_data_size: "10000000",
           async_insert_busy_timeout_ms: 200,
@@ -1013,7 +1048,7 @@ class ClickHouseService {
           PARTITION BY toYYYYMM(timestamp)
           ORDER BY (tenant_id, timestamp, source)
           ${_chTtlClause()}
-          SETTINGS index_granularity = 8192${_chTtlDropParts}${_chStorageSetting}
+          SETTINGS index_granularity = 8192${_chDedupSetting}${_chTtlDropParts}${_chStorageSetting}
         `,
       });
 
@@ -1031,12 +1066,45 @@ class ClickHouseService {
             query: `ALTER TABLE security_logs ADD PROJECTION IF NOT EXISTS proj_by_source_ip (
               SELECT ${_PROJECTION_COLS} ORDER BY (tenant_id, source_ip, timestamp))`,
           });
-          await this.client.command({
-            query: `ALTER TABLE security_logs ADD PROJECTION IF NOT EXISTS proj_by_user (
-              SELECT ${_PROJECTION_COLS} ORDER BY (tenant_id, user, timestamp))`,
-          });
         } catch (projErr) {
           chLog.warn(`pivot projections skipped: ${(projErr as any)?.message ?? String(projErr)}`);
+        }
+      }
+
+      // Shed proj_by_user from already-populated tables.
+      //
+      // It was declared for the "everything from user Y" pivot, but NO code path
+      // in this repo ever filters ClickHouse on `user`: CHQueryOptions and
+      // CHCountOptions have no user field, and the ExQL fan-out pushes down only
+      // level, source, sourceIp and search. So it was never once chosen by the
+      // planner, while every part write and every merge materialised a second
+      // sorted copy of 20 of the 22 columns (everything but raw_line) — storage
+      // and merge CPU spent on a query shape that cannot occur.
+      //
+      // Deliberately OUTSIDE the _CH_PIVOT_PROJECTIONS gate above: with the
+      // default (projections ON) a gated drop would never execute, and the
+      // deployments carrying the cost are exactly the ones running the default.
+      // DROP PROJECTION is metadata plus an unlink of the projection files — it
+      // does not rewrite base data, though ClickHouse does surface it as a
+      // mutation. Best-effort: never block init.
+      try {
+        await this.client.command({ query: `ALTER TABLE security_logs DROP PROJECTION IF EXISTS proj_by_user` });
+      } catch (projDropErr) {
+        chLog.warn(`proj_by_user drop skipped: ${(projDropErr as any)?.message ?? String(projDropErr)}`);
+      }
+
+      // Reconcile the dedup window onto an ALREADY-existing table. Without this
+      // every deployment created before this change keeps a 0 window — i.e. no
+      // dedup log — and the retry-duplicates-a-batch hazard stays live there
+      // forever while looking fixed in the code. MODIFY SETTING is a metadata
+      // update. Best-effort: never block init.
+      if (_chDedupSetting) {
+        try {
+          await this.client.command({
+            query: `ALTER TABLE security_logs MODIFY SETTING non_replicated_deduplication_window = ${_CH_DEDUP_WINDOW}`,
+          });
+        } catch (dedupErr) {
+          chLog.warn(`security_logs dedup window reconcile skipped: ${(dedupErr as any)?.message ?? String(dedupErr)}`);
         }
       }
 
