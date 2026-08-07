@@ -13293,6 +13293,37 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the SDK says plainly that this is not protection against an attacker already in the process");
 }
 
+// ── 730. The connection ceiling is measured, not assumed ────────────────────
+{
+  // db.ts's F-001 clamp scales pool sizes so the cluster total fits the server
+  // ceiling, and its comment calls that "machine-true instead of advisory". It
+  // was not: the ceiling came from DB_MAX_CONNECTIONS, an env var defaulting to
+  // 100, and nothing ever asked PostgreSQL what its max_connections is.
+  //
+  // Over-provisioning was harmless. The dangerous direction had no protection at
+  // all: tune a small box DOWN to 50, leave the env unset, and the app sizes
+  // pools for 85 against a 50-connection server — clean boot, fine while idle,
+  // and "remaining connection slots are reserved for non-replication superuser
+  // connections" under exactly the sustained load a soak produces. Which is the
+  // failure the clamp exists to prevent.
+  const dbsrc = read("server/db.ts");
+  const dbcode = stripComments(dbsrc);
+  ok(/probeServerMaxConnections/.test(dbcode),
+    "db: the server's real max_connections is probed at boot");
+  ok(/superuser_reserved_connections/.test(dbcode),
+    "…and superuser_reserved_connections is subtracted — those slots are not ours to take");
+  ok(/_measuredMaxConnections \?\? DB_MAX_CONNECTIONS_ASSUMED/.test(dbcode),
+    "…with the assumed value used only as a fallback");
+  ok(/could not read max_connections/.test(dbsrc),
+    "…and a failed probe SAYS it fell back, because a silent fallback to a guess is the original bug");
+  ok(/is BELOW the assumed/.test(dbsrc),
+    "…and a server ceiling lower than assumed is surfaced at boot, not discovered under load");
+  // Neon is a serverless pooler — its max_connections describes the proxy, so
+  // the env value stays the right input there.
+  ok(/if \(isNeon\) return null;/.test(dbcode),
+    "…and the probe is skipped for Neon, whose ceiling is a proxy property");
+}
+
 // ── 729. A search that lost a tier must not look complete ───────────────────
 {
   // Postgres retains ~7 days; ClickHouse is the 90-day store. When the fan-out

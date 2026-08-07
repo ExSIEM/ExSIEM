@@ -39,7 +39,80 @@ const isNeon = process.env.DATABASE_URL.includes("neon.tech") ||
 // exceed the server ceiling. Operators who provisioned a higher max_connections
 // set DB_POOL_MAX explicitly.
 const POOL_TOTAL_MAX  = parseInt(process.env.DB_POOL_MAX     ?? "50",    10);
-const DB_MAX_CONNECTIONS = parseInt(process.env.DB_MAX_CONNECTIONS ?? "100", 10); // server ceiling, for the budget check
+const DB_MAX_CONNECTIONS_ASSUMED = parseInt(process.env.DB_MAX_CONNECTIONS ?? "100", 10);
+
+// ── The ceiling is MEASURED, not assumed ────────────────────────────────────
+// The F-001 clamp below calls the "total < max_connections" invariant
+// "machine-true instead of advisory". It was not: the ceiling it clamped
+// against was this env var, defaulting to 100, and nothing ever asked
+// PostgreSQL what its max_connections actually is.
+//
+// The harmless direction is over-provisioning — an operator who raised
+// max_connections to 500 and did not set the env var merely throttled
+// themselves. The dangerous direction had no protection at all: tune a small
+// box DOWN to max_connections=50, leave the env var unset, and the app sizes
+// pools for 85 against a 50-connection server. It boots fine, serves fine when
+// idle, and fails under exactly the sustained load a soak produces — with
+// "remaining connection slots are reserved for non-replication superuser
+// connections", which is the precise failure the clamp exists to prevent.
+//
+// So ask the server. One short-lived connection at boot, bounded by a timeout,
+// closed immediately. If the probe cannot run (PG briefly down, restarting,
+// unreachable) we fall back to the assumption AND say so, because a silent
+// fallback to a guess is how this was wrong in the first place.
+//
+// Skipped for Neon: it is a serverless pooler whose max_connections reflects
+// the proxy, not a fixed backend ceiling, so the env value remains the right
+// input there.
+async function probeServerMaxConnections(): Promise<number | null> {
+  if (isNeon) return null;
+  try {
+    const { Client } = await import("pg");
+    const probe = new Client({
+      connectionString: process.env.DATABASE_URL,
+      connectionTimeoutMillis: 4_000,
+      // The probe must never be the thing that exhausts the ceiling it is
+      // measuring, so it holds exactly one connection for a few milliseconds.
+      statement_timeout: 4_000,
+    });
+    await probe.connect();
+    try {
+      const r = await probe.query("SELECT setting::int AS m FROM pg_settings WHERE name = 'max_connections'");
+      const m = Number(r.rows?.[0]?.m);
+      // superuser_reserved_connections is carved out of max_connections and is
+      // NOT available to us, so subtract it rather than discovering it as a
+      // failed connect under load.
+      const rr = await probe.query("SELECT setting::int AS r FROM pg_settings WHERE name = 'superuser_reserved_connections'");
+      const reserved = Number(rr.rows?.[0]?.r);
+      if (!Number.isFinite(m) || m <= 0) return null;
+      return Number.isFinite(reserved) && reserved > 0 && reserved < m ? m - reserved : m;
+    } finally {
+      await probe.end().catch(() => {});
+    }
+  } catch {
+    return null;
+  }
+}
+
+const _measuredMaxConnections = await probeServerMaxConnections();
+const DB_MAX_CONNECTIONS = _measuredMaxConnections ?? DB_MAX_CONNECTIONS_ASSUMED;
+
+if (_measuredMaxConnections === null) {
+  if (!isNeon) {
+    dbConnLog.warn(
+      `[DB] could not read max_connections from the server — sizing pools against the ASSUMED ceiling ` +
+      `${DB_MAX_CONNECTIONS_ASSUMED} (set DB_MAX_CONNECTIONS to match your server if this is wrong)`,
+    );
+  }
+} else if (_measuredMaxConnections < DB_MAX_CONNECTIONS_ASSUMED) {
+  // The dangerous direction, now caught at boot instead of under load.
+  dbConnLog.warn(
+    `[DB] server max_connections (usable ${_measuredMaxConnections}) is BELOW the assumed ${DB_MAX_CONNECTIONS_ASSUMED} — ` +
+    `sizing pools against the real ceiling. Raise max_connections or expect reduced pool sizes.`,
+  );
+} else {
+  dbConnLog.info(`[DB] server max_connections measured: ${_measuredMaxConnections} usable (assumed ${DB_MAX_CONNECTIONS_ASSUMED})`);
+}
 const POOL_MIN        = parseInt(process.env.DB_POOL_MIN     ?? "2",     10);
 const IDLE_TIMEOUT    = parseInt(process.env.DB_IDLE_TIMEOUT ?? "30000", 10);
 
