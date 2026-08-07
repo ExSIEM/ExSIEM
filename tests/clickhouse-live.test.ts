@@ -89,10 +89,10 @@ async function main() {
 
   // ── Pivot projections (Round 290): present, and provably harmless ────────
   // The planner picks a projection only when it wins (verified at 300k-row
-  // scale: proj_by_user → binary search, 5/36 granules); at any scale the
+  // scale: the source_ip pivot → binary search, 5/36 granules); at any scale the
   // row SET must be identical with projections force-disabled.
   const ddl = await (clickhouse as any)["client"].query({ query: "SHOW CREATE TABLE security_logs", format: "TSVRaw" }).then((r: any) => r.text());
-  check("pivot projections in DDL", ddl.includes("proj_by_source_ip") && ddl.includes("proj_by_user"));
+  check("pivot projection in DDL", ddl.includes("proj_by_source_ip") && !ddl.includes("proj_by_user"));
   const eq = async (settings: string) => (await (clickhouse as any)["client"].query({
     query: `SELECT id, user, source_ip FROM security_logs WHERE tenant_id = {t:String} AND user = 'root' ORDER BY id SETTINGS ${settings}`,
     query_params: { t: tenant }, format: "JSONEachRow",
