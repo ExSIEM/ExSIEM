@@ -4361,6 +4361,44 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
      /idx_attack_paths_offense ON attack_paths \(offense_id, created_at DESC\)/.test(opt) &&
      /idx_webhook_logs_webhook_created ON webhook_logs \(webhook_id, created_at DESC\)/.test(opt),
     "dbOptimize.ts must create the three query-verified indexes (offenses list sort, attack_paths by offense, webhook_logs history)");
+
+  // security_logs is the 500k-EPS ingest table, so a redundant index there is
+  // write amplification on the hottest write in the product. Two were measured
+  // redundant against a live 627k-row table:
+  //   (tenant_id, timestamp)  ==  (tenant_id, timestamp DESC)  — a btree is
+  //     scanned BACKWARD at no cost (EXPLAIN confirms "Index Scan Backward"), so
+  //     with the leading column pinned by equality the two are interchangeable.
+  //   (source_ip)  is a strict PREFIX of  (source_ip, category, timestamp).
+  // Both must be gone from BOTH declaration sites — schema.ts (db:push) and
+  // dbOptimize (boot) — or one silently recreates what the other drops.
+  const sch = read("shared/schema.ts");
+  ok(!/index\("idx_security_logs_tenant_timestamp"\)/.test(sch)
+     && /DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_tenant_timestamp/.test(opt),
+    "security_logs (tenant_id, timestamp) is not declared in schema.ts and IS dropped at boot (redundant with the DESC twin)");
+  ok(!/index\("idx_security_logs_source_ip"\)\.on\(table\.sourceIp\)/.test(sch)
+     && /DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_source_ip/.test(opt),
+    "security_logs (source_ip) is not declared in schema.ts and IS dropped at boot (prefix of source_ip_category_ts)");
+  // …and the index each drop RELIES on must still be created, or the drop turns
+  // a redundant index into a missing one.
+  ok(/idx_security_logs_tenant_ts ON security_logs \(tenant_id, timestamp DESC\)/.test(opt),
+    "…the surviving (tenant_id, timestamp DESC) index is still created");
+  ok(/index\("idx_security_logs_source_ip_category_ts"\)/.test(sch),
+    "…the surviving (source_ip, category, timestamp) index is still declared");
+  // Orphans: in deployed databases but declared nowhere in code (rename leftovers).
+  for (const orphan of ["idx_soar_executions_status", "idx_soar_playbooks_tenant_enabled"]) {
+    ok(new RegExp(`DROP INDEX CONCURRENTLY IF EXISTS ${orphan}`).test(opt)
+       && !new RegExp(`CREATE INDEX[^\\n]*${orphan} `).test(opt) && !sch.includes(`"${orphan}"`),
+      `orphan index ${orphan} is dropped at boot and declared nowhere`);
+  }
+  // The ratchet that re-derives all of the above from pg_index, so the two
+  // declaration sites can never silently drift back apart.
+  const audit = read("tools/pg-index-audit.mjs");
+  ok(/GROUP BY tbl, cols, amname, pred, exprs, indisunique/.test(audit),
+    "pg-index-audit groups duplicates by ACCESS METHOD too (a btree and a GIN on one column are not duplicates)");
+  ok(/a\.cols = b\.cols\[1:array_length\(a\.cols, 1\)\]/.test(audit),
+    "…and detects prefix redundancy, not just exact duplicates");
+  ok(JSON.parse(read("package.json")).scripts?.["verify:pg-indexes"]?.includes("pg-index-audit.mjs"),
+    "…and is exposed as npm run verify:pg-indexes");
 }
 
 // ── 317. UI must not hardcode the app version (display drift v2.0.0 vs 2.29x) ─

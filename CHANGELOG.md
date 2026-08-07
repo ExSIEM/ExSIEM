@@ -3,6 +3,26 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.840.0] - 2026-08-07
+
+### PostgreSQL index audit: `security_logs` carried more index than heap, and four of its indexes were redundant
+
+Indexes are declared in **two places that don't know about each other** — `shared/schema.ts` (Drizzle, applied by `db:push`) and `server/dbOptimize.ts` (raw `CREATE INDEX CONCURRENTLY` on every boot). Both use "if not exists" semantics, so a duplicate never *errors*; it just silently costs an extra index update on every insert, forever. Measured against a live 627k-row database, `security_logs` — the 500k-EPS ingest target — carried **31 indexes, 649 MB of indexes against 568 MB of heap**.
+
+Four redundancies, all removed from **both** declaration sites (removing one alone means the other recreates it):
+
+- **`idx_security_logs_tenant_timestamp` `(tenant_id, timestamp)`** — an exact duplicate of `idx_security_logs_tenant_ts` `(tenant_id, timestamp DESC)`. With the leading column pinned by equality a btree is scanned *backward* at no cost, so the two are interchangeable; `EXPLAIN` says so literally (`Index Scan Backward using idx_security_logs_tenant_ts`). The DESC one survives — SIEM reads are newest-first.
+- **`idx_security_logs_source_ip` `(source_ip)`** — a strict prefix of `(source_ip, category, timestamp)`. After the drop the bare `source_ip = ?` lookup got *faster*: the 3-column index covers it, so it became an **Index Only Scan** (0.77 ms).
+- **`idx_soar_executions_status`** and **`idx_soar_playbooks_tenant_enabled`** — orphans: byte-identical twins present in deployed databases but declared nowhere in the current code (rename leftovers), so dropping them is one-way.
+
+**Write throughput, measured honestly.** A first attempt benchmarked the real table by inserting and deleting in a loop; throughput degraded monotonically (2882 → 2124 → 1899 rows/s) because the benchmark's own dead tuples and autovacuum churn dominated the signal — that measurement was **discarded, not reported**. The controlled version used two identical scratch tables differing *only* by the two removed indexes, three interleaved trials each: **27,959 → 35,309 rows/s, 26.3% faster inserts**, with every "without" trial beating its paired "with" trial. Scoped honestly: that isolates those two indexes on a 4-index table where removing 2 halves index maintenance; on the production table they are 2 of 31, so the marginal gain is proportionally smaller. The experiment proves the direction and mechanism, not a 26% production jump.
+
+**New `npm run verify:pg-indexes`** (`tools/pg-index-audit.mjs`) makes this a **ratchet** rather than a one-time cleanup: two detectors (exact duplicates, prefix redundancy) re-derived entirely from `pg_index`, exiting non-zero when a new redundancy appears. Both group by **access method** on purpose — `ioc_entries` carries a btree *and* a GIN/trgm index on the same `value` column, which a column-only comparison calls duplicates and which are nothing of the sort (exact IOC matching vs substring search). That was a false positive in the audit's first pass and dropping either would have cost real detection capability.
+
+New **`docs/POSTGRES_PERFORMANCE.md`** documents the two-declaration-site problem, every finding with its measurement and `EXPLAIN` output, the discarded benchmark and why, and a 7-item roadmap (`wal_compression` is off; `shared_buffers` is 128 MB against an 8 GB `effective_cache_size`; time-partition `security_logs` so retention becomes `DROP PARTITION`; add `pg_stat_statements`).
+
+Verified: gate invariant **#316** ("Postgres quick wins: connection budget, N+1 rollup, index dedup") extended; gate **2521/0**; tsc clean; smoke **13735/0**; `drizzle-kit generate` clean; live ingest→alert→offense **7/7**; and the boot-time drops confirmed to hold (0 of the 4 recreated after a real server start).
+
 ## [2.839.0] - 2026-08-07
 
 Second ClickHouse pass, from an adversarially-verified audit (40 findings raised, 22 survived refutation). Includes a correction to 2.838.0: a fix shipped there did nothing.
