@@ -217,6 +217,8 @@ jobs:
         run: npx tsx tests/ai-agent-revocation.test.ts
       - name: AI agent identity system (four bound layers, Ed25519 instance keys, attestation, policy, six-stage gateway; honest about not being runtime attestation)
         run: npx tsx tests/ai-agent-identity-system.test.ts
+      - name: ClickHouse guardrails (LIKE escaping, index/predicate expression parity, read cost limits, spool dual-write, DDL parity with the bootstrap SQL)
+        run: npx tsx tests/clickhouse-guardrails.test.ts
       - name: API surface (alias table resolves to real handlers; canonical paths pinned so a checklist's 404 is self-diagnosing)
         run: npx tsx tests/api-surface.test.ts
       - name: Agent runtime closure (the shipping manifest must equal the agent's real require() graph — a missing module means every installed agent exits with MODULE_NOT_FOUND)

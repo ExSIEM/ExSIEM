@@ -18,7 +18,7 @@ import { startBeatsReceiver, stopBeatsReceiver } from "./beatsReceiver";
 import { startFileTailer, stopFileTailer } from "./fileTailer";
 import { startCloudTrailPollers, stopCloudTrailPollers } from "./cloudTrailPoller";
 import { startAzureCollectors, stopAzureCollectors } from "./azureEventHub";
-import { batchLogWriter } from "./batchLogWriter";
+import { batchLogWriter, toClickHouseRow } from "./batchLogWriter";
 import { aiResourceManager } from "./aiResourceManager";
 import { startRealtimePipeline, ensureRulesLoaded, getNotificationsSuppressed } from "./realtimePipeline";
 import { seedOutOfBoxRules } from "./outOfBoxRules";
@@ -635,7 +635,24 @@ async function startServer(): Promise<void> {
     // delayed; no-op unless INGEST_SPOOL_ENABLED and a spool exists on disk.
     if (batchLogWriter.hasSpooledData()) {
       batchLogWriter
-        .replayFromSpool((logs) => storage.createSecurityLogBatch(logs as any, { idempotent: true }).then(() => {}))
+        .replayFromSpool(async (logs) => {
+          // DUAL-write, exactly like the normal flush path. Replaying only into
+          // Postgres left every spooled event permanently absent from
+          // ClickHouse — the raw store of record — so the events in flight
+          // during a crash or a backpressure episode were the ones silently
+          // lost, and the "Zero-drop" claim above was false for precisely them.
+          // Postgres first: it carries the idempotent ON CONFLICT id, so a
+          // partially-applied replay re-presents the same rows harmlessly.
+          await storage.createSecurityLogBatch(logs as any, { idempotent: true });
+          if (clickhouse.isEnabled && logs.length) {
+            // Best-effort and AFTER the durable PG write: a ClickHouse outage
+            // must not stall spool drain (the spool is finite and back-pressures
+            // ingest), and the spool cursor only advances on the writer
+            // resolving. Throwing here would replay the same batch forever.
+            await clickhouse.insertLogs(logs.map((l) => toClickHouseRow(l))).catch((e: any) =>
+              log(`Spool replay: ClickHouse write failed for ${logs.length} events: ${e?.message ?? String(e)}`));
+          }
+        })
         .then((r) => { if (r.replayed > 0) log(`Replayed ${r.replayed} durably-spooled events from a prior run`); })
         .catch((e: any) => log(`Spool replay failed (will retry next boot): ${e?.message ?? String(e)}`));
     }

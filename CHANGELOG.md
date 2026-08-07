@@ -3,6 +3,106 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.838.0] - 2026-08-07
+
+ClickHouse: three defects that lost or duplicated data, two that could take the cluster down under load, and the dead index that made every analyst search a full scan.
+
+**On the performance numbers below:** this environment has no reachable ClickHouse (the proxy allows only language registries, and Docker Hub rate-limited), so nothing here was benchmarked. Every claim is reasoned from ClickHouse's documented index, mutation and TTL semantics against this codebase's actual query and insert mix, and is labelled as such rather than dressed up as a measurement.
+
+### Fixed
+
+- **Spool replay never reached ClickHouse** (`server/index.ts`, `server/batchLogWriter.ts`). The normal flush path dual-writes to Postgres and ClickHouse. The spool replay — the path that recovers events after a crash, a restart, or a backpressure episode — wrote only to `storage.createSecurityLogBatch`, i.e. Postgres. ClickHouse is the raw store of record and Postgres keeps metadata on a short horizon, so every event that passed through the spool was permanently absent from the only tier that keeps it: precisely the events in flight when something went wrong. The code above the replay call described it as "Zero-drop". Replay now dual-writes through a shared `toClickHouseRow` mapper, Postgres first (it carries the idempotent `ON CONFLICT id`), with the ClickHouse write best-effort so an outage cannot wedge the spool drain.
+- **One full-table mutation per classified event** (`server/aiStreamClassifier.ts`, `server/clickhouseClient.ts`). `updateAIEnrichment` is an `ALTER TABLE … UPDATE`, which in ClickHouse is a *mutation*: it rewrites every part that could match. `id` is not in the sort key, so no part can be pruned — each call rewrote the whole table — and the classifier called it with a one-element array for every event scoring ≥ 0.5. The rate of full-table rewrites therefore tracked the rate of interesting events, peaking during an incident. Enrichments are now queued and coalesced into one mutation per window (`CH_ENRICH_INTERVAL_MS`, default 5s) per tenant, built with `multiIf` over the batch, with a bounded queue. Keying pending work by id also fixes a latent race: a re-classified event previously produced two independent mutations whose completion order ClickHouse does not guarantee, so a stale provisional score could land after the authoritative correction and stick.
+- **Flush ticks stacked without bound** (`server/batchLogWriter.ts`). Lane timers fire on a fixed interval — 10 ms for `critical` — and `flush()` awaits both databases. Any latency above the interval started a second flush while the first was still in its awaits, then a third: the response to a slow database was to point more concurrency at it. Each lane now skips its tick while its own flush is running, which is lossless (the buffer is not drained), and the skipped-tick count is surfaced in stats because a silently skipping lane is indistinguishable from a healthy idle one. The same hazard was already solved once in this file for spool replay (`replayInFlight`).
+- **The bootstrap SQL and the code DDL defined different tables** (`clickhouse/001_init.sql`). The file states it is "structurally identical to initSchema … so applying both is a no-op". It was not: `ORDER BY (tenant_id, timestamp, level, source)` against the code's `(tenant_id, timestamp, source)`, plus a different index set, a different `raw_line` codec and a different `tenant_id` type. Both use `CREATE TABLE IF NOT EXISTS`, so whichever ran first won and the other silently did nothing — making the physical sort key of the product's largest table depend on whether a Go ingest node or the Node app booted first. Nothing errors; queries just read a table ordered differently from the one the projections and the planner were built for. The file now matches the code, and a test diffs them.
+- **Retried async inserts duplicated rows** (`server/clickhouseClient.ts`). `async_insert` was on without `async_insert_deduplicate`, so a retry after a timeout or a dropped connection re-presented the same block and it was stored twice. Plain `MergeTree` has no key to collapse on, so the duplicate is permanent and silently inflates every count an analyst sees.
+
+### Changed
+
+- **Every read now carries server-side cost limits** (`server/clickhouseClient.ts`). `request_timeout` bounds only what a query costs *this process*; ClickHouse keeps executing after an HTTP client walks away. So a broad search that timed out, was retried, and retried again left every attempt still grinding — a handful of analysts could pile up unbounded concurrent scans on the tier holding every log the company has. Reads now set `max_execution_time`, `cancel_http_readonly_queries_on_client_close`, `max_memory_usage` and `max_bytes_before_external_group_by` (spill rather than fail), applied through a single wrapper so a future call site cannot forget them. DDL and maintenance deliberately keep no cap — `OPTIMIZE` and TTL reconciles legitimately run for minutes, and killing them looks like corruption.
+- **Substring search is index-eligible for the first time.** The only message predicate this codebase issues was `positionCaseInsensitive(message, needle) > 0`, which no ClickHouse index can serve — so every `contains` search, the most common thing an analyst types into a SIEM, read every message byte in the range. Meanwhile the table carried a `tokenbf_v1` on `message` that only `hasToken`/`LIKE` can use: write amplification on every insert, never once consulted. (The comment above the predicate explains `hasToken` was correctly removed for dropping sub-word matches; the index only it could use was left behind.) The predicate is now `lowerUTF8(message) LIKE …` against an `ngrambf_v1` declared on the identical expression, with `%`, `_` and `\` escaped in the needle — unescaped, a search for `user_name` silently also matches `username`, and a search for `%` returns the tenant's entire retention window. Folding also moves from ASCII-only to full Unicode, which brings this tier closer to the hot tier's locale-aware `ILIKE`.
+- **`ttl_only_drop_parts` is available but off by default** (`CH_TTL_ONLY_DROP_PARTS`). Dropping whole parts instead of rewriting them is close to free and would be a large, continuous saving on the same disks ingest uses. It is opt-in because it lets a row outlive the stated retention horizon until its whole part expires, and this product states that horizon to operators. Quietly turning "deleted at 90 days" into "deleted somewhere between 90 days and whenever the part ages out" would make the retention claim untrue.
+
+### Added
+
+- **`tests/clickhouse-guardrails.test.ts`** — 43 assertions over the properties that fail *invisibly*: LIKE escaping (a wrong pattern still returns rows, just the wrong ones), the index being declared on the exact expression the predicate uses (a mismatch silently degrades to a full scan with no error), no read bypassing the guard wrapper, the spool replay dual-write and its ordering, the flush guard's `finally`, and a diff of the bootstrap SQL against the code DDL. Reverting the sort key in either definition fails the build and names both sides.
+
+## [2.837.0] - 2026-08-07
+
+### ClickHouse audit: a full-range count scan whose answer was thrown away, and rollups that expired before the data they summarize
+
+A component-by-component audit of the ClickHouse tier (client, schema/TTLs, projections, materialized views, dual-write, ExQL fan-out, reparse, retention, health), verified against a **real engine** — `chdb` is ClickHouse compiled as a library, so DDL, MergeTree, TTL, projections, MVs and mutations are the true semantics. Two defects, both fixed and both proven live.
+
+**1. `queryLogs` issued an unbounded count scan the caller then discarded.** Every call ran `SELECT count() … WHERE <filters>` in parallel with the rows query. That count scans the **whole filtered range** — the entire `message` column when `search` is set — while the rows query stops early at `LIMIT` using the `(tenant_id, timestamp)` primary key. The ExQL row fan-out then **threw the answer away** whenever residual filters were present, recomputing the total as `pgTotal + chFiltered.length`. Residual filters are the *common* SOC shapes (`action:denied`, `port:`, `user:`, `protocol:`, any `| where`) because ClickHouse only receives `level`/`source`/`sourceIp`/`search` as push-downs — so `action:denied last 60d` paid for a full-range scan that was guaranteed to be dropped.
+
+Measured on a 200k-row corpus (90-day range + substring search): rows-only `LIMIT 100` **22 ms**, rows-only `LIMIT 5000` **74 ms**, count-only **72 ms** — the count is **LIMIT-independent**, so for a typical UI page the discarded scan cost **3.3× the rows fetch it accompanied**, and unlike that fetch its cost grows with retention. `CHQueryOptions.withTotal` (default true, back-compatible) makes it opt-out; the fan-out passes `withTotal: tierResidualFilters.length === 0`. A skipped count returns `total: -1` ("not computed") rather than a fake `0` a caller could trust, and the fan-out's total guards on `chTotal < 0` so the two conditions cannot drift apart.
+
+**2. The three rollup tables ignored the configurable raw horizon — and had no upgrade path.** `security_logs` has an operator-configurable TTL (`CH_RAW_TTL_DAYS`) *and* a `MODIFY TTL` reconcile so an existing table tracks a changed constant. `eps_counters`/`source_hourly`/`threat_hourly` had **neither**: hardcoded 30/90/90-day TTLs and no reconcile. Raising `CH_RAW_TTL_DAYS` to 365 gave a raw store covering a year while `eps_counters` silently expired at 30 days — a rollup with a *shorter* horizon than the table it summarizes, though it is orders of magnitude smaller (SummingMergeTree over minute/hour buckets), so nothing justifies aging it out first. `_chRollupTtl()` now floors each at `max(historicalDefault, CH_RAW_TTL_DAYS)` with per-table env overrides, plus a `MODIFY TTL … materialize_ttl_after_modify = 0` reconcile for each. **Proven live**: a simulated legacy install pinned at 30/90/90 was reconciled to 365/365/365 by one `initSchema()` — the upgrade path `CREATE TABLE IF NOT EXISTS` cannot reach. Scoped honestly: the three readers currently have no callers, so the defect was latent — fixed because the first dashboard to read them would have shown a silently truncated history.
+
+**New `npm run verify:clickhouse`** (`tools/verify-clickhouse.ts`) drives the real client against a real engine — 21 checks covering schema idempotency, TTL derivation, timezone-exact round-trips, case-insensitive search, the `withTotal` contract, count/row agreement — and cleans up after itself. The repo's dormant `tests/clickhouse-live.test.ts` (19 checks, previously skipped for want of an engine) also passes. New **`docs/CLICKHOUSE.md`** documents the architecture, both findings with their measurements, and a 10-item prioritized performance roadmap.
+
+Gate invariants **#359** and **#360** extended; gate **2498/0**; tsc clean; smoke **13735/0**; live CH **21/21** + **19/19**.
+
+## [2.836.0] - 2026-08-07
+
+### Fixed — a numeric-unit assumption on a field that also arrives as a string
+
+`parseCheckPointInfinityJson` did `new Date(obj.time * 1000)`. Check Point's
+`time` is epoch seconds from Log Exporter and an **ISO string** from other
+Smart-1 / Infinity exports, and `"2026-03-15T12:34:56Z" * 1000` is `NaN` — so an
+ISO-configured deployment produced an Invalid Date and was stamped with **ingest
+time**. This is the same shape as the Cloudflare `EdgeStartTimestamp` defect
+fixed in the previous release.
+
+It now accepts the string form, and treats a 13-digit value as milliseconds
+rather than multiplying it into the year 58000.
+
+All 49 sites that commit to a numeric unit were probed with each of the three
+real-world forms — ISO, epoch seconds, epoch milliseconds. No others were wrong:
+the rest read values extracted by regex from text, which are numeric by
+construction.
+
+### Added — block 3n, a round-trip over every parser that carries a timestamp
+
+The corpus-based sweep can only check the lines it happens to contain. Block 3n
+synthesises a record for **every** parser whose `timestamp:` expression names a
+field — built from that parser's own gate keys so the record self-routes to it —
+stamps a known instant into the field, and requires the parse to return that
+instant.
+
+- **1,183** parsers self-route and are probed; all 1,183 now return the instant.
+- It derives the gate keys and timestamp fields from `server/logParsers.ts` **at test time**, not from a generated file, so a parser added tomorrow is probed automatically with no maintenance.
+
+### What proves what
+
+Stated because the revert check showed it, and the same thing happened last
+release: the post-parse clamp salvage rescues Check Point on its own, so
+reverting the parser fix does **not** fail block 3n.
+
+- The **choke point** (the clamp consulting the line) is what holds the end-to-end property.
+- The **source invariant** (759) is what holds the parser correct in its own right.
+
+Both are wanted. Conflating them would overstate what the behavioural test
+proves, so invariant 759 records the distinction in the file rather than leaving
+it implicit.
+
+### Note — a false alarm about the typecheck gate, and why nothing was changed
+
+Partway through this round `tsc --noEmit` began exiting 2 with three errors:
+`Cannot find type definition file for 'node'`, the same for `vite/client`, and a
+`baseUrl` deprecation warning naming TypeScript 7.0 — despite the repo pinning
+TypeScript 5.6.3.
+
+The cause was environmental, not a repo defect: this session's `node_modules` had
+been reduced to a single entry by a container rollback, so `npx` was fetching a
+**newer** TypeScript than the pinned one and no type packages were resolvable.
+Reinstalling dependencies restored `tsc` 5.6.3 and a clean exit 0.
+
+`tsconfig.json` was **not** modified. Silencing the deprecation or dropping the
+`types` entries would have papered over a missing install and broken real setups.
+The only file the reinstall changed is `package-lock.json`, whose `version` field
+had drifted to 2.760.0 and now matches the package; no dependency versions moved.
+
 ## [2.835.0] - 2026-08-06
 
 Documents the boundary between ExSIEM's two agent containment channels, and names the one real gap between them.
@@ -370,17 +470,6 @@ Measured effect on shipped content: **15 categories are matched by both an enabl
 Gate invariant **#536** extended; gate **2397/0**; tsc clean; smoke **13749/0**.
 
 ## [2.825.0] - 2026-08-06
-
-### Kill-chain logs weren't tenant-scoped, and the monthly threat chart doubled a month
-
-Two query-correctness fixes from a SQL audit.
-
-**`GET /api/offenses/:offenseId/kill-chain` — the mapped-logs join dropped the tenant predicate its sibling deliberately carries.** The handler's `relatedAlerts` branch re-asserts `alerts.tenantId = offense.tenantId` (defense-in-depth), but the `mappedLogs` branch joined `log_offense_mapping → security_logs` on `logId = id` **alone**. The authoritative `storage.getLogsByOffense` was hardened to join `security_logs` on **(id AND tenant = the offense's tenant)** precisely because a `log_offense_mapping` row can point at another tenant's log (a legacy/bad mapping), and its comment notes the join "neutralises any pre-existing bad mapping." The kill-chain query didn't, so such a row would surface a foreign tenant's log content — message, source IP, user, endpoint — in this tenant's kill-chain view and skew the per-phase/per-endpoint breakdown built from those rows. Now joined on id AND tenant, mirroring the sibling. (Scoped honestly: no current code path can *create* a cross-tenant mapping — the write paths are tenant-guarded — so this is latent/legacy-data defense-in-depth, not an actively reachable leak. It is fixed because the authoritative reader guards it and this one must not diverge.)
-
-**`GET /api/chart/cost-reduction` — the monthly threat chart collapsed same-named months across the year boundary.** It `GROUP BY date_trunc('month', timestamp)` (one bucket per year-month) but labelled each `to_char(…, 'Mon')` — month name only. A 12-month window spans ~13 calendar months, so the boundary month recurred and the chart rendered **two identically-labelled bars** (e.g. two "Aug") with different counts. The label — and the empty-state fallback — now carry the year (`'Mon YY'`). Verified live: labels come back `["Jul 26","Aug 26"]`, no duplicates.
-
-Gate invariants **#475** extended and **#710**; gate **2386/0**; tsc clean; smoke **13735/0**; kill-chain endpoint verified 200 with the tenant-scoped join.
-## [2.823.0] - 2026-08-06
 
 Triage of an external sweep of v2.821 (31 failures, 106 checks) and a code audit. Most reported failures were not defects; one was, and it was hiding in plain sight.
 

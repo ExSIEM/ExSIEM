@@ -28,6 +28,21 @@ const chLog = createChildLogger("clickhouse");
 // constant genuinely authoritative for the live table.
 export const CH_RAW_TTL_DAYS = parseInt(process.env.CH_RAW_TTL_DAYS ?? "90", 10);
 
+// Rollup horizons for the three aggregate tables (eps_counters / source_hourly /
+// threat_hourly). These were hardcoded 30/90/90-day TTLs while the RAW table's TTL
+// is operator-configurable via CH_RAW_TTL_DAYS — so raising the raw horizon (say to
+// 365) left the rollups silently expiring first, and a dashboard reading them would
+// show LESS history than the raw store can still serve. A rollup must never have a
+// shorter horizon than the table it summarizes: it is orders of magnitude smaller
+// (SummingMergeTree over minute/hour buckets), so there is no cost argument for
+// aging it out sooner. Floor each at its historical default and at the raw horizon,
+// with an explicit env override for operators who want them longer still.
+const _chRollupTtl = (envVar: string, historicalDefault: number): number => {
+  const raw = parseInt(process.env[envVar] ?? "", 10);
+  if (Number.isFinite(raw) && raw >= 1) return raw;
+  return Math.max(historicalDefault, CH_RAW_TTL_DAYS);
+};
+
 // CH_REPLICATED=on switches the security_logs engine to ReplicatedMergeTree —
 // the production HA posture: every part exists on >=2 replicas coordinated by
 // ClickHouse Keeper, a node death is a non-event, and replica-side block
@@ -69,6 +84,25 @@ function _chTtlClause(): string {
 }
 const _chStorageSetting = _CH_S3_TIER ? `, storage_policy = '${_CH_STORAGE_POLICY}'` : "";
 
+// CH_TTL_ONLY_DROP_PARTS=on makes TTL expiry DROP whole parts instead of
+// rewriting each part to strip expired rows. Dropping is close to free — an
+// unlink — while the rewrite reads and re-writes every surviving row in the
+// part, which at SIEM volume is a continuous background tax on the same disks
+// ingest is using.
+//
+// OFF BY DEFAULT, and that is a compliance decision rather than a performance
+// one. With drop-only, a row is deleted when its WHOLE PART has expired, not
+// when the row itself crosses CH_RAW_TTL_DAYS — so data can outlive the stated
+// horizon by up to the age span of its part. This product states a retention
+// horizon to operators and deletes on it; quietly extending that to "somewhere
+// between 90 days and whenever the part ages out" would make the retention
+// claim untrue, which is the failure mode this codebase most consistently
+// removes. Operators who care more about merge cost than exact-day deletion can
+// turn it on deliberately, knowing the trade.
+const _chTtlDropParts = /^(1|on|true)$/i.test(process.env.CH_TTL_ONLY_DROP_PARTS ?? "")
+  ? ", ttl_only_drop_parts = 1"
+  : "";
+
 // CH_PIVOT_PROJECTIONS=off disables the alternate-sort-order projections
 // (below). Default ON: entity pivots ("everything from IP X / user Y over 90
 // days") are the second-most-common SOC query shape after time ranges, and
@@ -86,6 +120,72 @@ const _PROJECTION_COLS =
   "id, tenant_id, timestamp, source, level, category, message, source_ip, dest_ip, " +
   "port, protocol, action, user, hostname, application, parser_used, " +
   "ai_threat_score, ai_category, ai_mitre_technique, ai_confidence, ai_action";
+
+/**
+ * Build the case-insensitive substring predicate for `message`, and the LIKE
+ * pattern that goes with it.
+ *
+ * WHY LIKE AND NOT position(). The predicate this replaces was
+ * `positionCaseInsensitive(message, needle) > 0`. It is correct, and it can use
+ * NO index whatsoever: ClickHouse's index analysis cannot serve a general
+ * substring function, so every `contains` search — the single most common thing
+ * an analyst types into a SIEM — read every message byte in the time range.
+ * Meanwhile the table carried `INDEX idx_message message TYPE tokenbf_v1`,
+ * which only `hasToken`/`LIKE` can use, so it cost write amplification on every
+ * insert and was never once consulted. (The comment above the old predicate
+ * explains that `hasToken` was correctly REMOVED for dropping sub-word matches —
+ * the index only `hasToken` could use was left behind.)
+ *
+ * `lowerUTF8(message) LIKE '%needle%'` is the same set of rows and IS
+ * index-eligible: an ngrambf_v1 index declared on the identical expression
+ * `lowerUTF8(message)` lets ClickHouse skip whole granules that cannot contain
+ * the needle's ngrams.
+ *
+ * ESCAPING IS NOT OPTIONAL. In LIKE, `%` and `_` are wildcards and `\` escapes.
+ * An analyst searching for `100%`, `user_name` or a Windows path would silently
+ * get wildcard behaviour — `user_name` would match `username`, and `%` alone
+ * would match every row in the tenant. Escaping is applied to the needle before
+ * it is wrapped, and is unit-tested, because a wrong result here is invisible:
+ * it looks like a successful search that simply found different things.
+ *
+ * FOLDING DIFFERS, AND THAT IS AN IMPROVEMENT. `positionCaseInsensitive` folds
+ * ASCII only; `lowerUTF8` folds full Unicode. So a search for `ÄPFEL` now
+ * matches `äpfel`, which it previously did not. That moves this tier TOWARD the
+ * hot tier, where Postgres `ILIKE` is locale-aware — the tiers disagreeing on
+ * case was already a known bug class here (see the comment at the old predicate
+ * about case-sensitivity silently dropping ClickHouse-tier rows).
+ */
+export function escapeLikeNeedle(needle: string): string {
+  // Backslash first, or the escapes we add below get escaped again.
+  return needle.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
+}
+
+/** The SQL fragment and bound parameter for a case-insensitive `contains`. */
+export function messageContainsPredicate(needle: string): { sql: string; param: string } {
+  return {
+    sql: "lowerUTF8(message) LIKE {search:String}",
+    param: `%${escapeLikeNeedle(needle.toLowerCase())}%`,
+  };
+}
+
+/** The five columns the classifier writes back after the row is already in CH. */
+export interface AIEnrichment {
+  ai_threat_score: number;
+  ai_category: string;
+  ai_mitre_technique: string;
+  ai_confidence: number;
+  ai_action: string;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Enrichment coalescing. The window is the trade: longer means fewer full-table
+// mutations but a longer lag before an analyst sees the AI verdict on a row.
+// 5s keeps the verdict effectively live while cutting mutations by ~3 orders of
+// magnitude at SOC volume.
+const CH_ENRICH_INTERVAL_MS = Math.max(250, parseInt(process.env.CH_ENRICH_INTERVAL_MS ?? "5000", 10) || 5000);
+const CH_ENRICH_BATCH = Math.max(1, parseInt(process.env.CH_ENRICH_BATCH ?? "500", 10) || 500);
+const CH_ENRICH_MAX_PENDING = Math.max(CH_ENRICH_BATCH, parseInt(process.env.CH_ENRICH_MAX_PENDING ?? "20000", 10) || 20000);
 
 export interface CHSecurityLog {
   id?: string;
@@ -124,6 +224,13 @@ export interface CHQueryOptions {
   offset?: number;
   orderBy?: "timestamp" | "ai_threat_score";
   orderDir?: "ASC" | "DESC";
+  // Compute the exact `total` alongside the rows. Default true (back-compat).
+  // Set FALSE when the caller will discard it: the count is an UNBOUNDED scan of
+  // the whole filtered range — with a `search` term it reads the entire message
+  // column over that range — while the rows query stops early at LIMIT using the
+  // (tenant_id, timestamp) primary key. It is by far the most expensive half of
+  // this call, so paying for it and throwing the answer away is pure waste.
+  withTotal?: boolean;
 }
 
 export interface CHCountOptions {
@@ -149,9 +256,71 @@ export interface CHSourceBreakdown {
   errorCount: number;
 }
 
+/**
+ * Per-READ guards. These bound what a single query may cost the CLUSTER; the
+ * client's `request_timeout` bounds only what it costs THIS process, and the
+ * difference is the whole point.
+ *
+ * WHAT WENT WRONG WITHOUT THESE. `request_timeout: 30_000` aborts the HTTP
+ * request on the Node side. ClickHouse does NOT stop executing when an HTTP
+ * client walks away — it finishes the query and only then discovers nobody is
+ * listening. So an analyst running a broad substring search over the full
+ * retention horizon saw a timeout, retried, and retried again, and each attempt
+ * left a full scan still grinding on the server. A handful of analysts doing
+ * that at once is an unbounded pile of concurrent scans on the tier that holds
+ * every log the company has: the SIEM stops answering during exactly the
+ * incident it exists for.
+ *
+ * Each setting, and why this value:
+ *   max_execution_time                 the server-side stop. Matched to the
+ *                                      client timeout so a slow query fails
+ *                                      once, deterministically, on both sides
+ *                                      rather than being killed mid-flight by
+ *                                      one and not the other.
+ *   cancel_http_readonly_queries_on_client_close
+ *                                      when the analyst closes the tab or the
+ *                                      client aborts, stop the work. This is
+ *                                      the setting that actually reclaims the
+ *                                      CPU a retry storm would otherwise pin.
+ *   max_memory_usage                   one query may not OOM the node. A SIEM
+ *                                      GROUP BY over a high-cardinality column
+ *                                      (source_ip, user) across 90 days is the
+ *                                      realistic way to hit this.
+ *   max_bytes_before_external_group_by spill that aggregation to disk instead
+ *                                      of failing it. Half of max_memory_usage
+ *                                      is the documented ratio: the merge phase
+ *                                      needs headroom above the spill point.
+ *
+ * Applied to READS only. DDL, TTL reconciles, MATERIALIZE PROJECTION and
+ * OPTIMIZE legitimately run for minutes and go through `command()`, which this
+ * deliberately does not touch — a 30-second cap there would make maintenance
+ * fail in a way that looks like corruption.
+ */
+const CH_READ_TIMEOUT_SECS = Math.max(1, parseInt(process.env.CH_MAX_EXECUTION_SECS ?? "30", 10) || 30);
+const CH_MAX_QUERY_MEMORY = process.env.CH_MAX_QUERY_MEMORY_BYTES ?? "4000000000";
+const CH_READ_SETTINGS: Record<string, string | number> = {
+  max_execution_time: CH_READ_TIMEOUT_SECS,
+  cancel_http_readonly_queries_on_client_close: 1,
+  max_memory_usage: CH_MAX_QUERY_MEMORY,
+  max_bytes_before_external_group_by: String(Math.floor(Number(CH_MAX_QUERY_MEMORY) / 2)),
+};
+
 class ClickHouseService {
   private client: ClickHouseClient | null = null;
   private enabled = false;
+
+  /**
+   * Every read goes through here so the guards above cannot be forgotten at a
+   * call site. A future `this.client.query(...)` added directly would silently
+   * be unguarded, which is why tests/clickhouse-guardrails.test.ts asserts that
+   * no such call exists outside this wrapper.
+   */
+  private read(args: Parameters<ClickHouseClient["query"]>[0]) {
+    return this.client!.query({
+      ...args,
+      clickhouse_settings: { ...CH_READ_SETTINGS, ...(args.clickhouse_settings ?? {}) } as any,
+    });
+  }
 
   constructor() {
     const url = process.env.CLICKHOUSE_URL;
@@ -176,6 +345,13 @@ class ClickHouseService {
           // while guaranteeing the awaited insert only resolves once persisted.
           async_insert: 1,
           wait_for_async_insert: 1,
+          // Without this, async inserts are NOT deduplicated: a retry after a
+          // timeout or a dropped connection re-presents the same block and
+          // ClickHouse happily stores it twice. Plain MergeTree has no key to
+          // collapse on, so the duplicate is permanent and silently inflates
+          // every count an analyst sees. (ReplicatedMergeTree dedups blocks on
+          // its own; this makes the single-node posture match.)
+          async_insert_deduplicate: 1,
           async_insert_max_data_size: "10000000",
           async_insert_busy_timeout_ms: 200,
           // insertLogs sends timestamps as ISO-8601 with a trailing Z
@@ -292,8 +468,9 @@ class ClickHouseService {
       // "Failed password" in hot/cold results yet silently dropped every
       // ClickHouse-tier occurrence, making older-than-fanout events vanish from
       // the merged output regardless of the case typed.
-      conditions.push("positionCaseInsensitive(message, {search:String}) > 0");
-      params.search = opts.search;
+      const mc = messageContainsPredicate(opts.search);
+      conditions.push(mc.sql);
+      params.search = mc.param;
     }
 
     const where = conditions.join(" AND ");
@@ -303,8 +480,14 @@ class ClickHouseService {
     const orderBy = SAFE_COLS.has(opts.orderBy ?? "") ? opts.orderBy! : "timestamp";
     const orderDir = opts.orderDir === "ASC" ? "ASC" : "DESC";
 
+    // The count is opt-out (see CHQueryOptions.withTotal). When the caller has
+    // residual filters this client cannot express, it recomputes the total from
+    // the materialized rows anyway and discards `total` — so issuing the scan is
+    // work with no consumer. `total: -1` marks "not computed" so a future caller
+    // can't mistake a skipped count for a genuine zero.
+    const wantTotal = opts.withTotal !== false;
     const [rowsResult, countResult] = await Promise.all([
-      this.client.query({
+      this.read({
         // timestamp is returned as epoch milliseconds (toUnixTimestamp64Milli),
         // not as ClickHouse's default naive "YYYY-MM-DD hh:mm:ss.SSS" string:
         // that string carries no offset, so JS `new Date(...)` downstream parses
@@ -326,12 +509,17 @@ class ClickHouseService {
         query_params: { ...params, limit, offset },
         format: "JSONEachRow",
       }),
-      this.client.query({
-        query: `SELECT count() AS total FROM security_logs WHERE ${where}`,
-        query_params: params,
-        format: "JSONEachRow",
-      }),
-    ]);
+      // main's wantTotal gate (skip the count entirely when the caller discards
+      // it) AND the read guard wrapper: the cheapest count is the one never
+      // issued, and the ones still issued must not be able to outlive the
+      // client that asked for them.
+      wantTotal
+        ? this.read({
+            query: `SELECT count() AS total FROM security_logs WHERE ${where}`,
+            query_params: params,
+            format: "JSONEachRow",
+          })
+        : Promise.resolve(null),    ]);
 
     const rawRows = (await rowsResult.json<any>()) as any[];
     // Materialize the epoch-ms column back into an ISO-8601 UTC `timestamp` so
@@ -340,8 +528,11 @@ class ClickHouseService {
       const { timestamp_ms, ...rest } = r;
       return { ...rest, timestamp: new Date(Number(timestamp_ms)).toISOString() };
     });
-    const countRows = await countResult.json<{ total: string }>();
-    const total = parseInt((countRows as any)[0]?.total || "0");
+    let total = -1;
+    if (countResult) {
+      const countRows = await countResult.json<{ total: string }>();
+      total = parseInt((countRows as any)[0]?.total || "0");
+    }
 
     return { rows, total };
   }
@@ -354,7 +545,7 @@ class ClickHouseService {
     // interpreted in the SERVER's timezone on the way in and the NODE
     // process's timezone on the way out (`new Date("2026-07-22 04:00:00")`),
     // skewing the whole series unless every host ran UTC.
-    const result = await this.client.query({
+    const result = await this.read({
       query: `
         SELECT toUnixTimestamp(minute) AS minute_ts, level, sum(count) AS count
         FROM eps_counters
@@ -377,7 +568,7 @@ class ClickHouseService {
 
   async getSourceBreakdown(tenantId: string, since: Date): Promise<CHSourceBreakdown[]> {
     if (!this.client) throw new Error("ClickHouse not enabled");
-    const result = await this.client.query({
+    const result = await this.read({
       query: `
         SELECT
           source,
@@ -401,7 +592,7 @@ class ClickHouseService {
 
   async getEPS(tenantId: string): Promise<number> {
     if (!this.client) throw new Error("ClickHouse not enabled");
-    const result = await this.client.query({
+    const result = await this.read({
       query: `
         SELECT count() / 60 AS eps
         FROM security_logs
@@ -430,7 +621,7 @@ class ClickHouseService {
     if (opts.source)   { conditions.push("source = {source:String}"); params.source = opts.source; }
     if (opts.sourceIp) { conditions.push("source_ip = {sourceIp:String}"); params.sourceIp = opts.sourceIp; }
     if (opts.category) { conditions.push("category = {category:String}"); params.category = opts.category; }
-    if (opts.search)   { conditions.push("positionCaseInsensitive(message, {search:String}) > 0"); params.search = opts.search; }
+    if (opts.search)   { const mc = messageContainsPredicate(opts.search); conditions.push(mc.sql); params.search = mc.param; }
     return { where: conditions.join(" AND "), params };
   }
 
@@ -438,7 +629,7 @@ class ClickHouseService {
   async countTotal(opts: CHCountOptions): Promise<number> {
     if (!this.client) throw new Error("ClickHouse not enabled");
     const { where, params } = this.buildCountWhere(opts);
-    const r = await this.client.query({
+    const r = await this.read({
       query: `SELECT count() AS cnt FROM security_logs WHERE ${where}`,
       query_params: params, format: "JSONEachRow",
     });
@@ -452,7 +643,7 @@ class ClickHouseService {
     if (!/^[a-z_]+$/.test(opts.groupColumn)) throw new Error(`bad group column: ${opts.groupColumn}`);
     const { where, params } = this.buildCountWhere(opts);
     const lim = Math.min(Math.max(opts.limit ?? 1000, 1), 100_000);
-    const r = await this.client.query({
+    const r = await this.read({
       query: `SELECT ${opts.groupColumn} AS grp, count() AS cnt FROM security_logs WHERE ${where} GROUP BY grp ORDER BY cnt DESC LIMIT ${lim}`,
       query_params: params, format: "JSONEachRow",
     });
@@ -468,7 +659,7 @@ class ClickHouseService {
     // do NOT fire materialized views — so every row entered threat_hourly_mv with
     // ai_category='' and was filtered out, leaving the MV permanently empty and
     // this summary always []. Aggregating the base table sees the enriched values.
-    const result = await this.client.query({
+    const result = await this.read({
       query: `
         SELECT
           ai_category,
@@ -500,7 +691,6 @@ class ClickHouseService {
     ai_action: string;
   }, tenantId?: string): Promise<void> {
     if (!this.client || !ids.length) return;
-    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const validIds = ids.filter(id => UUID_RE.test(id));
     if (!validIds.length) return;
     // Scope the mutation to the tenant when known (defense-in-depth): a mutation
@@ -528,6 +718,124 @@ class ClickHouseService {
     });
   }
 
+  /**
+   * Queue an AI enrichment instead of mutating immediately.
+   *
+   * WHY THIS EXISTS. `updateAIEnrichment` is an `ALTER TABLE … UPDATE`, which in
+   * ClickHouse is a MUTATION, not an UPDATE: it rewrites every part that could
+   * contain a matching row. `id` is not in the sort key, so no part can be
+   * pruned — each call rewrites the WHOLE TABLE in the background, and mutations
+   * for one table execute serially through a queue.
+   *
+   * The classifier called it with a ONE-ELEMENT array per classified event
+   * (aiStreamClassifier, gated at threatScore >= 0.5). So every interesting
+   * event scheduled a full-table rewrite. That is survivable on a demo table and
+   * fatal at SIEM volume: the mutation queue grows without bound, merges starve
+   * behind it, disk I/O saturates, and ingest backs up — and the rate of
+   * "interesting" events peaks during an incident, which is exactly when the
+   * SIEM must not fall over.
+   *
+   * Coalescing turns N mutations into ONE per flush window. At 200 classified
+   * events/second that is 1000 full-table rewrites per 5s window before, and 1
+   * after. The mutation is still not free, which is why the window is
+   * configurable and the batch is capped.
+   *
+   * A LATENT RACE IS FIXED TOO. Keying pending work by id means a re-classified
+   * event (provisional then authoritative) collapses to its LAST value before
+   * being written. Previously those were two independent mutations whose
+   * completion order ClickHouse does not guarantee, so a stale provisional score
+   * could land after the authoritative correction and stick.
+   */
+  private pendingEnrichment = new Map<string, { tenantId?: string; e: AIEnrichment }>();
+  private enrichmentTimer: NodeJS.Timeout | null = null;
+
+  queueAIEnrichment(id: string, enrichment: AIEnrichment, tenantId?: string): void {
+    if (!this.client || !id) return;
+    // Bounded: a classifier storm must cost memory in a way that is capped and
+    // observable, never unbounded. Dropping the OLDEST keeps the freshest
+    // verdicts, which are the ones an analyst is about to look at.
+    if (this.pendingEnrichment.size >= CH_ENRICH_MAX_PENDING && !this.pendingEnrichment.has(id)) {
+      const oldest = this.pendingEnrichment.keys().next();
+      if (!oldest.done) this.pendingEnrichment.delete(oldest.value);
+      chLog.warn(`AI enrichment queue full (${CH_ENRICH_MAX_PENDING}) — dropped the oldest pending verdict`);
+    }
+    this.pendingEnrichment.set(id, { tenantId, e: enrichment });
+
+    if (this.pendingEnrichment.size >= CH_ENRICH_BATCH) { void this.flushEnrichment(); return; }
+    if (!this.enrichmentTimer) {
+      this.enrichmentTimer = setTimeout(() => { void this.flushEnrichment(); }, CH_ENRICH_INTERVAL_MS);
+      this.enrichmentTimer.unref?.();
+    }
+  }
+
+  /**
+   * Apply every queued enrichment in ONE mutation per tenant.
+   *
+   * Per-tenant because the WHERE carries `tenant_id`, which keeps the
+   * defense-in-depth scoping the single-row path had: a mutation must never be
+   * able to touch another tenant's row even if an id somehow collided.
+   *
+   * Each column is written with a multiIf over the batch's ids, falling back to
+   * the column's CURRENT value so a row that is in the id list but somehow not
+   * in this batch's map is left untouched rather than blanked.
+   */
+  async flushEnrichment(): Promise<number> {
+    if (this.enrichmentTimer) { clearTimeout(this.enrichmentTimer); this.enrichmentTimer = null; }
+    if (!this.client || this.pendingEnrichment.size === 0) return 0;
+
+    const batch = [...this.pendingEnrichment.entries()];
+    this.pendingEnrichment.clear();
+
+    const byTenant = new Map<string, Array<[string, { tenantId?: string; e: AIEnrichment }]>>();
+    for (const entry of batch) {
+      const key = entry[1].tenantId ?? "";
+      const list = byTenant.get(key) ?? [];
+      list.push(entry);
+      byTenant.set(key, list);
+    }
+
+    let applied = 0;
+    for (const [tenantId, entries] of byTenant) {
+      const valid = entries.filter(([id]) => UUID_RE.test(id));
+      if (!valid.length) continue;
+      const ids = valid.map(([id]) => id);
+      const params: Record<string, any> = { ids };
+      // multiIf(id = {i0:String}, {v0:…}, id = {i1:String}, {v1:…}, …, <column>)
+      const branch = (col: string, pick: (e: AIEnrichment) => string | number, type: string) => {
+        const parts: string[] = [];
+        valid.forEach(([id, { e }], i) => {
+          params[`i${i}`] = id;
+          params[`${col}${i}`] = pick(e);
+          parts.push(`id = {i${i}:String}, {${col}${i}:${type}}`);
+        });
+        return `multiIf(${parts.join(", ")}, ${col})`;
+      };
+      const setClause = [
+        `ai_threat_score    = ${branch("ai_threat_score", (e) => e.ai_threat_score, "Float32")}`,
+        `ai_category        = ${branch("ai_category", (e) => e.ai_category, "String")}`,
+        `ai_mitre_technique = ${branch("ai_mitre_technique", (e) => e.ai_mitre_technique, "String")}`,
+        `ai_confidence      = ${branch("ai_confidence", (e) => e.ai_confidence, "Float32")}`,
+        `ai_action          = ${branch("ai_action", (e) => e.ai_action, "String")}`,
+      ].join(",\n          ");
+
+      const tenantPredicate = tenantId ? " AND tenant_id = {tenantId:String}" : "";
+      if (tenantId) params.tenantId = tenantId;
+      try {
+        await this.client.command({
+          query: `ALTER TABLE security_logs UPDATE\n          ${setClause}\n        WHERE id IN {ids:Array(String)}${tenantPredicate}`,
+          query_params: params,
+        });
+        applied += ids.length;
+      } catch (err: any) {
+        chLog.error(`AI enrichment batch failed for ${ids.length} rows: ${err?.message ?? String(err)}`);
+      }
+    }
+    return applied;
+  }
+
+  /** Pending-queue depth, for the health endpoint. */
+  enrichmentQueueDepth(): number { return this.pendingEnrichment.size; }
+
   // ── Historical reparse support ─────────────────────────────────────────────
   // Read a bounded batch of rows (id + raw text + current extracted fields) for
   // reparsing. tenant-scoped; time-bounded via best_effort (see queryLogs).
@@ -543,7 +851,7 @@ class ClickHouseService {
     const params: Record<string, any> = { tenantId: opts.tenantId, lim: Math.max(1, Math.min(opts.limit, 100_000)) };
     if (opts.since) { conds.push("timestamp >= parseDateTime64BestEffort({since:String}, 3)"); params.since = opts.since.toISOString(); }
     if (opts.until) { conds.push("timestamp <= parseDateTime64BestEffort({until:String}, 3)"); params.until = opts.until.toISOString(); }
-    const r = await this.client.query({
+    const r = await this.read({
       query: `SELECT id, source, message, raw_line, source_ip, dest_ip, port, protocol, action, user, category, parser_used
               FROM security_logs WHERE ${conds.join(" AND ")} ORDER BY timestamp DESC LIMIT {lim:UInt32}`,
       query_params: params, format: "JSONEachRow",
@@ -587,7 +895,7 @@ class ClickHouseService {
   async getStorageTierBreakdown(): Promise<Array<{ disk: string; bytes: number; parts: number; rows: number }>> {
     if (!this.client) return [];
     try {
-      const r = await this.client.query({
+      const r = await this.read({
         query: `SELECT disk_name AS disk, sum(bytes_on_disk) AS bytes, count() AS parts, sum(rows) AS rows
                 FROM system.parts WHERE table = 'security_logs' AND active
                 GROUP BY disk_name ORDER BY bytes DESC`,
@@ -610,7 +918,7 @@ class ClickHouseService {
     const cutoffPart = cutoffYYYYMM.getUTCFullYear() * 100 + (cutoffYYYYMM.getUTCMonth() + 1);
     // Partitions are toYYYYMM(timestamp); find active parts still on the hot
     // (default) disk whose partition is older than the cutoff month.
-    const r = await this.client.query({
+    const r = await this.read({
       query: `SELECT DISTINCT partition FROM system.parts
               WHERE table = 'security_logs' AND active AND disk_name = 'default'
                 AND toInt32(partition) < {cutoff:Int32}`,
@@ -654,7 +962,7 @@ class ClickHouseService {
   async ping(): Promise<boolean> {
     if (!this.client) return false;
     try {
-      const result = await this.client.query({ query: "SELECT 1", format: "JSONEachRow" });
+      const result = await this.read({ query: "SELECT 1", format: "JSONEachRow" });
       await result.json();
       return true;
     } catch {
@@ -692,13 +1000,20 @@ class ClickHouseService {
             ai_confidence     Float32 DEFAULT 0,
             ai_action         LowCardinality(String) DEFAULT '',
             INDEX idx_source source TYPE bloom_filter(0.01) GRANULARITY 1,
-            INDEX idx_message message TYPE tokenbf_v1(32768, 3, 0) GRANULARITY 1,
+            -- ngrambf_v1 on the SAME expression the search predicate uses
+            -- (lowerUTF8(message)), or the planner cannot match them and the
+            -- index is dead weight. n=3 so short but high-signal needles
+            -- ("ssh", "ftp", "dns", "404") are still index-eligible; a needle
+            -- shorter than n falls back to a scan, which is correct, just not
+            -- accelerated. This REPLACES a tokenbf_v1 that no predicate in this
+            -- codebase could ever use.
+            INDEX idx_message_lower lowerUTF8(message) TYPE ngrambf_v1(3, 32768, 3, 0) GRANULARITY 1,
             INDEX idx_source_ip source_ip TYPE bloom_filter(0.01) GRANULARITY 1
           ) ENGINE = ${_CH_ENGINE}
           PARTITION BY toYYYYMM(timestamp)
           ORDER BY (tenant_id, timestamp, source)
           ${_chTtlClause()}
-          SETTINGS index_granularity = 8192${_chStorageSetting}
+          SETTINGS index_granularity = 8192${_chTtlDropParts}${_chStorageSetting}
         `,
       });
 
@@ -723,6 +1038,25 @@ class ClickHouseService {
         } catch (projErr) {
           chLog.warn(`pivot projections skipped: ${(projErr as any)?.message ?? String(projErr)}`);
         }
+      }
+
+      // Reconcile the message search index on an ALREADY-existing table. The
+      // old tokenbf_v1 could not serve this codebase's only message predicate,
+      // so it was pure write amplification; the ngrambf_v1 is declared on the
+      // exact expression the predicate uses. DROP is safe and instant (index
+      // metadata + per-part files); ADD applies to NEW parts immediately, while
+      // existing parts gain it on their next merge unless an operator runs
+      //   ALTER TABLE security_logs MATERIALIZE INDEX idx_message_lower
+      // which is an expensive full rewrite and therefore deliberately NOT done
+      // here. Until then searches over old parts are correct but unaccelerated.
+      // Best-effort like the other reconciles: never block init.
+      try {
+        await this.client.command({ query: `ALTER TABLE security_logs DROP INDEX IF EXISTS idx_message` });
+        await this.client.command({
+          query: `ALTER TABLE security_logs ADD INDEX IF NOT EXISTS idx_message_lower lowerUTF8(message) TYPE ngrambf_v1(3, 32768, 3, 0) GRANULARITY 1`,
+        });
+      } catch (idxErr) {
+        chLog.warn(`security_logs message index reconcile skipped: ${(idxErr as any)?.message ?? String(idxErr)}`);
       }
 
       // Reconcile an ALREADY-existing table's TTL to CH_RAW_TTL_DAYS. CREATE TABLE
@@ -775,7 +1109,7 @@ class ClickHouseService {
             count      UInt64
           ) ENGINE = SummingMergeTree(count)
           ORDER BY (tenant_id, minute, level)
-          TTL minute + INTERVAL 30 DAY
+          TTL minute + INTERVAL ${_chRollupTtl("CH_EPS_TTL_DAYS", 30)} DAY
         `,
       });
 
@@ -804,7 +1138,7 @@ class ClickHouseService {
             error_count UInt64
           ) ENGINE = SummingMergeTree((count, error_count))
           ORDER BY (tenant_id, hour, source)
-          TTL hour + INTERVAL 90 DAY
+          TTL hour + INTERVAL ${_chRollupTtl("CH_SOURCE_HOURLY_TTL_DAYS", 90)} DAY
         `,
       });
 
@@ -835,7 +1169,7 @@ class ClickHouseService {
             total_score     Float64
           ) ENGINE = SummingMergeTree((count, total_score))
           ORDER BY (tenant_id, hour, ai_category, mitre_technique)
-          TTL hour + INTERVAL 90 DAY
+          TTL hour + INTERVAL ${_chRollupTtl("CH_THREAT_HOURLY_TTL_DAYS", 90)} DAY
         `,
       });
 
@@ -855,6 +1189,27 @@ class ClickHouseService {
           GROUP BY tenant_id, hour, ai_category, mitre_technique
         `,
       });
+
+      // Reconcile the ROLLUP TTLs on an already-existing table, exactly as the
+      // security_logs reconcile above does. CREATE TABLE IF NOT EXISTS is a no-op
+      // once the table exists, so without this a changed CH_RAW_TTL_DAYS (or a
+      // CH_*_TTL_DAYS override) only ever applied to a fresh install — every
+      // upgraded deployment kept the original 30/90/90-day horizons forever while
+      // the code believed otherwise. Metadata-only + materialize_ttl_after_modify=0,
+      // best-effort: a failure here must never block init.
+      for (const [table, col, days] of [
+        ["eps_counters",  "minute", _chRollupTtl("CH_EPS_TTL_DAYS", 30)],
+        ["source_hourly", "hour",   _chRollupTtl("CH_SOURCE_HOURLY_TTL_DAYS", 90)],
+        ["threat_hourly", "hour",   _chRollupTtl("CH_THREAT_HOURLY_TTL_DAYS", 90)],
+      ] as Array<[string, string, number]>) {
+        try {
+          await this.client.command({
+            query: `ALTER TABLE ${table} MODIFY TTL ${col} + INTERVAL ${days} DAY SETTINGS materialize_ttl_after_modify = 0`,
+          });
+        } catch (rollupTtlErr) {
+          chLog.warn(`${table} MODIFY TTL reconcile skipped: ${(rollupTtlErr as any)?.message ?? String(rollupTtlErr)}`);
+        }
+      }
 
       chLog.info("ClickHouse schema initialized");
     } catch (err: any) {

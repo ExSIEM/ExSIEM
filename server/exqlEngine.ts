@@ -4135,6 +4135,14 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 // flips this: without the flip CH hands back its N newest rows and the
                 // merge below can only choose the newest — `tail` returning `head`.
                 orderDir: (tierFetchOldestFirst && sortField === "timestamp") ? "ASC" : "DESC",
+                // Only pay for CH's exact count when we will actually USE it.
+                // With residual filters present the total below is recomputed as
+                // pgTotal + chFiltered.length and chTotal is discarded — but the
+                // count is an unbounded scan of the whole range (the entire message
+                // column when `search` is set), far costlier than the LIMITed rows
+                // fetch, so issuing it was a full scan whose answer was thrown away
+                // on exactly the common SOC shapes (`action:denied last 60d`).
+                withTotal: tierResidualFilters.length === 0,
               }),
             ]);
 
@@ -4195,7 +4203,11 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // Mirror the cold branch: when residuals exist, use pgTotal + the
             // residual-filtered CH contribution (chFresh already excludes PG ids, so
             // no double count). With no residuals, chTotal is exact — keep max().
-            totalCount = tierResidualFilters.length > 0
+            // chTotal is -1 when the count was skipped (withTotal:false above) —
+            // which is exactly the residual-filter branch that doesn't read it.
+            // Guard the max() anyway so the two conditions can never drift apart
+            // and let a "not computed" sentinel surface as a total.
+            totalCount = tierResidualFilters.length > 0 || chTotal < 0
               ? pgTotal + chFiltered.length
               : Math.max(pgTotal, chTotal);
             fanoutMeta = { enabled: true, pgRows: pgRowCount, chRows: chFiltered.length };

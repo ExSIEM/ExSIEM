@@ -46767,7 +46767,25 @@ function parseCheckPointInfinityJson(obj: any): NormalizedLog | null {
   const blade = obj.blade ?? obj.Blade ?? "";
   const lvl = /Drop|Reject|Block/i.test(action) ? "warn" : "info";
   return {
-    timestamp: obj.time ? new Date(obj.time * 1000) : new Date(),
+    // `time` arrives in more than one shape depending on the export: Log
+    // Exporter emits epoch seconds, other Smart-1 / Infinity exports emit an
+    // ISO string. `"2026-03-15T12:34:56Z" * 1000` is NaN, so an ISO-configured
+    // deployment produced an Invalid Date and was stamped with INGEST time —
+    // the same numeric-unit assumption that lost every RFC3339 Cloudflare
+    // record. Accept the string form, and treat a 13-digit value as
+    // milliseconds rather than multiplying it into the year 58000.
+    timestamp: (() => {
+      const t = obj.time;
+      if (t == null || t === "") return new Date();
+      if (typeof t === "string" && !/^\d+(?:\.\d+)?$/.test(t)) {
+        const d = new Date(t);
+        if (!isNaN(d.getTime())) return d;
+        return new Date();
+      }
+      const n = Number(t);
+      if (!isFinite(n)) return new Date();
+      return new Date(n > 1e11 ? n : n * 1000);
+    })(),
     source: "checkpoint-infinity",
     level: lvl,
     category: "network",

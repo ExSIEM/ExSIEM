@@ -69,9 +69,15 @@ interface PriorityLane {
   flushIntervalMs: number;
   timer: NodeJS.Timeout | null;
   lastFlushedAt: number;
+  /** A flush for this lane is running. See the guard in flush(). */
+  flushing: boolean;
+  /** Ticks skipped because a flush was still running — a live backpressure signal. */
+  skippedTicks: number;
 }
 
 interface BatchWriterStats {
+  /** Flush ticks skipped because that lane's previous flush was still running. */
+  flushSkippedTicks?: number;
   totalEnqueued: number;
   totalWritten: number;
   totalDropped: number;
@@ -90,6 +96,47 @@ interface BatchWriterStats {
   spoolEnabled: boolean;
 }
 
+/**
+ * One entry -> one ClickHouse row.
+ *
+ * Extracted so the SPOOL REPLAY path writes the identical shape. It previously
+ * did not write to ClickHouse at all: index.ts replayed durably-spooled events
+ * through `storage.createSecurityLogBatch` (Postgres only), while the normal
+ * flush below dual-writes. Every event that passed through the spool — i.e.
+ * every event in flight during a crash, a restart, or a backpressure episode —
+ * was therefore permanently absent from ClickHouse, which is the raw store of
+ * record. Postgres keeps metadata and ages out fast, so those events vanished
+ * for good, and the code above the replay call described it as "Zero-drop".
+ *
+ * Anything added here reaches both paths by construction, which is the point.
+ */
+export function toClickHouseRow(log: any) {
+  return {
+            // Carry the entry's id into ClickHouse so post-hoc AI enrichment can
+            // target this exact row (enqueue() assigns a UUID id to every entry).
+            id:          (log as any).id,
+            tenant_id:   (log as any).tenantId ?? "",
+            timestamp:   log.timestamp ?? new Date(),
+            source:      log.source ?? "unknown",
+            level:       log.level ?? "info",
+            category:    log.category ?? "general",
+            message:     log.message ?? "",
+            source_ip:   (log as any).sourceIp ?? "",
+            dest_ip:     (log as any).destinationIp ?? "",
+            // Carry parsed port/protocol into ClickHouse. Once the CH insert
+            // succeeds the PG rawPayload is nulled (CH becomes the store of
+            // record), so omitting these here permanently lost the parsed network
+            // fields — queries served from the CH tier returned port=0/protocol=''.
+            port:        (log as any).port ?? 0,
+            protocol:    (log as any).protocol ?? "",
+            user:        (log as any).user ?? "",
+            action:      (log as any).action ?? "",
+            hostname:    log.source ?? "",
+            raw_line:    JSON.stringify((log as any).rawPayload ?? {}),
+            parser_used: (log as any).rawPayload?.parserUsed ?? "raw",
+          };
+}
+
 class BatchLogWriter {
   private static instance: BatchLogWriter;
 
@@ -97,10 +144,10 @@ class BatchLogWriter {
   // intervals (accumulate 50k-200k row batches for maximum COPY throughput).
   // GLOBAL_QUEUE_MAX gates total in-memory usage across all lanes.
   private lanes: Record<LogPriority, PriorityLane> = {
-    critical: { buffer: [], maxSize: FAST_LANE ? 200_000 : 50_000,  flushIntervalMs: FAST_LANE ? 100  : 10,  timer: null, lastFlushedAt: 0 },
-    high:     { buffer: [], maxSize: FAST_LANE ? 400_000 : 100_000, flushIntervalMs: FAST_LANE ? 200  : 25,  timer: null, lastFlushedAt: 0 },
-    medium:   { buffer: [], maxSize: FAST_LANE ? 800_000 : 250_000, flushIntervalMs: FAST_LANE ? 500  : 50,  timer: null, lastFlushedAt: 0 },
-    low:      { buffer: [], maxSize: FAST_LANE ? 800_000 : 500_000, flushIntervalMs: FAST_LANE ? 1000 : 100, timer: null, lastFlushedAt: 0 },
+    critical: { buffer: [], maxSize: FAST_LANE ? 200_000 : 50_000,  flushIntervalMs: FAST_LANE ? 100  : 10,  timer: null, lastFlushedAt: 0, flushing: false, skippedTicks: 0 },
+    high:     { buffer: [], maxSize: FAST_LANE ? 400_000 : 100_000, flushIntervalMs: FAST_LANE ? 200  : 25,  timer: null, lastFlushedAt: 0, flushing: false, skippedTicks: 0 },
+    medium:   { buffer: [], maxSize: FAST_LANE ? 800_000 : 250_000, flushIntervalMs: FAST_LANE ? 500  : 50,  timer: null, lastFlushedAt: 0, flushing: false, skippedTicks: 0 },
+    low:      { buffer: [], maxSize: FAST_LANE ? 800_000 : 500_000, flushIntervalMs: FAST_LANE ? 1000 : 100, timer: null, lastFlushedAt: 0, flushing: false, skippedTicks: 0 },
   };
 
   private stats: BatchWriterStats = {
@@ -365,6 +412,33 @@ class BatchLogWriter {
     const lane = this.lanes[priority];
     if (lane.buffer.length === 0) return;
 
+    // ONE flush per lane at a time.
+    //
+    // The lane timers fire on a fixed interval — 10ms for `critical` — and
+    // flush() awaits BOTH the ClickHouse insert and the Postgres write. Any
+    // latency above the interval (a merge storm, a slow disk, a failover, an
+    // ordinary p99) means the next tick starts a second flush while the first
+    // is still in its awaits, then a third, and so on without bound. Each
+    // in-flight flush holds a batch and a connection, so the response to the
+    // database being slow was to point MORE concurrency at it — the classic
+    // feedback loop, and it tightens exactly during the incident traffic this
+    // system exists to record.
+    //
+    // Skipping is safe and lossless: the buffer is not drained here, so the
+    // rows simply stay queued for the next tick, and the enqueue path's own
+    // caps and spool still bound growth. This mirrors `replayInFlight` below —
+    // the same hazard, already solved once in this file for the spool.
+    if (lane.flushing) { lane.skippedTicks++; return; }
+    lane.flushing = true;
+    try {
+      await this.flushInner(priority, force, lane);
+    } finally {
+      lane.flushing = false;
+    }
+  }
+
+  private async flushInner(priority: LogPriority, force: boolean, lane: PriorityLane): Promise<void> {
+
     // Adaptive batching: for medium/low lanes, defer flush if batch is too small
     // and we haven't waited too long. Critical/high lanes always flush immediately
     // (time-sensitive detection). This keeps batch sizes large for COPY efficiency.
@@ -406,30 +480,7 @@ class BatchLogWriter {
 
       if (clickhouse.isEnabled && freshEntries.length > 0) {
         try {
-          await clickhouse.insertLogs(freshEntries.map(log => ({
-            // Carry the entry's id into ClickHouse so post-hoc AI enrichment can
-            // target this exact row (enqueue() assigns a UUID id to every entry).
-            id:          (log as any).id,
-            tenant_id:   (log as any).tenantId ?? "",
-            timestamp:   log.timestamp ?? new Date(),
-            source:      log.source ?? "unknown",
-            level:       log.level ?? "info",
-            category:    log.category ?? "general",
-            message:     log.message ?? "",
-            source_ip:   (log as any).sourceIp ?? "",
-            dest_ip:     (log as any).destinationIp ?? "",
-            // Carry parsed port/protocol into ClickHouse. Once the CH insert
-            // succeeds the PG rawPayload is nulled (CH becomes the store of
-            // record), so omitting these here permanently lost the parsed network
-            // fields — queries served from the CH tier returned port=0/protocol=''.
-            port:        (log as any).port ?? 0,
-            protocol:    (log as any).protocol ?? "",
-            user:        (log as any).user ?? "",
-            action:      (log as any).action ?? "",
-            hostname:    log.source ?? "",
-            raw_line:    JSON.stringify((log as any).rawPayload ?? {}),
-            parser_used: (log as any).rawPayload?.parserUsed ?? "raw",
-          })));
+await clickhouse.insertLogs(freshEntries.map(log => toClickHouseRow(log)));
           chWritten = true;
         } catch (chErr: any) {
           writerLog.warn(`[BatchWriter] ClickHouse write failed (${priority}), falling back to PG primary: ${chErr?.message}`);
@@ -684,6 +735,12 @@ class BatchLogWriter {
   getStats(): BatchWriterStats {
     // Refresh live spool depth (cheap — cached in the spool, no fs touch).
     this.stats.spoolBytes = this.spool ? this.spool.sizeBytes() : 0;
+    // Skipped flush ticks are the earliest honest signal that the write path is
+    // slower than its own cadence. Surfaced rather than kept internal: a lane
+    // silently skipping ticks looks identical to a healthy idle lane from the
+    // outside, and the difference is whether the database is keeping up.
+    this.stats.flushSkippedTicks =
+      (Object.values(this.lanes) as PriorityLane[]).reduce((n, l) => n + l.skippedTicks, 0);
     return { ...this.stats };
   }
 

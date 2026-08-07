@@ -291,6 +291,24 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // always NEGATIVE — so this is high-volume traffic, not an edge case.
   { id: "okta-behaviors-negative", bucket: "clean", why: "Ordinary Okta sign-in. The velocity and new-geo behaviours are evaluated and come back NEGATIVE, which is what they do all day.",
     line: `{"eventType":"user.session.start","outcome":{"result":"SUCCESS"},"actor":{"alternateId":"{user}@corp.com"},"client":{"ipAddress":"{ip}","geographicalContext":{"country":"United States"}},"debugContext":{"debugData":{"logOnlySecurityData":"{\\"risk\\":{\\"level\\":\\"LOW\\"},\\"behaviors\\":{\\"New Geo-Location\\":\\"NEGATIVE\\",\\"New Device\\":\\"NEGATIVE\\",\\"Velocity\\":\\"NEGATIVE\\"}}"}},"displayMessage":"User login to Okta"}` },
+  // The default Downloads folder appears in the path of an enormous share of
+  // endpoint telemetry, and `file.*download` read it as a download ACTION. These
+  // three keep that distinction pinned. They cannot move the single-event FP rate
+  // (the rules involved are per-user thresholds, which one event never fills) —
+  // they are here so the PATTERN is exercised and a future widening is caught.
+  { id: "sysmon-filecreate-downloads", bucket: "clean", why: "A user saving an installer to their Downloads folder — the single most ordinary endpoint event there is.",
+    line: `<13>Aug  3 12:00:00 {host} Sysmon: File created: TargetFilename: C:\\Users\\{user}\\Downloads\\setup-{i}.msi Image: C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe` },
+  // NOT a Defender detection. The first draft of this template had Defender
+  // quarantining Trojan:Win32/Emotet.A, and the FP gate flagged it at 100/100 —
+  // correctly. A line naming a real malware family SHOULD alert; the template was
+  // mislabelled, not the rules. What is under test here is the PATH, so the
+  // malware was removed and the scan-completed event kept.
+  { id: "defender-scan-downloads", bucket: "clean", why: "Defender finishing a scheduled scan that walked the Downloads folder and found nothing.",
+    line: `<13>Aug  3 12:00:00 {host} Microsoft-Windows-Windows Defender: EventID=1001 Microsoft Defender Antivirus scan has finished. Scan Type: Antimalware Scan Parameters: Quick Scan User: CORP\\{user} Scan Resources: C:\\Users\\{user}\\Downloads Threats Detected: 0 Duration: {i}s` },
+  { id: "auditd-path-downloads", bucket: "clean", why: "Linux auditd naming a file under ~/Downloads. Same collision, other operating system.",
+    line: `<86>Aug  3 12:00:00 lnx01 audispd: type=PATH msg=audit(1754220000.{i}:991): item=0 name="/home/{user}/Downloads/report.pdf" nametype=NORMAL` },
+  { id: "asa-svc-compression", bucket: "clean", why: "A staff member connecting to the VPN. Cisco logs whether the tunnel negotiated compression, and 'co(mpress)ion' contains the packer name MPRESS — so this raised 'Packing or Obfuscation Tool Detected' on every single VPN login.",
+    line: `<134>Aug  3 12:00:00 asa-fw01 %ASA-6-722022: Group <SSL-VPN-Users> User <{user}> IP <{ip}> TCP SVC connection established without compression` },
   { id: "order-velocity-check", bucket: "clean", why: "An e-commerce fraud check that passed. Shares the word 'velocity' with the travel rule and means something entirely different.",
     line: `<14>Aug  3 12:00:00 shop01 checkout: velocity check passed for order {i} user={user} country=US amount=42.10` },
   { id: "auditpol-get-readonly", bucket: "clean", why: "Compliance script READING the audit policy — the read-only verb an over-broad auditpol rule would flag as tampering.",

@@ -373,15 +373,19 @@ class AIStreamClassifier {
     // benign event. Deferring to the flush emit avoids the stale write entirely
     // (and adds no extra mutations).
     if (!opts?.provisional && clickhouse.isEnabled && result.threatScore >= 0.5) {
-      clickhouse.updateAIEnrichment([result.logId], {
+      // QUEUED, not applied immediately. Each ALTER…UPDATE is a ClickHouse
+      // mutation that rewrites every part (id is not in the sort key), and this
+      // fired once per classified event — so the rate of full-table rewrites
+      // tracked the rate of interesting events, peaking during an incident.
+      // The client coalesces these into one mutation per window; see
+      // queueAIEnrichment. Synchronous and non-throwing, so no catch is needed.
+      clickhouse.queueAIEnrichment(result.logId, {
         ai_threat_score:    result.threatScore,
         ai_category:        result.category,
         ai_mitre_technique: result.mitreTechnique,
         ai_confidence:      result.confidence,
         ai_action:          result.recommendedAction,
-      }, result.tenantId).catch(err =>
-        aiLog.error(`ClickHouse AI enrichment write failed: ${err?.message ?? String(err)}`, { stack: err?.stack })
-      );
+      }, result.tenantId);
     }
   }
 
