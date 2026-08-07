@@ -27273,10 +27273,18 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
   },
   {
     name: "Windows Registry Run Key Persistence",
-    description: "Detects modifications to Windows Run/RunOnce registry keys for persistence.",
+    description:
+      "Detects MODIFICATIONS to Windows Run/RunOnce registry keys for persistence. Reading those keys is excluded: enumerating autoruns is what inventory tooling, support scripts and every EDR baseline scan do continuously, and the description always said 'modifications' while the condition matched any mention of the key. That gap was invisible until Carbon Black's `ioc_hit` field started reaching the message and a benign `reg query ...\\CurrentVersion\\Run` began matching — making a field visible turns a latent over-broad rule into a live false positive.",
     ruleType: "pattern_match",
     conditions: [
       { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4657\\b|CurrentVersion\\\\Run|TargetObject.*Run|SOFTWARE.*Windows.*CurrentVersion.*Run|HKLM.*CurrentVersion.*Run|Sysmon.*Run.*registry)" },
+      // Narrowing only — none of these verbs write anything. Deliberately
+      // limited to REGISTRY reads: `Get-ChildItem` was in an earlier draft and
+      // removed, because it lists filesystem paths far more often than registry
+      // ones, so a single command line doing both recon and persistence would
+      // have been excluded — trading a false positive for a false negative on
+      // the more dangerous half.
+      { field: "message", operator: "not_regex", value: "(?i)\\b(?:reg(?:\\.exe)?\\s+(?:query|export)|get-itemproperty)\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

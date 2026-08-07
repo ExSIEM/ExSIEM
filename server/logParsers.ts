@@ -4457,12 +4457,34 @@ function parseCarbonBlack(obj: any): NormalizedLog | null {
     // its parent were present in the record but absent from the searchable text,
     // and process_username never reached `user` at all.
     category: "edr",
-    message: obj.reason || obj.alert_type
-      || [obj.type || "", obj.process_name || obj.process_path || "",
-          obj.process_cmdline || "",
-          obj.parent_name || obj.parent_path ? `parent=${obj.parent_name || obj.parent_path}` : "",
-          obj.netconn_domain ? `domain=${obj.netconn_domain}` : "",
-         ].filter(Boolean).join(" ").trim()
+    // ADDITIVE, not an `||` chain. It used to read `reason || alert_type ||
+    // [process fields]`, so any record carrying a `reason` never reached the
+    // process context — and CB Cloud's `reason` is a generic sentence: "The
+    // process was detected by a watchlist" is the entire normalized message for
+    // an alert whose payload holds process_name, process_cmdline, the SHA256 and
+    // a TERMINATE verdict. The one field with no discriminating content was
+    // suppressing every field that had some, which silently disabled seven
+    // shipped rules against this product.
+    message: [
+      obj.reason || obj.alert_type || obj.type || "",
+      // WATCHLIST alerts carry no process_cmdline. `ioc_hit` is where the
+      // evidence lives — for an ATT&CK Persistence hit it is literally
+      // `reg add HKCU\...\CurrentVersion\Run`, and without it the message was
+      // `WATCHLIST reg.exe sensor_action=ALLOW`: the registry key that IS the
+      // persistence was absent, so no Run-key rule could match. `report_name`
+      // is the watchlist that fired and `severity` is what a critical-alert
+      // rule thresholds on.
+      obj.report_name ? `report=${obj.report_name}` : "",
+      obj.process_name || obj.process_path || "",
+      obj.ioc_hit ? String(obj.ioc_hit).slice(0, 400) : "",
+      obj.severity !== undefined && obj.severity !== null ? `severity=${obj.severity}` : "",
+      obj.process_cmdline ? String(obj.process_cmdline).slice(0, 400) : "",
+      obj.parent_name || obj.parent_path ? `parent=${obj.parent_name || obj.parent_path}` : "",
+      obj.netconn_domain ? `domain=${obj.netconn_domain}` : "",
+      obj.threat_cause_actor_name && obj.threat_cause_actor_name !== obj.process_name
+        ? `actor=${obj.threat_cause_actor_name}` : "",
+      obj.sensor_action ? `sensor_action=${obj.sensor_action}` : "",
+    ].filter(Boolean).join(" ").trim()
       || JSON.stringify(obj).substring(0, 300),
     sourceIp: safeIp(obj.device_internal_ip || obj.device_external_ip || obj.sensor_ip
                      || obj.netconn_local_ipv4),
@@ -48444,6 +48466,14 @@ function parseSysmonJson(obj: any): NormalizedLog | null {
   // log[cond.field] with no fallback), so every rule keyed on the attacking tool
   // name silently could not fire on parsed Sysmon telemetry.
   const srcImg = ed?.SourceImage ?? obj?.SourceImage;
+  // TargetObject is the registry KEY on events 12/13/14 — which is the entire
+  // content of a registry event. It was not read, so a Run-key persistence write
+  // normalized to `Sysmon [13] Registry Value Set: C:\Temp\dropper.exe user=?`:
+  // the path that makes it persistence, rather than any other registry write,
+  // was absent from the only text a rule can read. Every autorun/Run-key rule
+  // was therefore dark on Sysmon, the single most common source of these events.
+  const targetObject = ed?.TargetObject ?? obj?.TargetObject;
+  const regDetails = ed?.Details ?? obj?.Details;
   // The access mask is the other half of the LSASS-dump signature: 0x1410 and
   // 0x1010 are what a credential dumper requests, and a benign handle is not.
   const grantedAccess = ed?.GrantedAccess ?? obj?.GrantedAccess;
@@ -48484,6 +48514,10 @@ function parseSysmonJson(obj: any): NormalizedLog | null {
   // the other way round is what made "who did this" unanswerable.
   const subject = (eidStr === "8" || eidStr === "10") && srcImg
     ? `${srcImg} -> ${targetImg ?? "?"}`
+    // Registry events: the writing process, then the key it wrote. Same
+    // actor-then-object order as 8/10, for the same reason.
+    : (eidStr === "12" || eidStr === "13" || eidStr === "14") && targetObject
+    ? `${image ?? "?"} -> ${targetObject}${regDetails ? ` = ${String(regDetails).slice(0, 200)}` : ""}`
     : (image ?? targetImg ?? queryName ?? destIp ?? "?");
   return {
     timestamp: obj?.EventTime ? new Date(obj.EventTime) : obj?.["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
@@ -55783,6 +55817,21 @@ function parseCylance(obj: any): NormalizedLog | null {
       && !obj?.["Zone Names"] && !obj?.["Cylance Score"]) return null;
   const status = obj.Status || obj.Action || "";
   const isMalware = /malware|threat|exploit|quarantine|block|detect/i.test(obj.Classification || status || obj.EventType || "");
+  // Cylance's memory-protection / detection events describe a BEHAVIOUR, not a
+  // file on disk: the payload carries "Detection Rule", "Process Name" and
+  // "Command Line", and none of the three were read. A real credential-dumping
+  // detection therefore normalised to `DetectionEvent file= device=CYL-OPT-06
+  // status=Detected` — an empty `file=` and nothing else — while the record it
+  // came from said `procdump.exe -ma lsass.exe out.dmp`.
+  //
+  // That single omission silently disabled seven shipped rules on this product
+  // (every LSASS, Mimikatz and credential-dumping rule), because conditions read
+  // log.message and the command line is where the evidence lives.
+  const fileName = obj.FileName || obj["File Name"] || obj.FilePath || obj.Path
+    || obj["Process Name"] || obj.ProcessName || "";
+  const detectionRule = obj["Detection Rule"] || obj.DetectionRule || obj.RuleName || "";
+  const cmdLine = obj["Command Line"] || obj.CommandLine || "";
+  const severity = obj.Severity || obj["Threat Severity"] || "";
   return {
     timestamp: obj.Created || obj.DateTime ? new Date(obj.Created || obj.DateTime) : new Date(),
     source: "cylance",
@@ -55793,8 +55842,17 @@ function parseCylance(obj: any): NormalizedLog | null {
     // message nor iocs[], so a Cylance quarantine was un-pivotable: the
     // platform knew the hash and could not tell anyone. Status is the sensor's
     // verdict ("Quarantined") and belongs in the message next to it.
-    message: `${obj.Classification || obj.EventType || obj.Message} file=${obj.FileName || obj["File Name"] || obj.FilePath || obj.Path || ""} device=${device}`
+    // `file=` is now emitted only when there IS one. It used to print
+    // unconditionally, so a behavioural detection carried a blank `file=` —
+    // which reads as a populated field holding nothing rather than as an absent
+    // one, and is exactly the shape that makes a reader trust an empty answer.
+    message: `${obj.Classification || obj.EventType || obj.Message}`
+      + (detectionRule ? ` rule=${detectionRule}` : "")
+      + (fileName ? ` file=${fileName}` : "")
+      + ` device=${device}`
       + (status ? ` status=${status}` : "")
+      + (severity ? ` severity=${severity}` : "")
+      + (cmdLine ? ` cmd=${String(cmdLine).slice(0, 400)}` : "")
       + (obj.SHA256 ? ` sha256=${obj.SHA256}` : "")
       + (obj.MD5 ? ` md5=${obj.MD5}` : ""),
     hostname: device,

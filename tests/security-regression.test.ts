@@ -10774,8 +10774,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // The command line is what nearly every process-execution rule matches on.
   ok(/obj\.ProcessCommandLine \|\| obj\.InitiatingProcessCommandLine/.test(lp),
     "logParsers defender: ProcessCommandLine reaches the message");
-  ok(/obj\.process_cmdline \|\| ""/.test(lp),
+  // Asserts the PROPERTY — the command line reaches the message — rather than
+  // one spelling of it. This previously pinned the literal `obj.process_cmdline
+  // || ""`, so a refactor that kept the behaviour and added a length cap failed
+  // the gate while a change that silently dropped the field to a different
+  // expression would have passed. An invariant that tracks syntax instead of
+  // meaning teaches people to restore the syntax.
+  ok(/obj\.process_cmdline/.test(lp),
     "logParsers carbonblack: endpoint-event records build a real message, not a raw JSON dump");
+  // CB Cloud's `reason` is a generic sentence ("The process was detected by a
+  // watchlist"). It must not SUPPRESS the process context the way an `||` chain
+  // did — the one field with no discriminating content was hiding every field
+  // that had some.
+  ok(!/message: obj\.reason \|\| obj\.alert_type\s*\n?\s*\|\|/.test(lp),
+    "…and `reason` is additive, never an || chain that suppresses the process and command line");
+  ok(/obj\.ioc_hit/.test(lp),
+    "…while WATCHLIST alerts carry ioc_hit, where their only evidence lives");
   ok(/obj\.process_username/.test(lp),
     "…and process_username reaches the user field");
   ok(/obj\.agentRealtimeInfo\?\.agentComputerName/.test(lp),
@@ -13181,6 +13195,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Kerberoasting is a per-account behaviour.
   ok(/AccountName \?\?/.test(parsers) && /SubjectUserName/.test(parsers),
     "kerberos parser: all three spellings of the requesting account are read");
+
+  // Sysmon registry events: TargetObject IS the event. Without it a Run-key
+  // write and a routine service config write are the same sentence, so every
+  // autorun rule was dark on the most common source of registry telemetry.
+  ok(/const targetObject = /.test(parsers) && /eidStr === "13"/.test(parsers),
+    "sysmon parser: TargetObject — the registry key — reaches the message on events 12/13/14");
+
+  // Cylance memory-protection events describe a behaviour, not a file. The
+  // command line is the evidence; without it the message was an empty `file=`.
+  ok(/Command Line/.test(parsers) && /Detection Rule/.test(parsers),
+    "cylance parser: Detection Rule, Process Name and Command Line are read");
+  ok(/fileName \? ` file=/.test(parsers),
+    "…and `file=` is emitted only when there IS one — a blank key reads as a populated field holding nothing");
 
   // The durable half: a tool that finds the rest of this class.
   const vocab = read("tools/audit-rule-vocabulary.ts");

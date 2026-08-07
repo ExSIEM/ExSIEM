@@ -45,6 +45,46 @@ export interface RuleFixture {
 }
 
 export const RULE_FIXTURES: RuleFixture[] = [
+  // ── EDR behavioural detections: the evidence is the command line ───────────
+  {
+    rule: "Mimikatz LSASS Memory Dump",
+    technique: "T1003.001",
+    fire: [
+      // Cylance describes a BEHAVIOUR, not a file: "Detection Rule",
+      // "Process Name" and "Command Line" were all unread, so a real credential
+      // dump normalized to `DetectionEvent file= device=CYL-OPT-06
+      // status=Detected` — an empty file= and nothing else.
+      `{"EventType":"DetectionEvent","EventName":"detection","Device Name":"CYL-OPT-06","IP Address":"10.22.11.5","Detection Rule":"Credential Dumping","Process Name":"procdump.exe","Command Line":"procdump.exe -ma lsass.exe out.dmp","User Name":"CORP\\gsimmons","Severity":"High","Action":"Detected"}`,
+    ],
+    nearMiss: [
+      // The same sensor reporting an ordinary quarantined file — no LSASS, no dump.
+      `{"EventType":"Threat","Device Name":"CYL-WS-01","FileName":"invoice.exe","FilePath":"C:\\Temp\\invoice.exe","Classification":"Malware","Status":"Quarantined","SHA256":"abc123def456"}`,
+    ],
+  },
+  {
+    rule: "Windows Registry Run Key Persistence",
+    technique: "T1547.001",
+    fire: [
+      // Sysmon is the most common source of registry events, and TargetObject —
+      // the key being written, i.e. the entire content of the event — was not
+      // read at all. The message was `Sysmon [13] Registry Value Set:
+      // C:\Temp\d.exe user=?`, so every autorun rule was dark on Sysmon.
+      `{"EventID":13,"Computer":"WS02","EventType":"SetValue","TargetObject":"HKU\\S-1-5-21\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\evil","Details":"C:\\Temp\\dropper.exe","Image":"C:\\Temp\\d.exe"}`,
+      // Carbon Black WATCHLIST alerts carry no process_cmdline; `ioc_hit` is
+      // where the evidence lives. Without it the message was
+      // `WATCHLIST reg.exe sensor_action=ALLOW` — the registry key that IS the
+      // persistence was absent from the only text a rule can read.
+      `{"type":"WATCHLIST","category":"THREAT","severity":6,"device_name":"CBC-EP-51","device_username":"dgordon","device_internal_ip":"10.31.4.19","report_name":"ATT&CK Persistence","ioc_hit":"reg add HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run","process_name":"reg.exe","sensor_action":"ALLOW"}`,
+    ],
+    nearMiss: [
+      // reg.exe QUERYING the same key is what inventory and support tooling does
+      // all day. The verb is the whole signal.
+      `{"type":"WATCHLIST","category":"THREAT","severity":2,"device_name":"CBC-EP-52","device_username":"helpdesk","device_internal_ip":"10.31.4.20","report_name":"Recon","ioc_hit":"reg query HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run","process_name":"reg.exe","sensor_action":"ALLOW"}`,
+      // An ordinary service writing an unrelated key — now that Sysmon carries
+      // the path, the rule must key on WHICH key, not merely on "a registry write".
+      `{"EventID":13,"Computer":"WS02","EventType":"SetValue","TargetObject":"HKLM\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Domain","Details":"corp.local","Image":"C:\\Windows\\System32\\svchost.exe"}`,
+    ],
+  },
   // ── Header-borne web attacks: the half of the surface the parser used to drop ──
   {
     rule: "Log4Shell / Log4j Exploit Attempt",
