@@ -74,7 +74,7 @@ async function main(): Promise<void> {
   const AIS = await import("../server/agentIdentityService");
   const { db } = await import("../server/db");
   const { batchLogWriter } = await import("../server/batchLogWriter");
-  const { agentIdentities, agentTypeRevocations, tenants } = await import("@shared/schema");
+  const { agentIdentities, agentTypeRevocations, agentPrincipalRevocations, tenants } = await import("@shared/schema");
   const { ALL_AI_SECURITY_RULES, seedAiSecurityRules } = await import("../server/aiSecurityRules");
   const { ensureRulesLoaded, _fullScanMatchIds, _compiledRulesSnapshot } = await import("../server/realtimePipeline");
   const { correlationRules } = await import("@shared/schema");
@@ -87,6 +87,7 @@ async function main(): Promise<void> {
   } as any).onConflictDoNothing();
   await db.delete(agentIdentities).where(eq(agentIdentities.tenantId, TENANT));
   await db.delete(agentTypeRevocations).where(eq(agentTypeRevocations.tenantId, TENANT));
+  await db.delete(agentPrincipalRevocations).where(eq(agentPrincipalRevocations.tenantId, TENANT));
 
   const cap = captureDecisions(batchLogWriter);
 
@@ -369,6 +370,79 @@ async function main(): Promise<void> {
     ok(r.ok === false && /expired/.test(r.error ?? ""), "an expired identity cannot obtain a fresh token");
   }
 
+  // ── Principal revocation: the compromised-account case ────────────────────
+  // The scope a responder reaches for most often, and the one with a property
+  // the other two do not have.
+  console.log("\n── Principal revocation ──");
+  {
+    const OWNER = "compromised@corp.com";
+    const mk = async (label: string) => {
+      const k = sdk.generateIdentityKeys();
+      const reg = await AIS.registerAgent({
+        tenantId: TENANT, agentType: `pr-${label}`, publicKeyBase64: k.publicKeyBase64,
+        ownerPrincipal: OWNER, requestedCapabilities: ["read_data"],
+      });
+      const at = await AIS.issueAttestation(TENANT, reg.instanceId!, new Date(),
+        sdk.signAttestChallenge(k.privateKey, reg.instanceId!));
+      return { k, id: reg.instanceId!, token: at.token! };
+    };
+    const run = async (a: { k: any; id: string; token: string }) => {
+      AIS._resetReplayCache();
+      const s = sdk.signRequest(a.k.privateKey, a.id, "read_data", {});
+      return AIS.verifyRequest({
+        tenantId: TENANT, instanceId: a.id, token: a.token, action: "read_data",
+        params: {}, requestSignatureBase64: s.signatureBase64, timestamp: s.timestamp,
+      });
+    };
+
+    const a1 = await mk("one");
+    const a2 = await mk("two");
+    ok((await run(a1)).outcome === "allow" && (await run(a2)).outcome === "allow",
+      "two agents owned by the same person both work beforehand");
+
+    const rev = await AIS.revokePrincipal(TENANT, OWNER, "account compromised", "sec-team@corp.com");
+    ok(rev.ok === true && rev.affectedActive! >= 2,
+      `revoking the PRINCIPAL reports how many live agents it just stopped (${rev.affectedActive})`);
+
+    const r1 = await run(a1), r2 = await run(a2);
+    ok(r1.outcome === "deny" && r2.outcome === "deny" && /owning principal revoked/.test(r1.reason),
+      "…and every agent that person owns is denied, not just an enumerated one");
+
+    // THE PROPERTY A SWEEP CANNOT HAVE. An attacker still holding the account
+    // registers a fresh agent; a one-off sweep over existing rows would have
+    // stopped nothing here.
+    const a3 = await mk("registered-after");
+    ok((await run(a3)).outcome === "deny",
+      "…INCLUDING an agent registered AFTER the revocation — a standing record, not a sweep");
+
+    // Case-insensitivity: a revocation that misses on the casing of an email
+    // address is a revocation that did not happen.
+    const k4 = sdk.generateIdentityKeys();
+    const reg4 = await AIS.registerAgent({
+      tenantId: TENANT, agentType: "pr-cased", publicKeyBase64: k4.publicKeyBase64,
+      ownerPrincipal: "COMPROMISED@Corp.Com", requestedCapabilities: ["read_data"],
+    });
+    const st4 = await AIS.getIdentityStatus(TENANT, reg4.instanceId!);
+    ok(st4?.live === false && /owning principal revoked/.test(st4?.notLiveReason ?? ""),
+      "…and matching is case-insensitive, so a differently-cased owner does not slip through");
+
+    // An unrelated owner keeps working — containment must be scoped.
+    const other = sdk.generateIdentityKeys();
+    const regO = await AIS.registerAgent({
+      tenantId: TENANT, agentType: "pr-other", publicKeyBase64: other.publicKeyBase64,
+      ownerPrincipal: "innocent@corp.com", requestedCapabilities: ["read_data"],
+    });
+    const atO = await AIS.issueAttestation(TENANT, regO.instanceId!, new Date(),
+      sdk.signAttestChallenge(other.privateKey, regO.instanceId!));
+    ok((await run({ k: other, id: regO.instanceId!, token: atO.token! })).outcome === "allow",
+      "…while another person's agents are untouched");
+
+    // Recovery, and it must be audited like any other authority change.
+    await AIS.restorePrincipal(TENANT, OWNER, "sec-team@corp.com");
+    ok((await run(a1)).outcome === "allow",
+      "lifting the revocation restores the account's agents");
+  }
+
   // ══════════════════════════════════════════════════════════════════════════
   //  6. Mutual verification — agent A checks agent B
   // ══════════════════════════════════════════════════════════════════════════
@@ -584,6 +658,7 @@ async function main(): Promise<void> {
   // ── Cleanup ──────────────────────────────────────────────────────────────
   await db.delete(agentIdentities).where(eq(agentIdentities.tenantId, TENANT));
   await db.delete(agentTypeRevocations).where(eq(agentTypeRevocations.tenantId, TENANT));
+  await db.delete(agentPrincipalRevocations).where(eq(agentPrincipalRevocations.tenantId, TENANT));
   await db.delete(correlationRules).where(eq(correlationRules.tenantId, TENANT));
 
   console.log("\n═══════════════════════════════════════════════════");

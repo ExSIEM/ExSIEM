@@ -48,6 +48,9 @@ import {
   verifyPeer,
   revokeInstance,
   revokeType,
+  revokePrincipal,
+  restorePrincipal,
+  listPrincipalRevocations,
   recordHumanOverride,
   getIdentityStatus,
   aisPublicKeyBase64,
@@ -193,6 +196,61 @@ router.post("/revoke-type", isAuthenticated, requireAdmin, enforceTenantIsolatio
   } catch (e: any) {
     log.error("AIS revoke-type failed", { error: e?.message });
     return res.status(500).json({ error: "type revocation failed" });
+  }
+});
+
+/**
+ * Revoke every agent owned by a PRINCIPAL — the compromised-account case.
+ *
+ * Admin-only, alongside revoke-type: the blast radius is everything a person
+ * runs, and unlike an instance revocation it keeps biting on agents registered
+ * afterwards, which is precisely what makes it the right tool when an account is
+ * in someone else's hands.
+ */
+router.post("/revoke-principal", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const miss = missing(req.body, ["principal", "reason"]);
+    if (miss) return res.status(400).json({ error: `${miss} is required` });
+    const user: any = (req as any).user;
+    const r = await revokePrincipal(
+      configTenantId(req)!, String(req.body.principal), String(req.body.reason).slice(0, 500),
+      user?.email ?? user?.username ?? user?.id,
+    );
+    return res.status(r.ok ? 200 : 400).json(r);
+  } catch (e: any) {
+    log.error("AIS revoke-principal failed", { error: e?.message });
+    return res.status(500).json({ error: "principal revocation failed" });
+  }
+});
+
+/** Lift a principal revocation — the account was recovered. Admin-only and
+ *  audited: an un-revocation is as consequential as a revocation and must not be
+ *  the one authority change with no record. */
+router.post("/restore-principal", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const miss = missing(req.body, ["principal"]);
+    if (miss) return res.status(400).json({ error: `${miss} is required` });
+    const user: any = (req as any).user;
+    const r = await restorePrincipal(
+      configTenantId(req)!, String(req.body.principal),
+      user?.email ?? user?.username ?? user?.id,
+    );
+    return res.status(r.ok ? 200 : 400).json(r);
+  } catch (e: any) {
+    log.error("AIS restore-principal failed", { error: e?.message });
+    return res.status(500).json({ error: "principal restore failed" });
+  }
+});
+
+/** Principals currently under revocation — standing containment the instance
+ *  list does not show, since it also applies to agents not yet registered. */
+router.get("/principal-revocations", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const rows = await listPrincipalRevocations(configTenantId(req)!);
+    return res.json({ revocations: rows, count: rows.length });
+  } catch (e: any) {
+    log.error("AIS principal-revocations list failed", { error: e?.message });
+    return res.status(500).json({ error: "list failed" });
   }
 });
 

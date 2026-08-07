@@ -84,13 +84,14 @@
  *                    does not stop an in-process agent of the same type, and
  *                    vice versa. An incident affecting a type that runs in both
  *                    places needs both levers pulled.
- *   principal        MISSING HERE. registerAgent records ownerPrincipal and the
- *                    decision log emits it, but nothing revokes by it. The
- *                    in-process channel has a principal scope precisely for the
- *                    compromised-account case; an external agent registered
- *                    under that same account keeps verifying. Adding it means a
- *                    principal-scoped store and route in this module's own
- *                    idiom, plus a check in livenessDenial() ahead of expiry.
+ *   principal        BOTH now, as separate switches like agent_type. This side
+ *                    is agent_principal_revocations, checked by livenessDenial()
+ *                    ahead of expiry so a responder hears the reason they can
+ *                    act on. It is a STANDING record, not a sweep over
+ *                    agent_identities: a sweep stops only what exists when it
+ *                    runs, so an attacker still holding the account registers a
+ *                    fresh agent a second later. This also covers instances
+ *                    registered after the revocation lands.
  *
  * Deliberately NOT closed by importing the in-process revocation list: that
  * store fails closed until its mirror first loads, so cross-importing it would
@@ -108,7 +109,7 @@ import {
   randomUUID,
 } from "crypto";
 import { db } from "./db";
-import { agentIdentities, agentTypeRevocations } from "@shared/schema";
+import { agentIdentities, agentTypeRevocations, agentPrincipalRevocations } from "@shared/schema";
 import { and, eq } from "drizzle-orm";
 import { batchLogWriter } from "./batchLogWriter";
 import { createChildLogger } from "./logger";
@@ -732,6 +733,83 @@ export async function revokeType(tenantId: string, agentType: string, reason: st
   return { ok: true };
 }
 
+/**
+ * Revoke every agent owned by a PRINCIPAL — the compromised-account case, and
+ * the scope a responder reaches for most often.
+ *
+ * Deliberately a standing record rather than a sweep over agent_identities. A
+ * sweep stops only the instances that exist at the moment it runs, so an
+ * attacker still holding the account registers a fresh agent a second later and
+ * is back in business. This is consulted on every verify, so it covers instances
+ * registered AFTER the revocation lands as well as before it.
+ *
+ * Scoped to EXTERNAL agents, which is this module's population. ExSIEM's own
+ * in-process agents have their own principal scope in aiAgentRevocation.ts
+ * against a different store — an incident affecting a principal that runs agents
+ * in both places still needs both levers. That split is stated in this file's
+ * header rather than papered over by cross-importing a store whose availability
+ * semantics differ.
+ */
+export async function revokePrincipal(
+  tenantId: string, principal: string, reason: string, by?: string, now: Date = new Date(),
+): Promise<{ ok: boolean; error?: string; affectedActive?: number }> {
+  const norm = String(principal ?? "").trim().toLowerCase();
+  if (!norm) return { ok: false, error: "a principal is required" };
+
+  await db.insert(agentPrincipalRevocations)
+    .values({ tenantId, principal: norm, reason, revokedBy: by ?? null } as any)
+    .onConflictDoUpdate({
+      target: [agentPrincipalRevocations.tenantId, agentPrincipalRevocations.principal],
+      set: { reason, revokedBy: by ?? null, revokedAt: now },
+    });
+
+  // Reported, not relied upon. The standing record is what actually contains;
+  // this count tells a responder how many live agents they just stopped, which
+  // is the first thing they will want to know. It is a snapshot and says nothing
+  // about instances registered later — which the revocation still covers.
+  let affectedActive = 0;
+  try {
+    const rows = await db.select().from(agentIdentities)
+      .where(and(eq(agentIdentities.tenantId, tenantId), eq(agentIdentities.status, "active")));
+    affectedActive = rows.filter(
+      (r: any) => String(r.ownerPrincipal ?? "").trim().toLowerCase() === norm,
+    ).length;
+  } catch { /* the count is a courtesy; never let it fail the containment action */ }
+
+  emitDecision({
+    tenantId, decision: "revoke", instanceId: "*", agentType: null,
+    principal: by, action: "revoke_principal", level: "error",
+    reason: `${reason} (principal=${norm}, ${affectedActive} active instance(s) at revocation time)`,
+  });
+  return { ok: true, affectedActive };
+}
+
+/** Lift a principal revocation — the account was recovered. Audited like any
+ *  other authority change; an un-revocation is as consequential as a revocation
+ *  and must not be the one action with no record. */
+export async function restorePrincipal(
+  tenantId: string, principal: string, by?: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const norm = String(principal ?? "").trim().toLowerCase();
+  if (!norm) return { ok: false, error: "a principal is required" };
+  await db.delete(agentPrincipalRevocations)
+    .where(and(eq(agentPrincipalRevocations.tenantId, tenantId),
+               eq(agentPrincipalRevocations.principal, norm)));
+  emitDecision({
+    tenantId, decision: "override", instanceId: "*", agentType: null,
+    principal: by, action: "restore_principal", level: "warn",
+    reason: `principal revocation lifted for ${norm} by ${by ?? "unknown"}`,
+  });
+  return { ok: true };
+}
+
+/** Principals currently revoked for a tenant — so the console can show the
+ *  standing containment, not just the instance list. */
+export async function listPrincipalRevocations(tenantId: string) {
+  return db.select().from(agentPrincipalRevocations)
+    .where(eq(agentPrincipalRevocations.tenantId, tenantId));
+}
+
 // ── Internal helpers ──────────────────────────────────────────────────────────
 async function loadIdentity(tenantId: string, instanceId: string) {
   const [row] = await db.select().from(agentIdentities)
@@ -749,6 +827,21 @@ async function livenessDenial(identity: any, now: Date): Promise<string | null> 
     .where(and(eq(agentTypeRevocations.tenantId, identity.tenantId), eq(agentTypeRevocations.agentType, identity.agentType)))
     .limit(1);
   if (typeRevoked) return `agent type revoked: ${typeRevoked.reason ?? "no reason recorded"}`;
+  // Owning principal — the compromised-account scope. Checked BEFORE expiry for
+  // the same reason instance and type are: a responder needs the reason they can
+  // act on, and "identity expired" would bury "the account this agent belongs to
+  // was revoked". Matched case-insensitively; a revocation that misses on the
+  // casing of an email address is a revocation that did not happen.
+  const owner = String(identity.ownerPrincipal ?? "").trim().toLowerCase();
+  if (owner) {
+    const [principalRevoked] = await db.select().from(agentPrincipalRevocations)
+      .where(and(eq(agentPrincipalRevocations.tenantId, identity.tenantId),
+                 eq(agentPrincipalRevocations.principal, owner)))
+      .limit(1);
+    if (principalRevoked) {
+      return `owning principal revoked: ${principalRevoked.reason ?? "no reason recorded"}`;
+    }
+  }
   const exp = identity.expiresAt instanceof Date ? identity.expiresAt.getTime() : Date.parse(identity.expiresAt);
   if (Number.isFinite(exp) && now.getTime() > exp) return "identity expired";
   return null;

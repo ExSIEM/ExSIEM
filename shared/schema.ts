@@ -4196,8 +4196,37 @@ export const agentTypeRevocations = pgTable("agent_type_revocations", {
   uniqueIndex("idx_agent_type_revocations_uniq").on(table.tenantId, table.agentType),
 ]);
 
+/**
+ * Revocation by OWNING PRINCIPAL — the compromised-account case.
+ *
+ * The other two scopes answer "this agent is bad" (instance) and "this build is
+ * bad" (type). Neither answers the one an incident responder actually reaches
+ * for most often: a person's account is compromised, and everything spawned
+ * under it must stop — including agents nobody has enumerated and agents spawned
+ * after the revocation lands.
+ *
+ * Kept as a standing record rather than a sweep over agent_identities, and that
+ * is the point: a sweep only stops the instances that exist at the moment it
+ * runs, so an attacker holding the account simply registers a new agent a second
+ * later. A standing revocation is checked on every verify, so it also covers
+ * instances registered afterwards.
+ */
+export const agentPrincipalRevocations = pgTable("agent_principal_revocations", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  /** Stored lower-cased; principals are case-insensitive in practice and a
+   *  revocation that misses on casing is a revocation that did not happen. */
+  principal: text("principal").notNull(),
+  reason: text("reason"),
+  revokedBy: varchar("revoked_by"),
+  revokedAt: timestamp("revoked_at").defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("idx_agent_principal_revocations_uniq").on(table.tenantId, table.principal),
+]);
+
 export const insertAgentIdentitySchema = createInsertSchema(agentIdentities).omit({ id: true, createdAt: true });
 export const insertAgentTypeRevocationSchema = createInsertSchema(agentTypeRevocations).omit({ id: true, revokedAt: true });
+export const insertAgentPrincipalRevocationSchema = createInsertSchema(agentPrincipalRevocations).omit({ id: true, revokedAt: true });
 export type AgentIdentity = typeof agentIdentities.$inferSelect;
 export type InsertAgentIdentity = z.infer<typeof insertAgentIdentitySchema>;
 export type AgentTypeRevocation = typeof agentTypeRevocations.$inferSelect;

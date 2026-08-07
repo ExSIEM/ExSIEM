@@ -13192,6 +13192,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/agentIpLimiter/.test(routesCode) && /agentInstanceLimiter/.test(routesCode),
     "…with a per-address ceiling underneath it, since the instance id is caller-supplied");
 
+  // Containment by PRINCIPAL — the compromised-account case, and the scope a
+  // responder reaches for most often. Its defining property is that it is a
+  // STANDING record rather than a sweep: a sweep stops only the instances that
+  // exist when it runs, so an attacker still holding the account registers a
+  // fresh agent a second later and is back in business.
+  ok(/agentPrincipalRevocations/.test(aisCode) && /revokePrincipal/.test(aisCode),
+    "AIS: containment covers the owning principal, not only the instance and the type");
+  ok(/standing record/i.test(ais) && /not a sweep|rather than a sweep/i.test(ais),
+    "…and it is a standing record, so it also covers agents registered AFTER the revocation");
+  // Checked before expiry for the same reason instance and type are: a responder
+  // needs the reason they can act on, and "expired" would bury it.
+  ok(aisCode.indexOf("agentPrincipalRevocations") < aisCode.indexOf("identity expired"),
+    "…checked ahead of expiry, so the actionable reason is the one reported");
+  ok(/toLowerCase\(\)/.test(aisCode.slice(aisCode.indexOf("async function livenessDenial"))),
+    "…and matched case-insensitively — a revocation that misses on casing did not happen");
+  ok(/restorePrincipal/.test(aisCode),
+    "…with an audited path to lift it, since an un-revocation is as consequential as a revocation");
+
   // An override that does not name a human is not an audit record.
   ok(/must name the human who made it/.test(aisProse) && /must carry a justification/.test(aisProse),
     "AIS: a human override is refused unless it is attributed AND justified");
