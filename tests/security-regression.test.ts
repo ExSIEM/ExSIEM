@@ -4862,8 +4862,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Cold read must be capped at the CH horizon so CH and cold never overlap (no double count).
   ok(/const coldEnd = qEnd && qEnd < chHorizon \? qEnd : chHorizon;/.test(ee),
     "exqlEngine gap-fill: the cold read window must be capped at the CH horizon (no overlap with the CH window)");
-  ok(/queryPlan\.tiers = \["hot_warm", "clickhouse", "cold_parquet"\];/.test(ee),
-    "exqlEngine gap-fill: when cold serves the older slice the query plan must report all three tiers");
+  // Asserts the PROPERTY — all three tiers are reported when all three served —
+  // not one spelling of it. It previously pinned the literal assignment, so
+  // making the list conditional on whether ClickHouse actually ANSWERED failed
+  // the gate, while a change that silently dropped a tier to a different
+  // expression would have passed. Same lesson as the carbonblack cmdline pin.
+  ok(/queryPlan\.tiers = [\s\S]{0,120}\["hot_warm", "clickhouse", "cold_parquet"\]/.test(ee),
+    "exqlEngine gap-fill: when cold serves the older slice the query plan reports all three tiers");
 }
 
 // ── 361. First-install user count must exclude the seeded 'system' user (both count sites) ─
@@ -13286,6 +13291,31 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "agent SDK: the private key stays in memory");
   ok(/does not solve|open problem/i.test(sdk),
     "…and the SDK says plainly that this is not protection against an attacker already in the process");
+}
+
+// ── 729. A search that lost a tier must not look complete ───────────────────
+{
+  // Postgres retains ~7 days; ClickHouse is the 90-day store. When the fan-out
+  // leg throws on a long-range query, the engine correctly degrades to Postgres
+  // — but it used to keep listing `clickhouse` among the tiers that served the
+  // query. A three-month search answered from one week, presented as complete.
+  //
+  // That is worse than an error: an error sends the analyst back to look again,
+  // while a complete-looking empty result ends the investigation. Found by
+  // tools/bench-cross-tier.ts, where eight fan-out failures still reported
+  // tiers=[hot_warm,clickhouse,cold_parquet].
+  const exql = read("server/exqlEngine.ts");
+  const exqlCode = stripComments(exql);
+  ok(/const chError = /.test(exqlCode),
+    "exql: a rejected ClickHouse fan-out is captured, not merely logged and forgotten");
+  ok(/tiers: chError \?/.test(exqlCode),
+    "…the failed tier is dropped from the tier list rather than reported as serving");
+  ok(/degraded: \[\{ tier: "clickhouse"/.test(exqlCode) && /incomplete: true/.test(exqlCode),
+    "…and the plan is marked incomplete, naming the tier that failed");
+  ok(/queryPlan\.tiers = chError/.test(exqlCode),
+    "…including on the cold gap-fill path, which re-sets the tier list");
+  ok(/worst outcome a SIEM search can produce|presented as complete/i.test(exql),
+    "…with the reason it matters stated where the next reader will see it");
 }
 
 // ── 728. A rule can only match what the PARSER kept ─────────────────────────

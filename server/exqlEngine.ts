@@ -162,6 +162,22 @@ export interface ExQLResult {
     tiers: ("hot_warm" | "clickhouse" | "cold_parquet")[];
     reason: string;
     perTier: Array<{ tier: string; rows: number; ms?: number; filesScanned?: number; filesPruned?: number; bytesRead?: number }>;
+    /**
+     * A tier that was SUPPOSED to answer and errored. Present only when the
+     * result is therefore incomplete.
+     *
+     * This exists because the failure mode is silent and severe. PG physically
+     * retains ~7 days; ClickHouse is the 90-day raw store. If the ClickHouse
+     * fan-out throws on a 95-day search, the old code logged a warning, listed
+     * `clickhouse` in `tiers` anyway with rows: 0, and returned PG's handful of
+     * recent rows — a query covering three months answered from one week, and
+     * presented as complete. An analyst concluding "nothing else happened" from
+     * that is the worst outcome a SIEM search can produce.
+     */
+    degraded?: Array<{ tier: string; error: string }>;
+    /** True when any tier that should have contributed did not. The caller must
+     *  not present these rows as an exhaustive answer. */
+    incomplete?: boolean;
   };
 }
 
@@ -4150,8 +4166,14 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             const chRows = chSettled.status === "fulfilled" ? chSettled.value.rows : [];
             const chTotal = chSettled.status === "fulfilled" ? chSettled.value.total : 0;
 
-            if (chSettled.status === "rejected") {
-              log.warn(`ClickHouse fan-out failed: ${String((chSettled as PromiseRejectedResult).reason)}`);
+            // A rejected fan-out means the tier that holds most of the range did
+            // not answer. Recorded, not just logged — see `degraded` on the plan
+            // type for why a warning alone is dangerous here.
+            const chError = chSettled.status === "rejected"
+              ? String((chSettled as PromiseRejectedResult).reason).slice(0, 300)
+              : null;
+            if (chError) {
+              log.warn(`ClickHouse fan-out failed: ${chError}`);
             }
 
             // Merge: PG rows first (newest, the hot/warm authority), then the CH
@@ -4212,14 +4234,21 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               : Math.max(pgTotal, chTotal);
             fanoutMeta = { enabled: true, pgRows: pgRowCount, chRows: chFiltered.length };
             queryPlan = {
-              tiers: ["hot_warm", "clickhouse"],
-              reason: isLongRange
+              // A tier that ERRORED is not a tier that answered. Listing it kept
+              // the badge reading "hot+warm+clickhouse" on a result ClickHouse
+              // contributed nothing to.
+              tiers: chError ? ["hot_warm"] : ["hot_warm", "clickhouse"],
+              reason: (isLongRange
                 ? `time range crosses the ${fanoutBoundaryDays}d warm-retention boundary; ClickHouse enabled — using as long-range tier`
-                : `EXQL_CH_PRIMARY=on — ClickHouse consulted as the primary event tier for all time-bounded queries`,
-              perTier: [
-                { tier: "hot_warm", rows: pgRowCount },
-                { tier: "clickhouse", rows: chFiltered.length },
-              ],
+                : `EXQL_CH_PRIMARY=on — ClickHouse consulted as the primary event tier for all time-bounded queries`)
+                + (chError ? " — BUT the ClickHouse tier FAILED; these results cover only what Postgres still retains" : ""),
+              perTier: chError
+                ? [{ tier: "hot_warm", rows: pgRowCount }]
+                : [
+                    { tier: "hot_warm", rows: pgRowCount },
+                    { tier: "clickhouse", rows: chFiltered.length },
+                  ],
+              ...(chError ? { degraded: [{ tier: "clickhouse", error: chError }], incomplete: true } : {}),
             };
 
             // Cold-tier gap-fill: CH's raw store is TTL'd at CH_RAW_TTL_DAYS, but the
@@ -4295,7 +4324,11 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                     coldBytesRead: gapCold.bytesRead,
                     coldMs: gapCold.ms,
                   };
-                  queryPlan.tiers = ["hot_warm", "clickhouse", "cold_parquet"];
+                  // Same rule as above: a tier that errored did not contribute,
+                  // and the cold gap-fill must not quietly re-add it to the list.
+                  queryPlan.tiers = chError
+                    ? ["hot_warm", "cold_parquet"]
+                    : ["hot_warm", "clickhouse", "cold_parquet"];
                   queryPlan.perTier.push({ tier: "cold_parquet", rows: gapFiltered.length,
                     ...(gapCold.remoteFilesFetched ? { remoteFilesFetched: gapCold.remoteFilesFetched } : {}),
                     ...(gapCold.remoteFilesFailed ? { remoteFilesFailed: gapCold.remoteFilesFailed } : {}),
