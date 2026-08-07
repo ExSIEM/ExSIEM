@@ -653,6 +653,8 @@ jobs:
         run: npx tsx tests/redos-shipped-rules.test.ts
       - name: Every shipped rule COMPILES (a pattern the shape gate rejects ships enabled and matches nothing — silently)
         run: npx tsx tests/shipped-rules-compile.test.ts
+      - name: 'Rule verification ledger: no DEAD or NOISY rules; proof cannot fall and untested debt cannot grow silently'
+        run: npx tsx tests/rule-verification.test.ts
       - name: Correlation regexes are execution-budgeted at compile time (catastrophic patterns rejected; zero vendor-rule regression)
         run: npx tsx tests/correlation-regex-execution-budget.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)

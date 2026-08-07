@@ -11287,6 +11287,37 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // from any rule in the library, so this closed a gap as well as a dead rule.
   ok(/impossible\[ _-\]\?travel/.test(oob) && /New Geo-Location/.test(oob),
     "impossible-travel reads the provider verdict (Azure riskEventType, Okta behaviours), not a login+verdict AND");
+
+  // ── The suite must KNOW which rules have been tested ──────────────────────
+  // Every other rule gate answers a question about the library as a whole. None
+  // of them could say whether a NAMED rule had ever been shown a log line, and
+  // 90% of the library never had been — indistinguishable, in the console and in
+  // a green CI run, from a library that worked. The ledger is what closed that,
+  // and these invariants keep it honest rather than decorative.
+  const ledger = read("tests/fixtures/rule-verification-ledger.json");
+  const led = JSON.parse(ledger);
+  ok(typeof led?.summary?.untested === "number" && Object.keys(led.byRule ?? {}).length > 1000,
+    "the checked-in rule ledger carries a per-rule status for the whole library, so a status change is visible in review");
+  ok(led.summary.dead === 0 && led.summary.noisy === 0,
+    "the baseline ledger records zero DEAD and zero NOISY rules — a baseline that accepts either would let them ship");
+  const rv = read("tests/rule-verification.test.ts");
+  // Ratchets in BOTH directions. Only requiring "nothing is broken" would have
+  // stayed green through every defect found this month; the pair that actually
+  // bites is proof-cannot-fall and debt-cannot-grow.
+  ok(/summary\.proven >= b\.proven/.test(rv) && /summary\.untested <= b\.untested/.test(rv),
+    "rule verification ratchets both ways: PROVEN cannot fall and UNTESTED cannot grow");
+  ok(/summary\.dead === 0/.test(rv) && /summary\.noisy === 0/.test(rv),
+    "rule verification fails on any DEAD or NOISY rule");
+  ok(/summary\.rules > 1000/.test(rv),
+    "rule verification guards ITSELF — an empty ledger would satisfy every assertion above vacuously");
+  const lt = read("tools/rule-verification-ledger.mjs");
+  // NOISY is single-event only. The first ledger called 8 threshold rules NOISY
+  // while the false-positive bench correctly reported 0.00%; a status that
+  // contradicts a correct measurement is worse than no status.
+  ok(/cleanHits\.length && !isThreshold/.test(lt),
+    "ledger: NOISY is reserved for single-event rules, so it cannot contradict the false-positive bench");
+  ok(/accumulatesOnBenign/.test(lt) && /accumulatesOnBenign <= b\.accumulatesOnBenign/.test(rv),
+    "ledger: threshold rules that count BENIGN traffic toward their window are flagged and ratcheted");
 }
 
 // ── 677. A rejected VPN credential must be attributable ─────────────────────
