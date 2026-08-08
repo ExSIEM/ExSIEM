@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.873.0] - 2026-08-08
+
+Triage of an external "Full API Sweep" of v2.868 (232 endpoints, 83 reported failures) whose headline finding — a "Phantom API defect" — does not exist.
+
+### Not a defect — the "Phantom API" claim is a wrong-path sweep, refuted against the real route table
+
+The report concluded that "dozens of routes are registered in the routing table but their underlying handler functions or database tables do not exist," returning 404, and recommended deleting routes from `routes.ts` or making them return 501. That is a falsifiable claim, and the report supplied the means to falsify it: its own extraction of the **647 registered routes**. Cross-referencing every one of the 83 failures against that table:
+
+| Category | Count | What it actually is |
+| --- | --- | --- |
+| Registered route returning 404 (**the claimed defect**) | **0** | — there is not one phantom route |
+| Path never registered (Express 404) | 77 | a guessed collection-root (`/api/zero-trust`, `/api/deception`, `/api/data-export`) or a wrong sibling (`/api/metrics/overview`, `/api/soar/stats`) — the product serves the sub-paths, not the bare index a generic checklist assumes |
+| Guess that hit a `:id` route | 2 | `/api/offenses/stats` and `/api/cases/stats` routed to `…/:id` and got a truthful "no offense/case with id `stats`" |
+| Correct 400 validation | 3 | `gate-rules` enum, `hunts` requires an ExQL query, `cases` rejected an invalid status |
+| 401 auth | 1 | `/api/agents/me` needs an agent token, as the report itself noted |
+
+So the failure the report is built on — *registered but unhandled* — occurs zero times. Every 404 is the API truthfully declining a path this product never claimed to serve. This is the **same class** as the v2.821 sweep (18 of 31 "missing endpoints" were wrong paths), which is why `tests/api-surface.test.ts` exists: it asserts nothing the UI calls is unrouted, and pins the canonical path for every domain a checklist guesses at. The recommendation to return 501 is inapplicable — 501 means "registered but not implemented," and nothing here is registered-but-unimplemented; a 404 for an unregistered path is correct HTTP.
+
+The report's genuinely useful half stands and is worth repeating: **0 × 500 across 232 endpoints** — the server did not throw once.
+
+### Added
+
+- **20 canonical-path pins** in `tests/api-surface.test.ts` (now 91 assertions), one per domain this sweep guessed wrong — `/api/soar/stats → /api/soar/metrics`, `/api/mitre-coverage/summary → /api/mitre-coverage`, `/api/user/profile → /api/auth/user`, `/api/data-export → /api/data-export/webhooks`, and so on — each asserting the real sibling is a registered handler. Two more headline "phantom" paths (`/api/blade/status`, `/api/ori/risks`) are added to the negative control, which proves the checker can still answer *no*: both are correctly unrouted, so their 404 is the truth. The next sweep's 404s now self-diagnose against this file instead of costing a day to disprove.
+
 ## [2.872.0] - 2026-08-08
 
 Exercising the readiness report's backup/restore gate surfaced a real defect: the app's encrypted backup could be created but **never restored** — every restore silently recovered zero rows.
