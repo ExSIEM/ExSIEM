@@ -11365,6 +11365,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/impossible\[ _-\]\?travel/.test(oob) && /New Geo-Location/.test(oob),
     "impossible-travel reads the provider verdict (Azure riskEventType, Okta behaviours), not a login+verdict AND");
 
+  // ── Rules must read OBSERVATIONS, not conclusions ─────────────────────────
+  // Eleven rules this session carried a technique's name and could not match that
+  // technique's log, all the same way: the pattern waited for a word that names a
+  // JUDGEMENT — "hijack", "unauthorized", "suspicious", "coerce" — in a log
+  // written by a switch, a domain controller or a CA. None of those editorialise.
+  // tools/rule-vocabulary-audit.mjs turns that from a hand-find into a sweep, and
+  // these pin the specific fixes on BEHAVIOUR so a revert is caught.
+  ok(/DHCP_SNOOPING/.test(oob),
+    "rogue DHCP reads the switch's own snooping message, not the word \"rogue\"");
+  ok(oob.includes("cloudflare-dns") && oob.includes("dns-query"),
+    "DoH tunnelling reads the resolver hostnames and the /dns-query endpoint, not \"DoH.*C2.*tunnel\"");
+  ok(/gPCFileSysPath/.test(oob) && /msDS-KeyCredentialLink/.test(oob) && /\bsan:/.test(oob),
+    "AD and ADCS rules read the attributes those systems actually write");
+  // A CONNECT is not an event. `TCP_TUNNEL.*CONNECT` matched every HTTPS request
+  // through the proxy and raised a medium on each; one benign template exposed it
+  // at 100/100. What is anomalous is the PORT or a raw-IP destination.
+  ok(oob.includes("[a-z0-9.-]{1,80}:(?!443"),
+    "proxy tunnelling alerts on a non-standard port or a raw IP, not on CONNECT itself");
+
   // ── The suite must KNOW which rules have been tested ──────────────────────
   // Every other rule gate answers a question about the library as a whole. None
   // of them could say whether a NAMED rule had ever been shown a log line, and
@@ -13756,7 +13775,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/T1531 — Windows account deleted \(4726\)/.test(read("tests/detection-efficacy.scenarios.ts")) === false ||
      read("tests/detection-efficacy.scenarios.ts").includes('desc: "Windows account deleted (4726)"'),
     "…and the efficacy corpus pins all four forms so the coverage cannot regress");
-  ok(/EFFICACY_FLOOR \?\? "159"/.test(read("tests/detection-efficacy.test.ts")),
+  ok(/EFFICACY_FLOOR \?\? "167"/.test(read("tests/detection-efficacy.test.ts")),
     "…with the efficacy floor raised to match");
 }
 

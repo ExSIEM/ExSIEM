@@ -667,6 +667,8 @@ jobs:
         run: npx tsx tests/shipped-rules-compile.test.ts
       - name: 'Rule verification ledger: no DEAD or NOISY rules; proof cannot fall and untested debt cannot grow silently'
         run: npx tsx tests/rule-verification.test.ts
+      - name: 'Vocabulary audit (report-only): rules whose every path to firing needs a word describing a conclusion, not an observation'
+        run: npx tsx tools/rule-vocabulary-audit.mjs --limit=15
       - name: Correlation regexes are execution-budgeted at compile time (catastrophic patterns rejected; zero vendor-rule regression)
         run: npx tsx tests/correlation-regex-execution-budget.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)
