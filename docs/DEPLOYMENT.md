@@ -498,8 +498,15 @@ min_wal_size = 1GB
 max_connections = 200               # Must be > DB_POOL_MAX
 
 # Performance
-synchronous_commit = off            # Safe for log data; 3-5x write throughput gain
-full_page_writes = off              # Only safe if you have RAID/battery-backed storage
+# synchronous_commit: leave at the default (on). Setting it off here means
+# PostgreSQL acknowledges commits before the WAL is on disk, so an unclean stop
+# silently discards already-acknowledged alerts, audit and lockout rows as well
+# as logs. Measured: 379 acknowledged events lost to one hard kill, with the
+# application reporting zero drops. For faster bulk-log ingest use
+# INGEST_FAST_COMMIT=true, which is scoped to the log COPY pool only.
+# full_page_writes: leave at the default (on). Turning it off risks torn pages
+# and an unrecoverable cluster after a crash; a RAID controller or BBU does not
+# make it safe, because the tearing happens above the storage layer.
 random_page_cost = 1.1              # SSD-optimized
 effective_io_concurrency = 200      # SSD: set to 200; HDD: set to 2
 

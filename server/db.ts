@@ -125,6 +125,63 @@ if (_measuredMaxConnections === null) {
 const POOL_MIN        = parseInt(process.env.DB_POOL_MIN     ?? "2",     10);
 const IDLE_TIMEOUT    = parseInt(process.env.DB_IDLE_TIMEOUT ?? "30000", 10);
 
+// ── Commit durability ───────────────────────────────────────────────────────
+// `synchronous_commit=off` lets PostgreSQL acknowledge a COMMIT before the WAL
+// record is on disk. It is a large throughput win and a real durability trade:
+// on an unclean stop (crash, OOM kill, power loss, `pg_ctl stop -m immediate`)
+// the last few hundred milliseconds of ALREADY-ACKNOWLEDGED commits are gone.
+// The rows are not corrupt — the database recovers cleanly — they simply are not
+// there, and nothing in the application knows, because PostgreSQL said the
+// commit succeeded and the writer counted it as written.
+//
+// MEASURED, not assumed: a soak that hard-killed PostgreSQL mid-ingest lost 379
+// acknowledged events with `off` and zero with `on`, same load, same kill, and
+// the writer reported `dropped: 0` in both runs. That is silent loss.
+//
+// dbOptimize.ts documented this as "scoped to the high-throughput COPY ingest
+// pool only ... database-wide would risk losing committed alerts/audit/lockout
+// rows on a crash". That was the right call, but it was not what the code did:
+// all three pools carried the flag, so alerts, offenses, audit records, session
+// rows and account-lockout state — the writes the comment specifically set out
+// to protect — were exposed to exactly that loss. For a SIEM, a lockout or audit
+// row lost to a crash is a worse outcome than a lost log line, because it is
+// evidence about the incident that just happened.
+//
+// So the scoping is now real — and the default is now durable everywhere,
+// including the COPY pool.
+//
+// Scoping alone was not enough. With the flag left on the COPY pool, chaos runs
+// still lost events: 2 of 4 hard-kill soaks lost ~380 acknowledged events each,
+// depending only on whether the crash landed just after a successful COPY commit
+// or during a failing one. Intermittent silent loss is not better than
+// consistent silent loss; it is harder to diagnose. And the durable ingest spool
+// does not cover it — those events were ack'd as committed and dropped from the
+// spool before PostgreSQL discarded them.
+//
+// The cost was measured rather than assumed. At write-path saturation on the
+// development box (PostgreSQL 16, 100 max_connections): 6,116 EPS with the flag,
+// 5,652 EPS without it — about 7.6%. That is a small price for a SIEM never
+// silently losing evidence, which is close to the whole product promise. Sites
+// that would rather have the throughput and accept a sub-second loss window on
+// an unclean stop can opt back in explicitly.
+// Stated EXPLICITLY, not inherited. Omitting the option would let the pools take
+// the server default — and docs/DEPLOYMENT.md and docs/CONFIGURATION.md both
+// tell operators to put `synchronous_commit = off` in postgresql.conf ("Safe for
+// logs"). An operator following the shipped guidance would silently undo this
+// protection for alerts, audit and lockout writes, with nothing to indicate it.
+// A durability guarantee that any postgresql.conf can quietly revoke is not a
+// guarantee, so these pools assert it per-connection.
+const DURABLE_POOL_OPTIONS = '-c synchronous_commit=on';
+const INGEST_FAST_COMMIT = process.env.INGEST_FAST_COMMIT === "true";
+const COPY_POOL_OPTIONS = INGEST_FAST_COMMIT ? '-c synchronous_commit=off' : DURABLE_POOL_OPTIONS;
+if (INGEST_FAST_COMMIT) {
+  dbConnLog.warn(
+    "[DB] INGEST_FAST_COMMIT=true — the bulk-log COPY pool acknowledges commits before the WAL is on disk. " +
+    "An unclean stop (crash, OOM kill, power loss) will silently lose roughly the last half-second of ingested " +
+    "logs, and the writer will still count them as written. Measured cost of leaving this off: ~7.6% ingest throughput.",
+  );
+}
+
 // Divide total pool across workers so each worker gets a fair share. Raw shares
 // first; the global budget clamp below reduces them if the resolved cluster
 // total would exceed the server ceiling (F-001).
@@ -235,7 +292,9 @@ if (isNeon) {
   const { drizzle } = await import('drizzle-orm/node-postgres');
   pool = new Pool({
     connectionString: process.env.DATABASE_URL,
-    options: '-c synchronous_commit=off',
+    // Durable commits: this pool writes alerts, offenses, audit records and
+    // lockout state. See the commit-durability note above.
+    options: DURABLE_POOL_OPTIONS,
     max: POOL_PER_WORKER,
     min: POOL_MIN,
     idleTimeoutMillis: IDLE_TIMEOUT,
@@ -261,7 +320,8 @@ if (isNeon) {
   const { Pool: PgPool } = await import('pg');
   copyPool = new PgPool({
     connectionString: process.env.DATABASE_URL,
-    options: '-c synchronous_commit=off',
+    // The ONE pool that trades commit durability for bulk-log throughput.
+    options: COPY_POOL_OPTIONS,
     max: COPY_POOL_SIZE,
     min: 1,
     connectionTimeoutMillis: 5_000,
@@ -293,7 +353,9 @@ if (isNeon) {
   const { drizzle } = await import('drizzle-orm/node-postgres');
   interactivePool = new PgPool({
     connectionString: process.env.DATABASE_URL,
-    options: '-c synchronous_commit=off',
+    // Durable commits: the session store writes here. A session or lockout row
+    // lost to a crash is an authentication-state loss, not a throughput concern.
+    options: DURABLE_POOL_OPTIONS,
     max: INTERACTIVE_POOL_SIZE,
     min: 1,
     idleTimeoutMillis: IDLE_TIMEOUT,

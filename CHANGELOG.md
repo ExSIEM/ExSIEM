@@ -3,6 +3,151 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.851.0] - 2026-08-08
+
+Three more places that reported health they had not established.
+
+### Fixed
+
+- **A cross-tenant search claimed ClickHouse answered it** (`server/exqlEngine.ts`).
+
+  `queryLogs` always carries `tenant_id = {tenantId:String}` in its `WHERE`, and the fan-out call site passes `tenantId ?? ""`. A cross-tenant query — `tenantId === null`, which the route permits only for superadmins — was therefore asking ClickHouse for `tenant_id = ''`, a value no row can hold because every insert writes a real tenant id. The tier returned **zero rows**, and the plan still listed `clickhouse` among the tiers that answered, with no `degraded` entry. A superadmin's 90-day search came back with Postgres's ~7 days and read as complete.
+
+  The fan-out now requires a tenant id, and the case where it *would* have run is reported as a degraded, incomplete tier naming what to do instead. Skipping is deliberate rather than the easier fix: making this a real cross-tenant read means dropping the tenant predicate, and `executeExQL` is reachable with a null tenantId from more than one caller. Auditing every one of them is a separate change — but returning a wrong answer quietly is not an acceptable stand-in for it, and what this release fixes is the silence.
+
+- **A failed `CREATE INDEX CONCURRENTLY` left an index that cost writes forever and served no query** (`server/dbOptimize.ts`).
+
+  A CONCURRENTLY build that fails — a duplicate key on a UNIQUE index, a cancelled session, a deadlock — leaves the index behind marked `indisvalid = false`. Postgres then does the worst available thing with it: the planner will never **use** an invalid index, but every subsequent `INSERT` and `UPDATE` still **maintains** it. And it is permanent, because `CREATE INDEX CONCURRENTLY IF NOT EXISTS` on the next startup finds a relation with that name and no-ops. Nothing reports it; the schema looks correct in `\di` while the index does nothing but slow down ingest.
+
+  This module made it worse: its apply loop discarded any error mentioning `"CONCURRENTLY"` — precisely the class that leaves one behind. The one error with a lasting cost was the one nobody heard about.
+
+  Invalid indexes are now dropped before the create loop so the create rebuilds them, scoped to names this file creates: an invalid index is indistinguishable by catalog flags from one a DBA is building *right now* (`indisready = true, indisvalid = false` in both), so an unscoped sweep could sabotage a live build. Ours cannot be mid-build here — `optimizeDatabase` is leader-gated and serialized. The `DROP` is itself `CONCURRENTLY`, so startup takes no `ACCESS EXCLUSIVE` lock on a hot table.
+
+  All three claims were verified against a live PostgreSQL 16 rather than reasoned from the docs — including the load-bearing one, that re-running the same `IF NOT EXISTS` statement reports `relation … already exists, skipping` and leaves `indisvalid = false`.
+
+- **Five maintenance probes reported "ok" when the probe itself had failed** (`server/maintenanceMonitor.ts`). Disk, ingestion, AI models, DB pool and backups each returned `status: "ok"` with a message like `probe error: …`. `"ok"` means *verified healthy*, and nothing downstream reads the message: reconcile takes the ok branch, no alert opens, the health page is green. A monitor whose probe is broken looked identical to a monitor reporting a healthy system — the disk probe going blind is not evidence the disk is fine.
+
+  A new `"unknown"` status covers it, distinct from `"disabled"` (an optional component intentionally off, which really is non-alerting). It **alerts** at warning severity, persisted in the vocabulary the alerts table and health page already understand so the condition is rendered rather than merely modelled, and each is titled "… check failed" so an operator can tell *this is unhealthy* from *we cannot tell whether this is healthy*. The AI probe's comment claiming `ai_inference_events` "may not exist yet" was stale — the table is declared in `shared/schema.ts`, so a throw there means something is actually wrong.
+
+### Changed
+
+- **A gate assertion pinned the fan-out gate as one literal line** and failed on the pure rename that composing the tenant requirement needed. It now asserts the composition, plus two new assertions carrying the tenant requirement and its degraded-tier reporting.
+
+### Added
+
+- `tests/health-and-index-integrity.test.ts` (22): 16 structural assertions, all failing on revert, plus 6 live-PostgreSQL checks that establish what a failed CONCURRENTLY build actually leaves behind and that `IF NOT EXISTS` never repairs it. Those 6 pass either way by design — they are the oracle, not the subject.
+
+## [2.850.0] - 2026-08-08
+
+Four ClickHouse paths where something did not work and nothing said so.
+
+None of these threw, none logged at error, and each produced output indistinguishable from the healthy case. That is what they have in common, and why they ship together.
+
+### Fixed
+
+- **A retention delete that ClickHouse accepted and then failed was recorded as a success** (`server/clickhouseClient.ts`, `server/retentionEngine.ts`).
+
+  `ALTER TABLE … DELETE` is a **mutation**. `command()` resolves once the mutation has been *submitted*; the default `mutations_sync = 0` does not wait for it to run. So `deleteLogsOlderThan` returning proved only that ClickHouse accepted the request, and the retention engine logged the deletion as done on the strength of an acknowledgement. A mutation that subsequently failed — a bad expression, a merge conflict, a disk-full part — records `latest_fail_reason` in `system.mutations` and appears **nowhere else**. Rows an operator was told had been erased stayed queryable, and the audit trail said otherwise.
+
+  `getMutationHealth()` now reads `system.mutations`, and the retention cycle calls it **after** the purge that submits them (checking before would inspect the previous cycle's). A failed mutation raises an error log and a `retention_clickhouse_mutation_failed` critical audit event — the same treatment a legal-hold horizon breach gets, because it is the same kind of event. A merely *pending* mutation is normal on a busy table and is logged at info; escalating it would train operators to ignore the alert.
+
+  The check is deliberately separate from the submit rather than folded into it: blocking the retention cycle on `mutations_sync` could stall it for hours on a large table, while a cheap after-the-fact read turns a silent failure into a loud one. The probe itself never throws — a diagnostic that can abort the retention cycle is worse than no diagnostic.
+
+- **A failed storage probe was served as an empty result** (`server/clickhouseClient.ts`, `server/routes.ts`). `getStorageTierBreakdown` caught its own failure and returned `[]`, which the route served as a `200`. An empty storage-tier panel reads as *"nothing has aged onto S3 yet"* — a conclusion about the data drawn from a fact about the connection. It now throws, and the route returns a 500 carrying the reason.
+
+- **Both `system.parts` reads spanned every database on the server** (`server/clickhouseClient.ts`). They filtered on `table = 'security_logs'` alone. On a shared ClickHouse — dev beside prod, or two ExSIEM installs — the storage figures summed unrelated installs into one operator-facing number. The second read has a sharper consequence: it builds the partition list that drives `ALTER TABLE security_logs MOVE PARTITION`, which is **unqualified** and therefore hits the current database, so a contaminated list drove moves here. All three `system.*` reads (including the new mutation-health query) now filter on `currentDatabase()`.
+
+- **A ClickHouse write failure was counted by nothing** (`server/batchLogWriter.ts`, `server/routes/metrics.ts`). The fallback is correct — `rawPayload` stays in Postgres, nothing is lost — which is precisely why the failure was invisible: every write still succeeded, there was no error rate and no symptom, and the only trace was a warn line per batch. Meanwhile the long-range fan-out was quietly answering 90-day searches out of a 7-day Postgres window. The writer now carries `clickhouseWriteFailures` and `clickhouseLastFailureAt`, published as `exsiem_clickhouse_write_failures_total` and `exsiem_clickhouse_last_write_failure_timestamp_seconds`. Both are labelled `scope="worker"`: unlike the ingest counters there is no fleet aggregation for them, and an unlabelled series would imply a node-wide total it is not.
+
+### Changed
+
+- **A gate assertion pinned the unscoped query it should have rejected.** Gate #7653 matched `FROM system.parts WHERE table = 'security_logs'` verbatim — the exact text that carried the missing database filter. It now requires the `currentDatabase()` scope, which is a stricter property than the one it replaced.
+
+### Added
+
+- `tests/clickhouse-silent-failures.test.ts` (18): the mutation probe exists, reads `latest_fail_reason`, runs after the purge, escalates failures but not pending work, and cannot itself throw; the storage probe throws instead of returning `[]` and the route reports it; all three `system.*` reads are database-scoped and no unscoped one survives; the write-failure counter is incremented on the fallback path, initialised, and reaches Prometheus with its scope label. All 18 fail on revert.
+
+## [2.849.0] - 2026-08-08
+
+A long-range filtered search reported a page-capped number as the result count, with nothing to say it was a floor.
+
+### Fixed
+
+- **`totalCount` could be orders of magnitude short, and read as exact** (`server/exqlEngine.ts`, `client/src/pages/exql-explorer.tsx`).
+
+  The cross-tier row fan-out fetches a **bounded page** from ClickHouse — `min(tierMergeNeed, 5000)` rows — and then re-applies in memory the filters ClickHouse cannot evaluate (`action:`, `port:`, `user:`, `| where` pipes). In that branch the total is `pgTotal + chFiltered.length`, and `chFiltered.length` is the number of matches **within that page**, not within the range. An `action:denied last 60d` with half a million matches came back as a few thousand, and the explorer rendered it flat: *"1,247 results"*.
+
+  Reporting the sum is still correct. The alternative — ClickHouse's own `count()` — only saw the pushed-down predicates and would count the **unfiltered** window, over-reporting far more grossly in the other direction (which is what 2.7xx fixed by introducing this sum). Neither number is the answer, so the fix is not to pick a different direction to be wrong in; it is to say which one this is.
+
+  The plan now carries `totalCountIsLowerBound`, set only when the ClickHouse page came back **full** — under the cap the page held the whole window and the sum is exact, so the label must not fire. It also sets the existing `incomplete` flag, since "do not present these rows as exhaustive" is the same claim, and appends the reason to the plan text alongside every other partial-coverage condition this engine already surfaces.
+
+- **The explorer renders it.** The headline reads "at least N results" with an amber callout naming the cause; the pagination line reads "of at least N". A flag the UI ignores is a fix on paper.
+
+- **Paging no longer stops at a boundary that isn't the end.** Two separate bugs fell out of the under-reported total: the pager was hidden entirely when the floor was below `PAGE_SIZE`, and `Next` was disabled once `offset + rows >= totalCount` — a boundary the data had not reached. Under a floor total both now key off the only honest signal available, a full page.
+
+### Changed
+
+- **A gate assertion tested the spelling, not the invariant.** Gate #295 pinned the inline ternary for this total; hoisting the condition to a name — which the floor detection reuses — failed it on a pure rename. It now accepts either form and checks that *this* condition selects *this* pair of expressions, and a second assertion was added so the gate carries the floor-labelling invariant too.
+
+### Added
+
+- `tests/exql-total-lower-bound.test.ts` (12) — the floor is detected from a full page and not otherwise, against the same cap expression the fetch used; the flag reaches the client type, the headline, the callout and the pagination line; and the pager keys off page-fullness. All 12 fail on revert.
+
+## [2.848.0] - 2026-08-08
+
+The EULA modal was silently overlaying both browser harnesses — one timed out honestly, the other passed 384 checks through the overlay.
+
+### Fixed
+
+- **`tests/ui-clickthrough.e2e.ts` accepted the EULA with an empty body, so the modal never actually closed** (`tests/ui-clickthrough.e2e.ts`). `App.tsx` hides the Free Software Notice only when the stored `eulaVersion` equals the client's `EULA_VERSION` ("2.0"), while the server records a missing version as `'1.0'` — so the suite's `accept-eula` call with `body: "{}"` recorded a stale acceptance and the modal overlaid **every page of the run**. The mount / no-pageerror / no-5xx checks (4 of the 5 per-page assertions) were unaffected, but the "safe controls respond" check could pass trivially: its success condition includes "a dialog is open", and the EULA dialog always was. The suite now parses `EULA_VERSION` out of `EulaModal.tsx` at run time (the oracle is the source — a future version bump cannot silently re-introduce the overlay), sends it, and asserts the acceptance succeeded as a scored check. Re-run against a freshly provisioned database with the modal genuinely gone: **382/0** across 93 routes — the click checks now measure the pages, not the overlay.
+- **`tools/ui-flow-tests.mjs` (verify:ui) never accepted the EULA at all** (`tools/ui-flow-tests.mjs`). Written before the notice existed, it logged in via the API and immediately drove the suppression-rule builder — and the modal swallowed the first click, timing the whole suite out. It now accepts the current version the same way after login. Green end-to-end for the first time against the notice-bearing UI: **12/12** — suppression builder dropdowns populate, a rule creates and appears, a case creates end-to-end, agents page renders, zero uncaught JS errors.
+
+### Verified — the live application paths the 2.821.0 readiness report listed as untested, driven against the production bundle
+
+Continuing 2.844.0's live execution on real infrastructure (Ubuntu 24.04, PostgreSQL 16.13, production `dist/` build):
+
+- **The analyst value path** (`verify:e2e`): mint `write:logs` key → ingest a Windows 4625 brute-force burst → correlation raises the T1110 detection → alert promotes to an offense → cleanup. **7/7.**
+- **Search/investigation** (`verify:search`): ingest a marked event, find it through the search API. **6/6.**
+- **Database-backed gates** (`verify:db`): audit tamper-evidence, audit sealer live wiring, and a real 4-worker ingest node enrolling once, surviving `kill -9`, and continuing to forward. **All green.**
+- **Interactive UI flows** (`verify:ui`): **12/12** (first green run — see fix above).
+- **Full page click-through** (`ui-clickthrough.e2e.ts`): **382/0** over 93 routes with the overlay genuinely dismissed (see fix above).
+- **A second fresh-database provision** for the re-run: 133 tables + 20 ledgered migrations, confirming 2.844.0's `tablesFilter` fix holds on a brand-new database.
+- The server also **fails closed without `SESSION_SECRET`**, observed directly on a production boot attempt.
+
+Remaining from the report's beta list, honestly: the five-platform agent package matrix on real endpoints, `install.sh` end-to-end as root on a disposable host, and any time-based soak. One cosmetic observation from the re-run: `/backup-dashboard` logs a non-fatal `net::ERR_FAILED` resource load; not chased this round.
+## [2.847.0] - 2026-08-08
+
+`dest_ip` was stored on every row and queryable by nothing.
+
+### Fixed
+
+- **Destination-IP hunting silently returned a fraction of the matches** (`server/clickhouseClient.ts`, `server/exqlEngine.ts`, `clickhouse/001_init.sql`).
+
+  `dest_ip` has had its own ClickHouse column since the table was created, and every insert populates it. Nothing could filter on it: neither `CHQueryOptions` nor `CHCountOptions` carried the field, so no predicate was ever emitted. Two different failures followed, in opposite directions.
+
+  The **row** fan-out asked ClickHouse for an unfiltered newest-N page of the range and dropped the non-matching rows in memory (`filterTierRows`). So `dst:203.0.113.7` over 90 days returned only the hits that happened to fall inside the newest few thousand rows of the whole tenant's traffic — anything older silently did not exist. The same call sites also never passed `destination_ip` to the cold tier, even though the Parquet reader has accepted that exact filter all along (`ColdQuery.filters`).
+
+  The **count** fan-out took the honest route and refused outright — `destinationIp` fell to the `default: return { ok: false }` branch — so a long-range `stats count` with a destination filter degraded to the warm window with a coverage warning. Correct, but the analyst lost 83 of 90 days.
+
+  "Who talked to this C2 address?" is not an exotic query; it is half of every containment decision, and the other half (`src:`) worked fine.
+
+  `destIp` is now a first-class option on both interfaces, emitted as a bound-parameter equality in `queryLogs` and in `buildCountWhere` (shared by `countTotal` and `countBy`), and pushed at all three row-path sites plus the count path. `dest_ip` also gains the `bloom_filter(0.01)` skip index `source_ip` already had — the sort key is `(tenant_id, timestamp, source)`, so an equality on `dest_ip` prunes nothing without one — reconciled onto already-existing tables via `ADD INDEX IF NOT EXISTS`, since `CREATE TABLE IF NOT EXISTS` is a no-op there and every pre-existing deployment would otherwise keep full-scanning.
+
+### Guarded
+
+- **The `ip:X` OR-pair must still refuse the count fan-out.** `ip:X` desugars to an equal-valued `sourceIp` + `destinationIp` pair meaning *source OR destination*. Every pushed filter is ANDed into the ClickHouse `WHERE`, so making `destinationIp` pushable without a guard would have turned that pair into `source_ip = X AND dest_ip = X` — only self-to-self traffic. `stripIfComplete` then removes the coverage warning, so a near-zero **undercount** would have been presented as the exact answer for the one query shape most likely to be run mid-incident. The pair is detected and refused explicitly, and all three row-path sites suppress `dest_ip` under it exactly as they already did for `source_ip`.
+
+  This is the defect the fix would have introduced, so it gets a test rather than a comment: removing the guard fails `exql-count-fanout`.
+
+### Added
+
+- Four assertions in `tests/exql-count-fanout.test.ts` (23 total): `destinationIp` and its snake_case alias push; a genuine `src→dst` pair with *different* values is a real AND and pushes both halves; the equal-valued pair refuses.
+- Nine assertions in `tests/clickhouse-guardrails.test.ts` (76 total): both option types carry `destIp`, both builders emit the equality, the skip index exists in the DDL and in the bootstrap SQL and is reconciled onto existing tables, the OR-pair guard holds, all three row sites suppress under it, and the cold tier gets the push-down. All nine fail on revert.
+
+### Still not measured
+
+No ClickHouse is reachable from this environment, so the skip index's effect is not benchmarked. The correctness half needs no benchmark: the missing predicate is established by reading the option types and the two query builders, and the truncation follows from the fan-out fetching a bounded page before filtering.
+
 ## [2.846.0] - 2026-08-08
 
 Retention deletion was capped at a rate ingest could beat, so data the operator was told had been erased stayed on disk indefinitely.

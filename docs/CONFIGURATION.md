@@ -32,9 +32,40 @@ max_connections = 200          # Must be > DB_POOL_MAX
 shared_buffers = 4GB           # 25% of RAM
 wal_buffers = 256MB
 checkpoint_completion_target = 0.9
-synchronous_commit = off       # Safe for logs; increases write throughput 3-5x
+                               # NOTE: do NOT set synchronous_commit = off here.
+                               # See "Commit durability" below.
 work_mem = 64MB
 effective_cache_size = 12GB    # 75% of RAM
+```
+
+### Commit durability
+
+Earlier versions of this page recommended `synchronous_commit = off`
+database-wide, described as "safe for logs". It is not safe, and the effect is
+not limited to logs.
+
+With it off, PostgreSQL acknowledges a `COMMIT` before the write-ahead log
+record reaches disk. On any unclean stop — crash, OOM kill, power loss,
+`pg_ctl stop -m immediate` — the last few hundred milliseconds of
+**already-acknowledged** commits are gone. The database recovers cleanly; the
+rows are simply absent, and nothing in ExSIEM knows, because PostgreSQL reported
+success. Set database-wide it applies to alerts, offenses, audit records,
+session rows and account-lockout state, not just ingested logs.
+
+Measured on the development box: hard-killing PostgreSQL mid-ingest lost 379
+acknowledged events with it off and zero with it on, while the writer reported
+`dropped: 0` in both runs.
+
+ExSIEM now asserts `synchronous_commit = on` per-connection on every pool, so
+this setting in `postgresql.conf` no longer silently strips durability from the
+application's writes. Leave it at the PostgreSQL default (`on`).
+
+To trade durability for bulk-log ingest throughput, use the application-level
+knob instead — it is scoped to the log COPY pool alone and leaves alerts, audit
+and authentication state durable:
+
+```bash
+INGEST_FAST_COMMIT=true   # ~7.6% faster ingest; loses up to ~0.5s of logs on an unclean stop
 ```
 
 ---

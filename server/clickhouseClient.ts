@@ -255,6 +255,11 @@ export interface CHQueryOptions {
   source?: string;
   search?: string;
   sourceIp?: string;
+  // Destination IP. Held its own column since the table was created, but had no
+  // predicate here — so `dst:X` could not be pushed to ClickHouse at all and the
+  // row fan-out fetched an UNFILTERED newest-N page and dropped non-matches in
+  // memory. Any dest-side hit older than that page silently did not exist.
+  destIp?: string;
   limit?: number;
   offset?: number;
   orderBy?: "timestamp" | "ai_threat_score";
@@ -275,6 +280,7 @@ export interface CHCountOptions {
   level?: string;
   source?: string;
   sourceIp?: string;
+  destIp?: string;
   category?: string;
   search?: string;
 }
@@ -497,6 +503,10 @@ class ClickHouseService {
       conditions.push("source_ip = {sourceIp:String}");
       params.sourceIp = opts.sourceIp;
     }
+    if (opts.destIp) {
+      conditions.push("dest_ip = {destIp:String}");
+      params.destIp = opts.destIp;
+    }
     if (opts.search) {
       // Substring search: position(message, search) > 0. Do NOT also AND in
       // hasToken(message, tok) per alphanumeric run — hasToken is a ROW-LEVEL
@@ -664,6 +674,7 @@ class ClickHouseService {
     if (opts.level)    { conditions.push("level = {level:String}"); params.level = opts.level; }
     if (opts.source)   { conditions.push("source = {source:String}"); params.source = opts.source; }
     if (opts.sourceIp) { conditions.push("source_ip = {sourceIp:String}"); params.sourceIp = opts.sourceIp; }
+    if (opts.destIp)   { conditions.push("dest_ip = {destIp:String}"); params.destIp = opts.destIp; }
     if (opts.category) { conditions.push("category = {category:String}"); params.category = opts.category; }
     if (opts.search)   { const mc = messageContainsPredicate(opts.search); conditions.push(mc.sql); params.search = mc.param; }
     return { where: conditions.join(" AND "), params };
@@ -966,16 +977,25 @@ class ClickHouseService {
     if (!this.client) return [];
     try {
       const r = await this.read({
+        // `table = 'security_logs'` alone matches that table in EVERY database on
+        // the server. A shared ClickHouse — dev beside prod, or two ExSIEM
+        // installs — therefore summed all of their parts into one operator-facing
+        // storage figure. Scope to the database this client is actually connected
+        // to, which is also the one every other query in this file addresses.
         query: `SELECT disk_name AS disk, sum(bytes_on_disk) AS bytes, count() AS parts, sum(rows) AS rows
-                FROM system.parts WHERE table = 'security_logs' AND active
+                FROM system.parts WHERE database = currentDatabase() AND table = 'security_logs' AND active
                 GROUP BY disk_name ORDER BY bytes DESC`,
         format: "JSONEachRow",
       });
       const rows = (await r.json<any>()) as any[];
       return rows.map((x) => ({ disk: String(x.disk ?? ""), bytes: Number(x.bytes ?? 0), parts: Number(x.parts ?? 0), rows: Number(x.rows ?? 0) }));
     } catch (err: any) {
+      // Returning [] made a FAILED probe indistinguishable from "no parts on any
+      // disk". The operator saw an empty storage-tier panel and read it as "no
+      // data has aged onto S3", which is a conclusion about the data drawn from a
+      // fact about the connection. Throw so the caller can say which it was.
       chLog.warn(`getStorageTierBreakdown failed: ${err?.message ?? String(err)}`);
-      return [];
+      throw err;
     }
   }
 
@@ -989,8 +1009,12 @@ class ClickHouseService {
     // Partitions are toYYYYMM(timestamp); find active parts still on the hot
     // (default) disk whose partition is older than the cutoff month.
     const r = await this.read({
+      // Same missing database filter, with a sharper consequence: the MOVE
+      // PARTITION below is unqualified and therefore hits the CURRENT database,
+      // so a partition list contaminated by another database's security_logs
+      // drove moves here.
       query: `SELECT DISTINCT partition FROM system.parts
-              WHERE table = 'security_logs' AND active AND disk_name = 'default'
+              WHERE database = currentDatabase() AND table = 'security_logs' AND active AND disk_name = 'default'
                 AND toInt32(partition) < {cutoff:Int32}`,
       query_params: { cutoff: cutoffPart }, format: "JSONEachRow",
     });
@@ -1027,6 +1051,49 @@ class ClickHouseService {
       `,
       query_params: { tenantId, cutoff: cutoff.toISOString() },
     });
+  }
+
+  /**
+   * Report ClickHouse mutations on security_logs that have NOT completed, and
+   * those that have FAILED.
+   *
+   * `ALTER TABLE … DELETE` is a mutation. `command()` returns once it has been
+   * SUBMITTED, not once it has run — the default `mutations_sync = 0` does not
+   * wait. So `deleteLogsOlderThan` resolving proves only that ClickHouse accepted
+   * the request. A mutation that then fails (a bad expression, a merge conflict,
+   * a disk-full part) records `latest_fail_reason` in `system.mutations` and is
+   * visible NOWHERE else: the retention engine had already logged the deletion
+   * as done, and the rows were still queryable.
+   *
+   * That is the same class of defect as a purge attesting to erasure it did not
+   * perform, so the check is separate from the submit rather than folded into it:
+   * blocking the retention cycle on `mutations_sync` could stall it for hours on
+   * a large table, while a cheap after-the-fact read turns a silent failure into
+   * a loud one. Returns zeros (never throws) when disabled — this is a
+   * diagnostic, and it must not be the thing that breaks the caller.
+   */
+  async getMutationHealth(): Promise<{ pending: number; failed: number; failures: Array<{ command: string; reason: string }> }> {
+    const empty = { pending: 0, failed: 0, failures: [] as Array<{ command: string; reason: string }> };
+    if (!this.client) return empty;
+    try {
+      const r = await this.read({
+        // database filter for the same reason as system.parts above: `table =`
+        // alone spans every database on the server.
+        query: `SELECT command, latest_fail_reason AS reason, is_done
+                FROM system.mutations
+                WHERE database = currentDatabase() AND table = 'security_logs' AND is_done = 0
+                ORDER BY create_time DESC LIMIT 100`,
+        format: "JSONEachRow",
+      });
+      const rows = (await r.json<any>()) as any[];
+      const failures = rows
+        .filter((x) => String(x.reason ?? "").length > 0)
+        .map((x) => ({ command: String(x.command ?? ""), reason: String(x.reason ?? "") }));
+      return { pending: rows.length, failed: failures.length, failures };
+    } catch (err: any) {
+      chLog.warn(`mutation health check failed: ${err?.message ?? String(err)}`);
+      return empty;
+    }
   }
 
   async ping(): Promise<boolean> {
@@ -1078,7 +1145,13 @@ class ClickHouseService {
             -- accelerated. This REPLACES a tokenbf_v1 that no predicate in this
             -- codebase could ever use.
             INDEX idx_message_lower lowerUTF8(message) TYPE ngrambf_v1(3, 32768, 3, 0) GRANULARITY 1,
-            INDEX idx_source_ip source_ip TYPE bloom_filter(0.01) GRANULARITY 1
+            INDEX idx_source_ip source_ip TYPE bloom_filter(0.01) GRANULARITY 1,
+            -- dest_ip gets the SAME treatment as source_ip. It had neither an
+            -- index nor a predicate, yet "who talked to this C2 address?" is as
+            -- routine a hunt as "what did this host do?" — and the sort key is
+            -- (tenant_id, timestamp, source), so an equality on dest_ip prunes
+            -- nothing without one.
+            INDEX idx_dest_ip dest_ip TYPE bloom_filter(0.01) GRANULARITY 1
           ) ENGINE = ${_CH_ENGINE}
           PARTITION BY toYYYYMM(timestamp)
           ORDER BY (tenant_id, timestamp, source)
@@ -1160,6 +1233,20 @@ class ClickHouseService {
         });
       } catch (idxErr) {
         chLog.warn(`security_logs message index reconcile skipped: ${(idxErr as any)?.message ?? String(idxErr)}`);
+      }
+
+      // Same reconcile for the dest_ip skip index on an ALREADY-existing table:
+      // CREATE TABLE IF NOT EXISTS above is a no-op there, so every deployment
+      // that predates this release would keep full-scanning dest_ip equalities.
+      // As above, ADD applies to NEW parts immediately and existing parts gain it
+      // on their next merge; MATERIALIZE INDEX is a full rewrite and stays an
+      // explicit operator action. Best-effort: never block init.
+      try {
+        await this.client.command({
+          query: `ALTER TABLE security_logs ADD INDEX IF NOT EXISTS idx_dest_ip dest_ip TYPE bloom_filter(0.01) GRANULARITY 1`,
+        });
+      } catch (destIdxErr) {
+        chLog.warn(`security_logs dest_ip index reconcile skipped: ${(destIdxErr as any)?.message ?? String(destIdxErr)}`);
       }
 
       // Reconcile an ALREADY-existing table's TTL to CH_RAW_TTL_DAYS. CREATE TABLE

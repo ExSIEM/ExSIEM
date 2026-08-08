@@ -295,6 +295,35 @@ ok(catchBlock.length > 0 && /return result;/.test(catchBlock) && !/stripIfComple
 ok(/let chUntil[\s\S]{0,1500}?securityLogs\.timestamp[\s\S]{0,800}?clickhouse\.count/.test(fanoutCode),
   "…and the probe runs BEFORE the ClickHouse count, not after it — an adjustment made after the query has already been issued adjusts nothing");
 
+// ── dest_ip must be queryable, not merely stored ───────────────────────────
+// The column existed from the first CREATE TABLE and every insert populated it,
+// but nothing could FILTER on it: neither CHQueryOptions nor CHCountOptions had
+// the field. `dst:X` therefore refused the count fan-out outright, and the row
+// fan-out asked ClickHouse for an UNFILTERED newest-N page and dropped the
+// non-matches in memory — so a dest-side hit older than that page silently did
+// not exist. "Who talked to this C2 address?" is not an exotic query.
+ok(/destIp\?: string;/.test(src) && (src.match(/destIp\?: string;/g) || []).length >= 2,
+  "both CHQueryOptions and CHCountOptions accept a destIp — a column you cannot put in a WHERE clause is storage, not a queryable field");
+ok(/conditions\.push\("dest_ip = \{destIp:String\}"\)/.test(src),
+  "…and both the row query and the count builder emit a bound-parameter dest_ip equality");
+ok((src.match(/dest_ip = \{destIp:String\}/g) || []).length === 2,
+  "…in BOTH places: queryLogs and buildCountWhere (countTotal + countBy share the latter), so the row path and the count path agree on what was filtered");
+ok(/INDEX idx_dest_ip dest_ip TYPE bloom_filter/.test(src),
+  "dest_ip gets the same bloom_filter skip index source_ip has — the sort key is (tenant_id, timestamp, source), so an equality on dest_ip prunes nothing without one");
+ok(/ADD INDEX IF NOT EXISTS idx_dest_ip/.test(src),
+  "…and it is reconciled onto ALREADY-existing tables: CREATE TABLE IF NOT EXISTS is a no-op there, so every pre-existing deployment would otherwise keep full-scanning");
+const initSql = join(here, "..", "clickhouse", "001_init.sql");
+ok(!existsSync(initSql) || /INDEX idx_dest_ip/.test(readFileSync(initSql, "utf8")),
+  "…and the bootstrap SQL declares it too, so a table created by 001_init.sql is not missing an index the code assumes");
+
+// The trap this opened, and the guard that closes it.
+ok(/_srcEq && _dstEq && String\(_srcEq\.value\) === String\(_dstEq\.value\)\) return \{ ok: false \}/.test(exqlSrc),
+  "the ip:X pair — an equal-valued sourceIp+destinationIp meaning source OR destination — still REFUSES the count fan-out: every pushed filter is ANDed, so pushing both halves would count only self-to-self traffic, and stripIfComplete would then present that undercount as exact");
+ok((exqlSrc.match(/_ipEitherPair \? undefined : parsed\.filters\.find\(f => f\.field === "destinationIp"/g) || []).length === 3,
+  "…and all three row-path push-down sites (ClickHouse, cold gap-fill, cold main) suppress dest_ip under that same pair, exactly as they already did for source_ip");
+ok(/destination_ip: gDestIp as string \| undefined/.test(exqlSrc) && /destination_ip: destIpFilter as string \| undefined/.test(exqlSrc),
+  "the cold tier gets the push-down too — its Parquet reader has accepted a destination_ip filter all along (ColdQuery.filters); the ExQL call sites simply never passed one");
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) { console.log("FAILURES:\n - " + fails.join("\n - ")); process.exit(1); }
 console.log("ALL PASS");

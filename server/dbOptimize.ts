@@ -291,6 +291,12 @@ const PG_PERF_SETTINGS = [
   // NOTE: synchronous_commit is deliberately NOT set database-wide — that would
   // risk losing committed alerts/audit/lockout rows on a crash. It is scoped to
   // the high-throughput COPY ingest pool only (see db.ts copyPool options).
+  //
+  // That scoping is now actually enforced. It was described here as done while
+  // db.ts set the flag on all three pools — main and interactive included — so
+  // the alerts/audit/lockout rows this note claims to protect carried the full
+  // crash-loss risk. Measured: a hard kill mid-ingest silently lost 379
+  // acknowledged events with the flag on, zero with it off.
 ];
 
 // Old covering indexes that carried 'message' in their INCLUDE clause (217-219 MB each).
@@ -339,6 +345,71 @@ const DROP_HEAVY_INDEXES = [
   `DROP INDEX CONCURRENTLY IF EXISTS idx_soar_executions_status`,
   `DROP INDEX CONCURRENTLY IF EXISTS idx_soar_playbooks_tenant_enabled`,
 ];
+
+/**
+ * Drop INVALID indexes this module manages, so the CREATE below rebuilds them.
+ *
+ * `CREATE INDEX CONCURRENTLY` that fails — a duplicate-key violation on a UNIQUE
+ * index, a cancelled session, a deadlock, an OOM mid-build — leaves the index
+ * behind marked `indisvalid = false`. Postgres then does the worst possible
+ * thing with it: the planner will never USE an invalid index, but every
+ * subsequent INSERT and UPDATE still MAINTAINS it. Pure write amplification,
+ * zero query benefit.
+ *
+ * And it is permanent, because `CREATE INDEX CONCURRENTLY IF NOT EXISTS` on the
+ * next startup sees a relation with that name and no-ops. The index never gets
+ * repaired, nothing reports it, and the operator sees a schema that looks
+ * correct in \di while the index it names does nothing but slow down ingest.
+ * This module's own error handler made it worse by explicitly ignoring any error
+ * mentioning "CONCURRENTLY" — exactly the class that leaves one behind.
+ *
+ * Scoped deliberately to names this file creates: an invalid index is
+ * indistinguishable by catalog flags from one a DBA is building RIGHT NOW
+ * (`indisready = true, indisvalid = false` in both cases), so an unscoped sweep
+ * could sabotage a live build. Ours cannot be mid-build here — optimizeDatabase
+ * is leader-gated and its statements are serialized.
+ */
+async function dropInvalidManagedIndexes(stmts: string[]): Promise<number> {
+  const managed = new Set<string>();
+  for (const stmt of stmts) {
+    const m = stmt.match(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+([A-Za-z0-9_]+)/i);
+    if (m) managed.add(m[1].toLowerCase());
+  }
+  if (managed.size === 0) return 0;
+
+  let dropped = 0;
+  try {
+    const res: any = await db.execute(sql`
+      SELECT i.relname AS name
+      FROM pg_index x
+      JOIN pg_class i ON i.oid = x.indexrelid
+      JOIN pg_namespace n ON n.oid = i.relnamespace
+      WHERE NOT x.indisvalid
+        AND n.nspname = ANY (current_schemas(false))
+    `);
+    const invalid: string[] = (res.rows ?? res ?? []).map((r: any) => String(r.name).toLowerCase());
+    for (const name of invalid) {
+      if (!managed.has(name)) continue;
+      try {
+        // CONCURRENTLY so the drop does not take an ACCESS EXCLUSIVE lock on a
+        // hot table at startup.
+        await db.execute(sql.raw(`DROP INDEX CONCURRENTLY IF EXISTS ${name}`));
+        dropped++;
+        dlog.warn(
+          `Dropped INVALID index ${name} left by a failed CREATE INDEX CONCURRENTLY. ` +
+          `It was never used by the planner but was still maintained on every write, and ` +
+          `IF NOT EXISTS meant it would never have been rebuilt. Recreating it below.`,
+        );
+      } catch (e: any) {
+        dlog.warn(`could not drop invalid index ${name}: ${e?.message ?? String(e)}`);
+      }
+    }
+  } catch (e: any) {
+    // Not fatal: without the sweep we are exactly where we were before.
+    dlog.warn(`invalid-index sweep skipped: ${e?.message ?? String(e)}`);
+  }
+  return dropped;
+}
 
 export async function optimizeDatabase(): Promise<{ applied: number; errors: number }> {
   let applied = 0;
@@ -423,6 +494,10 @@ export async function optimizeDatabase(): Promise<{ applied: number; errors: num
     dlog.warn(`log_offense_mapping dedup reconciliation skipped: ${e?.message ?? String(e)}`);
   }
 
+  // Reclaim anything a previous run left INVALID before trying to create it —
+  // otherwise IF NOT EXISTS finds the broken relation and skips the repair.
+  const reclaimed = await dropInvalidManagedIndexes(stmts);
+
   for (const stmt of stmts) {
     try {
       // CONCURRENTLY can't run inside a transaction, so use raw execute
@@ -430,15 +505,24 @@ export async function optimizeDatabase(): Promise<{ applied: number; errors: num
       applied++;
     } catch (err: any) {
       // "already exists" is fine — that's the IF NOT EXISTS working
-      if (!err.message?.includes("already exists") && !err.message?.includes("CONCURRENTLY")) {
+      if (!err.message?.includes("already exists")) {
         errors++;
         // Don't log pg_trgm failures (might not be available)
         if (!stmt.includes("pg_trgm")) {
-          dlog.warn(`${stmt.substring(0, 80)}... → ${err instanceof Error ? err.message : String(err)}`);
+          // A failed CONCURRENTLY build leaves an INVALID index behind. It used
+          // to be filtered out of this branch entirely — the one error class
+          // that has a lasting cost was the one class nobody heard about. Say so
+          // explicitly, and note that the next startup reclaims it.
+          const leavesInvalid = /CONCURRENTLY/i.test(stmt);
+          dlog.warn(
+            `${stmt.substring(0, 80)}... → ${err instanceof Error ? err.message : String(err)}` +
+            (leavesInvalid ? " (this leaves an INVALID index behind; it is dropped and rebuilt on the next startup)" : ""),
+          );
         }
       }
     }
   }
+  if (reclaimed > 0) dlog.info(`Reclaimed ${reclaimed} invalid index(es) left by earlier failed builds`);
 
   if (applied > 0) {
     dlog.info(`Applied ${applied} database optimizations (${errors} skipped)`);

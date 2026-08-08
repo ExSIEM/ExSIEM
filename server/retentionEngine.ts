@@ -552,6 +552,46 @@ async function runRetentionEnforcement(): Promise<void> {
 
 let retentionTimer: NodeJS.Timeout | null = null;
 
+/**
+ * Turn a silently-failed ClickHouse retention mutation into a loud one.
+ *
+ * Runs on the retention cadence, immediately after the purge that submits them.
+ * A FAILED mutation is a compliance event — rows the operator was told were
+ * erased are still there — so it gets an error log and a critical audit event,
+ * the same treatment a legal-hold horizon breach gets. A merely PENDING mutation
+ * is normal on a busy table and is logged at info, not escalated.
+ */
+export async function reportClickHouseMutationHealth(): Promise<{ pending: number; failed: number }> {
+  const { clickhouse } = await import("./clickhouseClient");
+  if (!clickhouse.isEnabled) return { pending: 0, failed: 0 };
+  const health = await clickhouse.getMutationHealth();
+  if (health.failed > 0) {
+    rlog.error(
+      `ClickHouse retention deletes FAILED: ${health.failed} mutation(s) on security_logs carry a failure reason. ` +
+      `The rows they were meant to erase are still queryable, and the purge already reported success. ` +
+      `First reason: ${health.failures[0]?.reason ?? "unknown"}`,
+    );
+    const { storage } = await import("./storage");
+    await storage.createSecurityAuditEvent({
+      eventType: "retention_clickhouse_mutation_failed",
+      severity: "critical",
+      source: "retention-engine",
+      description:
+        `${health.failed} ClickHouse retention mutation(s) on security_logs failed after being accepted. ` +
+        `ALTER ... DELETE is asynchronous, so the purge reported success on submission; the data was not erased.`,
+      details: { failed: health.failed, pending: health.pending, failures: health.failures.slice(0, 10) },
+      userId: "system",
+      tenantId: null,
+      ipAddress: "internal",
+      userAgent: "retention-engine",
+      outcome: "blocked",
+    } as any).catch((e: any) => rlog.error(`mutation-failure audit write failed: ${e?.message ?? String(e)}`));
+  } else if (health.pending > 0) {
+    rlog.info(`ClickHouse retention: ${health.pending} mutation(s) still running on security_logs (normal on a busy table; no failures reported)`);
+  }
+  return { pending: health.pending, failed: health.failed };
+}
+
 export function startRetentionEnforcement(): void {
   // Idempotent: a re-promotion flap must not overwrite (orphan) a running interval —
   // stopRetentionEnforcement can only clear the most-recent handle.
@@ -568,6 +608,15 @@ export function startRetentionEnforcement(): void {
     await reconcileClickHouseHorizon().catch((e: any) =>
       rlog.error(`horizon reconcile threw: ${e?.message ?? String(e)}`));
     await runRetentionEnforcement();
+    // AFTER the purge, check that the deletions it submitted actually ran.
+    // deleteLogsOlderThan issues an ALTER … DELETE, which is a ClickHouse
+    // MUTATION: the call resolves once the mutation is SUBMITTED, not once it
+    // has completed, so the purge above logged "deleted" on the strength of an
+    // acknowledgement. A mutation that then fails records latest_fail_reason in
+    // system.mutations and is visible nowhere else, leaving rows the operator
+    // was told were erased still queryable.
+    await reportClickHouseMutationHealth().catch((e: any) =>
+      rlog.error(`mutation health check threw: ${e?.message ?? String(e)}`));
   };
 
   // First run after 5 minutes (let system stabilize)

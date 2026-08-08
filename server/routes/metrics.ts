@@ -128,6 +128,19 @@ export function renderPrometheus(): string {
   out += line("exsiem_ingest_spooled_total", "Total events durably spilled to disk (not dropped), node-wide.", "counter", nodeSpooled);
   out += line("exsiem_ingest_queue_enqueued_total", "Total rows enqueued to the durable queue.", "counter", q.enqueuedTotal);
   out += line("exsiem_ingest_queue_drained_total", "Total rows drained from the queue into storage.", "counter", d.drainedTotal);
+  // A ClickHouse dual-write failure is INVISIBLE without this. The fallback is
+  // correct — rawPayload stays in Postgres, nothing is lost — so every write
+  // still succeeds and there is no alert, no error rate and no symptom, while
+  // the long-range fan-out quietly answers 90-day searches out of a 7-day
+  // Postgres window. This worker's local count: unlike the ingest counters above
+  // there is no fleet aggregation for it, so it is published under a
+  // `scope="worker"` label rather than implying a node-wide total it isn't.
+  out += line("exsiem_clickhouse_write_failures_total",
+    "Batches whose ClickHouse insert failed and fell back to Postgres-primary (this worker).",
+    "counter", bw.clickhouseWriteFailures ?? 0, '{scope="worker"}');
+  out += line("exsiem_clickhouse_last_write_failure_timestamp_seconds",
+    "Unix time of the most recent ClickHouse insert failure on this worker; 0 if never.",
+    "gauge", Math.floor((bw.clickhouseLastFailureAt ?? 0) / 1000), '{scope="worker"}');
 
   // ── Self-healing harness: worker recycles by reason ──────────────────────
   // The cluster respawns crashed workers, recycles them before OOM, and SIGKILLs

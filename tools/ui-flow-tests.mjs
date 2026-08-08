@@ -7,6 +7,7 @@
 //
 // Usage: node tools/ui-flow-tests.mjs   (EXSIEM_UI_EMAIL/PASSWORD to override login)
 import { chromium } from "playwright-core";
+import { readFileSync } from "node:fs";
 const BASE = "http://localhost:5000";
 const results = [];
 const ok = (name, cond, detail = "") => { results.push({ name, pass: !!cond, detail }); console.log(`${cond ? "✅" : "❌"} ${name}${detail ? " — " + detail : ""}`); };
@@ -14,6 +15,13 @@ const ok = (name, cond, detail = "") => { results.push({ name, pass: !!cond, det
 const browser = await chromium.launch({ headless: true, executablePath: "/opt/pw-browsers/chromium-1194/chrome-linux/chrome" });
 const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 await ctx.request.post(`${BASE}/api/auth/login`, { data: { email: process.env.EXSIEM_UI_EMAIL ?? "loadadmin@test.local", password: process.env.EXSIEM_UI_PASSWORD ?? "VerifySweep123!" } });
+// Accept the CURRENT EULA version or the Free Software Notice modal overlays
+// every page and the first click below times out. The version is parsed from
+// the client source because the server records whatever version it is sent
+// (defaulting a missing one to '1.0'), while App.tsx only hides the modal when
+// the stored version equals the client's EULA_VERSION.
+const eulaVersion = readFileSync(new URL("../client/src/components/EulaModal.tsx", import.meta.url), "utf8").match(/EULA_VERSION\s*=\s*"([^"]+)"/)?.[1] ?? "1.0";
+await ctx.request.post(`${BASE}/api/auth/accept-eula`, { data: { version: eulaVersion } });
 const page = await ctx.newPage();
 const jsErrors = [];
 page.on("pageerror", e => jsErrors.push(String(e).slice(0, 200)));

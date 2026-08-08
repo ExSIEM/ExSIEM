@@ -178,6 +178,23 @@ export interface ExQLResult {
     /** True when any tier that should have contributed did not. The caller must
      *  not present these rows as an exhaustive answer. */
     incomplete?: boolean;
+    /**
+     * True when `totalCount` is a LOWER BOUND, not the count.
+     *
+     * The cross-tier fan-out fetches a bounded page from ClickHouse
+     * (min(need, 5000) rows) and then re-applies in memory the filters
+     * ClickHouse could not evaluate — `action:`, `port:`, `| where` pipes. When
+     * residuals are present the total is therefore `pgTotal + matches WITHIN
+     * that page`, which is capped by the page rather than by the data: an
+     * `action:denied last 60d` with half a million matches reported a few
+     * thousand. ClickHouse's own `count()` cannot be used instead, because it
+     * only saw the pushed-down predicates and would count the UNFILTERED window
+     * — over-reporting just as badly in the other direction.
+     *
+     * Neither number is the answer, so the honest move is to label which one
+     * this is rather than pick a direction to be wrong in.
+     */
+    totalCountIsLowerBound?: boolean;
   };
 }
 
@@ -4038,7 +4055,26 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           // sees everything. Merge semantics are unchanged: PG rows win on id
           // overlap, residual filters re-apply, so turning this on can only ADD
           // rows PG no longer retains — never change or drop a PG-served row.
-          const useFanout = rowsAreRawLogRows && (isLongRange || (_CH_PRIMARY_ON && since != null)) && clickhouse.isEnabled;
+          const _fanoutWanted = rowsAreRawLogRows && (isLongRange || (_CH_PRIMARY_ON && since != null)) && clickhouse.isEnabled;
+          // The fan-out needs a tenant id, and used to run without one.
+          //
+          // queryLogs ALWAYS carries `tenant_id = {tenantId:String}` in its WHERE,
+          // and the call site below passes `tenantId ?? ""`. A cross-tenant query
+          // (tenantId === null, which the route permits only for superadmins) was
+          // therefore asking ClickHouse for `tenant_id = ''` — a value no row can
+          // hold, since every insert writes a real tenant id. The tier returned
+          // ZERO rows, and the plan still listed `clickhouse` among the tiers that
+          // answered, with no `degraded` entry. A superadmin's 90-day search came
+          // back with Postgres's ~7 days and read as complete.
+          //
+          // Skipping is the fail-closed choice and it is deliberate: making this a
+          // real cross-tenant read means dropping the tenant predicate, and
+          // `executeExQL` is reachable with a null tenantId from more than one
+          // caller. Auditing every one of them is a separate change; returning a
+          // wrong answer quietly is not an acceptable stand-in for it. What this
+          // fixes is the silence — the plan now says the tier was not consulted.
+          const _fanoutNeedsTenant = _fanoutWanted && !tenantId;
+          const useFanout = _fanoutWanted && !!tenantId;
           // ── Global cross-tier offset paging (audit F-004) ─────────────────────
           // PG pushes `offset` down to SQL, but CH is fetched from offset 0 and the
           // cold tier has no offset at all — so page ≥2 of a multi-tier query merged
@@ -4115,6 +4151,15 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               ?? (_levelPipe ? (_levelPipe.args as any)?.value : undefined);
             const sourceFilter = parsed.filters.find(f => f.field === "source" && f.operator === "=")?.value;
             const sourceIpFilter = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=")?.value;
+            // dest_ip is pushable now. Without it a `dst:X` query asked ClickHouse
+            // for an UNFILTERED newest-N page of the range and dropped the
+            // non-matching rows in memory (filterTierRows) — so any dest-side hit
+            // older than that page silently did not exist, and "who talked to this
+            // C2 address?" over 90 days returned only what fell inside the newest
+            // few thousand rows. Suppressed under the ip:X pair for the same reason
+            // sourceIp is: ANDing both halves asks for source AND dest when the
+            // pair means source OR dest.
+            const destIpFilter = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "destinationIp" && f.operator === "=")?.value;
             const searchFilter = parsed.filters.find(f => f.field === "message" && f.operator === "contains")?.value
               ?? parsed.pipes.find(p => p.type === "search")?.args?.term as string | undefined;
             const queryLimit = requestedLimit;
@@ -4137,6 +4182,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 level: levelFilter,
                 source: sourceFilter,
                 sourceIp: sourceIpFilter,
+                destIp: destIpFilter as string | undefined,
                 search: searchFilter,
                 // Full page window under global offset paging (F-004); the CH
                 // fetch cap still applies — a deeper page than the cap can serve
@@ -4229,9 +4275,25 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // which is exactly the residual-filter branch that doesn't read it.
             // Guard the max() anyway so the two conditions can never drift apart
             // and let a "not computed" sentinel surface as a total.
-            totalCount = tierResidualFilters.length > 0 || chTotal < 0
+            const _residualTotal = tierResidualFilters.length > 0 || chTotal < 0;
+            totalCount = _residualTotal
               ? pgTotal + chFiltered.length
               : Math.max(pgTotal, chTotal);
+            // …and say so when that sum is a floor rather than a count.
+            //
+            // In the residual branch chFiltered.length counts matches WITHIN the
+            // fetched page, not within the range. The fetch is capped at
+            // min(tierMergeNeed, 5000); when it comes back FULL, ClickHouse had
+            // more rows to give and the true total is unknown and larger. Under
+            // the cap the page held the whole window and the sum is exact.
+            //
+            // Reporting the floor is the right call — the alternative, CH's
+            // count() over the pushed-down predicates only, over-reports the
+            // unfiltered window far more grossly. Reporting it WITHOUT saying so
+            // is not: "1,247 results" for a query with half a million matches is
+            // the kind of number an analyst closes an investigation on.
+            const _chFetchCap = Math.min(tierMergeNeed, 5000);
+            const _totalIsFloor = _residualTotal && chRows.length >= _chFetchCap;
             fanoutMeta = { enabled: true, pgRows: pgRowCount, chRows: chFiltered.length };
             queryPlan = {
               // A tier that ERRORED is not a tier that answered. Listing it kept
@@ -4249,7 +4311,11 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                     { tier: "clickhouse", rows: chFiltered.length },
                   ],
               ...(chError ? { degraded: [{ tier: "clickhouse", error: chError }], incomplete: true } : {}),
+              ...(_totalIsFloor ? { totalCountIsLowerBound: true, incomplete: true } : {}),
             };
+            if (_totalIsFloor) {
+              queryPlan.reason += `; the ClickHouse read filled its ${_chFetchCap}-row page, and ${tierResidualFilters.length > 0 ? "filters ClickHouse cannot evaluate were re-applied in memory" : "no exact count was requested"} — totalCount is a LOWER BOUND, not the number of matches`;
+            }
 
             // Cold-tier gap-fill: CH's raw store is TTL'd at CH_RAW_TTL_DAYS, but the
             // cold tier (Parquet/NDJSON) holds up to coldRetentionDays (default 180d).
@@ -4275,6 +4341,12 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 const gLevel = parsed.filters.find(f => f.field === "level" && f.operator === "=")?.value;
                 const gSource = parsed.filters.find(f => f.field === "source" && f.operator === "=")?.value;
                 const gSourceIp = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=")?.value;
+                // The Parquet reader has accepted a destination_ip exact filter all
+                // along (ColdQuery.filters); this call site just never passed one, so
+                // a `dst:X` gap-fill decoded whole objects and threw the non-matches
+                // away — the same silent truncation as the ClickHouse side, one tier
+                // down. Suppressed under the ip:X pair (source OR dest, not AND).
+                const gDestIp = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "destinationIp" && f.operator === "=")?.value;
                 const gCategory = parsed.filters.find(f => f.field === "category" && f.operator === "=")?.value;
                 const gSearch = parsed.filters.find(f => f.field === "message" && f.operator === "contains")?.value
                   ?? parsed.pipes.find(p => p.type === "search")?.args?.term as string | undefined;
@@ -4289,6 +4361,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                     level: gLevel as string | undefined,
                     source: gSource as string | undefined,
                     source_ip: gSourceIp as string | undefined,
+                    destination_ip: gDestIp as string | undefined,
                     category: gCategory as string | undefined,
                   },
                 });
@@ -4346,6 +4419,18 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 log.warn(`cold-tier gap-fill after CH fan-out failed: ${String(gapErr)}`);
               }
             }
+          } else if (_fanoutNeedsTenant) {
+            queryPlan = {
+              tiers: ["hot_warm"],
+              reason: (isLongRange
+                ? `time range crosses the ${fanoutBoundaryDays}d warm-retention boundary`
+                : `EXQL_CH_PRIMARY=on`)
+                + `, but this is a CROSS-TENANT query and the ClickHouse fan-out requires a tenant id`
+                + ` — these results cover only what Postgres still retains. Re-run scoped to a tenant for the full range.`,
+              perTier: [{ tier: "hot_warm", rows: rows.length }],
+              degraded: [{ tier: "clickhouse", error: "cross-tenant query (no tenant id): the ClickHouse fan-out is tenant-scoped and was skipped" }],
+              incomplete: true,
+            };
           } else if (rowsAreRawLogRows && isLongRange && tenantId && coldOnlyWanted > 0) {
             // Cold-tier (Parquet / gzip-NDJSON) fan-out for long-range queries
             // when ClickHouse isn't available. Skipped when PG already filled the
@@ -4362,6 +4447,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               const levelFilter = parsed.filters.find(f => f.field === "level" && f.operator === "=")?.value;
               const sourceFilter = parsed.filters.find(f => f.field === "source" && f.operator === "=")?.value;
               const sourceIpFilter = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=")?.value;
+              // Same missing push-down as the gap-fill above; same suppression rule.
+              const destIpFilter = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "destinationIp" && f.operator === "=")?.value;
               const categoryFilter = parsed.filters.find(f => f.field === "category" && f.operator === "=")?.value;
               const searchFilter = parsed.filters.find(f => f.field === "message" && f.operator === "contains")?.value
                 ?? parsed.pipes.find(p => p.type === "search")?.args?.term as string | undefined;
@@ -4377,6 +4464,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   level: levelFilter as string | undefined,
                   source: sourceFilter as string | undefined,
                   source_ip: sourceIpFilter as string | undefined,
+                  destination_ip: destIpFilter as string | undefined,
                   category: categoryFilter as string | undefined,
                 },
               });
@@ -7851,13 +7939,30 @@ export function buildColdWarnings(cold: {
 }
 
 /** Extract CH-pushable equality filters; ok:false if ANY filter can't be represented. Exported for tests. */
-export function extractPushableCountFilters(parsed: ParsedQuery): { ok: boolean; level?: string; source?: string; sourceIp?: string; category?: string; search?: string } {
+export function extractPushableCountFilters(parsed: ParsedQuery): { ok: boolean; level?: string; source?: string; sourceIp?: string; destIp?: string; category?: string; search?: string } {
   const out: any = { ok: true };
   if (parsed.pipes.some(p => p.type === "where_or")) return { ok: false }; // OR can't be flattened
   const flat: Array<{ field: string; operator: string; value: any }> = [
     ...parsed.filters,
     ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as any),
   ];
+
+  // `ip:X` desugars to an equal-valued sourceIp + destinationIp PAIR that means
+  // "X as source OR destination" (see parseFilters, and the OR the PG path builds
+  // for it). Every filter below is ANDed into the ClickHouse WHERE, so pushing
+  // both halves of that pair would ask for source_ip = X AND dest_ip = X — a
+  // strictly narrower predicate that counts only self-to-self traffic.
+  //
+  // That is worse than the missing push-down it would replace: the fan-out hands
+  // its result to stripIfComplete, which REMOVES the coverage warning, so a
+  // near-zero UNDERCOUNT would be presented to the analyst as the exact answer
+  // for the one query shape ("show me everything involving this IP") most likely
+  // to be run during an incident. CHCountOptions cannot express OR, so refuse and
+  // keep the honest hot/warm partial.
+  const _srcEq = flat.find(f => (f.field === "sourceIp" || f.field === "source_ip") && f.operator === "=");
+  const _dstEq = flat.find(f => (f.field === "destinationIp" || f.field === "destination_ip" || f.field === "dest_ip") && f.operator === "=");
+  if (_srcEq && _dstEq && String(_srcEq.value) === String(_dstEq.value)) return { ok: false };
+
   for (const f of flat) {
     if (f.field === "message" && f.operator === "contains") { out.search = String(f.value); continue; }
     if (f.operator !== "=") return { ok: false };
@@ -7866,6 +7971,9 @@ export function extractPushableCountFilters(parsed: ParsedQuery): { ok: boolean;
       case "source":    out.source = String(f.value); break;
       case "sourceIp":
       case "source_ip": out.sourceIp = String(f.value); break;
+      case "destinationIp":
+      case "destination_ip":
+      case "dest_ip":   out.destIp = String(f.value); break;
       case "category":  out.category = String(f.value); break;
       default: return { ok: false }; // a filter CH can't apply → would over-count
     }
@@ -8010,7 +8118,7 @@ async function fanoutCountAggregation(
     // Whole range is within PG's physical retention → PG count already complete.
     if (chUntil.getTime() <= since.getTime()) return stripIfComplete(result);
 
-    const chOpts = { tenantId: ctx.tenantId, since, until: chUntil, level: push.level, source: push.source, sourceIp: push.sourceIp, category: push.category, search: push.search };
+    const chOpts = { tenantId: ctx.tenantId, since, until: chUntil, level: push.level, source: push.source, sourceIp: push.sourceIp, destIp: push.destIp, category: push.category, search: push.search };
 
     if (totalOnly) {
       const chTotal = await clickhouse.countTotal(chOpts);

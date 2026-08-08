@@ -51,6 +51,34 @@ async function main() {
   ok(extractPushableCountFilters(pq([{ field: "category", operator: "=", value: "auth" }])).category === "auth", "category= is pushable");
   ok(extractPushableCountFilters(pq([{ field: "message", operator: "contains", value: "failed" }])).search === "failed", "message contains → search pushable");
 
+  console.log("\n=== destinationIp is pushable — and the ip:X OR-pair still is NOT ===");
+  // dest_ip has had its own ClickHouse column since the table was created but no
+  // predicate, so `dst:X` refused the fan-out outright and a long-range count of
+  // "traffic to this C2 address" silently degraded to the warm window.
+  ok(extractPushableCountFilters(pq([{ field: "destinationIp", operator: "=", value: "10.0.0.5" }])).destIp === "10.0.0.5",
+    "destinationIp= is pushable (dst:/dest:/destinationIp: all normalise to this field)");
+  ok(extractPushableCountFilters(pq([{ field: "dest_ip", operator: "=", value: "10.0.0.5" }])).destIp === "10.0.0.5",
+    "…and its snake_case alias too");
+  const srcAndDst = extractPushableCountFilters(pq([
+    { field: "sourceIp", operator: "=", value: "10.0.0.5" },
+    { field: "destinationIp", operator: "=", value: "10.0.0.9" },
+  ]));
+  ok(srcAndDst.ok === true && srcAndDst.sourceIp === "10.0.0.5" && srcAndDst.destIp === "10.0.0.9",
+    "a genuine src->dst PAIR with DIFFERENT values is a real AND and pushes both halves");
+
+  // The trap. `ip:X` desugars to an equal-valued sourceIp+destinationIp pair that
+  // means source OR destination. Every pushed filter is ANDed into the CH WHERE,
+  // so pushing both halves asks for source_ip = X AND dest_ip = X — only
+  // self-to-self traffic. The fan-out then hands its answer to stripIfComplete,
+  // which REMOVES the coverage warning, so a near-zero UNDERCOUNT would have been
+  // presented as exact for the query shape most likely to be run mid-incident.
+  const ipEither = extractPushableCountFilters(pq([
+    { field: "sourceIp", operator: "=", value: "10.0.0.5" },
+    { field: "destinationIp", operator: "=", value: "10.0.0.5" },
+  ]));
+  ok(ipEither.ok === false,
+    "the ip:X pair (SAME value on both sides = source OR destination) REFUSES the fan-out — ANDing it would count only self-to-self traffic and present that undercount as exact");
+
   console.log("\n=== extractPushableCountFilters: a non-pushable filter REFUSES fan-out ===");
   ok(extractPushableCountFilters(pq([{ field: "action", operator: "=", value: "denied" }])).ok === false, "action= is NOT pushable → refuse (would over-count)");
   ok(extractPushableCountFilters(pq([{ field: "port", operator: "=", value: "22" }])).ok === false, "port= is NOT pushable → refuse");

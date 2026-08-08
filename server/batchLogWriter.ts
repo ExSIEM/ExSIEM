@@ -78,6 +78,35 @@ interface PriorityLane {
 interface BatchWriterStats {
   /** Flush ticks skipped because that lane's previous flush was still running. */
   flushSkippedTicks?: number;
+  /**
+   * Flushes that failed outright (database down, restarting, out of connections)
+   * and had their batch re-queued or spilled.
+   *
+   * Exposed as a metric because the log line alone is not reachable by anything
+   * that reports on the writer: a health endpoint, a capacity monitor, or a soak
+   * harness could see a run where every event eventually landed and conclude the
+   * database never wobbled — while the write path had been failing and retrying
+   * throughout. "Everything arrived" and "nothing went wrong" are different
+   * claims, and only the second one needs this counter to be honest.
+   */
+  flushErrors: number;
+  /** ISO timestamp of the most recent flush failure, or "" if there has been none. */
+  lastFlushErrorAt: string;
+  /** Message of the most recent flush failure, truncated. */
+  lastFlushError: string;
+  /**
+   * Batches whose ClickHouse insert failed and fell back to Postgres-primary.
+   *
+   * The fallback below is correct — rawPayload is kept in Postgres, so nothing is
+   * lost — which is exactly why the failure needed a counter. A ClickHouse that
+   * has been unreachable for a week produces no alert, no metric and no visible
+   * symptom: every write still succeeds, and the only trace is a warn line per
+   * batch. Meanwhile the long-range fan-out is quietly answering 90-day searches
+   * out of a 7-day Postgres window.
+   */
+  clickhouseWriteFailures: number;
+  /** Epoch ms of the most recent ClickHouse insert failure, 0 if never. */
+  clickhouseLastFailureAt: number;
   totalEnqueued: number;
   totalWritten: number;
   totalDropped: number;
@@ -164,6 +193,11 @@ class BatchLogWriter {
     spoolDroppedDiskFull: 0,
     spoolBytes: 0,
     spoolEnabled: SPOOL_ENABLED,
+    flushErrors: 0,
+    lastFlushErrorAt: "",
+    lastFlushError: "",
+    clickhouseWriteFailures: 0,
+    clickhouseLastFailureAt: 0,
   };
 
   // Lazily-created durable spool (per-worker dir to avoid SO_REUSEPORT races).
@@ -483,6 +517,8 @@ class BatchLogWriter {
 await clickhouse.insertLogs(freshEntries.map(log => toClickHouseRow(log)));
           chWritten = true;
         } catch (chErr: any) {
+          this.stats.clickhouseWriteFailures++;
+          this.stats.clickhouseLastFailureAt = Date.now();
           writerLog.warn(`[BatchWriter] ClickHouse write failed (${priority}), falling back to PG primary: ${chErr?.message}`);
         }
       }
@@ -672,6 +708,9 @@ await clickhouse.insertLogs(freshEntries.map(log => toClickHouseRow(log)));
       }
     } catch (err: any) {
       const _cause = (err as any)?.cause?.message ?? '';
+      this.stats.flushErrors++;
+      this.stats.lastFlushErrorAt = new Date().toISOString();
+      this.stats.lastFlushError = String(err?.message ?? err).slice(0, 200);
       writerLog.error(`[BatchWriter] Flush error (${priority}): ${err?.message ?? String(err)}${_cause ? ` | cause: ${_cause}` : ''}`, { stack: err?.stack });
       // Re-queue failed batch (best-effort, capped to prevent memory explosion).
       // Math.max(0, ...) is load-bearing: lane.buffer can EXCEED maxSize (the

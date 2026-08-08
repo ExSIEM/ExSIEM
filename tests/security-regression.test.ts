@@ -4129,8 +4129,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // that branch (withTotal:false — its answer was discarded anyway), and -1 marks
   // "not computed", so the guard keeps the sentinel out of a reported total even if
   // the two conditions ever drift.
-  ok(/tierResidualFilters\.length > 0(?: \|\| chTotal < 0)?\s*\?\s*pgTotal \+ chFiltered\.length\s*:\s*Math\.max\(pgTotal, chTotal\)/.test(eq),
+  // The condition may be written inline or hoisted to a name (it now is, because
+  // the floor-detection below reuses it). Either spelling is fine; it must be
+  // THIS condition selecting THIS pair of expressions. Pinning the inline form
+  // failed on a pure rename, which tests the text rather than the invariant.
+  const eqCode = eq.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const hoisted = eqCode.match(/const (_\w+) = tierResidualFilters\.length > 0 \|\| chTotal < 0;/);
+  const condToken = hoisted ? hoisted[1] : "tierResidualFilters\\.length > 0(?: \\|\\| chTotal < 0)?";
+  ok(new RegExp(`totalCount = (?:${condToken})\\s*\\?\\s*pgTotal \\+ chFiltered\\.length\\s*:\\s*Math\\.max\\(pgTotal, chTotal\\)`).test(eqCode),
     "exqlEngine.ts CH long-range: totalCount must use pgTotal + residual-filtered CH count when residual filters exist, not Math.max(pgTotal, chTotal)");
+
+  // …and that sum is a FLOOR whenever the CH page came back full, because
+  // chFiltered.length counts matches within the PAGE, not within the range. It
+  // must be labelled: "1,247 results" for a query with half a million matches is
+  // a number an analyst closes an investigation on.
+  ok(/_totalIsFloor = _residualTotal && chRows\.length >= _chFetchCap/.test(eqCode)
+    && /totalCountIsLowerBound: true, incomplete: true/.test(eqCode),
+    "exqlEngine.ts CH long-range: a page-capped total is flagged totalCountIsLowerBound + incomplete, not reported as an exact count");
 }
 
 // ── 296. Sigma list-of-maps selection must OR its sub-maps, not AND (silent dead rule) ─
@@ -7253,8 +7268,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // is only sound while `rows` still holds raw log rows (skipDbAgg in-memory
   // aggregations / pooled dedup / ioclookup transform rows and used to fall
   // through here, concatenating raw tier rows onto aggregate buckets).
-  ok(/const useFanout = rowsAreRawLogRows && \(isLongRange \|\| \(_CH_PRIMARY_ON && since != null\)\) && clickhouse\.isEnabled;/.test(ex),
+  // The gate is now composed from a named condition, because the tenant
+  // requirement below reuses it. Assert the composition rather than one literal
+  // line — the previous form failed on a pure rename while every property it
+  // cared about still held.
+  ok(/const _fanoutWanted = rowsAreRawLogRows && \(isLongRange \|\| \(_CH_PRIMARY_ON && since != null\)\) && clickhouse\.isEnabled;/.test(ex),
     "exqlEngine: fan-out gate = raw-rows AND (long-range OR CH-primary-with-time-bound) AND clickhouse.isEnabled");
+  // …and one condition more than it used to have. queryLogs ALWAYS carries
+  // `tenant_id = {tenantId:String}` and the call site passes `tenantId ?? ""`,
+  // so a cross-tenant query asked ClickHouse for a value no row can hold, got
+  // zero rows, and the plan still listed clickhouse among the tiers that
+  // answered — a superadmin's 90-day search served from Postgres's 7 days and
+  // presented as complete.
+  ok(/const useFanout = _fanoutWanted && !!tenantId;/.test(ex),
+    "exqlEngine: the fan-out additionally requires a tenant id — it is tenant-scoped, and running it without one silently returns nothing");
+  ok(/_fanoutNeedsTenant\)[\s\S]{0,900}?degraded: \[\{ tier: "clickhouse"[\s\S]{0,300}?incomplete: true/.test(ex),
+    "exqlEngine: …and skipping it for a cross-tenant query is reported as a DEGRADED, INCOMPLETE tier rather than passing silently");
   ok(/storageTier: r\.storage_tier \?\? r\.storageTier \?\? "clickhouse",/.test(ex),
     "exqlEngine: CH-tier rows default storageTier to \"clickhouse\" (honest provenance in the UI)");
   ok(/const _CH_PRIMARY_ON = \/\^\(1\|on\|true\)\$\/i\.test\(process\.env\.EXQL_CH_PRIMARY \?\? ""\);/.test(ex),
@@ -7635,8 +7664,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/ALTER TABLE security_logs MOVE PARTITION '\$\{p\}' TO VOLUME '\$\{_CH_S3_VOLUME\}'/.test(ch),
     "clickhouseClient: force-move issues MOVE PARTITION TO VOLUME");
   // Storage-tier breakdown reads system.parts per disk (the $/PB observability).
-  ok(/FROM system\.parts WHERE table = 'security_logs' AND active/.test(ch),
-    "clickhouseClient: getStorageTierBreakdown reads active parts from system.parts per disk");
+  ok(/FROM system\.parts WHERE database = currentDatabase\(\) AND table = 'security_logs' AND active/.test(ch),
+    "clickhouseClient: getStorageTierBreakdown reads active parts from system.parts per disk, SCOPED to this database — `table =` alone matches that table in every database on the server, so a shared ClickHouse summed unrelated installs into one operator-facing storage figure");
   const rt = read("server/routes.ts");
   ok(/app\.get\("\/api\/clickhouse\/storage-tiers", apiLimiter, isAuthenticated, requireAdmin/.test(rt),
     "routes: /api/clickhouse/storage-tiers is admin-gated");

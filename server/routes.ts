@@ -2065,7 +2065,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const tiers = await clickhouse.getStorageTierBreakdown();
       res.json({ enabled: true, s3Tier: clickhouse.s3TierEnabled, tiers });
     } catch (err: any) {
-      res.status(500).json({ error: "storage-tiers query failed" });
+      // getStorageTierBreakdown used to swallow its own failure and return [],
+      // which arrived here as a 200 with an empty tier list — visually identical
+      // to "nothing has aged onto S3 yet". It now throws, so the operator gets an
+      // error instead of a wrong conclusion about where their data lives.
+      res.status(500).json({ error: "storage-tiers query failed", detail: err?.message ?? String(err) });
     }
   });
 
