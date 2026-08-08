@@ -127,14 +127,28 @@ function safeRead(file, maxBytes = 256 * 1024) {
 // that was not on the hardcoded list — a service someone installed last month, a
 // vendor agent, a sidecar. Discovery costs nothing and misses nothing.
 
-// Binary or rotating-state files that would be noise or unreadable as text.
+// Binary files that are unreadable as text. In --all mode the useful ones are
+// still captured, but as rendered text via `last`/`lastb` rather than as bytes.
 const SKIP_NAMES = /^(wtmp|btmp|lastlog|faillog|tallylog|utmp|README|journal)$/i;
-const SKIP_EXT = /\.(gz|xz|bz2|zst|zip|1|2|3|4|5|6|7|8|9|old|journal|journal~)$/i;
+// Compressed archives and rotated generations. Skipped by default because they
+// are historical; included by --all, where .gz is decompressed so its contents
+// can be redacted like any other file.
+const ARCHIVE_EXT = /\.(gz|xz|bz2|zst|zip)$/i;
+const ROTATED_EXT = /\.(\d+|old)$/i;
+const SKIP_EXT = /\.(journal|journal~)$/i;
 const LOG_LIKE = /(\.log$|\.err$|\.error$|\.out$|\.jsonl$|\.ndjson$|^syslog|^messages$|^kern\.log|^auth\.log$|^secure$|^dmesg$|^cron$|^maillog$|^boot\.log$|^audit\.log$)/i;
 
-export function discoverLogFiles(root = "/var/log", { maxDepth = 4, maxFiles = 2000 } = {}) {
+// A rotated or compressed name still has to look like a log underneath:
+// `ExSIEM-2026-08-05.log.2.gz` → `ExSIEM-2026-08-05.log`.
+function baseLogName(name) {
+  return name.replace(ARCHIVE_EXT, "").replace(ROTATED_EXT, "");
+}
+
+export function discoverLogFiles(root = "/var/log", {
+  maxDepth = 4, maxFiles = 2000, includeArchives = false, includeRotated = false,
+} = {}) {
   const found = [];
-  const skipped = { compressed: 0, binary: 0, unreadable: 0, tooDeep: 0 };
+  const skipped = { compressed: 0, rotated: 0, binary: 0, unreadable: 0, tooDeep: 0 };
   const seen = new Set();
 
   const walk = (dir, depth) => {
@@ -154,8 +168,13 @@ export function discoverLogFiles(root = "/var/log", { maxDepth = 4, maxFiles = 2
       if (!entry.isFile()) continue;
 
       if (SKIP_NAMES.test(entry.name)) { skipped.binary++; continue; }
-      if (SKIP_EXT.test(entry.name)) { skipped.compressed++; continue; }
-      if (!LOG_LIKE.test(entry.name)) continue;
+      if (SKIP_EXT.test(entry.name)) continue;
+
+      const isArchive = ARCHIVE_EXT.test(entry.name);
+      const isRotated = ROTATED_EXT.test(entry.name.replace(ARCHIVE_EXT, ""));
+      if (isArchive && !includeArchives) { skipped.compressed++; continue; }
+      if (isRotated && !includeRotated) { skipped.rotated++; continue; }
+      if (!LOG_LIKE.test(baseLogName(entry.name))) continue;
 
       let st;
       try { st = fs.statSync(full); } catch { skipped.unreadable++; continue; }
@@ -167,7 +186,11 @@ export function discoverLogFiles(root = "/var/log", { maxDepth = 4, maxFiles = 2
       // logs/postgresql/ and nginx in logs/nginx/ without any hardcoding.
       const rel = path.relative(root, dir);
       const group = rel === "" ? "system" : rel.split(path.sep)[0];
-      found.push({ file: full, group, mtime: st.mtimeMs, size: st.size, why: `discovered under ${root}` });
+      found.push({
+        file: full, group, mtime: st.mtimeMs, size: st.size,
+        compressed: isArchive, rotated: isRotated,
+        why: isArchive ? "rotated archive (--all)" : isRotated ? "rotated generation (--all)" : `discovered under ${root}`,
+      });
     }
   };
 
@@ -230,9 +253,42 @@ export function extraLogLocations(logDir) {
 // present so a bundle from a minimal container is not full of "command not
 // found" noise.
 
-export function commandRegistry({ hours }) {
+export function commandRegistry({ hours, all = false }) {
   const since = `${hours} hours ago`;
-  return [
+  // In --all mode journald is taken from the beginning of its retention rather
+  // than the window, and the per-command line caps come off.
+  const jSince = all ? "" : `--since '${since}' `;
+  const jLines = (n) => (all ? "" : `--lines=${n} `);
+
+  const allOnly = !all ? [] : [
+    // Binary account logs, rendered as text. They are skipped as files (they are
+    // not text) but `last`/`lastb` make them readable, and login history is
+    // exactly what you want when investigating an intrusion.
+    { group: "auth", name: "login-history", cmd: "last -F 2>/dev/null | head -500", why: "full login history from wtmp" },
+    { group: "auth", name: "failed-logins", cmd: "lastb -F 2>/dev/null | head -500", why: "failed login attempts from btmp" },
+    { group: "auth", name: "last-per-user", cmd: "lastlog 2>/dev/null | head -200", why: "last login per account" },
+    // Every boot's journal, not just this one — a reboot mid-incident hides the
+    // cause in the previous boot.
+    { group: "journal", name: "journal-all-boots", cmd: "for b in $(journalctl --list-boots --no-pager 2>/dev/null | awk '{print $1}' | tail -10); do echo \"===== boot $b\"; journalctl -b $b -p warning --no-pager 2>/dev/null | tail -2000; done", why: "warnings and errors from every retained boot", when: () => has("journalctl"), timeoutMs: 300_000, maxBytes: 64 * MB },
+    { group: "journal", name: "journal-full", cmd: "journalctl --no-pager 2>/dev/null | tail -50000", why: "the complete recent journal, every unit", when: () => has("journalctl"), timeoutMs: 300_000, maxBytes: 128 * MB },
+    { group: "journal", name: "journal-disk-usage", cmd: "journalctl --disk-usage 2>/dev/null; echo; journalctl --verify 2>&1 | tail -20", why: "journal size and integrity", when: () => has("journalctl") },
+    // Full container logs rather than just state.
+    { group: "services", name: "docker-logs", cmd: "for c in $(docker ps -aq 2>/dev/null | head -20); do echo \"===== $(docker inspect --format '{{.Name}}' $c 2>/dev/null) ($c)\"; docker logs --tail 5000 $c 2>&1 | tail -5000; done", why: "the logs of every container, not just their state", when: () => has("docker"), timeoutMs: 300_000, maxBytes: 64 * MB },
+    { group: "services", name: "docker-inspect", cmd: "for c in $(docker ps -aq 2>/dev/null | head -20); do docker inspect $c 2>/dev/null; done", why: "full container configuration including restart counts and OOM flags", when: () => has("docker"), timeoutMs: 120_000, maxBytes: 32 * MB },
+    { group: "services", name: "kubernetes-logs", cmd: "for p in $(kubectl get pods -o name 2>/dev/null | head -15); do echo \"===== $p\"; kubectl logs $p --tail=3000 --all-containers 2>&1 | tail -3000; done", why: "pod logs", when: () => has("kubectl"), timeoutMs: 300_000, maxBytes: 64 * MB },
+    // The whole config surface, not just the non-default lines.
+    { group: "postgres", name: "pg-full-config", cmd: "for f in /etc/postgresql/*/main/*.conf /var/lib/pgsql/data/*.conf; do [ -r \"$f\" ] && echo \"===== $f\" && cat \"$f\"; done 2>/dev/null", why: "complete PostgreSQL configuration, including commented defaults", maxBytes: 8 * MB },
+    { group: "postgres", name: "pg-hba", cmd: "for f in /etc/postgresql/*/main/pg_hba.conf /var/lib/pgsql/data/pg_hba.conf; do [ -r \"$f\" ] && echo \"===== $f\" && grep -vE '^\\s*#|^\\s*$' \"$f\"; done 2>/dev/null", why: "client authentication rules — the usual cause of connection refusals" },
+    { group: "redis", name: "redis-full", cmd: "redis-cli CONFIG GET '*' 2>/dev/null | paste - - | sort | head -300; echo '--- clients ---'; redis-cli CLIENT LIST 2>/dev/null | head -100", why: "complete Redis configuration and connected clients", when: () => has("redis-cli") },
+    { group: "exsiem", name: "full-install-tree", cmd: "find . -maxdepth 2 -not -path './node_modules/*' -not -path './.git/*' -printf '%M %10s %TY-%Tm-%Td %p\\n' 2>/dev/null | sort -k4 | head -400", why: "the complete deployed tree with permissions and timestamps", maxBytes: 8 * MB },
+    { group: "exsiem", name: "dependency-tree", cmd: "npm ls --all 2>&1 | head -2000", why: "the full dependency tree, not just top level", timeoutMs: 120_000, maxBytes: 16 * MB },
+    { group: "system", name: "all-processes", cmd: "ps auxwwf 2>/dev/null || ps auxww", why: "every process, with the full tree", maxBytes: 8 * MB },
+    { group: "system", name: "all-open-files", cmd: "lsof -n 2>/dev/null | head -20000", why: "every open file descriptor on the system", timeoutMs: 120_000, maxBytes: 32 * MB },
+    { group: "system", name: "installed-packages", cmd: "(dpkg -l 2>/dev/null || rpm -qa 2>/dev/null) | head -2000", why: "installed packages — a dependency upgrade explains a surprising amount", maxBytes: 8 * MB },
+    { group: "system", name: "full-sysctl", cmd: "sysctl -a 2>/dev/null | head -2000", why: "every kernel tunable", maxBytes: 8 * MB },
+  ];
+
+  return [...allOnly,
     // ── operating system and kernel ──
     { group: "system", name: "os-release", cmd: "cat /etc/os-release", why: "which distribution and version" },
     { group: "system", name: "kernel", cmd: "uname -a", why: "kernel version and architecture" },
@@ -246,7 +302,7 @@ export function commandRegistry({ hours }) {
     { group: "system", name: "pressure", cmd: "for f in /proc/pressure/*; do echo \"== $f\"; cat $f; done 2>/dev/null", why: "PSI — the clearest signal of CPU/IO/memory starvation" },
     { group: "system", name: "limits", cmd: "ulimit -a", why: "file descriptor limits — a busy ingest node hits these" },
     { group: "system", name: "sysctl-net", cmd: "sysctl net.core.somaxconn net.ipv4.tcp_max_syn_backlog net.ipv4.ip_local_port_range fs.file-max fs.nr_open vm.swappiness vm.overcommit_memory 2>/dev/null", why: "kernel tunables that matter at ingest scale" },
-    { group: "system", name: "dmesg", cmd: `dmesg -T --level=err,crit,alert,emerg 2>/dev/null | tail -300 || dmesg 2>/dev/null | tail -300`, why: "OOM kills, disk errors, kernel faults" },
+    { group: "system", name: "dmesg", cmd: all ? `dmesg -T 2>/dev/null || dmesg 2>/dev/null` : `dmesg -T --level=err,crit,alert,emerg 2>/dev/null | tail -300 || dmesg 2>/dev/null | tail -300`, why: "OOM kills, disk errors, kernel faults" },
     { group: "system", name: "cgroup-v2", cmd: "for f in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.events /sys/fs/cgroup/cpu.max /sys/fs/cgroup/cpu.stat /sys/fs/cgroup/pids.max /sys/fs/cgroup/pids.current /sys/fs/cgroup/io.stat; do [ -r \"$f\" ] && echo \"== $f\" && cat \"$f\"; done 2>/dev/null", why: "the limits that actually apply in a container — /proc describes the host, cgroup describes us" },
     { group: "system", name: "cgroup-v1", cmd: "for f in /sys/fs/cgroup/memory/memory.limit_in_bytes /sys/fs/cgroup/memory/memory.usage_in_bytes /sys/fs/cgroup/memory/memory.failcnt /sys/fs/cgroup/cpu/cpu.cfs_quota_us /sys/fs/cgroup/cpu/cpu.cfs_period_us; do [ -r \"$f\" ] && echo \"== $f\" && cat \"$f\"; done 2>/dev/null", why: "same, on cgroup v1 hosts" },
     { group: "system", name: "environment-type", cmd: "echo \"container hints:\"; [ -f /.dockerenv ] && echo '  /.dockerenv present'; grep -qa 'docker\\|kubepods\\|containerd\\|lxc' /proc/1/cgroup 2>/dev/null && echo '  cgroup indicates container'; [ -n \"$KUBERNETES_SERVICE_HOST\" ] && echo '  KUBERNETES_SERVICE_HOST set'; systemd-detect-virt 2>/dev/null", why: "bare metal, VM, container or Kubernetes — changes what every other number means" },
@@ -276,10 +332,10 @@ export function commandRegistry({ hours }) {
     { group: "services", name: "logrotate", cmd: "cat /etc/logrotate.conf 2>/dev/null | head -30; echo '--- exsiem ---'; cat /etc/logrotate.d/exsiem 2>/dev/null; echo '--- state ---'; tail -40 /var/lib/logrotate/status 2>/dev/null || tail -40 /var/lib/logrotate.status 2>/dev/null", why: "rotation config and state — this system had 481MB files and zero-byte archives" },
 
     // ── journald, bounded ──
-    { group: "journal", name: "journal-errors", cmd: `journalctl --no-pager --since '${since}' -p err --lines=2000 2>/dev/null`, why: "every error-level message from every service, one timeline", when: () => has("journalctl"), timeoutMs: 45_000, maxBytes: 4 * MB },
-    { group: "journal", name: "journal-exsiem", cmd: `journalctl --no-pager --since '${since}' --lines=3000 -u exsiem -u exsiem-ingest -u exsiem-manager -u exsiem-syslog 2>/dev/null`, why: "the platform's own journal", when: () => has("journalctl"), timeoutMs: 45_000, maxBytes: 4 * MB },
-    { group: "journal", name: "journal-deps", cmd: `journalctl --no-pager --since '${since}' --lines=2000 -u postgresql -u postgresql@* -u redis-server -u redis -u clickhouse-server -u nginx 2>/dev/null`, why: "the dependencies' journals", when: () => has("journalctl"), timeoutMs: 45_000, maxBytes: 4 * MB },
-    { group: "journal", name: "journal-kernel", cmd: `journalctl --no-pager --since '${since}' -k -p warning --lines=500 2>/dev/null`, why: "kernel warnings including the OOM killer", when: () => has("journalctl"), timeoutMs: 30_000 },
+    { group: "journal", name: "journal-errors", cmd: `journalctl --no-pager ${jSince}-p err ${jLines(2000)}2>/dev/null`, why: "every error-level message from every service, one timeline", when: () => has("journalctl"), timeoutMs: 45_000, maxBytes: 4 * MB },
+    { group: "journal", name: "journal-exsiem", cmd: `journalctl --no-pager ${jSince}${jLines(3000)}-u exsiem -u exsiem-ingest -u exsiem-manager -u exsiem-syslog 2>/dev/null`, why: "the platform's own journal", when: () => has("journalctl"), timeoutMs: 45_000, maxBytes: 4 * MB },
+    { group: "journal", name: "journal-deps", cmd: `journalctl --no-pager ${jSince}${jLines(2000)}-u postgresql -u postgresql@* -u redis-server -u redis -u clickhouse-server -u nginx 2>/dev/null`, why: "the dependencies' journals", when: () => has("journalctl"), timeoutMs: 45_000, maxBytes: 4 * MB },
+    { group: "journal", name: "journal-kernel", cmd: `journalctl --no-pager ${jSince}-k -p warning ${jLines(500)}2>/dev/null`, why: "kernel warnings including the OOM killer", when: () => has("journalctl"), timeoutMs: 30_000 },
 
     // ── dependencies, probed directly ──
     { group: "postgres", name: "pg-version", cmd: "psql --version 2>/dev/null; postgres --version 2>/dev/null; pg_isready 2>/dev/null", why: "server version and whether it is accepting connections" },
@@ -431,15 +487,27 @@ function gitFacts() {
     try { return execFileSync("git", args, { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim(); }
     catch { return null; }
   };
+  const status = run(["status", "--porcelain"]) ?? "";
+
+  // Commit SHAs are kept raw and deliberately: "which commit is deployed" is the
+  // single most useful fact in the whole bundle, and redact() would eat a 40-char
+  // hex string as a high-entropy blob.
+  //
+  // Everything else here is free text an author controls — a branch name, a
+  // commit subject — so it goes through redaction. Someone eventually commits a
+  // credential in a message or names a branch after a token, and the inventory
+  // is otherwise not redacted at all.
+  const subject = run(["log", "-1", "--format=%s"]);
   return {
     commit: run(["rev-parse", "HEAD"]),
     shortCommit: run(["rev-parse", "--short", "HEAD"]),
-    branch: run(["rev-parse", "--abbrev-ref", "HEAD"]),
-    describe: run(["describe", "--tags", "--always", "--dirty"]),
-    tag: run(["describe", "--tags", "--abbrev=0"]),
-    dirty: run(["status", "--porcelain"]) ? true : false,
-    dirtyFiles: (run(["status", "--porcelain"]) ?? "").split("\n").filter(Boolean).slice(0, 40),
-    lastCommit: run(["log", "-1", "--format=%H%n%cI%n%s"]),
+    branch: redact(run(["rev-parse", "--abbrev-ref", "HEAD"])),
+    describe: redact(run(["describe", "--tags", "--always", "--dirty"])),
+    tag: redact(run(["describe", "--tags", "--abbrev=0"])),
+    dirty: status.length > 0,
+    dirtyFiles: status.split("\n").filter(Boolean).slice(0, 40).map((l) => redact(l)),
+    lastCommitAt: run(["log", "-1", "--format=%cI"]),
+    lastCommitSubject: subject ? redact(subject) : null,
     remote: safeUrl(run(["remote", "get-url", "origin"]) ?? ""),
   };
 }
