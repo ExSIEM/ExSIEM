@@ -4129,8 +4129,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // that branch (withTotal:false — its answer was discarded anyway), and -1 marks
   // "not computed", so the guard keeps the sentinel out of a reported total even if
   // the two conditions ever drift.
-  ok(/tierResidualFilters\.length > 0(?: \|\| chTotal < 0)?\s*\?\s*pgTotal \+ chFiltered\.length\s*:\s*Math\.max\(pgTotal, chTotal\)/.test(eq),
+  // The condition may be written inline or hoisted to a name (it now is, because
+  // the floor-detection below reuses it). Either spelling is fine; it must be
+  // THIS condition selecting THIS pair of expressions. Pinning the inline form
+  // failed on a pure rename, which tests the text rather than the invariant.
+  const eqCode = eq.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const hoisted = eqCode.match(/const (_\w+) = tierResidualFilters\.length > 0 \|\| chTotal < 0;/);
+  const condToken = hoisted ? hoisted[1] : "tierResidualFilters\\.length > 0(?: \\|\\| chTotal < 0)?";
+  ok(new RegExp(`totalCount = (?:${condToken})\\s*\\?\\s*pgTotal \\+ chFiltered\\.length\\s*:\\s*Math\\.max\\(pgTotal, chTotal\\)`).test(eqCode),
     "exqlEngine.ts CH long-range: totalCount must use pgTotal + residual-filtered CH count when residual filters exist, not Math.max(pgTotal, chTotal)");
+
+  // …and that sum is a FLOOR whenever the CH page came back full, because
+  // chFiltered.length counts matches within the PAGE, not within the range. It
+  // must be labelled: "1,247 results" for a query with half a million matches is
+  // a number an analyst closes an investigation on.
+  ok(/_totalIsFloor = _residualTotal && chRows\.length >= _chFetchCap/.test(eqCode)
+    && /totalCountIsLowerBound: true, incomplete: true/.test(eqCode),
+    "exqlEngine.ts CH long-range: a page-capped total is flagged totalCountIsLowerBound + incomplete, not reported as an exact count");
 }
 
 // ── 296. Sigma list-of-maps selection must OR its sub-maps, not AND (silent dead rule) ─

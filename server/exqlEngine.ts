@@ -178,6 +178,23 @@ export interface ExQLResult {
     /** True when any tier that should have contributed did not. The caller must
      *  not present these rows as an exhaustive answer. */
     incomplete?: boolean;
+    /**
+     * True when `totalCount` is a LOWER BOUND, not the count.
+     *
+     * The cross-tier fan-out fetches a bounded page from ClickHouse
+     * (min(need, 5000) rows) and then re-applies in memory the filters
+     * ClickHouse could not evaluate — `action:`, `port:`, `| where` pipes. When
+     * residuals are present the total is therefore `pgTotal + matches WITHIN
+     * that page`, which is capped by the page rather than by the data: an
+     * `action:denied last 60d` with half a million matches reported a few
+     * thousand. ClickHouse's own `count()` cannot be used instead, because it
+     * only saw the pushed-down predicates and would count the UNFILTERED window
+     * — over-reporting just as badly in the other direction.
+     *
+     * Neither number is the answer, so the honest move is to label which one
+     * this is rather than pick a direction to be wrong in.
+     */
+    totalCountIsLowerBound?: boolean;
   };
 }
 
@@ -4239,9 +4256,25 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // which is exactly the residual-filter branch that doesn't read it.
             // Guard the max() anyway so the two conditions can never drift apart
             // and let a "not computed" sentinel surface as a total.
-            totalCount = tierResidualFilters.length > 0 || chTotal < 0
+            const _residualTotal = tierResidualFilters.length > 0 || chTotal < 0;
+            totalCount = _residualTotal
               ? pgTotal + chFiltered.length
               : Math.max(pgTotal, chTotal);
+            // …and say so when that sum is a floor rather than a count.
+            //
+            // In the residual branch chFiltered.length counts matches WITHIN the
+            // fetched page, not within the range. The fetch is capped at
+            // min(tierMergeNeed, 5000); when it comes back FULL, ClickHouse had
+            // more rows to give and the true total is unknown and larger. Under
+            // the cap the page held the whole window and the sum is exact.
+            //
+            // Reporting the floor is the right call — the alternative, CH's
+            // count() over the pushed-down predicates only, over-reports the
+            // unfiltered window far more grossly. Reporting it WITHOUT saying so
+            // is not: "1,247 results" for a query with half a million matches is
+            // the kind of number an analyst closes an investigation on.
+            const _chFetchCap = Math.min(tierMergeNeed, 5000);
+            const _totalIsFloor = _residualTotal && chRows.length >= _chFetchCap;
             fanoutMeta = { enabled: true, pgRows: pgRowCount, chRows: chFiltered.length };
             queryPlan = {
               // A tier that ERRORED is not a tier that answered. Listing it kept
@@ -4259,7 +4292,11 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                     { tier: "clickhouse", rows: chFiltered.length },
                   ],
               ...(chError ? { degraded: [{ tier: "clickhouse", error: chError }], incomplete: true } : {}),
+              ...(_totalIsFloor ? { totalCountIsLowerBound: true, incomplete: true } : {}),
             };
+            if (_totalIsFloor) {
+              queryPlan.reason += `; the ClickHouse read filled its ${_chFetchCap}-row page, and ${tierResidualFilters.length > 0 ? "filters ClickHouse cannot evaluate were re-applied in memory" : "no exact count was requested"} — totalCount is a LOWER BOUND, not the number of matches`;
+            }
 
             // Cold-tier gap-fill: CH's raw store is TTL'd at CH_RAW_TTL_DAYS, but the
             // cold tier (Parquet/NDJSON) holds up to coldRetentionDays (default 180d).
