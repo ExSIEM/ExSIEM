@@ -376,6 +376,68 @@ console.log("\n═══ support bundle ═══\n");
   check("5g a never-analyzed table reports NULL rather than -1",
     /reltuples\s*<\s*0/.test(scale.sql), scale.sql);
 
+  // ── Every application table a query names must exist SOMEWHERE ──
+  //
+  // Three shipped defects came from this one blind spot, all found by running
+  // against the real 133-table schema instead of stub tables created by hand:
+  //
+  //   · `security_events` does not exist. The real table is
+  //     `security_audit_events`; `idx_security_events_created_id` is only an
+  //     index NAME. A scalar subquery over a missing pg_class row returns NULL
+  //     rather than raising, so it reported `null` on every deployment forever —
+  //     a silently wrong answer, which is worse than an error.
+  //   · `cluster_nodes` is created lazily at boot by nodeRegistry.ts, so on a
+  //     fresh push it is absent — and it sat inside a five-subquery SELECT that
+  //     failed as a unit, losing the four numbers that worked.
+  //   · `drizzle.__drizzle_migrations` is not this project's ledger at all;
+  //     tools/apply-sql-migrations.cjs keeps `schema_migrations`.
+  //
+  // A typo'd table name is invisible at review and silent at runtime. This
+  // catches it statically.
+  {
+    const schema = fs.readFileSync(path.join(process.cwd(), "shared/schema.ts"), "utf8");
+    const serverSrc = fs.readdirSync(path.join(process.cwd(), "server"))
+      .filter((f) => f.endsWith(".ts"))
+      .map((f) => { try { return fs.readFileSync(path.join(process.cwd(), "server", f), "utf8"); } catch { return ""; } })
+      .join("\n");
+    let migrationSrc = "";
+    for (const dir of ["migrations", "server/migrations"]) {
+      try {
+        for (const f of fs.readdirSync(path.join(process.cwd(), dir))) {
+          if (f.endsWith(".sql")) migrationSrc += fs.readFileSync(path.join(process.cwd(), dir, f), "utf8") + "\n";
+        }
+      } catch { /* optional */ }
+    }
+    const toolSrc = (() => { try { return fs.readFileSync(path.join(process.cwd(), "tools/apply-sql-migrations.cjs"), "utf8"); } catch { return ""; } })();
+    const universe = schema + "\n" + serverSrc + "\n" + migrationSrc + "\n" + toolSrc;
+
+    // Catalog objects are PostgreSQL's own and never appear in this project.
+    const CATALOG = /^(pg_|information_schema)/;
+
+    for (const q of DB_QUERIES as any[]) {
+      // Tables named after FROM / JOIN, plus quoted names in an IN (...) list —
+      // the exsiem-scale query selects its targets by name rather than by FROM.
+      const named = new Set<string>();
+      for (const m of q.sql.matchAll(/\b(?:FROM|JOIN)\s+([a-z_][a-z0-9_.]*)/gi)) named.add(m[1]);
+      for (const m of q.sql.matchAll(/'([a-z_][a-z0-9_]{3,})'/g)) {
+        // Only treat a quoted string as a table if the query is selecting by relname.
+        if (/relname\s+IN|relname\s*=/i.test(q.sql)) named.add(m[1]);
+      }
+      for (const t of named) {
+        const bare = t.includes(".") ? t.split(".").pop()! : t;
+        if (CATALOG.test(bare) || CATALOG.test(t)) continue;
+        if (bare === "current_database" || bare.length < 4) continue;
+        if (bare === "public" || bare === "drizzle") continue;   // schema names, not tables
+        const declared =
+          universe.includes(`pgTable("${bare}"`) ||
+          new RegExp(`CREATE TABLE (IF NOT EXISTS )?(public\\.)?${bare}\\b`, "i").test(universe) ||
+          universe.includes(`FROM ${bare}`) || universe.includes(`INTO ${bare}`);
+        check(`5j "${q.name}" names a real table: ${t}`, declared,
+          `${t} appears in no pgTable(), no CREATE TABLE and nowhere in server/ — a typo'd or wrong-project table name reports NULL or errors on every real deployment`);
+      }
+    }
+  }
+
   // The no-database path is the common one when things are broken.
   const saved = process.env.DATABASE_URL;
   delete process.env.DATABASE_URL;

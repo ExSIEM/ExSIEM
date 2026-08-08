@@ -479,16 +479,45 @@ const DB_QUERIES = [
     sql: `SELECT client_addr::text, state, sync_state,
                  pg_wal_lsn_diff(sent_lsn, replay_lsn) AS replay_lag_bytes
           FROM pg_stat_replication` },
+  // This project does NOT use drizzle's migration table. tools/apply-sql-migrations.cjs
+  // keeps its own `schema_migrations` ledger (filename + checksum + applied_at),
+  // and `drizzle.__drizzle_migrations` is absent on a real deployment — so the
+  // first version of this query reported an error for the single most useful
+  // upgrade-diagnostic fact on every system it ran against.
+  //
+  // The drizzle ledger is deliberately NOT queried as a fallback: `db:push` runs
+  // drizzle-kit *push*, which never creates that table, so it would be an entry
+  // guaranteed to fail in every bundle for no diagnostic benefit.
   { name: "migrations", why: "which schema migrations have been applied — a partial migration explains almost any oddity",
-    sql: `SELECT id, hash, created_at FROM drizzle.__drizzle_migrations ORDER BY created_at DESC LIMIT 25` },
-  { name: "exsiem-scale", why: "tenants, users, rules and event volume — the shape of this deployment",
-    sql: `SELECT
-            (SELECT count(*) FROM tenants) AS tenants,
-            (SELECT count(*) FROM users) AS users,
-            (SELECT count(*) FROM correlation_rules) AS correlation_rules,
-            (SELECT CASE WHEN reltuples < 0 THEN NULL ELSE reltuples::bigint END
-               FROM pg_class WHERE relname='security_events') AS security_events_est,
-            (SELECT count(*) FROM cluster_nodes) AS cluster_nodes` },
+    sql: `SELECT filename, left(checksum, 12) AS checksum, applied_at::text
+          FROM schema_migrations ORDER BY applied_at DESC LIMIT 40` },
+  // Deployment scale, resolved WITHOUT naming a single table in the query.
+  //
+  // The first version of this was one SELECT with five subqueries, and it was
+  // wrong twice. `cluster_nodes` is created lazily at boot by nodeRegistry.ts
+  // rather than declared in shared/schema.ts, so on any deployment that has not
+  // booted — or any fresh `drizzle-kit push` database — the whole statement
+  // errored and took the four working numbers down with it. And it counted
+  // `security_events`, which does not exist: the real table is
+  // `security_audit_events`, and `idx_security_events_created_id` is only an
+  // index NAME. A scalar subquery over a missing pg_class row returns NULL
+  // rather than raising, so that reported `null` on every real deployment
+  // forever — a silently wrong answer, which is worse than an error.
+  //
+  // Reading pg_class directly fixes both: a table that is absent simply does not
+  // come back, every table is independent, and nothing has to be kept in sync
+  // with a hand-written list. reltuples is -1 before the first ANALYZE, so an
+  // un-analyzed table reports NULL rather than a nonsense negative.
+  { name: "exsiem-scale", why: "tenants, users, rules, events and nodes — the shape of this deployment",
+    sql: `SELECT c.relname AS table,
+                 CASE WHEN c.reltuples < 0 THEN NULL ELSE c.reltuples::bigint END AS estimated_rows,
+                 pg_size_pretty(pg_total_relation_size(c.oid)) AS total_size
+          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE c.relkind = 'r' AND n.nspname = 'public'
+            AND c.relname IN ('tenants','users','correlation_rules','security_audit_events',
+                              'cluster_nodes','session_audit','soar_playbooks','custom_parsers',
+                              'alert_rules','network_assets','threat_intel_feeds')
+          ORDER BY c.reltuples DESC NULLS LAST` },
   { name: "audit-chain", why: "the tamper-evident audit checkpoint chain — is it sealing, and how far behind",
     sql: `SELECT count(*) AS checkpoints, max(seq) AS latest_seq,
                  max(created_at)::text AS latest_at, max(to_created_at)::text AS covers_through
