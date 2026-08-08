@@ -3,6 +3,34 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.867.0] - 2026-08-08
+
+The ingest path wrote to Postgres on every flush to maintain data nothing reads at that resolution.
+
+### Fixed
+
+- **A Postgres `UPDATE` per flush, per source group, forever** (`server/batchLogWriter.ts`).
+
+  After each flush the writer issued an `UPDATE log_ingestion_sources` for every (tenant, agentType) group — stamping `lastEventAt`, setting `status = 'active'`, and incrementing `eventsReceived`. The critical lane flushes at **50 ms**, so that is up to 20 writes/sec per group per worker, multiplied by worker count: continuous row churn on a small, hot table, with the bloat and constant autovacuum that implies. It was already deferred through `setImmediate` so it did not block the flush, but deferring a write does not make it free.
+
+  **Nothing consumes it at that resolution.** `sourceHealthMonitor` runs on a five-minute interval and its silence/dead thresholds are expressed in minutes, so `lastEventAt` needs minute granularity at worst. `eventsReceived` is a health statistic; its only delta-reader is the cloud_api manual-poll path, and cloud_api is liveness-only in this block (`ENDPOINT_COUNTED`), so the flush path never touches that counter at all.
+
+  Counts are now summed in memory and written once per `SOURCE_HEALTH_FLUSH_MS` (default 10 s, floored at 1 s so it cannot be configured back into per-flush writes). Measured against a live PostgreSQL: **150 flushes' worth of counts landed as a single `UPDATE` carrying their exact sum (1950).** The same total, with one write instead of 150.
+
+  Every guard that made the original correct moved with it — the disabled-source and paused-source guards, and the self-counted / liveness-only split that keeps `eventsReceived` from being double-counted. The accumulator is capped against runaway (tenant × agentType) cardinality, and hitting that cap is **counted** (`sourceHealthKeysDropped`) rather than silently discarding a group.
+
+### The cost, stated plainly
+
+An **unclean** crash now loses up to one window (10 s by default) of `eventsReceived` increments, where previously they were written every flush. That is the trade, and it is why the window is short and the counter is a health statistic rather than anything billing-grade. A **graceful** shutdown loses nothing: `flushAll` drains the accumulator, and it drains *after* the lane flushes, which may have just added to it.
+
+### Added
+
+- `tests/source-health-write-coalescing.test.ts` (21) — including the live-PostgreSQL oracle above. **13 fail on revert.** The load-bearing property tested is not "fewer writes" but "fewer writes **and** the same totals": a coalescer that loses counts is worse than the churn it replaced.
+
+### On negative controls, again
+
+The first version of this suite read the accumulator directly, so on unfixed code it threw on the first missing field and hid the other twenty assertions. That is the third time this session I have had to repair a control that crashed instead of failing — a crash proves a symbol is absent, not that the behaviour is wrong. It now uses a throwaway-map fallback and optional calls.
+
 ## [2.866.0] - 2026-08-08
 
 An audit of code shipped one release earlier. The support bundle's PostgreSQL
