@@ -14078,6 +14078,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "post-parse: the clamp salvage — the load-bearing half — is still in place");
 }
 
+
+// ── 760. Coverage that certifies the GATE is not coverage ──────────────────
+{
+  const pu = read("tests/parser-universe.test.ts");
+  // The claim-coverage ratchet reads 2465/3840 and has been quoted as 64%.
+  // It counts an identity as exercised when ANY line reaches it — and 1,318 of
+  // those identities are backed ONLY by a machine-generated line built from the
+  // parser's own guard, every value a placeholder. Such a line proves the gate
+  // is reachable and nothing else; worse, when the gate is wrong it PINS the
+  // defect as a contract. Eight of them have already been found and replaced
+  // one at a time in this audit. Honest coverage is 1,147/3,840.
+  ok(/Coverage that certifies the GATE is not coverage/.test(pu),
+    "parser-universe: the corpus reports realistic coverage separately from reachability");
+  ok(/const REAL_FLOOR = \d+/.test(pu) && /realistic coverage may only grow/.test(pu),
+    "…with a floor that ratchets the REALISTIC number upward");
+  ok(/const PLACEHOLDER_ONLY_CEILING = \d+/.test(pu) && /may only shrink/.test(pu),
+    "…and a ceiling so guard-derived-only coverage can never grow back");
+  ok(/parser-placeholder-only\.txt/.test(pu),
+    "…and writes the backlog out, so replacing one is a unit of trackable work");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -2806,6 +2806,76 @@ const covered = new Set<string>();
     `3n: …and still reads epoch seconds (got ${new Date(cpSec?.timestamp as any).toISOString()})`);
 }
 
+
+// ── 3o. Coverage that certifies the GATE is not coverage ───────────────────
+// The claim-coverage ratchet counts an identity as exercised when ANY corpus
+// line reaches it. Most of those lines were machine-generated FROM each
+// parser's own guard — every value a placeholder (`v1`, `id-9001`, `jdoe`,
+// `203.0.113.5`). A line built from the gate can only prove the gate is
+// reachable. It cannot show the parser reads the vendor's real field names,
+// and it actively PINS a defect when the gate is wrong: eight such fixtures
+// have already been found and replaced one at a time in this audit, including
+// one labelled for Tenable OT that was field-for-field a Rapid7 InsightIDR
+// record, and one labelled for Sectigo that named AppViewX's own `workflowName`.
+//
+// So this block reports the honest number alongside the headline one, and
+// ratchets the honest one.
+{
+  const PLACEHOLDER = /^(?:v\d+|v-[\w.]+|id-\d+|jdoe|mallory@corp\.com|FIN-WS-014|203\.0\.113\.5|10\.0\.0\.8|blocked|success|high|\d{1,5})$/;
+  const isGuardDerived = (line: string): boolean => {
+    const t = line.trim();
+    let vals: string[] = [];
+    if (t.startsWith("{")) {
+      try { const o = JSON.parse(t); vals = Object.values(o).filter(v => typeof v === "string" || typeof v === "number").map(String); }
+      catch { return false; }
+    } else {
+      vals = [...t.matchAll(/(\w+)=(\S+)/g)].map(m => m[2]);
+    }
+    if (vals.length < 3) return false;
+    return vals.filter(v => PLACEHOLDER.test(v)).length / vals.length >= 0.8;
+  };
+
+  const realistic = new Set<string>(), placeholder = new Set<string>();
+  for (const c of corpus) {
+    let p: any = null;
+    try { p = parseLogLine(c.line); } catch { continue; }
+    const id = p?.parserUsed;
+    if (!id || id === "raw") continue;
+    (isGuardDerived(c.line) ? placeholder : realistic).add(id);
+  }
+  const onlyPlaceholder = [...placeholder].filter(id => !realistic.has(id));
+
+  console.log(`\n=== coverage, honestly ===`);
+  console.log(`  exercised by ANY line (the headline ratchet) : ${new Set([...realistic, ...placeholder]).size} / ${universe.size}`);
+  console.log(`  exercised by a REALISTIC line               : ${realistic.size} / ${universe.size}`);
+  console.log(`  exercised ONLY by a guard-derived line      : ${onlyPlaceholder.length}`);
+
+  // Realistic coverage may only grow.
+  const REAL_FLOOR = 1147;
+  ok(realistic.size >= REAL_FLOOR,
+    `3o: realistic coverage may only grow: ${realistic.size} >= floor ${REAL_FLOOR} (raise the floor when you add realistic records)`);
+  if (realistic.size > REAL_FLOOR + 10) {
+    console.log(`  ⚠ realistic coverage is now ${realistic.size} — RAISE REAL_FLOOR in tests/parser-universe.test.ts`);
+  }
+  // Guard-derived-only coverage may only SHRINK — every realistic record written
+  // for one of these converts it, and none may be added back.
+  const PLACEHOLDER_ONLY_CEILING = 1318;
+  ok(onlyPlaceholder.length <= PLACEHOLDER_ONLY_CEILING,
+    `3o: identities backed ONLY by a guard-derived line may only shrink: ${onlyPlaceholder.length} <= ceiling ${PLACEHOLDER_ONLY_CEILING}`);
+  if (onlyPlaceholder.length < PLACEHOLDER_ONLY_CEILING - 10) {
+    console.log(`  ⚠ placeholder-only is now ${onlyPlaceholder.length} — LOWER PLACEHOLDER_ONLY_CEILING`);
+  }
+  fs.writeFileSync(path.join(corpusDir, "..", "parser-placeholder-only.txt"),
+    `# Parser identities exercised ONLY by a machine-generated, guard-derived\n` +
+    `# corpus line — every value a placeholder. These are REACHABLE but NOT\n` +
+    `# VERIFIED: nothing here shows the parser reads the vendor's real fields,\n` +
+    `# and a guard-derived line PINS the gate's behaviour even when it is wrong.\n` +
+    `# ${onlyPlaceholder.length} of ${universe.size} as of the last run.\n` +
+    `# Replacing one with a realistic vendor record is the unit of work.\n` +
+    onlyPlaceholder.sort().join("\n") + "\n");
+  console.log(`  list written: tests/fixtures/parser-placeholder-only.txt (${onlyPlaceholder.length} entries)`);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) { console.log("\nFailures:\n  - " + fails.slice(0, 40).join("\n  - ")); process.exit(1); }
 process.exit(0);
