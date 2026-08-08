@@ -92,7 +92,16 @@ async function main() {
     });
     for (const c of reg.headers.getSetCookie?.() ?? []) cookie += (cookie ? "; " : "") + c.split(";")[0];
     ok(reg.ok, `superadmin registration (${reg.status})`);
-    await fetch(`${BASE}/api/auth/accept-eula`, { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "XMLHttpRequest", cookie }, body: "{}" }).catch(() => {});
+    // The version MUST be the client's CURRENT one: App.tsx shows the modal
+    // unless eulaVersion === EULA_VERSION, and the server defaults a missing
+    // version to '1.0' — so accepting with an empty body records a STALE
+    // acceptance and the modal stays up for the whole run, letting every
+    // "clicked" check pass against the EULA dialog instead of the page's own.
+    const eulaSrc = readFileSync(new URL("../client/src/components/EulaModal.tsx", import.meta.url), "utf8");
+    const eulaVersion = eulaSrc.match(/EULA_VERSION\s*=\s*"([^"]+)"/)?.[1];
+    if (!eulaVersion) { console.error("Could not parse EULA_VERSION from EulaModal.tsx"); shutdown(); process.exit(2); }
+    const eulaResp = await fetch(`${BASE}/api/auth/accept-eula`, { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "XMLHttpRequest", cookie }, body: JSON.stringify({ version: eulaVersion }) });
+    ok(eulaResp.ok, `EULA v${eulaVersion} accepted (${eulaResp.status}) — modal must not overlay the click-through`);
 
     // Warm-up. Background seeding (correlation rules, playbooks, the community
     // feed, the backup subsystem) runs AFTER /api/health goes green, so a few
