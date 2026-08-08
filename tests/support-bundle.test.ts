@@ -86,6 +86,53 @@ console.log("\n═══ support bundle ═══\n");
   eq("1g every potentially huge command is explicitly bounded", unbounded.length, 0);
 }
 
+// ── 1b. --all mode is held to the same safety bar ────────────────────────────
+// --all adds ~18 commands and takes the caps off. That is exactly the mode
+// where a destructive command would do the most damage, so the read-only gate
+// is re-run against it rather than assumed.
+{
+  const base = commandRegistry({ hours: 24 });
+  const all = commandRegistry({ hours: 24, all: true });
+
+  check("1b1 --all adds commands", all.length > base.length, `${base.length} → ${all.length}`);
+
+  const DESTRUCTIVE = [
+    /\brm\s/, /\brmdir\b/, /\bmv\s/, /\bdd\s/, /\bmkfs/, /\bshred\b/, /\btruncate\b/,
+    /\bchmod\s/, /\bchown\s/, /\bkill\b/, /\bpkill\b/, /\breboot\b/, /\bshutdown\b/,
+    /systemctl\s+(start|stop|restart|reload|enable|disable|mask)/,
+    /\bdocker\s+(rm|kill|stop|start|restart|prune|exec)/,
+    /\bkubectl\s+(delete|apply|edit|patch|scale|drain)/,
+    /\bredis-cli[^|]*\s(FLUSHALL|FLUSHDB|CONFIG\s+SET|DEBUG|SHUTDOWN)/i,
+    />>/,
+  ];
+  for (const entry of all) {
+    for (const pattern of DESTRUCTIVE) {
+      check(`1b2 [--all] ${entry.group}/${entry.name} is read-only`, !pattern.test(entry.cmd),
+        `matched ${pattern} in: ${entry.cmd.slice(0, 120)}`);
+    }
+  }
+
+  const paths = all.map((e: any) => `${e.group}/${e.name}`);
+  eq("1b3 --all introduces no duplicate destinations", new Set(paths).size, paths.length);
+
+  // `redis-cli CONFIG GET` is fine; `CONFIG SET` would not be. Assert the
+  // distinction holds, since the two differ by one word.
+  const redisAll = all.find((e: any) => e.name === "redis-full");
+  check("1b4 redis config is read with GET, never SET",
+    !redisAll || (/CONFIG GET/.test(redisAll.cmd) && !/CONFIG SET/.test(redisAll.cmd)), redisAll?.cmd);
+
+  // `last`/`lastb` render the binary account logs that are skipped as files.
+  check("1b5 --all captures wtmp via last", all.some((e: any) => /\blast -F/.test(e.cmd)));
+  check("1b6 --all captures btmp via lastb", all.some((e: any) => /\blastb -F/.test(e.cmd)));
+
+  // The heavy commands must still carry their own timeouts, or --all can hang
+  // forever on a busy box.
+  const heavy = all.filter((e: any) => /journalctl --no-pager 2|docker logs|lsof -n 2>\/dev\/null \| head -20000|npm ls --all/.test(e.cmd));
+  check("1b7 every heavy --all command declares a timeout",
+    heavy.every((e: any) => typeof e.timeoutMs === "number" && e.timeoutMs > 0),
+    JSON.stringify(heavy.filter((e: any) => !e.timeoutMs).map((e: any) => e.name)));
+}
+
 // ── 2. runCommand is bounded and honest ──────────────────────────────────────
 {
   const ok = runCommand("echo hello");
@@ -173,7 +220,70 @@ console.log("\n═══ support bundle ═══\n");
 
   eq("3r a missing root does not throw", discoverLogFiles(path.join(root, "nope")).found.length, 0);
 
+  // ── --all discovery: rotated generations and compressed archives ──
+  // Skipped by default because they are history; included by --all, which is
+  // the whole point of the flag.
+  const allMode = discoverLogFiles(root, { includeArchives: true, includeRotated: true });
+  const allNames = allMode.found.map((f: any) => path.basename(f.file));
+  check("3s --all includes rotated generations", allNames.includes("app.log.1"), allNames.join(","));
+  check("3t --all includes compressed archives", allNames.includes("old.log.gz"), allNames.join(","));
+  check("3u and flags which are compressed",
+    allMode.found.find((f: any) => path.basename(f.file) === "old.log.gz")?.compressed === true);
+  // Binary account files stay excluded even in --all — they are captured as
+  // rendered text by last/lastb instead, which is readable.
+  check("3v --all still excludes binary account files", !allNames.includes("wtmp"), allNames.join(","));
+  // A rotated name must still look like a log underneath: notes.txt.1 is not one.
+  fs.writeFileSync(path.join(root, "notes.txt.1"), "x");
+  const recheck = discoverLogFiles(root, { includeArchives: true, includeRotated: true });
+  check("3w a rotated non-log is still excluded",
+    !recheck.found.map((f: any) => path.basename(f.file)).includes("notes.txt.1"));
+
   fs.rmSync(root, { recursive: true, force: true });
+}
+
+// ── 3b. Compressed archives are decompressed, not passed through ─────────────
+// The safety point of --all: shipping a .gz untouched would put UNREDACTED
+// history straight into the bundle. It is inflated so the same redaction
+// applies to it as to everything else.
+{
+  const { collectFile } = await import("../tools/collect-logs.mjs");
+  const zlib = await import("zlib");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "exsiem-gz-"));
+
+  const plain = [
+    '{"timestamp":"2099-01-01 00:00:00.000","level":"error","message":"archived failure"}',
+    '{"timestamp":"2099-01-01 00:00:01.000","level":"error","message":"connect postgresql://u:ARCHIVEDSECRET@h:5432/d"}',
+  ].join("\n") + "\n";
+  const gz = path.join(dir, "old.log.gz");
+  fs.writeFileSync(gz, zlib.gzipSync(Buffer.from(plain)));
+
+  const res = collectFile(gz, { sinceMs: 0, maxBytes: 10 * 1024 * 1024, decompress: true });
+  eq("3b1 a .gz archive is read without error", res.error, null);
+  eq("3b2 it is marked as inflated", res.inflated, true);
+  check("3b3 its contents are recovered", res.body.includes("archived failure"), res.body.slice(0, 200));
+  check("3b4 AND redacted — this is the reason to decompress rather than copy",
+    !res.body.includes("ARCHIVEDSECRET"), res.body.slice(0, 300));
+
+  // Without decompress it must not emit binary garbage.
+  const noDecomp = collectFile(gz, { sinceMs: 0, maxBytes: 10 * 1024 * 1024, decompress: false });
+  check("3b5 without --all it is not inflated", !noDecomp.inflated);
+
+  // A zero-byte or corrupt .gz is real — this system produced seven of them —
+  // and must be reported, not crash the run.
+  const corrupt = path.join(dir, "broken.log.gz");
+  fs.writeFileSync(corrupt, "");
+  const bad = collectFile(corrupt, { sinceMs: 0, maxBytes: 1024, decompress: true });
+  check("3b6 a zero-byte .gz does not throw", typeof bad === "object");
+  eq("3b7 and yields no body", bad.keptLines ?? 0, 0);
+
+  const notReallyGz = path.join(dir, "plain.log.gz");
+  fs.writeFileSync(notReallyGz, "this is not gzip at all\n");
+  const misnamed = collectFile(notReallyGz, { sinceMs: 0, maxBytes: 1024, decompress: true });
+  // Magic bytes, not the extension — a .gz that is not gzip is read as text.
+  check("3b8 a misnamed .gz is detected by magic bytes and read as text",
+    misnamed.body?.includes("not gzip"), JSON.stringify(misnamed).slice(0, 200));
+
+  fs.rmSync(dir, { recursive: true, force: true });
 }
 
 // ── 4. Inventory ─────────────────────────────────────────────────────────────
@@ -194,6 +304,26 @@ console.log("\n═══ support bundle ═══\n");
   const sample = Object.values(inv.dependencies)[0] as any;
   check("4g each dependency records the declared version", typeof sample.declared === "string");
   check("4h and what is actually installed", "installed" in sample);
+
+  // The inventory is built from curated fields and is NOT passed through
+  // redact() wholesale — so the free-text parts must be redacted at source.
+  // A leak scan of a real bundle is what surfaced this: the only unredacted
+  // high-entropy string left in 32MB of output was the commit SHA, which
+  // exposed that nothing in this object was being filtered at all.
+  check("4i1 the full commit SHA is kept — it is the point of the inventory",
+    inv.platform.build.commit === null || /^[0-9a-f]{40}$/.test(inv.platform.build.commit),
+    String(inv.platform.build.commit));
+  check("4i2 but author-controlled git text goes through redaction",
+    inv.platform.build.lastCommitSubject === null ||
+      !/(sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|:\/\/[^:]+:[^@]+@)/.test(inv.platform.build.lastCommitSubject),
+    String(inv.platform.build.lastCommitSubject));
+  check("4i3 the commit timestamp is separate from its subject",
+    "lastCommitAt" in inv.platform.build && "lastCommitSubject" in inv.platform.build,
+    JSON.stringify(Object.keys(inv.platform.build)));
+  check("4i4 the git remote has any credentials stripped",
+    inv.platform.build.remote === null || !/:\/\/[^:/@]+:[^@/]+@/.test(inv.platform.build.remote) ||
+      /:\*\*\*@/.test(inv.platform.build.remote),
+    String(inv.platform.build.remote));
 
   check("4i the deployment mode is recorded", typeof inv.deployment.mode === "string");
   check("4j the cpu count is recorded", typeof inv.host.cpuCount === "number" && inv.host.cpuCount > 0);
