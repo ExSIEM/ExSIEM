@@ -4414,6 +4414,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and detects prefix redundancy, not just exact duplicates");
   ok(JSON.parse(read("package.json")).scripts?.["verify:pg-indexes"]?.includes("pg-index-audit.mjs"),
     "…and is exposed as npm run verify:pg-indexes");
+
+  // PostgreSQL does NOT index a foreign key automatically, so every DELETE of a
+  // PARENT row scans the whole child table, per FK, to prove nothing references
+  // it. correlation_rules is 74 MB / 76,734 rows and grows with every tenant, so
+  // deleting a user (offboarding, the cleanup tools) was a Parallel Seq Scan of
+  // 9,413 buffers / 60 ms on 4 workers — measured 9,413 -> 2 buffers and
+  // 60.6 ms -> 0.007 ms once indexed, with the hot last_triggered UPDATE path
+  // showing NO regression (created_by never changes, so those stay HOT updates).
+  ok(/idx_correlation_rules_created_by ON correlation_rules \(created_by\)/.test(opt),
+    "dbOptimize indexes correlation_rules.created_by (a user delete no longer seq-scans 74 MB of rules)");
+  // The attack_path_edges FKs are ON DELETE CASCADE, so the scan is on the delete
+  // path itself and the causality engine expires paths continuously.
+  for (const col of ["attack_path_id", "source_node_id", "target_node_id"]) {
+    ok(new RegExp(`ON attack_path_edges \\(${col}\\)`).test(opt),
+      `dbOptimize indexes attack_path_edges.${col} (ON DELETE CASCADE must locate children)`);
+  }
+  // …and the audit detects the class, with the deliberate non-additions recorded
+  // as judgements rather than silently ignored (an index is a write cost too).
+  ok(/UNINDEXED_FK_SQL/.test(audit) && /FK_ACCEPTED/.test(audit),
+    "pg-index-audit detects unindexed foreign keys and records the deliberate exceptions with reasons");
+  ok(/array_length\(c\.conkey, 1\) = 1/.test(audit),
+    "…restricted to single-column FKs (a composite FK needs a leading-column match, which is a judgement)");
 }
 
 // ── 317. UI must not hardcode the app version (display drift v2.0.0 vs 2.29x) ─
@@ -13729,7 +13751,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/T1531 — Windows account deleted \(4726\)/.test(read("tests/detection-efficacy.scenarios.ts")) === false ||
      read("tests/detection-efficacy.scenarios.ts").includes('desc: "Windows account deleted (4726)"'),
     "…and the efficacy corpus pins all four forms so the coverage cannot regress");
-  ok(/EFFICACY_FLOOR \?\? "112"/.test(read("tests/detection-efficacy.test.ts")),
+  ok(/EFFICACY_FLOOR \?\? "127"/.test(read("tests/detection-efficacy.test.ts")),
     "…with the efficacy floor raised to match");
 }
 
@@ -14054,6 +14076,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "cloudflare: the RFC3339/nanosecond ambiguity is recorded at the parser");
   ok(/const salvaged = new Date\(extractTimestamp\(line\)\);/.test(lp),
     "post-parse: the clamp salvage — the load-bearing half — is still in place");
+}
+
+
+// ── 760. Coverage that certifies the GATE is not coverage ──────────────────
+{
+  const pu = read("tests/parser-universe.test.ts");
+  // The claim-coverage ratchet reads 2465/3840 and has been quoted as 64%.
+  // It counts an identity as exercised when ANY line reaches it — and 1,318 of
+  // those identities are backed ONLY by a machine-generated line built from the
+  // parser's own guard, every value a placeholder. Such a line proves the gate
+  // is reachable and nothing else; worse, when the gate is wrong it PINS the
+  // defect as a contract. Eight of them have already been found and replaced
+  // one at a time in this audit. Honest coverage is 1,147/3,840.
+  ok(/Coverage that certifies the GATE is not coverage/.test(pu),
+    "parser-universe: the corpus reports realistic coverage separately from reachability");
+  ok(/const REAL_FLOOR = \d+/.test(pu) && /realistic coverage may only grow/.test(pu),
+    "…with a floor that ratchets the REALISTIC number upward");
+  ok(/const PLACEHOLDER_ONLY_CEILING = \d+/.test(pu) && /may only shrink/.test(pu),
+    "…and a ceiling so guard-derived-only coverage can never grow back");
+  ok(/parser-placeholder-only\.txt/.test(pu),
+    "…and writes the backlog out, so replacing one is a unit of trackable work");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

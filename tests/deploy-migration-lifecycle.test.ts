@@ -73,10 +73,44 @@ ok(/CONCURRENTLY/.test(applier) && /splitStatements/.test(applier),
 ok(/server", "migrations"/.test(applier) || /server\/migrations/.test(applier),
   "applies server/migrations/ as well as migrations/");
 
-console.log("drizzle.config.ts: the applier's ledger is excluded from push diffing");
+console.log("drizzle.config.ts: every boot-created table is excluded from push diffing (closure, both directions)");
+// drizzle-kit push diffs the live DB against shared/schema.ts alone, so a table
+// created outside the schema — the applier's ledger, or any server module's
+// boot-time CREATE TABLE IF NOT EXISTS — looks like a table to DROP. Populated
+// ones raise a data-loss prompt, which the non-TTY guard turns into a hard
+// failure on EVERY unattended upgrade of a deployment that has ever booted.
+// The oracle is the source: the expected set is re-derived here from the same
+// files that create the tables, so a new boot-created table cannot ship
+// unprotected and a stale filter entry cannot linger.
+import { readdirSync, statSync } from "fs";
 const drizzleConfig = readFileSync(join(root, "drizzle.config.ts"), "utf8");
-ok(/tablesFilter:\s*\[[^\]]*"!schema_migrations"/.test(drizzleConfig),
-  "tablesFilter excludes schema_migrations — without it, every db:push after the first proposes to DROP the ledger (a data-loss prompt the non-TTY guard turns into a hard failure on every upgrade)");
+const filterEntries = new Set([...drizzleConfig.matchAll(/^\s*"([a-z_]+)",?\s*$/gm)].map(m => m[1]));
+const declaredPg = new Set([...readFileSync(join(root, "shared/schema.ts"), "utf8").matchAll(/pgTable\(\s*"([a-z_]+)"/g)].map(m => m[1]));
+const NOISE = new Set(["above", "and", "at", "calls", "can", "is", "silently"]);
+const bootCreated = new Set<string>(["schema_migrations"]); // tools/apply-sql-migrations.cjs
+function walk(dir: string): string[] {
+  return readdirSync(dir).flatMap(f => {
+    const p = join(dir, f);
+    if (statSync(p).isDirectory()) return walk(p);
+    return p.endsWith(".ts") ? [p] : [];
+  });
+}
+for (const f of walk(join(root, "server"))) {
+  if (f.endsWith("clickhouseClient.ts")) continue; // ClickHouse DDL — invisible to drizzle
+  const src = readFileSync(f, "utf8");
+  for (const m of src.matchAll(/CREATE TABLE IF NOT EXISTS\s+"?([a-z_]+)"?/gi)) {
+    const name = m[1].toLowerCase();
+    if (!NOISE.has(name) && !declaredPg.has(name)) bootCreated.add(name);
+  }
+}
+const unprotected = [...bootCreated].filter(t => !filterEntries.has(t));
+const stale = [...filterEntries].filter(t => !bootCreated.has(t));
+ok(unprotected.length === 0,
+  `every boot-created table outside shared/schema.ts is in tablesFilter — unprotected: ${unprotected.join(", ") || "none"} (each would be proposed for DROP on the next db:push of any deployment that has booted)`);
+ok(stale.length === 0,
+  `no stale tablesFilter entries — stale: ${stale.join(", ") || "none"} (a filtered table that nothing creates hides a real schema drift)`);
+ok(/tablesFilter:\s*BOOT_CREATED_TABLES\.map/.test(drizzleConfig),
+  "tablesFilter is derived from the single BOOT_CREATED_TABLES list (no second copy to drift)");
 
 console.log("package.json: db scripts route through the full chain");
 const pkg = readFileSync(join(root, "package.json"), "utf8");

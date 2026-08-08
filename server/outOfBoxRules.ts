@@ -68,6 +68,38 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTechniqueIds: ["T1562.002"],
   },
   {
+    name: "Shadow Credentials Added to Account (msDS-KeyCredentialLink)",
+    description: "A key credential was written to an account's msDS-KeyCredentialLink attribute — a certificate-based backdoor that authenticates as that account and survives a password reset.",
+    ruleType: "pattern_match",
+    conditions: [
+      // Nothing in the library covered this. Writing msDS-KeyCredentialLink
+      // attaches a key pair that can request a TGT as the victim, and it survives
+      // a password reset — the standard response to compromise — so missing it
+      // means the attacker keeps the account after the incident is closed.
+      //
+      // SCOPED, and the scope costs real coverage. The attribute alone fired on
+      // every Windows Hello for Business enrolment (100/100 in the FP gate):
+      // Hello is the one legitimate writer, and in a Hello-enabled organisation a
+      // critical per enrolment is a rule that gets switched off within a week —
+      // which loses ALL of this coverage, not some of it. So the attribute branch
+      // requires a COMPUTER or DOMAIN CONTROLLER target, where there is no Hello
+      // equivalent, and the tool names carry the rest.
+      //
+      // Stated plainly: shadow credentials written to a privileged USER account
+      // are NOT caught by the attribute branch. They are caught when Whisker or
+      // pywhisker is named. Closing that gap needs subject≠target correlation,
+      // which a single-event pattern rule cannot express.
+      { field: "message", operator: "regex", value: "(?i)(\\bWhisker\\.exe|pywhisker|shadow[ _-]?credential|msDS-KeyCredentialLink[^\\n]{0,200}(OU=Domain Controllers|CN=Computers)|(OU=Domain Controllers|CN=Computers)[^\\n]{0,200}msDS-KeyCredentialLink)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Persistence",
+    alertTitle: "Shadow Credentials Backdoor Added to Account",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1556"],
+  },
+  {
     name: "Directory Services Restore Mode Password Set",
     description: "The DSRM administrator password was set, or DSRM logon was enabled — a domain-controller backdoor that survives a password reset of every normal account.",
     ruleType: "pattern_match",
@@ -1298,21 +1330,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "LOLBin: MSHTA Code Execution",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1218.005"],
-  },
-  {
-    name: "LOLBin - WMIC Remote Process",
-    description: "WMIC used to execute processes on remote systems (lateral movement)",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)wmic.{0,100}(/node:|node:).{0,200}(process.*call.*create|/command:)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Lateral Movement",
-    alertTitle: "LOLBin: WMIC Remote Execution",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1047"],
   },
   {
     name: "LOLBin - RunDLL32 Suspicious Execution",
@@ -5489,7 +5506,17 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects authentication using well-known default credentials on routers, switches, firewalls, or management interfaces.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(default.*credential.*login|admin.*admin.*success|cisco.*cisco.*auth|ubiquiti.*ubnt.*login|default.*password.*accepted|admin.*password.*network.*device)" },
+      // A device never says "default credential login". What it says is
+      // `%AAA-5-LOGIN: User cisco logged in`. The detection is that the USERNAME is
+      // a vendor default — a membership test, not a phrase — so that is what this
+      // matches. Measured SILENT on a real Cisco AAA login as `cisco`.
+      //
+      // `admin` and `root` are deliberately EXCLUDED from the username list even
+      // though they are defaults: they are also the most common legitimate
+      // accounts in a small business, and an alert on every admin login is an
+      // alert nobody reads. They are still covered by the explicit
+      // "default password/credentials" wording some devices do emit.
+      { field: "message", operator: "regex", value: "(?i)(default[ _-]?(credential|password)s?[^\\n]{0,40}(accepted|success|logged|login)|\\buser(name)?[ =:]+\\\"?(cisco|ubnt|netgear|tplink|zyxel)\\b[^\\n]{0,60}(logged in|login success|authentication success|accepted))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -6082,7 +6109,14 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects abuse of misconfigured Active Directory Certificate Services templates (ESC1) to obtain certificates for high-privilege accounts.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ESC1|Certify\\.exe|certipy.*req|certificate.*SAN.*UPN.*domain.*admin|adcs.*template.*abuse|certificate.*template.*enrollee.*supply.*subject)" },
+      // The observable is the CA's OWN request record: event 4886/4887 carrying a
+      // `san:` attribute, i.e. the requester supplied the subject. The old pattern
+      // needed "certificate SAN UPN domain admin" in that fixed order, or the
+      // attacker's tool to be named in the DC's log. Measured SILENT on a real
+      // 4886 requesting `san:upn=administrator@corp.local` — the actual ESC1.
+      // A routine machine or user enrolment carries no `san:` attribute at all,
+      // which is what makes this precise rather than merely broader.
+      { field: "message", operator: "regex", value: "(?i)(\\bESC1\\b|Certify\\.exe|certipy[^\\n]{0,20}(req|auth|shadow|template)|ForgeCert|(?:^|\\D)(4886|4887)\\b[^\\n]{0,200}\\bsan:|CertificateTemplate:[^\\n]{0,60}\\bsan:(upn|dns)=|SubjectAltName[^\\n]{0,40}(upn|userPrincipalName)=)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -6350,21 +6384,6 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
   },
 
   // ── Windows WMI & Task Scheduler ──────────────────────────────────────────
-  {
-    name: "WMI Remote Process Execution",
-    description: "Detects use of WMI (wmic process call create) for remote command execution, a common lateral movement technique.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wmic.*/node:.*process.*call.*create|WMI.*remote.*exec|Invoke-WmiMethod.*ComputerName|wmiexec.*CreateProcess)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Execution",
-    alertTitle: "WMI Remote Process Execution",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1047"],
-  },
   {
     name: "Scheduled Task Created via API (No schtasks.exe)",
     description: "Detects scheduled task creation directly via COM API (Task Scheduler API) without using schtasks.exe, evading command-line monitoring.",
@@ -9157,7 +9176,19 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
     description: "Detects modification of GPOs linked to high-value OUs for lateral movement or persistence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GPO.*modified.*Domain.*Controllers|Group.*Policy.*Object.*hijack|GPO.*link.*unauthorized|SYSVOL.*GPO.*script.*modified|gpedit.*admin.*OU.*change)" },
+      // Required the word "hijack" or "unauthorized" to be IN the log. Active
+      // Directory does not editorialise: a GPO takeover is event 5136 naming the
+      // attribute `gPCFileSysPath`, or a file appearing under SYSVOL. Measured
+      // SILENT on a real 5136 repointing a GPO at attacker-controlled SYSVOL —
+      // and 5136, the event behind every AD object modification, appeared in NO
+      // rule in the library at all.
+      //
+      // gPCFileSysPath is the precise choice: it is set once at GPO creation and
+      // essentially never changed afterwards, so it is near-zero-noise. The
+      // attributes a LEGITIMATE policy edit touches — versionNumber,
+      // gPCMachineExtensionNames — are deliberately NOT matched, because an admin
+      // editing a policy is the most ordinary thing in a Windows domain.
+      { field: "message", operator: "regex", value: "(?i)(gPCFileSysPath|\\bSYSVOL[^\\n]{0,120}(ScheduledTasks\\.xml|Groups\\.xml|psscripts\\.ini|\\\\Scripts\\\\)|Set-GPRegistryValue|New-GPLink|Set-GPLink|Set-GPPrefRegistryValue|GPO[^\\n]{0,20}(hijack|unauthoriz))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -9382,21 +9413,6 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
     alertTitle: "Pass-the-Hash Attack Detected",
     mitreTactics: ["TA0008"],
     mitreTechniqueIds: ["T1550.002"],
-  },
-  {
-    name: "WMI Lateral Movement Execution",
-    description: "Detects remote WMI command execution used for lateral movement across systems.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wmic.*\\/(node|computername):.*process.*call|Invoke-WmiMethod.*remote.*exec|WMI.*Win32_Process.*Create.*remote|wmiexec.*lateral.*move)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "src_ip" },
-    timeWindowMinutes: 15,
-    outputSeverity: "high",
-    outputCategory: "Lateral Movement",
-    alertTitle: "WMI Remote Execution for Lateral Movement",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1021.006"],
   },
   {
     name: "SSH Tunneling for Internal Pivoting",
@@ -21691,11 +21707,21 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects WMI-based lateral movement using remote process creation, a common attacker technique.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wmic.*\/node:.*process.*call.*create|WMI.*remote.*process.*create|invoke-wmimethod.*create.*process|Win32_Process.*create.*remote|wmi.*lateral.*movement|wmic.*\/node.*cmd.*exec)" },
+      // Survivor of a five-way family. tools/bench-alert-multiplicity.ts measured ONE
+      // wmic remote-exec line raising SEVEN alerts, four of which were this same
+      // detection under four names. Widened to the proven union of the three
+      // retired patterns first — /computername:, /command:, -ComputerName and a
+      // bare wmiexec were each unique to one of them — and every retired
+      // alternative was re-checked against this pattern before retiring it.
+      //
+      // "WMI Lateral Movement" is deliberately NOT folded in: it also covers
+      // `wmic os get` (local inventory) and WMI persistence, which are different
+      // evidence and must not inherit a critical remote-execution severity.
+      { field: "message", operator: "regex", value: "(?i)(wmic[^\\n]{0,120}/(node|computername):[^\\n]{0,200}(process[^\\n]{0,20}call[^\\n]{0,20}create|/command:|cmd)|wmic[^\\n]{0,20}/node:[^\\n]{0,200}process[^\\n]{0,20}call[^\\n]{0,20}create|WMI[^\\n]{0,20}remote[^\\n]{0,20}(process[^\\n]{0,20}create|exec)|invoke-wmimethod[^\\n]{0,60}(create[^\\n]{0,20}process|ComputerName|remote)|Win32_Process[^\\n]{0,20}create[^\\n]{0,20}remote|\\bwmiexec\\b|wmi[^\\n]{0,20}lateral[^\\n]{0,20}movement)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
-    outputSeverity: "high",
+    outputSeverity: "critical",
     outputCategory: "Lateral Movement",
     alertTitle: "WMI Remote Process Creation Lateral Movement",
     mitreTactics: ["TA0008"],
@@ -23599,7 +23625,13 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects PetitPotam attacks forcing domain controllers to authenticate via NTLM for relay attacks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PetitPotam.*attack|EFSRPC.*coerce.*NTLM|EfsRpcOpenFileRaw.*exploit|NTLM.*relay.*domain.*controller.*coerce|PetitPotam.*relay.*AD.*CS|domain.*controller.*NTLM.*coerce)" },
+      // Every alternative needed a word no vendor writes — "exploit", "coerce",
+      // "attack". What is actually in the telemetry is the RPC method name or the
+      // named pipe: Sysmon logs `PipeName: \\efsrpc`, and the EfsRpc* methods are
+      // the coercion primitives themselves. Measured SILENT on a real pipe-connect
+      // event. The sibling coercion tools are folded in here too, since they are
+      // the same detection with a different transport.
+      { field: "message", operator: "regex", value: "(?i)(PetitPotam|EfsRpcOpenFileRaw|EfsRpcEncryptFileSrv|EfsRpcAddUsersToFile|pipe[^\\n]{0,24}\\\\?efsrpc\\b|Coercer\\.py|DFSCoerce|ShadowCoerce|SpoolSample|PrinterBug)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -28491,6 +28523,16 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   // Not every multi-condition rule is like this. Six others the audit flagged
   // were checked the same way and every one fired on a real vendor record —
   // "Exfiltration via Email Attachment Chain" among them. They were left alone.
+  // ── One wmic line, seven alerts (tools/bench-alert-multiplicity.ts) ───────
+  // Four of the seven were the SAME detection — a remote process created over
+  // WMI — under four names. The survivor's pattern was widened to the union of
+  // all three retired patterns and every retired alternative re-checked against
+  // it before this was written, so no wmic invocation the library matched before
+  // is lost; three duplicate criticals per event are.
+  "WMI Lateral Movement Execution": "WMI Lateral Movement via Remote Process Creation",
+  "WMI Remote Process Execution": "WMI Lateral Movement via Remote Process Creation",
+  "LOLBin - WMIC Remote Process": "WMI Lateral Movement via Remote Process Creation",
+
   "Ransomware Kill Chain Sequence": null,
   "Kill Chain Indicator - Multi-Stage Attack Detected": null,
 

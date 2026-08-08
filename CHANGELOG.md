@@ -3,6 +3,134 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.858.0] - 2026-08-08
+
+An audit of code this session shipped. The AI enrichment path destroyed classifier verdicts on any ClickHouse blip, and on every restart.
+
+### Fixed
+
+- **A failed flush destroyed the batch** (`server/clickhouseClient.ts`).
+
+  `flushEnrichment` called `pendingEnrichment.clear()` at the **top**, before attempting any mutation. A throw therefore discarded the classifier's verdicts outright: no retry, no counter, nothing spooled. The affected rows keep `ai_category = ''` permanently — and because `getThreatSummary` aggregates the base table, every threat summary from that moment on silently under-reports.
+
+  Everywhere else in this codebase a transient write failure is retried or spilled to the durable spool. This path alone dropped the data, and it is code from earlier in this same session.
+
+  Failed entries are now put back. The re-queue is bounded on both axes: the queue cap still applies (oldest out, counted), and a batch failing `CH_ENRICH_MAX_RETRIES` (5) times consecutively is abandoned **loudly** rather than retried every interval for the life of the process — a malformed query must not spin forever. A re-queued entry never overwrites a newer verdict that arrived while the flush was in flight.
+
+- **Every restart discarded the queue** (`server/index.ts`). The verdicts lived only in an in-memory `Map` flushed on a timer, and `gracefulShutdown` had no drain for it — so up to `CH_ENRICH_MAX_PENDING` (20,000) classifications vanished on each restart and each deploy, with no record that a verdict had ever been reached. It is now flushed **before** the log writer, while ClickHouse is still reachable, and anything still unflushed is reported as lost rather than passing silently.
+
+- **Submission was counted as application.** `applied += ids.length` ran immediately after `command()` — but `ALTER … UPDATE` is a ClickHouse mutation and `command()` returns on *acceptance*. The counter is now `submitted`, which is what the call actually establishes; whether the mutation ran is answered by `getMutationHealth()`, added in 2.850.0 and already read on the retention cycle.
+
+### Added
+
+- `exsiem_clickhouse_enrichment_lost_total` and `exsiem_clickhouse_enrichment_pending` (`server/routes/metrics.ts`), both `scope="worker"`. A lost verdict is invisible otherwise: nothing about the running system looks wrong, the threat summary is just quietly low.
+- `tests/clickhouse-enrichment-durability.test.ts` (17). Behavioural, not structural — the client is driven with a stub whose `command()` fails and then recovers, and the assertions are on what survives. **10 fail on revert**, showing the defect directly: the queue reads 0 after a failed flush, and the retry loop "gives up after 1 attempt" because there is nothing left to retry.
+
+### Checked and found correct
+
+- The `UUID_RE` filter in the enrichment path drops ids that do not match. That would be catastrophic if row ids were not UUIDs — they are (`randomUUID()` in the batch writer, `gen_random_uuid()` in the schema), so it is a legitimate injection guard rather than a silent drop-everything.
+
+### On the test itself
+
+The first version of this suite read the queue through the accessor the fix introduces, which made its negative control worthless: on unfixed code it threw at the first assertion and proved only that a getter was missing, never that the verdicts were destroyed. It now reads `pendingEnrichment` directly, so the reverted code demonstrates the data loss.
+
+### Still not measured
+
+No ClickHouse is reachable from this environment. The failure and recovery paths above are exercised against a stub transport, which is what makes them behavioural; the mutation's cost on a real table is not benchmarked.
+
+## [2.857.0] - 2026-08-08
+
+### Changed — coverage now reports fidelity separately from reachability
+
+The claim-coverage ratchet reads **2,465 of 3,840** and has been quoted
+throughout this audit as 64%. It counts an identity as exercised the moment
+**any** corpus line reaches it.
+
+1,322 of the 2,875 corpus lines — 46% — are machine-generated from each parser's
+own guard, every value a placeholder: `v1`, `id-9001`, `jdoe`, `203.0.113.5`.
+
+| | count | of 3,840 |
+| --- | ---: | ---: |
+| exercised by **any** line (the figure previously quoted) | 2,465 | 64.2% |
+| exercised by a **realistic** line | **1,147** | **29.9%** |
+| exercised **only** by a guard-derived line | 1,318 | 34.3% |
+
+A line built from the gate proves the gate is reachable and nothing more. It
+cannot show the parser reads the vendor's real field names — and when the gate is
+wrong, it **pins the defect as a contract**.
+
+That is not a hypothetical risk. Eight such fixtures have already been found and
+replaced one at a time during this audit:
+
+- one labelled `gen-parseTenableOTJson` that was, field for field, a **Rapid7 InsightIDR** record;
+- one labelled `gen-parseSectigoJson` naming **AppViewX's** own `workflowName` field;
+- one labelled `gen-parseCrowdStrikeOverWatchJson` that was a **Windows Defender** detection.
+
+Every one was found only because an unrelated fix happened to make it fail.
+
+### Added — a ratchet on the honest number
+
+Block 3o reports both figures and ratchets the one that matters:
+
+- a **floor** under realistic coverage, so it may only grow;
+- a **ceiling** over placeholder-only coverage, so it may only shrink and can never grow back;
+- the 1,318 placeholder-only identities written to `tests/fixtures/parser-placeholder-only.txt`, which turns "replace one with a realistic vendor record" into a unit of trackable work rather than something discovered by accident.
+
+### Not done — the guard-derived lines were not deleted
+
+They still prove dispatch reachability, and they still feed the adversarial
+throw/ReDoS batteries. They are weak evidence, not worthless evidence. Deleting
+them would trade a measurable weakness for an unmeasured gap. The change here is
+that the number a reader sees now states which kind of evidence it is.
+
+### Correction
+
+This corrects a figure quoted repeatedly in this audit, including in a direct
+answer about how much parser work remains. The honest answer is roughly twice
+what was previously stated: not ~1,441 unverified identities but ~2,693 —
+the 1,375 with no line at all, plus the 1,318 backed only by a line that
+certifies the gate.
+
+## [2.856.0] - 2026-08-08
+
+The 2.844.0 ledger fix was one instance of a 56-table problem: every upgrade of a deployment that had ever booted proposed dropping boot-created tables. Also: a server-generated Linux agent package installed, registered, and heartbeated on a real host — the report's original smoking gun, exercised live.
+
+### Fixed
+
+- **56 boot-created tables were exposed to `drizzle-kit push`'s DROP proposal — 2.844.0 had protected exactly one of them** (`drizzle.config.ts`). Server modules create tables at boot with `CREATE TABLE IF NOT EXISTS` — honeypots, node metrics, case-deletion audit trails, backup records, AI-agent identity, cluster registry, 51 more — none declared in `shared/schema.ts`, so `drizzle-kit push` proposes to DROP every one of them. The 2.844.0 verification missed this because it pushed against a database the app had **never booted on**; the moment a deployment boots once (i.e., every real deployment), the next `db:migrate` finds populated undeclared tables, raises the data-loss prompt, and the non-TTY guard fails the upgrade hard. Observed live: a booted database offered "delete honeypots table with 6 items" and seven more. `BOOT_CREATED_TABLES` in `drizzle.config.ts` now filters all 56 + the applier's ledger, and the fresh-push → boot → re-push lifecycle was executed live: the re-push is a clean no-op with every table and its rows intact.
+- **The pin is a closure, not a list check** (`tests/deploy-migration-lifecycle.test.ts`, 25 assertions). The expected set is re-derived at test time by walking every `CREATE TABLE IF NOT EXISTS` in `server/` (ClickHouse DDL excluded, `pgTable` declarations excluded), then compared to the filter **both directions**: a new boot-created table that isn't protected fails by name, and a stale filter entry that nothing creates fails by name. Revert-proven both ways. This is the agent-runtime-closure lesson applied to the schema: the 2.844.0 assertion checked that one hand-picked name was present, which is why the other 55 shipped past it.
+
+### Verified — a generated Linux agent package, installed and running against the server that generated it
+
+The 2.821.0 readiness report's lead finding was that every consumer agent installer produced an agent that could not start. The full path now executed live on Ubuntu 24.04: agent created via API → Linux installer downloaded from `GET /api/agents/:id/installer` (key minted at download, never at rest) → installer run as root — all **33 runtime modules** fetched including the three the 2.828.0 defect omitted, config written `0600`, systemd unit written — → agent started with the unit's exact `ExecStart`. It **registered**, pulled central config (11 baked-in pre-detect rules → **53** from the server), enabled FIM and its 50 MB disk spool, and settled into steady state: **`sent=6 dropped=0 queue=0`** over three 30-second cycles, with `last_heartbeat_at` advancing server-side each minute and `agent_version 1.29.6` recorded. The one step this container cannot exercise is systemd itself (no PID 1 systemd) — the unit file is written and the process it would supervise runs; a systemd host and the remaining four package formats stay on the runbook.
+
+Also this round: agent-installer suites re-run green at current main (94 + 21 + 6), and the booted-upgrade scenario above re-verified the 2.844.0 fix composing with this one.
+
+## [2.855.0] - 2026-08-08
+
+### Unindexed foreign keys: deleting one user seq-scanned 74 MB of correlation rules
+
+PostgreSQL does **not** index a foreign key automatically. Every `DELETE` (or key `UPDATE`) of a **parent** row must then prove no child references it — a full scan of the child table, per FK, per parent row. Nine such FKs existed on child tables over 1 MB.
+
+`correlation_rules.created_by → users` was the expensive one. The child is **74 MB / 76,734 rows** and grows with every tenant (`seedOutOfBoxRules` tops each one up), so deleting a user — tenant offboarding, the cleanup tools — ran a **Parallel Seq Scan of 9,413 buffers taking 60.6 ms on 4 workers**, getting linearly worse over time.
+
+**Every addition was measured, not assumed** — an earlier round removed redundant indexes precisely because an index is a permanent write cost, and adding them back on principle would contradict that. On a same-shape 76k-row clone:
+
+| | FK check | `last_triggered` UPDATE |
+| --- | --- | --- |
+| no `created_by` index | 7.02 ms | 0.516 ms/row |
+| with `created_by` index | **0.16 ms** (44x faster) | **0.383 ms/row** (no regression) |
+
+The hot write path is unaffected because **`created_by` never changes**, so the realtime pipeline's `last_triggered`/`trigger_count` bumps remain **HOT** (heap-only) updates that skip index maintenance entirely. On the real table the FK check went from **9,413 buffers / 60.6 ms to 2 buffers / 0.007 ms**.
+
+Also indexed: the three `attack_path_edges` FKs, all `ON DELETE CASCADE` — a cascade *must* locate its children, so the scan is on the delete path itself, and the causality engine expires attack paths continuously.
+
+**Deliberately not indexed**, recorded as judgements rather than silently skipped: `alerts.{assigned_to, escalated_to, source_rule_id}` — `alerts` is written on every detection, so three more indexes is a permanent ingest cost paid for user/rule deletions that are rare and already bounded by retention; and `soar_playbooks.{created_by, last_modified_by}` — a 1 MB table where the scan is cheaper than the index. The audit prints these as accepted, with their reasons, so the decision is visible rather than an omission.
+
+`tools/pg-index-audit.mjs` gains this as its **third detector**, restricted to single-column FKs (a composite FK needs an index leading with the same columns in the same order — a judgement, not a mechanical finding), completing the index-hygiene ratchet: exact duplicates, prefix redundancy, and missing FK indexes.
+
+Gate invariant **#316** extended; gate **2544/0**; tsc clean; smoke green; live ingest→alert→offense **7/7**; all four indexes confirmed present after a real server boot.
+
 ## [2.854.0] - 2026-08-08
 
 A long-range `count by` silently returned only the most frequent groups — and showed wrong numbers for some of the ones it did return.

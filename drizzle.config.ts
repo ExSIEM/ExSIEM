@@ -4,6 +4,83 @@ if (!process.env.DATABASE_URL) {
   throw new Error("DATABASE_URL, ensure the database is provisioned");
 }
 
+// Tables that exist in the live database but are deliberately NOT declared in
+// shared/schema.ts: schema_migrations belongs to the SQL-migration applier
+// (tools/apply-sql-migrations.cjs), and the rest are created at boot by server
+// modules via CREATE TABLE IF NOT EXISTS. drizzle-kit push diffs the live
+// database against shared/schema.ts alone, so every one of these looks like a
+// table to DROP: populated ones raise a data-loss prompt — which the non-TTY
+// guard in tools/db-push.cjs turns into a hard failure on every unattended
+// upgrade (Docker migrate service, CI, install.sh update helper) — and an
+// interactive "yes" would destroy them (honeypot definitions, case-deletion
+// audit trails, node metrics, backup records, ...).
+//
+// This list is pinned both directions by tests/deploy-migration-lifecycle.test.ts,
+// which re-derives the boot-created set from the server source: a module that
+// grows a new CREATE TABLE IF NOT EXISTS fails the test until its table is
+// either declared in shared/schema.ts or protected here, and a stale entry
+// (table no longer created anywhere, or newly promoted into the schema) fails
+// it too.
+const BOOT_CREATED_TABLES = [
+  "ai_agent_decisions",
+  "ai_agent_instances",
+  "ai_agent_revocations",
+  "ai_agent_tokens",
+  "ai_token_budget",
+  "ai_token_usage",
+  "asset_risk_scores",
+  "attack_chains",
+  "auth_replay_guard",
+  "azure_collectors",
+  "backup_records",
+  "blade_anomaly_feedback",
+  "breach_assessments",
+  "breach_likelihood_scores",
+  "case_activities",
+  "case_deletions",
+  "case_evidence",
+  "cases",
+  "cloudtrail_collectors",
+  "cluster_enrollment_tokens",
+  "cluster_nodes",
+  "community_feed_config",
+  "community_shares",
+  "darkweb_provider_state",
+  "data_export_hec",
+  "data_export_otlp",
+  "data_export_webhooks",
+  "deception_events",
+  "detection_content_sources",
+  "edr_collectors",
+  "exql_learned_queries",
+  "federated_instances",
+  "federated_search_results",
+  "file_watch_sources",
+  "firewall_connectors",
+  "geoip_networks",
+  "honeypots",
+  "ingest_queue",
+  "investigation_reports",
+  "maintenance_alerts",
+  "maintenance_check_config",
+  "network_flows",
+  "node_metrics",
+  "push_subscriptions",
+  "scheduled_reports",
+  "schema_migrations",
+  "soc_achievements",
+  "soc_analyst_metrics",
+  "sso_configs",
+  "storage_disk_tiers",
+  "supply_chain_allowlist",
+  "supply_chain_risks",
+  "supply_chain_scans",
+  "suppression_rules",
+  "tenant_session_policy",
+  "threat_hunts",
+  "zero_trust_assessments",
+];
+
 export default defineConfig({
   out: "./migrations",
   schema: "./shared/schema.ts",
@@ -11,11 +88,5 @@ export default defineConfig({
   dbCredentials: {
     url: process.env.DATABASE_URL,
   },
-  // The SQL-migration applier (tools/apply-sql-migrations.cjs) keeps its ledger
-  // in schema_migrations, which is deliberately NOT in shared/schema.ts. Without
-  // this filter, every db:push after the first sees a table the schema doesn't
-  // declare and proposes to DROP it — a data-loss prompt on what should be a
-  // no-op re-run, which the non-TTY guard in tools/db-push.cjs turns into a hard
-  // failure on every upgrade.
-  tablesFilter: ["!schema_migrations"],
+  tablesFilter: BOOT_CREATED_TABLES.map((t) => `!${t}`),
 });
