@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.856.0] - 2026-08-08
+
+The 2.844.0 ledger fix was one instance of a 56-table problem: every upgrade of a deployment that had ever booted proposed dropping boot-created tables. Also: a server-generated Linux agent package installed, registered, and heartbeated on a real host — the report's original smoking gun, exercised live.
+
+### Fixed
+
+- **56 boot-created tables were exposed to `drizzle-kit push`'s DROP proposal — 2.844.0 had protected exactly one of them** (`drizzle.config.ts`). Server modules create tables at boot with `CREATE TABLE IF NOT EXISTS` — honeypots, node metrics, case-deletion audit trails, backup records, AI-agent identity, cluster registry, 51 more — none declared in `shared/schema.ts`, so `drizzle-kit push` proposes to DROP every one of them. The 2.844.0 verification missed this because it pushed against a database the app had **never booted on**; the moment a deployment boots once (i.e., every real deployment), the next `db:migrate` finds populated undeclared tables, raises the data-loss prompt, and the non-TTY guard fails the upgrade hard. Observed live: a booted database offered "delete honeypots table with 6 items" and seven more. `BOOT_CREATED_TABLES` in `drizzle.config.ts` now filters all 56 + the applier's ledger, and the fresh-push → boot → re-push lifecycle was executed live: the re-push is a clean no-op with every table and its rows intact.
+- **The pin is a closure, not a list check** (`tests/deploy-migration-lifecycle.test.ts`, 25 assertions). The expected set is re-derived at test time by walking every `CREATE TABLE IF NOT EXISTS` in `server/` (ClickHouse DDL excluded, `pgTable` declarations excluded), then compared to the filter **both directions**: a new boot-created table that isn't protected fails by name, and a stale filter entry that nothing creates fails by name. Revert-proven both ways. This is the agent-runtime-closure lesson applied to the schema: the 2.844.0 assertion checked that one hand-picked name was present, which is why the other 55 shipped past it.
+
+### Verified — a generated Linux agent package, installed and running against the server that generated it
+
+The 2.821.0 readiness report's lead finding was that every consumer agent installer produced an agent that could not start. The full path now executed live on Ubuntu 24.04: agent created via API → Linux installer downloaded from `GET /api/agents/:id/installer` (key minted at download, never at rest) → installer run as root — all **33 runtime modules** fetched including the three the 2.828.0 defect omitted, config written `0600`, systemd unit written — → agent started with the unit's exact `ExecStart`. It **registered**, pulled central config (11 baked-in pre-detect rules → **53** from the server), enabled FIM and its 50 MB disk spool, and settled into steady state: **`sent=6 dropped=0 queue=0`** over three 30-second cycles, with `last_heartbeat_at` advancing server-side each minute and `agent_version 1.29.6` recorded. The one step this container cannot exercise is systemd itself (no PID 1 systemd) — the unit file is written and the process it would supervise runs; a systemd host and the remaining four package formats stay on the runbook.
+
+Also this round: agent-installer suites re-run green at current main (94 + 21 + 6), and the booted-upgrade scenario above re-verified the 2.844.0 fix composing with this one.
+
 ## [2.855.0] - 2026-08-08
 
 ### Unindexed foreign keys: deleting one user seq-scanned 74 MB of correlation rules
