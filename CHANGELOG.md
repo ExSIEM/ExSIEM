@@ -3,6 +3,57 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.874.0] - 2026-08-08
+
+### Fixed — GELF severity was inverted
+
+`normalizeLevel` reads bare numbers as **CEF/ArcSight** severity, where 10 is the
+worst. GELF `level` is the **syslog** number, where 0 is the worst. Feeding one
+through the other inverted every GELF record:
+
+| GELF / syslog | meaning | was reported as | now |
+| ---: | --- | --- | --- |
+| 0 | Emergency | `debug` | `error` |
+| 1 | Alert | `debug` | `error` |
+| 2 | Critical | `info` | `error` |
+| 3 | Error | `info` | `error` |
+| 4 | Warning | `warn` | `warn` |
+| 5 | Notice | `warn` | `info` |
+| 6 | Informational | `warn` | `info` |
+| 7 | Debug | `warn` | `debug` |
+
+The most urgent records in the format were filed at the **lowest** severity, and
+the least urgent at the highest. GELF is Graylog's native format, and what
+Docker's `gelf` log driver and the logback/log4j appenders emit — so an
+application emergency arrived as a debug line, beneath every severity threshold
+an alert or dashboard applies.
+
+Fixed **at the parser**, deliberately not in `normalizeLevel`: that function's
+numeric convention is correct for CEF/ArcSight, and changing it would invert
+those instead.
+
+### Fixed — a parser that claimed a record and then dropped everything in it
+
+SentinelOne Deep Visibility emits camelCase: `srcIp`, `dstIp`, `srcPort`,
+`dstPort`, `trueUser`, `endpointName`. `parseSentinelOneDeepVizJson` read only
+the snake_case and fully-spelled forms.
+
+So a record with **every field present, under SentinelOne's own names**, parsed
+with `sourceIp`, `destinationIp`, `user` and `hostname` all empty — the
+connection had no endpoints and the event no actor. `user` and `hostname` were
+never emitted by that parser at all; both are added now.
+
+This is the failure mode that routing-based checks cannot see. The parser claimed
+the record, so every coverage and self-routing metric counted it as handled.
+
+### On how both were found
+
+Both came from the coverage fan-out, and both were reproduced independently
+before anything changed. The GELF verification — an A/B pair differing only in
+`version`, plus a full level 0–7 sweep — showed the inversion was **worse** than
+the original report described: the report noted one record reading `info` instead
+of `error`; the sweep showed the entire scale reversed.
+
 ## [2.873.0] - 2026-08-08
 
 Triage of an external "Full API Sweep" of v2.868 (232 endpoints, 83 reported failures) whose headline finding — a "Phantom API defect" — does not exist.
