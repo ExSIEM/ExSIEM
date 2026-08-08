@@ -136,7 +136,15 @@ const NAV_SECTIONS: NavSection[] = [
       { icon: ShieldAlert, label: "Vulnerabilities", href: "/vulnerabilities" },
       { icon: Laptop,    label: "Agents",           href: "/agents" },
       { icon: Layers,    label: "Agent Groups",     href: "/agent-groups", minRole: "content_developer" as const },
-      { icon: Radar,     label: "Fleet",            href: "/fleet-dashboard" },
+      // superadmin, not admin: every /api/fleet/* endpoint is behind
+      // requireRole("superadmin") (server/fleetRoutes.ts). Ungated, this item
+      // showed to every role down to viewer, and the page then fired four
+      // requests that all 403'd — overview, alerts, eps-trend, storage — and
+      // rendered an empty dashboard with no error and no explanation. The
+      // server was right to refuse; the navigation was advertising a page that
+      // could not work for anyone who could see it. Its two siblings below were
+      // already gated, which is what made this one stand out.
+      { icon: Radar,     label: "Fleet",            href: "/fleet-dashboard", minRole: "superadmin" as const },
       { icon: Search,    label: "Fleet Query",      href: "/fleet-query", minRole: "admin" as const },
       { icon: HeartPulse, label: "Fleet Health",    href: "/fleet-health", minRole: "admin" as const },
       { icon: Crosshair, label: "Agent Detection Rules", href: "/agent-detection-rules", minRole: "content_developer" as const },

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useLocation } from "wouter";
 import { RoleGuard } from "@/components/RoleGuard";
+import { useRole } from "@/hooks/useRole";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import {
   LineChart,
@@ -750,22 +751,39 @@ function StatsBar({ overview }: { overview: FleetOverview | undefined }) {
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 export default function FleetDashboard() {
+  // The RoleGuard below decides what to RENDER. It does not decide what to
+  // FETCH — these hooks run on mount, before the guard is ever consulted, so a
+  // non-superadmin who reaches this URL (bookmark, shared link, typed path)
+  // still fired all four superadmin-only requests and got four 403s. With
+  // refetchInterval set, that was not a one-off either: it repeated every 60
+  // seconds for as long as the tab stayed open, writing a permanent stream of
+  // authorization failures into the audit log of a product whose job is to
+  // notice exactly that pattern.
+  //
+  // Gating on the same role the guard uses keeps the two in step: nothing is
+  // requested that the viewer is not allowed to see.
+  const { canAccess } = useRole();
+  const mayViewFleet = canAccess("superadmin");
+
   const { data: overview, isLoading: overviewLoading, isError: overviewError } = useQuery<FleetOverview>({
     queryKey: ["/api/fleet/overview"],
     queryFn: () => apiJson<FleetOverview>("/api/fleet/overview"),
     refetchInterval: 60_000,
+    enabled: mayViewFleet,
   });
 
   const { data: epsTrend } = useQuery<EpsTrend>({
     queryKey: ["/api/fleet/eps-trend"],
     queryFn: () => apiJson<EpsTrend>("/api/fleet/eps-trend"),
     refetchInterval: 60_000,
+    enabled: mayViewFleet,
   });
 
   const { data: alertsResponse, isError: alertsError } = useQuery<FleetAlertsResponse>({
     queryKey: ["/api/fleet/alerts"],
     queryFn: () => apiJson<FleetAlertsResponse>("/api/fleet/alerts"),
     refetchInterval: 60_000,
+    enabled: mayViewFleet,
   });
   const alerts = alertsResponse?.alerts;
   const coverage = alertsResponse?.coverage;
@@ -774,6 +792,7 @@ export default function FleetDashboard() {
     queryKey: ["/api/fleet/storage"],
     queryFn: () => apiJson<StorageNode[]>("/api/fleet/storage"),
     refetchInterval: 60000,
+    enabled: mayViewFleet,
   });
 
   const nodes = overview?.nodes ?? [];
