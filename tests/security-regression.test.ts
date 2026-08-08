@@ -13756,7 +13756,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/T1531 — Windows account deleted \(4726\)/.test(read("tests/detection-efficacy.scenarios.ts")) === false ||
      read("tests/detection-efficacy.scenarios.ts").includes('desc: "Windows account deleted (4726)"'),
     "…and the efficacy corpus pins all four forms so the coverage cannot regress");
-  ok(/EFFICACY_FLOOR \?\? "143"/.test(read("tests/detection-efficacy.test.ts")),
+  ok(/EFFICACY_FLOOR \?\? "159"/.test(read("tests/detection-efficacy.test.ts")),
     "…with the efficacy floor raised to match");
 }
 
@@ -14117,14 +14117,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // ran first — permanently, and with no error. Measured cost on a real database:
   // idx_security_logs_tenant_user_ts was live as a full index over 627,775 rows of
   // which 5 have a non-NULL user, on the 500k-EPS ingest table.
-  ok(/reconcileDivergentPredicates/.test(opt),
+  ok(/reconcileDivergentIndexes/.test(opt),
     "dbOptimize rebuilds managed indexes whose live definition lost the declared WHERE clause");
   // Build-then-swap, not drop-then-build: three of these are UNIQUE and a drop
   // first leaves a startup window where their uniqueness is unenforced.
   ok(/ALTER INDEX \$\{tmp\} RENAME TO \$\{name\}/.test(opt),
     "…by building under a temporary name and swapping, so a UNIQUE index is never absent");
-  ok(/if \(live\.get\(name\) !== true\) continue;/.test(opt),
-    "…and skips indexes that are already partial, so it does not rebuild them on every boot");
+  // Idempotence. An index that already matches its declaration must fall through
+  // both repair conditions untouched, or every boot rebuilds a 500k-EPS table's
+  // indexes. Measured: a second optimizeDatabase() pass is a no-op.
+  ok(/if \(!predicateLost && !\(keysTruncated && !alreadyCovered\)\) continue;/.test(opt),
+    "…and skips indexes that already match their declaration, so it does not rebuild them on every boot");
 
   // Both declaration sites must agree, or the reconciler just fights db:push.
   for (const [name, site] of [
@@ -14143,7 +14146,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
   // The artifact indexes live in their own array and their own entry point, so
   // they need the sweep wired separately — the first fix missed exactly this.
-  ok(/reconcileDivergentPredicates\(ARTIFACT_INDEXES\)/.test(opt),
+  ok(/reconcileDivergentIndexes\(ARTIFACT_INDEXES\)/.test(opt),
     "optimizeArtifactIndexes runs the same sweep (its statements are managed too)");
 
   // And the ratchet that catches the next one.
@@ -14194,6 +14197,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 }
 
 
+
 // ── 763. A gate that is a SUBSET of an earlier one is dead for every input ──
 {
   const raw = read("server/logParsers.ts");
@@ -14215,6 +14219,94 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/is an array of OBJECTS/.test(raw)
      && /String\(a\.name \?\? a\.path \?\? a\.display_name/.test(lp),
     "jfrog-xray: the artifact is named rather than rendered as [object Object]");
+}
+
+// ── 764. A composite declared at three sites must not be built one column short ─
+{
+  const opt = read("server/dbOptimize.ts");
+  const sch = read("shared/schema.ts");
+  const audit = read("tools/pg-index-audit.mjs");
+
+  // Same name-only matching as 761, losing trailing KEY COLUMNS instead of a
+  // predicate — and this one costs reads, not just writes. `ueba_anomalies` had
+  // (tenant_id, detected_at DESC) declared in dbOptimize AND in
+  // migrations/0001_performance.sql, while shared/schema.ts declared a bare
+  // (tenant_id) and ran first, so none of the three could build it. Measured on
+  // 400k rows / 20 tenants for `WHERE tenant_id=? ORDER BY detected_at DESC
+  // LIMIT 50`: 20.19 ms and 8,546 buffers (the planner declines the short index
+  // and parallel-seq-scans) against 0.79 ms and 53 buffers.
+  ok(/declaredKeyColumns/.test(opt) && /keysTruncated/.test(opt),
+    "dbOptimize rebuilds a managed index whose live key columns are a truncated prefix of its declaration");
+  // Only the truncated-prefix direction. A live index with extra or different
+  // columns may serve a query this file does not know about.
+  ok(/cur\.keys\.every\(\(k, i\) => k === want\.wantKeys!\[i\]\)/.test(opt),
+    "…only when the live keys are a strict PREFIX of the declared ones, never for a different column list");
+  // The guard that stops the repair from manufacturing an exact duplicate: three
+  // of these short indexes sat beside a correct composite under another name.
+  ok(/alreadyCovered/.test(opt),
+    "…and never when another index on the table already has exactly the declared key list");
+  // Guessing an expression index's columns would rebuild the wrong index.
+  ok(/if \(!id\) return null;/.test(opt),
+    "…with a parser that returns null for expressions and operator classes rather than guessing");
+
+  // The three sites must agree, or db:push recreates the short index every deploy.
+  for (const [name, cols] of [
+    ["idx_ueba_anomalies_tenant", "table.tenantId, table.detectedAt"],
+    ["idx_ueba_anomalies_profile", "table.userProfileId, table.detectedAt"],
+    ["idx_cred_breaches_domain", "table.domainId, table.discoveredAt"],
+    ["idx_offenses_tenant_status", "table.tenantId, table.status, table.createdAt"],
+  ] as const) {
+    ok(new RegExp(`index\\("${name}"\\)\\.on\\(${cols.replace(/[.()]/g, "\\$&")}\\)`).test(sch),
+      `shared/schema.ts declares ${name} with its full key list — a shorter one makes the composite unbuildable at every other site`);
+  }
+
+  // The other three had a correct composite under the migration's name already,
+  // so the fix is to drop the short duplicate, not to rebuild it.
+  for (const name of ["idx_soar_exec_tenant", "idx_soar_exec_playbook", "idx_login_events_user"]) {
+    ok(new RegExp(`DROP INDEX CONCURRENTLY IF EXISTS ${name}\\b`).test(opt),
+      `dbOptimize drops ${name} — a strict prefix of a composite that already exists under the migration's name`);
+    ok(!new RegExp(`index\\("${name}"\\)`).test(sch),
+      `…and shared/schema.ts no longer declares ${name}, or db:push would recreate it every deploy`);
+  }
+  // dbOptimize must use the migration's names for those shapes, so one name means
+  // one index rather than two names racing for one.
+  ok(/idx_soar_executions_tenant ON soar_playbook_executions \(tenant_id, created_at DESC\)/.test(opt)
+     && /idx_login_events_user_created ON login_events \(user_id, created_at DESC\)/.test(opt),
+    "dbOptimize declares those composites under the same names migrations/0001_performance.sql uses");
+
+  // The ratchet, reading every site that can create an index.
+  ok(/KEY_DECLARATION_FILES/.test(audit) && /migrations\/0001_performance\.sql/.test(audit),
+    "pg-index-audit compares declared vs live key columns, including the SQL migrations db:push applies");
+  ok(/skipped as expressions/.test(audit),
+    "…and reports how many declarations it could not parse, so the blind spot is visible not silent");
+  ok(/parsed zero key-column declarations/.test(audit),
+    "…and fails loudly if the scan matches nothing rather than reporting a false all-clear");
+
+  // array_agg over attname yields name[], which node-postgres returns as a raw
+  // string; the comparison silently saw zero columns until this cast was added.
+  ok(/array_agg\(a\.attname::text ORDER BY k\.ord\)/.test(opt),
+    "the live-key query casts attname to text, or node-postgres hands back an unparsed string");
+
+}
+
+
+// ── 765. FortiOS never emits `timestamp` — every record got ingest time ────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // parseFortiGateJson read `obj.timestamp`. FortiOS JSON syslog does not have
+  // that key: it emits `eventtime` (nanoseconds on 6.2+, seconds on older
+  // builds) plus separate date / time / tz. So EVERY FortiGate record — one of
+  // the most widely deployed firewalls there is — was stamped with ingest time
+  // and moved into the wrong correlation window and retention bucket.
+  ok(/FortiOS JSON syslog NEVER emits a `timestamp` key/.test(raw),
+    "fortigate: the vendor's actual time fields are documented at the parser");
+  ok(/const et = obj\.eventtime \?\? obj\.event_time;/.test(lp),
+    "…and `eventtime` is read");
+  ok(/n > 1e17 \? n \/ 1e6 : n > 1e14 \? n \/ 1e3 : n > 1e11 \? n : n \* 1000/.test(lp),
+    "…with the epoch unit chosen by magnitude, so 6.2+ nanoseconds and older seconds both work");
+  ok(/if \(obj\.date && obj\.time\)/.test(lp) && /\$\{tz\.slice\(0, 3\)\}:\$\{tz\.slice\(3\)\}/.test(lp),
+    "…falling back to the date/time/tz triple, honouring the offset rather than assuming UTC");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

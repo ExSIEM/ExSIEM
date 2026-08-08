@@ -1,9 +1,9 @@
 # ExSIEM SOC API Reference
 
-API-first design. Everything you can do in the UI, you can do via API.
+API-first design. Everything you can do in the UI, you can do via API. This is the **copy-paste cookbook** for SOC operations — for conventions, auth, roles, and full request/response documentation see [API.md](API.md); for the exhaustive endpoint index see [API_DOCUMENTATION.md](API_DOCUMENTATION.md).
 
 **Base URL:** `https://your-exsiem:5000/api`
-**Auth:** Cookie-based session or API key header: `Authorization: Bearer exsiem_...`
+**Auth:** Cookie-based session, `X-API-Key: exsiem_...`, or `Authorization: Bearer exsiem_...`
 
 ---
 
@@ -41,14 +41,14 @@ curl /api/exql/syntax
 # List alerts
 curl /api/siem/alerts?limit=50&offset=0
 
-# Create alert
+# Create alert (severity and category are required)
 curl -X POST /api/siem/alerts \
-  -d '{"title": "Suspicious Activity", "description": "...", "severity": "high"}'
+  -d '{"title": "Suspicious Activity", "description": "...", "severity": "high", "category": "intrusion"}'
 
-# Acknowledge, escalate, resolve
+# Acknowledge, escalate, resolve (resolve requires resolution notes)
 curl -X POST /api/siem/alerts/{id}/acknowledge
-curl -X POST /api/siem/alerts/{id}/escalate -d '{"escalateTo": "tier2"}'
-curl -X POST /api/siem/alerts/{id}/resolve
+curl -X POST /api/siem/alerts/{id}/escalate -d '{"escalatedTo": "tier2", "reason": "needs deeper look"}'
+curl -X POST /api/siem/alerts/{id}/resolve -d '{"resolution": "Blocked source IP; no further activity."}'
 
 # BULK: Acknowledge all new low-severity alerts older than 48h
 curl -X POST /api/alerts/bulk/acknowledge \

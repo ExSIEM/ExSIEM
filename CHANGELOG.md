@@ -3,6 +3,130 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.869.0] - 2026-08-08
+
+### Fixed — every FortiGate record was stamped with ingest time
+
+`parseFortiGateJson` read `obj.timestamp`. **FortiOS JSON syslog has no such
+key.** It emits:
+
+- `eventtime` — epoch, **nanoseconds** on FortiOS 6.2+ and **seconds** on older builds;
+- and separately `date`, `time`, `tz`.
+
+So every record from one of the most widely deployed firewalls in existence was
+stamped with ingest time — moved into a different correlation window, a
+different threshold bucket and a different retention age, on a row that looks
+perfectly well-formed and reports no error.
+
+Confirmed against three real FortiOS shapes, all of which produced ingest time
+before and the record's own time after:
+
+| shape | before | after |
+| --- | --- | --- |
+| UTM/IPS alert, nanosecond `eventtime` | ingest time | `2024-05-02T14:22:11.443Z` |
+| traffic log, seconds `eventtime` | ingest time | `2024-05-02T14:22:11.000Z` |
+| `date` + `time` + `tz` only | ingest time | `2024-05-02T14:22:11.000Z` |
+
+The epoch unit is chosen **by magnitude** rather than assumed, so both FortiOS
+generations parse correctly, and the date/time fallback honours the `tz` offset
+instead of assuming UTC.
+
+### Added — 15 more realistic vendor records
+
+All validated before landing: route to the intended parser, non-empty message,
+legal level, valid timestamp. 15 accepted, 0 rejected.
+
+Realistic coverage rises **1,168 → 1,183** of 3,840. Corpus 2,896 → 2,911 lines.
+Floor raised.
+
+### Both coverage fan-outs have finished
+
+| | count |
+| --- | ---: |
+| slices completed | 26 |
+| defects claimed by the covering agents | 363 |
+| adjudicated by an agent asked to **refute** the claim | 58 |
+| survived refutation | 36 |
+
+That is roughly a **38% false-positive rate on raw agent claims** — and it is the
+reason nothing ships from this programme without a reproduction against the
+vendor's own documented payload. The dominant false positive remains a synthetic
+record missing a field the parser legitimately requires; parsers for Ivanti
+Neurons, Sophos Central and Trellix ENS were each accused that way and were
+correct.
+
+Ten confirmed defects remain queued for the next batches, including:
+
+- **Graylog GELF** — shadowed by a hoisted `version === "1.1"` gate ~1,900 lines earlier, so an A/B pair differing only in `version` routes to two different parsers;
+- **SentinelOne DeepViz** — routes correctly but reads field names SentinelOne never emits, so source IP, destination IP, user and hostname all come out empty;
+- **Cisco Meraki** — the documented webhook IDS alert is claimed by `parseLaceworkJson`;
+- **Armis** — the verbatim vendor alert is claimed by `siemplify-json`;
+- plus Azure AKS audit, Azure Blob, Defender for Cloud, GitHub Advanced Security, ThousandEyes and Tines.
+
+## [2.868.0] - 2026-08-08
+
+Seven composites were declared at up to three sites and built one column short. The same name-only matching as 2.861.0, losing key columns instead of a predicate — and this half costs reads.
+
+### Fixed
+
+- **A composite declared at three sites, built one column short at all of them** (`server/dbOptimize.ts`, `shared/schema.ts`).
+  There is a third declaration site beyond the two 2.861.0 covered: `migrations/0001_performance.sql`, applied by `db:push` after the Drizzle diff. On `ueba_anomalies`, both `dbOptimize.ts` and the migration declare `idx_ueba_anomalies_tenant` as `(tenant_id, detected_at DESC)`; `shared/schema.ts` declares a bare `(tenant_id)` and runs first. All three want the composite and **none of them can build it**, because `CREATE INDEX ... IF NOT EXISTS` matches on the name alone.
+
+  Measured on 400k rows across 20 tenants, for the exact shape at `storage.ts:7444` — `WHERE tenant_id = ? ORDER BY detected_at DESC LIMIT 50`:
+
+  | Index | Median | Buffers | Plan |
+  | --- | --- | --- | --- |
+  | `(tenant_id)` — live | **20.19 ms** | 8,546 | parallel seq scan → Gather Merge → sort |
+  | `(tenant_id, detected_at DESC)` — declared | **0.79 ms** | 53 | ordered index scan, stops at 50 |
+
+  25x on latency, 161x on pages touched. The short index is not merely weaker: the planner declines it outright, so it was pure write cost.
+
+  Seven indexes were in that state, needing opposite fixes. **Four had no composite at all** and are rebuilt to their declaration — `ueba_anomalies.idx_ueba_anomalies_tenant`, `ueba_anomalies.idx_ueba_anomalies_profile`, `credential_breaches.idx_cred_breaches_domain`, `offenses.idx_offenses_tenant_status`. **Three already had a correct composite under the migration's name** — `idx_soar_exec_tenant`, `idx_soar_exec_playbook`, `idx_login_events_user` — where rebuilding would have manufactured an exact duplicate; those are dropped instead, `shared/schema.ts` no longer declares them, and `dbOptimize` now uses the migration's names so one shape has one name rather than two names racing for it.
+
+  `reconcileDivergentPredicates` becomes `reconcileDivergentIndexes` and repairs the class under two guards. **Truncated prefix only**: rebuild when the live keys are a strict prefix of the declared ones, never for a different or longer column list, which may serve a query `dbOptimize` does not know about. **Never when already covered**: if another btree on the table already has exactly the declared key list, skip — without this the second group would have been rebuilt into duplicates. Verified live by planting a decoy index with the declared shape; the reconciler left the short index alone, and rebuilt it as soon as the decoy was removed. The column parser accepts only plain identifier lists and returns null for expressions and operator classes, because guessing `lower(source_ip)` or `gin (message gin_trgm_ops)` would rebuild the wrong index.
+
+- **The first version of this fix silently matched nothing** (`server/dbOptimize.ts`).
+  Caught before shipping, and worth recording because it is the same failure mode as the defect it was fixing. `array_agg(a.attname)` yields `name[]`, a type node-postgres has no parser for, so the driver returns the raw string `"{tenant_id,status}"`. Calling `.map` on it threw into the outer catch, and the sweep logged nothing and reported success having done nothing. `::text` fixes it; invariant 764 pins the cast.
+
+### Added
+
+- **A fifth detector in the index ratchet** (`tools/pg-index-audit.mjs`): declared vs live **key columns**, read from all three sites that can create an index — including the SQL migrations, whose omission is how the disagreement went unnoticed. It found a seventh instance (`idx_ueba_anomalies_profile`) that a `dbOptimize`-only scan had missed. Declarations the conservative parser cannot read are counted and reported (**14 of 110**) rather than guessed at, and parsing zero declarations is itself a finding.
+- Invariant **764** pins the truncated-prefix rule, the already-covered guard, the null-on-expression parser, the idempotence skip, agreement across sites for all four rebuilt composites, the three drops plus their removal from `shared/schema.ts`, the migration-matching names, the detector, and the `::text` cast.
+
+### Verified
+
+- `optimizeDatabase()` run against a live database: four rebuilt to the declared key list, three dropped, second pass a no-op, no leftover temporary indexes, no invalid indexes.
+- Duplicate-prevention guard exercised directly with a decoy index, both directions.
+- Gate **2592/0**; `tsc` clean; smoke suite green; `verify:pg-indexes` clean across all five detectors.
+
+## [2.867.0] - 2026-08-08
+
+The ingest path wrote to Postgres on every flush to maintain data nothing reads at that resolution.
+
+### Fixed
+
+- **A Postgres `UPDATE` per flush, per source group, forever** (`server/batchLogWriter.ts`).
+
+  After each flush the writer issued an `UPDATE log_ingestion_sources` for every (tenant, agentType) group — stamping `lastEventAt`, setting `status = 'active'`, and incrementing `eventsReceived`. The critical lane flushes at **50 ms**, so that is up to 20 writes/sec per group per worker, multiplied by worker count: continuous row churn on a small, hot table, with the bloat and constant autovacuum that implies. It was already deferred through `setImmediate` so it did not block the flush, but deferring a write does not make it free.
+
+  **Nothing consumes it at that resolution.** `sourceHealthMonitor` runs on a five-minute interval and its silence/dead thresholds are expressed in minutes, so `lastEventAt` needs minute granularity at worst. `eventsReceived` is a health statistic; its only delta-reader is the cloud_api manual-poll path, and cloud_api is liveness-only in this block (`ENDPOINT_COUNTED`), so the flush path never touches that counter at all.
+
+  Counts are now summed in memory and written once per `SOURCE_HEALTH_FLUSH_MS` (default 10 s, floored at 1 s so it cannot be configured back into per-flush writes). Measured against a live PostgreSQL: **150 flushes' worth of counts landed as a single `UPDATE` carrying their exact sum (1950).** The same total, with one write instead of 150.
+
+  Every guard that made the original correct moved with it — the disabled-source and paused-source guards, and the self-counted / liveness-only split that keeps `eventsReceived` from being double-counted. The accumulator is capped against runaway (tenant × agentType) cardinality, and hitting that cap is **counted** (`sourceHealthKeysDropped`) rather than silently discarding a group.
+
+### The cost, stated plainly
+
+An **unclean** crash now loses up to one window (10 s by default) of `eventsReceived` increments, where previously they were written every flush. That is the trade, and it is why the window is short and the counter is a health statistic rather than anything billing-grade. A **graceful** shutdown loses nothing: `flushAll` drains the accumulator, and it drains *after* the lane flushes, which may have just added to it.
+
+### Added
+
+- `tests/source-health-write-coalescing.test.ts` (21) — including the live-PostgreSQL oracle above. **13 fail on revert.** The load-bearing property tested is not "fewer writes" but "fewer writes **and** the same totals": a coalescer that loses counts is worse than the churn it replaced.
+
+### On negative controls, again
+
+The first version of this suite read the accumulator directly, so on unfixed code it threw on the first missing field and hid the other twenty assertions. That is the third time this session I have had to repair a control that crashed instead of failing — a crash proves a symbol is absent, not that the behaviour is wrong. It now uses a throwaway-map fallback and optional calls.
+
 ## [2.866.0] - 2026-08-08
 
 An audit of code shipped one release earlier. The support bundle's PostgreSQL

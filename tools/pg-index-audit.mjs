@@ -176,6 +176,64 @@ JOIN pg_namespace n ON n.oid = i.relnamespace
 WHERE n.nspname = ANY (current_schemas(false)) AND x.indpred IS NULL
 ORDER BY pg_relation_size(x.indexrelid) DESC`;
 
+// Declared-vs-live KEY COLUMNS. The same name-only matching that loses a
+// predicate loses trailing key columns just as quietly, and that one is worse:
+// three declaration sites all asked for `(tenant_id, detected_at DESC)` on
+// `ueba_anomalies` and a bare `(tenant_id)` in shared/schema.ts won the race, so
+// the composite could not be built by any of them. Measured on 400k rows across
+// 20 tenants, `WHERE tenant_id = ? ORDER BY detected_at DESC LIMIT 50`:
+// 20.19 ms / 8,546 buffers with the short index (the planner declines it and
+// parallel-seq-scans) against 0.79 ms / 53 buffers with the declared composite.
+//
+// Parsed with the same conservative reader dbOptimize uses: plain identifier
+// lists only. Expression indexes and operator classes are counted, not guessed,
+// so the blind spot is visible instead of silent.
+function declaredKeyColumns(stmt) {
+  const m = stmt.match(/\sON\s+[A-Za-z0-9_."]+\s*\(([^)]*)\)/i);
+  if (!m) return null;
+  if (/\sINCLUDE\s*\(/i.test(stmt) || /\sUSING\s+(?!btree\b)/i.test(stmt)) return null;
+  const cols = [];
+  for (const raw of m[1].split(",")) {
+    const t = raw.trim().replace(/\s+(ASC|DESC)\b/gi, "").replace(/\s+NULLS\s+(FIRST|LAST)\b/gi, "").trim();
+    const id = t.match(/^"?([A-Za-z_][A-Za-z0-9_]*)"?$/);
+    if (!id) return null;
+    cols.push(id[1].toLowerCase());
+  }
+  return cols.length ? cols : null;
+}
+
+// Every site that can create an index, including the SQL migrations db:push
+// applies after the Drizzle diff — leaving one out is how the disagreement went
+// unnoticed in the first place.
+const KEY_DECLARATION_FILES = ["server/dbOptimize.ts", "migrations/0001_performance.sql"];
+
+function declaredKeysByName() {
+  const out = new Map();
+  let unparseable = 0;
+  for (const file of KEY_DECLARATION_FILES) {
+    let src;
+    try { src = readFileSync(file, "utf8"); } catch { continue; }
+    for (const m of src.matchAll(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+([A-Za-z0-9_]+)\s+ON\s+[\s\S]*?(?=;|`|\n\n)/gi)) {
+      const keys = declaredKeyColumns(m[0].replace(/\\"/g, '"'));
+      if (keys) out.set(m[1].toLowerCase(), keys);
+      else unparseable++;
+    }
+  }
+  return { out, unparseable };
+}
+
+const LIVE_KEYS_SQL = `
+SELECT i.relname AS name, x.indrelid::regclass::text AS tbl,
+       pg_relation_size(x.indexrelid) AS bytes,
+       (SELECT array_agg(a.attname::text ORDER BY k.ord)
+          FROM unnest(x.indkey[0:x.indnkeyatts-1]) WITH ORDINALITY k(attnum, ord)
+          JOIN pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = k.attnum) AS keys
+FROM pg_index x
+JOIN pg_class i ON i.oid = x.indexrelid
+JOIN pg_am   am ON am.oid = i.relam
+JOIN pg_namespace n ON n.oid = i.relnamespace
+WHERE n.nspname = ANY (current_schemas(false)) AND am.amname = 'btree'`;
+
 const mb = (b) => `${(Number(b) / 1048576).toFixed(1)} MB`;
 const ignoreKnown = process.argv.includes("--ignore-known");
 
@@ -245,6 +303,25 @@ try {
     findings++;
     console.log(`  ❌ ${r.tbl}.${r.name} is declared WHERE …, live without it   (${mb(r.bytes)}; CREATE INDEX IF NOT EXISTS matched the name and skipped the definition)`);
   }
+
+  // Declared key columns vs live key columns — see declaredKeysByName above.
+  const { out: wantKeys, unparseable } = declaredKeysByName();
+  const liveKeys = (await client.query(LIVE_KEYS_SQL)).rows;
+  console.log(`\n── Indexes whose live key columns differ from their declaration (${wantKeys.size} parsed, ${unparseable} skipped as expressions) ──`);
+  let keyFindings = 0;
+  if (!wantKeys.size) {
+    findings++;
+    console.log("  ❌ parsed zero key-column declarations — the source scan is broken, not the database");
+  }
+  for (const r of liveKeys) {
+    const want = wantKeys.get(r.name.toLowerCase());
+    if (!want) continue;
+    const live = (r.keys ?? []).map((k) => String(k).toLowerCase());
+    if (live.length === want.length && live.every((k, i) => k === want[i])) continue;
+    findings++; keyFindings++;
+    console.log(`  ❌ ${r.tbl}.${r.name}: live (${live.join(", ")}) vs declared (${want.join(", ")})   (${mb(r.bytes)})`);
+  }
+  if (wantKeys.size && !keyFindings) console.log("  none");
 
   // Index-to-heap ratio on the hot ingest table: the number that actually
   // predicts ingest cost. Reported, never asserted — it is a trend, not a bound.

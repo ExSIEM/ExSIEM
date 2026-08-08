@@ -1490,7 +1490,13 @@ export const offenses = pgTable("offenses", {
   resolvedAt: timestamp("resolved_at"),
   createdAt: timestamp("created_at").defaultNow(),
 }, (table) => [
-  index("idx_offenses_tenant_status").on(table.tenantId, table.status),
+  // Trailing created_at is load-bearing and must match dbOptimize's declaration
+  // of this name: the dashboard queries are `WHERE tenant_id=? AND status=? ORDER
+  // BY created_at DESC LIMIT n`. Without it the planner cannot walk the index in
+  // order and falls back to scan-then-sort. Declaring a shorter key list here does
+  // not merely lose the tail — it makes the longer declaration unbuildable, since
+  // CREATE INDEX IF NOT EXISTS matches on the name alone.
+  index("idx_offenses_tenant_status").on(table.tenantId, table.status, table.createdAt),
   index("idx_offenses_severity").on(table.severity),
   index("idx_offenses_created_at").on(table.createdAt),
   index("idx_offenses_assigned_to").on(table.assignedTo),
@@ -3513,8 +3519,11 @@ export const soarPlaybookExecutions = pgTable("soar_playbook_executions", {
   tenantId: varchar("tenant_id").references(() => tenants.id),
   createdAt: timestamp("created_at").defaultNow(),
 }, (table) => [
-  index("idx_soar_exec_playbook").on(table.playbookId),
-  index("idx_soar_exec_tenant").on(table.tenantId),
+  // No bare (playbook_id) / (tenant_id) index here: migrations/0001_performance.sql
+  // and dbOptimize both build (key, created_at DESC) composites, which serve these
+  // lookups strictly better. Declaring the short form claimed the name and left the
+  // composite to be built under a longer one — two indexes where one was wanted.
+  // dbOptimize drops the leftovers (idx_soar_exec_{tenant,playbook}).
   index("idx_soar_exec_status").on(table.status),
 ]);
 
@@ -3685,7 +3694,8 @@ export const credentialBreaches = pgTable("credential_breaches", {
   resolutionNotes: text("resolution_notes"),
   createdAt: timestamp("created_at").defaultNow(),
 }, (table) => [
-  index("idx_cred_breaches_domain").on(table.domainId),
+  // See idx_offenses_tenant_status — the trailing column must match dbOptimize.
+  index("idx_cred_breaches_domain").on(table.domainId, table.discoveredAt),
   index("idx_cred_breaches_tenant").on(table.tenantId, table.status),
   uniqueIndex("idx_cred_breaches_dedup")
     .on(table.domainId, table.breachSource, table.emailHash)
@@ -3781,8 +3791,12 @@ export const uebaAnomalies = pgTable("ueba_anomalies", {
   relatedLogIds: text("related_log_ids").array(),
   createdAt: timestamp("created_at").defaultNow(),
 }, (table) => [
-  index("idx_ueba_anomalies_tenant").on(table.tenantId),
-  index("idx_ueba_anomalies_profile").on(table.userProfileId),
+  // See idx_offenses_tenant_status — the trailing column must match dbOptimize.
+  // storage.getUebaAnomalies is `WHERE tenant_id=? ORDER BY detected_at DESC LIMIT n`.
+  index("idx_ueba_anomalies_tenant").on(table.tenantId, table.detectedAt),
+  // See idx_offenses_tenant_status — the trailing column must match the other
+  // declaration sites, or the composite they ask for can never be built.
+  index("idx_ueba_anomalies_profile").on(table.userProfileId, table.detectedAt),
   index("idx_ueba_anomalies_type").on(table.anomalyType),
   index("idx_ueba_anomalies_detected").on(table.detectedAt),
 ]);
@@ -3826,7 +3840,9 @@ export const loginEvents = pgTable("login_events", {
   suspiciousReasons: jsonb("suspicious_reasons"),
   createdAt: timestamp("created_at").defaultNow(),
 }, (table) => [
-  index("idx_login_events_user").on(table.userId),
+  // No bare (user_id) index — idx_login_events_user_created (user_id, created_at
+  // DESC) covers it and is what both other declaration sites ask for. See the note
+  // on soar_playbook_executions. dbOptimize drops the leftover idx_login_events_user.
   index("idx_login_events_tenant").on(table.tenantId),
   index("idx_login_events_created").on(table.createdAt),
   index("idx_login_events_ip").on(table.ipAddress),

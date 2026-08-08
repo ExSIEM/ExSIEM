@@ -55,6 +55,15 @@ const MAX_WAIT_MS    = parseInt(process.env.BATCH_MAX_WAIT_MS ?? "200",  10);
 // AI enrichment are deferred until the operator re-enables them.
 const FAST_LANE = process.env.SYSLOG_FAST_LANE === "true";
 
+// Source-health write coalescing. sourceHealthMonitor runs every 5 minutes and
+// its thresholds are in minutes, so lastEventAt needs minute granularity at
+// worst; writing it per 50 ms flush was pure row churn on a small hot table.
+// The window is the exposure: an UNCLEAN crash loses at most this much
+// eventsReceived (a health statistic, drained on graceful shutdown).
+const SOURCE_HEALTH_FLUSH_MS = Math.max(1000, parseInt(process.env.SOURCE_HEALTH_FLUSH_MS ?? "10000", 10) || 10000);
+// Bounded by tenants x ~8 agent types in practice; the cap is a runaway guard.
+const SOURCE_HEALTH_MAX_KEYS = Math.max(64, parseInt(process.env.SOURCE_HEALTH_MAX_KEYS ?? "5000", 10) || 5000);
+
 export type LogPriority = "critical" | "high" | "medium" | "low";
 
 export interface BatchLogEntry extends Omit<InsertSecurityLog, "id"> {
@@ -118,6 +127,8 @@ interface BatchWriterStats {
    * of a retry.
    */
   clickhouseSpoolReplayDropped: number;
+  /** Source-health aggregation keys dropped by the runaway-cardinality cap. */
+  sourceHealthKeysDropped: number;
   /** Epoch ms of the most recent ClickHouse insert failure, 0 if never. */
   clickhouseLastFailureAt: number;
   totalEnqueued: number;
@@ -211,6 +222,7 @@ class BatchLogWriter {
     lastFlushError: "",
     clickhouseWriteFailures: 0,
     clickhouseSpoolReplayDropped: 0,
+    sourceHealthKeysDropped: 0,
     clickhouseLastFailureAt: 0,
   };
 
@@ -310,6 +322,7 @@ class BatchLogWriter {
   }
 
   stop(): void {
+    if (this.sourceHealthTimer) { clearTimeout(this.sourceHealthTimer); this.sourceHealthTimer = null; }
     this.running = false;
     for (const lane of Object.values(this.lanes)) {
       if (lane.timer) { clearInterval(lane.timer); lane.timer = null; }
@@ -643,70 +656,34 @@ await clickhouse.insertLogs(freshEntries.map(log => toClickHouseRow(log)));
         else agentCounts.set(key, { tenantId: tid, agentType, count: 1 });
       }
 
-      // Defer health tracking so it never delays the flush critical path.
-      // Skipped in FAST_LANE mode — avoids one DB UPDATE per flush per source type.
+      // Accumulate; do NOT write per flush.
+      //
+      // This block used to issue a Postgres UPDATE on log_ingestion_sources on
+      // EVERY flush, per (tenant, agentType) group. The critical lane flushes at
+      // 50 ms, so that is up to 20 writes/sec per group per worker, multiplied by
+      // worker count — continuous row churn on a small, hot table, with the bloat
+      // and constant autovacuum that implies.
+      //
+      // Nothing consumes it at that resolution. sourceHealthMonitor runs every
+      // FIVE MINUTES and its silence/dead thresholds are in minutes, so
+      // lastEventAt needs minute granularity at worst. eventsReceived is a health
+      // statistic; its only delta-reader is the cloud_api manual-poll path, and
+      // cloud_api is liveness-only here (ENDPOINT_COUNTED), so the flush path
+      // never touches that counter at all.
+      //
+      // Counts are summed in memory and written once per SOURCE_HEALTH_FLUSH_MS,
+      // which preserves the total exactly while collapsing ~200 writes into one.
+      // The window's cost is honest and bounded: an UNCLEAN crash loses up to
+      // that window of eventsReceived increments. A graceful shutdown drains it.
       if (!FAST_LANE) {
-        setImmediate(() => {
-          // eventsReceived is incremented PER SOURCE ID at ingest time by the API/poller
-          // paths. The /api/siem/log-sources/:id/ingest endpoint counts eventsReceived for
-          // the exact sourceId for ANY source type and tags the entries with
-          // sourceAgentType = the source's exact sourceType (webhook/cloud_api/agent/kafka/
-          // beats/file_watch). For those "self-counted" aggregation KEYS the flush must be
-          // liveness-only — otherwise eventsReceived is double-counted AND fanned across
-          // every sibling source of the type (previously only webhook/cloud_api were
-          // excluded, so beats/kafka/file_watch/agent ingesting via /ingest were counted
-          // twice). The generic push keys (direct_api → /api/logs/ingest, syslog) do NOT
-          // count at ingest, so their fanned types ARE flush-counted here — except the
-          // members that self-count via their own /ingest (webhook/cloud_api), which stay
-          // liveness-only within those buckets (this is why the split is by sourceType for
-          // the non-self-counted keys, not a blanket exclude — a blanket exclude of "agent"
-          // would zero direct_api's legitimate agent count).
-          const SELF_COUNTED_KEYS = new Set(["webhook", "cloud_api", "agent", "kafka", "beats", "file_watch"]);
-          const ENDPOINT_COUNTED = new Set(["webhook", "cloud_api"]);
-          Promise.all(
-            Array.from(agentCounts.values()).flatMap(({ tenantId, agentType, count }) => {
-              const sourceTypes = AGENT_TO_SOURCE_TYPES[agentType];
-              if (!sourceTypes?.length) return [];
-              const selfCounted = SELF_COUNTED_KEYS.has(agentType);
-              const counted = selfCounted ? [] : sourceTypes.filter((t) => !ENDPOINT_COUNTED.has(t));
-              const livenessOnly = selfCounted ? sourceTypes : sourceTypes.filter((t) => ENDPOINT_COUNTED.has(t));
-              // Never light up a DISABLED source (audit F8): a disabled source must not
-              // transition to 'active' or accrue counters just because another source of
-              // the same type ingested. Only enabled, non-paused sources get updates.
-              const whereFor = (types: string[]) => and(
-                eq(logIngestionSources.tenantId, tenantId),
-                inArray(logIngestionSources.sourceType as any, types),
-                eq(logIngestionSources.isEnabled, true),
-                sql`${logIngestionSources.status} != 'paused'`,
-              );
-              const updates: Array<Promise<unknown>> = [];
-              if (counted.length) {
-                updates.push(db.update(logIngestionSources)
-                  .set({
-                    lastEventAt: new Date(),
-                    eventsReceived: sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${count}`,
-                    status: "active",
-                    errorMessage: null,
-                    updatedAt: new Date(),
-                  })
-                  .where(whereFor(counted)));
-              }
-              if (livenessOnly.length) {
-                updates.push(db.update(logIngestionSources)
-                  .set({
-                    lastEventAt: new Date(),
-                    status: "active",
-                    errorMessage: null,
-                    updatedAt: new Date(),
-                  })
-                  .where(whereFor(livenessOnly)));
-              }
-              return updates;
-            })
-          ).catch((healthErr: any) => {
-            writerLog.warn(`Source health update failed: ${healthErr?.message ?? String(healthErr)}`, { stack: healthErr?.stack });
-          });
-        });
+        for (const v of agentCounts.values()) {
+          const k = `${v.tenantId}::${v.agentType}`;
+          const acc = this.sourceHealthPending.get(k);
+          if (acc) acc.count += v.count;
+          else if (this.sourceHealthPending.size < SOURCE_HEALTH_MAX_KEYS) this.sourceHealthPending.set(k, { ...v });
+          else this.stats.sourceHealthKeysDropped++;
+        }
+        this.armSourceHealthFlush();
       }
 
       // Post-write: feed high-value logs to AI analysis pipeline (async, non-blocking).
@@ -770,6 +747,9 @@ await clickhouse.insertLogs(freshEntries.map(log => toClickHouseRow(log)));
   }
   
   private onFlushCallback: ((batch: BatchLogEntry[], priority: LogPriority) => void) | null = null;
+  /** Per-(tenant, agentType) counts awaiting a coalesced source-health write. */
+  private sourceHealthPending = new Map<string, { tenantId: string; agentType: string; count: number }>();
+  private sourceHealthTimer: NodeJS.Timeout | null = null;
 
   /** Called synchronously for each log immediately when enqueued — before any batching delay. */
   onPreWrite(callback: (entry: BatchLogEntry) => void): void {
@@ -783,6 +763,12 @@ await clickhouse.insertLogs(freshEntries.map(log => toClickHouseRow(log)));
     await Promise.all(
       (Object.keys(this.lanes) as LogPriority[]).map(p => this.flush(p, true))
     );
+    // Drain the coalesced source-health counters too, so the only way to lose a
+    // window's worth of eventsReceived is an UNCLEAN exit. flushAll is what
+    // gracefulShutdown calls, and the lane flushes above may have just added to
+    // this map — draining after them, not before, is what makes it complete.
+    await this.flushSourceHealth().catch((e: any) =>
+      writerLog.warn(`source-health drain failed on shutdown: ${e?.message ?? String(e)}`));
   }
 
   /**
@@ -796,6 +782,101 @@ await clickhouse.insertLogs(freshEntries.map(log => toClickHouseRow(log)));
     if (!Number.isFinite(events) || events <= 0) return;
     this.stats.clickhouseSpoolReplayDropped += events;
     this.stats.clickhouseLastFailureAt = Date.now();
+  }
+
+  /**
+   * Write the accumulated source-health counters.
+   *
+   * Runs on a timer rather than per flush. The UPDATEs and their guards are
+   * unchanged — including the self-counted / liveness-only split and the
+   * disabled-source guard — the only difference is that `count` here is the SUM
+   * over the window instead of one flush's worth, so the totals land identically
+   * with a fraction of the writes.
+   */
+  private async flushSourceHealth(): Promise<void> {
+    if (this.sourceHealthTimer) { clearTimeout(this.sourceHealthTimer); this.sourceHealthTimer = null; }
+    if (this.sourceHealthPending.size === 0) return;
+    const drained = this.sourceHealthPending;
+    this.sourceHealthPending = new Map();
+
+    const AGENT_TO_SOURCE_TYPES: Record<string, string[]> = {
+      syslog:      ["syslog_udp", "syslog_tcp", "syslog_tls"],
+      webhook:     ["webhook"],
+      cloud_api:   ["cloud_api"],
+      agent:       ["agent"],
+      kafka:       ["kafka"],
+      beats:       ["beats"],
+      file_watch:  ["file_watch"],
+      file:        ["file_watch"],
+      direct_api:  ["webhook", "cloud_api", "agent"],
+    };
+
+      // eventsReceived is incremented PER SOURCE ID at ingest time by the API/poller
+      // paths. The /api/siem/log-sources/:id/ingest endpoint counts eventsReceived for
+      // the exact sourceId for ANY source type and tags the entries with
+      // sourceAgentType = the source's exact sourceType (webhook/cloud_api/agent/kafka/
+      // beats/file_watch). For those "self-counted" aggregation KEYS the flush must be
+      // liveness-only — otherwise eventsReceived is double-counted AND fanned across
+      // every sibling source of the type (previously only webhook/cloud_api were
+      // excluded, so beats/kafka/file_watch/agent ingesting via /ingest were counted
+      // twice). The generic push keys (direct_api → /api/logs/ingest, syslog) do NOT
+      // count at ingest, so their fanned types ARE flush-counted here — except the
+      // members that self-count via their own /ingest (webhook/cloud_api), which stay
+      // liveness-only within those buckets (this is why the split is by sourceType for
+      // the non-self-counted keys, not a blanket exclude — a blanket exclude of "agent"
+      // would zero direct_api's legitimate agent count).
+      const SELF_COUNTED_KEYS = new Set(["webhook", "cloud_api", "agent", "kafka", "beats", "file_watch"]);
+      const ENDPOINT_COUNTED = new Set(["webhook", "cloud_api"]);
+      Promise.all(
+        Array.from(drained.values()).flatMap(({ tenantId, agentType, count }) => {
+          const sourceTypes = AGENT_TO_SOURCE_TYPES[agentType];
+          if (!sourceTypes?.length) return [];
+          const selfCounted = SELF_COUNTED_KEYS.has(agentType);
+          const counted = selfCounted ? [] : sourceTypes.filter((t) => !ENDPOINT_COUNTED.has(t));
+          const livenessOnly = selfCounted ? sourceTypes : sourceTypes.filter((t) => ENDPOINT_COUNTED.has(t));
+          // Never light up a DISABLED source (audit F8): a disabled source must not
+          // transition to 'active' or accrue counters just because another source of
+          // the same type ingested. Only enabled, non-paused sources get updates.
+          const whereFor = (types: string[]) => and(
+            eq(logIngestionSources.tenantId, tenantId),
+            inArray(logIngestionSources.sourceType as any, types),
+            eq(logIngestionSources.isEnabled, true),
+            sql`${logIngestionSources.status} != 'paused'`,
+          );
+          const updates: Array<Promise<unknown>> = [];
+          if (counted.length) {
+            updates.push(db.update(logIngestionSources)
+              .set({
+                lastEventAt: new Date(),
+                eventsReceived: sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${count}`,
+                status: "active",
+                errorMessage: null,
+                updatedAt: new Date(),
+              })
+              .where(whereFor(counted)));
+          }
+          if (livenessOnly.length) {
+            updates.push(db.update(logIngestionSources)
+              .set({
+                lastEventAt: new Date(),
+                status: "active",
+                errorMessage: null,
+                updatedAt: new Date(),
+              })
+              .where(whereFor(livenessOnly)));
+          }
+          return updates;
+        })
+      ).catch((healthErr: any) => {
+        writerLog.warn(`Source health update failed: ${healthErr?.message ?? String(healthErr)}`, { stack: healthErr?.stack });
+      });
+  }
+
+  /** Arm the coalescing timer if it is not already running. */
+  private armSourceHealthFlush(): void {
+    if (this.sourceHealthTimer) return;
+    this.sourceHealthTimer = setTimeout(() => { void this.flushSourceHealth(); }, SOURCE_HEALTH_FLUSH_MS);
+    this.sourceHealthTimer.unref?.();
   }
 
   getStats(): BatchWriterStats {

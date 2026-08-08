@@ -62,7 +62,7 @@ user/rule deletions that are rare and already bounded by retention; and
 `soar_playbooks.{created_by, last_modified_by}` — a 1 MB table where the scan is
 cheaper than the index.
 
-### Four detectors
+### Five detectors
 
 1. **Exact duplicates** — same table, same key columns, same **access method**,
    same predicate/expressions. Sort *direction* is deliberately ignored, because
@@ -78,6 +78,12 @@ cheaper than the index.
    declaration sites, never a hand-maintained list. Only this one direction is
    reported: an index whose live predicate merely *differs* from the declared one
    is a judgement call and stays out of the ratchet.
+5. **Declared vs live key columns** — the same name-only matching that drops a
+   predicate drops trailing key columns just as quietly, and that costs reads
+   rather than writes. Read from *all three* sites that can create an index,
+   including `migrations/0001_performance.sql`; declarations the conservative
+   parser cannot read (expressions, operator classes) are counted and reported
+   rather than guessed at.
 
 > **The access method is part of both keys on purpose.** `ioc_entries` carries a
 > **btree** and a **GIN/trgm** index on the same `value` column. A column-only
@@ -246,6 +252,76 @@ with `EXPLAIN`, which plans (and so performs arbiter inference) without executin
 `assetDiscovery` already passed `targetWhere`, and its comment already cited
 `shared/schema.ts` as declaring the index partial. The application code had been
 written against the intended schema all along; only the schema was wrong.
+
+### The same mechanism also loses trailing key columns
+
+Losing a predicate costs writes. Losing the tail of a composite costs **reads**,
+and it is the more expensive half.
+
+There is a *third* declaration site: `migrations/0001_performance.sql`, applied by
+`db:push` after the Drizzle diff. On `ueba_anomalies`, both `dbOptimize.ts` and the
+migration declare `idx_ueba_anomalies_tenant` as `(tenant_id, detected_at DESC)`.
+`shared/schema.ts` declares it as a bare `(tenant_id)` — and runs first. All three
+sites want the composite; **none of them can build it**.
+
+Seven indexes were in that state, in two groups that need opposite fixes.
+
+**Group A — the composite does not exist at all.** Rebuild to the declaration.
+
+| Index | Declared | Live | Query it serves |
+| --- | --- | --- | --- |
+| `ueba_anomalies.idx_ueba_anomalies_tenant` | `(tenant_id, detected_at DESC)` | `(tenant_id)` | `getUebaAnomalies` |
+| `ueba_anomalies.idx_ueba_anomalies_profile` | `(user_profile_id, detected_at DESC)` | `(user_profile_id)` | `getUebaAnomaliesForProfile` |
+| `credential_breaches.idx_cred_breaches_domain` | `(domain_id, discovered_at DESC)` | `(domain_id)` | breach history by domain |
+| `offenses.idx_offenses_tenant_status` | `(tenant_id, status, created_at DESC)` | `(tenant_id, status)` | offense dashboard |
+
+Measured on 400k rows across 20 tenants, for the exact shape at
+`storage.ts:7444` — `WHERE tenant_id = ? ORDER BY detected_at DESC LIMIT 50`:
+
+| Index | Median | Buffers | Plan |
+| --- | --- | --- | --- |
+| `(tenant_id)` — live | **20.19 ms** | 8,546 | parallel seq scan → Gather Merge → sort |
+| `(tenant_id, detected_at DESC)` — declared | **0.79 ms** | 53 | index scan, ordered, stops at 50 |
+
+**25× on latency, 161× on pages touched.** The short index is not merely weaker —
+the planner declines it outright and seq-scans, so it was pure write cost.
+
+**Group B — a correct composite already exists under a different name.** Here
+rebuilding would *manufacture a duplicate*; the fix is to drop the short index.
+
+| Short index (from `schema.ts`) | Composite that already exists |
+| --- | --- |
+| `soar_playbook_executions.idx_soar_exec_tenant` | `idx_soar_executions_tenant (tenant_id, created_at DESC)` |
+| `soar_playbook_executions.idx_soar_exec_playbook` | `idx_soar_executions_playbook (playbook_id, created_at DESC)` |
+| `login_events.idx_login_events_user` | `idx_login_events_user_created (user_id, created_at DESC)` |
+
+`dbOptimize` had been declaring these composites under the *short* names, which
+could never run because `schema.ts` owned them. Those statements now use the
+migration's names, so one shape has one name, and the short indexes are dropped.
+
+`reconcileDivergentIndexes()` handles Group A mechanically, under two guards:
+
+1. **Truncated prefix only.** Rebuild when the live keys are a strict prefix of the
+   declared keys. A live index with *extra* or *different* columns may serve a
+   query `dbOptimize` does not know about — that is a judgement, not a finding.
+2. **Never when already covered.** If another btree on the table already has
+   exactly the declared key list, skip. Without this, Group B would have been
+   rebuilt into exact duplicates. Verified live by planting a decoy index with the
+   declared shape: the reconciler left the short index alone, and rebuilt it as
+   soon as the decoy was removed.
+
+The column-list parser accepts only plain identifier lists and returns null for
+expressions and operator classes — guessing `lower(source_ip)` or
+`gin (message gin_trgm_ops)` would rebuild the wrong index. The audit reports how
+many declarations it skipped (**14 of 110**) so that gap stays visible.
+
+> **A bug found in this fix before it shipped.** The first version compared live
+> key columns and silently matched nothing. `array_agg(a.attname)` yields `name[]`,
+> a type node-postgres has no parser for, so the driver returns the raw string
+> `"{tenant_id,status}"`; calling `.map` on it threw into the outer catch and the
+> sweep reported success having done nothing. `::text` fixes it, and the invariant
+> pins the cast. This is exactly the failure mode the whole document is about — a
+> repair that reports success while doing nothing — reproduced inside the repair.
 
 ### A correction: `CREATE EXTENSION pg_stat_statements` does not work here
 

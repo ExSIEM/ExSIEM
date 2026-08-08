@@ -316,6 +316,19 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // the word "modified" and so missed the auditd CREATE that is how the technique
   // actually appears) and the boot-configuration rule (which absorbed a duplicate).
   // These are the routine forms of both.
+  // Three more rules were rewritten to read vendor text — browser credential
+  // stores, repository clone counts, Vault unseal. Each widening gets the routine
+  // form of the same event, because "it detects the attack" is only half a claim.
+  { id: "chrome-normal-launch", bucket: "clean", why: "Chrome starting a renderer. The browser-credential rule now matches the profile PATH in both directions, so ordinary Chrome activity has to be measured against it.",
+    line: `<13>Aug  3 12:00:00 {host} Sysmon: Process Create: Image: C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe CommandLine: "chrome.exe" --type=renderer --lang=en-GB --user-data-dir="C:\\Users\\{user}\\AppData\\Local\\Google\\Chrome\\User Data" ProcessId: {i}` },
+  { id: "git-single-clone-ci", bucket: "clean", why: "A CI runner checking out one repository — thousands a day. The mass-clone rule keys on a COUNT next to 'repositories', which a single checkout has not got.",
+    line: `<14>Aug  3 12:00:00 runner-{i} gitlab-runner: Cloning repository... git clone --depth 1 --branch main https://git.corp.local/apps/api.git /builds/apps/api` },
+  { id: "vault-seal-status", bucket: "clean", why: "A health check reading Vault's seal status, and a routine startup. Neither is an unseal from an unexpected host.",
+    line: `<14>Aug  3 12:00:00 vault01 vault: core: seal status checked  sealed=false  initialized=true  cluster=vault-cluster-{i}  request_id=abc-{i}` },
+  { id: "mongo-normal-query", bucket: "clean", why: "An application query with no injection operator. The NoSQL rule absorbed two others, so its precision is worth measuring rather than assuming.",
+    line: `<14>Aug  3 12:00:00 mongo01 mongod: command corp.orders appName="app" command: find { find: "orders", filter: { status: "shipped", customerId: {i} }, limit: 50 } planSummary: IXSCAN durationMillis:3` },
+  { id: "mssql-parameterised-select", bucket: "clean", why: "An ordinary parameterised query. The SQL-injection rule absorbed two others and its union is wider than any of them was.",
+    line: `<14>Aug  3 12:00:00 db01 MSSQLSERVER: sp_executesql N'SELECT id,name,total FROM dbo.Orders WHERE CustomerId = @p1 AND Status = @p2', N'@p1 int,@p2 nvarchar(16)', {i}, N'shipped'` },
   { id: "ldconfig-routine", bucket: "clean", why: "Ordinary dynamic-linker activity and a package install touching libraries. The ld.so.preload rule keys on that one file, which has no legitimate use.",
     line: `<86>Aug  3 12:00:00 lnx01 ldconfig[{i}]: /sbin/ldconfig.real: /usr/lib/x86_64-linux-gnu/libc.so.6 is the dynamic linker, ignoring` },
   { id: "bcdedit-enum-readonly", bucket: "clean", why: "A support script READING the boot store. `bcdedit /enum` is the read-only verb the widened boot rule must stay quiet on.",

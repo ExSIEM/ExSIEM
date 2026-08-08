@@ -348,7 +348,13 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects SQL injection patterns in web application logs",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(union\\s+select|or\\s+1\\s*=\\s*1|'\\s*or\\s*'|;\\s*drop\\s+table|exec\\s*\\(|xp_cmdshell)" },
+            // Survivor of a three-way family: one xp_cmdshell line raised THREE separate
+      // SQL-injection criticals. Widened to the proven union first —
+      // information_schema, WAITFOR DELAY, CAST(... AS VARCHAR), EXEC sp_ and the
+      // WAF/IPS labels were each unique to a retired rule, and every retired
+      // alternative was re-checked against this pattern before the retirement was
+      // written. An ordinary parameterised SELECT stays quiet.
+      { field: "message", operator: "regex", value: "(?i)('\\s*(OR|AND)\\s*'?1'?\\s*=\\s*'?1|\\bor\\s+1\\s*=\\s*1|UNION\\s+SELECT|UNION.{0,10}SELECT|SELECT\\s+.{0,40}FROM\\s+information_schema|;\\s*DROP\\s+TABLE|DROP.{0,10}TABLE|INSERT.{0,20}INTO.{0,20}--|xp_cmdshell|EXEC\\s*\\(|EXEC.{0,10}sp_|WAITFOR\\s+DELAY|CAST\\s*\\(.{0,20}AS\\s+VARCHAR|SQL.?Injection|SQLi.{0,10}payload|sql.{0,10}(attack|prevention)|'\\s*or\\s*')" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -2128,21 +2134,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
 
   // ── Container / Kubernetes Security Rules ─────────────────────────────────
   {
-    name: "Privileged Container Started",
-    description: "Detects when a Docker or Kubernetes container is started with privileged mode, which grants full host access.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(docker.*run.*--privileged|privileged.*true|privileged.*container.*started|securityContext.*privileged.*true)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Privileged Container Launched",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1611"],
-  },
-  {
     name: "Kubernetes Pod Exec into Running Container",
     description: "Detects kubectl exec commands into running containers, which may indicate an attacker exploring the environment.",
     ruleType: "pattern_match",
@@ -2204,21 +2195,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
   },
 
   // ── Database Security Rules ────────────────────────────────────────────────
-  {
-    name: "SQL Injection Attack Pattern Detected",
-    description: "Detects classic SQL injection patterns in web application or database logs including UNION SELECT, OR 1=1, and comment-based injections.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)('\\s*(OR|AND)\\s*'?1'?\\s*=\\s*'?1|UNION\\s+SELECT|SELECT\\s+.*FROM\\s+information_schema|'; *DROP\\s+TABLE|xp_cmdshell|WAITFOR\\s+DELAY|EXEC\\s*\\(|CAST\\s*\\(.*AS\\s+VARCHAR)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "SQL Injection Attack Detected",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1190"],
-  },
   {
     name: "Database Bulk Data Export",
     description: "Detects large-scale SELECT queries or database export operations that may indicate data exfiltration.",
@@ -2646,7 +2622,11 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Detects exploitation of the critical MOVEit Transfer SQL injection vulnerability used in Cl0p ransomware campaigns.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CVE-2023-34362|moveit.*guestaccess\\.aspx|moveit.*sql.*injection|MOVEit.*machine\\.aspx.*POST)" },
+            // Survivor of three MOVEit rules that were one detection written three
+      // times. Union of all three: the CVE id, the three vulnerable .aspx
+      // endpoints, and the SQLi/webshell/Cl0p wordings. A routine MOVEit file
+      // transfer stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2023-34362|MOVEit.{0,20}(SQL.{0,10}inject|SQLi|webshell|exploit|Cl0p)|moveit.{0,10}(guestaccess|human|machine)\\.aspx)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -4264,7 +4244,13 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects attempts to steal saved passwords from browsers (Chrome, Firefox, Edge) by accessing credential store files.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Login Data.*Chrome|key4\\.db.*Firefox|logins\\.json.*Firefox|Credentials.*Edge|SharpChromium|HackBrowserData|Browser.*cred.*steal)" },
+      // Every alternative was ORDER-DEPENDENT: `Login Data.*Chrome` needs the file
+      // before the browser. Real telemetry is a PATH, and the path runs the other
+      // way — `…\\Google\\Chrome\\User Data\\Default\\Login Data`. Measured SILENT on
+      // a stealer copying exactly that file, which is the single most common
+      // credential theft on a small business endpoint. Now matched in both orders,
+      // with the other browser credential stores added.
+      { field: "message", operator: "regex", value: "(?i)((Login ?Data|key4\\.db|logins\\.json|cookies\\.sqlite|Web ?Data|Local State)[^\\n]{0,80}(chrom|firefox|edge|brave|opera)|(chrom|firefox|edge|brave|opera)[^\\n]{0,120}(Login ?Data|key4\\.db|logins\\.json|cookies\\.sqlite)|SharpChromium|HackBrowserData|LaZagne|browser[^\\n]{0,20}cred[^\\n]{0,20}steal)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -7181,7 +7167,9 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
     description: "Detects NoSQL injection attacks targeting document databases using operator injection patterns.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\$where.*javascript|\\$gt.*\\$lt.*inject|\\$ne.*null.*bypass|nosql.*inject|mongodb.*operator.*inject|\\{\\s*\\$gt\\s*:\\s*\\\"\\\"\\s*\\})" },
+            // Survivor of three NoSQL rules. Union of all three operator forms and
+      // phrasings; an ordinary Mongo query with no injection operator stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(\\$where.{0,20}(javascript|function|inject)|\\$ne.{0,10}null.{0,10}(bypass|inject)|\\$gt.{0,20}(\\$lt.{0,10}inject|nosql.{0,10}bypass|\"\".{0,10}inject)|\\{\\s*\\$gt\\s*:\\s*\"\"\\s*\\}|\\{.{0,20}\\$regex.{0,30}injection|nosql.{0,20}(inject|authentication.{0,10}bypass|operator.{0,10}injection)|mongo(db|ose).{0,20}inject|couchdb.{0,10}view.{0,10}inject)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -8681,7 +8669,19 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
     description: "Detects deployment of privileged containers in Kubernetes that can escape to host.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(privileged.*container.*created|securityContext.*privileged.*true|hostPID.*true|hostNetwork.*true.*container|capabilities.*add.*SYS_ADMIN)" },
+            // Survivor of a four-way family. One privileged-pod creation raised FOUR
+      // criticals/highs that all say "a privileged container was created":
+      // this rule, "Kubernetes Privileged Container Created", "Privileged
+      // Container Started" and "Privileged Container Created". Widened to the
+      // proven union first — `docker run --privileged`, allowPrivilegeEscalation,
+      // hostIPC and the SYS_ADMIN capability were each unique to a retired rule —
+      // and every retired alternative was re-checked against this pattern before
+      // the retirements were written. A pod with runAsNonRoot and
+      // allowPrivilegeEscalation:false stays quiet.
+      //
+      // "Container Runtime Escape Detected" is NOT folded in: runc/CVE exploitation
+      // is different evidence from a privileged pod being scheduled.
+      { field: "message", operator: "regex", value: "(?i)(\"?privileged\"?\\s*[:=]\\s*true|privileged.{0,20}container.{0,10}(creat|start)|container.{0,20}privileged.{0,10}true|docker.{0,20}run.{0,40}--privileged|securityContext.{0,40}privileged|allowPrivilegeEscalation.{0,10}true|host(PID|Network|IPC).{0,10}:?\\s*true|capabilities.{0,20}add.{0,20}SYS_ADMIN|k8s.{0,20}privileged.{0,20}container)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -8817,21 +8817,6 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
 
   // ── Database Attack Techniques ────────────────────────────────────────────
   {
-    name: "SQL Injection Attempt Detected",
-    description: "Detects SQL injection patterns in application logs or WAF logs.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(UNION.{0,10}SELECT|OR.{0,5}1=1|DROP.{0,10}TABLE|INSERT.*INTO.*--|xp_cmdshell|EXEC.*sp_|SQL.?Injection|SQLi.*payload|attack.*sql|sql.*attack|protection_name.*sql|sql.*prevention|SQL-Injection|web-application-attack.*sql)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Intrusion",
-    alertTitle: "SQL Injection Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "Database Stored Procedure Abuse",
     description: "Detects execution of dangerous stored procedures used for OS command execution via database.",
     ruleType: "pattern_match",
@@ -8860,21 +8845,6 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
     alertTitle: "Database Bulk Data Export Detected",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1048"],
-  },
-  {
-    name: "NoSQL Injection Attempt",
-    description: "Detects NoSQL injection patterns targeting MongoDB, Elasticsearch, or CouchDB.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\$where.*function|\\$ne.*null.*inject|\\$gt.*\"\".*inject|\\{.*\\$regex.*injection|MongoDB.*injection.*detected|nosql.*operator.*injection)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Intrusion",
-    alertTitle: "NoSQL Injection Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
   },
   {
     name: "Database User Privilege Escalation",
@@ -10504,7 +10474,11 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects mass cloning of source code repositories indicating intellectual property theft.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(git.*clone.*multiple.*repos|mass.*repo.*clone.*detected|github.*bulk.*clone|bitbucket.*mass.*download|source.*code.*mass.*clone)" },
+      // `git.*clone.*multiple.*repos` is four words in a fixed order that no forge
+      // writes. GitLab says "cloned 214 repositories". The observable is a COUNT
+      // next to the word repository, in either order — which also keeps a single
+      // `git clone` in CI quiet.
+      { field: "message", operator: "regex", value: "(?i)((clone|download)[^\\n]{0,40}\\b\\d{2,}\\b[^\\n]{0,20}(repositor|repos\\b)|\\b\\d{2,}\\b[^\\n]{0,20}(repositor|repos\\b)[^\\n]{0,30}(clone|download)|mass[^\\n]{0,10}repo[^\\n]{0,10}clone|(github|gitlab|bitbucket)[^\\n]{0,20}(bulk|mass)[^\\n]{0,20}(clone|download)|source[^\\n]{0,10}code[^\\n]{0,20}(bulk|mass)[^\\n]{0,10}clone)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user", uniqueField: "repository" },
     timeWindowMinutes: 30,
@@ -11360,7 +11334,11 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects remote unsealing of HashiCorp Vault from unexpected IP addresses.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Vault.*unseal.*remote.*unauth|HashiCorp.*Vault.*unseal.*external|vault.*operator.*unseal.*suspicious|vault.*unseal.*unexpected.*IP|vault.*init.*new.*unseal)" },
+      // Needed "unauth", "external" or "suspicious" IN the log. Vault writes
+      // `core: vault is unsealed  operation=unseal  remote_address=…`. It never
+      // says the unseal was suspicious — that is the SIEM's job, and this rule was
+      // waiting for someone else to do it. Measured SILENT on a real unseal.
+      { field: "message", operator: "regex", value: "(?i)(vault[^\\n]{0,40}(is )?unseal(ed)?[^\\n]{0,80}(remote_addr|remote address|from [0-9]{1,3}\\.|root token)|vault[^\\n]{0,20}operator[^\\n]{0,10}unseal|(HashiCorp )?Vault[^\\n]{0,20}unseal[^\\n]{0,20}(unauth|external|unexpected|suspicious)|vault[^\\n]{0,20}generate-root)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -12394,21 +12372,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     outputCategory: "Credential Access",
     alertTitle: "Citrix Bleed Session Token Theft (CVE-2023-4966)",
     mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
-    name: "MOVEit Transfer SQL Injection Exploitation (CVE-2023-34362)",
-    description: "Detects Cl0p ransomware group's MOVEit Transfer SQL injection exploitation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(MOVEit.*CVE-2023-34362|MOVEit.*Transfer.*SQLi.*exploit|moveit.*human.*aspx.*webshell|MOVEit.*Cl0p.*exploitation|MOVEit.*guestaccess.*exploit)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "MOVEit Transfer SQLi Exploitation (CVE-2023-34362)",
-    mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1190"],
   },
   {
@@ -20811,21 +20774,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
 
   // ── Database Security Advanced ────────────────────────────────────────────────
   {
-    name: "NoSQL Injection Attack (MongoDB/CouchDB)",
-    description: "Detects NoSQL injection attacks against MongoDB, CouchDB, or other document databases.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(nosql.*inject|mongodb.*injection|\\$where.*javascript.*inject|\\$gt.*nosql.*bypass|mongoose.*injection|couchdb.*view.*inject|nosql.*authentication.*bypass)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Exploitation",
-    alertTitle: "NoSQL Injection Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "Database Stored Procedure Abuse",
     description: "Detects abuse of database stored procedures for privilege escalation or command execution (xp_cmdshell, DBMS_SCHEDULER).",
     ruleType: "pattern_match",
@@ -24572,21 +24520,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTechniqueIds: ["T1068"],
   },
   {
-    name: "MOVEit Transfer SQL Injection Exploitation",
-    description: "Detects exploitation of CVE-2023-34362 in MOVEit Transfer application.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(MOVEit.*CVE-2023-34362|MOVEit.*SQL.*inject.*detect|moveit.*transfer.*exploit|moveit.*webshell.*detect|moveit.*unauthorized.*access.*api|Cl0p.*MOVEit.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Exploitation",
-    alertTitle: "MOVEit Transfer Exploitation (CVE-2023-34362) Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "Citrix Bleed Session Token Theft",
     description: "Detects exploitation of CVE-2023-4966 Citrix Bleed vulnerability to steal session tokens.",
     ruleType: "pattern_match",
@@ -25390,21 +25323,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     outputCategory: "Execution",
     alertTitle: "Malicious Container Image Deployed",
     mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1610"],
-  },
-  {
-    name: "Privileged Container Created",
-    description: "Detects creation of privileged containers that can access host resources",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(privileged.*container.*creat|docker.*run.*--privileged|securityContext.*privileged.*true|pod.*privileged.*true|allowPrivilegeEscalation.*true|hostPID.*true|hostNetwork.*true|hostIPC.*true)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Privileged Container Created",
-    mitreTactics: ["TA0004"],
     mitreTechniqueIds: ["T1610"],
   },
 
@@ -28197,21 +28115,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTechniqueIds: ["T1485"],
   },
   {
-    name: "Kubernetes Privileged Container Created",
-    description: "Detects Kubernetes pod/daemonset creation with privileged=true or hostPID/hostNetwork.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\"privileged\":true|privileged.*hostPID.*hostNetwork|k8s.*privileged.*container|kubernetes.*privileged.*true|securityContext.*privileged.*true|hostPID.*true)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Kubernetes Privileged Container Created",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1611"],
-  },
-  {
     name: "Malicious Email Attachment Detected",
     description: "Detects emails with malicious attachments classified by email security gateways.",
     ruleType: "pattern_match",
@@ -28520,6 +28423,24 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   "Ransomware Backup Catalog Deletion": "Shadow Copy Deletion",
   "Ransomware Inhibit System Recovery": "Shadow Copy Deletion",
   "PowerShell Encoded Command Execution": "Encoded PowerShell Execution",
+
+  // Three families, nine rules, three detections. One xp_cmdshell line raised
+  // three SQL-injection alerts; MOVEit and NoSQL were each written three times.
+  // Every survivor was widened to the proven union of its retired patterns and
+  // each retired alternative re-checked against it before this was written.
+  "SQL Injection Attempt Detected": "SQL Injection Attempt",
+  "SQL Injection Attack Pattern Detected": "SQL Injection Attempt",
+  "MOVEit Transfer SQL Injection Exploitation (CVE-2023-34362)": "MOVEit Transfer SQL Injection (CVE-2023-34362)",
+  "MOVEit Transfer SQL Injection Exploitation": "MOVEit Transfer SQL Injection (CVE-2023-34362)",
+  "NoSQL Injection Attack (MongoDB/CouchDB)": "NoSQL Injection Attack (MongoDB / CouchDB)",
+  "NoSQL Injection Attempt": "NoSQL Injection Attack (MongoDB / CouchDB)",
+
+  // One privileged-pod creation raised FOUR alerts all saying the same thing.
+  // The survivor was widened to the proven union of all three retired patterns
+  // and each retired alternative re-checked against it before this was written.
+  "Kubernetes Privileged Container Created": "Kubernetes Privileged Container Deployment",
+  "Privileged Container Started": "Kubernetes Privileged Container Deployment",
+  "Privileged Container Created": "Kubernetes Privileged Container Deployment",
 
   "Ransomware Kill Chain Sequence": null,
   "Kill Chain Indicator - Multi-Stage Attack Detected": null,

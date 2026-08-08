@@ -16415,6 +16415,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!name || !url) {
         return res.status(400).json({ message: "name and url are required" });
       }
+      // events maps to a Postgres text[] column; a non-array value (e.g. a bare
+      // string) fails the insert and surfaced as an opaque 500. Reject early.
+      if (events !== undefined && events !== null && !Array.isArray(events)) {
+        return res.status(400).json({ message: "events must be an array of event names" });
+      }
       // SSRF guard — reject loopback / private ranges / link-local / file://
       // / non-http(s) schemes. Without this, an admin could point a webhook
       // at 169.254.169.254 (cloud metadata) or http://localhost:5432 and
@@ -16475,6 +16480,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!assertTenantAccess(req, res, (webhook as any).tenantId, "Webhook")) return;
       
       const { tenantId: _, createdBy: __, ...updateData } = req.body;
+      // Same text[] guard as create: a non-array events value would crash the
+      // update with a 500 instead of a clean validation error.
+      if (updateData.events !== undefined && updateData.events !== null && !Array.isArray(updateData.events)) {
+        return res.status(400).json({ message: "events must be an array of event names" });
+      }
       // Reject placeholder-mask round-trip: if the client posts a masked
       // value back, restore the real stored value so we don't overwrite the
       // real secret/token (or drop a benign header we masked for display).
