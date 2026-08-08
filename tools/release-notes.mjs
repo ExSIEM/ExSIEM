@@ -33,6 +33,50 @@ const next = arg("--version") ?? `${maj}.${Number(min) + 1}.0`;
 if (!/^\d+\.\d+\.\d+$/.test(next)) { console.error(`--version is not X.Y.Z: ${next}`); process.exit(1); }
 const date = arg("--date") ?? new Date().toISOString().slice(0, 10);
 
+// ── Refuse to cut a version that is not ahead of what already exists ────────
+// Four releases in one session were cut at a number main had already taken,
+// each needing the bump backed out and re-cut. The tool could not see it: it
+// only checked for an exact duplicate in the LOCAL CHANGELOG, which is silent
+// when the branch is simply behind.
+//
+// Two checks, both local and both cheap. `--force` overrides for the rare
+// deliberate out-of-order cut.
+const cmp = (a, b) => {
+  const [A, B] = [a, b].map((v) => v.split(".").map(Number));
+  for (let i = 0; i < 3; i++) { if (A[i] !== B[i]) return A[i] < B[i] ? -1 : 1; }
+  return 0;
+};
+const force = args.includes("--force");
+
+// 1. Strictly ahead of the newest entry already in the changelog.
+const topEntry = readFileSync("CHANGELOG.md", "utf8").match(/^## \[(\d+\.\d+\.\d+)\]/m)?.[1];
+if (topEntry && cmp(next, topEntry) <= 0 && !force) {
+  console.error(`refusing to cut ${next}: CHANGELOG.md already has ${topEntry} at the top.`);
+  console.error(`  Merge the newer history first, then cut ${topEntry.replace(/(\d+)\.(\d+)\.\d+/, (_, a, b) => `${a}.${Number(b) + 1}.0`)}. Use --force to override.`);
+  process.exit(1);
+}
+
+// 2. Strictly ahead of whatever the tracked remote branch is on. This is the
+//    check that would have caught all four: the branch is behind, so the local
+//    CHANGELOG looks fine while the number is already taken upstream.
+try {
+  const { execFileSync } = await import("child_process");
+  const git = (a) => execFileSync("git", a, { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+  for (const ref of ["origin/main", "origin/master"]) {
+    let remoteVersion;
+    try { remoteVersion = git(["show", `${ref}:VERSION`]).trim(); } catch { continue; }
+    if (!/^\d+\.\d+\.\d+$/.test(remoteVersion)) continue;
+    if (cmp(next, remoteVersion) <= 0 && !force) {
+      const [ma, mi] = remoteVersion.split(".");
+      console.error(`refusing to cut ${next}: ${ref} is already on ${remoteVersion}.`);
+      console.error(`  Someone released while you were working. Merge ${ref}, re-measure, then cut ${ma}.${Number(mi) + 1}.0.`);
+      console.error(`  (This ref is only as fresh as your last fetch. Use --force to override.)`);
+      process.exit(1);
+    }
+    break;
+  }
+} catch { /* not a git checkout, or git unavailable — the local check still applies */ }
+
 const banner = readFileSync(bannerPath, "utf8").trimEnd();
 const notes = readFileSync(changelogPath, "utf8").trimEnd();
 if (!banner.startsWith("> ")) { console.error("banner must start with '> ' (a markdown blockquote)"); process.exit(1); }
