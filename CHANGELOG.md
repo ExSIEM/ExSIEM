@@ -3,6 +3,80 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.864.0] - 2026-08-08
+
+An audit of code shipped one release earlier. The support bundle's PostgreSQL
+inventory was validated against stub tables created by hand — so it validated
+the stubs, not the schema.
+
+### Fixed
+
+- **Three tables named by the database inventory do not exist in this project**
+  (`tools/support-bundle.mjs`). All three were shipped in 2.860.0 and all three
+  were found the same way: by pushing the real schema (133 tables) and running
+  the inventory against it, instead of against tables written to match the
+  queries.
+
+  - **`security_events` is not a table.** The real one is
+    `security_audit_events`; `idx_security_events_created_id` is only an index
+    *name*, on that table. Because the reference was a scalar subquery over
+    `pg_class`, a missing row returns **NULL rather than raising** — so the
+    bundle reported `security_events_est: null` on every deployment, forever,
+    and nothing about it looked wrong. A silently wrong answer in a diagnostic
+    tool is worse than an error: an error gets investigated.
+
+  - **`cluster_nodes` is created lazily at boot** by `nodeRegistry.ts` rather
+    than declared in `shared/schema.ts`. On any deployment that has not booted —
+    or any fresh `drizzle-kit push` database — it is absent. It sat inside a
+    five-subquery `SELECT`, which fails as a unit, so one missing table took the
+    four working numbers down with it.
+
+  - **`drizzle.__drizzle_migrations` is not this project's ledger.**
+    `tools/apply-sql-migrations.cjs` keeps its own `schema_migrations`
+    (filename + checksum + applied_at), and `db:push` runs drizzle-kit *push*,
+    which never creates the drizzle table. So "which migrations have been
+    applied" — the single most useful fact when diagnosing a bad upgrade — was
+    an error on every real system.
+
+  Deployment scale is now read straight from `pg_class` by `relname IN (…)`:
+  every table is independent, an absent one simply does not come back, and
+  nothing has to be kept in sync with a hand-written schema list. The migration
+  query targets `schema_migrations` and returns **20 applied migrations** with
+  filenames and timestamps on this tree. The drizzle ledger is deliberately
+  *not* queried as a fallback — it would be an entry guaranteed to fail in every
+  bundle for no diagnostic benefit.
+
+  **16/16 queries now succeed against the real schema**, against 13/16 before —
+  and two of those 13 were returning quietly wrong answers.
+
+### Added
+
+- **A static gate on table names** (`tests/support-bundle.test.ts`). Every table
+  a `DB_QUERIES` entry names — via `FROM`/`JOIN`, or quoted inside a `relname IN`
+  list — must appear somewhere in the project: a `pgTable()` declaration, a
+  `CREATE TABLE` in `server/` or `migrations/`, or a query in the server source.
+  A typo'd table name is invisible at review and silent at runtime, so it is
+  caught statically instead.
+
+  It earns its place immediately: reintroducing `security_events` fails it by
+  name, and it caught a **fourth** wrong table (`audit_logs`, which does not
+  exist here — the audit tables are `audit_checkpoints`, `security_audit_events`
+  and `session_audit`) while the gate itself was being written.
+
+### Checked and found correct
+
+- The remaining 13 catalog queries — settings, activity, locks, table sizes,
+  bloat, index usage, sequential scans, extensions, replication, database stats,
+  version, uptime, audit chain — all execute correctly against the real schema.
+
+### Notes
+
+The lesson is narrower than "test against a real database". The stub schema was
+written *from the queries*, so it could only ever confirm them. Validating a
+query needs a schema that was built independently of it.
+
+Gate **2569/0**; smoke **13,693/0**; `test:health` **3,768**; tsc clean.
+
 ## [2.863.0] - 2026-08-08
 
 ### Fixed — a blocked WAF event was discarded, not degraded
