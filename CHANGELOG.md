@@ -3,6 +3,178 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.860.0] - 2026-08-08
+
+Diagnostics that can answer "what happened to this system" — and the first
+production defect they found, in this repository's own log directory.
+
+### Fixed
+
+- **Clustered workers were losing and unbounding their own logs** (`server/logger.ts`).
+
+  `winston-daily-rotate-file` tracks the current file size in a **process-local**
+  counter (`file-stream-rotator`: `curSize += Buffer.byteLength(str)`) and rotates
+  when *that* counter passes `maxSize` — not when the file on disk does. Every
+  ExSIEM worker imports this module, so N workers each kept their own counter
+  pointed at the **same filename**.
+
+  Measured with 8 writers against a 1 MB cap, rather than argued:
+
+  ```
+  run 1: 7.64MB written, 7.64MB kept, biggest file 4.77MB
+  run 2: 7.64MB written, 2.73MB kept — 64.3% LOST
+  run 3: 7.64MB written, 7.64MB kept, biggest file 7.64MB
+  ```
+
+  The loss is concurrent `X.log → X.log.1` renames clobbering each other; the
+  overshoot is that no single worker wrote enough to trip its own counter.
+
+  The same fingerprint was already sitting in this repository's `/var/log/exsiem`:
+  a **398 MB** `ExSIEM-error` log against `maxSize: '50m'` — **7.96×**, against a
+  default worker cap of **8** — a 481 MB main log against `'100m'`, and seven
+  **zero-byte** `.gz` archives from racing compressions. The overshoot ratio
+  equalling the worker count is what pointed at the mechanism.
+
+  Each worker now writes its own file keyed on `WORKER_INDEX` — the stable slot
+  `server/cluster.ts` assigns at fork, deliberately **not** `cluster.worker.id`,
+  which auto-increments on every respawn and would leak a fresh log file per
+  crash. `cluster.ts` already made that distinction for its own bookkeeping and
+  explains why; the logger now follows it. A process without `WORKER_INDEX` —
+  standalone, or the primary — keeps the original filenames, so single-process
+  deployments are byte-for-byte unchanged, and only that process maintains the
+  `ExSIEM.log` / `ExSIEM.error` symlinks. After the fix, all three runs: **0%
+  lost, biggest file 0.95 MB, zero empty archives.**
+
+  For a SIEM, silently discarding its own logs and filling its own disk are both
+  serious, and neither was visible from inside the application.
+
+- **A regression caught before it shipped, in the same change.** Per-worker files
+  mean `ExSIEM.error` points at one writer's file — so `tools/exsiem-issue-report.mjs`
+  would have gone blind to every worker's errors, in the tool whose entire job is
+  surfacing errors. It now reads the whole **stream** (`ExSIEM-error-*.log`,
+  newest first, under one byte budget), skipping the symlink rather than following
+  it so its target is not double-counted.
+
+### Added
+
+- **`./logs_collect` — one uploadable support bundle** (`tools/collect-logs.mjs`,
+  `tools/support-bundle.mjs`). A client runs it and sends one file onward; it
+  passes through hands that were not present when the problem happened, so it is
+  self-describing and schema-versioned. Carries version, git build, all 148
+  dependencies as *declared vs actually installed*, deployment mode, a
+  PostgreSQL inventory (16 queries: settings, blocking chains, table sizes,
+  bloat, unused indexes, applied migrations, audit-chain state), 46 diagnostic
+  commands, and every log under `/var/log`.
+
+  `/var/log` is **walked**, not enumerated — the log you need is always the one
+  that was not on the hardcoded list. `-a` takes the caps off for local use:
+  rotated and `.gz` generations included (decompressed, so they are still
+  redacted), binary `wtmp`/`btmp` rendered via `last`/`lastb`, every journald boot.
+
+  Both registries are held read-only **mechanically**: every command is checked
+  against 20 destructive patterns and every SQL query must be a `SELECT`, so a
+  destructive addition fails the suite rather than shipping. Row counts use
+  `reltuples` estimates, never `count(*)` — a count over `security_events` would
+  time out the bundle on exactly the busiest systems.
+
+- **`npm run health:watch` — a service-health recorder** (`tools/service-health-recorder.mjs`).
+  Records **transitions, not samples**: PostgreSQL restarts (via
+  `postmaster_start_time` moving, so a restart is caught even when no sample saw
+  an outage), host restarts, CPU-count changes, worker loss, OOM kills, resource
+  pressure, rotation failure. Warnings are edge-triggered, and counter deltas
+  survive the reset a service restart causes. Writes to `ExSIEM.log` /
+  `ExSIEM.error` in winston's exact format, so the app's last words and the
+  machine's condition sit in one timeline. Imports nothing from `server/` and
+  needs no build or database — it has to keep recording when the server is what
+  died.
+
+- **`node exsiem-agent-collect.js` — the same bundle for endpoint agents**
+  (`agent/exsiem-agent-collect.js`). `component: "agent"`, so one reader handles
+  both. Spool backlog is the signal that matters: a deep, *old* spool means the
+  agent is alive and collecting but cannot **deliver** — indistinguishable from a
+  dead agent server-side. DNS, TCP and HTTP are probed separately, because
+  "stopped reporting" is nearly always exactly one of them.
+
+  Zero dependencies by necessity (it ships to endpoints alone), including a
+  hand-written ustar writer because `tar` is not reliable on Windows — validated
+  by having the system `tar` read it back.
+
+- **Redaction, in two independent layers**, applied to every string entering
+  either bundle: by variable **name**, and by value **shape** (JWTs, `sk-`/`ghp_`/
+  `AKIA`/`AIza` keys, PEM bodies, `Authorization` headers, `user:pass@host`,
+  high-entropy blobs). Layer 2 exists because layer 1 cannot know about the
+  secret added next week.
+
+  Two real leaks were found by planting markers in every dangerous variable,
+  generating a bundle, and grepping every byte of the extracted archive:
+  `ps auxww` captures full command lines, so `LDAP_BIND_PASSWORD=hunter2 node …`
+  put the password in the process table (no shape rule can catch `hunter2` — the
+  fix applies layer 1's *names* to free text); and the `Authorization` rule
+  masked the word "Bearer" while leaving the token, because a generic header
+  rule ran before the specific one. Rule ordering is now load-bearing and says so.
+
+  The blob threshold is 32 characters, not 40, **set by measurement**:
+  `openssl rand -hex 16` falls under 40, and across 80 MB of this system's real
+  logs there are zero 32-char hex strings. Accepted trade-off, documented in
+  code: an MD5 hash is indistinguishable by shape from a 16-byte key.
+
+- **`agent/package.json`** declaring `"type": "commonjs"`. All 31 agent modules
+  are CommonJS, but the root `package.json` sets `"type": "module"`, so
+  `node exsiem-agent.js` failed with *"require is not defined in ES module scope"*
+  — the agent worked on endpoints and nowhere else. It is now runnable and
+  testable from the repository for the first time. Nothing in the build, tsconfig
+  or tooling references `agent/`.
+
+### Changed
+
+- **Bundles are compressed with `xz -6 -T0`**, chosen by measurement. On a 95 MB
+  tar of four real ExSIEM logs: `gzip -6` 26.8×/0.8 s, **`xz -6 -T0` 123.7×/4.0 s**,
+  `xz -9e -T0` 133.0×/53.7 s. The default is **4.6× smaller than gzip and faster
+  than single-threaded xz**; `-9e` buys 7% for 12× the time, so it is
+  `--compress=max`. Memory decided it as much as speed: `xz -6` needs ~2 MB to
+  *decompress* against `-9e`'s 65 MB, and a bundle the recipient cannot open
+  defeats the purpose. On a real `-a` bundle: **1370.1 MB → 7.7 MB (177.0×) in
+  24.2 s**, down from 32.6 MB under gzip.
+
+### Checked and found correct
+
+- **The file tailer's worker gate.** `if (wid === 0 || wid === 1)` reads like two
+  workers, and the comment above it says the tailer is a singleton because "two
+  workers on the SAME host tailing one file would double-ingest every line". It
+  is correct: `workerId()` returns 0 for standalone/primary and `WORKER_INDEX`
+  for workers, and `cluster.ts` assigns slots `i + 1` — **1-based** — so exactly
+  one process satisfies it in either topology.
+- **The ingest spool.** Already gives each process its own subdirectory
+  explicitly to avoid two processes racing one segment (`server/ingestSpool.ts`).
+- **`installCert`.** Stages, validates, then writes `.tmp` and atomically
+  renames; it is an operator action rather than a boot-time race.
+
+### Tests
+
+- `tests/logger-multiprocess-rotation.test.ts` (13) — spawns **real processes**,
+  because a concurrency bug between processes cannot be shown any other way. It
+  asserts the fixed behaviour first, then demonstrates the unfixed behaviour so
+  the fix is visibly load-bearing, and deliberately asserts only the **size
+  overshoot** there, not the data loss: the loss is a race that did not reproduce
+  on every run, and asserting a race would make the suite flaky. The loss is
+  reported as context. A third section pins that all **five** transports carry
+  the suffix — missing one reintroduces the bug for that stream only, the hardest
+  version to notice.
+- `tests/support-bundle.test.ts` (2,926), `tests/exsiem-issue-report.test.ts` (225),
+  `tests/service-health-recorder.test.ts` (131), `tests/agent-bundle.test.ts` (460).
+- The agent carries a **duplicated** copy of the redaction rules, because it
+  ships to endpoints alone and cannot import the server's. Two copies of a
+  security control is the real liability — the copy that drifts is the one on ten
+  thousand endpoints — so both implementations are run over a shared 46-case
+  corpus and must agree **character for character**. Verified by mutation:
+  deleting one rule from the agent's copy fails the gate and names the exact
+  inputs that diverged.
+- The security gate caught that the new agent suite was not registered in CI —
+  coverage CI does not run is not coverage. Registering it surfaced that the
+  three earlier diagnostics suites were unregistered too. **All five now are.**
+
+Gate **2548/0**; smoke **13,693/0**; `test:health` **3,755**; tsc clean.
+
 ## [2.859.0] - 2026-08-08
 
 Two more items off the 2.821.0 readiness list, exercised live: the Debian agent package installed and registered from a real `.deb`, and a bounded ingest soak held the data plane flat.
