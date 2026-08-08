@@ -14289,6 +14289,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 }
 
+
+// ── 765. FortiOS never emits `timestamp` — every record got ingest time ────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // parseFortiGateJson read `obj.timestamp`. FortiOS JSON syslog does not have
+  // that key: it emits `eventtime` (nanoseconds on 6.2+, seconds on older
+  // builds) plus separate date / time / tz. So EVERY FortiGate record — one of
+  // the most widely deployed firewalls there is — was stamped with ingest time
+  // and moved into the wrong correlation window and retention bucket.
+  ok(/FortiOS JSON syslog NEVER emits a `timestamp` key/.test(raw),
+    "fortigate: the vendor's actual time fields are documented at the parser");
+  ok(/const et = obj\.eventtime \?\? obj\.event_time;/.test(lp),
+    "…and `eventtime` is read");
+  ok(/n > 1e17 \? n \/ 1e6 : n > 1e14 \? n \/ 1e3 : n > 1e11 \? n : n \* 1000/.test(lp),
+    "…with the epoch unit chosen by magnitude, so 6.2+ nanoseconds and older seconds both work");
+  ok(/if \(obj\.date && obj\.time\)/.test(lp) && /\$\{tz\.slice\(0, 3\)\}:\$\{tz\.slice\(3\)\}/.test(lp),
+    "…falling back to the date/time/tz triple, honouring the offset rather than assuming UTC");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

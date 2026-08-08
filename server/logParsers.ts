@@ -40024,7 +40024,31 @@ function parseFortiGateJson(obj: any): NormalizedLog | null {
   const protoName = proto === 6 ? "tcp" : proto === 17 ? "udp" : proto === 1 ? "icmp" : String(proto);
   const lvl: "error" | "warn" | "info" = /deny|block|drop|virus|attack/i.test(String(action) + String(subtype)) ? "warn" : "info";
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    // FortiOS JSON syslog NEVER emits a `timestamp` key. It emits
+    // `eventtime` (epoch, nanoseconds on 6.2+ and seconds on older builds) plus
+    // separate `date` / `time` / `tz` fields. Reading only `timestamp` meant
+    // EVERY FortiGate record — one of the most widely deployed firewalls there
+    // is — was stamped with ingest time, silently moving it into the wrong
+    // correlation window and retention bucket.
+    timestamp: (() => {
+      const et = obj.eventtime ?? obj.event_time;
+      if (et != null && et !== "") {
+        const n = Number(et);
+        if (isFinite(n) && n > 0) {
+          // ns -> ms -> s, by magnitude.
+          const ms = n > 1e17 ? n / 1e6 : n > 1e14 ? n / 1e3 : n > 1e11 ? n : n * 1000;
+          const d = new Date(ms);
+          if (!isNaN(d.getTime())) return d;
+        }
+      }
+      if (obj.date && obj.time) {
+        const tz = String(obj.tz ?? "").trim();
+        const off = /^[+-]\d{4}$/.test(tz) ? `${tz.slice(0, 3)}:${tz.slice(3)}` : "Z";
+        const d = new Date(`${obj.date}T${obj.time}${off}`);
+        if (!isNaN(d.getTime())) return d;
+      }
+      return obj.timestamp ? new Date(obj.timestamp) : new Date();
+    })(),
     source: "fortigate",
     level: lvl,
     category: "network",
