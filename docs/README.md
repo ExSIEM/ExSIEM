@@ -350,7 +350,7 @@ Every guide that ships with ExSIEM, grouped by task. Links are relative to this
 | Document | What it covers |
 |---|---|
 | [API.md](API.md) | Curated REST API reference — conventions (auth, roles, rate limits, tenancy), full API-key scope catalog, and per-domain endpoint documentation with request/response examples |
-| [API_DOCUMENTATION.md](API_DOCUMENTATION.md) | Generated exhaustive index of every endpoint the server serves (1,029 at v2.863.0) — regenerate with `scripts/generate-openapi.ts` |
+| [API_DOCUMENTATION.md](API_DOCUMENTATION.md) | Generated exhaustive index of every endpoint the server serves (1,029 at v2.868.0) — regenerate with `scripts/generate-openapi.ts` |
 | [SOC_API_REFERENCE.md](SOC_API_REFERENCE.md) | Copy-paste curl cookbook for SOC operations (alerts, offenses, response actions, hunting) |
 | [SDK_CODE_EXAMPLES.md](SDK_CODE_EXAMPLES.md) | Copy-paste SDK examples (auth, ingest, search, integrations) in multiple languages |
 | [openapi-spec.yaml](openapi-spec.yaml) | Machine-readable OpenAPI 3 spec for the whole REST surface (import into Postman/Insomnia) |

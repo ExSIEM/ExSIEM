@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.863.0 · 1029 endpoints · generated from the live route table.
+> Version 2.868.0 · 1029 endpoints · generated from the live route table.
 
 Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoints are JSON, rate-limited, audited, and tenant-isolated unless noted.
 

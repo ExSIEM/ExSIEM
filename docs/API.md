@@ -7,7 +7,7 @@ Three API documents ship with ExSIEM — use the right one for the job:
 | Document | Use it for |
 |---|---|
 | **API.md** (this file) | Conventions, auth, and worked examples for every major API domain |
-| [API_DOCUMENTATION.md](API_DOCUMENTATION.md) | Auto-generated exhaustive index of **every** endpoint the server serves (1029 at v2.863.0), grouped by path prefix |
+| [API_DOCUMENTATION.md](API_DOCUMENTATION.md) | Auto-generated exhaustive index of **every** endpoint the server serves (1,029 at v2.868.0), grouped by path prefix |
 | [openapi-spec.yaml](openapi-spec.yaml) | Machine-readable OpenAPI 3.0 spec (import into Postman, Insomnia, code generators) |
 
 The generated pair is produced by `scripts/generate-openapi.ts` from the live route table (`GET /api/meta/routes`, admin), so it cannot drift from the server. If an endpoint is absent here, check there.
