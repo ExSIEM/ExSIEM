@@ -110,6 +110,46 @@ console.log("\n=== storageTieringEngine: remote purge + read wired (no false att
   ok(!/not implemented in tiering engine/.test(eng), "the old 'read not implemented' throw is gone");
 }
 
+console.log("\n=== the purge must DRAIN, not nibble (deletion cannot lose a race to ingest) ===");
+{
+  // The warm→cold export creates objects at up to BATCH_SIZE (5000) rows each in
+  // a loop that runs until the warm window is empty — creation is unbounded. The
+  // purge was a single `.limit(50)` per tenant per HOURLY cycle: ~250k rows/hour,
+  // so any tenant above ~70 EPS accumulated expired objects faster than they
+  // could ever be erased. This is the audited byte-deletion path behind
+  // logRetentionDays and GDPR/PCI erasure, and the retention engine reported the
+  // capped number as the enforcement RESULT, so nothing revealed the shortfall.
+  const eng = read("server/storageTieringEngine.ts");
+  const code = eng.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const purgeFn = code.slice(
+    code.indexOf("export async function purgeObjectReferencesOlderThan"),
+    code.indexOf("async function purgeExpiredObjectPage"),
+  );
+  ok(purgeFn.length > 0, "purgeObjectReferencesOlderThan is still locatable — these assertions must move with a rename, not pass on an empty string");
+  ok(/while \(true\)/.test(purgeFn) || /while \(/.test(purgeFn),
+    "the purge drains in a loop rather than erasing one fixed page per cycle");
+  ok(!/\.limit\(50\)/.test(purgeFn),
+    "…and no hard-coded 50-object ceiling survives: at hourly cadence that is ~250k rows/hour against unbounded object creation");
+  ok(/TIER_PURGE_MAX_OBJECTS/.test(purgeFn) && /TIER_PURGE_MAX_MS/.test(purgeFn),
+    "the drain is still BOUNDED — by an object budget and a wall-clock budget, so one tenant cannot monopolise the cycle");
+  ok(/budgetExhausted/.test(purgeFn) && /tlog\.warn\(/.test(purgeFn) && /remaining/.test(purgeFn),
+    "an exhausted budget is LOGGED with how much is still past retention — a purge that stopped early must never look like a purge that finished");
+  ok(/orderBy\(asc\(logObjectReferences\.maxTimestamp\)\)/.test(purgeFn),
+    "…and it erases OLDEST-first, so if the budget does run out the data that has been past retention longest is the data that went");
+  ok(/\.offset\(stuckOffset\)/.test(purgeFn) && /stuckOffset \+= /.test(purgeFn),
+    "objects whose bytes could not be erased are skipped past, not re-selected forever — they keep their reference by design (never fake destruction), so a plain re-SELECT would spin on the same page and the drain would never progress");
+
+  // Same starvation shape one function up: unbounded creation, 50 moves per hour.
+  const moveFn = code.slice(
+    code.indexOf("async function transitionColdToFrozen("),
+    code.indexOf("async function transitionColdToFrozenPage("),
+  );
+  ok(moveFn.length > 0 && !/\.limit\(50\)/.test(moveFn),
+    "cold→frozen has no hard-coded 50-object ceiling either — the '6mo cold → frozen' lifecycle the engine advertises at startup never completed for a busy tenant");
+  ok(/TIER_MOVE_MAX_OBJECTS/.test(moveFn) && /budgetExhausted/.test(moveFn),
+    "…and it too is a bounded drain whose exhausted budget is logged (a smaller budget than the purge's — this one COPIES bytes between buckets)");
+}
+
 rmSync(dir, { recursive: true, force: true });
 
 console.log(`\n=== storage-tiering-purge: ${passed} passed, ${failed} failed ===`);

@@ -20,6 +20,20 @@ const CRITICAL_INDEXES = [
   // pg_trgm extension — always create the extension (cheap; needed even without trgm indexes)
   `CREATE EXTENSION IF NOT EXISTS pg_trgm`,
 
+  // Query observability. Having this already collecting when an incident starts is
+  // the difference between "which query is slow" being a measurement and being
+  // guesswork.
+  //
+  // Verified behaviour (PG 16), because the intuitive guess is wrong: CREATE
+  // EXTENSION *succeeds* even when the module is NOT in shared_preload_libraries
+  // — it is only SELECTing from the view that then errors with "pg_stat_statements
+  // must be loaded via shared_preload_libraries". So this statement is harmless
+  // either way, and the extension sits ready for the moment an operator runs
+  // scripts/pg-tune.sh (which adds the preload and restarts). Any consumer of the
+  // view must therefore tolerate that error rather than assume presence of the
+  // extension means presence of the data.
+  `CREATE EXTENSION IF NOT EXISTS pg_stat_statements`,
+
   // securityLogs — the most queried table (btree only; GIN trgm in TRGM_INDEXES below)
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_tenant_level_ts ON security_logs (tenant_id, level, timestamp DESC)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_errors_only ON security_logs (tenant_id, timestamp DESC) WHERE level IN ('error', 'warn')`,
@@ -308,6 +322,28 @@ const DROP_HEAVY_INDEXES = [
   `DROP INDEX CONCURRENTLY IF EXISTS idx_alerts_dashboard`,
   `DROP INDEX CONCURRENTLY IF EXISTS idx_log_offense_map_offense`,
   `DROP INDEX CONCURRENTLY IF EXISTS idx_log_offense_map_log`,
+
+  // ── Round: measured against a live 627k-row security_logs (see
+  // `npm run verify:pg-indexes`, which re-derives all of this from pg_index and
+  // fails when a new redundancy appears). security_logs carried 31 indexes —
+  // more index bytes than heap — and it is the 500k-EPS ingest path, so every
+  // redundant index is write amplification on the hottest write in the product.
+  //
+  // (tenant_id, timestamp) is redundant with (tenant_id, timestamp DESC): a
+  // btree is scanned backwards at no cost, so with the leading column pinned by
+  // equality the two are interchangeable. Keep the DESC one created above —
+  // SIEM reads are newest-first. The schema.ts declaration is removed too, or
+  // db:push would just recreate it.
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_tenant_timestamp`,
+  // (source_ip) is a strict PREFIX of (source_ip, category, timestamp), which
+  // the planner uses for a bare `source_ip = ?` lookup just as well.
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_source_ip`,
+  // Orphans: present in deployed databases but declared NOWHERE in the current
+  // code — leftovers from renames (idx_soar_exec_status and
+  // idx_soar_playbooks_tenant are the surviving definitions). They can never be
+  // recreated, so this is a one-way cleanup.
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_soar_executions_status`,
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_soar_playbooks_tenant_enabled`,
 ];
 
 export async function optimizeDatabase(): Promise<{ applied: number; errors: number }> {

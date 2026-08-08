@@ -1,0 +1,346 @@
+# Diagnostics — recording what happened to an ExSIEM system
+
+**Hit a problem? Run this and send the file.**
+
+```bash
+./logs_collect --note="alerts stopped after the upgrade"
+```
+
+```
+✓ Support bundle written
+    /var/log/exsiem/exsiem-support-104af3d4-2026-08-08T00-14-52Z.tar.gz  (1.5MB)
+
+  ExSIEM 2.840.0 · 29 logs · 46 diagnostics · full inventory
+  Redacted by name and by shape. Safe to upload.
+```
+
+That one file carries everything needed to diagnose any part of the platform:
+the version and build, every dependency, the full configuration shape, the
+PostgreSQL inventory, every log on the box, and the state of every service. It
+is redacted, so it can travel from a client to their MSSP to whoever maintains
+the platform without leaking credentials.
+
+The other two commands:
+
+```bash
+npm run issue:report     # just the summary → one .md, no logs attached
+npm run health:watch     # record state changes as they happen, over time
+```
+
+---
+
+## Why this exists
+
+During a long hardening session on a development container, all of the following
+happened and **none of it was written down anywhere**:
+
+- PostgreSQL died unprompted at least three separate times
+- the container itself restarted mid-run
+- the host silently went from 8 CPUs to 4
+- `/var/log/exsiem` grew to 1.4 GB, with a single 481 MB file and seven
+  zero-byte `.gz` archives — rotation "succeeding" while discarding history
+
+Every one of those changes how the system behaves. Every one was invisible after
+the fact. Test output said `13 passed, 1 failed` and there was no way to answer
+the only question that mattered: *was the database even alive when that ran?*
+
+These tools answer that question.
+
+---
+
+## `npm run issue:report` — what is wrong
+
+Produces a single Markdown file describing the state of the system.
+
+```bash
+npm run issue:report
+npm run issue:report -- --note="alerts stopped appearing after the upgrade"
+npm run issue:report -- --hours=24        # widen the log window (default 6)
+npm run issue:report -- --out=./issue.md  # somewhere other than /var/log
+```
+
+```
+✓ Issue report written
+    /var/log/exsiem/exsiem-issue-2026-08-07T23-40-11Z.md  (47KB)
+```
+
+The report contains, in this order:
+
+| Section | What it answers |
+| --- | --- |
+| Summary | What is broken right now, most severe first |
+| Service state | postgres, redis, clickhouse, the app, the host, the log dir |
+| Build and platform | Version, git commit, whether the tree is dirty, node, OS |
+| Errors | Every error in the window, **duplicates collapsed with counts** |
+| Service health record | Restarts, CPU changes, resource pressure over time |
+| PostgreSQL server log | The `FATAL`/`PANIC`/OOM lines from postgres's own log |
+| Log inventory | Every log file and its size |
+| Configuration | What is set — secret values withheld, everything else shown |
+| Raw snapshot | The complete probe output the report was built from |
+
+Duplicate collapsing matters more than it sounds: a crash loop writes the same
+stack thousands of times, and the one line that differs is the one you need.
+Messages that differ only by an id or a count are grouped, counted, and shown
+once with first/last-seen timestamps.
+
+---
+
+## `./logs_collect` — the support bundle
+
+```bash
+./logs_collect                            # everything, last 24h
+./logs_collect --note="what went wrong"   # describe the problem
+./logs_collect --hours=2                  # narrow the window (default 24)
+./logs_collect --max-file-mb=100          # keep more of each log file
+./logs_collect --no-commands              # logs only, skip diagnostics
+./logs_collect --raw                      # NO redaction, local use only
+./logs_collect --help                     # all options
+```
+
+Also available as `npm run logs:collect --`. The `./logs_collect` script needs no
+npm, which matters — the times you need a bundle are the times the rest of the
+installation is not working.
+
+### What's inside
+
+```
+00-README.txt          what this bundle is and how to read it
+00-BUNDLE.json         machine-readable, schema-versioned: full inventory + index
+00-ISSUE-REPORT.md     what is wrong right now, most severe first
+00-MANIFEST.txt        every file: original size, bytes kept, lines dropped, why
+inventory/             version, git build, node, every dependency, deployment mode
+database/              PostgreSQL: settings, activity, locks, sizes, migrations
+diagnostics/           46 read-only commands across 7 groups
+logs/                  every log found under /var/log, grouped by service
+```
+
+| Section | Answers |
+| --- | --- |
+| `inventory/platform.json` | What version is this, built from what commit, with which dependencies actually installed, running in which mode |
+| `database/` | Settings, connection pressure, blocking chains, table sizes, bloat, unused indexes, sequential scans on big tables, applied migrations, audit-chain state |
+| `diagnostics/system/` | OS, kernel, CPU, memory, disk **and inodes**, mounts, PSI pressure, ulimits, sysctls, dmesg, cgroup limits (v1 and v2), whether this is bare metal, a VM, a container or Kubernetes |
+| `diagnostics/runtime/` | Process tree, node processes with arguments, open file descriptors per process, listening ports, socket states, DNS, firewall |
+| `diagnostics/services/` | systemd units and failures, timers, boot history, core dumps, Docker/Podman/Kubernetes state and events, cron, logrotate config **and state** |
+| `diagnostics/journal/` | journald: all errors, ExSIEM's units, dependency units, kernel warnings — each explicitly bounded |
+| `diagnostics/postgres`, `redis`, `nginx` | Versions, effective configs, Redis INFO and SLOWLOG, the effective nginx config |
+
+### Exhaustive by discovery
+
+`/var/log` is **walked recursively**, not enumerated from a list. The log you
+need is always the one that wasn't on the list — a vendor agent, a sidecar,
+something installed last month. Files are grouped by their directory, so a
+service nobody anticipated still lands in `logs/<its-name>/`.
+
+Compressed archives, rotated `.1` files, binaries (`wtmp`, `btmp`) and symlinks
+are skipped — symlinks matter because `ExSIEM.log` is itself one, and following
+it would double-count the file it points at.
+
+Logs outside `/var/log` are picked up too: the `./logs` fallback directory (used
+whenever `/var/log` wasn't writable — easy to forget and often where the answer
+is), Node crash reports, npm debug logs, and any `EXSIEM_*_DIR`/`_PATH` location.
+Variables whose names contain `KEY`, `SECRET` or `CERT` are never read.
+
+### Bounded on purpose
+
+A 1.4 GB log directory becomes a ~1.5 MB archive. Each file is capped at its
+last 25 MB, each command at 15 s and 512 KB, and the archive at 200 MB —
+newest-first, so if the cap is reached the most recent evidence survives.
+
+**Nothing is dropped silently.** `00-MANIFEST.txt` records every truncation,
+skip, unreadable file and failed command, with the original size:
+
+```
+file                                            original      kept  lines  dropped(old)  note
+logs/exsiem/ExSIEM-2026-08-07.log                 38.6MB     3.0MB   9421          8891  only the last 3MB read
+logs/postgresql/postgresql-16-main.log             442KB     201KB    891           140  discovered under /var/log
+```
+
+### Every command is read-only
+
+The bundle runs 46 shell commands on a system that is already having a bad day.
+Every one of them is read-only and self-terminating, and that is asserted
+mechanically in `tests/support-bundle.test.ts` against the registry — a
+destructive command fails the test suite rather than shipping. The same gate
+covers the 16 SQL queries: each must be a `SELECT`, and none may contain
+`INSERT`/`UPDATE`/`DELETE`/`DROP`/`ALTER`/`CREATE`.
+
+Row counts use `pg_class.reltuples` estimates, never `count(*)` — a count over
+`security_events` on a real deployment can run for minutes and would time out
+the bundle on exactly the busiest systems, which are the ones most likely to
+need one.
+
+### The bundle format
+
+`00-BUNDLE.json` carries `schemaVersion` and a `component` field
+(`"platform"` here). Bundles outlive the code that produced them, so a reader
+written next year can still tell what it is looking at — and endpoint agents can
+emit the same format to be read by the same tooling.
+
+Each bundle also carries a `deploymentId`: a stable 12-character hash that lets
+multiple bundles from the same installation be correlated, without the hostname
+itself travelling. The hostname is only ever included as a hash.
+
+---
+
+## `npm run health:watch` — the history
+
+The other two commands describe the system *now*. This one records how it got
+there, which is the only way to catch something intermittent.
+
+```bash
+npm run health:watch                  # sample every 10s until interrupted
+npm run health:watch -- --interval=30 --duration=3600
+npm run health:once                   # one sample, human summary, exit
+npm run health:report                 # read the record back
+```
+
+It writes **transitions, not samples**. A recorder that logs "postgres is up"
+every ten seconds produces a file nobody reads, so it stays silent while things
+are steady and writes when something changes:
+
+| Event | Level | Means |
+| --- | --- | --- |
+| `postgres_restarted` | error | `postmaster_start_time` moved — a different database process |
+| `postgres_down` / `_recovered` | error / info | Reachability flipped |
+| `postgres_not_queryable` | error | Accepts connections, will not answer a query |
+| `postgres_connections_high` | warn | Crossed 80% of `max_connections` |
+| `postgres_deadlock` | error | `pg_stat_database.deadlocks` rose |
+| `postgres_log_fatal` | error | A `FATAL`/`PANIC`/OOM line in postgres's own log |
+| `redis_restarted` / `redis_evictions` | error / warn | Uptime went backwards; keys being evicted |
+| `exsiem_workers_lost` | warn / error | Cluster workers disappeared |
+| `exsiem_not_serving` | error | Listening, but `/api/health` is not OK |
+| `host_restarted` | error | Boot id changed, or uptime went backwards |
+| `cpu_count_changed` | warn | The box was resized — timing results are no longer comparable |
+| `oom_kill` | error | The kernel killed a process for memory |
+| `memory_low` / `disk_low` / `load_high` | warn | Resource pressure |
+| `log_file_large` / `log_archive_empty` | warn | Rotation is failing or losing history |
+
+Warnings are **edge-triggered**: crossing a threshold fires once, not on every
+sample it stays above. Coming back down is recorded as a recovery, and
+re-crossing fires again — so a flapping service does not report its first
+incident and then go silent.
+
+Counter deltas are computed defensively: a service restart zeroes its counters,
+and that must not read as a huge negative delta or, worse, as a fake spike.
+
+### Running it continuously
+
+```bash
+# systemd
+[Unit]
+Description=ExSIEM service health recorder
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/node /opt/exsiem/tools/service-health-recorder.mjs --interval=15
+EnvironmentFile=/etc/exsiem/exsiem.env
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+It imports nothing from `server/`, needs no build step and no database
+connection to start — deliberately, because it has to keep recording when the
+server is the thing that died.
+
+---
+
+## Where everything is written
+
+All under `/var/log`, falling back to `./logs` if `/var/log/exsiem` is not
+writable — matching `server/logger.ts` exactly, so the recorder never writes
+somewhere the application does not.
+
+| Path | Contents |
+| --- | --- |
+| `/var/log/exsiem/ExSIEM.log` | Application logs **and** every health event |
+| `/var/log/exsiem/ExSIEM.error` | Error-level only, from both |
+| `/var/log/exsiem/ExSIEM-health.jsonl` | Every raw health snapshot (self-rotating) |
+| `/var/log/exsiem/exsiem-issue-*.md` | Generated issue reports |
+| `/var/log/exsiem/exsiem-support-*.tar.gz` | Generated support bundles |
+
+Health events share `ExSIEM.log` on purpose: when the app dies you want its last
+words and the machine's condition interleaved in one file, ordered by time, not
+in two files you have to merge by hand at 3am. They are written in winston's
+exact format (`{"timestamp":"YYYY-MM-DD HH:mm:ss.SSS","level":…}`), tagged
+`"recorder":"service-health-recorder"` and namespaced `"service":"health:postgres"`
+so they can be filtered in or out and can never collide with an application
+service name.
+
+---
+
+## Redaction — these files are built to leave the machine
+
+The report and the bundle are meant to be uploaded. This codebase reads ~380
+environment variables and dozens carry secrets, so redaction is not a filter
+applied at the end — it runs on every string that enters either document,
+through **two independent layers**:
+
+1. **By name.** A variable whose name matches `SECRET|PASSWORD|TOKEN|API_KEY|
+   PRIVATE_KEY|CREDENTIAL|_CERT|SALT|SESSION|LICENSE|…` never has its value
+   read. The report shows `FIELD_ENCRYPTION_KEY — set (64 chars)`; the length is
+   diagnostic and the value never leaves.
+
+2. **By shape.** Every surviving string is still scanned for things that *look*
+   like credentials: `user:pass@host` in URLs, `Authorization:` headers, Bearer
+   and Basic tokens, JWTs, `sk-…`, `ghp_…`, `github_pat_…`, `AKIA…`, `xox…-`,
+   `AIza…`, `SG.…`, PEM private key bodies, and bare 32+ character hex or
+   base64 blobs.
+
+   Layer 1's knowledge is also applied to free text: any `NAME=value` where the
+   name is secret-bearing is masked, as are `--password=`/`--token` style
+   arguments. This was **found by a real leak**, not anticipated — generating a
+   bundle with planted secrets and grepping every byte of it showed that
+   `ps auxww` captures full command lines, so a process started as
+   `LDAP_BIND_PASSWORD=hunter2 node dist/index.js` put the password in the
+   process table and from there into the bundle. No shape rule can catch that:
+   `hunter2` doesn't look like anything.
+
+Layer 2 exists because layer 1 cannot know about the secret someone adds next
+week. Neither is trusted alone.
+
+Diagnostic value is kept wherever it is safe to keep it. A database URL is
+reported as `postgresql://exsiem:***@127.0.0.1:5432/exsiem`, because the host,
+port, user and database name are exactly what you need to see and the password
+is the only part that must not travel. Git SHAs, UUIDs, tenant ids, IPs, ports,
+file paths, versions and stack frames are deliberately left intact — redaction
+that hides everything is as useless as redaction that hides nothing.
+
+`--raw` disables redaction for local-only use. The manifest records loudly that
+it was disabled, and such an archive should not be uploaded.
+
+---
+
+## Tests
+
+```bash
+npm run test:health
+```
+
+1,970 assertions across three suites:
+
+- `tests/service-health-recorder.test.ts` — **131**. One scenario per real
+  incident (postgres restart, container restart, CPU change, worker loss,
+  log-dir failure), plus edge-triggering, counter resets across a restart, and
+  50 healthy samples that must produce **zero** events.
+- `tests/exsiem-issue-report.test.ts` — **218**. Every real secret-bearing
+  variable in the codebase is planted with a marker, a full report is generated,
+  and the marker must not appear anywhere in it. Also asserts the *other*
+  direction: SHAs, UUIDs, tenant ids, IPs, paths and operational config like
+  `NODE_ENV=production` must survive.
+- `tests/support-bundle.test.ts` — **1,621**. Every command in the registry is
+  checked against 20 destructive patterns; every SQL query must be a `SELECT`
+  and must not contain a mutating keyword. Plus log discovery (finds a service
+  nobody listed, skips binaries/archives/symlinks, honours depth and file caps),
+  command bounding (a hang is killed, oversized output is capped **and
+  declared**, a non-zero exit keeps its output), and inventory shape.
+
+The redaction gates are mutation-tested. Disabling the shape layer fails 28
+assertions, disabling the name layer fails 63, and dropping key-masking in
+`redactDeep` fails 4.
+
+Beyond the unit tests, the end-to-end check that actually found the process-table
+leak: plant a marker in every dangerous variable, generate a real bundle, and
+grep every byte of the extracted archive for it.

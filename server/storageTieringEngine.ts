@@ -32,7 +32,7 @@ import {
   logStorageBuckets, logObjectReferences,
   type SecurityLog,
 } from "@shared/schema";
-import { eq, and, sql, lte, gte, lt, inArray } from "drizzle-orm";
+import { eq, and, sql, lte, gte, lt, inArray, asc } from "drizzle-orm";
 // Shared "which policy governs this tenant" precedence — the tiering engine and
 // the retention engine must agree on the row, or one can archive/purge under a
 // policy the other (and the UI) never saw. See retentionPolicyResolution.ts.
@@ -544,16 +544,71 @@ async function transitionColdToFrozen(tenantId: string, config: TierConfig): Pro
 
   const cutoff = new Date(Date.now() - config.coldRetentionDays * 24 * 60 * 60 * 1000);
 
-  // Find cold object references past the cold retention window
-  const coldObjects = await db.select().from(logObjectReferences)
-    .where(and(
-      eq(logObjectReferences.tenantId, tenantId),
-      eq(logObjectReferences.storageTier, "cold"),
-      lt(logObjectReferences.minTimestamp, cutoff),
-    ))
-    .limit(50);
+  const coldWhere = and(
+    eq(logObjectReferences.tenantId, tenantId),
+    eq(logObjectReferences.storageTier, "cold"),
+    lt(logObjectReferences.minTimestamp, cutoff),
+  );
+
+  // Same starvation shape as the purge below, and the same bounded drain. The
+  // warm→cold export creates objects in an unbounded loop; moving only 50 per
+  // hourly cycle meant a busy tenant's cold tier grew faster than it drained, so
+  // data sat in the expensive tier indefinitely and the "cold 6mo → frozen"
+  // lifecycle the engine advertises at startup never actually completed. This
+  // transition COPIES bytes between buckets, so its budget is deliberately
+  // smaller than the purge's.
+  const MOVE_PAGE = Math.max(1, Number(process.env.TIER_MOVE_PAGE_SIZE || 50));
+  const MOVE_MAX_OBJECTS = Math.max(MOVE_PAGE, Number(process.env.TIER_MOVE_MAX_OBJECTS || 1000));
+  const MOVE_MAX_MS = Math.max(1000, Number(process.env.TIER_MOVE_MAX_MS || 5 * 60_000));
+  const moveDeadline = Date.now() + MOVE_MAX_MS;
 
   let totalMoved = 0;
+  let examined = 0;
+  // Objects whose copy failed keep storageTier='cold' and match the predicate
+  // again next round; skip past them so one unreadable object cannot block the
+  // whole tenant's transition forever.
+  let stuckOffset = 0;
+  let budgetExhausted = false;
+
+  while (true) {
+    if (examined >= MOVE_MAX_OBJECTS || Date.now() >= moveDeadline) { budgetExhausted = true; break; }
+
+    const page = await db.select().from(logObjectReferences)
+      .where(coldWhere)
+      .orderBy(asc(logObjectReferences.minTimestamp))
+      .limit(MOVE_PAGE)
+      .offset(stuckOffset);
+
+    if (page.length === 0) break;
+
+    const moved = await transitionColdToFrozenPage(page, tenantId, (rows) => { totalMoved += rows; });
+    examined += page.length;
+    stuckOffset += page.length - moved;
+
+    if (page.length < MOVE_PAGE) break;
+  }
+
+  if (budgetExhausted) {
+    tlog.warn(
+      `Cold→Frozen for tenant ${tenantId} hit its budget after ${examined} objects (${totalMoved} rows moved) — ` +
+      `more cold objects remain past the cold window and will be retried next cycle. ` +
+      `If this repeats every cycle, raise TIER_MOVE_MAX_OBJECTS / TIER_MOVE_MAX_MS.`,
+    );
+  }
+
+  return totalMoved;
+}
+
+/**
+ * Move one page of cold objects to the frozen tier, returning how many OBJECTS
+ * were successfully transitioned (row counts go through `addRows`). Split out of
+ * transitionColdToFrozen when that became a bounded drain; the per-object logic
+ * below is unchanged.
+ */
+async function transitionColdToFrozenPage(
+  coldObjects: any[], tenantId: string, addRows: (rows: number) => void,
+): Promise<number> {
+  let objectsMoved = 0;
 
   for (const obj of coldObjects) {
     try {
@@ -625,13 +680,14 @@ async function transitionColdToFrozen(tenantId: string, config: TierConfig): Pro
         }
       }
 
-      totalMoved += obj.rowCount || 0;
+      addRows(obj.rowCount || 0);
+      objectsMoved++;
     } catch (err: any) {
       tlog.error(`Cold→Frozen error for ${obj.objectKey}: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   }
 
-  return totalMoved;
+  return objectsMoved;
 }
 
 // ── Frozen Data Deletion (beyond frozen retention) ───────────────────────────
@@ -655,23 +711,101 @@ export async function purgeObjectReferencesOlderThan(
 ): Promise<number> {
   if (tiers.length === 0) return 0;
 
-  const expiredObjects = await db.select().from(logObjectReferences)
-    .where(and(
-      eq(logObjectReferences.tenantId, tenantId),
-      tiers.length === 1
-        ? eq(logObjectReferences.storageTier, tiers[0])
-        : inArray(logObjectReferences.storageTier, tiers),
-      // Gate the DESTRUCTIVE purge on the NEWEST row (maxTimestamp), not the
-      // oldest. Each object bundles a batch spanning [minTimestamp, maxTimestamp];
-      // deleting it when only its oldest row aged out (minTimestamp < cutoff)
-      // hard-deletes every newer row in the same object that is still inside the
-      // retention window — silent data loss. An object may only be purged once
-      // all of its rows are past retention, i.e. maxTimestamp < cutoff.
-      lt(logObjectReferences.maxTimestamp, cutoff),
-    ))
-    .limit(50);
+  const expiredWhere = and(
+    eq(logObjectReferences.tenantId, tenantId),
+    tiers.length === 1
+      ? eq(logObjectReferences.storageTier, tiers[0])
+      : inArray(logObjectReferences.storageTier, tiers),
+    // Gate the DESTRUCTIVE purge on the NEWEST row (maxTimestamp), not the
+    // oldest. Each object bundles a batch spanning [minTimestamp, maxTimestamp];
+    // deleting it when only its oldest row aged out (minTimestamp < cutoff)
+    // hard-deletes every newer row in the same object that is still inside the
+    // retention window — silent data loss. An object may only be purged once
+    // all of its rows are past retention, i.e. maxTimestamp < cutoff.
+    lt(logObjectReferences.maxTimestamp, cutoff),
+  );
 
-  let totalPurged = 0;
+  // Drain, don't nibble.
+  //
+  // This used to be a single `.limit(50)` — 50 objects per tenant per HOURLY
+  // cycle. Objects are created by the warm→cold export at up to BATCH_SIZE
+  // (5000) rows each, in a loop that runs until the warm window is empty, so
+  // CREATION is unbounded while DELETION was capped at ~250k rows/hour. Any
+  // tenant sustaining more than ~70 EPS therefore accumulated expired objects
+  // faster than they could ever be erased, and the backlog grew without bound.
+  //
+  // That is not a throughput inconvenience. This is the audited byte-deletion
+  // path behind `logRetentionDays` enforcement and GDPR/PCI erasure: data the
+  // operator was told is gone stayed on disk indefinitely, and the retention
+  // engine reported the capped number as the enforcement result, so nothing
+  // anywhere revealed the shortfall.
+  //
+  // The work stays bounded — by a time budget and an object budget, not by a
+  // number so small it guarantees failure — and an exhausted budget is LOGGED
+  // with what remains, because a purge that stopped early must never look like
+  // a purge that finished.
+  const PURGE_PAGE = Math.max(1, Number(process.env.TIER_PURGE_PAGE_SIZE || 50));
+  const PURGE_MAX_OBJECTS = Math.max(PURGE_PAGE, Number(process.env.TIER_PURGE_MAX_OBJECTS || 5000));
+  const PURGE_MAX_MS = Math.max(1000, Number(process.env.TIER_PURGE_MAX_MS || 5 * 60_000));
+  const deadline = Date.now() + PURGE_MAX_MS;
+
+  let totalPurged = 0;   // rows erased (the returned value — unchanged contract)
+  let examined = 0;      // objects looked at, for the budget
+  // Objects whose BYTES could not be erased keep their reference on purpose (never
+  // fake destruction). They match the same predicate every round, so a plain
+  // re-SELECT would hand back the identical stuck page forever and the loop would
+  // spin without progress. Skipping past them with an offset — successful purges
+  // DELETE their row, so they do not shift the window — keeps the drain moving and
+  // leaves the stuck ones for the next cycle to retry.
+  let stuckOffset = 0;
+  let budgetExhausted = false;
+
+  while (true) {
+    if (examined >= PURGE_MAX_OBJECTS || Date.now() >= deadline) { budgetExhausted = true; break; }
+
+    const expiredObjects = await db.select().from(logObjectReferences)
+      .where(expiredWhere)
+      // Oldest first: if the budget does run out, the data that has been past
+      // retention the longest is the data that got erased.
+      .orderBy(asc(logObjectReferences.maxTimestamp))
+      .limit(PURGE_PAGE)
+      .offset(stuckOffset);
+
+    if (expiredObjects.length === 0) break;
+
+    const deleted = await purgeExpiredObjectPage(expiredObjects, (rows) => { totalPurged += rows; });
+    examined += expiredObjects.length;
+    stuckOffset += expiredObjects.length - deleted;
+
+    if (expiredObjects.length < PURGE_PAGE) break; // last page
+  }
+
+  if (budgetExhausted) {
+    const [{ remaining } = { remaining: 0 }] = await db
+      .select({ remaining: sql<number>`count(*)::int` })
+      .from(logObjectReferences).where(expiredWhere) as any;
+    tlog.warn(
+      `Retention purge for tenant ${tenantId} (${tiers.join("/")}) hit its budget after ${examined} objects ` +
+      `(${totalPurged} rows erased) — ${remaining} expired object(s) still past retention and will be retried next cycle. ` +
+      `If this repeats every cycle the purge is not keeping up with ingest: raise TIER_PURGE_MAX_OBJECTS / TIER_PURGE_MAX_MS.`,
+    );
+  }
+
+  return totalPurged;
+}
+
+/**
+ * Erase one page of expired objects (bytes first, then the reference) and report
+ * how many REFERENCES were deleted. Row counts are accumulated through `addRows`
+ * so the caller's returned total keeps its original meaning.
+ *
+ * Split out of purgeObjectReferencesOlderThan when that became a drain loop; the
+ * per-object logic below is unchanged.
+ */
+async function purgeExpiredObjectPage(
+  expiredObjects: any[], addRows: (rows: number) => void,
+): Promise<number> {
+  let refsDeleted = 0;
 
   for (const obj of expiredObjects) {
     try {
@@ -738,13 +872,14 @@ export async function purgeObjectReferencesOlderThan(
       if (!bytesGone) continue;
 
       await db.delete(logObjectReferences).where(eq(logObjectReferences.id, obj.id));
-      totalPurged += obj.rowCount || 0;
+      addRows(obj.rowCount || 0);
+      refsDeleted++;
     } catch (err: any) {
       tlog.error(`Purge error for ${obj.objectKey}: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   }
 
-  return totalPurged;
+  return refsDeleted;
 }
 
 // ── Helper: Get configured buckets ───────────────────────────────────────────

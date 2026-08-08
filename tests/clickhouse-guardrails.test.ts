@@ -217,6 +217,113 @@ const liveSuite = join(here, "clickhouse-live.test.ts");
 ok(!existsSync(liveSuite) || !/EXPLAIN/.test(readFileSync(liveSuite, "utf8")),
   "…and that remains true: if an EXPLAIN assertion is ever added, this pairing must be revisited rather than left asserting the opposite");
 
+// ── The raw-log horizon must cover what tenants were promised ───────────────
+// ClickHouse's table TTL is ONE global expression. After the warm window
+// ClickHouse holds the ONLY copy of the raw log line — batchLogWriter nulls
+// Postgres's rawPayload once the ClickHouse insert succeeds, and the cold export
+// never carried it. So a tenant with logRetentionDays=730, or one under legal
+// hold, had its raw evidence deleted at the global 90 days while the console and
+// the retention log said otherwise.
+const retention = readFileSync(join(here, "..", "server", "retentionEngine.ts"), "utf8");
+
+ok(/export async function reconcileClickHouseHorizon/.test(retention),
+  "there is a reconcile that raises the ClickHouse horizon to cover the longest tenant retention — the table TTL is the safety net under per-tenant deletion, and a net must be at least as long as what it catches");
+ok(/setRawRetentionDays/.test(src) && /want <= _chEffectiveTtlDays\) return false/.test(src),
+  "…and the horizon is RAISE-ONLY: silently shortening the net is how evidence disappears, so lowering stays an explicit operator act via CH_RAW_TTL_DAYS");
+ok(/_chEffectiveTtlDays/.test(src) && !/INTERVAL \$\{CH_RAW_TTL_DAYS\} DAY/.test(src),
+  "…and the TTL clause reads the EFFECTIVE horizon, not the raw env constant — otherwise the reconcile would update a number the DDL never consults");
+ok(/retention_hold_exceeds_raw_horizon/.test(retention),
+  "a legal hold that outruns the horizon raises a critical audit event: a hold has no end date, so it cannot be satisfied by a day count and an operator must act");
+ok(/holds\.length/.test(retention) && /rlog\.error/.test(retention),
+  "…and is logged at error, because silently deleting evidence under a preservation order is the one outcome worth being loud about");
+
+// The old wording promised something this engine does not control.
+const retentionCode = retention.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+ok(!/data retained regardless of window/.test(retentionCode),
+  "the legal-hold log line no longer claims 'data retained regardless of window' — this engine's purge is skipped, but ClickHouse's global TTL is not, and it holds the only copy");
+ok(/SKIPPED by this engine/.test(retention),
+  "…it now scopes the claim to what it actually controls");
+
+// It must run even for tenants the purge loop skips — those are precisely the
+// ones at risk.
+ok(/reconcileClickHouseHorizon\(\)[\s\S]{0,200}runRetentionEnforcement\(\)/.test(retention),
+  "the reconcile runs on the retention cadence and BEFORE the purge loop, which returns early for auto-delete-off and held tenants — the exact population whose evidence the global TTL would destroy");
+
+// ── The count fan-out must partition at PG's ACTUAL data boundary ───────────
+// The fan-out adds ClickHouse's count for the old part of the range to
+// Postgres's count for the WHOLE range. Those two are disjoint only if the
+// ClickHouse window stops exactly where Postgres's data starts. Cutting at
+// `now - warmRetentionDays` assumes the warm->cold transition job is caught up;
+// whenever it is behind, disabled, or rolling back on a dead bucket, Postgres
+// still physically holds older rows and ClickHouse holds them too — so they were
+// counted TWICE, and stripIfComplete then removed the coverage warning and
+// presented the inflated number as authoritative. Wrong counts that look exact
+// are the failure mode this whole file exists to prevent.
+const exqlSrc = readFileSync(join(here, "..", "server", "exqlEngine.ts"), "utf8");
+const fanoutAt = exqlSrc.indexOf("async function fanoutCountAggregation");
+const fanoutEnd = fanoutAt >= 0 ? exqlSrc.indexOf("\n}\n", fanoutAt) : -1;
+const fanoutRaw = fanoutAt >= 0 && fanoutEnd > fanoutAt ? exqlSrc.slice(fanoutAt, fanoutEnd) : "";
+// Comment-insensitive: the assertions are about control flow, not prose. The
+// explanatory comment quotes the wording it replaced, so matching raw text here
+// would assert the opposite of what it means.
+const fanoutCode = fanoutRaw.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+
+ok(fanoutCode.length > 0, "fanoutCountAggregation is still locatable — if it is renamed these assertions must move with it, not silently pass on an empty string");
+ok(/min\(\$\{securityLogs\.timestamp\}\)/.test(fanoutCode),
+  "the partition asks Postgres where its data ACTUALLY starts (one indexed MIN) instead of assuming the transition job kept up with the configured policy");
+ok(/pgOldest[\s\S]{0,40}?getTime\(\) < chUntil\.getTime\(\)/.test(fanoutCode) &&
+   (fanoutCode.match(/chUntil = pgOldest/g) || []).length === 1,
+  "…and the probe only ever moves the ClickHouse cut EARLIER: if Postgres holds more than its policy says, ClickHouse must stop sooner; it must never be able to extend the window and re-open the overlap");
+// Bound the catch to its own closing brace — a fixed-length slice runs on into
+// the next statement and would read ITS stripIfComplete as the catch's.
+// Anchor to the catch that guards the PROBE. Taking the first `} catch` in the
+// function finds the outer one, whose `return result` satisfies this assertion
+// whether or not a probe exists at all — it passed on the unfixed code.
+const probeAt = fanoutCode.indexOf("securityLogs.timestamp");
+const catchAt = probeAt >= 0 ? fanoutCode.indexOf("} catch", probeAt) : -1;
+let catchBlock = "";
+if (catchAt >= 0) {
+  const open = fanoutCode.indexOf("{", fanoutCode.indexOf("catch", catchAt));
+  let depth = 0;
+  for (let i = open; i < fanoutCode.length; i++) {
+    if (fanoutCode[i] === "{") depth++;
+    else if (fanoutCode[i] === "}" && --depth === 0) { catchBlock = fanoutCode.slice(open, i + 1); break; }
+  }
+}
+ok(catchBlock.length > 0 && /return result;/.test(catchBlock) && !/stripIfComplete/.test(catchBlock),
+  "a FAILED probe returns the partial result with its coverage warning intact — falling back to the configured boundary and stripping the warning would restore exactly the silent double count, only now on the path where we know least");
+ok(/let chUntil[\s\S]{0,1500}?securityLogs\.timestamp[\s\S]{0,800}?clickhouse\.count/.test(fanoutCode),
+  "…and the probe runs BEFORE the ClickHouse count, not after it — an adjustment made after the query has already been issued adjusts nothing");
+
+// ── dest_ip must be queryable, not merely stored ───────────────────────────
+// The column existed from the first CREATE TABLE and every insert populated it,
+// but nothing could FILTER on it: neither CHQueryOptions nor CHCountOptions had
+// the field. `dst:X` therefore refused the count fan-out outright, and the row
+// fan-out asked ClickHouse for an UNFILTERED newest-N page and dropped the
+// non-matches in memory — so a dest-side hit older than that page silently did
+// not exist. "Who talked to this C2 address?" is not an exotic query.
+ok(/destIp\?: string;/.test(src) && (src.match(/destIp\?: string;/g) || []).length >= 2,
+  "both CHQueryOptions and CHCountOptions accept a destIp — a column you cannot put in a WHERE clause is storage, not a queryable field");
+ok(/conditions\.push\("dest_ip = \{destIp:String\}"\)/.test(src),
+  "…and both the row query and the count builder emit a bound-parameter dest_ip equality");
+ok((src.match(/dest_ip = \{destIp:String\}/g) || []).length === 2,
+  "…in BOTH places: queryLogs and buildCountWhere (countTotal + countBy share the latter), so the row path and the count path agree on what was filtered");
+ok(/INDEX idx_dest_ip dest_ip TYPE bloom_filter/.test(src),
+  "dest_ip gets the same bloom_filter skip index source_ip has — the sort key is (tenant_id, timestamp, source), so an equality on dest_ip prunes nothing without one");
+ok(/ADD INDEX IF NOT EXISTS idx_dest_ip/.test(src),
+  "…and it is reconciled onto ALREADY-existing tables: CREATE TABLE IF NOT EXISTS is a no-op there, so every pre-existing deployment would otherwise keep full-scanning");
+const initSql = join(here, "..", "clickhouse", "001_init.sql");
+ok(!existsSync(initSql) || /INDEX idx_dest_ip/.test(readFileSync(initSql, "utf8")),
+  "…and the bootstrap SQL declares it too, so a table created by 001_init.sql is not missing an index the code assumes");
+
+// The trap this opened, and the guard that closes it.
+ok(/_srcEq && _dstEq && String\(_srcEq\.value\) === String\(_dstEq\.value\)\) return \{ ok: false \}/.test(exqlSrc),
+  "the ip:X pair — an equal-valued sourceIp+destinationIp meaning source OR destination — still REFUSES the count fan-out: every pushed filter is ANDed, so pushing both halves would count only self-to-self traffic, and stripIfComplete would then present that undercount as exact");
+ok((exqlSrc.match(/_ipEitherPair \? undefined : parsed\.filters\.find\(f => f\.field === "destinationIp"/g) || []).length === 3,
+  "…and all three row-path push-down sites (ClickHouse, cold gap-fill, cold main) suppress dest_ip under that same pair, exactly as they already did for source_ip");
+ok(/destination_ip: gDestIp as string \| undefined/.test(exqlSrc) && /destination_ip: destIpFilter as string \| undefined/.test(exqlSrc),
+  "the cold tier gets the push-down too — its Parquet reader has accepted a destination_ip filter all along (ColdQuery.filters); the ExQL call sites simply never passed one");
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) { console.log("FAILURES:\n - " + fails.join("\n - ")); process.exit(1); }
 console.log("ALL PASS");

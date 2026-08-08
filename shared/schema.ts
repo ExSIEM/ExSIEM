@@ -746,12 +746,19 @@ export const securityLogs = pgTable("security_logs", {
   
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (table) => [
-  index("idx_security_logs_tenant_timestamp").on(table.tenantId, table.timestamp),
+  // (tenant_id, timestamp) is NOT declared here: dbOptimize creates
+  // idx_security_logs_tenant_ts as (tenant_id, timestamp DESC), and a btree is
+  // scanned backwards at no cost — so with tenant_id pinned by equality the two
+  // are interchangeable and declaring both cost a second index update on every
+  // insert into the 500k-EPS ingest table. The DESC one wins (SIEM reads are
+  // newest-first); DROP_HEAVY_INDEXES removes the ASC twin from existing installs.
   index("idx_security_logs_storage_tier").on(table.storageTier),
   index("idx_security_logs_priority").on(table.aiPriorityScore),
   index("idx_security_logs_level").on(table.level),
   index("idx_security_logs_source").on(table.source),
-  index("idx_security_logs_source_ip").on(table.sourceIp),
+  // (source_ip) alone is NOT declared: it is a strict PREFIX of
+  // idx_security_logs_source_ip_category_ts below, which the planner uses for a
+  // bare `source_ip = ?` lookup just as well. Same write-amplification argument.
   index("idx_security_logs_category").on(table.category),
   // Composite for the IOC enrichment "recent scan activity" heuristic which
   // filters by source_ip + category IN (scan-like) + timestamp range. Without

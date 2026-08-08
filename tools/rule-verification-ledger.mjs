@@ -1,0 +1,261 @@
+#!/usr/bin/env node
+// What has actually been TESTED, rule by rule — and what has not.
+//
+// Every other gate in this repo answers a question about the library as a whole:
+// "is the false-positive rate 0?", "do 112 attack scenarios raise an alert?",
+// "does every regex compile?" Each is true and each is useful, and together they
+// still leave the only question a customer asks unanswered:
+//
+//     For THIS rule — the one that says it detects ransomware — has anyone ever
+//     shown it a log line and watched what happened?
+//
+// For most of the library the answer was no, and nothing in the suite said so. A
+// rule nobody has ever exercised is not passing. It is unexamined, and it reads
+// identically to a working rule in the console: enabled, named, severity set.
+//
+// This builds the ledger that distinguishes them. Every rule gets a status
+// derived from measurement, never from a checkbox:
+//
+//   PROVEN    A real attack line from the efficacy corpus satisfies every
+//             condition, and no benign template does. The logic works, on real
+//             vendor text, and it is quiet on routine traffic.
+//   NOISY     A SINGLE-EVENT rule that a CLEAN benign template satisfies. That is
+//             a false positive by definition and the gate fails on it. Threshold
+//             rules are deliberately excluded — see ACCUMULATES below.
+//   POLICY    Only POLICY-bucket templates satisfy it — traffic where alerting is
+//             a tuning choice (a DBA's nightly dump). Not a defect.
+//   DEAD      It cannot fire at all: a condition's regex does not compile or is
+//             rejected by the runtime shape gate, so it ships enabled and inert.
+//   UNTESTED  It compiles, and nothing in either corpus has ever reached it.
+//             Neither working nor broken — unexamined. This is the worklist.
+//
+// Plus one FLAG, orthogonal to status:
+//
+//   accumulatesOnBenign   A THRESHOLD rule whose pattern matches clean traffic.
+//             Routine volume counts toward its window. Not a defect on its own —
+//             the threshold exists precisely to demand volume — but it is the
+//             mechanism by which a rule titled "High Volume File Download Before
+//             Resignation" built a case against anyone who saves files to their
+//             Downloads folder. No other gate reports this per rule: the
+//             single-event FP bench excludes threshold rules by design, and the
+//             threshold bench answers the different question of whether benign
+//             volume ALONE fills a window.
+//
+// HONESTY ABOUT THRESHOLD RULES. A single log line cannot fire a rule that needs
+// 5 events in 5 minutes, so for those PROVEN means "every condition matched a
+// real attack line" — the pattern is proven, the window is not. The ledger says
+// which kind of proof each rule has rather than blurring them, because a
+// threshold rule whose pattern works can still never fire if its groupBy field
+// is unresolvable, and that is a different test (tests/unique-field-resolution).
+//
+// The output is written to tests/fixtures/rule-verification-ledger.json and
+// checked in, so the status of every rule is diffable in review: a change that
+// moves a rule from PROVEN to UNTESTED shows up as a line in the PR.
+//
+// Run: DATABASE_URL=… npx tsx tools/rule-verification-ledger.mjs [--write] [--json]
+
+import { randomBytes } from "node:crypto";
+import { writeFileSync } from "node:fs";
+
+if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = randomBytes(48).toString("hex");
+if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = randomBytes(32).toString("hex");
+process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
+
+const WRITE = process.argv.includes("--write");
+const JSON_OUT = process.argv.includes("--json");
+// --json-out=<path> writes the full report to a FILE. stdout is not a reliable
+// channel for it: the server modules this tool imports log their own startup
+// lines there, so a caller scraping stdout for the first "{" gets a log line.
+const JSON_OUT_FILE = (process.argv.find((a) => a.startsWith("--json-out=")) ?? "").slice("--json-out=".length);
+const TENANT = process.env.BENCH_TENANT ?? "default";
+const LEDGER_PATH = new URL("../tests/fixtures/rule-verification-ledger.json", import.meta.url).pathname;
+
+const expand = (line, i) =>
+  line.replace(/\{i\}/g, String(i))
+      .replace(/\{ip\}/g, `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`)
+      .replace(/\{user\}/g, `user${i % 250}`)
+      .replace(/\{host\}/g, `HOST-${i % 120}`)
+      .replace(/\{port\}/g, String(1024 + (i % 60000)));
+
+export async function buildLedger() {
+  const rp = await import("../server/realtimePipeline.ts");
+  const { parseLogLine } = await import("../server/logParsers.ts");
+  const { isSafeRegexShape } = await import("../server/customParserEngine.ts");
+  const { SCENARIOS } = await import("../tests/detection-efficacy.scenarios.ts");
+  const { BENIGN_TEMPLATES } = await import("../tests/fixtures/benign-corpus.ts");
+
+  if (!/^(1|true|yes)$/i.test(process.env.BENCH_NO_RESEED ?? "")) {
+    const { seedOutOfBoxRules } = await import("../server/outOfBoxRules.ts");
+    const { seedCloudDetectionRules } = await import("../server/cloudDetectionRules.ts");
+    await seedOutOfBoxRules();
+    await seedCloudDetectionRules(TENANT);
+  }
+  if (!(await rp.ensureRulesLoaded(60_000))) throw new Error("rules did not load — is the DB seeded?");
+
+  const rules = rp._compiledRulesSnapshot().filter((r) => (r.tenantId || "") === TENANT);
+
+  // Events built exactly as ingest builds them, so a rule reading `source` or
+  // `action` sees what it would see in production rather than a tidy stub.
+  const mkEvent = (raw) => {
+    const p = parseLogLine(raw) ?? {};
+    return {
+      tenantId: TENANT, source: p.source ?? "unknown", level: p.level ?? "info",
+      category: p.category ?? "general", message: p.message ?? "",
+      sourceIp: p.sourceIp, destinationIp: p.destinationIp, user: p.user,
+      action: p.action, protocol: p.protocol, hostname: p.hostname, port: p.port,
+      rawPayload: { raw }, timestamp: new Date(),
+    };
+  };
+  const attack = SCENARIOS.map((s) => ({ label: `${s.technique} ${s.desc}`, ev: mkEvent(s.line) }));
+  const benign = [];
+  for (const t of BENIGN_TEMPLATES) {
+    // Three expansions: the templates vary user/ip/port and a rule can key on any.
+    for (let i = 0; i < 3; i++) benign.push({ id: t.id, bucket: t.bucket, ev: mkEvent(expand(t.line, i)) });
+  }
+  const lcOf = new Map();
+  for (const e of [...attack.map((a) => a.ev), ...benign.map((b) => b.ev)]) lcOf.set(e, rp.buildLowerCache(e));
+
+  const rows = [];
+  for (const r of rules) {
+    // DEAD is decided first and structurally. A rule whose regex the shape gate
+    // rejects compiles to nothing, so it would silently score UNTESTED — the one
+    // status that sounds harmless — when in fact it can never fire at all.
+    const bad = (r.conditions ?? []).filter((c) => {
+      if (c.operator !== "regex" && c.operator !== "not_regex") return false;
+      const body = String(c.value ?? "").replace(/^\(\?[imsx]+\)/i, "");
+      if (!isSafeRegexShape(body)) return true;
+      try { new RegExp(body, "i"); return false; } catch { return true; }
+    });
+
+    const match = r.match ?? rp.compileRule(r);
+    const attackHits = bad.length ? [] : attack.filter((a) => match(a.ev, lcOf.get(a.ev))).map((a) => a.label);
+    const benignHits = bad.length ? [] : benign.filter((b) => match(b.ev, lcOf.get(b.ev)));
+    const cleanHits = [...new Set(benignHits.filter((b) => b.bucket === "clean").map((b) => b.id))];
+    const policyHits = [...new Set(benignHits.filter((b) => b.bucket === "policy").map((b) => b.id))];
+
+    const isThreshold = (r.threshold ?? 1) > 1;
+    // NOISY is reserved for SINGLE-EVENT rules. The first version of this ledger
+    // called every rule matching clean traffic NOISY and reported 8 of them while
+    // tools/bench-false-positives.ts reported 0.00% — and the bench was right.
+    // All 8 were threshold rules, where matching one benign event is not a false
+    // positive: "Multiple Simultaneous VPN Sessions" is SUPPOSED to match a VPN
+    // connect, it just needs two of them. A status that contradicts a correct
+    // measurement is worse than no status.
+    //
+    // The real signal for a threshold rule is a separate flag: its pattern takes
+    // benign traffic as input, so routine volume counts toward its window. That
+    // is not a defect on its own — whether benign volume ALONE can fill the
+    // window is what tools/bench-threshold-false-positives.ts measures — but it
+    // is exactly the mechanism behind "High Volume File Download Before
+    // Resignation" accruing a case against anyone who saves files to Downloads,
+    // and no other gate in the suite reports it per rule.
+    const accumulatesOnBenign = isThreshold && cleanHits.length > 0;
+    const status = bad.length ? "DEAD"
+      : (cleanHits.length && !isThreshold) ? "NOISY"
+      : attackHits.length ? "PROVEN"
+      : policyHits.length ? "POLICY"
+      : "UNTESTED";
+
+    rows.push({
+      name: r.name,
+      severity: r.severity ?? "?",
+      category: r.outputCategory ?? null,
+      status,
+      // Which KIND of proof this rule has. Blurring these would let a threshold
+      // rule claim an alert was observed when only its pattern was.
+      proof: status !== "PROVEN" ? null
+        : isThreshold ? "pattern matched a real attack line (threshold window not simulated)"
+        : "single event raised the alert",
+      threshold: r.threshold ?? 1,
+      accumulatesOnBenign,
+      attackEvidence: attackHits.slice(0, 4),
+      cleanEvidence: cleanHits.slice(0, 4),
+      policyEvidence: policyHits.slice(0, 4),
+      deadReason: bad.length ? `${bad.length} condition(s) with a regex the runtime shape gate rejects or JS cannot compile` : null,
+    });
+  }
+
+  rows.sort((a, b) => a.name.localeCompare(b.name));
+  const count = (s) => rows.filter((r) => r.status === s).length;
+  const summary = {
+    rules: rows.length,
+    proven: count("PROVEN"), noisy: count("NOISY"), policy: count("POLICY"),
+    dead: count("DEAD"), untested: count("UNTESTED"),
+    accumulatesOnBenign: rows.filter((r) => r.accumulatesOnBenign).length,
+    attackLines: attack.length, benignEvents: benign.length,
+  };
+  return { summary, rows };
+}
+
+async function main() {
+  if (!process.env.DATABASE_URL) { console.log("⚠️  DATABASE_URL not set — skipping."); return; }
+  const { summary, rows } = await buildLedger();
+
+  if (WRITE) {
+    // Only the fields that should move a review's attention: evidence lists are
+    // long and churn with every corpus edit, so the checked-in ledger carries
+    // status per rule and the counts. A rule flipping PROVEN → UNTESTED is one
+    // changed line in the diff.
+    const payload = {
+      note: "Generated by tools/rule-verification-ledger.mjs --write. Do not hand-edit.",
+      summary,
+      byRule: Object.fromEntries(rows.map((r) => [r.name, r.accumulatesOnBenign ? `${r.status}+accumulates` : r.status])),
+    };
+    writeFileSync(LEDGER_PATH, JSON.stringify(payload, null, 2) + "\n");
+    console.log(`  ledger written: ${LEDGER_PATH}`);
+  }
+  if (JSON_OUT_FILE) { writeFileSync(JSON_OUT_FILE, JSON.stringify({ summary, rows })); return; }
+  if (JSON_OUT) { console.log(JSON.stringify({ summary, rows }, null, 2)); return; }
+
+  const pct = (n) => `${((100 * n) / summary.rules).toFixed(1)}%`;
+  console.log("═══════════════════════════════════════════════════════════════");
+  console.log("  Rule verification ledger — what has actually been tested");
+  console.log("═══════════════════════════════════════════════════════════════");
+  console.log(`  ${summary.rules} rules, measured against ${summary.attackLines} real attack lines`);
+  console.log(`  and ${summary.benignEvents} benign events.`);
+  console.log("───────────────────────────────────────────────────────────────");
+  console.log(`  PROVEN    ${String(summary.proven).padStart(5)}  ${pct(summary.proven).padStart(6)}  a real attack line fires it, no clean traffic does`);
+  console.log(`  POLICY    ${String(summary.policy).padStart(5)}  ${pct(summary.policy).padStart(6)}  fires only on traffic where alerting is a choice`);
+  console.log(`  NOISY     ${String(summary.noisy).padStart(5)}  ${pct(summary.noisy).padStart(6)}  fires on CLEAN traffic — a false positive`);
+  console.log(`  DEAD      ${String(summary.dead).padStart(5)}  ${pct(summary.dead).padStart(6)}  cannot fire: a regex does not compile`);
+  console.log(`  UNTESTED  ${String(summary.untested).padStart(5)}  ${pct(summary.untested).padStart(6)}  nothing has ever reached it — UNEXAMINED, not passing`);
+  console.log("───────────────────────────────────────────────────────────────");
+  console.log(`  FLAG: ${summary.accumulatesOnBenign} threshold rule(s) count BENIGN traffic toward their window.`);
+  console.log("  Not defects — the threshold is what demands volume — but this is");
+  console.log("  where a slow false positive comes from, and it is the only place");
+  console.log("  in the suite that names them. Whether benign volume alone fills a");
+  console.log("  window is measured by tools/bench-threshold-false-positives.ts.");
+  for (const r of rows.filter((x) => x.accumulatesOnBenign))
+    console.log(`    [${r.severity}] ${r.name}  (needs ${r.threshold}) ← ${r.cleanEvidence.join(", ")}`);
+  console.log("───────────────────────────────────────────────────────────────");
+
+  for (const s of ["DEAD", "NOISY"]) {
+    const bad = rows.filter((r) => r.status === s);
+    if (!bad.length) continue;
+    console.log(`  ${s}:`);
+    for (const r of bad) console.log(`    [${r.severity}] ${r.name}${r.deadReason ? ` — ${r.deadReason}` : ` — fires on ${r.cleanEvidence.join(", ")}`}`);
+    console.log("───────────────────────────────────────────────────────────────");
+  }
+
+  // The worklist, and the order to work it in. An UNTESTED critical is the
+  // highest-value scenario anyone can write: it is the rule most likely to be
+  // relied on and least likely to have been checked.
+  const rank = { critical: 0, high: 1, medium: 2, low: 3 };
+  const untested = rows.filter((r) => r.status === "UNTESTED")
+    .sort((a, b) => (rank[a.severity] ?? 9) - (rank[b.severity] ?? 9) || a.name.localeCompare(b.name));
+  const bySev = {};
+  for (const r of untested) bySev[r.severity] = (bySev[r.severity] ?? 0) + 1;
+  console.log("  UNTESTED by severity: " + Object.entries(bySev).map(([k, v]) => `${k} ${v}`).join("   "));
+  console.log("  Next 20 to write a scenario for (highest severity first):");
+  for (const r of untested.slice(0, 20)) console.log(`    [${r.severity}] ${r.name}`);
+  console.log("───────────────────────────────────────────────────────────────");
+  console.log("  Read before quoting: PROVEN on a THRESHOLD rule means its pattern");
+  console.log("  matched a real attack line — the window is not simulated here.");
+  console.log("  UNTESTED is not a failure and not a pass. It is the honest count");
+  console.log("  of rules the suite cannot say anything about, and the only way to");
+  console.log("  shrink it is more real vendor log lines.");
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  main().then(() => process.exit(0)).catch((e) => { console.error("crash:", e); process.exit(2); });
+}

@@ -16,6 +16,7 @@ const rlog = createChildLogger("retention");
  */
 
 import { db } from "./db";
+import { clickhouse, CH_RAW_TTL_DAYS } from "./clickhouseClient";
 import {
   retentionPolicies, securityLogs, alerts, aiInsights,
   loginEvents, uebaAnomalies, soarPlaybookExecutions, tenants,
@@ -51,6 +52,96 @@ interface ResolvedRetention {
 // undefined and silently fell back to a hardcoded 90 days — ignoring the
 // tenant's configured policy (logs deleted at 90d even when set to 365, a
 // compliance hazard). Read the real columns the schema actually defines.
+/**
+ * Raise the ClickHouse raw-log horizon to cover every tenant that needs longer,
+ * and shout when it cannot.
+ *
+ * WHY THIS IS NOT OPTIONAL. ClickHouse's table TTL is ONE global expression
+ * built from CH_RAW_TTL_DAYS (default 90). It is tenant-blind, policy-blind and
+ * hold-blind. Meanwhile batchLogWriter NULLs Postgres's `rawPayload` as soon as
+ * the ClickHouse insert succeeds — "CH becomes the store of record" — and the
+ * cold NDJSON/Parquet export never carried rawPayload at all. So after the warm
+ * window the raw log line exists in exactly one place: ClickHouse.
+ *
+ * That made two things this product tells operators untrue:
+ *   • A tenant with logRetentionDays = 365 or 730 had its raw lines destroyed at
+ *     90 days, while the retention console showed the longer window.
+ *   • A tenant under legal_hold / WORM was told "data retained regardless of
+ *     window" while the TTL merge deleted the held evidence on schedule, with
+ *     nothing logged to say it had happened.
+ *
+ * The per-tenant DELETE path (clickhouse.deleteLogsOlderThan, called from this
+ * engine) already handles deleting EARLY for short-retention tenants. So the
+ * table TTL is a safety net, and a safety net must be at least as long as the
+ * longest thing it is catching. This raises it to that length.
+ *
+ * A hold is unbounded by nature, so it cannot be expressed as a day count. When
+ * one exists this logs an ERROR and writes a security audit event naming the
+ * tenants: an operator must extend CH_RAW_TTL_DAYS (or archive) deliberately.
+ * Silently deleting evidence under a preservation order is the one outcome
+ * worth being loud about.
+ */
+export async function reconcileClickHouseHorizon(): Promise<{
+  requiredDays: number; configuredDays: number; raised: boolean; holds: string[];
+}> {
+  const configuredDays = CH_RAW_TTL_DAYS;
+  const result = { requiredDays: configuredDays, configuredDays, raised: false, holds: [] as string[] };
+  if (!clickhouse.isEnabled) return result;
+
+  try {
+    const policies = await db.select().from(retentionPolicies);
+    let maxDays = configuredDays;
+    for (const p of policies as any[]) {
+      const ret = resolveRetention(p);
+      if (ret.legalHold) result.holds.push(String(p.tenantId ?? p.name ?? "unknown"));
+      // Only policies that actually govern raw logs matter here.
+      if (ret.logDays > maxDays) maxDays = ret.logDays;
+    }
+    result.requiredDays = maxDays;
+
+    if (result.holds.length) {
+      rlog.error(
+        `ClickHouse raw-log horizon is ${configuredDays}d but ${result.holds.length} tenant(s) are under legal-hold/WORM. ` +
+        `A hold has no end date, so it cannot be satisfied by a day count: raise CH_RAW_TTL_DAYS or archive the held ` +
+        `tenants' raw logs. Until then the TTL WILL delete held evidence, and ClickHouse is its only copy.`,
+        { tenants: result.holds },
+      );
+      // Lazy import, matching the pattern used further down: a top-level storage
+      // import would create a storage <-> engine cycle.
+      const { storage } = await import("./storage");
+      await storage.createSecurityAuditEvent({
+        eventType: "retention_hold_exceeds_raw_horizon",
+        severity: "critical",
+        source: "retention-engine",
+        description:
+          `Legal-hold/WORM tenants (${result.holds.length}) require raw-log preservation beyond the ClickHouse ` +
+          `horizon of ${configuredDays} days. ClickHouse holds the only copy of the raw log line after the warm window.`,
+        details: { tenants: result.holds, configuredDays },
+        userId: "system",
+        tenantId: null,
+        ipAddress: "internal",
+        userAgent: "retention-engine",
+        outcome: "blocked",
+      } as any).catch((e: any) => rlog.error(`hold-horizon audit write failed: ${e?.message ?? String(e)}`));
+    }
+
+    if (maxDays > configuredDays) {
+      await clickhouse.setRawRetentionDays(maxDays);
+      result.raised = true;
+      rlog.info(
+        `ClickHouse raw-log horizon raised ${configuredDays}d -> ${maxDays}d to cover the longest tenant ` +
+        `logRetentionDays. Per-tenant early deletion still runs, so short-retention tenants are unaffected.`,
+      );
+    }
+  } catch (err: any) {
+    // Never let this fail a retention cycle: the cycle's own purges are still
+    // correct, and a horizon that could not be reconciled is reported rather
+    // than silently assumed fine.
+    rlog.error(`ClickHouse horizon reconcile failed: ${err?.message ?? String(err)}`);
+  }
+  return result;
+}
+
 function resolveRetention(policy: any): ResolvedRetention {
   // Clamp to >= 1 day. A negative value is truthy, so a bare `Number(x) || def`
   // let `-5` through → cutoff lands in the FUTURE → `timestamp < cutoff` matches
@@ -399,7 +490,17 @@ async function runRetentionEnforcement(): Promise<void> {
       // destructive purge skipped, regardless of retention windows or auto-delete —
       // the hold overrides the purge, not the other way around.
       if (ret.legalHold) {
-        rlog.info(`Tenant ${tenant.name}: retention purge SKIPPED — complianceMode legal-hold/WORM active (data retained regardless of window)`);
+        // The hold stops every purge THIS ENGINE performs. It does NOT stop
+        // ClickHouse's table TTL, which is global, tenant-blind and set from
+        // CH_RAW_TTL_DAYS — and after the warm window ClickHouse holds the ONLY
+        // copy of the raw log line (batchLogWriter nulls Postgres's rawPayload
+        // once the ClickHouse insert succeeds; the cold export never carried
+        // it). So the previous wording — "data retained regardless of window" —
+        // was false for exactly the evidence a hold exists to preserve.
+        // reconcileClickHouseHorizon() below raises the ClickHouse horizon to
+        // cover holds, and shouts if it cannot; this message no longer promises
+        // something this engine does not control.
+        rlog.info(`Tenant ${tenant.name}: retention purge SKIPPED by this engine — complianceMode legal-hold/WORM active. Raw-log preservation additionally depends on the ClickHouse horizon; see reconcileClickHouseHorizon.`);
         continue;
       }
 
@@ -457,9 +558,21 @@ export function startRetentionEnforcement(): void {
   if (retentionTimer) return;
   const INTERVAL = 60 * 60 * 1000; // Every hour
 
+  // The ClickHouse horizon is reconciled on the SAME cadence as the purge, and
+  // once shortly after boot. It has to run even when every tenant has
+  // auto-delete off or is under hold — those are exactly the tenants whose raw
+  // evidence the global TTL would otherwise destroy — so it is deliberately
+  // outside runRetentionEnforcement's per-tenant purge loop, which returns
+  // early for both cases.
+  const cycle = async () => {
+    await reconcileClickHouseHorizon().catch((e: any) =>
+      rlog.error(`horizon reconcile threw: ${e?.message ?? String(e)}`));
+    await runRetentionEnforcement();
+  };
+
   // First run after 5 minutes (let system stabilize)
-  setTimeout(runRetentionEnforcement, 5 * 60 * 1000).unref();
-  retentionTimer = setInterval(runRetentionEnforcement, INTERVAL);
+  setTimeout(cycle, 5 * 60 * 1000).unref();
+  retentionTimer = setInterval(cycle, INTERVAL);
   retentionTimer.unref();
 
   rlog.info(" Enforcement engine started (hourly cycle)");

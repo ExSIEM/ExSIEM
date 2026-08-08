@@ -28,6 +28,15 @@ const chLog = createChildLogger("clickhouse");
 // constant genuinely authoritative for the live table.
 export const CH_RAW_TTL_DAYS = parseInt(process.env.CH_RAW_TTL_DAYS ?? "90", 10);
 
+// The horizon actually in force. Starts at the configured value and is RAISED
+// (never lowered) by retentionEngine.reconcileClickHouseHorizon when a tenant's
+// logRetentionDays needs longer. Raise-only on purpose: this table TTL is the
+// safety net under per-tenant deletion, and quietly SHORTENING a net is how
+// evidence disappears. Shortening stays an explicit operator act via
+// CH_RAW_TTL_DAYS.
+let _chEffectiveTtlDays = CH_RAW_TTL_DAYS;
+export function chEffectiveRetentionDays(): number { return _chEffectiveTtlDays; }
+
 // Rollup horizons for the three aggregate tables (eps_counters / source_hourly /
 // threat_hourly). These were hardcoded 30/90/90-day TTLs while the RAW table's TTL
 // is operator-configurable via CH_RAW_TTL_DAYS — so raising the raw horizon (say to
@@ -77,10 +86,10 @@ const _CH_S3_VOLUME = process.env.CH_S3_VOLUME ?? "s3";
 // cold volume then DELETEs; otherwise the plain single-DELETE TTL. The move
 // horizon must be < the delete horizon (clamped) or CH rejects the TTL.
 function _chTtlClause(): string {
-  if (_CH_S3_TIER && _CH_S3_TIER_DAYS < CH_RAW_TTL_DAYS) {
-    return `TTL toDateTime(timestamp) + INTERVAL ${_CH_S3_TIER_DAYS} DAY TO VOLUME '${_CH_S3_VOLUME}',\n              toDateTime(timestamp) + INTERVAL ${CH_RAW_TTL_DAYS} DAY DELETE`;
+  if (_CH_S3_TIER && _CH_S3_TIER_DAYS < _chEffectiveTtlDays) {
+    return `TTL toDateTime(timestamp) + INTERVAL ${_CH_S3_TIER_DAYS} DAY TO VOLUME '${_CH_S3_VOLUME}',\n              toDateTime(timestamp) + INTERVAL ${_chEffectiveTtlDays} DAY DELETE`;
   }
-  return `TTL toDateTime(timestamp) + INTERVAL ${CH_RAW_TTL_DAYS} DAY`;
+  return `TTL toDateTime(timestamp) + INTERVAL ${_chEffectiveTtlDays} DAY`;
 }
 // Block-hash deduplication window for the SINGLE-NODE engine.
 //
@@ -246,6 +255,11 @@ export interface CHQueryOptions {
   source?: string;
   search?: string;
   sourceIp?: string;
+  // Destination IP. Held its own column since the table was created, but had no
+  // predicate here — so `dst:X` could not be pushed to ClickHouse at all and the
+  // row fan-out fetched an UNFILTERED newest-N page and dropped non-matches in
+  // memory. Any dest-side hit older than that page silently did not exist.
+  destIp?: string;
   limit?: number;
   offset?: number;
   orderBy?: "timestamp" | "ai_threat_score";
@@ -266,6 +280,7 @@ export interface CHCountOptions {
   level?: string;
   source?: string;
   sourceIp?: string;
+  destIp?: string;
   category?: string;
   search?: string;
 }
@@ -488,6 +503,10 @@ class ClickHouseService {
       conditions.push("source_ip = {sourceIp:String}");
       params.sourceIp = opts.sourceIp;
     }
+    if (opts.destIp) {
+      conditions.push("dest_ip = {destIp:String}");
+      params.destIp = opts.destIp;
+    }
     if (opts.search) {
       // Substring search: position(message, search) > 0. Do NOT also AND in
       // hasToken(message, tok) per alphanumeric run — hasToken is a ROW-LEVEL
@@ -655,6 +674,7 @@ class ClickHouseService {
     if (opts.level)    { conditions.push("level = {level:String}"); params.level = opts.level; }
     if (opts.source)   { conditions.push("source = {source:String}"); params.source = opts.source; }
     if (opts.sourceIp) { conditions.push("source_ip = {sourceIp:String}"); params.sourceIp = opts.sourceIp; }
+    if (opts.destIp)   { conditions.push("dest_ip = {destIp:String}"); params.destIp = opts.destIp; }
     if (opts.category) { conditions.push("category = {category:String}"); params.category = opts.category; }
     if (opts.search)   { const mc = messageContainsPredicate(opts.search); conditions.push(mc.sql); params.search = mc.param; }
     return { where: conditions.join(" AND "), params };
@@ -868,6 +888,32 @@ class ClickHouseService {
     return applied;
   }
 
+  /**
+   * Raise the raw-log horizon and push the new TTL to the live table.
+   *
+   * Raise-only: a request to SHORTEN is refused, because this TTL is the safety
+   * net beneath per-tenant deletion and shortening it destroys rows that the
+   * tenant's own policy (or a legal hold) says to keep. Lowering the horizon
+   * stays an explicit operator act through CH_RAW_TTL_DAYS.
+   */
+  async setRawRetentionDays(days: number): Promise<boolean> {
+    const want = Math.floor(Number(days));
+    if (!Number.isFinite(want) || want <= 0) return false;
+    if (want <= _chEffectiveTtlDays) return false;
+    _chEffectiveTtlDays = want;
+    if (!this.client) return true;
+    try {
+      await this.client.command({
+        query: `ALTER TABLE security_logs MODIFY ${_chTtlClause()} SETTINGS materialize_ttl_after_modify = 0`,
+      });
+      chLog.info(`security_logs raw horizon raised to ${want} days`);
+      return true;
+    } catch (err: any) {
+      chLog.error(`raw horizon MODIFY TTL failed (${want}d): ${err?.message ?? String(err)}`);
+      return false;
+    }
+  }
+
   /** Pending-queue depth, for the health endpoint. */
   enrichmentQueueDepth(): number { return this.pendingEnrichment.size; }
 
@@ -1043,7 +1089,13 @@ class ClickHouseService {
             -- accelerated. This REPLACES a tokenbf_v1 that no predicate in this
             -- codebase could ever use.
             INDEX idx_message_lower lowerUTF8(message) TYPE ngrambf_v1(3, 32768, 3, 0) GRANULARITY 1,
-            INDEX idx_source_ip source_ip TYPE bloom_filter(0.01) GRANULARITY 1
+            INDEX idx_source_ip source_ip TYPE bloom_filter(0.01) GRANULARITY 1,
+            -- dest_ip gets the SAME treatment as source_ip. It had neither an
+            -- index nor a predicate, yet "who talked to this C2 address?" is as
+            -- routine a hunt as "what did this host do?" — and the sort key is
+            -- (tenant_id, timestamp, source), so an equality on dest_ip prunes
+            -- nothing without one.
+            INDEX idx_dest_ip dest_ip TYPE bloom_filter(0.01) GRANULARITY 1
           ) ENGINE = ${_CH_ENGINE}
           PARTITION BY toYYYYMM(timestamp)
           ORDER BY (tenant_id, timestamp, source)
@@ -1125,6 +1177,20 @@ class ClickHouseService {
         });
       } catch (idxErr) {
         chLog.warn(`security_logs message index reconcile skipped: ${(idxErr as any)?.message ?? String(idxErr)}`);
+      }
+
+      // Same reconcile for the dest_ip skip index on an ALREADY-existing table:
+      // CREATE TABLE IF NOT EXISTS above is a no-op there, so every deployment
+      // that predates this release would keep full-scanning dest_ip equalities.
+      // As above, ADD applies to NEW parts immediately and existing parts gain it
+      // on their next merge; MATERIALIZE INDEX is a full rewrite and stays an
+      // explicit operator action. Best-effort: never block init.
+      try {
+        await this.client.command({
+          query: `ALTER TABLE security_logs ADD INDEX IF NOT EXISTS idx_dest_ip dest_ip TYPE bloom_filter(0.01) GRANULARITY 1`,
+        });
+      } catch (destIdxErr) {
+        chLog.warn(`security_logs dest_ip index reconcile skipped: ${(destIdxErr as any)?.message ?? String(destIdxErr)}`);
       }
 
       // Reconcile an ALREADY-existing table's TTL to CH_RAW_TTL_DAYS. CREATE TABLE

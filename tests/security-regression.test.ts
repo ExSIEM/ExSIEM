@@ -4361,6 +4361,44 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
      /idx_attack_paths_offense ON attack_paths \(offense_id, created_at DESC\)/.test(opt) &&
      /idx_webhook_logs_webhook_created ON webhook_logs \(webhook_id, created_at DESC\)/.test(opt),
     "dbOptimize.ts must create the three query-verified indexes (offenses list sort, attack_paths by offense, webhook_logs history)");
+
+  // security_logs is the 500k-EPS ingest table, so a redundant index there is
+  // write amplification on the hottest write in the product. Two were measured
+  // redundant against a live 627k-row table:
+  //   (tenant_id, timestamp)  ==  (tenant_id, timestamp DESC)  — a btree is
+  //     scanned BACKWARD at no cost (EXPLAIN confirms "Index Scan Backward"), so
+  //     with the leading column pinned by equality the two are interchangeable.
+  //   (source_ip)  is a strict PREFIX of  (source_ip, category, timestamp).
+  // Both must be gone from BOTH declaration sites — schema.ts (db:push) and
+  // dbOptimize (boot) — or one silently recreates what the other drops.
+  const sch = read("shared/schema.ts");
+  ok(!/index\("idx_security_logs_tenant_timestamp"\)/.test(sch)
+     && /DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_tenant_timestamp/.test(opt),
+    "security_logs (tenant_id, timestamp) is not declared in schema.ts and IS dropped at boot (redundant with the DESC twin)");
+  ok(!/index\("idx_security_logs_source_ip"\)\.on\(table\.sourceIp\)/.test(sch)
+     && /DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_source_ip/.test(opt),
+    "security_logs (source_ip) is not declared in schema.ts and IS dropped at boot (prefix of source_ip_category_ts)");
+  // …and the index each drop RELIES on must still be created, or the drop turns
+  // a redundant index into a missing one.
+  ok(/idx_security_logs_tenant_ts ON security_logs \(tenant_id, timestamp DESC\)/.test(opt),
+    "…the surviving (tenant_id, timestamp DESC) index is still created");
+  ok(/index\("idx_security_logs_source_ip_category_ts"\)/.test(sch),
+    "…the surviving (source_ip, category, timestamp) index is still declared");
+  // Orphans: in deployed databases but declared nowhere in code (rename leftovers).
+  for (const orphan of ["idx_soar_executions_status", "idx_soar_playbooks_tenant_enabled"]) {
+    ok(new RegExp(`DROP INDEX CONCURRENTLY IF EXISTS ${orphan}`).test(opt)
+       && !new RegExp(`CREATE INDEX[^\\n]*${orphan} `).test(opt) && !sch.includes(`"${orphan}"`),
+      `orphan index ${orphan} is dropped at boot and declared nowhere`);
+  }
+  // The ratchet that re-derives all of the above from pg_index, so the two
+  // declaration sites can never silently drift back apart.
+  const audit = read("tools/pg-index-audit.mjs");
+  ok(/GROUP BY tbl, cols, amname, pred, exprs, indisunique/.test(audit),
+    "pg-index-audit groups duplicates by ACCESS METHOD too (a btree and a GIN on one column are not duplicates)");
+  ok(/a\.cols = b\.cols\[1:array_length\(a\.cols, 1\)\]/.test(audit),
+    "…and detects prefix redundancy, not just exact duplicates");
+  ok(JSON.parse(read("package.json")).scripts?.["verify:pg-indexes"]?.includes("pg-index-audit.mjs"),
+    "…and is exposed as npm run verify:pg-indexes");
 }
 
 // ── 317. UI must not hardcode the app version (display drift v2.0.0 vs 2.29x) ─
@@ -4806,12 +4844,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const cc = read("server/clickhouseClient.ts");
   ok(/export const CH_RAW_TTL_DAYS = parseInt\(process\.env\.CH_RAW_TTL_DAYS \?\? "90", 10\);/.test(cc),
     "clickhouseClient: CH_RAW_TTL_DAYS must be a single exported constant (the CH horizon source of truth)");
-  ok(/TTL toDateTime\(timestamp\) \+ INTERVAL \$\{CH_RAW_TTL_DAYS\} DAY/.test(cc),
-    "clickhouseClient: the security_logs DDL TTL must be driven by CH_RAW_TTL_DAYS, not a bare literal");
+  // The TTL is driven by the EFFECTIVE horizon, which starts at CH_RAW_TTL_DAYS
+  // and may be RAISED (never lowered) to cover a tenant whose logRetentionDays
+  // is longer. ClickHouse holds the only copy of the raw log line after the warm
+  // window, so a global TTL shorter than a tenant's policy silently destroyed
+  // evidence the console said was retained. CH_RAW_TTL_DAYS is now the FLOOR.
+  ok(/TTL toDateTime\(timestamp\) \+ INTERVAL \$\{_chEffectiveTtlDays\} DAY/.test(cc),
+    "clickhouseClient: the security_logs DDL TTL is driven by the effective horizon variable, not a bare literal");
+  ok(/let _chEffectiveTtlDays = CH_RAW_TTL_DAYS;/.test(cc),
+    "clickhouseClient: …and that horizon is initialised from CH_RAW_TTL_DAYS, so the env var remains the floor and the single configured source");
+  ok(/if \(want <= _chEffectiveTtlDays\) return false;/.test(cc),
+    "clickhouseClient: …and it is raise-only — silently shortening the safety net beneath per-tenant deletion is how evidence disappears");
   ok(/ALTER TABLE security_logs MODIFY \$\{_chTtlClause\(\)\} SETTINGS materialize_ttl_after_modify = 0/.test(cc),
     "clickhouseClient: initSchema must reconcile an existing table's TTL via _chTtlClause() (CREATE TABLE IF NOT EXISTS won't)");
-  ok(/return `TTL toDateTime\(timestamp\) \+ INTERVAL \$\{CH_RAW_TTL_DAYS\} DAY`;/.test(cc),
-    "clickhouseClient: _chTtlClause() bottoms out at the CH_RAW_TTL_DAYS single-DELETE TTL (S3 tiering off)");
+  ok(/return `TTL toDateTime\(timestamp\) \+ INTERVAL \$\{_chEffectiveTtlDays\} DAY`;/.test(cc),
+    "clickhouseClient: _chTtlClause() bottoms out at the effective-horizon single-DELETE TTL (S3 tiering off)");
   // The three ROLLUP tables (eps_counters / source_hourly / threat_hourly) had
   // hardcoded 30/90/90-day TTLs while the raw table's is operator-configurable, so
   // raising CH_RAW_TTL_DAYS left the rollups expiring FIRST — a dashboard reading
@@ -7574,9 +7621,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // helpers must be gated on the flag and the force-move route admin-gated.
   const ch = read("server/clickhouseClient.ts");
   // Off path: plain single-DELETE TTL, no storage_policy setting appended.
-  ok(/if \(_CH_S3_TIER && _CH_S3_TIER_DAYS < CH_RAW_TTL_DAYS\)/.test(ch),
-    "clickhouseClient: TTL move-clause only when S3 tiering on AND move horizon < delete horizon");
-  ok(/return `TTL toDateTime\(timestamp\) \+ INTERVAL \$\{CH_RAW_TTL_DAYS\} DAY`;/.test(ch),
+  ok(/if \(_CH_S3_TIER && _CH_S3_TIER_DAYS < _chEffectiveTtlDays\)/.test(ch),
+    "clickhouseClient: TTL move-clause only when S3 tiering on AND move horizon < the effective delete horizon");
+  ok(/return `TTL toDateTime\(timestamp\) \+ INTERVAL \$\{_chEffectiveTtlDays\} DAY`;/.test(ch),
     "clickhouseClient: OFF path emits the unchanged single-DELETE TTL");
   ok(/const _chStorageSetting = _CH_S3_TIER \? `, storage_policy = '\$\{_CH_STORAGE_POLICY\}'` : "";/.test(ch),
     "clickhouseClient: storage_policy only appended when S3 tiering on (off = empty)");
@@ -11016,6 +11063,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "pg-tune: systemd drop-in guarantees restart after any kill");
   ok(/TimeoutStartSec=600/.test(pt),
     "…with recovery headroom so WAL replay is never killed mid-flight");
+
+  // wal_compression compresses FULL-PAGE IMAGES, so it must be version-aware: the
+  // `zstd`/`lz4` method names only exist from PG 15, and an unrecognised value
+  // makes the server REFUSE TO START. A tuning script must never be able to
+  // produce a config that won't boot, so the major version is detected and the
+  // pre-15 path falls back to the boolean form.
+  ok(/PG_MAJOR=/.test(pt) && /if \[\[ "\$PG_MAJOR" -ge 15 \]\]; then WAL_COMPRESSION="zstd"; else WAL_COMPRESSION="on"; fi/.test(pt),
+    "pg-tune: wal_compression is version-aware (zstd only on PG 15+, never a value that stops the server booting)");
+  ok(/wal_compression = \$\{WAL_COMPRESSION\}/.test(pt),
+    "…and is actually emitted into the config");
+  // Measured, and recorded so the asymmetry cannot be forgotten: it does ~nothing
+  // for append-only INSERT (new pages carry no FPI) and ~55% for UPDATE.
+  ok(/0\.1% — no benefit/.test(pt) && /55% less/.test(pt),
+    "…with the measured INSERT-vs-UPDATE asymmetry recorded at the setting");
+
+  // pg_stat_statements: postmaster-context, so it needs the restart pg-tune
+  // already performs; the extension itself is created by dbOptimize at boot.
+  ok(/shared_preload_libraries = 'pg_stat_statements'/.test(pt),
+    "pg-tune: preloads pg_stat_statements (without it, 'which query is slow' is guesswork)");
+  ok(/CREATE EXTENSION IF NOT EXISTS pg_stat_statements/.test(read("server/dbOptimize.ts")),
+    "…and dbOptimize creates the extension at boot (skipped harmlessly when not preloaded)");
 }
 
 // ── 673. Database logs must distinguish a failed logon from a successful one ─
@@ -11240,6 +11308,37 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // from any rule in the library, so this closed a gap as well as a dead rule.
   ok(/impossible\[ _-\]\?travel/.test(oob) && /New Geo-Location/.test(oob),
     "impossible-travel reads the provider verdict (Azure riskEventType, Okta behaviours), not a login+verdict AND");
+
+  // ── The suite must KNOW which rules have been tested ──────────────────────
+  // Every other rule gate answers a question about the library as a whole. None
+  // of them could say whether a NAMED rule had ever been shown a log line, and
+  // 90% of the library never had been — indistinguishable, in the console and in
+  // a green CI run, from a library that worked. The ledger is what closed that,
+  // and these invariants keep it honest rather than decorative.
+  const ledger = read("tests/fixtures/rule-verification-ledger.json");
+  const led = JSON.parse(ledger);
+  ok(typeof led?.summary?.untested === "number" && Object.keys(led.byRule ?? {}).length > 1000,
+    "the checked-in rule ledger carries a per-rule status for the whole library, so a status change is visible in review");
+  ok(led.summary.dead === 0 && led.summary.noisy === 0,
+    "the baseline ledger records zero DEAD and zero NOISY rules — a baseline that accepts either would let them ship");
+  const rv = read("tests/rule-verification.test.ts");
+  // Ratchets in BOTH directions. Only requiring "nothing is broken" would have
+  // stayed green through every defect found this month; the pair that actually
+  // bites is proof-cannot-fall and debt-cannot-grow.
+  ok(/summary\.proven >= b\.proven/.test(rv) && /summary\.untested <= b\.untested/.test(rv),
+    "rule verification ratchets both ways: PROVEN cannot fall and UNTESTED cannot grow");
+  ok(/summary\.dead === 0/.test(rv) && /summary\.noisy === 0/.test(rv),
+    "rule verification fails on any DEAD or NOISY rule");
+  ok(/summary\.rules > 1000/.test(rv),
+    "rule verification guards ITSELF — an empty ledger would satisfy every assertion above vacuously");
+  const lt = read("tools/rule-verification-ledger.mjs");
+  // NOISY is single-event only. The first ledger called 8 threshold rules NOISY
+  // while the false-positive bench correctly reported 0.00%; a status that
+  // contradicts a correct measurement is worse than no status.
+  ok(/cleanHits\.length && !isThreshold/.test(lt),
+    "ledger: NOISY is reserved for single-event rules, so it cannot contradict the false-positive bench");
+  ok(/accumulatesOnBenign/.test(lt) && /accumulatesOnBenign <= b\.accumulatesOnBenign/.test(rv),
+    "ledger: threshold rules that count BENIGN traffic toward their window are flagged and ratcheted");
 }
 
 // ── 677. A rejected VPN credential must be attributable ─────────────────────

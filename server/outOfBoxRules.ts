@@ -982,7 +982,14 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Large number of file downloads or data staging activity from a single user",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(download|export|archive|zip|compress|stage|copy).{0,50}(file|data|document|record)" },
+      // Two bugs in one pattern, both found by tools/rule-verification-ledger.mjs
+      // flagging this rule as counting benign traffic toward its 50-per-user
+      // window. (1) A bare `download` matched `C:\Users\<who>\Downloads\`, so
+      // every Sysmon FileCreate under the default folder was staging evidence.
+      // (2) The stems were exact, so "archivING customer DATA" and "copIED 900
+      // documents" — the actual wording of real staging — did NOT match. It was
+      // simultaneously too broad on paths and too narrow on verbs.
+      { field: "message", operator: "regex", value: "(?i)((?<![\\\\/])\\b(?:download(?:ed|ing|s)?|export(?:ed|ing|s)?|archiv(?:e|ed|ing)|compress(?:ed|ing)?|stag(?:e|ed|ing)|cop(?:y|ied|ying))\\b(?![\\\\/])|\\.zip\\b)[^\\n]{0,50}\\b(file|data|document|record)s?\\b" },
     ],
     ruleLogic: { threshold: 50, groupBy: "user" },
     timeWindowMinutes: 30,
