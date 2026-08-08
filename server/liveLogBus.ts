@@ -129,6 +129,30 @@ export function publishLog(tenantId: string, entry: LiveLogEntry): void {
   }
 }
 
+/**
+ * Is ANY tenant streaming live logs right now?
+ *
+ * Exists so callers can skip BUILDING an entry they would only throw away.
+ * publishLog discards a non-subscribed entry, but the caller has already paid to
+ * construct it — and on the ingest flush path that meant one object allocation
+ * and one Date.toISOString() per log, per batch, forever, with nobody watching.
+ * The steady state of a SIEM is that nobody is watching the live tail.
+ *
+ * An emitter is deleted when its last listener leaves (see unsubscribe), so an
+ * empty map means no subscribers. It is an OVER-approximation in the safe
+ * direction: it can briefly be true with zero listeners, which costs a wasted
+ * build, never a dropped publish.
+ */
+export function hasAnyLiveLogSubscribers(): boolean {
+  return tenantEmitters.size > 0;
+}
+
+/** Exactly the predicate publishLog applies, exposed so it can be checked first. */
+export function hasLiveLogSubscribers(tenantId: string): boolean {
+  const emitter = tenantEmitters.get(tenantId);
+  return !!emitter && emitter.listenerCount("log") > 0;
+}
+
 /** Attach an SSE response to receive logs for a tenant */
 export function subscribeLiveLogs(
   tenantId: string,

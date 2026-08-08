@@ -3,6 +3,35 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.870.0] - 2026-08-08
+
+The flush built a live-log entry for every event and threw it away.
+
+### Fixed
+
+- **A comment that was true of the emit and false of the work** (`server/batchLogWriter.ts`, `server/liveLogBus.ts`).
+
+  The flush's live-log loop was labelled *"non-blocking, only if subscribers exist"*. `publishLog` does discard an entry no one is subscribed to — but the caller had already **allocated the object literal and called `Date.toISOString()`** to fill it. Per log. Per batch. Forever.
+
+  The steady state of a SIEM is that nobody is watching the live tail. At 500k EPS that is 500,000 wasted date-formats per second plus the garbage they generate, on the hottest path in the product — and the comment above it said it wasn't happening. That is exactly how the waste survived review.
+
+  Two gates now sit in front of the build, both cheap: one map-size check per **flush**, so a batch with no watchers skips the loop entirely, and the exact per-tenant predicate `publishLog` itself applies before each entry is constructed. Neither can drop a publish that would previously have happened — `hasLiveLogSubscribers` **is** `publishLog`'s own `emitter && listenerCount("log") > 0` condition, and the global gate is an over-approximation (it can be briefly true with zero listeners, costing a wasted build, never a dropped publish).
+
+### Added
+
+- `tests/live-log-publish-gating.test.ts` (15). It **counts entries actually built**, because a structural assertion that "a gate exists" would pass on a gate that gates nothing: with nobody watching, **0 of 5000** are built; with one of two tenants watched, **2500 of 5000** — the unwatched half now costs nothing. It also pins that the per-tenant gate and `publishLog` apply the identical predicate, which is the one way this could be wrong. All 15 fail on revert.
+
+### On the tests, a fourth time
+
+Two more self-inflicted problems worth recording rather than quietly fixing:
+
+- An assertion checked that the phrase *"only if subscribers exist"* was **absent**. The replacement comment quotes that phrase in order to explain what was wrong with it, so the check failed on the very edit that fixes the problem. It now asserts the correction is present instead — the same trap that previously bit the `tokenbf` and `EXPLAIN` assertions in this codebase.
+- The negative control initially crashed on the missing gate functions. Guarding them with optional calls would have been worse than the crash: with the gates absent, `built` stays 0 and the measurement would have **passed vacuously**, for entirely the wrong reason. The loop now falls back to unfixed behaviour (build everything) when the gates are missing, so a revert fails loudly and truthfully — 15 of 15.
+
+### Still not measured
+
+The CPU saving is reasoned from what the loop demonstrably does, not benchmarked: no load generator ran here. What *is* measured is the count of entries built, which is the thing the fix changes.
+
 ## [2.869.0] - 2026-08-08
 
 ### Fixed — every FortiGate record was stamped with ingest time
