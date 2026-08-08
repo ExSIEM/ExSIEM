@@ -3,6 +3,56 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.853.0] - 2026-08-08
+
+### Added — 53 realistic vendor records for previously uncovered parsers
+
+1,441 of 3,840 parser identities had no corpus line exercising them. That is not
+a list of known-broken parsers — it is a list of **unverified** ones. Every time
+a realistic record has been written for one during this audit, it has found
+something: the guard-derived fixtures, the shadowed parsers and most of the
+over-broad gates all came from exactly this exercise.
+
+This is the first batch. 53 JSON-shaped parsers now have a record written from
+the **vendor's actual output** — its real field names, real event names, and
+plausible hosts and addresses — rather than from the parser's own guard.
+
+That distinction is the point. A fixture written from the gate can only ever
+certify the gate. Eight such fixtures had already been found in this corpus and
+replaced one at a time, including one labelled `gen-parseTenableOTJson` that was
+field-for-field a **Rapid7 InsightIDR** record.
+
+Every record was validated before landing:
+
+- it must route to the parser it names,
+- produce a non-empty message,
+- a level in `error|warn|info|debug`,
+- and a valid timestamp.
+
+All 53 passed. None were rejected.
+
+### Changed — coverage ratchet raised to 2465
+
+Coverage rises from 2412 to 2465 of 3840 identities (62.8% → 64.2%). The corpus
+grows from 2822 to 2875 lines.
+
+### Fixed — the timestamp instrument had a false positive of its own
+
+Block 3m flagged `crowdstrike-spotlight-json` as parsing `2024-05-02` when the
+line said `2024-04-28`. Both are genuine CrowdStrike Spotlight fields —
+`created_timestamp` and `updated_timestamp` — and the parser correctly prefers
+the update, because for a vulnerability record the event **is** the state change.
+
+The instrument matched only the **first** timestamp its regex found, so it called
+a correct parser wrong. It now collects every timestamp a record carries and
+accepts a parse matching any of them.
+
+This is the second false positive this sweep has produced; the first was
+Barracuda's `-0700` offset being compared against naive local time. Both were
+fixed in the instrument rather than worked around in the data — an instrument
+that is wrong about a correct parser will eventually be used to justify breaking
+one.
+
 ## [2.852.0] - 2026-08-08
 
 Work on the ingest path that bought nothing, and a compression fix on the column where the bytes actually are.
