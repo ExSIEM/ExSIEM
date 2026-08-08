@@ -212,6 +212,41 @@ const CRITICAL_INDEXES = [
   // DESC (no index on webhook_id previously → seq scan of a high-write log table).
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_webhook_logs_webhook_created ON webhook_logs (webhook_id, created_at DESC)`,
 
+  // ── Unindexed foreign keys (see `npm run verify:pg-indexes`) ────────────────
+  // PostgreSQL does NOT index a foreign key automatically. Every DELETE (or key
+  // UPDATE) of a PARENT row must then prove no child references it — a full scan
+  // of the child table, per FK, per parent row.
+  //
+  // Added SELECTIVELY. Last round removed redundant indexes precisely because an
+  // index is a write cost, so each of these carries its measurement rather than
+  // being added on principle:
+  //
+  // correlation_rules.created_by → users. The child is 74 MB / 76,734 rows and
+  // grows with every tenant (seedOutOfBoxRules tops each one up), so deleting a
+  // user — tenant offboarding, the cleanup tools — was a Parallel Seq Scan of
+  // 9,413 buffers taking 60 ms on 4 workers, and getting linearly worse. Measured
+  // on a same-shape 76k-row clone:
+  //     FK check                    7.02 ms  ->  0.16 ms   (44x faster)
+  //     last_triggered UPDATE      0.516    ->  0.383 ms/row  (NO regression)
+  // The write path is unaffected because created_by never changes, so the
+  // realtime pipeline's last_triggered/trigger_count bumps stay HOT (heap-only)
+  // updates that skip index maintenance entirely.
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_correlation_rules_created_by ON correlation_rules (created_by) WHERE created_by IS NOT NULL`,
+  // attack_path_edges → attack_path_nodes / attack_paths, all ON DELETE CASCADE.
+  // A cascade MUST locate the children, so these scans are on the delete path
+  // itself: the causality engine creates and expires attack paths continuously,
+  // and each expiry seq-scanned the edge table three times (once per FK).
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_attack_path_edges_path ON attack_path_edges (attack_path_id)`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_attack_path_edges_source ON attack_path_edges (source_node_id)`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_attack_path_edges_target ON attack_path_edges (target_node_id)`,
+  // DELIBERATELY NOT ADDED — the audit reports them; these are the judgement:
+  //   alerts.{assigned_to, escalated_to, source_rule_id} — alerts is written on
+  //     every detection, so three more indexes there is a permanent ingest cost
+  //     paid for user/rule deletions that are rare and already bounded by the
+  //     table's own retention. Revisit if rule deletion becomes routine.
+  //   soar_playbooks.{created_by, last_modified_by} — a 1 MB table; the scan the
+  //     index would replace is cheaper than the index.
+
   // integration_connectors — sendNotificationToAllIntegrations runs
   // WHERE tenant_id=? AND is_enabled AND status='active' on the per-alert
   // notification hot path, but the table had no index → a seq scan per dispatch.

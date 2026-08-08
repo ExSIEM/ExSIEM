@@ -3,6 +3,31 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.855.0] - 2026-08-08
+
+### Unindexed foreign keys: deleting one user seq-scanned 74 MB of correlation rules
+
+PostgreSQL does **not** index a foreign key automatically. Every `DELETE` (or key `UPDATE`) of a **parent** row must then prove no child references it — a full scan of the child table, per FK, per parent row. Nine such FKs existed on child tables over 1 MB.
+
+`correlation_rules.created_by → users` was the expensive one. The child is **74 MB / 76,734 rows** and grows with every tenant (`seedOutOfBoxRules` tops each one up), so deleting a user — tenant offboarding, the cleanup tools — ran a **Parallel Seq Scan of 9,413 buffers taking 60.6 ms on 4 workers**, getting linearly worse over time.
+
+**Every addition was measured, not assumed** — an earlier round removed redundant indexes precisely because an index is a permanent write cost, and adding them back on principle would contradict that. On a same-shape 76k-row clone:
+
+| | FK check | `last_triggered` UPDATE |
+| --- | --- | --- |
+| no `created_by` index | 7.02 ms | 0.516 ms/row |
+| with `created_by` index | **0.16 ms** (44x faster) | **0.383 ms/row** (no regression) |
+
+The hot write path is unaffected because **`created_by` never changes**, so the realtime pipeline's `last_triggered`/`trigger_count` bumps remain **HOT** (heap-only) updates that skip index maintenance entirely. On the real table the FK check went from **9,413 buffers / 60.6 ms to 2 buffers / 0.007 ms**.
+
+Also indexed: the three `attack_path_edges` FKs, all `ON DELETE CASCADE` — a cascade *must* locate its children, so the scan is on the delete path itself, and the causality engine expires attack paths continuously.
+
+**Deliberately not indexed**, recorded as judgements rather than silently skipped: `alerts.{assigned_to, escalated_to, source_rule_id}` — `alerts` is written on every detection, so three more indexes is a permanent ingest cost paid for user/rule deletions that are rare and already bounded by retention; and `soar_playbooks.{created_by, last_modified_by}` — a 1 MB table where the scan is cheaper than the index. The audit prints these as accepted, with their reasons, so the decision is visible rather than an omission.
+
+`tools/pg-index-audit.mjs` gains this as its **third detector**, restricted to single-column FKs (a composite FK needs an index leading with the same columns in the same order — a judgement, not a mechanical finding), completing the index-hygiene ratchet: exact duplicates, prefix redundancy, and missing FK indexes.
+
+Gate invariant **#316** extended; gate **2544/0**; tsc clean; smoke green; live ingest→alert→offense **7/7**; all four indexes confirmed present after a real server boot.
+
 ## [2.854.0] - 2026-08-08
 
 A long-range `count by` silently returned only the most frequent groups — and showed wrong numbers for some of the ones it did return.

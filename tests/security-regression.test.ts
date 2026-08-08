@@ -4414,6 +4414,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and detects prefix redundancy, not just exact duplicates");
   ok(JSON.parse(read("package.json")).scripts?.["verify:pg-indexes"]?.includes("pg-index-audit.mjs"),
     "…and is exposed as npm run verify:pg-indexes");
+
+  // PostgreSQL does NOT index a foreign key automatically, so every DELETE of a
+  // PARENT row scans the whole child table, per FK, to prove nothing references
+  // it. correlation_rules is 74 MB / 76,734 rows and grows with every tenant, so
+  // deleting a user (offboarding, the cleanup tools) was a Parallel Seq Scan of
+  // 9,413 buffers / 60 ms on 4 workers — measured 9,413 -> 2 buffers and
+  // 60.6 ms -> 0.007 ms once indexed, with the hot last_triggered UPDATE path
+  // showing NO regression (created_by never changes, so those stay HOT updates).
+  ok(/idx_correlation_rules_created_by ON correlation_rules \(created_by\)/.test(opt),
+    "dbOptimize indexes correlation_rules.created_by (a user delete no longer seq-scans 74 MB of rules)");
+  // The attack_path_edges FKs are ON DELETE CASCADE, so the scan is on the delete
+  // path itself and the causality engine expires paths continuously.
+  for (const col of ["attack_path_id", "source_node_id", "target_node_id"]) {
+    ok(new RegExp(`ON attack_path_edges \\(${col}\\)`).test(opt),
+      `dbOptimize indexes attack_path_edges.${col} (ON DELETE CASCADE must locate children)`);
+  }
+  // …and the audit detects the class, with the deliberate non-additions recorded
+  // as judgements rather than silently ignored (an index is a write cost too).
+  ok(/UNINDEXED_FK_SQL/.test(audit) && /FK_ACCEPTED/.test(audit),
+    "pg-index-audit detects unindexed foreign keys and records the deliberate exceptions with reasons");
+  ok(/array_length\(c\.conkey, 1\) = 1/.test(audit),
+    "…restricted to single-column FKs (a composite FK needs a leading-column match, which is a judgement)");
 }
 
 // ── 317. UI must not hardcode the app version (display drift v2.0.0 vs 2.29x) ─

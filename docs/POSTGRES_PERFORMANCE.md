@@ -27,13 +27,52 @@ DATABASE_URL=postgresql://…  npm run verify:pg-indexes
 `tools/pg-index-audit.mjs` re-derives everything from `pg_index` — nothing is
 hand-maintained — and exits non-zero when a new redundancy appears.
 
-### Two detectors
+### Unindexed foreign keys
+
+PostgreSQL does **not** index a foreign key automatically. Every `DELETE` (or key
+`UPDATE`) of a **parent** row must then prove no child references it — a full scan
+of the child table, per FK, per parent row.
+
+`correlation_rules.created_by → users` was the expensive one: the child is 74 MB /
+76,734 rows and grows with every tenant (`seedOutOfBoxRules` tops each one up), so
+deleting a user — tenant offboarding, the cleanup tools — ran a **Parallel Seq Scan
+of 9,413 buffers taking 60.6 ms on 4 workers**, getting linearly worse over time.
+
+Indexes are a write cost too, so each addition was measured rather than assumed. On
+a same-shape 76k-row clone:
+
+| | FK check | `last_triggered` UPDATE |
+| --- | --- | --- |
+| no `created_by` index | 7.02 ms | 0.516 ms/row |
+| with `created_by` index | **0.16 ms** | **0.383 ms/row** |
+
+The hot write path did **not** regress — `created_by` never changes, so the
+realtime pipeline's `last_triggered`/`trigger_count` bumps stay **HOT** (heap-only)
+updates that skip index maintenance entirely. On the real table the FK check went
+from 9,413 buffers / 60.6 ms to **2 buffers / 0.007 ms**.
+
+Also indexed: the three `attack_path_edges` FKs, all `ON DELETE CASCADE` — a
+cascade *must* locate its children, so the scan is on the delete path itself, and
+the causality engine expires attack paths continuously.
+
+**Deliberately not indexed** (the audit reports them as accepted, with reasons):
+`alerts.{assigned_to, escalated_to, source_rule_id}` — `alerts` is written on every
+detection, so three more indexes there is a permanent ingest cost paid for
+user/rule deletions that are rare and already bounded by retention; and
+`soar_playbooks.{created_by, last_modified_by}` — a 1 MB table where the scan is
+cheaper than the index.
+
+### Three detectors
 
 1. **Exact duplicates** — same table, same key columns, same **access method**,
    same predicate/expressions. Sort *direction* is deliberately ignored, because
    a btree is scanned backward at no cost (see below).
 2. **Prefix redundancy** — `(a)` is redundant when `(a, b)` exists with the same
    access method and predicate.
+3. **Unindexed foreign keys** — single-column FKs whose child table has no index
+   leading with that column (see above). Multi-column FKs are excluded: they need
+   an index leading with the same columns in the same order, which is a judgement
+   rather than a mechanical finding.
 
 > **The access method is part of both keys on purpose.** `ioc_entries` carries a
 > **btree** and a **GIN/trgm** index on the same `value` column. A column-only
