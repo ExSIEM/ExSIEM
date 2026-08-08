@@ -25,6 +25,7 @@ import {
   buildInventory, collectDatabaseInventory, BUNDLE_SCHEMA_VERSION, DB_QUERIES,
   pickCompressor, COMPRESSORS,
 } from "../tools/support-bundle.mjs";
+import { SECRET_NAME_PATTERN } from "../tools/exsiem-issue-report.mjs";
 
 let passed = 0;
 const failures: string[] = [];
@@ -345,9 +346,24 @@ console.log("\n═══ support bundle ═══\n");
       check(`4o ${name}'s value is not in the inventory`, !serialised.includes(value));
     }
   }
-  check("4p secret variables appear only as withheld",
-    Object.values(inv.configuration.withheld).every((v: any) => /^set \(\d+ chars\)$/.test(v)),
+  // The property is "a withheld entry never carries a value", not "every
+  // withheld entry is a secret". describeEnv now works from an ALLOWLIST, so
+  // `withheld` also holds ordinary variables nobody has vetted — reported as
+  // bare "set". That is the point of the inversion: an unrecognised variable is
+  // withheld by default instead of printed. Pinning the old "set (N chars)"
+  // format would have forced those values back into the open to satisfy a
+  // regex.
+  const withheldStates = Object.values(inv.configuration.withheld) as string[];
+  check("4p no withheld entry carries a value — only presence, or presence plus length",
+    withheldStates.every((v) => /^set$|^set \(\d+ chars\)$/.test(v)),
     JSON.stringify(Object.entries(inv.configuration.withheld).slice(0, 3)));
+  // Secrets specifically keep the length, which distinguishes "the key is empty"
+  // from "the key is wrong" without disclosing either.
+  const withheldSecrets = Object.entries(inv.configuration.withheld)
+    .filter(([name]) => SECRET_NAME_PATTERN.test(name));
+  check("4q secret variables still report their length",
+    withheldSecrets.every(([, v]: any) => /^set \(\d+ chars\)$/.test(v)),
+    JSON.stringify(withheldSecrets.slice(0, 3)));
 }
 
 // ── 5. Database inventory ────────────────────────────────────────────────────

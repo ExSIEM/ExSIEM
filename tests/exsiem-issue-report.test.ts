@@ -480,6 +480,53 @@ console.log("\n═══ issue report · redaction ═══\n");
 // ── Result ───────────────────────────────────────────────────────────────────
 
 console.log(`\n${"─".repeat(60)}`);
+// ── 11. Planted host/account identifiers never leave the network ─────────────
+// The bundle is offered to customers as "Safe to upload" (tools/collect-logs.mjs).
+// It was not: describeEnv worked from a DENYLIST, so anything that matched
+// neither the URL nor the secret name pattern was printed in full. A realistic
+// environment therefore disclosed the host FQDN, the service account, the home
+// path and the Kubernetes API address — while PWD was withheld only because its
+// NAME happens to match the password pattern. Protection by coincidence.
+//
+// Each value below is a unique marker, so a leak is located rather than merely
+// detected, and the whole rendered document is searched — not just the field the
+// variable was expected to land in.
+{
+  const IDENTIFIERS: Record<string, string> = {
+    HOSTNAME:                "IDMARKER-hostname-prod-siem-01.internal.example.test",
+    HOST:                    "IDMARKER-host-bastion.example.test",
+    COMPUTERNAME:            "IDMARKER-computername-WINSIEM01",
+    USER:                    "IDMARKER-user-svcexsiem",
+    USERNAME:                "IDMARKER-username-svcexsiem",
+    LOGNAME:                 "IDMARKER-logname-svcexsiem",
+    HOME:                    "/home/IDMARKER-home-svcexsiem",
+    PATH:                    "/opt/IDMARKER-path-acme/bin",
+    SHELL:                   "/bin/IDMARKER-shell",
+    KUBERNETES_SERVICE_HOST: "IDMARKER-k8s-10.4.0.1",
+    AWS_REGION:              "IDMARKER-awsregion-us-gov-west-1",
+    AZURE_TENANT_ID:         "IDMARKER-azuretenant-abc123",
+    SMTP_HOST:               "IDMARKER-smtphost-mail.example.test",
+    LDAP_BIND_USER:          "IDMARKER-binduser-cn=svc",
+    CUSTOMER_DOMAIN:         "IDMARKER-customerdomain-acme.example.test",
+    // Not identity, but equally unvetted: an unrecognised variable must be
+    // withheld by default rather than printed because nobody listed it.
+    SOME_FUTURE_KNOB:        "IDMARKER-futureknob-internal-label",
+  };
+  const { shown, setButHidden } = describeEnv({ ...IDENTIFIERS });
+  const rendered = JSON.stringify({ shown, setButHidden });
+  for (const [name, value] of Object.entries(IDENTIFIERS)) {
+    noLeak(`11a ${name} value never appears anywhere in the report`, rendered, value);
+  }
+  // Presence is still reported — withholding the value must not cost the
+  // diagnostic of knowing the variable is configured at all.
+  const hiddenNames = new Set(setButHidden.map(([n]: any) => n));
+  check("11b every withheld identifier is still reported as present",
+    Object.keys(IDENTIFIERS).every((n) => hiddenNames.has(n)),
+    JSON.stringify(Object.keys(IDENTIFIERS).filter((n) => !hiddenNames.has(n))));
+  // And the allowlist is genuinely closed: nothing here should be shown.
+  eq("11c none of the planted identifiers are shown by value", shown.length, 0);
+}
+
 if (failures.length === 0) {
   console.log(`✓ issue report · redaction: ${passed} assertions passed`);
   process.exit(0);
