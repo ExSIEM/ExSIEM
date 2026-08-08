@@ -3,6 +3,41 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.858.0] - 2026-08-08
+
+An audit of code this session shipped. The AI enrichment path destroyed classifier verdicts on any ClickHouse blip, and on every restart.
+
+### Fixed
+
+- **A failed flush destroyed the batch** (`server/clickhouseClient.ts`).
+
+  `flushEnrichment` called `pendingEnrichment.clear()` at the **top**, before attempting any mutation. A throw therefore discarded the classifier's verdicts outright: no retry, no counter, nothing spooled. The affected rows keep `ai_category = ''` permanently — and because `getThreatSummary` aggregates the base table, every threat summary from that moment on silently under-reports.
+
+  Everywhere else in this codebase a transient write failure is retried or spilled to the durable spool. This path alone dropped the data, and it is code from earlier in this same session.
+
+  Failed entries are now put back. The re-queue is bounded on both axes: the queue cap still applies (oldest out, counted), and a batch failing `CH_ENRICH_MAX_RETRIES` (5) times consecutively is abandoned **loudly** rather than retried every interval for the life of the process — a malformed query must not spin forever. A re-queued entry never overwrites a newer verdict that arrived while the flush was in flight.
+
+- **Every restart discarded the queue** (`server/index.ts`). The verdicts lived only in an in-memory `Map` flushed on a timer, and `gracefulShutdown` had no drain for it — so up to `CH_ENRICH_MAX_PENDING` (20,000) classifications vanished on each restart and each deploy, with no record that a verdict had ever been reached. It is now flushed **before** the log writer, while ClickHouse is still reachable, and anything still unflushed is reported as lost rather than passing silently.
+
+- **Submission was counted as application.** `applied += ids.length` ran immediately after `command()` — but `ALTER … UPDATE` is a ClickHouse mutation and `command()` returns on *acceptance*. The counter is now `submitted`, which is what the call actually establishes; whether the mutation ran is answered by `getMutationHealth()`, added in 2.850.0 and already read on the retention cycle.
+
+### Added
+
+- `exsiem_clickhouse_enrichment_lost_total` and `exsiem_clickhouse_enrichment_pending` (`server/routes/metrics.ts`), both `scope="worker"`. A lost verdict is invisible otherwise: nothing about the running system looks wrong, the threat summary is just quietly low.
+- `tests/clickhouse-enrichment-durability.test.ts` (17). Behavioural, not structural — the client is driven with a stub whose `command()` fails and then recovers, and the assertions are on what survives. **10 fail on revert**, showing the defect directly: the queue reads 0 after a failed flush, and the retry loop "gives up after 1 attempt" because there is nothing left to retry.
+
+### Checked and found correct
+
+- The `UUID_RE` filter in the enrichment path drops ids that do not match. That would be catastrophic if row ids were not UUIDs — they are (`randomUUID()` in the batch writer, `gen_random_uuid()` in the schema), so it is a legitimate injection guard rather than a silent drop-everything.
+
+### On the test itself
+
+The first version of this suite read the queue through the accessor the fix introduces, which made its negative control worthless: on unfixed code it threw at the first assertion and proved only that a getter was missing, never that the verdicts were destroyed. It now reads `pendingEnrichment` directly, so the reverted code demonstrates the data loss.
+
+### Still not measured
+
+No ClickHouse is reachable from this environment. The failure and recovery paths above are exercised against a stub transport, which is what makes them behavioural; the mutation's cost on a real table is not benchmarked.
+
 ## [2.857.0] - 2026-08-08
 
 ### Changed — coverage now reports fidelity separately from reachability

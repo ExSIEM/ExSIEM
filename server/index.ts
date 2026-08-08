@@ -1228,6 +1228,22 @@ async function startServer(): Promise<void> {
       // the DB session to time out).
       try { stopLeaderElection(); } catch (e: any) { log(`leaderElection stop failed: ${e?.message}`); }
 
+      // Drain queued AI verdicts before the writer, while ClickHouse is still
+      // reachable. queueAIEnrichment coalesces into an in-memory Map flushed on a
+      // timer, so up to CH_ENRICH_MAX_PENDING (20k) classifier verdicts sat there
+      // with nothing to persist them on shutdown — every restart and every deploy
+      // silently discarded them, and the affected rows keep ai_category='' with
+      // no record that a verdict was ever reached.
+      try {
+        const { clickhouse } = await import("./clickhouseClient");
+        if (clickhouse.isEnabled) {
+          const n = await clickhouse.flushEnrichment();
+          if (n > 0) log(`Flushed ${n} pending AI enrichment verdict(s) to ClickHouse`);
+          const left = clickhouse.enrichmentStats.pending;
+          if (left > 0) log(`WARNING: ${left} AI enrichment verdict(s) could not be flushed and are lost`);
+        }
+      } catch (e: any) { log(`AI enrichment flush failed: ${e?.message ?? String(e)}`); }
+
       // Flush and stop log writer last (it needs DB connection)
       try {
         await batchLogWriter.flushAll();

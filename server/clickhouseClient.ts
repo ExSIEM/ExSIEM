@@ -253,6 +253,10 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const CH_ENRICH_INTERVAL_MS = Math.max(250, parseInt(process.env.CH_ENRICH_INTERVAL_MS ?? "5000", 10) || 5000);
 const CH_ENRICH_BATCH = Math.max(1, parseInt(process.env.CH_ENRICH_BATCH ?? "500", 10) || 500);
 const CH_ENRICH_MAX_PENDING = Math.max(CH_ENRICH_BATCH, parseInt(process.env.CH_ENRICH_MAX_PENDING ?? "20000", 10) || 20000);
+// Consecutive failed flushes before a batch is abandoned. Bounds the re-queue:
+// a transient ClickHouse blip is retried, a malformed query is not spun on for
+// the life of the process.
+const CH_ENRICH_MAX_RETRIES = Math.max(1, parseInt(process.env.CH_ENRICH_MAX_RETRIES ?? "5", 10) || 5);
 
 export interface CHSecurityLog {
   id?: string;
@@ -835,6 +839,23 @@ class ClickHouseService {
    */
   private pendingEnrichment = new Map<string, { tenantId?: string; e: AIEnrichment }>();
   private enrichmentTimer: NodeJS.Timeout | null = null;
+  /** Consecutive failed flushes. Bounds the re-queue retry so a PERMANENT
+   *  failure cannot spin forever on the same batch. */
+  private enrichConsecutiveFailures = 0;
+  /** Verdicts abandoned after the retry budget, and verdicts dropped by the
+   *  queue cap. Both are real losses and must be countable, not just logged. */
+  private enrichLostVerdicts = 0;
+  private enrichSubmitted = 0;
+
+  /** Enrichment queue health, for the metrics endpoint and for tests. */
+  get enrichmentStats(): { pending: number; submitted: number; lost: number; consecutiveFailures: number } {
+    return {
+      pending: this.pendingEnrichment.size,
+      submitted: this.enrichSubmitted,
+      lost: this.enrichLostVerdicts,
+      consecutiveFailures: this.enrichConsecutiveFailures,
+    };
+  }
 
   queueAIEnrichment(id: string, enrichment: AIEnrichment, tenantId?: string): void {
     if (!this.client || !id) return;
@@ -844,6 +865,7 @@ class ClickHouseService {
     if (this.pendingEnrichment.size >= CH_ENRICH_MAX_PENDING && !this.pendingEnrichment.has(id)) {
       const oldest = this.pendingEnrichment.keys().next();
       if (!oldest.done) this.pendingEnrichment.delete(oldest.value);
+      this.enrichLostVerdicts++;
       chLog.warn(`AI enrichment queue full (${CH_ENRICH_MAX_PENDING}) — dropped the oldest pending verdict`);
     }
     this.pendingEnrichment.set(id, { tenantId, e: enrichment });
@@ -881,7 +903,9 @@ class ClickHouseService {
       byTenant.set(key, list);
     }
 
-    let applied = 0;
+    let submitted = 0;
+    let anySucceeded = false;
+    const failedEntries: Array<[string, { tenantId?: string; e: AIEnrichment }]> = [];
     for (const [tenantId, entries] of byTenant) {
       const valid = entries.filter(([id]) => UUID_RE.test(id));
       if (!valid.length) continue;
@@ -912,12 +936,61 @@ class ClickHouseService {
           query: `ALTER TABLE security_logs UPDATE\n          ${setClause}\n        WHERE id IN {ids:Array(String)}${tenantPredicate}`,
           query_params: params,
         });
-        applied += ids.length;
+        // SUBMITTED, not applied. ALTER … UPDATE is a ClickHouse mutation and
+        // command() returns on acceptance; whether it RAN is answered by
+        // getMutationHealth(), which the retention cycle already reads. The
+        // previous name claimed more than the call establishes.
+        submitted += ids.length;
+        anySucceeded = true;
       } catch (err: any) {
+        failedEntries.push(...valid);
         chLog.error(`AI enrichment batch failed for ${ids.length} rows: ${err?.message ?? String(err)}`);
       }
     }
-    return applied;
+
+    // Put failures back rather than dropping them.
+    //
+    // The queue was cleared at the top of this method, so a throw used to
+    // DESTROY the classifier's verdicts: no retry, no counter, and the affected
+    // rows keep ai_category='' forever — which also means getThreatSummary,
+    // which aggregates the base table, silently under-reports threats from then
+    // on. Everywhere else in this codebase a transient write failure is retried
+    // or spooled; this path alone discarded the data.
+    //
+    // Re-queueing is bounded on both axes: the queue cap still applies (oldest
+    // out, counted), and a batch that fails CH_ENRICH_MAX_RETRIES times in a row
+    // is abandoned LOUDLY rather than spun on forever — a malformed query would
+    // otherwise retry every interval for the life of the process.
+    if (failedEntries.length > 0) {
+      this.enrichConsecutiveFailures = anySucceeded ? 0 : this.enrichConsecutiveFailures + 1;
+      if (this.enrichConsecutiveFailures >= CH_ENRICH_MAX_RETRIES) {
+        this.enrichLostVerdicts += failedEntries.length;
+        chLog.error(
+          `AI enrichment: ABANDONING ${failedEntries.length} verdict(s) after ${this.enrichConsecutiveFailures} ` +
+          `consecutive failed flushes. Those rows keep ai_category='' and will be under-counted by every ` +
+          `threat summary. This is data loss, not a delay.`,
+        );
+        this.enrichConsecutiveFailures = 0;
+      } else {
+        for (const [id, v] of failedEntries) {
+          if (this.pendingEnrichment.size >= CH_ENRICH_MAX_PENDING && !this.pendingEnrichment.has(id)) {
+            this.enrichLostVerdicts++;
+            continue;
+          }
+          // Do not clobber a NEWER verdict that arrived while this flush ran.
+          if (!this.pendingEnrichment.has(id)) this.pendingEnrichment.set(id, v);
+        }
+        if (this.pendingEnrichment.size > 0 && !this.enrichmentTimer) {
+          this.enrichmentTimer = setTimeout(() => { void this.flushEnrichment(); }, CH_ENRICH_INTERVAL_MS);
+          this.enrichmentTimer.unref?.();
+        }
+      }
+    } else {
+      this.enrichConsecutiveFailures = 0;
+    }
+
+    this.enrichSubmitted += submitted;
+    return submitted;
   }
 
   /**
