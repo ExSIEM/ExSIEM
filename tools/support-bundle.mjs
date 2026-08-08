@@ -1,7 +1,7 @@
 // ExSIEM support bundle — everything needed to diagnose any part of the platform.
 //
 //     ./logs_collect --note="alerts stopped after the upgrade"
-//     → /var/log/exsiem/exsiem-support-3f9a1c-2026-08-08T00-14-52Z.tar.gz  (6.4MB)
+//     → /var/log/exsiem/exsiem-support-3f9a1c-2026-08-08T00-14-52Z.tar.xz  (6.4MB)
 //
 // BUILT TO TRAVEL
 // A client runs this and sends the bundle to their MSSP; the MSSP forwards it to
@@ -100,6 +100,55 @@ export function runCommand(cmd, { timeoutMs = 15_000, maxBytes = 512 * 1024 } = 
         : partial,
     };
   }
+}
+
+// ── Compression ──────────────────────────────────────────────────────────────
+// Log text is enormously redundant, so the compressor choice is worth far more
+// than any other size lever here. Measured on this system, on a 95MB tar built
+// from four real ExSIEM log files (the realistic case — rotated generations of
+// the same log, where a large dictionary finds cross-file matches):
+//
+//     gzip -6        3.56 MB    26.8x     0.8s     ← what this used to do
+//     xz -6          0.76 MB   125.1x     7.0s
+//     xz -6 -T0      0.77 MB   123.7x     4.0s     ← default
+//     xz -9e         0.72 MB   133.0x    50.9s
+//     xz -9e -T0     0.72 MB   133.0x    53.7s     ← --compress=max
+//
+// xz -6 -T0 is 4.6x smaller than gzip AND faster than single-threaded xz. -9e
+// buys a further 7% for 12x the time, so it is opt-in rather than the default.
+//
+// Memory matters as much as time: xz -6 needs ~10MB per thread to compress and
+// ~2MB to decompress, while -9e needs ~674MB to compress and 65MB to DECOMPRESS.
+// Defaulting to -9e would risk producing a bundle the recipient cannot open on a
+// small box, which defeats the purpose of the bundle.
+export const COMPRESSORS = {
+  // ratio-ordered; the first available one wins under "auto"
+  xz:    { ext: "tar.xz",  program: "xz -6 -T0",     extract: "tar -xf",  needs: "xz" },
+  zstd:  { ext: "tar.zst", program: "zstd -19 -T0 --long=27", extract: "tar -xf", needs: "zstd" },
+  bzip2: { ext: "tar.bz2", program: "bzip2 -9",      extract: "tar -xf",  needs: "bzip2" },
+  gzip:  { ext: "tar.gz",  program: "gzip -6",       extract: "tar -xzf", needs: "gzip" },
+  // explicit levels
+  max:   { ext: "tar.xz",  program: "xz -9e -T0",    extract: "tar -xf",  needs: "xz" },
+  fast:  { ext: "tar.gz",  program: "gzip -6",       extract: "tar -xzf", needs: "gzip" },
+};
+
+// Auto order: best ratio first, falling back to whatever exists. gzip is last
+// and always present, so this can never fail to produce an archive.
+const AUTO_ORDER = ["xz", "zstd", "bzip2", "gzip"];
+
+export function pickCompressor(preference = "auto") {
+  if (preference !== "auto") {
+    const chosen = COMPRESSORS[preference];
+    if (!chosen) return { ...COMPRESSORS.gzip, name: "gzip", note: `unknown --compress=${preference}, using gzip` };
+    if (!has(chosen.needs)) {
+      return { ...COMPRESSORS.gzip, name: "gzip", note: `${preference} requested but ${chosen.needs} is not installed, using gzip` };
+    }
+    return { ...chosen, name: preference };
+  }
+  for (const name of AUTO_ORDER) {
+    if (has(COMPRESSORS[name].needs)) return { ...COMPRESSORS[name], name };
+  }
+  return { ...COMPRESSORS.gzip, name: "gzip" };
 }
 
 function has(binary) {

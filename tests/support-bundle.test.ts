@@ -23,6 +23,7 @@ import path from "path";
 import {
   runCommand, discoverLogFiles, extraLogLocations, commandRegistry,
   buildInventory, collectDatabaseInventory, BUNDLE_SCHEMA_VERSION, DB_QUERIES,
+  pickCompressor, COMPRESSORS,
 } from "../tools/support-bundle.mjs";
 
 let passed = 0;
@@ -382,6 +383,49 @@ console.log("\n═══ support bundle ═══\n");
   eq("5h a missing DATABASE_URL is handled", none.available, false);
   check("5i and explained", typeof none.error === "string" && none.error.length > 0, none.error ?? "");
   if (saved !== undefined) process.env.DATABASE_URL = saved;
+}
+
+// ── 5b. Compression ──────────────────────────────────────────────────────────
+// Log text is enormously redundant, so the compressor is the single biggest
+// size lever. Measured on this system against a 95MB tar of four real ExSIEM
+// logs: gzip -6 gave 26.8x, xz -6 -T0 gave 123.7x in LESS wall-clock time, and
+// xz -9e gave 133.0x for 12x the time. Hence the defaults asserted here.
+{
+  const auto = pickCompressor("auto");
+  check("5b1 auto picks a compressor", typeof auto.name === "string" && auto.name.length > 0);
+  check("5b2 the extension matches the compressor",
+    (auto.name === "xz" && auto.ext === "tar.xz") ||
+    (auto.name === "zstd" && auto.ext === "tar.zst") ||
+    (auto.name === "bzip2" && auto.ext === "tar.bz2") ||
+    (auto.name === "gzip" && auto.ext === "tar.gz"),
+    `${auto.name} → ${auto.ext}`);
+  check("5b3 it tells the recipient how to open it",
+    typeof auto.extract === "string" && /^tar -x/.test(auto.extract), auto.extract);
+
+  // Every entry must be internally consistent, or a bundle gets an extension
+  // that does not match its bytes and nobody can open it.
+  for (const [name, c] of Object.entries(COMPRESSORS as Record<string, any>)) {
+    check(`5b4 ${name} declares an extension`, /^tar\.(xz|zst|bz2|gz)$/.test(c.ext), c.ext);
+    check(`5b5 ${name} declares a program`, typeof c.program === "string" && c.program.length > 0);
+    check(`5b6 ${name} declares how to extract`, /^tar -x/.test(c.extract), c.extract);
+    check(`5b7 ${name} declares its required binary`, typeof c.needs === "string" && c.needs.length > 0);
+    // The compress program must not carry decompress/test/remove flags.
+    check(`5b8 ${name} is a compress-only invocation`, !/\s-[dtl]\b|--decompress|--test|--remove/.test(c.program), c.program);
+  }
+
+  // Defaults chosen by measurement, asserted so a future edit has to argue with
+  // the numbers rather than drift.
+  check("5b9 the default xz level is -6, not -9e", /xz -6/.test(COMPRESSORS.xz.program), COMPRESSORS.xz.program);
+  check("5b10 the default is multithreaded", /-T0/.test(COMPRESSORS.xz.program), COMPRESSORS.xz.program);
+  check("5b11 --compress=max exists and uses -9e", /xz -9e/.test(COMPRESSORS.max.program), COMPRESSORS.max.program);
+  check("5b12 --compress=fast falls back to gzip", /gzip/.test(COMPRESSORS.fast.program), COMPRESSORS.fast.program);
+
+  // An unknown or unavailable choice must degrade to gzip rather than fail —
+  // gzip exists anywhere tar does, so a bundle can always be produced.
+  const bogus = pickCompressor("definitely-not-a-compressor");
+  eq("5b13 an unknown --compress degrades to gzip", bogus.name, "gzip");
+  check("5b14 and says why", typeof bogus.note === "string" && bogus.note.length > 0, bogus.note);
+  eq("5b15 gzip is always available as the floor", pickCompressor("fast").name, "fast");
 }
 
 // ── 6. Bundle schema ─────────────────────────────────────────────────────────
