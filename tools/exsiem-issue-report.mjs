@@ -93,6 +93,20 @@ const SHAPE_RULES = [
   [/\b(authorization|proxy-authorization)(["']?\s*[:=]\s*)(["']?)([^"'\n,}]+)/gi, "$1$2$3***"],
   // JSON/KV fields whose KEY says secret, whatever the value looks like
   [/(["']?(?:password|passwd|secret|token|api_?key|access_?key|private_?key|client_?secret|credential|signature|session_?secret)["']?\s*[:=]\s*)(["']?)([^"'\s,;}&]{3,})\2/gi, "$1$2***$2"],
+  // NAME=value where the NAME is secret-bearing — this is layer 1's knowledge
+  // applied to free text, and it is not optional.
+  //
+  // Found by a planted-secret test against a real bundle: `ps auxww` captures
+  // full command lines, so a process started as
+  //     LDAP_BIND_PASSWORD=hunter2 node dist/index.js
+  // puts the password in the process table, and from there into the bundle. No
+  // shape rule can catch it, because `hunter2` does not look like anything.
+  // The same applies to `--password=x` and `-p x` style arguments and to any
+  // `.env` content that gets echoed into a log.
+  [/\b([A-Za-z][A-Za-z0-9_]{2,})=(\S+)/g,
+    (m, name, val) => (SECRET_NAME_PATTERN.test(name) && !URL_NAME_PATTERN.test(name) ? `${name}=***` : m)],
+  [/(--|-{1,2})(password|passwd|pass|secret|token|api-?key|access-?key|private-?key|client-?secret|credential|auth)([= ])(\S+)/gi,
+    "$1$2$3***"],
   // vendor-shaped keys
   [/\bsk-[A-Za-z0-9_-]{16,}/g, "sk-***"],
   [/\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g, "$1_***"],

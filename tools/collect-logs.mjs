@@ -1,47 +1,58 @@
-// Collect every ExSIEM-relevant log into one uploadable archive.
+// ExSIEM support bundle collector — one command, one uploadable file.
 //
-//     npm run logs:collect
-//     → /var/log/exsiem/exsiem-logs-2026-08-07T23-55-02Z.tar.gz   (4.2MB)
+//     ./logs_collect --note="alerts stopped after the upgrade"
+//     → /var/log/exsiem/exsiem-support-3f9a1c-2026-08-08T00-14-52Z.tar.gz
 //
-// One command, one file, upload it. Where `npm run issue:report` produces a
-// summary of what is wrong, this produces the evidence: the actual log files,
-// trimmed to a time window, redacted, with a manifest saying exactly what was
-// included and what was left out.
+// A client runs this and sends the bundle onward — to their MSSP, to whoever
+// maintains the platform. It passes through hands that were not there when the
+// problem happened, so it carries everything needed to diagnose ANY part of the
+// stack without a follow-up "can you also send me X".
 //
 // WHAT GOES IN
-//   00-ISSUE-REPORT.md      a freshly generated issue report, so the archive
-//                           opens with the summary rather than raw logs
-//   00-MANIFEST.txt         every file collected: original size, bytes kept,
-//                           lines dropped, why
-//   exsiem/                 ExSIEM.log, ExSIEM.error, the audit/security/
-//                           performance streams, ExSIEM-health.jsonl
-//   postgres/               the PostgreSQL server log(s)
-//   redis/                  the Redis log(s)
-//   system/                 syslog/messages, dmesg if readable
+//   00-README.txt      what this bundle is and how to read it
+//   00-BUNDLE.json     machine-readable, SCHEMA VERSIONED: full platform
+//                      inventory plus an index of everything in the archive
+//   00-ISSUE-REPORT.md what is wrong right now, most severe first
+//   00-MANIFEST.txt    every file: original size, bytes kept, lines dropped, why
+//   inventory/         version, git build, node, every dependency (declared vs
+//                      installed), deployment mode, license/cluster state, config
+//   database/          PostgreSQL: settings, activity, locks, table sizes, bloat,
+//                      index usage, migrations applied, audit chain state
+//   diagnostics/       ~45 read-only commands: OS, kernel, cgroups, disk, network,
+//                      systemd, containers, journald, PostgreSQL, Redis, nginx
+//   logs/              EVERY log under /var/log, found by walking the tree
+//
+// EXHAUSTIVE BY DISCOVERY
+// /var/log is walked recursively rather than enumerated. The log you need is
+// always the one that was not on the hardcoded list — a vendor agent, a sidecar,
+// something installed last month. Discovery costs nothing and misses nothing;
+// files are grouped by their directory, so a service nobody anticipated still
+// lands in logs/<its-name>/.
 //
 // BOUNDED ON PURPOSE
-// /var/log/exsiem on a busy box reaches gigabytes — this container's is 1.4 GB
-// with a single 481 MB file in it. An archive nobody can upload is useless, so
-// each file is capped (default 25MB of its tail) and the archive as a whole is
-// capped (default 200MB). Nothing is ever dropped silently: the manifest records
-// every truncation, with the original size, so you always know what you are NOT
-// looking at.
+// This system's /var/log/exsiem alone is 1.4GB with a single 481MB file. An
+// archive nobody can upload is useless, so each file is capped at its last 25MB,
+// each command at 15s and 512KB, and the archive at 200MB — newest-first, so if
+// the cap is reached the most recent evidence is what survives.
+//
+// NOTHING IS DROPPED SILENTLY
+// Every truncation, skip, unreadable file and failed command is recorded in
+// 00-MANIFEST.txt with the original size. A bundle that quietly omits something
+// is worse than one that says it could not collect it.
 //
 // REDACTED BY DEFAULT
 // Every line passes through the same two-layer redaction as the issue report —
 // by name and by shape — because this archive is built to leave the machine.
-// `--raw` disables it for local-only use and the manifest records loudly that it
-// was disabled.
+// `--raw` disables it for local-only use, and the manifest says so loudly.
 //
 // USAGE
-//   npm run logs:collect                            # last 24h, redacted
-//   npm run logs:collect -- --hours=2               # narrow the window
-//   npm run logs:collect -- --note="what happened"  # describe the problem
-//   npm run logs:collect -- --max-file-mb=100       # keep more of each file
-//   npm run logs:collect -- --out=./bundle.tar.gz   # somewhere specific
-//   npm run logs:collect -- --raw                   # no redaction (local only)
+//   ./logs_collect                       # everything, last 24h, redacted
+//   ./logs_collect --hours=2             # narrow the window
+//   ./logs_collect --note="what broke"   # describe the problem
+//   ./logs_collect --no-commands         # logs only, skip diagnostics
+//   ./logs_collect --help                # all options
 //
-// Exit codes: 0 = archive written   2 = could not write an archive
+// Exit codes: 0 = bundle written   2 = could not write a bundle
 //
 //Stump Industries, LLC
 import fs from "fs";
@@ -49,45 +60,18 @@ import os from "os";
 import path from "path";
 import { execFileSync } from "child_process";
 import { fileURLToPath } from "url";
-import { redact } from "./exsiem-issue-report.mjs";
-import { buildReport } from "./exsiem-issue-report.mjs";
+import { redact, buildReport } from "./exsiem-issue-report.mjs";
 import { resolveLogDir } from "./service-health-recorder.mjs";
+import {
+  BUNDLE_SCHEMA_VERSION, buildInventory, collectDatabaseInventory,
+  commandRegistry, runCommand, discoverLogFiles, extraLogLocations,
+} from "./support-bundle.mjs";
 
 const MB = 1024 * 1024;
 
-// ── What we look for ─────────────────────────────────────────────────────────
-// Directories rather than exact filenames: version numbers change
-// (postgresql-16-main.log → -17-), and a collector that misses the log because
-// the major version moved is a collector that fails exactly when it is needed.
-
-function sources(logDir) {
-  return [
-    { group: "exsiem", dir: logDir, match: /^ExSIEM.*\.(log|error|jsonl)(\.\d+)?$/i, why: "ExSIEM application logs" },
-    { group: "postgres", dir: "/var/log/postgresql", match: /\.log(\.\d+)?$/, why: "PostgreSQL server log" },
-    { group: "redis", dir: "/var/log/redis", match: /\.log(\.\d+)?$/, why: "Redis server log" },
-    { group: "clickhouse", dir: "/var/log/clickhouse-server", match: /\.log(\.\d+)?$/, why: "ClickHouse server log" },
-    { group: "system", dir: "/var/log", match: /^(syslog|messages|kern\.log|dmesg)(\.\d+)?$/, why: "system log" },
-  ];
-}
-
-// Extra single files worth grabbing wherever they happen to live.
-function extraFiles(logDir) {
-  const out = [];
-  const add = (p, group, why) => { if (p) out.push({ file: p, group, why }); };
-  add(process.env.HEALTH_PG_LOG, "postgres", "PostgreSQL log (HEALTH_PG_LOG)");
-  add(process.env.INGEST_SPOOL_DIR && path.join(process.env.INGEST_SPOOL_DIR, "spool.state"), "exsiem", "ingest spool state");
-  // The local fallback log dir, when /var/log was not writable at some point and
-  // the app wrote here instead. Easy to forget and often where the answer is.
-  const local = path.join(process.cwd(), "logs");
-  if (local !== logDir) {
-    try {
-      for (const f of fs.readdirSync(local)) {
-        if (/\.(log|error|jsonl)$/i.test(f)) add(path.join(local, f), "exsiem-local", "fallback log dir (./logs)");
-      }
-    } catch { /* absent is the normal case */ }
-  }
-  return out;
-}
+// Log DISCOVERY lives in support-bundle.mjs (discoverLogFiles / extraLogLocations).
+// This file used to carry a hardcoded list of directories to look in; that is
+// exactly the design that misses the one log you need, so it walks the tree now.
 
 // ── Time-window filtering ────────────────────────────────────────────────────
 // Two formats matter: winston's JSON lines ({"timestamp":"YYYY-MM-DD HH:mm:ss.SSS"})
@@ -159,19 +143,68 @@ export function collectFile(file, { sinceMs, maxBytes, doRedact = true }) {
   };
 }
 
-// ── Archive ──────────────────────────────────────────────────────────────────
+// ── Archive assembly ─────────────────────────────────────────────────────────
 
 function stamp() {
   return new Date().toISOString().replace(/[:.]/g, "-").replace(/-\d{3}Z$/, "Z");
 }
 
-// Report sizes at a scale that stays informative: "0.0MB" for a 47KB report
-// tells the reader nothing and looks like a failure.
-function fmtMb(bytes) {
+// Report sizes at a scale that stays informative: "0.0MB" for a 47KB file tells
+// the reader nothing and looks like a failure.
+function fmtSize(bytes) {
   if (bytes < 1024) return `${bytes}B`;
   if (bytes < MB) return `${Math.round(bytes / 1024)}KB`;
   return `${(bytes / MB).toFixed(1)}MB`;
 }
+
+function writeInto(work, rel, content) {
+  const dest = path.join(work, rel);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.writeFileSync(dest, content);
+  return Buffer.byteLength(content);
+}
+
+const README = (info) => `ExSIEM SUPPORT BUNDLE
+${"=".repeat(72)}
+
+WHAT THIS IS
+  A snapshot of one ExSIEM deployment, collected so someone who was not present
+  when the problem happened can diagnose it. Generated by \`./logs_collect\`.
+
+  Generated       ${info.generatedAt}
+  ExSIEM version  ${info.version ?? "unknown"}
+  Build           ${info.commit ?? "unknown"}${info.dirty ? " (working tree modified)" : ""}
+  Deployment id   ${info.deploymentId}   (stable, anonymous - correlates bundles from the same install)
+  Window          the last ${info.hours} hours
+  Schema          ${info.schemaVersion}
+${info.note ? `\n  Reported problem\n    ${info.note}\n` : ""}
+READ IN THIS ORDER
+  1. 00-ISSUE-REPORT.md    what is wrong right now, most severe first
+  2. 00-BUNDLE.json        machine-readable inventory: versions, config, database,
+                           cluster, dependencies, and an index of everything here
+  3. 00-MANIFEST.txt       every file collected, its original size, what was kept,
+                           what was dropped and why
+  4. logs/                 the logs themselves, one directory per service
+  5. diagnostics/          output of read-only diagnostic commands
+  6. database/             PostgreSQL inventory: settings, activity, sizes, migrations
+
+REDACTION
+  Every string here has passed through two independent layers of redaction: by
+  variable name, and by value shape (tokens, keys, JWTs, PEM bodies, passwords in
+  URLs). Hostnames are hashed. Credentials should not be present.
+
+  If you find anything in this bundle that should not have left the machine,
+  that is a bug - please report it.
+
+  Kept deliberately, because they are needed to diagnose anything: host names of
+  dependencies, ports, database and user names, tenant ids, IP addresses, file
+  paths, versions, and stack traces.
+
+COMPLETENESS
+  Nothing is truncated silently. If a file was too large, too old, or unreadable,
+  00-MANIFEST.txt says so and gives its original size. If a command failed or
+  timed out, its file records that instead of the output.
+`;
 
 async function main(argv) {
   const value = (name, dflt) => {
@@ -180,146 +213,250 @@ async function main(argv) {
   };
   const flag = (name) => argv.includes(`--${name}`);
 
+  if (flag("help") || flag("h")) {
+    console.log(`
+ExSIEM support bundle collector
+
+  ./logs_collect                                collect everything, last 24h
+  ./logs_collect --note="what went wrong"       describe the problem
+  ./logs_collect --hours=2                      narrow the window
+  ./logs_collect --max-file-mb=100              keep more of each log file
+  ./logs_collect --max-total-mb=500             raise the archive cap
+  ./logs_collect --out=/tmp/bundle.tar.gz       write somewhere specific
+  ./logs_collect --no-commands                  skip diagnostic commands (logs only)
+  ./logs_collect --no-db                        skip the database inventory
+  ./logs_collect --raw                          NO redaction (local use only)
+
+Produces one .tar.gz containing platform inventory, every log under /var/log,
+service and system state, and a PostgreSQL inventory. Safe to upload.
+See docs/DIAGNOSTICS.md.
+`);
+    return 0;
+  }
+
   const hours = parseInt(value("hours", "24"), 10) || 24;
   const maxFileMb = parseInt(value("max-file-mb", "25"), 10) || 25;
   const maxTotalMb = parseInt(value("max-total-mb", "200"), 10) || 200;
   const note = value("note", "");
   const doRedact = !flag("raw");
+  const doCommands = !flag("no-commands");
+  const doDb = !flag("no-db");
   const logDir = resolveLogDir();
   const sinceMs = Date.now() - hours * 3600_000;
-  const outPath = path.resolve(value("out", path.join(logDir, `exsiem-logs-${stamp()}.tar.gz`)));
 
-  const workRoot = fs.mkdtempSync(path.join(os.tmpdir(), "exsiem-collect-"));
+  const inventory = await buildInventory({ hours });
+  const depId = inventory.deployment.deploymentId;
+  const outPath = path.resolve(value("out", path.join(logDir, `exsiem-support-${depId}-${stamp()}.tar.gz`)));
+
+  const workRoot = fs.mkdtempSync(path.join(os.tmpdir(), "exsiem-bundle-"));
   const bundleName = path.basename(outPath).replace(/\.tar\.gz$|\.tgz$/, "");
   const work = path.join(workRoot, bundleName);
   fs.mkdirSync(work, { recursive: true });
 
-  console.log(`\nCollecting ExSIEM logs — last ${hours}h${doRedact ? ", redacted" : ", RAW (not redacted)"}\n`);
+  console.log(`\nExSIEM support bundle`);
+  console.log(`  version ${inventory.platform.version ?? "unknown"} · build ${inventory.platform.build.shortCommit ?? "unknown"} · deployment ${depId}`);
+  console.log(`  window: last ${hours}h · redaction: ${doRedact ? "on" : "*** OFF (--raw) ***"}\n`);
 
   const manifest = [];
-  const record = (line) => manifest.push(line);
-  record(`ExSIEM log collection`);
-  record(`generated      ${new Date().toISOString()}`);
-  record(`host           ${redact(os.hostname())}`);
-  record(`window         last ${hours}h (since ${new Date(sinceMs).toISOString()})`);
-  record(`redaction      ${doRedact ? "ENABLED — secrets removed by name and by shape" : "*** DISABLED (--raw) — THIS ARCHIVE MAY CONTAIN SECRETS. DO NOT UPLOAD. ***"}`);
-  record(`per-file cap   ${maxFileMb}MB of each file's tail`);
-  record(`archive cap    ${maxTotalMb}MB`);
-  if (note) record(`note           ${redact(note)}`);
-  record("");
+  const index = { logs: [], diagnostics: [], database: [], inventory: [] };
+  let totalBytes = 0;
+  const totalLimit = maxTotalMb * MB;
+  const stats = { logsIncluded: 0, logsEmpty: 0, logsUnreadable: 0, logsCapped: 0, commandsRun: 0, commandsFailed: 0 };
 
-  // ── the issue report goes in first ──
+  manifest.push(`ExSIEM support bundle manifest`);
+  manifest.push(`generated       ${new Date().toISOString()}`);
+  manifest.push(`exsiem version  ${inventory.platform.version ?? "unknown"}`);
+  manifest.push(`build           ${inventory.platform.build.commit ?? "unknown"}${inventory.platform.build.dirty ? " (DIRTY)" : ""}`);
+  manifest.push(`deployment id   ${depId}`);
+  manifest.push(`window          last ${hours}h (since ${new Date(sinceMs).toISOString()})`);
+  manifest.push(`redaction       ${doRedact ? "ENABLED - by name and by shape" : "*** DISABLED (--raw) - MAY CONTAIN SECRETS. DO NOT UPLOAD. ***"}`);
+  manifest.push(`per-file cap    ${maxFileMb}MB of each file's tail`);
+  manifest.push(`archive cap     ${maxTotalMb}MB`);
+  if (note) manifest.push(`reported problem ${redact(note)}`);
+  manifest.push("");
+
+  // ── 1. inventory ──
+  process.stdout.write("  inventory      ");
+  totalBytes += writeInto(work, "inventory/platform.json", JSON.stringify(inventory, null, 2));
+  index.inventory.push("inventory/platform.json");
+  console.log(`✓ version, build, ${Object.keys(inventory.dependencies).length} dependencies, config shape`);
+
+  // ── 2. the issue report ──
+  process.stdout.write("  issue report   ");
   try {
     const report = await buildReport({ hours, logDir, note });
-    fs.writeFileSync(path.join(work, "00-ISSUE-REPORT.md"), report);
-    console.log(`  ✓ 00-ISSUE-REPORT.md                     ${fmtMb(Buffer.byteLength(report))}`);
-    record(`00-ISSUE-REPORT.md    ${Buffer.byteLength(report)} bytes   freshly generated summary`);
+    totalBytes += writeInto(work, "00-ISSUE-REPORT.md", report);
+    console.log(`✓ ${fmtSize(Buffer.byteLength(report))}`);
+    manifest.push(`00-ISSUE-REPORT.md    ${Buffer.byteLength(report)} bytes   generated summary of current faults`);
   } catch (e) {
-    console.log(`  ✗ 00-ISSUE-REPORT.md — ${e?.message ?? e}`);
-    record(`00-ISSUE-REPORT.md    FAILED: ${e?.message ?? e}`);
+    console.log(`✗ ${e?.message ?? e}`);
+    manifest.push(`00-ISSUE-REPORT.md    FAILED: ${e?.message ?? e}`);
   }
 
-  // ── enumerate every candidate file ──
-  const candidates = [];
-  for (const src of sources(logDir)) {
-    let names;
-    try { names = fs.readdirSync(src.dir); }
-    catch (e) { record(`${src.dir.padEnd(34)} SKIPPED (${e?.code ?? e}) — ${src.why}`); continue; }
-    for (const name of names) {
-      if (!src.match.test(name)) continue;
-      const full = path.join(src.dir, name);
-      try { if (!fs.lstatSync(full).isFile()) continue; } catch { continue; }
-      candidates.push({ file: full, group: src.group, why: src.why });
+  // ── 3. database inventory ──
+  if (doDb) {
+    process.stdout.write("  database       ");
+    const db = await collectDatabaseInventory();
+    totalBytes += writeInto(work, "database/postgres-inventory.json", JSON.stringify(db, null, 2));
+    index.database.push("database/postgres-inventory.json");
+    if (db.available) {
+      const ok = Object.values(db.results).filter((r) => !r.error).length;
+      const failed = Object.entries(db.results).filter(([, r]) => r.error);
+      console.log(`✓ ${ok}/${Object.keys(db.results).length} queries`);
+      manifest.push(`database/postgres-inventory.json   ${ok} of ${Object.keys(db.results).length} queries succeeded`);
+      for (const [name, r] of failed) manifest.push(`  query "${name}" failed: ${r.error}`);
+    } else {
+      console.log(`— unavailable (${db.error})`);
+      manifest.push(`database/postgres-inventory.json   UNAVAILABLE: ${db.error}`);
     }
   }
-  for (const extra of extraFiles(logDir)) {
-    try { if (fs.statSync(extra.file).isFile()) candidates.push(extra); } catch { /* absent */ }
+
+  // ── 4. diagnostic commands ──
+  if (doCommands) {
+    const registry = commandRegistry({ hours });
+    process.stdout.write(`  diagnostics    `);
+    let ran = 0, skipped = 0;
+    for (const entry of registry) {
+      if (entry.when && !entry.when()) { skipped++; continue; }
+      const res = runCommand(entry.cmd, { timeoutMs: entry.timeoutMs ?? 15_000, maxBytes: entry.maxBytes ?? 512 * 1024 });
+      ran++;
+      stats.commandsRun++;
+      if (!res.ok && !res.output) stats.commandsFailed++;
+      const header =
+        `# ${entry.group}/${entry.name}\n` +
+        `# why: ${entry.why}\n` +
+        `# cmd: ${entry.cmd}\n` +
+        `# ${res.ok ? "ok" : `FAILED (exit ${res.exitCode ?? "?"}${res.timedOut ? ", TIMED OUT" : ""}: ${res.error ?? ""})`} in ${res.elapsedMs}ms\n` +
+        `${res.truncated ? "# OUTPUT TRUNCATED - see the cap in 00-MANIFEST.txt\n" : ""}` +
+        `${"-".repeat(72)}\n`;
+      const body = header + (doRedact ? redact(res.output ?? "") : (res.output ?? ""));
+      const rel = `diagnostics/${entry.group}/${entry.name}.txt`;
+      totalBytes += writeInto(work, rel, body);
+      index.diagnostics.push(rel);
+      manifest.push(`${rel.padEnd(46)} ${String(Buffer.byteLength(body)).padStart(9)}B  ${res.ok ? "" : "[FAILED] "}${entry.why}`);
+    }
+    console.log(`✓ ${ran} commands (${skipped} skipped - tool not installed, ${stats.commandsFailed} produced no output)`);
+    manifest.push("");
   }
 
-  // Newest first: if we hit the archive cap, the most recent evidence is the
-  // evidence that survives.
+  // ── 5. every log, discovered ──
+  process.stdout.write("  discovering    ");
+  const discovered = discoverLogFiles("/var/log");
+  const extras = extraLogLocations(logDir);
+  const candidates = [...discovered.found, ...extras];
   for (const c of candidates) {
-    try { c.mtime = fs.statSync(c.file).mtimeMs; } catch { c.mtime = 0; }
+    if (c.mtime === undefined) { try { c.mtime = fs.statSync(c.file).mtimeMs; } catch { c.mtime = 0; } }
   }
+  // Newest first: if the cap is hit, the most recent evidence survives.
   candidates.sort((a, b) => b.mtime - a.mtime);
+  console.log(`✓ ${candidates.length} log files across ${new Set(candidates.map((c) => c.group)).size} services`);
+  manifest.push(`log discovery: walked /var/log, found ${discovered.found.length} log files`);
+  manifest.push(`  skipped ${discovered.skipped.compressed} compressed/rotated, ${discovered.skipped.binary} binary, ${discovered.skipped.unreadable} unreadable dirs`);
+  if (discovered.truncated) manifest.push(`  *** discovery hit its file cap - more logs exist than were examined ***`);
+  manifest.push(`  plus ${extras.length} file(s) outside /var/log (fallback dir, crash reports, ExSIEM state)`);
+  manifest.push("");
+  manifest.push(`file                                            original      kept  lines  dropped(old)  note`);
+  manifest.push("-".repeat(112));
 
-  record("");
-  record(`file                                    original      kept  lines   dropped(old)  note`);
-  record(`${"-".repeat(100)}`);
-
-  let totalBytes = 0;
-  let capped = 0;
-  let included = 0;      // files actually written — NOT the candidate count, which
-  let emptyInWindow = 0; // includes everything skipped, unreadable or out of window
-  let unreadable = 0;
-  const totalLimit = maxTotalMb * MB;
-
+  process.stdout.write("  logs           ");
   for (const c of candidates) {
-    const rel = path.join(c.group, path.basename(c.file));
+    const rel = path.join("logs", c.group, path.basename(c.file));
     if (totalBytes >= totalLimit) {
-      capped++;
-      record(`${rel.padEnd(38)} ${"—".padStart(9)} ${"—".padStart(9)} ${"—".padStart(6)} ${"—".padStart(13)}  SKIPPED: archive cap reached`);
+      stats.logsCapped++;
+      manifest.push(`${rel.padEnd(46)} ${"-".padStart(9)} ${"-".padStart(9)} ${"-".padStart(6)} ${"-".padStart(13)}  SKIPPED: archive cap reached`);
       continue;
     }
     const res = collectFile(c.file, { sinceMs, maxBytes: maxFileMb * MB, doRedact });
     if (res.error) {
-      unreadable++;
-      console.log(`  ✗ ${rel.padEnd(38)} ${res.error}`);
-      record(`${rel.padEnd(38)} ${"—".padStart(9)} ${"—".padStart(9)} ${"—".padStart(6)} ${"—".padStart(13)}  UNREADABLE: ${res.error}`);
+      stats.logsUnreadable++;
+      manifest.push(`${rel.padEnd(46)} ${"-".padStart(9)} ${"-".padStart(9)} ${"-".padStart(6)} ${"-".padStart(13)}  UNREADABLE: ${res.error}`);
       continue;
     }
     if (res.keptLines === 0) {
-      emptyInWindow++;
-      record(`${rel.padEnd(38)} ${fmtMb(res.originalBytes).padStart(9)} ${"0".padStart(9)} ${"0".padStart(6)} ${String(res.droppedOld).padStart(13)}  nothing inside the ${hours}h window`);
+      stats.logsEmpty++;
+      manifest.push(`${rel.padEnd(46)} ${fmtSize(res.originalBytes).padStart(9)} ${"0".padStart(9)} ${"0".padStart(6)} ${String(res.droppedOld).padStart(13)}  nothing inside the ${hours}h window`);
       continue;
     }
-    included++;
-    const dest = path.join(work, rel);
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(dest, res.body);
-    totalBytes += res.keptBytes;
+    stats.logsIncluded++;
+    totalBytes += writeInto(work, rel, res.body);
+    index.logs.push(rel);
     const notes = [];
-    if (res.truncatedHead) notes.push(`only the last ${maxFileMb}MB of the file was read`);
+    if (res.truncatedHead) notes.push(`only the last ${maxFileMb}MB read`);
     if (res.undated) notes.push(`${res.undated} undated line(s) kept`);
-    record(`${rel.padEnd(38)} ${fmtMb(res.originalBytes).padStart(9)} ${fmtMb(res.keptBytes).padStart(9)} ${String(res.keptLines).padStart(6)} ${String(res.droppedOld).padStart(13)}  ${notes.join("; ") || c.why}`);
-    console.log(`  ✓ ${rel.padEnd(38)} ${fmtMb(res.keptBytes).padStart(8)}  (of ${fmtMb(res.originalBytes)})`);
+    manifest.push(`${rel.padEnd(46)} ${fmtSize(res.originalBytes).padStart(9)} ${fmtSize(res.keptBytes).padStart(9)} ${String(res.keptLines).padStart(6)} ${String(res.droppedOld).padStart(13)}  ${notes.join("; ") || c.why}`);
   }
+  console.log(`✓ ${stats.logsIncluded} collected, ${stats.logsEmpty} empty in window, ${stats.logsUnreadable} unreadable${stats.logsCapped ? `, ${stats.logsCapped} SKIPPED at cap` : ""}`);
 
-  record("");
-  record(`${candidates.length} candidate file(s) examined:`);
-  record(`  ${included} included (${fmtMb(totalBytes)})`);
-  record(`  ${emptyInWindow} had nothing inside the ${hours}h window`);
-  record(`  ${unreadable} could not be read`);
-  record(`  ${capped} skipped at the archive cap`);
-  if (capped > 0) {
-    record(`*** ${capped} file(s) were SKIPPED because the ${maxTotalMb}MB archive cap was reached.`);
-    record(`*** Re-run with --max-total-mb=${maxTotalMb * 2} or --hours=${Math.max(1, Math.round(hours / 4))} to include them.`);
+  // ── 6. machine-readable bundle descriptor ──
+  const bundle = {
+    schemaVersion: BUNDLE_SCHEMA_VERSION,
+    component: "platform",
+    generatedAt: new Date().toISOString(),
+    generator: "exsiem support-bundle",
+    reportedProblem: note ? redact(note) : null,
+    window: { hours, since: new Date(sinceMs).toISOString() },
+    redacted: doRedact,
+    inventory,
+    collection: {
+      logsIncluded: stats.logsIncluded,
+      logsEmptyInWindow: stats.logsEmpty,
+      logsUnreadable: stats.logsUnreadable,
+      logsSkippedAtCap: stats.logsCapped,
+      logDiscovery: { examined: discovered.found.length, skipped: discovered.skipped, hitFileCap: discovered.truncated },
+      commandsRun: stats.commandsRun,
+      commandsWithNoOutput: stats.commandsFailed,
+      caps: { perFileMb: maxFileMb, archiveMb: maxTotalMb },
+      approxBytes: totalBytes,
+    },
+    index,
+  };
+  totalBytes += writeInto(work, "00-BUNDLE.json", JSON.stringify(bundle, null, 2));
+
+  writeInto(work, "00-README.txt", README({
+    generatedAt: bundle.generatedAt,
+    version: inventory.platform.version,
+    commit: inventory.platform.build.shortCommit,
+    dirty: inventory.platform.build.dirty,
+    deploymentId: depId,
+    hours, note: note ? redact(note) : null,
+    schemaVersion: BUNDLE_SCHEMA_VERSION,
+  }));
+
+  manifest.push("");
+  manifest.push(`${candidates.length} log file(s) examined:`);
+  manifest.push(`  ${stats.logsIncluded} included`);
+  manifest.push(`  ${stats.logsEmpty} had nothing inside the ${hours}h window`);
+  manifest.push(`  ${stats.logsUnreadable} could not be read`);
+  manifest.push(`  ${stats.logsCapped} skipped at the archive cap`);
+  manifest.push(`${stats.commandsRun} diagnostic command(s) run`);
+  if (stats.logsCapped > 0) {
+    manifest.push("");
+    manifest.push(`*** ${stats.logsCapped} file(s) were SKIPPED at the ${maxTotalMb}MB archive cap.`);
+    manifest.push(`*** Re-run with --max-total-mb=${maxTotalMb * 2} or --hours=${Math.max(1, Math.round(hours / 4))} to include them.`);
   }
-  record("");
-  record(`Read 00-ISSUE-REPORT.md first — it summarises what is wrong.`);
-  fs.writeFileSync(path.join(work, "00-MANIFEST.txt"), manifest.join("\n") + "\n");
+  manifest.push("");
+  manifest.push(`Read 00-README.txt first, then 00-ISSUE-REPORT.md.`);
+  writeInto(work, "00-MANIFEST.txt", manifest.join("\n") + "\n");
 
-  // ── pack ──
+  // ── 7. pack ──
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   let packed = false;
   try {
-    execFileSync("tar", ["-czf", outPath, "-C", workRoot, bundleName], { stdio: ["ignore", "ignore", "pipe"], timeout: 300_000 });
+    execFileSync("tar", ["-czf", outPath, "-C", workRoot, bundleName], { stdio: ["ignore", "ignore", "pipe"], timeout: 600_000 });
     packed = true;
   } catch (e) {
-    console.error(`\n  ! tar failed (${e?.message ?? e}) — leaving the collected files as a directory instead.`);
+    console.error(`\n  ! tar failed (${e?.message ?? e}) - leaving the collected files as a directory.`);
   }
 
   if (packed) {
     fs.rmSync(workRoot, { recursive: true, force: true });
     const size = fs.statSync(outPath).size;
-    console.log(`\n✓ Log bundle written\n`);
-    console.log(`    ${outPath}  (${fmtMb(size)})\n`);
-    console.log(`  ${included} log file(s) + the issue report + a manifest, from ${candidates.length} examined.`);
-    if (emptyInWindow) console.log(`  ${emptyInWindow} file(s) had nothing in the last ${hours}h (widen with --hours=N).`);
-    if (unreadable) console.log(`  ! ${unreadable} file(s) could not be read — see 00-MANIFEST.txt.`);
-    if (capped) console.log(`  ! ${capped} file(s) skipped at the ${maxTotalMb}MB cap — see 00-MANIFEST.txt.`);
-    if (!doRedact) console.log(`\n  *** --raw was used: this archive is NOT redacted and may contain secrets. ***`);
-    else console.log(`  Secrets redacted by name and by shape. Safe to upload.`);
+    console.log(`\n✓ Support bundle written\n`);
+    console.log(`    ${outPath}  (${fmtSize(size)})\n`);
+    console.log(`  ExSIEM ${inventory.platform.version ?? "?"} · ${stats.logsIncluded} logs · ${stats.commandsRun} diagnostics · full inventory`);
+    if (stats.logsCapped) console.log(`  ! ${stats.logsCapped} file(s) skipped at the ${maxTotalMb}MB cap - see 00-MANIFEST.txt`);
+    if (!doRedact) console.log(`\n  *** --raw was used: NOT redacted, may contain secrets. Do not upload. ***`);
+    else console.log(`  Redacted by name and by shape. Safe to upload.`);
     console.log("");
     return 0;
   }
@@ -329,8 +466,7 @@ async function main(argv) {
     fs.rmSync(dirDest, { recursive: true, force: true });
     fs.renameSync(work, dirDest);
     fs.rmSync(workRoot, { recursive: true, force: true });
-    console.log(`\n✓ Logs collected to a directory (tar unavailable)\n`);
-    console.log(`    ${dirDest}\n`);
+    console.log(`\n✓ Bundle collected to a directory (tar unavailable)\n    ${dirDest}\n`);
     return 0;
   } catch (e) {
     console.error(`✗ Could not write the bundle: ${e?.message ?? e}`);
