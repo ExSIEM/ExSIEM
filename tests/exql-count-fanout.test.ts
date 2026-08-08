@@ -13,6 +13,7 @@
  * Stub env lets exqlEngine import without a DB/ClickHouse.
  */
 process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://t:t@localhost:5432/t";
+import { readFileSync } from "fs";
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || "test-session-secret-at-least-16-chars-long";
 
 let passed = 0, failed = 0;
@@ -88,6 +89,30 @@ async function main() {
   ok(extractPushableCountFilters(pq(
     [{ field: "level", operator: "=", value: "error" }, { field: "user", operator: "=", value: "root" }],
   )).ok === false, "ANY non-pushable filter in the set → refuse the whole fan-out");
+
+  console.log("\n=== the group cap must be reported, not silently applied ===");
+  // countBy is `GROUP BY … ORDER BY cnt DESC LIMIT n`: it returns the n MOST
+  // FREQUENT groups. The engine already refuses the fan-out for top/rare because
+  // of this cap. Plain `count by` ran into it, and the damage is worse than a
+  // missing row: a group present in Postgres's recent window whose HISTORICAL
+  // contribution fell below the cut is DISPLAYED with only its Postgres count.
+  // `stats count by user last 90d` on a 20k-user tenant shows `alice: 3` for
+  // someone with 400 events — then stripIfComplete removed the coverage warning
+  // and that became the answer.
+  const eng = readFileSync(new URL("../server/exqlEngine.ts", import.meta.url), "utf8");
+  const engCode = eng.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  ok(/groupsTruncated = chRows\.length >= CH_GROUP_CAP/.test(engCode),
+    "a full page back from countBy is detected as truncation — there were at least as many distinct groups as we asked for, so the ones below the cut are unaccounted for");
+  ok(/if \(groupsTruncated\)[\s\S]{0,900}?return \{ \.\.\.result[\s\S]{0,200}?warnings \}/.test(engCode),
+    "…and a truncated merge returns WITHOUT stripIfComplete, so the coverage warning survives instead of the result reading as complete");
+  ok(/its number is a floor, not a total/.test(eng),
+    "…and the added warning says the specific thing: not merely 'partial', but that a group SHOWN may be counted from the recent window only");
+  ok(/EXQL_CH_GROUP_CAP/.test(engCode),
+    "the cap is tunable — it has to exist (an unbounded GROUP BY over 90 days of raw logs is the query that takes the tier down), so the fix is to make it visible and adjustable, not to remove it");
+  ok(/Math\.min\(Math\.max\(parseInt\(process\.env\.EXQL_CH_GROUP_CAP/.test(engCode),
+    "…and clamped, so an operator cannot set it to 0 (silently empty) or to a value that outruns countBy's own 100k ceiling");
+  ok(!/countBy\(\{ \.\.\.chOpts, groupColumn: chCol, limit: 5000 \}\)/.test(engCode),
+    "…and the hard-coded 5000 is gone from the call site");
 
   console.log(`\n=== exql-count-fanout: ${passed} passed, ${failed} failed ===`);
   if (failed > 0) { console.log("FAILURES"); process.exit(1); }

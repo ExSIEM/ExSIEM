@@ -3,6 +3,86 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.854.0] - 2026-08-08
+
+A long-range `count by` silently returned only the most frequent groups — and showed wrong numbers for some of the ones it did return.
+
+### Fixed
+
+- **The historical tier's group cap truncated `stats count by X` without saying so** (`server/exqlEngine.ts`).
+
+  `countBy` is `GROUP BY … ORDER BY cnt DESC LIMIT n` — it returns the **n most frequent** groups and drops the rest. The fan-out asked for 5000 and merged whatever came back.
+
+  The engine already knew this cap was dangerous: the guard above it refuses the fan-out outright for `top` and `rare`, precisely because ClickHouse returns only the most-frequent groups. Plain `count by` was left to run into it.
+
+  The damage there is quieter and worse than a missing row. A group present in Postgres's recent window whose **historical** ClickHouse contribution falls below the cut is not omitted — it is **displayed**, carrying only its Postgres count. On a tenant with 20k users, `stats count by user last 90d` shows `alice: 3` for someone with 400 events. `stripIfComplete` then removed the coverage warning, and that number became the answer.
+
+  A full page back from ClickHouse now marks the merge as truncated: the result is returned **without** stripping the coverage warning, plus an explicit warning that says the specific thing — not merely "partial", but that a group shown may be counted from the recent window only, so its number is a floor rather than a total.
+
+  The cap itself stays, and that is deliberate: an unbounded `GROUP BY` over 90 days of raw logs is exactly the query that takes the tier down. It is now tunable via `EXQL_CH_GROUP_CAP` and clamped, so an operator cannot set it to 0 (silently empty) or past `countBy`'s own 100k ceiling.
+
+### Added
+
+- Six assertions in `tests/exql-count-fanout.test.ts` (29 total). All six fail on revert.
+
+### Checked and found correct
+
+- The row path's 5000-row ClickHouse fetch cap. Its comment claims a deeper page "is reported in the plan below"; that is true — the cross-tier paging cap emits a plan warning naming the limit and what to do instead. With no residual filters the total also comes from ClickHouse's own `count()`, which is exact regardless of how many rows were fetched, so pagination there is bounded but not wrong. No change made.
+
+### Environment note
+
+This container's PostgreSQL died mid-run and several suites reported nothing before it was restarted; all 17 ExQL suites pass against a live database (`exql-search` 134/0, `exql-ai-stress` 78/0). The blanks were the dead database, not the change.
+
+## [2.853.0] - 2026-08-08
+
+### Added — 53 realistic vendor records for previously uncovered parsers
+
+1,441 of 3,840 parser identities had no corpus line exercising them. That is not
+a list of known-broken parsers — it is a list of **unverified** ones. Every time
+a realistic record has been written for one during this audit, it has found
+something: the guard-derived fixtures, the shadowed parsers and most of the
+over-broad gates all came from exactly this exercise.
+
+This is the first batch. 53 JSON-shaped parsers now have a record written from
+the **vendor's actual output** — its real field names, real event names, and
+plausible hosts and addresses — rather than from the parser's own guard.
+
+That distinction is the point. A fixture written from the gate can only ever
+certify the gate. Eight such fixtures had already been found in this corpus and
+replaced one at a time, including one labelled `gen-parseTenableOTJson` that was
+field-for-field a **Rapid7 InsightIDR** record.
+
+Every record was validated before landing:
+
+- it must route to the parser it names,
+- produce a non-empty message,
+- a level in `error|warn|info|debug`,
+- and a valid timestamp.
+
+All 53 passed. None were rejected.
+
+### Changed — coverage ratchet raised to 2465
+
+Coverage rises from 2412 to 2465 of 3840 identities (62.8% → 64.2%). The corpus
+grows from 2822 to 2875 lines.
+
+### Fixed — the timestamp instrument had a false positive of its own
+
+Block 3m flagged `crowdstrike-spotlight-json` as parsing `2024-05-02` when the
+line said `2024-04-28`. Both are genuine CrowdStrike Spotlight fields —
+`created_timestamp` and `updated_timestamp` — and the parser correctly prefers
+the update, because for a vulnerability record the event **is** the state change.
+
+The instrument matched only the **first** timestamp its regex found, so it called
+a correct parser wrong. It now collects every timestamp a record carries and
+accepts a parse matching any of them.
+
+This is the second false positive this sweep has produced; the first was
+Barracuda's `-0700` offset being compared against naive local time. Both were
+fixed in the instrument rather than worked around in the data — an instrument
+that is wrong about a correct parser will eventually be used to justify breaking
+one.
+
 ## [2.852.0] - 2026-08-08
 
 Work on the ingest path that bought nothing, and a compression fix on the column where the bytes actually are.

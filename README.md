@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.852.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.854.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -108,6 +108,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.854.0) — a long-range `count by` returned only the most frequent groups, and showed wrong numbers for some it did return.** `countBy` is `GROUP BY … ORDER BY cnt DESC LIMIT n`: it returns the **n most frequent** groups and drops the rest. The engine already knew this cap was dangerous — the guard above it refuses the fan-out outright for `top`/`rare` for exactly this reason — but plain `count by` ran into it. The damage is quieter and worse than a missing row: a group present in Postgres's recent window whose **historical** contribution falls below the cut is not omitted, it is **displayed** with only its Postgres count. On a 20k-user tenant, `stats count by user last 90d` shows `alice: 3` for someone with 400 events — and `stripIfComplete` then removed the coverage warning, making that the answer. A full page back now marks the merge truncated: the coverage warning survives, plus an explicit one saying a group shown may be a floor rather than a total. The cap stays (an unbounded `GROUP BY` over 90 days of raw logs is the query that takes the tier down) but is tunable via `EXQL_CH_GROUP_CAP` and clamped. Gate **2538/0**; `exql-count-fanout` 29/29 with all 6 new assertions revert-proven; all 17 ExQL suites green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.852.0) — work on the ingest path that bought nothing.** `threat_hourly_mv` aggregated AI category/technique/score — fields applied **post-insert** by an `ALTER … UPDATE` mutation, and ClickHouse mutations do **not** fire materialized views. Every row reached it with `ai_category = ''` and was removed by the view's own `WHERE`: permanently empty *by construction*, while still running its `SELECT` and `GROUP BY` on every inserted block. This file already knew — `getThreatSummary` documents it and was rewritten to aggregate the base table — but the view was left running. Dropped. Separately, the codec reconcile applied `ZSTD(3)` to `timestamp` and `message` but **skipped `raw_line`**, so every upgraded deployment left the largest and most compressible column in the table on default LZ4. And `_chTtlClause()` claimed the S3 move horizon was "clamped": nothing clamps — the move rule is silently omitted, so S3 tiering was entirely off while the operator believed it was running. Now warned, with the values. `eps_counters_mv`/`source_hourly_mv` are gateable via `CH_ROLLUP_MVS` (default **on** — their readers exist but nothing calls them, and an out-of-repo consumer might). Gate **2538/0**; guardrails **85/85**, all 9 new assertions revert-proven. Two further findings deliberately **not** acted on — see the changelog for why. See [CHANGELOG.md](CHANGELOG.md).
 >
