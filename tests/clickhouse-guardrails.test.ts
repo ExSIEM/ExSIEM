@@ -249,6 +249,52 @@ ok(/SKIPPED by this engine/.test(retention),
 ok(/reconcileClickHouseHorizon\(\)[\s\S]{0,200}runRetentionEnforcement\(\)/.test(retention),
   "the reconcile runs on the retention cadence and BEFORE the purge loop, which returns early for auto-delete-off and held tenants — the exact population whose evidence the global TTL would destroy");
 
+// ── The count fan-out must partition at PG's ACTUAL data boundary ───────────
+// The fan-out adds ClickHouse's count for the old part of the range to
+// Postgres's count for the WHOLE range. Those two are disjoint only if the
+// ClickHouse window stops exactly where Postgres's data starts. Cutting at
+// `now - warmRetentionDays` assumes the warm->cold transition job is caught up;
+// whenever it is behind, disabled, or rolling back on a dead bucket, Postgres
+// still physically holds older rows and ClickHouse holds them too — so they were
+// counted TWICE, and stripIfComplete then removed the coverage warning and
+// presented the inflated number as authoritative. Wrong counts that look exact
+// are the failure mode this whole file exists to prevent.
+const exqlSrc = readFileSync(join(here, "..", "server", "exqlEngine.ts"), "utf8");
+const fanoutAt = exqlSrc.indexOf("async function fanoutCountAggregation");
+const fanoutEnd = fanoutAt >= 0 ? exqlSrc.indexOf("\n}\n", fanoutAt) : -1;
+const fanoutRaw = fanoutAt >= 0 && fanoutEnd > fanoutAt ? exqlSrc.slice(fanoutAt, fanoutEnd) : "";
+// Comment-insensitive: the assertions are about control flow, not prose. The
+// explanatory comment quotes the wording it replaced, so matching raw text here
+// would assert the opposite of what it means.
+const fanoutCode = fanoutRaw.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+
+ok(fanoutCode.length > 0, "fanoutCountAggregation is still locatable — if it is renamed these assertions must move with it, not silently pass on an empty string");
+ok(/min\(\$\{securityLogs\.timestamp\}\)/.test(fanoutCode),
+  "the partition asks Postgres where its data ACTUALLY starts (one indexed MIN) instead of assuming the transition job kept up with the configured policy");
+ok(/pgOldest[\s\S]{0,40}?getTime\(\) < chUntil\.getTime\(\)/.test(fanoutCode) &&
+   (fanoutCode.match(/chUntil = pgOldest/g) || []).length === 1,
+  "…and the probe only ever moves the ClickHouse cut EARLIER: if Postgres holds more than its policy says, ClickHouse must stop sooner; it must never be able to extend the window and re-open the overlap");
+// Bound the catch to its own closing brace — a fixed-length slice runs on into
+// the next statement and would read ITS stripIfComplete as the catch's.
+// Anchor to the catch that guards the PROBE. Taking the first `} catch` in the
+// function finds the outer one, whose `return result` satisfies this assertion
+// whether or not a probe exists at all — it passed on the unfixed code.
+const probeAt = fanoutCode.indexOf("securityLogs.timestamp");
+const catchAt = probeAt >= 0 ? fanoutCode.indexOf("} catch", probeAt) : -1;
+let catchBlock = "";
+if (catchAt >= 0) {
+  const open = fanoutCode.indexOf("{", fanoutCode.indexOf("catch", catchAt));
+  let depth = 0;
+  for (let i = open; i < fanoutCode.length; i++) {
+    if (fanoutCode[i] === "{") depth++;
+    else if (fanoutCode[i] === "}" && --depth === 0) { catchBlock = fanoutCode.slice(open, i + 1); break; }
+  }
+}
+ok(catchBlock.length > 0 && /return result;/.test(catchBlock) && !/stripIfComplete/.test(catchBlock),
+  "a FAILED probe returns the partial result with its coverage warning intact — falling back to the configured boundary and stripping the warning would restore exactly the silent double count, only now on the path where we know least");
+ok(/let chUntil[\s\S]{0,1500}?securityLogs\.timestamp[\s\S]{0,800}?clickhouse\.count/.test(fanoutCode),
+  "…and the probe runs BEFORE the ClickHouse count, not after it — an adjustment made after the query has already been issued adjusts nothing");
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) { console.log("FAILURES:\n - " + fails.join("\n - ")); process.exit(1); }
 console.log("ALL PASS");

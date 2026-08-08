@@ -3,6 +3,32 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.845.0] - 2026-08-08
+
+A long-range `count` could be inflated by up to ~2x — and the inflated number was labelled exact.
+
+### Fixed
+
+- **The cross-tier count fan-out double-counted every row the warm->cold job had not yet moved** (`server/exqlEngine.ts`).
+
+  `fanoutCountAggregation` adds ClickHouse's count for the old part of a range to Postgres's count for the **whole** range. Those two are disjoint only if the ClickHouse window stops exactly where Postgres's data starts. It stopped at `now - warmRetentionDays`, described in a comment as "PG's PHYSICAL retention boundary".
+
+  It is not physical. `warmRetentionDays` is the tenant's **configured** policy, read from a cached `retention_policies` row. Postgres rows are removed only by the warm->cold transition job, whose `DELETE` rolls back if the cold export fails. Whenever that job is behind, disabled, blocked on its advisory lock, or failing against an unreachable bucket, Postgres still physically holds rows older than the configured boundary — and ClickHouse, the raw store, holds them too. Every such row was counted **twice**.
+
+  Three days of a stalled export against a 7-day window inflates a 60-day count by roughly 5%; a job down for the whole window approaches 2x. The merged result was then handed to `stripIfComplete`, which **removes** the coverage warning — so the inflated number was presented to the analyst as authoritative. A count that is visibly partial is a fact about the query; a count that is silently wrong is a fact about the incident, and it is the wrong one.
+
+  The cut now comes from a `min(timestamp)` probe of Postgres over the same range: the partition is true by construction rather than by assumption, at the cost of one indexed aggregate. The probe can only move the cut **earlier** — if Postgres holds more than its policy says, ClickHouse must stop sooner; if it holds less, the configured boundary already covers the gap and ClickHouse keeps it.
+
+  If the probe itself fails, the fan-out returns the Postgres-only partial with its coverage warning **intact** rather than falling back to the old boundary. Restoring the assumption on the one path where we know least is how the defect would come back.
+
+### Added
+
+- Five assertions in `tests/clickhouse-guardrails.test.ts` (67 total): the probe exists, it only moves the cut earlier, it runs before the ClickHouse query, and a failed probe keeps the coverage warning. Verified by reverting the fix — four of the five fail. The fifth (the catch-block property) initially passed on the unfixed code, because the first `} catch` in the function is the outer one, whose `return result` satisfies it regardless; it is now anchored to the catch that guards the probe.
+
+### Still not measured
+
+No ClickHouse is reachable from this environment. This finding needs none — the double count follows from the code's own arithmetic over two windows that overlap whenever the transition job is behind, which is established by reading both paths.
+
 ## [2.844.0] - 2026-08-07
 
 Executed the deployment chain the readiness report said was never proven — and the second `db:push` broke against the product's own migration ledger.
