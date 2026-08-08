@@ -3,6 +3,28 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.848.0] - 2026-08-08
+
+The EULA modal was silently overlaying both browser harnesses — one timed out honestly, the other passed 384 checks through the overlay.
+
+### Fixed
+
+- **`tests/ui-clickthrough.e2e.ts` accepted the EULA with an empty body, so the modal never actually closed** (`tests/ui-clickthrough.e2e.ts`). `App.tsx` hides the Free Software Notice only when the stored `eulaVersion` equals the client's `EULA_VERSION` ("2.0"), while the server records a missing version as `'1.0'` — so the suite's `accept-eula` call with `body: "{}"` recorded a stale acceptance and the modal overlaid **every page of the run**. The mount / no-pageerror / no-5xx checks (4 of the 5 per-page assertions) were unaffected, but the "safe controls respond" check could pass trivially: its success condition includes "a dialog is open", and the EULA dialog always was. The suite now parses `EULA_VERSION` out of `EulaModal.tsx` at run time (the oracle is the source — a future version bump cannot silently re-introduce the overlay), sends it, and asserts the acceptance succeeded as a scored check. Re-run against a freshly provisioned database with the modal genuinely gone: **382/0** across 93 routes — the click checks now measure the pages, not the overlay.
+- **`tools/ui-flow-tests.mjs` (verify:ui) never accepted the EULA at all** (`tools/ui-flow-tests.mjs`). Written before the notice existed, it logged in via the API and immediately drove the suppression-rule builder — and the modal swallowed the first click, timing the whole suite out. It now accepts the current version the same way after login. Green end-to-end for the first time against the notice-bearing UI: **12/12** — suppression builder dropdowns populate, a rule creates and appears, a case creates end-to-end, agents page renders, zero uncaught JS errors.
+
+### Verified — the live application paths the 2.821.0 readiness report listed as untested, driven against the production bundle
+
+Continuing 2.844.0's live execution on real infrastructure (Ubuntu 24.04, PostgreSQL 16.13, production `dist/` build):
+
+- **The analyst value path** (`verify:e2e`): mint `write:logs` key → ingest a Windows 4625 brute-force burst → correlation raises the T1110 detection → alert promotes to an offense → cleanup. **7/7.**
+- **Search/investigation** (`verify:search`): ingest a marked event, find it through the search API. **6/6.**
+- **Database-backed gates** (`verify:db`): audit tamper-evidence, audit sealer live wiring, and a real 4-worker ingest node enrolling once, surviving `kill -9`, and continuing to forward. **All green.**
+- **Interactive UI flows** (`verify:ui`): **12/12** (first green run — see fix above).
+- **Full page click-through** (`ui-clickthrough.e2e.ts`): **382/0** over 93 routes with the overlay genuinely dismissed (see fix above).
+- **A second fresh-database provision** for the re-run: 133 tables + 20 ledgered migrations, confirming 2.844.0's `tablesFilter` fix holds on a brand-new database.
+- The server also **fails closed without `SESSION_SECRET`**, observed directly on a production boot attempt.
+
+Remaining from the report's beta list, honestly: the five-platform agent package matrix on real endpoints, `install.sh` end-to-end as root on a disposable host, and any time-based soak. One cosmetic observation from the re-run: `/backup-dashboard` logs a non-fatal `net::ERR_FAILED` resource load; not chased this round.
 ## [2.847.0] - 2026-08-08
 
 `dest_ip` was stored on every row and queryable by nothing.
