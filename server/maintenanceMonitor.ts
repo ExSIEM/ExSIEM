@@ -34,7 +34,18 @@ const log = createChildLogger("maintenance");
 // non-alerting (reconcile treats it like "ok"), but it is reported distinctly so
 // the health UI doesn't show a green "OK" tile for something that isn't installed
 // (an operator could otherwise believe cold-tier storage is active when it isn't).
-type Status = "ok" | "warning" | "critical" | "disabled";
+// "unknown" = the probe itself FAILED, so health could not be determined.
+//
+// Five probes used to return `status: "ok"` with a message like
+// `probe error: …`. "ok" means verified healthy, and nothing downstream reads
+// the message — reconcile takes the ok branch, no alert opens, and the health
+// page renders green. A monitor whose probe is broken looked identical to a
+// monitor reporting a healthy system, which is the single failure this file
+// exists to prevent: the disk probe going blind is not evidence the disk is
+// fine. "unknown" alerts at warning, because not knowing is a condition an
+// operator must be told about, and it is distinct from "disabled" (an optional
+// component intentionally off, which really is non-alerting).
+type Status = "ok" | "warning" | "critical" | "disabled" | "unknown";
 interface ProbeResult { status: Status; title: string; message: string; details: Record<string, any> }
 interface Probe { key: string; label: string; run: () => Promise<ProbeResult> }
 
@@ -120,8 +131,10 @@ const PROBES: Probe[] = [
           return { status: "warning", title: "Disk space low", message: `${details.freePct}% free (${details.freeGB} GB) on ${details.path}`, details };
         return { status: "ok", title: "Disk", message: `${details.freePct}% free`, details };
       } catch (e: any) {
-        // Can't measure → don't alert (fail safe to ok).
-        return { status: "ok", title: "Disk", message: `statfs unavailable: ${e?.message ?? String(e)}`, details: {} };
+        // Can't measure. That is NOT "fail safe to ok": disk exhaustion is a
+        // top cause of ingest outage, and a blind probe reporting green is how
+        // it arrives unannounced.
+        return { status: "unknown", title: "Disk check failed", message: `Cannot measure free space — statfs unavailable: ${e?.message ?? String(e)}`, details: {} };
       }
     },
   },
@@ -141,7 +154,7 @@ const PROBES: Probe[] = [
           return { status: "warning", title: "Log ingestion stalled", message: `No logs received platform-wide in the last 10 min (was ${p} in the prior 10 min)`, details };
         return { status: "ok", title: "Ingestion", message: `${c} logs in the last 10 min`, details };
       } catch (e: any) {
-        return { status: "ok", title: "Ingestion", message: `probe error: ${e?.message ?? String(e)}`, details: {} };
+        return { status: "unknown", title: "Ingestion check failed", message: `Cannot tell whether logs are arriving — probe error: ${e?.message ?? String(e)}`, details: {} };
       }
     },
   },
@@ -161,8 +174,11 @@ const PROBES: Probe[] = [
           return { status: "warning", title: "AI model failures", message: `${errs}/${total} AI inferences failed in the last 15 min — check model endpoints / API keys`, details };
         return { status: "ok", title: "AI models", message: total ? `${total - errs}/${total} ok in last 15 min` : "no recent inferences", details };
       } catch (e: any) {
-        // ai_inference_events may not exist yet — treat as ok.
-        return { status: "ok", title: "AI models", message: `probe skipped: ${e?.message ?? String(e)}`, details: {} };
+        // The old comment said ai_inference_events "may not exist yet". It is
+        // declared in shared/schema.ts, so on any migrated install it does — a
+        // throw here means something is actually wrong, not that the install is
+        // young.
+        return { status: "unknown", title: "AI model check failed", message: `Cannot tell whether inferences are failing — probe error: ${e?.message ?? String(e)}`, details: {} };
       }
     },
   },
@@ -178,7 +194,7 @@ const PROBES: Probe[] = [
           return { status: "warning", title: "Database pool saturated", message: `${waiting} queries waiting for a DB connection (pool size ${total}) — queries may be slow`, details };
         return { status: "ok", title: "Database pool", message: `${waiting} waiting / ${total} open`, details };
       } catch (e: any) {
-        return { status: "ok", title: "Database pool", message: `probe error: ${e?.message ?? String(e)}`, details: {} };
+        return { status: "unknown", title: "Database pool check failed", message: `Cannot read pool saturation — probe error: ${e?.message ?? String(e)}`, details: {} };
       }
     },
   },
@@ -204,7 +220,7 @@ const PROBES: Probe[] = [
         }
         return { status: "ok", title: "Backups", message: `Last backup ${latest.status} ${Math.round(ageH)}h ago`, details };
       } catch (e: any) {
-        return { status: "ok", title: "Backups", message: `probe skipped: ${e?.message ?? String(e)}`, details: {} };
+        return { status: "unknown", title: "Backup check failed", message: `Cannot tell whether backups are running — probe error: ${e?.message ?? String(e)}`, details: {} };
       }
     },
   },
@@ -328,7 +344,15 @@ async function dispatch(a: { checkKey: string; status: Status; title: string; me
 
 // ── Reconcile loop ──────────────────────────────────────────────────────────
 
-async function reconcile(r: ProbeResult & { key: string }): Promise<void> {
+async function reconcile(r0: ProbeResult & { key: string }): Promise<void> {
+  // "unknown" (the probe failed) is ALERTING. It is persisted at warning
+  // severity because that is the vocabulary maintenance_alerts.status and the
+  // health page already understand — inventing a fifth badge would leave the
+  // condition unrendered, which is the problem being fixed. The title carries
+  // "check failed", so the operator can tell "this is unhealthy" from "we cannot
+  // tell whether this is healthy".
+  const r: ProbeResult & { key: string } =
+    r0.status === "unknown" ? { ...r0, status: "warning" as Status } : r0;
   const openRes: any = await db.execute(sql`SELECT id, status FROM maintenance_alerts WHERE check_key = ${r.key} AND resolved_at IS NULL LIMIT 1`);
   const open = (openRes.rows ?? [])[0];
 

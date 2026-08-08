@@ -142,18 +142,19 @@ CREATE TABLE IF NOT EXISTS threat_hourly (
 ORDER BY (tenant_id, hour, ai_category, mitre_technique)
 TTL hour + INTERVAL 90 DAY;
 
-CREATE MATERIALIZED VIEW IF NOT EXISTS threat_hourly_mv
-TO threat_hourly AS
-SELECT
-    tenant_id,
-    toStartOfHour(timestamp) AS hour,
-    ai_category,
-    ai_mitre_technique       AS mitre_technique,
-    count()                  AS count,
-    sum(ai_threat_score)     AS total_score
-FROM security_logs
-WHERE ai_category != ''
-GROUP BY tenant_id, hour, ai_category, mitre_technique;
+-- threat_hourly_mv is deliberately NOT created here.
+--
+-- It cannot ever hold correct data. AI category/technique/score are applied
+-- POST-insert via an ALTER ... UPDATE mutation (see updateAIEnrichment), and
+-- ClickHouse mutations do NOT fire materialized views -- so every row reached
+-- this view with ai_category = '' and was removed by its own WHERE clause. The
+-- view was permanently empty by construction, while still running its SELECT
+-- and GROUP BY on every inserted block.
+--
+-- getThreatSummary aggregates the base table instead, which sees the enriched
+-- values. clickhouseClient.initSchema() drops this view where earlier releases
+-- created it. The threat_hourly TABLE above is kept: it is TTL'd, and dropping
+-- an operator's table is a different decision from not writing garbage into it.
 
 -- Distributed table for multi-node horizontal scaling (no-op on single node)
 -- Uncomment when running a ClickHouse cluster:

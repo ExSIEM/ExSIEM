@@ -4055,7 +4055,26 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           // sees everything. Merge semantics are unchanged: PG rows win on id
           // overlap, residual filters re-apply, so turning this on can only ADD
           // rows PG no longer retains — never change or drop a PG-served row.
-          const useFanout = rowsAreRawLogRows && (isLongRange || (_CH_PRIMARY_ON && since != null)) && clickhouse.isEnabled;
+          const _fanoutWanted = rowsAreRawLogRows && (isLongRange || (_CH_PRIMARY_ON && since != null)) && clickhouse.isEnabled;
+          // The fan-out needs a tenant id, and used to run without one.
+          //
+          // queryLogs ALWAYS carries `tenant_id = {tenantId:String}` in its WHERE,
+          // and the call site below passes `tenantId ?? ""`. A cross-tenant query
+          // (tenantId === null, which the route permits only for superadmins) was
+          // therefore asking ClickHouse for `tenant_id = ''` — a value no row can
+          // hold, since every insert writes a real tenant id. The tier returned
+          // ZERO rows, and the plan still listed `clickhouse` among the tiers that
+          // answered, with no `degraded` entry. A superadmin's 90-day search came
+          // back with Postgres's ~7 days and read as complete.
+          //
+          // Skipping is the fail-closed choice and it is deliberate: making this a
+          // real cross-tenant read means dropping the tenant predicate, and
+          // `executeExQL` is reachable with a null tenantId from more than one
+          // caller. Auditing every one of them is a separate change; returning a
+          // wrong answer quietly is not an acceptable stand-in for it. What this
+          // fixes is the silence — the plan now says the tier was not consulted.
+          const _fanoutNeedsTenant = _fanoutWanted && !tenantId;
+          const useFanout = _fanoutWanted && !!tenantId;
           // ── Global cross-tier offset paging (audit F-004) ─────────────────────
           // PG pushes `offset` down to SQL, but CH is fetched from offset 0 and the
           // cold tier has no offset at all — so page ≥2 of a multi-tier query merged
@@ -4400,6 +4419,18 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 log.warn(`cold-tier gap-fill after CH fan-out failed: ${String(gapErr)}`);
               }
             }
+          } else if (_fanoutNeedsTenant) {
+            queryPlan = {
+              tiers: ["hot_warm"],
+              reason: (isLongRange
+                ? `time range crosses the ${fanoutBoundaryDays}d warm-retention boundary`
+                : `EXQL_CH_PRIMARY=on`)
+                + `, but this is a CROSS-TENANT query and the ClickHouse fan-out requires a tenant id`
+                + ` — these results cover only what Postgres still retains. Re-run scoped to a tenant for the full range.`,
+              perTier: [{ tier: "hot_warm", rows: rows.length }],
+              degraded: [{ tier: "clickhouse", error: "cross-tenant query (no tenant id): the ClickHouse fan-out is tenant-scoped and was skipped" }],
+              incomplete: true,
+            };
           } else if (rowsAreRawLogRows && isLongRange && tenantId && coldOnlyWanted > 0) {
             // Cold-tier (Parquet / gzip-NDJSON) fan-out for long-range queries
             // when ClickHouse isn't available. Skipped when PG already filled the
@@ -8102,7 +8133,27 @@ async function fanoutCountAggregation(
     const chCol = AGG_FIELD_TO_CH_COL[groupKey] ?? AGG_FIELD_TO_CH_COL[rawField];
     if (!chCol) return result; // group field is not a CH column → keep partial
     const countKey = ctx.aggPipe.args.fnAlias || "count";
-    const chRows = await clickhouse.countBy({ ...chOpts, groupColumn: chCol, limit: 5000 });
+    // countBy is `GROUP BY … ORDER BY cnt DESC LIMIT n` — it returns the n
+    // MOST FREQUENT groups and drops the rest.
+    //
+    // The engine already knew this cap breaks `rare` (see the guard above, which
+    // refuses the fan-out for top/rare outright). Plain `count by` was left to
+    // run into it, and the damage there is quieter but worse than a missing row.
+    // A group present in Postgres's recent window whose HISTORICAL ClickHouse
+    // contribution falls below the cut is not omitted — it is DISPLAYED, with
+    // only its Postgres count. `stats count by user last 90d` on a tenant with
+    // 20k users shows `alice: 3` for someone with 400 events. Then
+    // stripIfComplete removes the coverage warning and that number is the answer.
+    //
+    // The cap has to exist — an unbounded GROUP BY over 90 days of raw logs is
+    // exactly the query that takes the tier down — so it is raised to something
+    // most tenants clear (env-tunable) and, more importantly, its being HIT is
+    // now detected and reported instead of silently truncating.
+    const CH_GROUP_CAP = Math.min(Math.max(parseInt(process.env.EXQL_CH_GROUP_CAP ?? "5000", 10) || 5000, 1), 100_000);
+    const chRows = await clickhouse.countBy({ ...chOpts, groupColumn: chCol, limit: CH_GROUP_CAP });
+    // ClickHouse returned a full page, so there were at least as many distinct
+    // groups as we asked for and the ones below the cut are unaccounted for.
+    const groupsTruncated = chRows.length >= CH_GROUP_CAP;
     const merged = mergeGroupCounts(result.rows ?? [], groupKey, countKey, chRows);
     // mergeGroupCounts re-sorts the merged pool by total-count DESC and returns the
     // FULL union of groups, so the caller's trailing `sort`/`head`/`tail` pipes —
@@ -8110,6 +8161,19 @@ async function fanoutCountAggregation(
     // the merged pool, or a long-range `stats count by X | sort X asc | head N`
     // comes back count-desc and un-limited.
     const finalRows = applyAggTrailingPipes(merged, ctx.parsed.pipes);
+    if (groupsTruncated) {
+      // Do NOT strip the coverage warning: the result is not complete. Add an
+      // explicit one too, because "partial coverage" and "your least-frequent
+      // groups are undercounted" are different things to know.
+      const truncWarning =
+        `Only the ${CH_GROUP_CAP} most frequent groups were read from the historical tier. ` +
+        `Groups below that are missing, and any group shown whose history fell below the cut is ` +
+        `counted from the recent window ONLY — its number is a floor, not a total. ` +
+        `Narrow the query, or raise EXQL_CH_GROUP_CAP.`;
+      const warnings = [...(result.warnings ?? [])];
+      if (!warnings.includes(truncWarning)) warnings.push(truncWarning);
+      return { ...result, rows: finalRows, totalCount: finalRows.length, warnings };
+    }
     return stripIfComplete({ ...result, rows: finalRows, totalCount: finalRows.length });
   } catch (err: any) {
     log.warn(`count fan-out to ClickHouse failed (keeping partial result): ${err?.message ?? String(err)}`);

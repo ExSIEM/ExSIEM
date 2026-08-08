@@ -1,7 +1,7 @@
 // ExSIEM support bundle collector — one command, one uploadable file.
 //
 //     ./logs_collect --note="alerts stopped after the upgrade"
-//     → /var/log/exsiem/exsiem-support-3f9a1c-2026-08-08T00-14-52Z.tar.gz
+//     → /var/log/exsiem/exsiem-support-3f9a1c-2026-08-08T00-14-52Z.tar.xz
 //
 // A client runs this and sends the bundle onward — to their MSSP, to whoever
 // maintains the platform. It passes through hands that were not there when the
@@ -57,6 +57,7 @@
 //Stump Industries, LLC
 import fs from "fs";
 import os from "os";
+import zlib from "zlib";
 import path from "path";
 import { execFileSync } from "child_process";
 import { fileURLToPath } from "url";
@@ -64,7 +65,7 @@ import { redact, buildReport } from "./exsiem-issue-report.mjs";
 import { resolveLogDir } from "./service-health-recorder.mjs";
 import {
   BUNDLE_SCHEMA_VERSION, buildInventory, collectDatabaseInventory,
-  commandRegistry, runCommand, discoverLogFiles, extraLogLocations,
+  commandRegistry, runCommand, discoverLogFiles, extraLogLocations, pickCompressor,
 } from "./support-bundle.mjs";
 
 const MB = 1024 * 1024;
@@ -98,23 +99,63 @@ function parseLoose(s) {
   return Number.isFinite(t) ? t : null;
 }
 
-// Read the tail of a file, keep lines inside the window, redact them.
-// Returns the text plus an honest account of what was dropped and why.
-export function collectFile(file, { sinceMs, maxBytes, doRedact = true }) {
-  const stat = (() => { try { return fs.statSync(file); } catch (e) { return { error: e?.code ?? String(e) }; } })();
-  if (stat.error) return { error: stat.error, originalBytes: 0, keptBytes: 0, keptLines: 0, droppedOld: 0, truncatedHead: false };
-
-  const start = Math.max(0, stat.size - maxBytes);
-  let text = "";
+// Is this actually gzip? Trust the magic bytes, not the extension — logrotate
+// on this very system produced seven zero-byte ".gz" files that are not gzip at
+// all, and a stray non-.gz file can still be compressed.
+function isGzip(file) {
   try {
     const fd = fs.openSync(file, "r");
     try {
-      const buf = Buffer.alloc(stat.size - start);
-      fs.readSync(fd, buf, 0, buf.length, start);
-      text = buf.toString("utf8");
+      const buf = Buffer.alloc(2);
+      if (fs.readSync(fd, buf, 0, 2, 0) < 2) return false;
+      return buf[0] === 0x1f && buf[1] === 0x8b;
     } finally { fs.closeSync(fd); }
-  } catch (e) {
-    return { error: e?.code ?? String(e), originalBytes: stat.size, keptBytes: 0, keptLines: 0, droppedOld: 0, truncatedHead: false };
+  } catch { return false; }
+}
+
+// Read the tail of a file, keep lines inside the window, redact them.
+// Returns the text plus an honest account of what was dropped and why.
+//
+// `decompress` handles rotated .gz archives (--all mode). A compressed file
+// cannot be tail-read — you have to inflate the whole thing — so it is read
+// entirely and then the tail is taken from the DECOMPRESSED text. That matters
+// for safety, not just completeness: passing an archive through untouched would
+// put unredacted history straight into the bundle.
+export function collectFile(file, { sinceMs, maxBytes, doRedact = true, decompress = false }) {
+  const stat = (() => { try { return fs.statSync(file); } catch (e) { return { error: e?.code ?? String(e) }; } })();
+  if (stat.error) return { error: stat.error, originalBytes: 0, keptBytes: 0, keptLines: 0, droppedOld: 0, truncatedHead: false };
+
+  let text = "";
+  let start = 0;
+  let inflated = false;
+
+  if (decompress && isGzip(file)) {
+    try {
+      text = zlib.gunzipSync(fs.readFileSync(file), { finishFlush: zlib.constants.Z_SYNC_FLUSH }).toString("utf8");
+      inflated = true;
+      // Bound the DECOMPRESSED text: a 40MB log compresses to ~2MB, so the
+      // on-disk size says nothing about how much comes out.
+      if (text.length > maxBytes) {
+        start = text.length - maxBytes;
+        text = text.slice(start);
+      }
+    } catch (e) {
+      // A truncated or corrupt archive is worth reporting rather than skipping
+      // silently — it is itself evidence that rotation is broken.
+      return { error: `gunzip failed: ${e?.code ?? e?.message ?? e}`, originalBytes: stat.size, keptBytes: 0, keptLines: 0, droppedOld: 0, truncatedHead: false };
+    }
+  } else {
+    start = Math.max(0, stat.size - maxBytes);
+    try {
+      const fd = fs.openSync(file, "r");
+      try {
+        const buf = Buffer.alloc(stat.size - start);
+        fs.readSync(fd, buf, 0, buf.length, start);
+        text = buf.toString("utf8");
+      } finally { fs.closeSync(fd); }
+    } catch (e) {
+      return { error: e?.code ?? String(e), originalBytes: stat.size, keptBytes: 0, keptLines: 0, droppedOld: 0, truncatedHead: false };
+    }
   }
   // Mid-file start leaves a partial first line; drop it rather than emit a
   // fragment that will not parse.
@@ -138,6 +179,7 @@ export function collectFile(file, { sinceMs, maxBytes, doRedact = true }) {
     droppedOld,
     undated,
     truncatedHead: start > 0,
+    inflated,
     mtime: stat.mtimeMs,
     body,
   };
@@ -177,6 +219,7 @@ WHAT THIS IS
   Deployment id   ${info.deploymentId}   (stable, anonymous - correlates bundles from the same install)
   Window          the last ${info.hours} hours
   Schema          ${info.schemaVersion}
+  Compression     ${info.compression}   (open with: ${info.extract} <this file>)
 ${info.note ? `\n  Reported problem\n    ${info.note}\n` : ""}
 READ IN THIS ORDER
   1. 00-ISSUE-REPORT.md    what is wrong right now, most severe first
@@ -218,6 +261,7 @@ async function main(argv) {
 ExSIEM support bundle collector
 
   ./logs_collect                                collect everything, last 24h
+  ./logs_collect -a                             EVERYTHING: all history, no caps
   ./logs_collect --note="what went wrong"       describe the problem
   ./logs_collect --hours=2                      narrow the window
   ./logs_collect --max-file-mb=100              keep more of each log file
@@ -226,6 +270,14 @@ ExSIEM support bundle collector
   ./logs_collect --no-commands                  skip diagnostic commands (logs only)
   ./logs_collect --no-db                        skip the database inventory
   ./logs_collect --raw                          NO redaction (local use only)
+  ./logs_collect --compress=max                 smallest possible (xz -9e, slow)
+  ./logs_collect --compress=fast                fastest (gzip, ~4.6x larger)
+
+  -a, --all   Complete archive for your own use: no time window, no per-file cap,
+              rotated and .gz archives included (decompressed so they are still
+              redacted), binary logs rendered via last/lastb, every journald boot,
+              deeper walk, longer command timeouts. Produces a MUCH larger file.
+              Redaction stays ON - combine with --raw only if you understand it.
 
 Produces one .tar.gz containing platform inventory, every log under /var/log,
 service and system state, and a PostgreSQL inventory. Safe to upload.
@@ -234,9 +286,14 @@ See docs/DIAGNOSTICS.md.
     return 0;
   }
 
-  const hours = parseInt(value("hours", "24"), 10) || 24;
-  const maxFileMb = parseInt(value("max-file-mb", "25"), 10) || 25;
-  const maxTotalMb = parseInt(value("max-total-mb", "200"), 10) || 200;
+  // -a / --all: completeness over portability. Explicit flags still win, so
+  // `-a --max-total-mb=500` means "everything, but stop at 500MB".
+  const all = flag("all") || argv.includes("-a");
+  const given = (name) => argv.some((a) => a.startsWith(`--${name}=`));
+
+  const hours = given("hours") ? (parseInt(value("hours", "24"), 10) || 24) : (all ? 87600 : 24);   // 10 years
+  const maxFileMb = given("max-file-mb") ? (parseInt(value("max-file-mb", "25"), 10) || 25) : (all ? 100_000 : 25);
+  const maxTotalMb = given("max-total-mb") ? (parseInt(value("max-total-mb", "200"), 10) || 200) : (all ? 100_000 : 200);
   const note = value("note", "");
   const doRedact = !flag("raw");
   const doCommands = !flag("no-commands");
@@ -246,16 +303,30 @@ See docs/DIAGNOSTICS.md.
 
   const inventory = await buildInventory({ hours });
   const depId = inventory.deployment.deploymentId;
-  const outPath = path.resolve(value("out", path.join(logDir, `exsiem-support-${depId}-${stamp()}.tar.gz`)));
+  // If --out names a known archive extension, honour it — the caller has told
+  // us what the recipient can open. Otherwise pick the best available.
+  const outGiven = value("out", null);
+  const extMatch = outGiven && outGiven.match(/\.tar\.(xz|zst|bz2|gz)$|\.tgz$/);
+  const byExt = { xz: "xz", zst: "zstd", bz2: "bzip2", gz: "gzip" };
+  const comp = pickCompressor(
+    extMatch ? (byExt[extMatch[1]] ?? "gzip") : value("compress", "auto")
+  );
+  const outPath = path.resolve(outGiven ?? path.join(logDir, `exsiem-support-${depId}-${stamp()}.${comp.ext}`));
 
   const workRoot = fs.mkdtempSync(path.join(os.tmpdir(), "exsiem-bundle-"));
-  const bundleName = path.basename(outPath).replace(/\.tar\.gz$|\.tgz$/, "");
+  const bundleName = path.basename(outPath).replace(/\.tar\.(xz|zst|bz2|gz)$|\.tgz$/, "");
   const work = path.join(workRoot, bundleName);
   fs.mkdirSync(work, { recursive: true });
 
   console.log(`\nExSIEM support bundle`);
   console.log(`  version ${inventory.platform.version ?? "unknown"} · build ${inventory.platform.build.shortCommit ?? "unknown"} · deployment ${depId}`);
-  console.log(`  window: last ${hours}h · redaction: ${doRedact ? "on" : "*** OFF (--raw) ***"}\n`);
+  if (all) {
+    console.log(`  MODE: --all — complete archive, no time window, no per-file cap.`);
+    console.log(`        Rotated and compressed archives are included and decompressed so`);
+    console.log(`        they are still redacted. This produces a much larger file and`);
+    console.log(`        takes longer. Ctrl-C is safe.`);
+  }
+  console.log(`  window: ${all ? "all history" : `last ${hours}h`} · redaction: ${doRedact ? "on" : "*** OFF (--raw) ***"}\n`);
 
   const manifest = [];
   const index = { logs: [], diagnostics: [], database: [], inventory: [] };
@@ -268,10 +339,12 @@ See docs/DIAGNOSTICS.md.
   manifest.push(`exsiem version  ${inventory.platform.version ?? "unknown"}`);
   manifest.push(`build           ${inventory.platform.build.commit ?? "unknown"}${inventory.platform.build.dirty ? " (DIRTY)" : ""}`);
   manifest.push(`deployment id   ${depId}`);
-  manifest.push(`window          last ${hours}h (since ${new Date(sinceMs).toISOString()})`);
+  manifest.push(`mode            ${all ? "ALL — complete archive, no time window, no per-file cap" : "standard"}`);
+  manifest.push(`window          ${all ? "all history" : `last ${hours}h (since ${new Date(sinceMs).toISOString()})`}`);
   manifest.push(`redaction       ${doRedact ? "ENABLED - by name and by shape" : "*** DISABLED (--raw) - MAY CONTAIN SECRETS. DO NOT UPLOAD. ***"}`);
   manifest.push(`per-file cap    ${maxFileMb}MB of each file's tail`);
   manifest.push(`archive cap     ${maxTotalMb}MB`);
+  manifest.push(`compression     ${comp.name} (${comp.program}) — open with: ${comp.extract} <file>`);
   if (note) manifest.push(`reported problem ${redact(note)}`);
   manifest.push("");
 
@@ -313,12 +386,15 @@ See docs/DIAGNOSTICS.md.
 
   // ── 4. diagnostic commands ──
   if (doCommands) {
-    const registry = commandRegistry({ hours });
+    const registry = commandRegistry({ hours, all });
     process.stdout.write(`  diagnostics    `);
     let ran = 0, skipped = 0;
     for (const entry of registry) {
       if (entry.when && !entry.when()) { skipped++; continue; }
-      const res = runCommand(entry.cmd, { timeoutMs: entry.timeoutMs ?? 15_000, maxBytes: entry.maxBytes ?? 512 * 1024 });
+      const res = runCommand(entry.cmd, {
+        timeoutMs: entry.timeoutMs ?? (all ? 120_000 : 15_000),
+        maxBytes: entry.maxBytes ?? (all ? 32 * MB : 512 * 1024),
+      });
       ran++;
       stats.commandsRun++;
       if (!res.ok && !res.output) stats.commandsFailed++;
@@ -341,7 +417,9 @@ See docs/DIAGNOSTICS.md.
 
   // ── 5. every log, discovered ──
   process.stdout.write("  discovering    ");
-  const discovered = discoverLogFiles("/var/log");
+  const discovered = discoverLogFiles("/var/log", all
+    ? { maxDepth: 8, maxFiles: 20_000, includeArchives: true, includeRotated: true }
+    : {});
   const extras = extraLogLocations(logDir);
   const candidates = [...discovered.found, ...extras];
   for (const c of candidates) {
@@ -366,7 +444,7 @@ See docs/DIAGNOSTICS.md.
       manifest.push(`${rel.padEnd(46)} ${"-".padStart(9)} ${"-".padStart(9)} ${"-".padStart(6)} ${"-".padStart(13)}  SKIPPED: archive cap reached`);
       continue;
     }
-    const res = collectFile(c.file, { sinceMs, maxBytes: maxFileMb * MB, doRedact });
+    const res = collectFile(c.file, { sinceMs, maxBytes: maxFileMb * MB, doRedact, decompress: all });
     if (res.error) {
       stats.logsUnreadable++;
       manifest.push(`${rel.padEnd(46)} ${"-".padStart(9)} ${"-".padStart(9)} ${"-".padStart(6)} ${"-".padStart(13)}  UNREADABLE: ${res.error}`);
@@ -374,18 +452,19 @@ See docs/DIAGNOSTICS.md.
     }
     if (res.keptLines === 0) {
       stats.logsEmpty++;
-      manifest.push(`${rel.padEnd(46)} ${fmtSize(res.originalBytes).padStart(9)} ${"0".padStart(9)} ${"0".padStart(6)} ${String(res.droppedOld).padStart(13)}  nothing inside the ${hours}h window`);
+      manifest.push(`${rel.padEnd(46)} ${fmtSize(res.originalBytes).padStart(9)} ${"0".padStart(9)} ${"0".padStart(6)} ${String(res.droppedOld).padStart(13)}  ${all ? "no readable lines" : `nothing inside the ${hours}h window`}`);
       continue;
     }
     stats.logsIncluded++;
     totalBytes += writeInto(work, rel, res.body);
     index.logs.push(rel);
     const notes = [];
+    if (res.inflated) notes.push("decompressed from .gz and redacted");
     if (res.truncatedHead) notes.push(`only the last ${maxFileMb}MB read`);
     if (res.undated) notes.push(`${res.undated} undated line(s) kept`);
     manifest.push(`${rel.padEnd(46)} ${fmtSize(res.originalBytes).padStart(9)} ${fmtSize(res.keptBytes).padStart(9)} ${String(res.keptLines).padStart(6)} ${String(res.droppedOld).padStart(13)}  ${notes.join("; ") || c.why}`);
   }
-  console.log(`✓ ${stats.logsIncluded} collected, ${stats.logsEmpty} empty in window, ${stats.logsUnreadable} unreadable${stats.logsCapped ? `, ${stats.logsCapped} SKIPPED at cap` : ""}`);
+  console.log(`✓ ${stats.logsIncluded} collected, ${stats.logsEmpty} ${all ? "with no readable lines" : "empty in window"}, ${stats.logsUnreadable} unreadable${stats.logsCapped ? `, ${stats.logsCapped} SKIPPED at cap` : ""}`);
 
   // ── 6. machine-readable bundle descriptor ──
   const bundle = {
@@ -394,7 +473,10 @@ See docs/DIAGNOSTICS.md.
     generatedAt: new Date().toISOString(),
     generator: "exsiem support-bundle",
     reportedProblem: note ? redact(note) : null,
-    window: { hours, since: new Date(sinceMs).toISOString() },
+    mode: all ? "all" : "standard",
+    compression: { name: comp.name, program: comp.program, extract: `${comp.extract} <file>` },
+    window: all ? { hours: null, since: null, note: "all history — no time window (--all)" }
+                : { hours, since: new Date(sinceMs).toISOString() },
     redacted: doRedact,
     inventory,
     collection: {
@@ -420,12 +502,13 @@ See docs/DIAGNOSTICS.md.
     deploymentId: depId,
     hours, note: note ? redact(note) : null,
     schemaVersion: BUNDLE_SCHEMA_VERSION,
+    compression: comp.name, extract: comp.extract,
   }));
 
   manifest.push("");
   manifest.push(`${candidates.length} log file(s) examined:`);
   manifest.push(`  ${stats.logsIncluded} included`);
-  manifest.push(`  ${stats.logsEmpty} had nothing inside the ${hours}h window`);
+  manifest.push(`  ${stats.logsEmpty} ${all ? "had no readable lines" : `had nothing inside the ${hours}h window`}`);
   manifest.push(`  ${stats.logsUnreadable} could not be read`);
   manifest.push(`  ${stats.logsCapped} skipped at the archive cap`);
   manifest.push(`${stats.commandsRun} diagnostic command(s) run`);
@@ -441,11 +524,36 @@ See docs/DIAGNOSTICS.md.
   // ── 7. pack ──
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   let packed = false;
+  // Uncompressed size, so the ratio reported below is real rather than guessed.
+  let rawBytes = 0;
   try {
-    execFileSync("tar", ["-czf", outPath, "-C", workRoot, bundleName], { stdio: ["ignore", "ignore", "pipe"], timeout: 600_000 });
+    rawBytes = Number(execFileSync("/bin/sh", ["-c", `du -sb ${JSON.stringify(work)} | cut -f1`],
+      { encoding: "utf8", timeout: 60_000 }).trim()) || 0;
+  } catch { /* ratio is a nicety, not worth failing over */ }
+
+  process.stdout.write(`  compressing    (${comp.name}) `);
+  const packStarted = Date.now();
+  try {
+    execFileSync("tar", ["-I", comp.program, "-cf", outPath, "-C", workRoot, bundleName],
+      { stdio: ["ignore", "ignore", "pipe"], timeout: 1_800_000 });
     packed = true;
   } catch (e) {
-    console.error(`\n  ! tar failed (${e?.message ?? e}) - leaving the collected files as a directory.`);
+    // A missing or failing compressor must not cost the whole bundle. Fall back
+    // to gzip, which is on every system that has tar at all.
+    console.log(`✗ ${comp.name} failed, falling back to gzip`);
+    try {
+      execFileSync("tar", ["-czf", outPath, "-C", workRoot, bundleName], { stdio: ["ignore", "ignore", "pipe"], timeout: 900_000 });
+      packed = true;
+      comp.name = "gzip (fallback)";
+      comp.extract = "tar -xzf";
+    } catch (e2) {
+      console.error(`  ! tar failed (${e2?.message ?? e2}) - leaving the collected files as a directory.`);
+    }
+  }
+  if (packed) {
+    const packedBytes = fs.statSync(outPath).size;
+    const ratio = rawBytes > 0 ? (rawBytes / packedBytes) : 0;
+    console.log(`✓ ${fmtSize(rawBytes)} → ${fmtSize(packedBytes)}${ratio ? ` (${ratio.toFixed(1)}x)` : ""} in ${((Date.now() - packStarted) / 1000).toFixed(1)}s`);
   }
 
   if (packed) {
@@ -454,6 +562,9 @@ See docs/DIAGNOSTICS.md.
     console.log(`\n✓ Support bundle written\n`);
     console.log(`    ${outPath}  (${fmtSize(size)})\n`);
     console.log(`  ExSIEM ${inventory.platform.version ?? "?"} · ${stats.logsIncluded} logs · ${stats.commandsRun} diagnostics · full inventory`);
+    // Whoever receives this may not know what .tar.xz is, and the whole point
+    // is that it opens without a conversation.
+    console.log(`  Open with:  ${comp.extract} ${path.basename(outPath)}`);
     if (stats.logsCapped) console.log(`  ! ${stats.logsCapped} file(s) skipped at the ${maxTotalMb}MB cap - see 00-MANIFEST.txt`);
     if (!doRedact) console.log(`\n  *** --raw was used: NOT redacted, may contain secrets. Do not upload. ***`);
     else console.log(`  Redacted by name and by shape. Safe to upload.`);
@@ -461,7 +572,7 @@ See docs/DIAGNOSTICS.md.
     return 0;
   }
 
-  const dirDest = outPath.replace(/\.tar\.gz$|\.tgz$/, "");
+  const dirDest = outPath.replace(/\.tar\.(xz|zst|bz2|gz)$|\.tgz$/, "");
   try {
     fs.rmSync(dirDest, { recursive: true, force: true });
     fs.renameSync(work, dirDest);

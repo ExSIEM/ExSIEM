@@ -89,6 +89,7 @@ once with first/last-seen timestamps.
 
 ```bash
 ./logs_collect                            # everything, last 24h
+./logs_collect -a                         # EVERYTHING: all history, no caps
 ./logs_collect --note="what went wrong"   # describe the problem
 ./logs_collect --hours=2                  # narrow the window (default 24)
 ./logs_collect --max-file-mb=100          # keep more of each log file
@@ -96,6 +97,89 @@ once with first/last-seen timestamps.
 ./logs_collect --raw                      # NO redaction, local use only
 ./logs_collect --help                     # all options
 ```
+
+### `-a` — the complete archive
+
+Default mode is tuned for **sending**: a time window and caps keep the bundle
+uploadable. `-a` is tuned for **keeping**: it takes the limits off.
+
+| | default | `-a` |
+| --- | --- | --- |
+| Time window | last 24h | all history |
+| Per-file cap | last 25 MB | whole file |
+| Archive cap | 200 MB | effectively none |
+| Rotated `.1`, `.2`, `.old` | skipped | **included** |
+| Compressed `.gz` archives | skipped | **decompressed and redacted** |
+| Binary logs (`wtmp`, `btmp`) | skipped | **rendered via `last` / `lastb`** |
+| journald | the window | **every retained boot**, plus the full journal |
+| Container logs | state only | **full logs and `inspect` per container** |
+| Directory depth | 4 | 8 |
+| Command timeout / output | 15 s / 512 KB | 120 s / 32 MB |
+| Extra commands | — | **+18** (full pg config, `pg_hba`, Redis `CONFIG GET`, dependency tree, all processes, all open fds, installed packages, full sysctl) |
+
+Explicit flags still win, so `-a --max-total-mb=500` means "everything, but stop
+at 500 MB".
+
+Two deliberate choices:
+
+**Compressed archives are decompressed, not copied.** Passing a `.gz` through
+untouched would put *unredacted* history straight into the bundle. They are
+inflated so the same redaction applies as to everything else. Gzip is detected
+by **magic bytes, not the extension** — this system produced seven zero-byte
+`.gz` files that aren't gzip at all.
+
+**Redaction stays on.** `-a` is a completeness flag, not a safety flag. Making
+it silently disable redaction would be a trap, since a `-a` bundle is exactly
+the kind you might later decide to share. Add `--raw` if you specifically want
+that, and the manifest will say so loudly.
+
+Expect it to take minutes and produce a much larger file. Ctrl-C is safe.
+
+### Compression
+
+Bundles are compressed with **xz** by default, chosen by measurement rather than
+habit. On a 95 MB tar built from four real ExSIEM logs — the realistic case,
+where rotated generations of the same log let a large dictionary find cross-file
+matches:
+
+| | size | ratio | time |
+| --- | --- | --- | --- |
+| `gzip -6` | 3.56 MB | 26.8× | 0.8 s |
+| **`xz -6 -T0`** *(default)* | **0.77 MB** | **123.7×** | **4.0 s** |
+| `xz -9e -T0` (`--compress=max`) | 0.72 MB | 133.0× | 53.7 s |
+
+`xz -6 -T0` is **4.6× smaller than gzip and faster than single-threaded xz**.
+`-9e` buys a further 7% for 12× the time, so it is opt-in.
+
+On a real `-a` bundle from this container, the whole pipeline delivers:
+
+```
+compressing (xz) ✓ 1370.1MB → 7.7MB (177.0x) in 24.2s
+```
+
+**1.37 GB of collected logs into a 7.7 MB file** — down from 32.6 MB under gzip
+for byte-identical content.
+
+Memory matters as much as speed here: `xz -6` needs ~10 MB per thread to
+compress and ~2 MB to decompress, while `-9e` needs ~674 MB to compress and
+**65 MB to decompress**. Defaulting to `-9e` would risk producing a bundle the
+recipient cannot open on a small box — which defeats the point.
+
+```bash
+./logs_collect --compress=max     # smallest possible (xz -9e, slow)
+./logs_collect --compress=fast    # fastest (gzip, ~4.6x larger)
+```
+
+The compressor is chosen from what is actually installed —
+`xz` → `zstd` → `bzip2` → `gzip` — and the file extension always matches the
+bytes. `gzip` is the floor and exists anywhere `tar` does, so a bundle can
+always be produced. If `--out` names a known extension (`.tar.gz`, `.tar.xz`,
+…) that choice is honoured instead, since the caller knows what the recipient
+can open.
+
+The console output, `00-README.txt` and `00-BUNDLE.json` all state the exact
+extract command, so whoever receives the file does not need to know what `.xz`
+is.
 
 Also available as `npm run logs:collect --`. The `./logs_collect` script needs no
 npm, which matters — the times you need a bundle are the times the rest of the

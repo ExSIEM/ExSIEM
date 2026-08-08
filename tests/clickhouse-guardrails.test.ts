@@ -324,6 +324,35 @@ ok((exqlSrc.match(/_ipEitherPair \? undefined : parsed\.filters\.find\(f => f\.f
 ok(/destination_ip: gDestIp as string \| undefined/.test(exqlSrc) && /destination_ip: destIpFilter as string \| undefined/.test(exqlSrc),
   "the cold tier gets the push-down too — its Parquet reader has accepted a destination_ip filter all along (ColdQuery.filters); the ExQL call sites simply never passed one");
 
+// ── Work on the ingest path must buy something ─────────────────────────────
+// Every materialized view runs its SELECT on EVERY inserted block. That is CPU
+// on the hottest path in the product, and it is only worth paying when someone
+// reads the result.
+ok(/DROP VIEW IF EXISTS threat_hourly_mv/.test(src),
+  "threat_hourly_mv is DROPPED, not created: AI fields are applied post-insert by an ALTER…UPDATE mutation, and ClickHouse mutations do not fire materialized views — so every row reached it with ai_category='' and was removed by its own WHERE. It was permanently empty BY CONSTRUCTION while still running on every block");
+ok(!/CREATE MATERIALIZED VIEW IF NOT EXISTS threat_hourly_mv/.test(src),
+  "…and it is not re-created alongside the drop");
+const initSql2 = join(here, "..", "clickhouse", "001_init.sql");
+ok(!existsSync(initSql2) || !/^CREATE MATERIALIZED VIEW IF NOT EXISTS threat_hourly_mv/m.test(readFileSync(initSql2, "utf8")),
+  "…and the bootstrap SQL does not create it either, or a table built from 001_init.sql would carry the view the code drops");
+ok(/_CH_ROLLUP_MVS/.test(src) && /CH_ROLLUP_MVS/.test(src),
+  "the other two rollup views are gateable: their reader methods exist but NOTHING in this repo calls getTimeSeries or getSourceBreakdown, so on a stock deployment the per-block cost is paid and the benefit never collected");
+ok(/const _CH_ROLLUP_MVS = !\/\^\(0\|off\|false\)\$\/i/.test(src),
+  "…and the gate defaults ON: unlike the dead proj_by_user projection these have complete read paths someone intended to wire, and an out-of-repo consumer could read the rollup tables directly");
+ok(/DROP VIEW IF EXISTS \$\{mv\}/.test(src),
+  "…and turning it off actually sheds the views on an existing deployment rather than only skipping creation");
+
+// ── The codec reconcile must cover the column the bytes are in ──────────────
+ok(/MODIFY COLUMN raw_line String DEFAULT '' CODEC\(ZSTD\(3\)\)/.test(src),
+  "raw_line is in the codec reconcile — it was declared with ZSTD(3) in the DDL but MISSING here, so on every upgraded deployment the LARGEST and most compressible column in the table stayed on default LZ4 while the two smaller ones were reconciled");
+
+// ── A silently-disabled S3 tier must not read as a working one ──────────────
+const srcCode = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+ok(/CH_S3_TIER is ON but CH_S3_TIER_DAYS/.test(src),
+  "an S3 tier that can never fire — CH_S3_TIER_DAYS at or beyond the raw horizon, so nothing reaches the volume before deletion — is WARNED about rather than silently omitted");
+ok(!/must be < the delete horizon \(clamped\)/.test(src),
+  "…and the comment no longer claims the horizon is 'clamped'. Nothing clamps: the move rule is omitted entirely, and an operator reading 'clamped' would assume their value had been adjusted to fit");
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) { console.log("FAILURES:\n - " + fails.join("\n - ")); process.exit(1); }
 console.log("ALL PASS");
