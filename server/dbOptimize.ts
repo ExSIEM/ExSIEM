@@ -66,7 +66,12 @@ const CRITICAL_INDEXES = [
   // SOAR
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_soar_playbooks_tenant ON soar_playbooks (tenant_id, is_enabled)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_soar_playbooks_trigger ON soar_playbooks (trigger_type) WHERE is_enabled = true`,
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_soar_exec_tenant ON soar_playbook_executions (tenant_id, created_at DESC)`,
+  // Named to match migrations/0001_performance.sql, which builds the same shape.
+  // Declaring it here under a SHORTER name (idx_soar_exec_tenant) achieved nothing:
+  // shared/schema.ts had already claimed that name for a bare (tenant_id) index and
+  // won the race, so this statement could never run while the short index sat there
+  // as pure write cost beside the composite the migration had already built.
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_soar_executions_tenant ON soar_playbook_executions (tenant_id, created_at DESC)`,
 
   // UEBA
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_profiles_tenant ON ueba_user_profiles (tenant_id)`,
@@ -78,6 +83,11 @@ const CRITICAL_INDEXES = [
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_profiles_tenant_username ON ueba_user_profiles (tenant_id, username)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_profiles_tenant_user_id ON ueba_user_profiles (tenant_id, user_id)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_anomalies_tenant ON ueba_anomalies (tenant_id, detected_at DESC)`,
+  // Declared here as well as in migrations/0001_performance.sql so the boot-time
+  // reconciler can repair installs where shared/schema.ts's bare (user_profile_id)
+  // version claimed the name first. getUebaAnomaliesForProfile is
+  // `WHERE user_profile_id = ? ORDER BY detected_at DESC LIMIT n`.
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_anomalies_profile ON ueba_anomalies (user_profile_id, detected_at DESC)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_anomalies_status ON ueba_anomalies (status) WHERE status = 'new'`,
 
   // Credential breaches. NOTE: the dedup index is defined ONLY as the UNIQUE
@@ -183,7 +193,9 @@ const CRITICAL_INDEXES = [
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ioc_entries_tenant_type ON ioc_entries (tenant_id, type)`,
 
   // login_events — queried by user_id for UEBA behavioral analysis
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_login_events_user ON login_events (user_id, created_at DESC)`,
+  // Same as idx_soar_executions_tenant: the migration's name, because the short
+  // one was taken by a bare (user_id) declaration in shared/schema.ts.
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_login_events_user_created ON login_events (user_id, created_at DESC)`,
 
   // alerts — by rule_id for false-positive rate tracking (backtest endpoint)
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_alerts_rule_created ON alerts (correlation_rule_id, created_at DESC) WHERE correlation_rule_id IS NOT NULL`,
@@ -192,7 +204,7 @@ const CRITICAL_INDEXES = [
   // deception engine uses the honeypots/deception_events tables.)
 
   // soar_playbook_executions — by playbook_id for audit history
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_soar_exec_playbook ON soar_playbook_executions (playbook_id, created_at DESC)`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_soar_executions_playbook ON soar_playbook_executions (playbook_id, created_at DESC)`,
 
   // ai_model_status — unique per model_id so health upserts are O(1)
   `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_ai_model_status_model_id ON ai_model_status (model_id)`,
@@ -386,6 +398,17 @@ const DROP_HEAVY_INDEXES = [
   // recreated, so this is a one-way cleanup.
   `DROP INDEX CONCURRENTLY IF EXISTS idx_soar_executions_status`,
   `DROP INDEX CONCURRENTLY IF EXISTS idx_soar_playbooks_tenant_enabled`,
+
+  // Three single-column indexes that are strict PREFIXES of a composite the
+  // migration already built under a different name. They were declared in
+  // shared/schema.ts as bare `(key)` while this file and
+  // migrations/0001_performance.sql both asked for `(key, created_at DESC)`;
+  // schema.ts ran first and claimed the name, so the composite could only ever
+  // exist under the migration's longer name — leaving the short index behind as
+  // an index write per row that the planner has a strictly better option than.
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_soar_exec_tenant`,
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_soar_exec_playbook`,
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_login_events_user`,
 ];
 
 /**
@@ -483,27 +506,78 @@ async function dropInvalidManagedIndexes(stmts: string[]): Promise<number> {
 const RP_SUFFIX = "_rp";
 const repairName = (name: string) => `${name.slice(0, 63 - RP_SUFFIX.length)}${RP_SUFFIX}`;
 
-async function reconcileDivergentPredicates(stmts: string[]): Promise<number> {
-  const declaredPartial = new Map<string, string>();
+/**
+ * Key columns declared by a managed CREATE statement, or null when the column
+ * list is anything this parser cannot read with certainty.
+ *
+ * Deliberately conservative. It accepts only a plain comma-separated list of
+ * identifiers with optional ASC/DESC/NULLS decoration — the shape of every
+ * composite this file declares. Expression indexes (`lower(source_ip)`), operator
+ * classes (`gin (message gin_trgm_ops)`), and `INCLUDE` lists all return null and
+ * are left alone rather than guessed at, because a wrong guess here rebuilds the
+ * wrong index. `tools/pg-index-audit.mjs` reports how many statements fall into
+ * that gap, so the blind spot is visible rather than silent.
+ */
+function declaredKeyColumns(stmt: string): string[] | null {
+  const m = stmt.match(/\sON\s+[A-Za-z0-9_."]+\s*\(([^)]*)\)/i);
+  if (!m) return null;
+  if (/\sINCLUDE\s*\(/i.test(stmt) || /\sUSING\s+(?!btree\b)/i.test(stmt)) return null;
+  const cols: string[] = [];
+  for (const raw of m[1].split(",")) {
+    const t = raw.trim().replace(/\s+(ASC|DESC)\b/gi, "").replace(/\s+NULLS\s+(FIRST|LAST)\b/gi, "").trim();
+    const id = t.match(/^"?([A-Za-z_][A-Za-z0-9_]*)"?$/);
+    if (!id) return null;             // an expression or operator class — do not guess
+    cols.push(id[1].toLowerCase());
+  }
+  return cols.length ? cols : null;
+}
+
+async function reconcileDivergentIndexes(stmts: string[]): Promise<number> {
+  // name -> { stmt, wantsPredicate, wantKeys }
+  const declared = new Map<string, { stmt: string; wantsPredicate: boolean; wantKeys: string[] | null }>();
   for (const stmt of stmts) {
     const m = stmt.match(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+([A-Za-z0-9_]+)/i);
-    if (m && /\sWHERE\s/i.test(stmt)) declaredPartial.set(m[1].toLowerCase(), stmt);
+    if (!m) continue;
+    declared.set(m[1].toLowerCase(), {
+      stmt,
+      wantsPredicate: /\sWHERE\s/i.test(stmt),
+      wantKeys: declaredKeyColumns(stmt),
+    });
   }
-  if (declaredPartial.size === 0) return 0;
+  if (declared.size === 0) return 0;
 
   let repaired = 0;
   try {
     const res: any = await db.execute(sql`
-      SELECT i.relname AS name, (x.indpred IS NULL) AS is_full
+      SELECT i.relname AS name,
+             (x.indpred IS NULL) AS is_full,
+             x.indrelid::regclass::text AS tbl,
+             am.amname AS am,
+             -- ::text is load-bearing: array_agg over attname yields name[], which
+             -- node-postgres has no parser for and returns as the raw string
+             -- "{tenant_id,status}". text[] it parses into a real array.
+             (SELECT array_agg(a.attname::text ORDER BY k.ord)
+                FROM unnest(x.indkey[0:x.indnkeyatts-1]) WITH ORDINALITY k(attnum, ord)
+                JOIN pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = k.attnum) AS keys
       FROM pg_index x
       JOIN pg_class i ON i.oid = x.indexrelid
+      JOIN pg_am am ON am.oid = i.relam
       JOIN pg_namespace n ON n.oid = i.relnamespace
       WHERE n.nspname = ANY (current_schemas(false))
     `);
-    const live = new Map<string, boolean>();
-    for (const r of ((res?.rows ?? res ?? []) as any[])) live.set(String(r.name).toLowerCase(), r.is_full === true);
+    type Live = { isFull: boolean; tbl: string; am: string; keys: string[] };
+    const live = new Map<string, Live>();
+    for (const r of ((res?.rows ?? res ?? []) as any[])) {
+      live.set(String(r.name).toLowerCase(), {
+        isFull: r.is_full === true,
+        tbl: String(r.tbl),
+        am: String(r.am),
+        keys: Array.isArray(r.keys) ? r.keys.map((k: any) => String(k).toLowerCase()) : [],
+      });
+    }
 
-    for (const [name, stmt] of declaredPartial) {
+    for (const [name, want] of declared) {
+      const cur = live.get(name);
       const tmp = repairName(name);
       // A leftover temporary index means a previous repair died between build and
       // swap. Drop it before reusing the name — never adopt it, since we cannot
@@ -511,12 +585,38 @@ async function reconcileDivergentPredicates(stmts: string[]): Promise<number> {
       if (live.has(tmp)) {
         try { await db.execute(sql.raw(`DROP INDEX CONCURRENTLY IF EXISTS ${tmp}`)); } catch { /* next boot retries */ }
       }
-      // Absent → the CREATE loop below builds it correctly. Already partial →
-      // nothing to do, and skipping keeps this from churning the index every boot.
-      if (live.get(name) !== true) continue;
+      if (!cur) continue;             // absent → the CREATE loop below builds it correctly
 
+      // (a) Declared partial, live full. The declaration is strictly narrower, so
+      //     rebuilding can only remove index entries no predicate could have used.
+      const predicateLost = want.wantsPredicate && cur.isFull;
+
+      // (b) Declared with more key columns than are live, the live keys being a
+      //     PREFIX of the declared ones — a `(k)` index where `(k, ts DESC)` was
+      //     asked for. Restricted to that direction on purpose: a live index with
+      //     EXTRA or DIFFERENT columns may be serving a query this file does not
+      //     know about, which is a judgement rather than a mechanical finding.
+      const keysTruncated = !!want.wantKeys && cur.am === "btree"
+        && cur.keys.length < want.wantKeys.length
+        && cur.keys.every((k, i) => k === want.wantKeys![i]);
+
+      // …and never when some OTHER index already has exactly the declared key
+      // list on the same table. Three of these short indexes turned out to sit
+      // beside a composite of the right shape under a different name, and
+      // rebuilding those would have manufactured an exact duplicate on a table
+      // that already had one too many indexes.
+      const alreadyCovered = keysTruncated && [...live.entries()].some(([n, l]) =>
+        n !== name && l.tbl === cur.tbl && l.am === "btree"
+        && l.keys.length === want.wantKeys!.length
+        && l.keys.every((k, i) => k === want.wantKeys![i]));
+
+      if (!predicateLost && !(keysTruncated && !alreadyCovered)) continue;
+
+      const why = predicateLost
+        ? "it lost the declared WHERE clause"
+        : `it is live as (${cur.keys.join(", ")}) but declared as (${want.wantKeys!.join(", ")})`;
       try {
-        await db.execute(sql.raw(stmt.replace(
+        await db.execute(sql.raw(want.stmt.replace(
           /(CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+)IF\s+NOT\s+EXISTS\s+[A-Za-z0-9_]+/i,
           `$1${tmp}`,
         )));
@@ -524,9 +624,8 @@ async function reconcileDivergentPredicates(stmts: string[]): Promise<number> {
         await db.execute(sql.raw(`ALTER INDEX ${tmp} RENAME TO ${name}`));
         repaired++;
         dlog.info(
-          `Rebuilt ${name} as the partial index it is declared to be. It was live as a full ` +
-          `index because CREATE INDEX IF NOT EXISTS matches on name only and silently kept ` +
-          `the other declaration site's definition.`,
+          `Rebuilt ${name} to its declared definition — ${why}. CREATE INDEX IF NOT EXISTS ` +
+          `matches on name only, so another declaration site's definition had been kept silently.`,
         );
       } catch (e: any) {
         dlog.warn(`could not rebuild divergent index ${name}: ${e?.message ?? String(e)}`);
@@ -534,7 +633,7 @@ async function reconcileDivergentPredicates(stmts: string[]): Promise<number> {
     }
   } catch (e: any) {
     // Not fatal: without the sweep we are exactly where we were before.
-    dlog.warn(`divergent-predicate sweep skipped: ${e?.message ?? String(e)}`);
+    dlog.warn(`divergent-index sweep skipped: ${e?.message ?? String(e)}`);
   }
   return repaired;
 }
@@ -628,7 +727,7 @@ export async function optimizeDatabase(): Promise<{ applied: number; errors: num
 
   // Same class of problem as the sweep above — IF NOT EXISTS finding a relation
   // it will not inspect — but for definitions rather than validity.
-  await reconcileDivergentPredicates(stmts);
+  await reconcileDivergentIndexes(stmts);
 
   for (const stmt of stmts) {
     try {
@@ -701,7 +800,7 @@ const ARTIFACT_INDEXES = [
 export async function optimizeArtifactIndexes(): Promise<void> {
   // These are managed statements too, so they are subject to the same
   // name-collision-beats-definition problem optimizeDatabase() repairs.
-  await reconcileDivergentPredicates(ARTIFACT_INDEXES);
+  await reconcileDivergentIndexes(ARTIFACT_INDEXES);
   for (const stmt of ARTIFACT_INDEXES) {
     try {
       await db.execute(sql.raw(stmt));

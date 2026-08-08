@@ -3,6 +3,42 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.868.0] - 2026-08-08
+
+Seven composites were declared at up to three sites and built one column short. The same name-only matching as 2.861.0, losing key columns instead of a predicate — and this half costs reads.
+
+### Fixed
+
+- **A composite declared at three sites, built one column short at all of them** (`server/dbOptimize.ts`, `shared/schema.ts`).
+  There is a third declaration site beyond the two 2.861.0 covered: `migrations/0001_performance.sql`, applied by `db:push` after the Drizzle diff. On `ueba_anomalies`, both `dbOptimize.ts` and the migration declare `idx_ueba_anomalies_tenant` as `(tenant_id, detected_at DESC)`; `shared/schema.ts` declares a bare `(tenant_id)` and runs first. All three want the composite and **none of them can build it**, because `CREATE INDEX ... IF NOT EXISTS` matches on the name alone.
+
+  Measured on 400k rows across 20 tenants, for the exact shape at `storage.ts:7444` — `WHERE tenant_id = ? ORDER BY detected_at DESC LIMIT 50`:
+
+  | Index | Median | Buffers | Plan |
+  | --- | --- | --- | --- |
+  | `(tenant_id)` — live | **20.19 ms** | 8,546 | parallel seq scan → Gather Merge → sort |
+  | `(tenant_id, detected_at DESC)` — declared | **0.79 ms** | 53 | ordered index scan, stops at 50 |
+
+  25x on latency, 161x on pages touched. The short index is not merely weaker: the planner declines it outright, so it was pure write cost.
+
+  Seven indexes were in that state, needing opposite fixes. **Four had no composite at all** and are rebuilt to their declaration — `ueba_anomalies.idx_ueba_anomalies_tenant`, `ueba_anomalies.idx_ueba_anomalies_profile`, `credential_breaches.idx_cred_breaches_domain`, `offenses.idx_offenses_tenant_status`. **Three already had a correct composite under the migration's name** — `idx_soar_exec_tenant`, `idx_soar_exec_playbook`, `idx_login_events_user` — where rebuilding would have manufactured an exact duplicate; those are dropped instead, `shared/schema.ts` no longer declares them, and `dbOptimize` now uses the migration's names so one shape has one name rather than two names racing for it.
+
+  `reconcileDivergentPredicates` becomes `reconcileDivergentIndexes` and repairs the class under two guards. **Truncated prefix only**: rebuild when the live keys are a strict prefix of the declared ones, never for a different or longer column list, which may serve a query `dbOptimize` does not know about. **Never when already covered**: if another btree on the table already has exactly the declared key list, skip — without this the second group would have been rebuilt into duplicates. Verified live by planting a decoy index with the declared shape; the reconciler left the short index alone, and rebuilt it as soon as the decoy was removed. The column parser accepts only plain identifier lists and returns null for expressions and operator classes, because guessing `lower(source_ip)` or `gin (message gin_trgm_ops)` would rebuild the wrong index.
+
+- **The first version of this fix silently matched nothing** (`server/dbOptimize.ts`).
+  Caught before shipping, and worth recording because it is the same failure mode as the defect it was fixing. `array_agg(a.attname)` yields `name[]`, a type node-postgres has no parser for, so the driver returns the raw string `"{tenant_id,status}"`. Calling `.map` on it threw into the outer catch, and the sweep logged nothing and reported success having done nothing. `::text` fixes it; invariant 764 pins the cast.
+
+### Added
+
+- **A fifth detector in the index ratchet** (`tools/pg-index-audit.mjs`): declared vs live **key columns**, read from all three sites that can create an index — including the SQL migrations, whose omission is how the disagreement went unnoticed. It found a seventh instance (`idx_ueba_anomalies_profile`) that a `dbOptimize`-only scan had missed. Declarations the conservative parser cannot read are counted and reported (**14 of 110**) rather than guessed at, and parsing zero declarations is itself a finding.
+- Invariant **764** pins the truncated-prefix rule, the already-covered guard, the null-on-expression parser, the idempotence skip, agreement across sites for all four rebuilt composites, the three drops plus their removal from `shared/schema.ts`, the migration-matching names, the detector, and the `::text` cast.
+
+### Verified
+
+- `optimizeDatabase()` run against a live database: four rebuilt to the declared key list, three dropped, second pass a no-op, no leftover temporary indexes, no invalid indexes.
+- Duplicate-prevention guard exercised directly with a decoy index, both directions.
+- Gate **2592/0**; `tsc` clean; smoke suite green; `verify:pg-indexes` clean across all five detectors.
+
 ## [2.867.0] - 2026-08-08
 
 The ingest path wrote to Postgres on every flush to maintain data nothing reads at that resolution.
