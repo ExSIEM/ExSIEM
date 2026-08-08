@@ -3,6 +3,66 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.869.0] - 2026-08-08
+
+### Fixed — every FortiGate record was stamped with ingest time
+
+`parseFortiGateJson` read `obj.timestamp`. **FortiOS JSON syslog has no such
+key.** It emits:
+
+- `eventtime` — epoch, **nanoseconds** on FortiOS 6.2+ and **seconds** on older builds;
+- and separately `date`, `time`, `tz`.
+
+So every record from one of the most widely deployed firewalls in existence was
+stamped with ingest time — moved into a different correlation window, a
+different threshold bucket and a different retention age, on a row that looks
+perfectly well-formed and reports no error.
+
+Confirmed against three real FortiOS shapes, all of which produced ingest time
+before and the record's own time after:
+
+| shape | before | after |
+| --- | --- | --- |
+| UTM/IPS alert, nanosecond `eventtime` | ingest time | `2024-05-02T14:22:11.443Z` |
+| traffic log, seconds `eventtime` | ingest time | `2024-05-02T14:22:11.000Z` |
+| `date` + `time` + `tz` only | ingest time | `2024-05-02T14:22:11.000Z` |
+
+The epoch unit is chosen **by magnitude** rather than assumed, so both FortiOS
+generations parse correctly, and the date/time fallback honours the `tz` offset
+instead of assuming UTC.
+
+### Added — 15 more realistic vendor records
+
+All validated before landing: route to the intended parser, non-empty message,
+legal level, valid timestamp. 15 accepted, 0 rejected.
+
+Realistic coverage rises **1,168 → 1,183** of 3,840. Corpus 2,896 → 2,911 lines.
+Floor raised.
+
+### Both coverage fan-outs have finished
+
+| | count |
+| --- | ---: |
+| slices completed | 26 |
+| defects claimed by the covering agents | 363 |
+| adjudicated by an agent asked to **refute** the claim | 58 |
+| survived refutation | 36 |
+
+That is roughly a **38% false-positive rate on raw agent claims** — and it is the
+reason nothing ships from this programme without a reproduction against the
+vendor's own documented payload. The dominant false positive remains a synthetic
+record missing a field the parser legitimately requires; parsers for Ivanti
+Neurons, Sophos Central and Trellix ENS were each accused that way and were
+correct.
+
+Ten confirmed defects remain queued for the next batches, including:
+
+- **Graylog GELF** — shadowed by a hoisted `version === "1.1"` gate ~1,900 lines earlier, so an A/B pair differing only in `version` routes to two different parsers;
+- **SentinelOne DeepViz** — routes correctly but reads field names SentinelOne never emits, so source IP, destination IP, user and hostname all come out empty;
+- **Cisco Meraki** — the documented webhook IDS alert is claimed by `parseLaceworkJson`;
+- **Armis** — the verbatim vendor alert is claimed by `siemplify-json`;
+- plus Azure AKS audit, Azure Blob, Defender for Cloud, GitHub Advanced Security, ThousandEyes and Tines.
+
 ## [2.868.0] - 2026-08-08
 
 Seven composites were declared at up to three sites and built one column short. The same name-only matching as 2.861.0, losing key columns instead of a predicate — and this half costs reads.
