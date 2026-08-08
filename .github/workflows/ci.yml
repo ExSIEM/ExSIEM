@@ -87,6 +87,14 @@ jobs:
         run: npx tsx tests/http-timeouts.test.ts
       - name: Self-healing observability (worker recycles by reason on /metrics)
         run: npx tsx tests/self-healing-observability.test.ts
+      - name: Service health recorder (transitions not samples; edge-triggered; counter resets survive a restart)
+        run: npx tsx tests/service-health-recorder.test.ts
+      - name: Issue-report redaction (every secret-bearing env var planted and grepped out of a generated report)
+        run: npx tsx tests/exsiem-issue-report.test.ts
+      - name: Support bundle (every diagnostic command read-only; every SQL query a SELECT; log discovery bounded)
+        run: npx tsx tests/support-bundle.test.ts
+      - name: Agent support bundle (the agent's duplicated redactor must not drift from the server's)
+        run: npx tsx tests/agent-bundle.test.ts
       - name: Crash-time ingest durability (fatal uncaughtException drains lanes to the spool)
         run: npx tsx tests/crash-drain-spool.test.ts
       - name: Single-process supervision advisory (warn when a crash would go un-restarted)

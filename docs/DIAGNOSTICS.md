@@ -27,6 +27,13 @@ npm run issue:report     # just the summary → one .md, no logs attached
 npm run health:watch     # record state changes as they happen, over time
 ```
 
+On an **endpoint agent** rather than the platform, run this from the agent's
+install directory instead — same bundle format, `component: "agent"`:
+
+```bash
+node exsiem-agent-collect.js --note="agent stopped reporting"
+```
+
 ---
 
 ## Why this exists
@@ -266,6 +273,75 @@ itself travelling. The hostname is only ever included as a hash.
 
 ---
 
+## `node exsiem-agent-collect.js` — the endpoint agent
+
+Run **on the endpoint**, from the agent's install directory:
+
+```bash
+node exsiem-agent-collect.js --note="agent stopped reporting after cert rotation"
+```
+
+```
+ExSIEM agent support bundle
+  agent 1.29.6 · id ed65338ac57e · linux/x64
+
+  config         ✓ 11 settings shown, 3 withheld
+  spool          ✓ 3 file(s), 0.0MB  ! backlogged 6h — the agent cannot deliver
+  connectivity   ✗ DNS FAILED (ENOTFOUND)
+  diagnostics    ✓ 15 commands
+
+✓ Agent support bundle written  (6KB)
+  ! 3 problem(s) detected — see 00-README.txt
+```
+
+Same schema-versioned format as the platform bundle, with `component: "agent"`,
+so one reader handles both. `00-README.txt` opens with **what looks wrong**,
+diagnosed at collection time.
+
+### What it answers
+
+| | |
+| --- | --- |
+| **Spool backlog** | The most useful agent signal. A deep, *old* spool means the agent is alive and collecting but **cannot deliver** — a completely different problem from a dead agent, and the two look identical from the server side. |
+| **Connectivity** | DNS, TCP and HTTP tested *separately*, because "stopped reporting" is nearly always exactly one of them and testing them together tells you nothing. |
+| **Config** | Which of the ~30 features are enabled, and whether `agent-config.json` even parses. |
+| **Upgrade state** | A staging directory left behind without a marker means a self-update failed part-way — which explains an agent stuck on an old version. |
+| **Baselines** | Whether FIM/rootcheck/registry have actually baselined anything (entry counts, not contents). |
+| **Platform** | Per-OS diagnostics for Windows, Linux, macOS and AIX — service state, event log or journal, ports, firewall, auditd rules, SELinux/AppArmor. |
+
+### Zero dependencies, by necessity
+
+The agent ships to endpoints on its own, so this file imports **nothing** — not
+the server repo, not npm, not the other agent modules. It writes its own tar
+archive rather than shelling out to `tar`, which isn't reliably present on
+Windows.
+
+That forces the redaction rules to be **duplicated** from
+`tools/exsiem-issue-report.mjs`. Two copies of a security control is the single
+biggest liability in this design — the copy that drifts is the one running on
+ten thousand endpoints. So `tests/agent-bundle.test.ts` runs both
+implementations over a shared 46-case corpus and requires they agree character
+for character. Adding a rule to one and not the other fails the build.
+
+### Safe to send
+
+`agent-config.json` holds the API key. It is **parsed and filtered key by key
+against an allowlist**, never copied — so an option added in a future release is
+withheld by default rather than published by default:
+
+```
+shown:    agentName, url (credentials stripped), interval, fimEnabled, tags, …
+withheld: apiKey (set, 29 chars)
+          clientKeyPassword (set, 19 chars)
+          someNewFutureOption (present, not on the safe list)
+```
+
+`agent-client-key.pem` is **never opened** — only its presence and modification
+time are reported. FIM baselines report entry *counts*, not the filesystem
+layout of a customer's server. The hostname travels only as a hash.
+
+---
+
 ## `npm run health:watch` — the history
 
 The other two commands describe the system *now*. This one records how it got
@@ -403,7 +479,7 @@ it was disabled, and such an archive should not be uploaded.
 npm run test:health
 ```
 
-1,970 assertions across three suites:
+3,735 assertions across four suites:
 
 - `tests/service-health-recorder.test.ts` — **131**. One scenario per real
   incident (postgres restart, container restart, CPU change, worker loss,
@@ -414,16 +490,26 @@ npm run test:health
   and the marker must not appear anywhere in it. Also asserts the *other*
   direction: SHAs, UUIDs, tenant ids, IPs, paths and operational config like
   `NODE_ENV=production` must survive.
-- `tests/support-bundle.test.ts` — **1,621**. Every command in the registry is
+- `tests/support-bundle.test.ts` — **2,926**. Every command in the registry is
   checked against 20 destructive patterns; every SQL query must be a `SELECT`
   and must not contain a mutating keyword. Plus log discovery (finds a service
   nobody listed, skips binaries/archives/symlinks, honours depth and file caps),
   command bounding (a hang is killed, oversized output is capped **and
   declared**, a non-zero exit keeps its output), and inventory shape.
 
+- `tests/agent-bundle.test.ts` — **460**. Its centrepiece is the anti-drift gate:
+  both redaction implementations run over a shared 46-case corpus and must agree
+  character for character. Plus the config allowlist, the never-opened private
+  key, spool-backlog detection, and a hand-written tar validated by having the
+  system `tar` read it back.
+
+All four are registered in `.github/workflows/ci.yml` — coverage CI does not run
+is not coverage, and the security gate enforces that for the agent family.
+
 The redaction gates are mutation-tested. Disabling the shape layer fails 28
 assertions, disabling the name layer fails 63, and dropping key-masking in
-`redactDeep` fails 4.
+`redactDeep` fails 4. Removing the `NAME=value` rule from the agent's copy alone
+fails the anti-drift gate with the exact inputs that diverged.
 
 Beyond the unit tests, the end-to-end check that actually found the process-table
 leak: plant a marker in every dangerous variable, generate a real bundle, and
