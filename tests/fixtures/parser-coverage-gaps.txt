@@ -1,5 +1,5 @@
 # Parser identities with NO corpus line exercising them.
-# 1388 of 3840 as of the last run of tests/parser-universe.test.ts.
+# 1367 of 3840 as of the last run of tests/parser-universe.test.ts.
 # Each entry is a parserUsed value from server/logParsers.ts. Adding a
 # realistic line to tests/fixtures/parser-corpus/ that the parser claims
 # removes it from this list and raises the ratchet.
@@ -11,10 +11,7 @@ azure-key-vault-json
 beyondtrust-pm
 bind-named
 bug-bounty
-censys
-ceph
 checkmarx-syslog
-chef-inspec-json
 cisco-amp
 cisco-fmc
 cisco-ftd
@@ -30,7 +27,6 @@ consul
 cortex-xdr-json
 cortex-xsoar-syslog
 crowdstrike
-crowdstrike-falcon-json
 crowdstrike-identity-json
 csv-header
 cyberark-pas
@@ -68,7 +64,6 @@ iac-scan
 ibm-guardium
 in-toto-syslog
 ivanti-vpn
-jfrog-xray-json
 json
 k8s-event
 k8s-pod
@@ -99,7 +94,6 @@ oracle-avdf-syslog
 orca
 orca-security-json
 packetfence-json
-pagerduty
 paloalto-auth
 parseA10NetworksB205Json
 parseA10NetworksB205Syslog
@@ -162,8 +156,6 @@ parseAppViewXJson
 parseAppViewXSyslog
 parseAquaImageScannerJson
 parseAquaImageScannerSyslog
-parseAquaRuntimeJson
-parseAquaSecurityJson
 parseAquaSecurityJsonB146
 parseAquaTrivyExtJson
 parseAquaWorkloadJson
@@ -177,7 +169,6 @@ parseArmisExtSyslog
 parseArmisOTAssetJson
 parseArmisOTAssetSyslog
 parseArubaClearPassExtSyslog
-parseArubaClearPassJson
 parseArubaClearPassSyslog
 parseArubaClpJson
 parseArubaClpSyslog
@@ -192,7 +183,6 @@ parseAuthomizeITDRJson
 parseAuthomizeITDRSyslog
 parseAutopsyJson
 parseAvananEmailSecurityJson
-parseAwsApiGatewayExtJson
 parseAwsAppMeshJson
 parseAwsBackupJson
 parseAwsCloudTrailJson
@@ -310,7 +300,6 @@ parseCatoNetworksB237Json
 parseCatoSyslog
 parseCensysAsmB240Json
 parseCentrifyAuditTrailJson
-parseCentrifyAuditTrailSyslog
 parseCentrifyB168Syslog
 parseCentrifyCloudSuiteJson
 parseCentrifyCloudSuiteSyslog
@@ -333,7 +322,6 @@ parseCiscoDuoJson
 parseCiscoEdgeIntelJson
 parseCiscoEmailExtJson
 parseCiscoFirepowerExtJson
-parseCiscoIOSJson
 parseCiscoIOSSyslog
 parseCiscoIdsB239Json
 parseCiscoKineticIotJson
@@ -719,7 +707,6 @@ parseJuniperMistSyslog
 parseJuniperSrxExtJson
 parseJwtJson
 parseKICSSyslog
-parseKamailioJson
 parseKapeJson
 parseKennaSecurityB238Json
 parseKerberosJson
@@ -731,7 +718,6 @@ parseKubeArmorSyslog
 parseKubeAuditB285Json
 parseKubeBenchB194Json
 parseKubeHunterB194Json
-parseKubeauditJson
 parseKyvernoB194Json
 parseLUKSAuditJson
 parseLaceworkB196Json
@@ -852,7 +838,6 @@ parseNetskopeB237Json
 parseNetwrixADJson
 parseNeuVectorB210Json
 parseNewRelicLogsJson
-parseNewRelicSecurityJson
 parseNewRelicVulnMgmtJson
 parseNiagaraNetworksJson
 parseNiceActimizeB208Json
@@ -1187,7 +1172,6 @@ parseTraceableAIJson
 parseTraceeB285Json
 parseTraceeJson
 parseTransUnionTruValidateJson
-parseTrellixATDJson
 parseTrellixDLP
 parseTrellixDLPJson
 parseTrellixJson
@@ -1319,7 +1303,6 @@ ping-identity-json
 postgresql-csvlog
 power-platform-audit
 prometheus-alert
-proofpoint-tap-json
 proofpoint-tap-syslog
 purview-dlp
 qradar-json
@@ -1336,8 +1319,6 @@ semgrep
 semgrep-syslog
 senhasegura-syslog
 shodan
-snyk
-snyk-oss-json
 sonatype-nexus-json
 sophos-intercept-x
 spark
@@ -1355,11 +1336,9 @@ syslog5424
 syslog5424_auth
 tenable-cloud
 terraform-cloud
-terrascan-json
 thycotic
 tines
 torq
-trellix-dlp-json
 trellix-epo
 trellix-epo-event
 trellix-helix

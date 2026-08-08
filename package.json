@@ -1,6 +1,6 @@
 {
   "name": "exsiem",
-  "version": "2.863.0",
+  "version": "2.865.0",
   "description": "ExSIEM — a free and open source multi-tenant SIEM/XDR platform for MSSPs and security operations centers.",
   "author": "Stump Industries, LLC",
   "homepage": "https://github.com/Arkus626/ExSIEM-fixed#readme",
@@ -117,6 +117,7 @@
     "compression": "^1.8.1",
     "connect-pg-simple": "^10.0.0",
     "cookie": "^1.1.1",
+    "cookie-signature": "^1.2.2",
     "cors": "^2.8.5",
     "date-fns": "^3.6.0",
     "drizzle-orm": "^0.45.2",

@@ -3,6 +3,78 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.865.0] - 2026-08-08
+
+### Fixed — two parsers were unreachable for every possible input
+
+Harder than the over-broad gates fixed earlier in this audit. Those claimed
+records they should not have; these could never be reached **at all**, because an
+earlier parser's gate is a strict superset of theirs.
+
+| Parser | Its gate | Shadowed by | Which gates on |
+| --- | --- | --- | --- |
+| `parseJFrogXrayJson` | non-empty `issues` + `artifacts` + `issues[0].severity` | `parseGoSecJson` (dispatched first) | `Array.isArray(issues)` + non-empty `issues` — a strict superset |
+| Trellix DLP branch | `IncidentId && (ViolatedRuleName \|\| PolicyName)` | Defender branch (dispatched first) | `IncidentId && (ViolatedRuleName \|\| PolicyName \|\| MachineName \|\| DeviceName \|\| Severity)` — a literal superset |
+
+So every JFrog Xray violation was reported as a **Go static-analysis finding**,
+and every Trellix DLP incident as a **Microsoft Defender alert**.
+
+- gosec now declines a record carrying Xray's `artifacts` envelope. It reports on Go **source**; it has no concept of a registry artifact.
+- Defender now excludes records carrying Trellix's own `DetectionDate`.
+
+Both parsers are reachable, and both now have a realistic corpus record.
+
+### Fixed — `artifact=[object Object]`
+
+Xray's `artifacts` is an array of **objects** (`{name, path, sha256}`), and the
+parser took `[0]` and interpolated it. This is the same class as the crash fixed
+in the previous release — a non-string reaching a string field — and it surfaced
+only because the parser became reachable. It names the artifact now.
+
+### Added — 19 more realistic vendor records
+
+All validated before landing: route to the intended parser, non-empty message,
+level in `error|warn|info|debug`, valid timestamp. 19 accepted, 0 rejected.
+
+Realistic coverage rises **1,147 → 1,168** of 3,840. Corpus 2,875 → 2,896 lines.
+Floor raised.
+
+### On the verification step
+
+Of 167 defects claimed across the JSON slices, 17 have been adjudicated and **12
+survived** an explicit attempt to refute them. That ratio is the point of the
+step: the dominant false positive in this codebase is a synthetic record missing
+a field the parser legitimately requires, and parsers for Ivanti Neurons, Sophos
+Central and Trellix ENS were each accused that way and were correct.
+
+The two fixed here each arrived with a reproduction against the **vendor's own
+documented payload** — not a synthetic built from the gate.
+
+### Note
+
+An existing Defender invariant named the exact expression this change edits. It
+was updated to match the new expression rather than weakened or deleted.
+
+## [2.864.0] - 2026-08-08
+
+The readiness report's auth beta gate — "test login, roles, tenant separation, session expiry, CSRF protection, and unauthorized API requests" — driven live against the production bundle. Every property held; no defect surfaced (the surface was hardened across prior rounds, and this is the first time it was exercised end to end with real cross-tenant fixtures).
+
+### Verified — auth / RBAC / tenant-isolation / CSRF / session, 25 live checks
+
+Run against the running `dist/` server on PostgreSQL 16.13 with three real identities (a superadmin, an admin in a **second** tenant, a viewer in the default tenant):
+
+- **Unauthenticated requests refused**: `/api/offenses`, `/api/users`, `/api/tenants`, `/api/agents`, `/api/api-keys` all 401 without a session.
+- **RBAC**: a viewer gets 403 on `GET` and `POST /api/users` (admin-only).
+- **Tenant isolation** (the one that matters most for a SIEM): the tenant-B admin's `GET /api/users` returns only tenant-B users — zero default-tenant accounts leaked; `GET /api/offenses` returns zero foreign-tenant rows; a direct `GET /api/users/:id` for a default-tenant user id is 404, not a cross-tenant read.
+- **Privilege escalation**: a tenant admin's attempt to create a `superadmin` is 403, and a `roleId`/`passwordHash` mass-assignment on user-create is neutralized (both stripped server-side).
+- **CSRF**: the browser-navigable `GET /api/logout` cannot destroy a session from a cross-site context (Sec-Fetch-Site-guarded under OIDC; the route isn't even mounted under native auth), and the superadmin session provably survives the attempt; the JSON `POST` logout is not cross-site-reachable by construction (content-type + SameSite).
+- **Session**: `POST /api/auth/logout` succeeds and the same cookie is 401 immediately afterward.
+- **Credentials**: a wrong password and an unknown user both return a uniform 401.
+
+Two first-pass failures were **probe bugs, not product defects**, and are recorded because the distinction is the point: a malformed tenant-create payload (missing the `contactEmail` the schema requires) silently dropped the "tenant-B" admin into the default tenant, manufacturing three fake "isolation leaks" — with a correctly-created tenant, isolation is clean. And the CSRF assertion first targeted the JSON `POST` logout, which correctly does not use the `Sec-Fetch-Site` guard (it relies on content-type + SameSite); the guard lives on the browser-navigable `GET` route. Session *idle-expiry* specifically remains covered by the existing session-policy unit suite rather than this wall-clock probe.
+
+(No source changes this release; the probe lives in the session scratch. Code gates re-ran green at current main: security-regression, smoke, `tsc`.)
+
 ## [2.863.0] - 2026-08-08
 
 ### Fixed — a blocked WAF event was discarded, not degraded
