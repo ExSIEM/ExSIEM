@@ -3,6 +3,61 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.863.0] - 2026-08-08
+
+### Fixed — a blocked WAF event was discarded, not degraded
+
+`action` is typed `string`, and nothing enforces it: roughly 900 parsers assign
+it straight from the vendor payload.
+
+Akamai's SIEM and Splunk connectors emit `attackData.ruleActions` as a **parallel
+array** — `["deny"]`. `parseAkamai` passed it through unchanged, and
+`normalizeAction` — which `parseLogLine` calls **outside**
+`parseLogLineInternal`'s try/catch — called `.toLowerCase()` on it:
+
+```
+TypeError: action.toLowerCase is not a function
+    at normalizeAction (server/logParsers.ts:338)
+    at parseLogLine (server/logParsers.ts:105114)
+```
+
+So a blocked SQL-injection event did not degrade to a partial parse. It threw out
+of the public entry point and the line was **dropped**. Losing a `deny` is the
+worst possible direction for a parser failure.
+
+Fixed in two places:
+
+- **`normalizeAction`** now coerces whatever it is handed — array (taking the first usable element), number, boolean — and returns `undefined` for anything with no string form. Unrecognised values still pass through unchanged, but as the **coerced** string, so an object can never leak into a string field.
+- **`parseAkamai`** collapses the parallel array to its most severe verdict.
+
+### The choke point is the load-bearing fix, and the class is broader than Akamai
+
+Reverting **only** `normalizeAction`, with the Akamai parser fix left in place,
+still crashes the suite — and it crashes on a **plain syslog line**, not an
+Akamai one. Some other parser also hands a non-string to `action`. The vendor
+that exposed this was not the only one affected.
+
+Measured against the pristine tree: **189 passed / 9 failed plus a hard crash**.
+After: **198 / 0**.
+
+### Two things this exposed about the tests themselves
+
+**The adversarial battery could not have caught it.** It runs 8,497 inputs and
+asserts "0 throws" — but it mutates the **input line**. This defect lives in what
+a parser hands **downstream**, which no amount of input fuzzing reaches.
+
+**An unguarded call killed the suite instead of naming the offender.** The
+syslog-month block called `parseLogLine` without a try/catch, so the throw
+produced a stack trace and no test results at all — the least useful way for a
+gate to fail. It now reports the offending line by name.
+
+### Added — block 3p
+
+Pins the Akamai record and sweeps seven shapes a vendor might legitimately send
+where the schema says string — array, number, boolean, object, nested array,
+empty array, null-in-array — asserting `parseLogLine` neither throws nor leaves a
+non-string in `action`. Invariant 762.
+
 ## [2.862.0] - 2026-08-08
 
 A second audit of code this session shipped. One real gap, one latent unsoundness — labelled as what each is.
