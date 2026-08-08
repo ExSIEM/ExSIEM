@@ -3,6 +3,132 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.846.0] - 2026-08-08
+
+Retention deletion was capped at a rate ingest could beat, so data the operator was told had been erased stayed on disk indefinitely.
+
+### Fixed
+
+- **The retention purge erased at most 50 objects per tenant per hour, against unbounded object creation** (`server/storageTieringEngine.ts`).
+
+  `purgeObjectReferencesOlderThan` is the single audited byte-deletion path — it backs `logRetentionDays` enforcement in the retention engine *and* the frozen-tier purge, and it is what a GDPR/PCI right-to-erasure attestation actually rests on. It took one `.limit(50)` page per tenant per **hourly** cycle.
+
+  The other side of that arithmetic is not capped. The warm→cold export writes objects of up to `BATCH_SIZE` (5000) rows each in a loop that runs until the warm window is empty. So deletion ran at ~250k rows/hour while creation ran at whatever the tenant ingests: above roughly **70 events/sec** the backlog of expired objects grew without bound and the oldest data was never reached. The retention engine then reported the capped number as `deletedCount`, so the shortfall was invisible — a purge that had stopped early looked exactly like a purge that had finished.
+
+  Measured on a live database: 137 expired objects (1507 rows) seeded, one call erased **550 rows and left 88 objects behind**. It now erases all 1507 and leaves only the one object still inside the retention window.
+
+  The purge is now a bounded drain: it pages until the backlog is empty, subject to an object budget (`TIER_PURGE_MAX_OBJECTS`, default 5000) and a wall-clock budget (`TIER_PURGE_MAX_MS`, default 5 min) so one tenant cannot monopolise the cycle. Pages are ordered **oldest-first**, so if a budget does run out, what got erased is what has been past retention longest. An exhausted budget is logged with the number still outstanding and the knobs to raise.
+
+  Objects whose *bytes* could not be erased deliberately keep their reference — this codebase never fakes destruction — but they also match the same predicate on every pass, so a naive re-`SELECT` would hand back the identical stuck page forever and the drain would never progress. The loop offsets past them and leaves them for the next cycle to retry.
+
+- **The cold→frozen transition had the identical cap** (`server/storageTieringEngine.ts`). Same 50-objects-per-hour ceiling against the same unbounded creation, so for a busy tenant the "cold 6mo → frozen" lifecycle the engine announces at startup never completed and data sat in the expensive tier indefinitely. Same bounded drain, with a deliberately smaller budget (`TIER_MOVE_MAX_OBJECTS`, default 1000) because this path **copies bytes between buckets** rather than deleting them.
+
+### Added
+
+- `tests/tiering-purge-drain.test.ts` (5) — the behavioural test. It seeds a backlog past the old page size against a live database and asserts the table is actually empty afterwards, that the in-window object survives, and that a second pass over a drained backlog terminates. Structure alone could not have caught this; on the reverted engine 4 of the 5 fail with the exact 550/88 numbers above.
+- Nine assertions in `tests/storage-tiering-purge.test.ts` (41 total) pinning the shape: no hard-coded 50, a loop, still bounded, oldest-first, stuck objects skipped rather than re-selected, and an exhausted budget logged. Eight fail on revert.
+
+## [2.845.0] - 2026-08-08
+
+A long-range `count` could be inflated by up to ~2x — and the inflated number was labelled exact.
+
+### Fixed
+
+- **The cross-tier count fan-out double-counted every row the warm->cold job had not yet moved** (`server/exqlEngine.ts`).
+
+  `fanoutCountAggregation` adds ClickHouse's count for the old part of a range to Postgres's count for the **whole** range. Those two are disjoint only if the ClickHouse window stops exactly where Postgres's data starts. It stopped at `now - warmRetentionDays`, described in a comment as "PG's PHYSICAL retention boundary".
+
+  It is not physical. `warmRetentionDays` is the tenant's **configured** policy, read from a cached `retention_policies` row. Postgres rows are removed only by the warm->cold transition job, whose `DELETE` rolls back if the cold export fails. Whenever that job is behind, disabled, blocked on its advisory lock, or failing against an unreachable bucket, Postgres still physically holds rows older than the configured boundary — and ClickHouse, the raw store, holds them too. Every such row was counted **twice**.
+
+  Three days of a stalled export against a 7-day window inflates a 60-day count by roughly 5%; a job down for the whole window approaches 2x. The merged result was then handed to `stripIfComplete`, which **removes** the coverage warning — so the inflated number was presented to the analyst as authoritative. A count that is visibly partial is a fact about the query; a count that is silently wrong is a fact about the incident, and it is the wrong one.
+
+  The cut now comes from a `min(timestamp)` probe of Postgres over the same range: the partition is true by construction rather than by assumption, at the cost of one indexed aggregate. The probe can only move the cut **earlier** — if Postgres holds more than its policy says, ClickHouse must stop sooner; if it holds less, the configured boundary already covers the gap and ClickHouse keeps it.
+
+  If the probe itself fails, the fan-out returns the Postgres-only partial with its coverage warning **intact** rather than falling back to the old boundary. Restoring the assumption on the one path where we know least is how the defect would come back.
+
+### Added
+
+- Five assertions in `tests/clickhouse-guardrails.test.ts` (67 total): the probe exists, it only moves the cut earlier, it runs before the ClickHouse query, and a failed probe keeps the coverage warning. Verified by reverting the fix — four of the five fail. The fifth (the catch-block property) initially passed on the unfixed code, because the first `} catch` in the function is the outer one, whose `return result` satisfies it regardless; it is now anchored to the catch that guards the probe.
+
+### Still not measured
+
+No ClickHouse is reachable from this environment. This finding needs none — the double count follows from the code's own arithmetic over two windows that overlap whenever the transition job is behind, which is established by reading both paths.
+
+## [2.844.0] - 2026-08-07
+
+Executed the deployment chain the readiness report said was never proven — and the second `db:push` broke against the product's own migration ledger.
+
+### Fixed
+
+- **Every `db:push` after the first proposed to DROP the migration ledger** (`drizzle.config.ts`). `tools/apply-sql-migrations.cjs` records applied files in a `schema_migrations` table that is deliberately not part of `shared/schema.ts` — it belongs to the applier, not the product schema. But `drizzle-kit push` diffs the live database against `shared/schema.ts`, so on every run after the first it found a table the schema doesn't declare and proposed `DROP TABLE schema_migrations` — "You're about to delete schema_migrations table with 20 items" — a data-loss confirmation prompt on what should be a no-op. Under the non-TTY guard 2.711.0 added (correctly — that guard stays), this made **every unattended upgrade fail hard**: Docker's one-shot migrate service, CI, and the install.sh update helper all run without a TTY. An operator answering the prompt interactively with "yes" would have destroyed the ledger, causing every supplemental migration to re-apply on the next run. `tablesFilter: ["!schema_migrations"]` now excludes the ledger from push diffing; the fresh-first-push → idempotent-re-run cycle was re-executed live and the re-run is a clean no-op with the ledger's rows intact. The two fixes compose rather than conflict: the guard turns silent corruption into a loud failure, and the filter removes the false positive that was tripping it. `tests/deploy-migration-lifecycle.test.ts` gains the pin (23rd assertion, revert-proven: removing the filter fails it by name).
+
+### Verified — the delivery chain the 2.821.0 readiness assessment listed as unproven, executed live on Ubuntu 24.04
+
+The consumer-readiness report's central open item was that "a complete clean installation has not been proven": prior audit environments could not reach package repositories, PostgreSQL, or ClickHouse. This round ran the chain on a real Ubuntu 24.04 host:
+
+- **Dependency install from a clean tree**: `npm ci` (the repo's own lockfile, no drift).
+- **Real PostgreSQL 16.13 provisioning**: fresh cluster, empty database → `npm run db:push` created **133 tables** and applied + ledgered all 20 supplemental migrations; the idempotent re-run reports every file `up-to-date` (after the fix above — the re-run is what surfaced the defect).
+- **Real ClickHouse (chdb engine)**: `npm run verify:clickhouse` **21/21**, and the previously-dormant `tests/clickhouse-live.test.ts` **19/19** — the first time both live suites have run in an audit environment; `tests/clickhouse-guardrails.test.ts` **54/54**.
+- **Source gates on current main**: security-regression **2535/0**, smoke **13735/0**, agent-runtime-closure **41/41**, installer-apt-refresh **10/10**, `tsc` clean.
+
+Still unexecuted from the report's list, honestly: the production frontend build + live browser click-through (`tests/ui-clickthrough.e2e.ts` exists but needs a built bundle), the five-platform agent package matrix on real endpoints, `install.sh` end-to-end as root on a disposable host, and any time-based soak.
+
+## [2.843.0] - 2026-08-07
+
+### wal_compression and pg_stat_statements in the shipped tuning — and a correction to last round's own recommendation
+
+Continuing the PostgreSQL audit into `scripts/pg-tune.sh`, the production tuning the product ships. Two settings were missing; measuring the first **disproved the reason 2.840.0 gave for wanting it**, which is the more useful half of this entry.
+
+**`wal_compression` — right setting, wrong workload.** 2.840.0's roadmap recommended it as a "direct win for ingest". It isn't. `wal_compression` compresses **full-page images** — the copy of a whole page WAL-logged on its *first modification after a checkpoint* — and a bulk `INSERT` allocates **new** pages, which carry no full-page image, so there is nothing to compress. Measured on this schema (PG 16, `CHECKPOINT` before each run so FPIs are genuinely paid, interleaved trials, median):
+
+| Workload | WAL off | WAL zstd | Change |
+| --- | --- | --- | --- |
+| bulk `INSERT` 40k rows | 17.8 MB | 17.8 MB | **0.1% — no benefit** |
+| `UPDATE` 40k rows | 30.3 MB | 13.7 MB | **55% less WAL** |
+
+So it is genuinely valuable — on the **UPDATE-heavy** paths (offense/alert status transitions, AI enrichment write-back, case updates, correlation-rule `last_triggered` bumps), where WAL volume drives replication lag and PITR archive size — and worth ~nothing on the append-only ingest path it was credited to. `pg-tune.sh` now sets it, and the measured asymmetry is recorded at the setting so it cannot be forgotten.
+
+It is set **version-aware**: `zstd` on PG 15+, `on` (pglz) on 13/14, because the method names don't exist before 15 and an unrecognised value makes the server **refuse to start**. A tuning script must never be able to emit a config that won't boot; the detection was exercised across 16/15/14/13 and an unparseable path (which falls back to the always-legal `on`), and PG 16 confirms the emitted value is in `enumvals` `{pglz,lz4,zstd,on,off}`.
+
+**`pg_stat_statements` — the gap that made this audit harder than it needed to be.** Without it, "which query is slow" is guesswork: both PostgreSQL rounds had to reason from schema and `EXPLAIN` rather than measured top-N-by-total-time. `pg-tune.sh` now adds it to `shared_preload_libraries` (postmaster-context — it needs the restart the script already performs, verified present) and `dbOptimize` creates the extension at boot.
+
+One verified subtlety, recorded because the intuitive guess is wrong and an inaccurate comment was written first: `CREATE EXTENSION pg_stat_statements` **succeeds even when the module is not preloaded** — it is only `SELECT`ing from the view that errors with *"must be loaded via shared_preload_libraries"*. So creating it is harmless either way, but a consumer must tolerate that error rather than treat "extension exists" as "data exists". (The probe extension created while establishing this was dropped again; the database is unchanged.)
+
+Gate invariant **#738** ("PostgreSQL resilience") extended (version-aware `wal_compression`, the recorded INSERT-vs-UPDATE asymmetry, the preload + boot-time extension pair); gate **2535/0**; tsc clean; smoke **13735/0**; `bash -n` clean; index ratchet still green.
+
+## [2.842.0] - 2026-08-07
+
+The ClickHouse retention horizon was global, tenant-blind and hold-blind, while ClickHouse held the only copy of the raw log line.
+
+### Fixed
+
+- **A tenant under legal hold had its raw evidence deleted on schedule, while the system logged that it was being retained** (`server/retentionEngine.ts`, `server/clickhouseClient.ts`).
+
+  Three facts combined into a compliance failure. `_chTtlClause()` emits **one global** `TTL … INTERVAL CH_RAW_TTL_DAYS DAY` (default 90) — tenant-blind, policy-blind, hold-blind. `batchLogWriter` NULLs Postgres's `rawPayload` as soon as the ClickHouse insert succeeds ("CH becomes the store of record"), and the cold NDJSON/Parquet export never carried `rawPayload` at all — so after the warm window the raw log line exists in **exactly one place**. And nothing anywhere reconciled `CH_RAW_TTL_DAYS` against tenant policy: every reference to it lived inside `clickhouseClient` itself.
+
+  So a tenant with `logRetentionDays = 730` had its raw lines destroyed at day 90 while the retention console showed 730. Worse, a tenant under `legal_hold`/`WORM` was told, hourly, *"retention purge SKIPPED — complianceMode legal-hold/WORM active (data retained regardless of window)"* while the TTL merge deleted the held evidence on schedule, with nothing recording that it had happened.
+
+  `reconcileClickHouseHorizon()` now runs on the retention cadence and raises the ClickHouse horizon to cover the longest tenant `logRetentionDays`. It runs **before** the purge loop and outside it, because that loop returns early for auto-delete-off and held tenants — precisely the population at risk. Per-tenant early deletion (`deleteLogsOlderThan`) is unchanged, so short-retention tenants are unaffected: the table TTL is the safety net beneath it, and a net must be at least as long as what it catches.
+
+  A hold has no end date and so cannot be satisfied by a day count. When one exists this logs an **error** and writes a `retention_hold_exceeds_raw_horizon` security audit event naming the tenants, because silently destroying evidence under a preservation order is the one outcome worth being loud about.
+
+  The horizon is **raise-only**. Lowering it stays an explicit operator act via `CH_RAW_TTL_DAYS`, which remains the configured floor — quietly shortening a safety net is how evidence disappears.
+
+- **The legal-hold log line no longer over-claims.** It now says the purge is skipped *by this engine* and that raw-log preservation additionally depends on the ClickHouse horizon. The previous wording promised something this engine does not control.
+
+### Changed
+
+- **Four security-regression assertions now encode the real invariant.** They pinned the TTL to the literal `${CH_RAW_TTL_DAYS}`; with the horizon mutable that constant is the floor rather than the sole truth. They now assert the TTL is driven by the effective horizon, that it is initialised from `CH_RAW_TTL_DAYS`, and that it is raise-only — a stricter property than the one they replaced.
+- **A legal-hold assertion no longer breaks when the code it guards gains a comment.** `tests/retention-legal-hold.test.ts` matched a 220-character window between `if (ret.legalHold)` and `continue`, so documenting the block failed the test. It now strips comments first and asserts the control flow, which is what it was always about.
+
+### Added
+
+- Nine further assertions in `tests/clickhouse-guardrails.test.ts` (62 total): the reconcile exists and is raise-only, the TTL clause reads the effective horizon rather than the env constant, a hold raises a critical audit event, and the reconcile runs ahead of the purge loop.
+
+### Environment note
+
+Two retention suites (`retention-engine-purge-behavior`, `retention-policy-precedence`) fail in this development database on missing schema, identically with and without these changes — verified by baselining against a stash. They are environment gaps, not regressions.
+
 ## [2.840.0] - 2026-08-07
 
 ### PostgreSQL index audit: `security_logs` carried more index than heap, and four of its indexes were redundant

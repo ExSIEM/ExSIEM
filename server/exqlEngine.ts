@@ -7958,11 +7958,55 @@ async function fanoutCountAggregation(
       ctx.sinceMs >= chHorizonMs ? stripWarning(res, ctx.coverageWarning) : res;
 
     const since = new Date(ctx.sinceMs);
-    // Disjoint partition at PG's PHYSICAL retention boundary — PG holds only the
-    // recent window, CH holds the older, so there is no overlap to double-count.
-    const chBoundary = new Date(Date.now() - ctx.warmRetentionDays * 86_400_000);
     const end = ctx.parsed.timeRange?.end ?? undefined;
-    const chUntil = end && end < chBoundary ? end : chBoundary;
+
+    // Disjoint partition at PG's ACTUAL data boundary.
+    //
+    // ClickHouse is the raw store: it holds the WHOLE range, not just the old
+    // part. Postgres holds a recent window. So the two are only disjoint if the
+    // ClickHouse window stops exactly where Postgres's data starts — and the
+    // Postgres count here has no lower bound at all, it covers [since, end].
+    //
+    // This used to cut at `now - warmRetentionDays`, described as "PG's PHYSICAL
+    // retention boundary". It is not physical: warmRetentionDays is the tenant's
+    // CONFIGURED policy, read from a cached retention_policies row. Postgres rows
+    // are removed only by the warm->cold transition job, whose DELETE rolls back
+    // if the cold export fails. Whenever that job is behind, disabled, blocked on
+    // its advisory lock, or failing against an unreachable bucket, Postgres still
+    // physically holds rows older than the configured boundary — and ClickHouse
+    // holds them too, so every one of them was counted TWICE. Three days of a
+    // stalled export against a 7-day window inflates a 60-day count by ~5%; a
+    // job down for the whole window can approach 2x. The result was then handed
+    // to stripIfComplete, which REMOVES the coverage warning, so the inflated
+    // number was presented as authoritative.
+    //
+    // Asking Postgres where its data actually starts costs one indexed MIN() and
+    // makes the partition true by construction rather than by assumption.
+    const configuredBoundary = new Date(Date.now() - ctx.warmRetentionDays * 86_400_000);
+    let chUntil = end && end < configuredBoundary ? end : configuredBoundary;
+    try {
+      const conds: any[] = [
+        eq(securityLogs.tenantId, ctx.tenantId),
+        gte(securityLogs.timestamp, since),
+      ];
+      if (end) conds.push(lte(securityLogs.timestamp, end));
+      const [minRow] = await db
+        .select({ oldest: sql<Date | null>`min(${securityLogs.timestamp})` })
+        .from(securityLogs)
+        .where(and(...conds));
+      const pgOldest = minRow?.oldest ? new Date(minRow.oldest as any) : null;
+      // Only ever moves the cut EARLIER (never later): if Postgres holds more
+      // than its policy says, ClickHouse must stop sooner. If Postgres holds
+      // less — the transition ran early, or the tenant has no rows — the
+      // configured boundary already covers it and ClickHouse keeps the gap.
+      if (pgOldest && pgOldest.getTime() < chUntil.getTime()) chUntil = pgOldest;
+    } catch (e: any) {
+      // A failed probe must not silently restore the double count. Fall back to
+      // the configured boundary and keep the coverage warning, so the number is
+      // labelled partial rather than presented as exact.
+      log.warn(`count fan-out: PG boundary probe failed, using configured warm boundary (count may double-count if the warm->cold job is behind): ${e?.message ?? String(e)}`);
+      return result;
+    }
     // Whole range is within PG's physical retention → PG count already complete.
     if (chUntil.getTime() <= since.getTime()) return stripIfComplete(result);
 

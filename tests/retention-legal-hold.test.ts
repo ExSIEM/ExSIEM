@@ -50,7 +50,12 @@ console.log("\n=== #1 source invariants: engine reads + enforces legal hold ==="
   const eng = read("server/retentionEngine.ts");
   ok(/legalHold: boolean;/.test(eng), "ResolvedRetention carries a legalHold flag");
   ok(/cm === "legal_hold" \|\| cm === "worm" \|\| cm === "hold"/.test(eng), "resolveRetention derives legalHold from complianceMode");
-  ok(/if \(ret\.legalHold\)\s*\{[\s\S]{0,220}continue;/.test(eng), "runRetentionEnforcement SKIPS purge when legalHold is set");
+  // Comments are stripped before matching: the assertion is about the CONTROL
+  // FLOW (hold => skip the purge), not about how much explanation sits inside
+  // the block. A char-window over the raw source made this fail the moment the
+  // block gained a comment, which punishes documenting the very thing it guards.
+  const engCode = eng.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  ok(/if \(ret\.legalHold\)\s*\{[\s\S]{0,300}continue;/.test(engCode), "runRetentionEnforcement SKIPS purge when legalHold is set");
   // The legal-hold skip must come BEFORE the autoDelete gate (a held tenant is held even if auto-delete is on).
   const holdIdx = eng.indexOf("if (ret.legalHold)");
   const autoIdx = eng.indexOf("if (!ret.autoDelete) continue;");

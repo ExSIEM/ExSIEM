@@ -28,6 +28,15 @@ const chLog = createChildLogger("clickhouse");
 // constant genuinely authoritative for the live table.
 export const CH_RAW_TTL_DAYS = parseInt(process.env.CH_RAW_TTL_DAYS ?? "90", 10);
 
+// The horizon actually in force. Starts at the configured value and is RAISED
+// (never lowered) by retentionEngine.reconcileClickHouseHorizon when a tenant's
+// logRetentionDays needs longer. Raise-only on purpose: this table TTL is the
+// safety net under per-tenant deletion, and quietly SHORTENING a net is how
+// evidence disappears. Shortening stays an explicit operator act via
+// CH_RAW_TTL_DAYS.
+let _chEffectiveTtlDays = CH_RAW_TTL_DAYS;
+export function chEffectiveRetentionDays(): number { return _chEffectiveTtlDays; }
+
 // Rollup horizons for the three aggregate tables (eps_counters / source_hourly /
 // threat_hourly). These were hardcoded 30/90/90-day TTLs while the RAW table's TTL
 // is operator-configurable via CH_RAW_TTL_DAYS — so raising the raw horizon (say to
@@ -77,10 +86,10 @@ const _CH_S3_VOLUME = process.env.CH_S3_VOLUME ?? "s3";
 // cold volume then DELETEs; otherwise the plain single-DELETE TTL. The move
 // horizon must be < the delete horizon (clamped) or CH rejects the TTL.
 function _chTtlClause(): string {
-  if (_CH_S3_TIER && _CH_S3_TIER_DAYS < CH_RAW_TTL_DAYS) {
-    return `TTL toDateTime(timestamp) + INTERVAL ${_CH_S3_TIER_DAYS} DAY TO VOLUME '${_CH_S3_VOLUME}',\n              toDateTime(timestamp) + INTERVAL ${CH_RAW_TTL_DAYS} DAY DELETE`;
+  if (_CH_S3_TIER && _CH_S3_TIER_DAYS < _chEffectiveTtlDays) {
+    return `TTL toDateTime(timestamp) + INTERVAL ${_CH_S3_TIER_DAYS} DAY TO VOLUME '${_CH_S3_VOLUME}',\n              toDateTime(timestamp) + INTERVAL ${_chEffectiveTtlDays} DAY DELETE`;
   }
-  return `TTL toDateTime(timestamp) + INTERVAL ${CH_RAW_TTL_DAYS} DAY`;
+  return `TTL toDateTime(timestamp) + INTERVAL ${_chEffectiveTtlDays} DAY`;
 }
 // Block-hash deduplication window for the SINGLE-NODE engine.
 //
@@ -866,6 +875,32 @@ class ClickHouseService {
       }
     }
     return applied;
+  }
+
+  /**
+   * Raise the raw-log horizon and push the new TTL to the live table.
+   *
+   * Raise-only: a request to SHORTEN is refused, because this TTL is the safety
+   * net beneath per-tenant deletion and shortening it destroys rows that the
+   * tenant's own policy (or a legal hold) says to keep. Lowering the horizon
+   * stays an explicit operator act through CH_RAW_TTL_DAYS.
+   */
+  async setRawRetentionDays(days: number): Promise<boolean> {
+    const want = Math.floor(Number(days));
+    if (!Number.isFinite(want) || want <= 0) return false;
+    if (want <= _chEffectiveTtlDays) return false;
+    _chEffectiveTtlDays = want;
+    if (!this.client) return true;
+    try {
+      await this.client.command({
+        query: `ALTER TABLE security_logs MODIFY ${_chTtlClause()} SETTINGS materialize_ttl_after_modify = 0`,
+      });
+      chLog.info(`security_logs raw horizon raised to ${want} days`);
+      return true;
+    } catch (err: any) {
+      chLog.error(`raw horizon MODIFY TTL failed (${want}d): ${err?.message ?? String(err)}`);
+      return false;
+    }
   }
 
   /** Pending-queue depth, for the health endpoint. */

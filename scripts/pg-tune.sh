@@ -27,6 +27,15 @@ RAM_MB=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
 RAM_GB=$((RAM_MB / 1024))
 echo "Detected RAM: ${RAM_GB}GB (${RAM_MB}MB)"
 
+# Detect the server major version from the conf path (/etc/postgresql/<major>/…).
+# wal_compression only accepts the zstd/lz4 method names from PG 15; on 13/14 the
+# setting is boolean (pglz), and an unknown value makes the server refuse to start
+# — a tuning script must never be able to do that.
+PG_MAJOR=$(echo "$PG_CONF" | grep -oE '/etc/postgresql/([0-9]+)/' | grep -oE '[0-9]+' | head -1)
+PG_MAJOR=${PG_MAJOR:-0}
+if [[ "$PG_MAJOR" -ge 15 ]]; then WAL_COMPRESSION="zstd"; else WAL_COMPRESSION="on"; fi
+echo "Detected PostgreSQL major version: ${PG_MAJOR:-unknown} → wal_compression = ${WAL_COMPRESSION}"
+
 # Calculate tuning values
 # PostgreSQL does NOT auto-adjust shared_buffers — the value set is the value used.
 # Target ~25% of RAM, capped at 8GB (beyond that the OS page cache is more
@@ -96,6 +105,18 @@ max_wal_size = 4GB
 min_wal_size = 1GB
 checkpoint_completion_target = 0.9
 checkpoint_timeout = 15min
+# Compress FULL-PAGE IMAGES — the copy of a whole page WAL-logged on its first
+# modification after a checkpoint. Measured on this schema (PG 16, 120k rows,
+# CHECKPOINT before each run so FPIs are actually paid):
+#   UPDATE 40k rows : 30.3 MB -> 13.7 MB of WAL  (55% less)
+#   bulk INSERT 40k :  17.8 MB -> 17.8 MB        (0.1% — no benefit)
+# The asymmetry is the whole point and is easy to get backwards: a bulk INSERT
+# allocates NEW pages, which carry no full-page image, so compression has nothing
+# to work on. The win is on the UPDATE-heavy paths — offense/alert status
+# transitions, AI enrichment write-back, case updates, correlation-rule
+# last_triggered bumps — where WAL volume drives replication lag and PITR archive
+# size. Cost is a few percent CPU on the WAL writer.
+wal_compression = ${WAL_COMPRESSION}
 
 # Connections
 max_connections = ${MAX_CONNECTIONS}
@@ -110,6 +131,17 @@ max_worker_processes = $(nproc)
 max_parallel_workers_per_gather = $(($(nproc) / 2))
 max_parallel_workers = $(nproc)
 max_parallel_maintenance_workers = $(($(nproc) / 4 > 0 ? $(nproc) / 4 : 1))
+
+# Query observability. Without pg_stat_statements, "which query is slow" is
+# guesswork — a performance audit can only reason from schema and EXPLAIN, never
+# from measured top-N-by-total-time. It is a small fixed shared-memory cost and
+# is the single highest-value thing to have already running when an incident
+# starts. Requires a RESTART (shared_preload_libraries is postmaster-context),
+# which this script already performs below; the extension itself is created by
+# dbOptimize at boot.
+shared_preload_libraries = 'pg_stat_statements'
+pg_stat_statements.max = 10000
+pg_stat_statements.track = top
 
 # Logging (SIEM needs fast logging)
 log_min_duration_statement = 1000
