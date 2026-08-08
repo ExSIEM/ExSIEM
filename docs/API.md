@@ -7,7 +7,7 @@ Three API documents ship with ExSIEM — use the right one for the job:
 | Document | Use it for |
 |---|---|
 | **API.md** (this file) | Conventions, auth, and worked examples for every major API domain |
-| [API_DOCUMENTATION.md](API_DOCUMENTATION.md) | Auto-generated exhaustive index of **every** endpoint the server serves (928 at v2.863.0), grouped by path prefix |
+| [API_DOCUMENTATION.md](API_DOCUMENTATION.md) | Auto-generated exhaustive index of **every** endpoint the server serves (1029 at v2.863.0), grouped by path prefix |
 | [openapi-spec.yaml](openapi-spec.yaml) | Machine-readable OpenAPI 3.0 spec (import into Postman, Insomnia, code generators) |
 
 The generated pair is produced by `scripts/generate-openapi.ts` from the live route table (`GET /api/meta/routes`, admin), so it cannot drift from the server. If an endpoint is absent here, check there.
@@ -22,19 +22,19 @@ All endpoints are prefixed with the base URL of your ExSIEM instance (e.g. `http
 [Conventions](#conventions) (auth methods, roles, tenancy, errors, rate limits) · [Authentication](#authentication) · [API Keys](#api-keys)
 
 **Ingest & search**
-[Log Ingestion](#log-ingestion) · [Search & ExQL](#search--exql) · [The /api/siem/* Namespace](#the-apisiem-namespace) (log sources, logs, alerts, correlation rules, compliance, integrations, SLA) · [Security Logs](#security-logs)
+[Log Ingestion](#log-ingestion) (incl. cloud & connector collectors) · [Search & ExQL](#search--exql) (incl. saved searches, federated search) · [The /api/siem/* Namespace](#the-apisiem-namespace) (log sources, logs, alerts, correlation rules, compliance, integrations, SLA) · [Security Logs](#security-logs) · [NetFlow](#netflow)
 
 **Triage & response**
 [Dashboard](#dashboard) · [Offenses](#offenses) · [Cases](#cases) · [SOAR & Active Response](#soar--active-response) · [Autonomous Investigation](#autonomous-investigation) · [SOC Analyst Metrics](#soc-analyst-metrics)
 
 **Detection engineering**
-[Detection Rules & Content](#detection-rules--content) (detection rules, Sigma feeds, threat-scan rules, gate rules, pipeline rules, custom parsers, validation)
+[Detection Rules & Content](#detection-rules--content) (detection rules, Sigma feeds, threat-scan rules, gate rules, pipeline rules, custom parsers, validation, coverage & rule testing)
 
 **Intelligence & analytics**
 [AI Models](#ai-models) · [Threat Intelligence](#threat-intelligence) · [UEBA](#ueba-user-and-entity-behavior-analytics) · [Entity Profiling](#entity-profiling) · [Threat Hunting](#threat-hunting) · [Deception](#deception-honeypots--honey-tokens) · [Zero Trust](#zero-trust) · [Supply Chain](#supply-chain) · [Purple Team & MITRE Coverage](#purple-team--mitre-coverage) · [Breach Exposure](#breach-exposure) · [Attack Chains & Paths](#attack-chains--attack-paths)
 
 **Fleet & endpoints**
-[Endpoint Agents & Fleet](#endpoint-agents--fleet) (agent auth, machine & operator endpoints, installers, groups, EDR collectors)
+[Endpoint Agents & Fleet](#endpoint-agents--fleet) (agent auth, machine & operator endpoints, installers, groups, EDR collectors) · [Agent Identity Service](#agent-identity-service-ais)
 
 **Reporting & governance**
 [Reports](#reports) · [Security & Access Control](#security--access-control) · [Webhooks & Notifications](#webhooks--notifications) · [Reference Sets & Network Inventory](#reference-sets--network-inventory)
@@ -344,6 +344,31 @@ POST /api/fluentbit/logs/:agentId    — Fluent Bit agent configs
 POST /api/bindplane/logs/:agentId    — BindPlane agent configs
 ```
 
+### Splunk HEC Compatibility
+
+A Splunk HTTP Event Collector-compatible receiver, so anything that speaks HEC can ship to ExSIEM unchanged. Mounted at Splunk's canonical paths and under `/api/hec` (for proxies that strip `/api`):
+
+```
+POST /services/collector/event        (also /api/hec/services/collector/event)
+POST /services/collector/raw          (also /api/hec/services/collector/raw)
+POST /services/collector              (= /event)
+GET  /services/collector/health       (also /health/1.0)
+```
+
+Authenticate the Splunk way: `Authorization: Splunk <token>` (agent token or API key with `write:logs`). Responses use Splunk's `{ "text": "...", "code": n }` envelope.
+
+### Cloud & Connector Collectors
+
+Server-side pollers/connectors that pull logs from external platforms. Reads need analyst+, writes need **admin**; connector URLs are SSRF-guarded and credentials are encrypted at rest and masked on read.
+
+```
+GET|POST /api/azure-collectors                — Azure Monitor/Entra log collectors (GET|PATCH|DELETE /:id, POST /:id/test)
+GET|POST /api/cloudtrail-collectors           — AWS CloudTrail collectors (GET|PUT|DELETE /:id, POST /:id/test, POST /:id/poll, POST /test)
+GET|POST /api/firewall-connectors             — firewall integrations for log pull + IP blocking (GET|PATCH|DELETE /:id, POST /test, POST /block)
+GET|POST /api/file-watch-sources              — server-side file/directory tail sources (GET|PATCH|DELETE /:id)
+GET      /api/file-watch-stats                — file-watch runtime stats
+```
+
 ---
 
 ## Search & ExQL
@@ -414,6 +439,19 @@ GET    /api/saved-searches/:id/history  — last 50 runs (in-memory; lost on res
 ```
 
 **Create request:** `{ "name" (required), "query" (required, ExQL), "description"?, "schedule"?, "isEnabled"?: true, "alertOnResults"?, "alertSeverity"?: "critical|high|medium|low", "alertMinResults"?: 1, "tags"? }`.
+
+### Federated Search
+
+Query across multiple ExSIEM installs. Instance management is admin; searches need analyst+.
+
+```
+GET    /api/federated/instances          — registered peer instances
+POST   /api/federated/instances          — register a peer (admin)
+PATCH  /api/federated/instances/:id      — update (admin)
+DELETE /api/federated/instances/:id      — remove (admin)
+POST   /api/federated/instances/:id/ping — liveness check
+GET    /api/federated/search/history     — past federated searches
+```
 
 ---
 
@@ -539,6 +577,21 @@ POST /api/logs/archive            — archive old logs to cold storage
 POST /api/logs/cleanup            — remove logs past retention
 POST /api/logs/emergency-cleanup  — emergency space recovery (admin)
 POST /api/logs/verify-integrity   — verify stored checksums
+```
+
+---
+
+## NetFlow
+
+Network flow analysis (tenant-scoped, any authenticated role):
+
+```
+GET    /api/netflow/flows              — flow records (filterable)
+DELETE /api/netflow/flows              — purge flow data
+GET    /api/netflow/stats              — volume/protocol stats
+GET    /api/netflow/timeline           — flow volume over time
+GET    /api/netflow/top-conversations  — top talkers
+GET    /api/netflow/collectors         — collector status
 ```
 
 ---
@@ -759,6 +812,20 @@ POST   /api/ip-access-rules        — create: { "type": "block" | "allow", "cid
 GET    /api/ip-access-rules/:id    — one
 DELETE /api/ip-access-rules/:id    — delete
 ```
+
+### SSO Provider Configuration
+
+Per-tenant SAML/OIDC provider CRUD (all **admin** — configs carry IdP secrets, which are encrypted at rest and masked on read):
+
+```
+GET|POST /api/sso-configs            — list / create
+GET|PATCH|PUT|DELETE /api/sso-configs/:id
+POST /api/sso-configs/validate       — validate a config without saving
+POST /api/sso-configs/test           — test a body-supplied config
+POST /api/sso-configs/:id/test       — test the stored config
+```
+
+The pre-auth login flow endpoints (`/api/auth/sso/providers`, `/api/auth/saml/*`) are documented under [Authentication](#sso-saml--oidc).
 
 ### Security Audit Log
 
@@ -1055,6 +1122,21 @@ POST /api/detection-validation/run        — run one cycle now (analyst+); { "s
 ```
 
 **Run response:** `{ "snapshot": { "overallCoverage", "detectedCount", "partialCount", "missedCount", "perScenario": [...], "regressions": [...] }, "regressionCount": 1 }`. Returns `409` with code `VALIDATION_RUN_IN_PROGRESS` if a cycle is already running.
+
+### Detection Coverage & Rule Testing
+
+Telemetry-aware coverage inspection and per-rule test execution:
+
+```
+GET  /api/detection-coverage/telemetry                    — what data sources are actually arriving, and how we know
+GET  /api/detection-coverage/data-source                  — data-source inventory with coverage mapping
+GET  /api/detection-coverage/data-source/blind-spots      — rules whose data source is not ingesting
+GET  /api/detection-coverage/data-source/export           — CSV export
+POST /api/detection-coverage/rules/:ruleId/test           — test a stored rule against live telemetry
+POST /api/detection-coverage/rules/:ruleId/autotest       — auto-generate and run a test for a rule
+GET  /api/detection-coverage/rules/:ruleId/compilation    — how the rule compiles against current telemetry
+POST /api/detection-coverage/rules/test-draft             — test an unsaved rule draft
+```
 
 ---
 
@@ -1373,6 +1455,35 @@ GET    /api/edr-collectors/:id/stats  — poll telemetry (events collected, last
 ```
 
 `baseUrl` must be a public URL — private/loopback addresses are blocked (`400`, SSRF guard).
+
+---
+
+## Agent Identity Service (AIS)
+
+Identity, attestation, and policy gateway for **AI agents** (see [AGENT_IDENTITY_SERVICE.md](AGENT_IDENTITY_SERVICE.md)). Two deliberate auth models:
+
+- **Human-authenticated** (session + RBAC + tenant isolation) — acts of *authority*. An agent can never grant itself capabilities or un-revoke itself:
+
+```
+POST /api/ais/register                 — register an agent identity
+POST /api/ais/revoke                   — revoke an instance
+POST /api/ais/revoke-type              — revoke every instance of an agent type
+POST /api/ais/revoke-principal        — revoke a principal
+POST /api/ais/restore-principal       — restore a revoked principal
+GET  /api/ais/principal-revocations    — revocation list
+POST /api/ais/override                 — record a human override decision
+GET  /api/ais/status/:instanceId       — identity status
+GET  /api/ais/identities               — list identities
+GET  /api/ais/pubkey                   — the service's public key
+```
+
+- **Signature-authenticated** (Ed25519 proof of key possession, no session; independently rate-limited, replay-suppressed) — acts of *use*, called by agents outside ExSIEM's session world:
+
+```
+POST /api/ais/attest        — obtain a short-lived attestation
+POST /api/ais/verify        — verify a signed action request
+POST /api/ais/verify-peer   — verify another agent's attestation
+```
 
 ---
 

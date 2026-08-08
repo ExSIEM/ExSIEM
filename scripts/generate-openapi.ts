@@ -50,6 +50,13 @@ const ROUTER_PREFIX: Record<string, string> = {
   "featureRoutes.ts": "/api",
   "missingRoutes.ts": "/api",
   "socOperations.ts": "/api",
+  "detectionCoverage.ts": "/api", // its own paths already carry /detection-coverage
+  "ssoConfig.ts": "/api/sso-configs",
+  "cloudTrailPoller.ts": "/api/cloudtrail-collectors",
+  "ingestAdminRoutes.ts": "/api", // registers on `r` with /azure-collectors, /firewall-connectors, …
+  "federatedSearch.ts": "/api/federated",
+  "netflowRoutes.ts": "/api/netflow",
+  "agentIdentity.ts": "/api/ais",
 };
 
 function walkTs(dir: string, out: string[] = []): string[] {
@@ -62,27 +69,53 @@ function walkTs(dir: string, out: string[] = []): string[] {
   return out;
 }
 
+// Routes registered with template-literal paths (invisible to the regex scan).
+// hecReceiver.ts mounts the Splunk-compatible HEC surface under two bases in a
+// loop; only the /api-prefixed spellings belong in the docs.
+const EXTRA_ROUTES: Route[] = [
+  { method: "GET", path: "/api/hec/services/collector/health" },
+  { method: "GET", path: "/api/hec/services/collector/health/1.0" },
+  { method: "POST", path: "/api/hec/services/collector/health" },
+  { method: "POST", path: "/api/hec/services/collector/event" },
+  { method: "POST", path: "/api/hec/services/collector/raw" },
+  { method: "POST", path: "/api/hec/services/collector" },
+];
+
 function scanSource(): Route[] {
-  const re = /\b(app|router)\.(get|post|patch|put|delete)\(\s*(['"`])([^'"`]+)\3/g;
+  // `r` covers ingestAdminRoutes.ts; the leading `/` requirement keeps
+  // non-route calls (headers.get("content-length"), map.get(key), …) out.
+  const re = /\b(app|router|r)\.(get|post|patch|put|delete)\(\s*(['"`])(\/[^'"`]*)\3/g;
+  // Array form: app.get(["/api/a", "/api/b"], …) — emit one route per path.
+  const reArr = /\b(app|router|r)\.(get|post|patch|put|delete)\(\s*\[([^\]]*)\]/g;
   const seen = new Set<string>();
   const routes: Route[] = [];
+  const add = (base: string, obj: string, method: string, path: string) => {
+    let full: string;
+    if (obj === "app") full = path;
+    else {
+      const prefix = ROUTER_PREFIX[base];
+      if (!prefix) return;
+      full = path === "/" ? prefix : prefix.replace(/\/$/, "") + "/" + path.replace(/^\//, "");
+    }
+    if (!full.startsWith("/api")) return;
+    const key = method.toUpperCase() + " " + full;
+    if (!seen.has(key)) { seen.add(key); routes.push({ method: method.toUpperCase(), path: full }); }
+  };
   for (const f of walkTs(join(ROOT, "server"))) {
     const base = f.split("/").pop()!;
     const txt = readFileSync(f, "utf8");
     let m: RegExpExecArray | null;
-    while ((m = re.exec(txt))) {
-      const [, obj, method, , path] = m;
-      let full: string;
-      if (obj === "app") full = path;
-      else {
-        const prefix = ROUTER_PREFIX[base];
-        if (!prefix) continue;
-        full = path === "/" ? prefix : prefix.replace(/\/$/, "") + "/" + path.replace(/^\//, "");
-      }
-      if (!full.startsWith("/api")) continue;
-      const key = method.toUpperCase() + " " + full;
-      if (!seen.has(key)) { seen.add(key); routes.push({ method: method.toUpperCase(), path: full }); }
+    while ((m = re.exec(txt))) add(base, m[1], m[2], m[4]);
+    while ((m = reArr.exec(txt))) {
+      const [, obj, method, list] = m;
+      let p: RegExpExecArray | null;
+      const rePath = /(['"`])(\/[^'"`]*)\1/g;
+      while ((p = rePath.exec(list))) add(base, obj, method, p[2]);
     }
+  }
+  for (const r of EXTRA_ROUTES) {
+    const key = r.method + " " + r.path;
+    if (!seen.has(key)) { seen.add(key); routes.push(r); }
   }
   return routes;
 }

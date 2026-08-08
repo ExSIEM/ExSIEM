@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.863.0 · 928 endpoints · generated from the live route table.
+> Version 2.863.0 · 1029 endpoints · generated from the live route table.
 
 Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoints are JSON, rate-limited, audited, and tenant-isolated unless noted.
 
@@ -18,6 +18,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [ai-cache-stats](#ai-cache-stats) (1)
 - [ai-model-status](#ai-model-status) (1)
 - [ai-models](#ai-models) (5)
+- [ais](#ais) (13)
 - [alerts](#alerts) (6)
 - [api-keys](#api-keys) (7)
 - [artifacts](#artifacts) (1)
@@ -25,7 +26,8 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [attack-chains](#attack-chains) (5)
 - [attack-paths](#attack-paths) (5)
 - [audit-events](#audit-events) (1)
-- [auth](#auth) (22)
+- [auth](#auth) (25)
+- [azure-collectors](#azure-collectors) (6)
 - [backup](#backup) (1)
 - [backups](#backups) (8)
 - [billing](#billing) (4)
@@ -40,7 +42,8 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [causality](#causality) (2)
 - [chart](#chart) (1)
 - [clickhouse](#clickhouse) (3)
-- [cluster](#cluster) (7)
+- [cloudtrail-collectors](#cloudtrail-collectors) (8)
+- [cluster](#cluster) (8)
 - [community](#community) (10)
 - [compliance](#compliance) (6)
 - [correlation-rules](#correlation-rules) (2)
@@ -50,8 +53,9 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [custom-dashboards](#custom-dashboards) (13)
 - [custom-parsers](#custom-parsers) (7)
 - [dark-web-mentions](#dark-web-mentions) (4)
-- [dashboard](#dashboard) (2)
+- [dashboard](#dashboard) (3)
 - [dashboard-data](#dashboard-data) (3)
+- [dashboard-stats](#dashboard-stats) (1)
 - [dashboard-widgets](#dashboard-widgets) (3)
 - [dashboards](#dashboards) (2)
 - [data-export](#data-export) (15)
@@ -59,6 +63,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [deception](#deception) (11)
 - [demo](#demo) (3)
 - [detection-content](#detection-content) (7)
+- [detection-coverage](#detection-coverage) (8)
 - [detection-rules](#detection-rules) (7)
 - [detection-validation](#detection-validation) (2)
 - [edr-collectors](#edr-collectors) (9)
@@ -71,13 +76,17 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [executive](#executive) (2)
 - [exports](#exports) (1)
 - [exql](#exql) (5)
-- [federated](#federated) (1)
+- [federated](#federated) (7)
+- [file-watch-sources](#file-watch-sources) (5)
+- [file-watch-stats](#file-watch-stats) (1)
 - [files](#files) (2)
+- [firewall-connectors](#firewall-connectors) (7)
 - [fleet](#fleet) (9)
 - [fluentbit](#fluentbit) (1)
 - [gate-rules](#gate-rules) (5)
 - [geoip](#geoip) (5)
 - [health](#health) (2)
+- [hec](#hec) (6)
 - [hunts](#hunts) (7)
 - [insights](#insights) (1)
 - [integration](#integration) (1)
@@ -95,15 +104,16 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [log-sources](#log-sources) (1)
 - [login](#login) (1)
 - [logout](#logout) (1)
-- [logs](#logs) (21)
+- [logs](#logs) (22)
 - [maintenance-alerts](#maintenance-alerts) (5)
 - [meta](#meta) (1)
 - [metrics](#metrics) (4)
 - [misp-configs](#misp-configs) (11)
 - [mitre-coverage](#mitre-coverage) (3)
 - [mobile](#mobile) (11)
-- [network](#network) (3)
-- [network-assets](#network-assets) (6)
+- [netflow](#netflow) (6)
+- [network](#network) (4)
+- [network-assets](#network-assets) (7)
 - [network-segments](#network-segments) (6)
 - [note-attachments](#note-attachments) (3)
 - [notification-channels](#notification-channels) (6)
@@ -114,6 +124,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [offenses](#offenses) (29)
 - [onboarding](#onboarding) (2)
 - [ori](#ori) (8)
+- [otlp](#otlp) (3)
 - [parsers](#parsers) (1)
 - [performance](#performance) (6)
 - [playbooks](#playbooks) (7)
@@ -133,20 +144,24 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [security](#security) (16)
 - [security-brief](#security-brief) (1)
 - [security-logs](#security-logs) (1)
-- [siem](#siem) (105)
+- [setup](#setup) (1)
+- [siem](#siem) (106)
 - [sla-configs](#sla-configs) (1)
 - [soar](#soar) (22)
 - [soc](#soc) (1)
 - [soc-metrics](#soc-metrics) (7)
 - [source-health](#source-health) (1)
+- [sso-configs](#sso-configs) (9)
 - [stats](#stats) (3)
 - [storage](#storage) (18)
 - [storage-info](#storage-info) (1)
 - [stream](#stream) (2)
-- [supply-chain](#supply-chain) (8)
+- [supply-chain](#supply-chain) (10)
 - [support](#support) (2)
-- [system](#system) (13)
+- [system](#system) (16)
 - [system-security](#system-security) (5)
+- [system-settings](#system-settings) (1)
+- [system-status](#system-status) (1)
 - [tenants](#tenants) (7)
 - [themes](#themes) (5)
 - [threat-actors](#threat-actors) (3)
@@ -155,9 +170,10 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [threat-rules](#threat-rules) (4)
 - [threat-value-estimates](#threat-value-estimates) (2)
 - [timescaledb](#timescaledb) (1)
-- [ueba](#ueba) (19)
+- [ueba](#ueba) (21)
 - [user](#user) (1)
 - [users](#users) (11)
+- [v1](#v1) (3)
 - [vulnerabilities](#vulnerabilities) (1)
 - [webhooks](#webhooks) (6)
 - [zero-trust](#zero-trust) (5)
@@ -310,6 +326,24 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `PATCH` | `/api/ai-models/:id` | Update ai model |
 | `POST` | `/api/ai-models/:id/test` | Test test |
 
+## ais
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/api/ais/attest` | Create attest |
+| `GET` | `/api/ais/identities` | List identities |
+| `POST` | `/api/ais/override` | Create override |
+| `GET` | `/api/ais/principal-revocations` | List principal revocations |
+| `GET` | `/api/ais/pubkey` | List pubkeys |
+| `POST` | `/api/ais/register` | Create register |
+| `POST` | `/api/ais/restore-principal` | Create restore principal |
+| `POST` | `/api/ais/revoke` | Create revoke |
+| `POST` | `/api/ais/revoke-principal` | Create revoke principal |
+| `POST` | `/api/ais/revoke-type` | Create revoke type |
+| `GET` | `/api/ais/status/:instanceId` | Get statu by instanceId |
+| `POST` | `/api/ais/verify` | Create verify |
+| `POST` | `/api/ais/verify-peer` | Create verify peer |
+
 ## alerts
 
 | Method | Path | Description |
@@ -391,6 +425,8 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/auth/mfa-enterprise-setup` | Create mfa enterprise setup |
 | `POST` | `/api/auth/mfa-generate` | Create mfa generate |
 | `POST` | `/api/auth/mfa-login-verify` | Create mfa login verify |
+| `GET` | `/api/auth/mfa-status` | List mfa status |
+| `GET` | `/api/auth/mfa/status` | Get statu statu |
 | `POST` | `/api/auth/register` | Create the first admin account (bootstrap) |
 | `GET` | `/api/auth/saml` | List samls |
 | `POST` | `/api/auth/saml/callback` | Callback callback |
@@ -398,8 +434,20 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/auth/saml/config` | Config config |
 | `GET` | `/api/auth/saml/metadata` | Get metadata metadata |
 | `GET` | `/api/auth/saml/status` | Get statu statu |
+| `GET` | `/api/auth/setup-status` | List setup status |
 | `GET` | `/api/auth/sso/providers` | Get provider provider |
 | `GET` | `/api/auth/user` | Get the current authenticated user |
+
+## azure-collectors
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/azure-collectors` | List azure collectors |
+| `POST` | `/api/azure-collectors` | Create azure collector |
+| `DELETE` | `/api/azure-collectors/:id` | Delete azure collector by id |
+| `GET` | `/api/azure-collectors/:id` | Get azure collector by id |
+| `PATCH` | `/api/azure-collectors/:id` | Update azure collector |
+| `POST` | `/api/azure-collectors/:id/test` | Test test |
 
 ## backup
 
@@ -520,6 +568,19 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/clickhouse/status` | List status |
 | `GET` | `/api/clickhouse/storage-tiers` | List storage tiers |
 
+## cloudtrail-collectors
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/cloudtrail-collectors` | List cloudtrail collectors |
+| `POST` | `/api/cloudtrail-collectors` | Create cloudtrail collector |
+| `DELETE` | `/api/cloudtrail-collectors/:id` | Delete cloudtrail collector by id |
+| `GET` | `/api/cloudtrail-collectors/:id` | Get cloudtrail collector by id |
+| `PUT` | `/api/cloudtrail-collectors/:id` | Update cloudtrail collector |
+| `POST` | `/api/cloudtrail-collectors/:id/poll` | Poll poll |
+| `POST` | `/api/cloudtrail-collectors/:id/test` | Test test |
+| `POST` | `/api/cloudtrail-collectors/test` | Create test |
+
 ## cluster
 
 | Method | Path | Description |
@@ -531,6 +592,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `DELETE` | `/api/cluster/nodes/:id` | Delete node by id |
 | `POST` | `/api/cluster/nodes/heartbeat` | Heartbeat heartbeat |
 | `POST` | `/api/cluster/nodes/register` | Register register |
+| `GET` | `/api/cluster/status` | List status |
 
 ## community
 
@@ -637,6 +699,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 |--------|------|-------------|
 | `GET` | `/api/dashboard/live-stats` | List live stats |
 | `GET` | `/api/dashboard/metrics` | List metrics |
+| `GET` | `/api/dashboard/stats` | List stats |
 
 ## dashboard-data
 
@@ -645,6 +708,12 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/dashboard-data/ai-insights` | List ai insights |
 | `GET` | `/api/dashboard-data/security-logs` | List security logs |
 | `GET` | `/api/dashboard-data/system-metrics` | List system metrics |
+
+## dashboard-stats
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/dashboard-stats` | List dashboard stats |
 
 ## dashboard-widgets
 
@@ -722,6 +791,19 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `DELETE` | `/api/detection-content/sources/:id` | Delete source by id |
 | `PATCH` | `/api/detection-content/sources/:id` | Update source |
 | `POST` | `/api/detection-content/sources/:id/poll` | Poll poll |
+
+## detection-coverage
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/detection-coverage/data-source` | List data sources |
+| `GET` | `/api/detection-coverage/data-source/blind-spots` | Get blind spot blind spot |
+| `GET` | `/api/detection-coverage/data-source/export` | Get export export |
+| `POST` | `/api/detection-coverage/rules/:ruleId/autotest` | Autotest autotest |
+| `GET` | `/api/detection-coverage/rules/:ruleId/compilation` | Get compilation compilation |
+| `POST` | `/api/detection-coverage/rules/:ruleId/test` | Test test |
+| `POST` | `/api/detection-coverage/rules/test-draft` | Test draft test draft |
+| `GET` | `/api/detection-coverage/telemetry` | List telemetrys |
 
 ## detection-rules
 
@@ -844,7 +926,29 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 
 | Method | Path | Description |
 |--------|------|-------------|
+| `GET` | `/api/federated/instances` | List instances |
+| `POST` | `/api/federated/instances` | Create instance |
+| `DELETE` | `/api/federated/instances/:id` | Delete instance by id |
+| `PATCH` | `/api/federated/instances/:id` | Update instance |
+| `POST` | `/api/federated/instances/:id/ping` | Ping ping |
 | `POST` | `/api/federated/search` | Create search |
+| `GET` | `/api/federated/search/history` | Get history history |
+
+## file-watch-sources
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/file-watch-sources` | List file watch sources |
+| `POST` | `/api/file-watch-sources` | Create file watch source |
+| `DELETE` | `/api/file-watch-sources/:id` | Delete file watch source by id |
+| `GET` | `/api/file-watch-sources/:id` | Get file watch source by id |
+| `PATCH` | `/api/file-watch-sources/:id` | Update file watch source |
+
+## file-watch-stats
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/file-watch-stats` | List file watch stats |
 
 ## files
 
@@ -852,6 +956,18 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 |--------|------|-------------|
 | `GET` | `/api/files` | List files |
 | `POST` | `/api/files/upload` | Create upload |
+
+## firewall-connectors
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/firewall-connectors` | List firewall connectors |
+| `POST` | `/api/firewall-connectors` | Create firewall connector |
+| `DELETE` | `/api/firewall-connectors/:id` | Delete firewall connector by id |
+| `GET` | `/api/firewall-connectors/:id` | Get firewall connector by id |
+| `PATCH` | `/api/firewall-connectors/:id` | Update firewall connector |
+| `POST` | `/api/firewall-connectors/block` | Create block |
+| `POST` | `/api/firewall-connectors/test` | Create test |
 
 ## fleet
 
@@ -899,6 +1015,17 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 |--------|------|-------------|
 | `GET` | `/api/health` | Liveness/readiness probe (no auth) |
 | `GET` | `/api/health/detailed` | List detaileds |
+
+## hec
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/api/hec/services/collector` | Collector collector |
+| `POST` | `/api/hec/services/collector/event` | Event event |
+| `GET` | `/api/hec/services/collector/health` | Get health health |
+| `POST` | `/api/hec/services/collector/health` | Health health |
+| `GET` | `/api/hec/services/collector/health/1.0` | Get 1.0 1.0 |
+| `POST` | `/api/hec/services/collector/raw` | Raw raw |
 
 ## hunts
 
@@ -1062,6 +1189,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/logs/live` | List lives |
 | `GET` | `/api/logs/live/stats` | Get stat stat |
 | `GET` | `/api/logs/management` | List managements |
+| `POST` | `/api/logs/normalize-auto` | Create normalize auto |
 | `GET` | `/api/logs/ocsf/export` | Get export export |
 | `POST` | `/api/logs/ocsf/import` | Import import |
 | `POST` | `/api/logs/reparse` | Create reparse |
@@ -1134,11 +1262,23 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/mobile/quick-stats` | List quick stats |
 | `GET` | `/api/mobile/ueba-anomalies` | List ueba anomalies |
 
+## netflow
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/netflow/collectors` | List collectors |
+| `DELETE` | `/api/netflow/flows` | Delete flow |
+| `GET` | `/api/netflow/flows` | List flows |
+| `GET` | `/api/netflow/stats` | List stats |
+| `GET` | `/api/netflow/timeline` | List timelines |
+| `GET` | `/api/netflow/top-conversations` | List top conversations |
+
 ## network
 
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/network/assets` | List assets |
+| `POST` | `/api/network/assets` | Create asset |
 | `GET` | `/api/network/baseline/:ip` | Get baseline by ip |
 | `GET` | `/api/network/top-ips` | List top ips |
 
@@ -1147,6 +1287,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/network-assets` | List network assets |
+| `POST` | `/api/network-assets` | Create network asset |
 | `DELETE` | `/api/network-assets/:id` | Delete network asset by id |
 | `GET` | `/api/network-assets/:id` | Get network asset by id |
 | `PATCH` | `/api/network-assets/:id` | Update network asset |
@@ -1268,6 +1409,14 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/ori/instances/:instanceId` | Get instance by instanceId |
 | `POST` | `/api/ori/instances/:instanceId/pause` | Pause pause |
 | `POST` | `/api/ori/instances/:instanceId/resume` | Resume resume |
+
+## otlp
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/api/otlp/v1/logs` | Log log |
+| `POST` | `/api/otlp/v1/metrics` | Metric metric |
+| `POST` | `/api/otlp/v1/traces` | Trace trace |
 
 ## parsers
 
@@ -1459,6 +1608,12 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 |--------|------|-------------|
 | `GET` | `/api/security-logs` | List security logs |
 
+## setup
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/setup/status` | List status |
+
 ## siem
 
 | Method | Path | Description |
@@ -1539,6 +1694,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/siem/log-sources/:id/webhook` | Webhook webhook |
 | `POST` | `/api/siem/log-sources/validate-endpoint` | Validate endpoint validate endpoint |
 | `GET` | `/api/siem/logs` | Search/filter security logs (superadmin: all tenants; ?tenantId to scope) |
+| `POST` | `/api/siem/logs/ingest` | Ingest a single structured log event |
 | `POST` | `/api/siem/logs/search` | Search search |
 | `GET` | `/api/siem/metrics/alert-trends` | Get alert trend alert trend |
 | `GET` | `/api/siem/metrics/performance` | Get performance performance |
@@ -1626,6 +1782,20 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 |--------|------|-------------|
 | `GET` | `/api/source-health` | List source healths |
 
+## sso-configs
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/sso-configs` | List sso configs |
+| `POST` | `/api/sso-configs` | Create sso config |
+| `DELETE` | `/api/sso-configs/:id` | Delete sso config by id |
+| `GET` | `/api/sso-configs/:id` | Get sso config by id |
+| `PATCH` | `/api/sso-configs/:id` | Update sso config |
+| `PUT` | `/api/sso-configs/:id` | Update sso config |
+| `POST` | `/api/sso-configs/:id/test` | Test test |
+| `POST` | `/api/sso-configs/test` | Create test |
+| `POST` | `/api/sso-configs/validate` | Create validate |
+
 ## stats
 
 | Method | Path | Description |
@@ -1677,11 +1847,13 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/supply-chain/allowlist` | List allowlists |
 | `POST` | `/api/supply-chain/allowlist` | Create allowlist |
 | `DELETE` | `/api/supply-chain/allowlist/:id` | Delete allowlist by id |
+| `GET` | `/api/supply-chain/risks` | List risks |
 | `GET` | `/api/supply-chain/risks/:id` | Get risk by id |
 | `PATCH` | `/api/supply-chain/risks/:id` | Update risk |
 | `POST` | `/api/supply-chain/scan` | Create scan |
 | `GET` | `/api/supply-chain/scan-history` | List scan historys |
 | `GET` | `/api/supply-chain/stats` | List stats |
+| `GET` | `/api/supply-chain/vendors` | List vendors |
 
 ## support
 
@@ -1694,11 +1866,14 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 
 | Method | Path | Description |
 |--------|------|-------------|
+| `GET` | `/api/system/cluster-status` | List cluster status |
 | `POST` | `/api/system/cluster-update` | Create cluster update |
 | `GET` | `/api/system/gate-stats` | List gate stats |
 | `GET` | `/api/system/hardware` | List hardwares |
 | `GET` | `/api/system/parser-health` | List parser healths |
 | `GET` | `/api/system/performance` | List performances |
+| `GET` | `/api/system/settings` | List settings |
+| `GET` | `/api/system/status` | List status |
 | `GET` | `/api/system/tls-certificate` | List tls certificates |
 | `POST` | `/api/system/tls-certificate/install` | Install install |
 | `POST` | `/api/system/tls-certificate/validate` | Validate validate |
@@ -1717,6 +1892,18 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `PATCH` | `/api/system-security/:id` | Update system security |
 | `POST` | `/api/system-security/lockdown` | Create lockdown |
 | `POST` | `/api/system-security/unlock` | Create unlock |
+
+## system-settings
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/system-settings` | List system settings |
+
+## system-status
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/system-status` | List system status |
 
 ## tenants
 
@@ -1811,12 +1998,14 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/ueba/detector-tuning` | List detector tunings |
 | `GET` | `/api/ueba/entity-timeline/:entityId` | Get entity timeline by entityId |
 | `GET` | `/api/ueba/peer-comparison/:userId` | Get peer comparison by userId |
+| `GET` | `/api/ueba/profiles` | List profiles |
 | `GET` | `/api/ueba/risk-rules` | List risk rules |
 | `POST` | `/api/ueba/risk-rules` | Create risk rule |
 | `DELETE` | `/api/ueba/risk-rules/:id` | Delete risk rule by id |
 | `GET` | `/api/ueba/risk-rules/:id` | Get risk rule by id |
 | `PATCH` | `/api/ueba/risk-rules/:id` | Update risk rule |
 | `GET` | `/api/ueba/stats` | List stats |
+| `GET` | `/api/ueba/user-profiles` | List user profiles |
 | `POST` | `/api/ueba/user-profiles` | Create user profile |
 | `GET` | `/api/ueba/user-profiles/:id` | Get user profile by id |
 | `PATCH` | `/api/ueba/user-profiles/:id` | Update user profile |
@@ -1842,6 +2031,14 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/users/:id/task-access` | Get task acces task acces |
 | `PUT` | `/api/users/:id/task-access` | Update task acces |
 | `GET` | `/api/users/assignable` | List assignables |
+
+## v1
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/api/v1/logs` | Create log |
+| `POST` | `/api/v1/metrics` | Create metric |
+| `POST` | `/api/v1/traces` | Create trace |
 
 ## vulnerabilities
 
