@@ -3,6 +3,36 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.850.0] - 2026-08-08
+
+Four ClickHouse paths where something did not work and nothing said so.
+
+None of these threw, none logged at error, and each produced output indistinguishable from the healthy case. That is what they have in common, and why they ship together.
+
+### Fixed
+
+- **A retention delete that ClickHouse accepted and then failed was recorded as a success** (`server/clickhouseClient.ts`, `server/retentionEngine.ts`).
+
+  `ALTER TABLE … DELETE` is a **mutation**. `command()` resolves once the mutation has been *submitted*; the default `mutations_sync = 0` does not wait for it to run. So `deleteLogsOlderThan` returning proved only that ClickHouse accepted the request, and the retention engine logged the deletion as done on the strength of an acknowledgement. A mutation that subsequently failed — a bad expression, a merge conflict, a disk-full part — records `latest_fail_reason` in `system.mutations` and appears **nowhere else**. Rows an operator was told had been erased stayed queryable, and the audit trail said otherwise.
+
+  `getMutationHealth()` now reads `system.mutations`, and the retention cycle calls it **after** the purge that submits them (checking before would inspect the previous cycle's). A failed mutation raises an error log and a `retention_clickhouse_mutation_failed` critical audit event — the same treatment a legal-hold horizon breach gets, because it is the same kind of event. A merely *pending* mutation is normal on a busy table and is logged at info; escalating it would train operators to ignore the alert.
+
+  The check is deliberately separate from the submit rather than folded into it: blocking the retention cycle on `mutations_sync` could stall it for hours on a large table, while a cheap after-the-fact read turns a silent failure into a loud one. The probe itself never throws — a diagnostic that can abort the retention cycle is worse than no diagnostic.
+
+- **A failed storage probe was served as an empty result** (`server/clickhouseClient.ts`, `server/routes.ts`). `getStorageTierBreakdown` caught its own failure and returned `[]`, which the route served as a `200`. An empty storage-tier panel reads as *"nothing has aged onto S3 yet"* — a conclusion about the data drawn from a fact about the connection. It now throws, and the route returns a 500 carrying the reason.
+
+- **Both `system.parts` reads spanned every database on the server** (`server/clickhouseClient.ts`). They filtered on `table = 'security_logs'` alone. On a shared ClickHouse — dev beside prod, or two ExSIEM installs — the storage figures summed unrelated installs into one operator-facing number. The second read has a sharper consequence: it builds the partition list that drives `ALTER TABLE security_logs MOVE PARTITION`, which is **unqualified** and therefore hits the current database, so a contaminated list drove moves here. All three `system.*` reads (including the new mutation-health query) now filter on `currentDatabase()`.
+
+- **A ClickHouse write failure was counted by nothing** (`server/batchLogWriter.ts`, `server/routes/metrics.ts`). The fallback is correct — `rawPayload` stays in Postgres, nothing is lost — which is precisely why the failure was invisible: every write still succeeded, there was no error rate and no symptom, and the only trace was a warn line per batch. Meanwhile the long-range fan-out was quietly answering 90-day searches out of a 7-day Postgres window. The writer now carries `clickhouseWriteFailures` and `clickhouseLastFailureAt`, published as `exsiem_clickhouse_write_failures_total` and `exsiem_clickhouse_last_write_failure_timestamp_seconds`. Both are labelled `scope="worker"`: unlike the ingest counters there is no fleet aggregation for them, and an unlabelled series would imply a node-wide total it is not.
+
+### Changed
+
+- **A gate assertion pinned the unscoped query it should have rejected.** Gate #7653 matched `FROM system.parts WHERE table = 'security_logs'` verbatim — the exact text that carried the missing database filter. It now requires the `currentDatabase()` scope, which is a stricter property than the one it replaced.
+
+### Added
+
+- `tests/clickhouse-silent-failures.test.ts` (18): the mutation probe exists, reads `latest_fail_reason`, runs after the purge, escalates failures but not pending work, and cannot itself throw; the storage probe throws instead of returning `[]` and the route reports it; all three `system.*` reads are database-scoped and no unscoped one survives; the write-failure counter is incremented on the fallback path, initialised, and reaches Prometheus with its scope label. All 18 fail on revert.
+
 ## [2.849.0] - 2026-08-08
 
 A long-range filtered search reported a page-capped number as the result count, with nothing to say it was a floor.

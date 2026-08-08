@@ -94,6 +94,19 @@ interface BatchWriterStats {
   lastFlushErrorAt: string;
   /** Message of the most recent flush failure, truncated. */
   lastFlushError: string;
+  /**
+   * Batches whose ClickHouse insert failed and fell back to Postgres-primary.
+   *
+   * The fallback below is correct — rawPayload is kept in Postgres, so nothing is
+   * lost — which is exactly why the failure needed a counter. A ClickHouse that
+   * has been unreachable for a week produces no alert, no metric and no visible
+   * symptom: every write still succeeds, and the only trace is a warn line per
+   * batch. Meanwhile the long-range fan-out is quietly answering 90-day searches
+   * out of a 7-day Postgres window.
+   */
+  clickhouseWriteFailures: number;
+  /** Epoch ms of the most recent ClickHouse insert failure, 0 if never. */
+  clickhouseLastFailureAt: number;
   totalEnqueued: number;
   totalWritten: number;
   totalDropped: number;
@@ -183,6 +196,8 @@ class BatchLogWriter {
     flushErrors: 0,
     lastFlushErrorAt: "",
     lastFlushError: "",
+    clickhouseWriteFailures: 0,
+    clickhouseLastFailureAt: 0,
   };
 
   // Lazily-created durable spool (per-worker dir to avoid SO_REUSEPORT races).
@@ -502,6 +517,8 @@ class BatchLogWriter {
 await clickhouse.insertLogs(freshEntries.map(log => toClickHouseRow(log)));
           chWritten = true;
         } catch (chErr: any) {
+          this.stats.clickhouseWriteFailures++;
+          this.stats.clickhouseLastFailureAt = Date.now();
           writerLog.warn(`[BatchWriter] ClickHouse write failed (${priority}), falling back to PG primary: ${chErr?.message}`);
         }
       }

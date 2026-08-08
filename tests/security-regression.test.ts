@@ -7650,8 +7650,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/ALTER TABLE security_logs MOVE PARTITION '\$\{p\}' TO VOLUME '\$\{_CH_S3_VOLUME\}'/.test(ch),
     "clickhouseClient: force-move issues MOVE PARTITION TO VOLUME");
   // Storage-tier breakdown reads system.parts per disk (the $/PB observability).
-  ok(/FROM system\.parts WHERE table = 'security_logs' AND active/.test(ch),
-    "clickhouseClient: getStorageTierBreakdown reads active parts from system.parts per disk");
+  ok(/FROM system\.parts WHERE database = currentDatabase\(\) AND table = 'security_logs' AND active/.test(ch),
+    "clickhouseClient: getStorageTierBreakdown reads active parts from system.parts per disk, SCOPED to this database — `table =` alone matches that table in every database on the server, so a shared ClickHouse summed unrelated installs into one operator-facing storage figure");
   const rt = read("server/routes.ts");
   ok(/app\.get\("\/api\/clickhouse\/storage-tiers", apiLimiter, isAuthenticated, requireAdmin/.test(rt),
     "routes: /api/clickhouse/storage-tiers is admin-gated");
