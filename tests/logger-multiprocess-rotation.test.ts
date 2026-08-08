@@ -153,27 +153,47 @@ function tmpdir() {
 
 // ── 2. The bug: many writers, one filename ───────────────────────────────────
 // Demonstrates that the fix is load-bearing rather than decorative. If this
-// section ever stops failing to bound the file, the library has been fixed
-// upstream and the per-worker suffix could be revisited.
+// section ever stops failing, the library has been fixed upstream and the
+// per-worker suffix could be revisited.
 //
-// Deliberately NOT asserted as "must lose data": the loss is a race and did not
-// reproduce on every run (2 of 3 runs kept everything). Asserting a race would
-// make this test flaky. The SIZE overshoot is deterministic, so that is what is
-// asserted, and the loss is only reported.
+// THE ASSERTION HERE WAS WRONG FIRST TIME, and the correction matters more than
+// the original. It asserted only the SIZE overshoot, on the stated grounds that
+// the overshoot was deterministic while the data loss was a race. Three runs
+// supported that. A later run under different load did not:
+//
+//     biggest file 0.01MB (cap 1MB), 99.8% of writes not on disk
+//
+// Both symptoms are the same race seen from different sides. When the renames
+// interleave one way you get a file many times the cap; when they interleave
+// the other way the rotated generations clobber each other and the data is
+// simply gone, leaving nothing big behind. Asserting either one alone is flaky.
+//
+// What IS invariant is that sharing a filename produces a wrong outcome — the
+// exact negation of what section 1 proves the fix delivers. So that is what is
+// asserted: bounded AND lossless is the fixed behaviour, and the shared case
+// must fail at least one of them. Which one is the coin flip, and the report
+// below says which it was this run.
 {
   const dir = tmpdir();
   const logDir = path.join(dir, "logs");
   const r = runWorkers(logDir, true);
 
   const capBytes = CAP_MB * 1048576;
-  check("2a sharing one filename blows past maxSize",
-    r.biggest > capBytes * 1.5,
-    `biggest ${(r.biggest / 1048576).toFixed(2)}MB vs ${CAP_MB}MB cap — if this no longer overshoots, ` +
-    `file-stream-rotator may have been fixed upstream and server/logger.ts could be revisited`);
-
   const lostPct = 100 - (100 * r.plainBytes) / TOTAL_WRITTEN;
+  const bounded = r.biggest <= capBytes * 1.35;
+  const lossless = lostPct < 1;
+
+  // The invariant: the shared-filename case cannot be BOTH bounded and
+  // lossless. Section 1 proves the fix is both; this proves the absence of the
+  // fix is not. Which of the two fails is the race, and is reported below.
+  check("2a sharing one filename is either unbounded or lossy",
+    !(bounded && lossless),
+    `biggest ${(r.biggest / 1048576).toFixed(2)}MB vs ${CAP_MB}MB cap and ${lostPct.toFixed(1)}% lost — ` +
+    `both within tolerance, so file-stream-rotator may have been fixed upstream and server/logger.ts could be revisited`);
+
   console.log(`  [context] shared filename: biggest file ${(r.biggest / 1048576).toFixed(2)}MB ` +
-    `(cap ${CAP_MB}MB), ${lostPct.toFixed(1)}% of writes not on disk, ${r.emptyGz} empty archive(s)`);
+    `(cap ${CAP_MB}MB${bounded ? ", within" : ", OVER"}), ${lostPct.toFixed(1)}% of writes not on disk` +
+    `${lossless ? "" : " (LOSSY)"}, ${r.emptyGz} empty archive(s)`);
 
   fs.rmSync(dir, { recursive: true, force: true });
 }
