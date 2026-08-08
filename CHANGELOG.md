@@ -3,6 +3,31 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.846.0] - 2026-08-08
+
+Retention deletion was capped at a rate ingest could beat, so data the operator was told had been erased stayed on disk indefinitely.
+
+### Fixed
+
+- **The retention purge erased at most 50 objects per tenant per hour, against unbounded object creation** (`server/storageTieringEngine.ts`).
+
+  `purgeObjectReferencesOlderThan` is the single audited byte-deletion path — it backs `logRetentionDays` enforcement in the retention engine *and* the frozen-tier purge, and it is what a GDPR/PCI right-to-erasure attestation actually rests on. It took one `.limit(50)` page per tenant per **hourly** cycle.
+
+  The other side of that arithmetic is not capped. The warm→cold export writes objects of up to `BATCH_SIZE` (5000) rows each in a loop that runs until the warm window is empty. So deletion ran at ~250k rows/hour while creation ran at whatever the tenant ingests: above roughly **70 events/sec** the backlog of expired objects grew without bound and the oldest data was never reached. The retention engine then reported the capped number as `deletedCount`, so the shortfall was invisible — a purge that had stopped early looked exactly like a purge that had finished.
+
+  Measured on a live database: 137 expired objects (1507 rows) seeded, one call erased **550 rows and left 88 objects behind**. It now erases all 1507 and leaves only the one object still inside the retention window.
+
+  The purge is now a bounded drain: it pages until the backlog is empty, subject to an object budget (`TIER_PURGE_MAX_OBJECTS`, default 5000) and a wall-clock budget (`TIER_PURGE_MAX_MS`, default 5 min) so one tenant cannot monopolise the cycle. Pages are ordered **oldest-first**, so if a budget does run out, what got erased is what has been past retention longest. An exhausted budget is logged with the number still outstanding and the knobs to raise.
+
+  Objects whose *bytes* could not be erased deliberately keep their reference — this codebase never fakes destruction — but they also match the same predicate on every pass, so a naive re-`SELECT` would hand back the identical stuck page forever and the drain would never progress. The loop offsets past them and leaves them for the next cycle to retry.
+
+- **The cold→frozen transition had the identical cap** (`server/storageTieringEngine.ts`). Same 50-objects-per-hour ceiling against the same unbounded creation, so for a busy tenant the "cold 6mo → frozen" lifecycle the engine announces at startup never completed and data sat in the expensive tier indefinitely. Same bounded drain, with a deliberately smaller budget (`TIER_MOVE_MAX_OBJECTS`, default 1000) because this path **copies bytes between buckets** rather than deleting them.
+
+### Added
+
+- `tests/tiering-purge-drain.test.ts` (5) — the behavioural test. It seeds a backlog past the old page size against a live database and asserts the table is actually empty afterwards, that the in-window object survives, and that a second pass over a drained backlog terminates. Structure alone could not have caught this; on the reverted engine 4 of the 5 fail with the exact 550/88 numbers above.
+- Nine assertions in `tests/storage-tiering-purge.test.ts` (41 total) pinning the shape: no hard-coded 50, a loop, still bounded, oldest-first, stuck objects skipped rather than re-selected, and an exhausted budget logged. Eight fail on revert.
+
 ## [2.845.0] - 2026-08-08
 
 A long-range `count` could be inflated by up to ~2x — and the inflated number was labelled exact.
