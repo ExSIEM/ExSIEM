@@ -3,6 +3,33 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.869.0] - 2026-08-08
+
+Remediates all four findings of the 2.856.0 installation/agent/UI external review (EX27-001 … EX27-004): the "Safe to upload" support bundle leaked raw host identifiers, the .deb reported success with the agent dead, token rotation could claim a copy that never happened, and Python bytecode caches rode into the source release.
+
+### Fixed
+
+- **EX27-001 — Support bundle leaked raw host/environment identifiers despite the "Safe to upload" claim** (`tools/exsiem-issue-report.mjs`, `tools/support-bundle.mjs`).
+  `buildInventory` hashed `os.hostname()`, but `configuration.shown` copied `describeEnv()` wholesale — and `describeEnv` enumerated `process.env`, showing every value that didn't *look* like a credential. `HOSTNAME`, `USER`, `HOME`, proxy endpoints and vendor labels carry no credential shape, so both redaction layers waved them through and the raw hostname left the machine in a bundle documented as safe. Enumerate-and-redact is replaced with a strict allowlist: values travel only for the platform's own configuration namespaces (`EXSIEM_*`, `INGEST_*`, `LOG_*`, `DB_*`, …) plus generic runtime facts (`NODE_ENV`, `PORT`, `TZ`, …). A new identity layer (`IDENTITY_NAME_PATTERN`) withholds host/account/filesystem names outright; path-like values are withheld even on allowlisted names; every unknown variable is recorded as `set (N chars)` only. Values that do survive are additionally scrubbed for the machine's own hostname and username. The issue report's build table now prints the hostname hashed (sha256/12, matching the bundle) instead of raw.
+- **EX27-002 — Debian package postinst reported success even when every systemd activation step failed** (`server/agentInstaller.ts` `buildDeb()`).
+  The generated postinst ran `systemctl daemon-reload || true; systemctl enable … || true; systemctl restart … || true; exit 0`, so dpkg/apt reported a clean install with the endpoint agent disabled or dead — telemetry silently absent while the fleet looks covered. On a systemd host (detected via `/run/systemd/system` + `systemctl` on PATH) every step now runs unguarded under `set -e` and is then verified with `systemctl is-enabled --quiet` and `is-active --quiet`; any failure exits non-zero with a diagnosis pointer. Hosts genuinely without systemd (containers, chroots) are tolerated only when detected, with an explicit warning that the agent was installed but NOT activated — never a silent success.
+- **EX27-003 — Log-source token rotation invalidated the old credential while falsely claiming the replacement was copied** (`client/src/pages/log-sources.tsx`).
+  The rotation success handler fired `void copyText(data.token)` and immediately toasted "New API token copied to clipboard" — but `copyText` resolves `false` when both clipboard paths fail (denied permission, insecure origin), and by then the server has already replaced the token's hash, so the page's claim was the only copy and it was wrong. The handler now awaits the result: on success the toast is truthful; on failure a recovery dialog holds the plaintext with explicit Copy and Download controls, warns that the old token is already invalid, and cannot be dismissed by click-away or Escape — only by acknowledging the token was saved. The same ignored-result pattern is fixed on every other page that claimed a copy without checking (`correlation-rules`, `executive-dashboard`, `offense-detail`, `data-fields`, `deception`, `mfa-setup` backup codes, `support`): success feedback now appears only when the helper returns `true`, with a destructive toast on failure where a toast is in scope.
+- **EX27-004 — Source release carried CPython bytecode caches** (`.gitignore`).
+  Three interpreter-specific `__pycache__/*.pyc` files (from `art-runner/`, `deploy/ai-service/`, `tools/`) shipped in the 2.856.0 source archive, and nothing excluded the next ones. `.gitignore` now excludes `__pycache__/` and `*.py[cod]`.
+
+### Added
+
+- **Planted-identifier regression coverage across the bundle inventory** (`tests/support-bundle.test.ts` 4b, `tests/exsiem-issue-report.test.ts` 2b): one identifier of each class — hostname, username, `$HOME`, proxy endpoint, unknown vendor label, path on an allowlisted name — planted into the environment and grepped out of the serialised inventory and the rendered env tables, alongside an assertion that allowlisted platform config still shows (redaction must stay diagnostic).
+- **postinst failure-semantics tests** (`tests/agent-installer-artifacts.test.ts`): the postinst is extracted from the generated `.deb`'s `control.tar.gz` and (a) statically checked — no `|| true` on systemctl, no unconditional `exit 0`, verification and detection present — and (b) behaviorally executed against a sandboxed root with a scripted `systemctl`: all-steps-fail, restart-succeeds-but-unit-dead, and unit-did-not-enable must each exit non-zero, and the all-good path must exit zero. The all-steps-fail case is exactly the review's reproduction, which used to return rc=0.
+- **Release-hygiene gate** (`tests/release-hygiene.test.ts`, wired into CI): walks the real tree (not `git ls-files` — release archives are built from the working directory) and fails on `__pycache__`, `*.py[cod]`, editor swap files and `.DS_Store`, verifies the `.gitignore` exclusions exist, and separately fails if any banned artifact is git-tracked.
+
+### Verified
+
+- `tsc` clean; support-bundle 2,946, issue-report-redaction 234, agent-bundle 460, service-health-recorder 131, agent-installer 94, agent-installer-artifacts 34, release-hygiene 4, a11y icon-labels 34 — all green; smoke suite green.
+- `exsiem-issue-report.mjs` run end-to-end with `HOSTNAME` exported: the generated report contains no raw hostname.
+
+
 ## [2.868.0] - 2026-08-08
 
 Seven composites were declared at up to three sites and built one column short. The same name-only matching as 2.861.0, losing key columns instead of a predicate — and this half costs reads.

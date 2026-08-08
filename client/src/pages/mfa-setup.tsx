@@ -252,14 +252,23 @@ export default function MFASetup() {
     },
   });
 
-  const copyBackupCodes = () => {
-    if (backupCodes) {
-      copyText(backupCodes.join('\n'));
+  const copyBackupCodes = async () => {
+    if (!backupCodes) return;
+    // Backup codes are shown once — claiming "copied" when the clipboard write
+    // failed leaves the user without them at exactly the moment they lock
+    // themselves out.
+    if (await copyText(backupCodes.join('\n'))) {
       setCopiedCodes(true);
       setTimeout(() => setCopiedCodes(false), 2000);
       toast({
         title: "Copied",
         description: "Backup codes copied to clipboard",
+      });
+    } else {
+      toast({
+        title: "Copy failed",
+        description: "Could not access the clipboard. Write the codes down from the screen before continuing.",
+        variant: "destructive",
       });
     }
   };

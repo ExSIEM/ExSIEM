@@ -371,9 +371,9 @@ function BoardReportModal({
     staleTime: 5 * 60 * 1000,
   });
 
-  const handleCopy = () => {
-    if (reportText) {
-      copyText(reportText);
+  const handleCopy = async () => {
+    // The "Copied" state is a claim — only make it when the write succeeded.
+    if (reportText && (await copyText(reportText))) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     }

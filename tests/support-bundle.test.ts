@@ -350,6 +350,44 @@ console.log("\n═══ support bundle ═══\n");
     JSON.stringify(Object.entries(inv.configuration.withheld).slice(0, 3)));
 }
 
+// ── 4b. Planted identifiers — the EX27-001 regression ────────────────────────
+// buildInventory hashes os.hostname(), but configuration.shown used to copy
+// describeEnv() wholesale — and describeEnv enumerated process.env, so the raw
+// HOSTNAME value (plus usernames, proxy endpoints and vendor labels) rode into
+// a bundle described as "Safe to upload". Plant one identifier of each class
+// and assert none of them survive anywhere in the serialised inventory.
+{
+  const planted: Record<string, string> = {
+    HOSTNAME: "planted-host-77.corp.example",       // host identity
+    USER: "planted-user-relf",                       // account identity
+    LOGNAME: "planted-user-relf",
+    HOME: "/home/planted-user-relf",                 // filesystem identity
+    HTTPS_PROXY: "http://planted-proxy.dmz.example:3128", // infrastructure endpoint
+    VENDOR_AGENT_LABEL: "planted-vendor-label-x9",   // unknown third-party var
+    EXSIEM_DATA_DIR: "/srv/planted-mount/exsiem",    // path on an allowlisted name
+    EXSIEM_MODE: "planted-mode-ok",                  // allowlisted — must still show
+  };
+  const saved: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(planted)) { saved[k] = process.env[k]; process.env[k] = v; }
+  const inv2 = await buildInventory({ hours: 1 });
+  for (const k of Object.keys(planted)) {
+    if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]!;
+  }
+
+  const serialised = JSON.stringify(inv2);
+  check("4q the planted hostname never appears", !serialised.includes("planted-host-77"), "HOSTNAME value survived");
+  check("4r the planted username never appears", !serialised.includes("planted-user-relf"), "USER/LOGNAME/HOME value survived");
+  check("4s the planted proxy endpoint never appears", !serialised.includes("planted-proxy"), "HTTPS_PROXY value survived");
+  check("4t the planted vendor label never appears", !serialised.includes("planted-vendor-label"), "unknown variable's value survived");
+  check("4u the planted path never appears, even on an allowlisted name", !serialised.includes("planted-mount"), "EXSIEM_DATA_DIR value survived");
+  check("4v identity variables are still recorded as set",
+    (inv2.configuration.withheld as any).HOSTNAME !== undefined && (inv2.configuration.withheld as any).USER !== undefined,
+    JSON.stringify(Object.keys(inv2.configuration.withheld).slice(0, 10)));
+  check("4w allowlisted platform config still shows — redaction must stay diagnostic",
+    (inv2.configuration.shown as any).EXSIEM_MODE === "planted-mode-ok",
+    JSON.stringify(inv2.configuration.shown).slice(0, 200));
+}
+
 // ── 5. Database inventory ────────────────────────────────────────────────────
 {
   check("5a every query is documented", DB_QUERIES.every((q: any) => q.why && q.why.length > 10));

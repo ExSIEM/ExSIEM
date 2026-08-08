@@ -619,10 +619,33 @@ RestartSec=10
 [Install]
 WantedBy=multi-user.target
 EOF
-systemctl daemon-reload || true
-systemctl enable exsiem-agent || true
-systemctl restart exsiem-agent || true
-exit 0
+nosystemd_warn() {
+  echo "WARNING: systemd is not running on this host. exsiem-agent was installed" >&2
+  echo "but NOT activated. Start it manually with:" >&2
+  echo "    /usr/bin/node /opt/exsiem-agent/exsiem-agent.js" >&2
+}
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+  # On a systemd host every activation step is validated. dpkg reporting
+  # success while the unit is disabled or dead means the endpoint silently
+  # sends no telemetry — a failed install must look failed.
+  systemctl daemon-reload
+  systemctl enable exsiem-agent
+  systemctl restart exsiem-agent
+  if ! systemctl is-enabled --quiet exsiem-agent; then
+    echo "ERROR: exsiem-agent did not enable; the agent will not start on boot." >&2
+    exit 1
+  fi
+  if ! systemctl is-active --quiet exsiem-agent; then
+    echo "ERROR: exsiem-agent is not running after restart. Diagnose with:" >&2
+    echo "    systemctl status exsiem-agent; journalctl -u exsiem-agent" >&2
+    exit 1
+  fi
+  echo "ExSIEM agent installed and running. Check: systemctl status exsiem-agent"
+else
+  # Containers and chroots legitimately have no systemd; tolerate that case
+  # only when it is detected, and say so instead of claiming activation.
+  nosystemd_warn
+fi
 `;
 
   const controlTar = buildTarGz([

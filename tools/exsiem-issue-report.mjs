@@ -48,6 +48,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
+import crypto from "crypto";
 import { execFileSync } from "child_process";
 import { fileURLToPath } from "url";
 import {
@@ -74,6 +75,53 @@ export const SECRET_NAME_PATTERN =
 // URLs are not secret in themselves and their host/port/database are the most
 // useful facts in the whole report — so they are kept, with credentials masked.
 export const URL_NAME_PATTERN = /(_URL$|^DATABASE_URL$|^REDIS_URL$|ENDPOINT$|_BASE$|BROKERS$|^LDAP_HOST$)/i;
+
+// ── Redaction, layer 3: identity ─────────────────────────────────────────────
+// Variables whose VALUES name the machine, the account or the filesystem
+// layout. None of them look like a credential, so layers 1 and 2 wave them
+// through — which is exactly how a raw hostname rode into a bundle described
+// as "Safe to upload". They are withheld like secrets: name and length only.
+export const IDENTITY_NAME_PATTERN =
+  /^(HOSTNAME|HOST|COMPUTERNAME|USER|USERNAME|LOGNAME|LOGONSERVER|USERDOMAIN\w*|HOME|USERPROFILE|HOMEPATH|HOMEDRIVE|PWD|OLDPWD|INIT_CWD|MAIL|SHELL|EDITOR|VISUAL|SUDO_\w+|SSH_\w+|DISPLAY|WAYLAND_DISPLAY|XDG_\w+|DBUS_\w+|TMPDIR|TEMP|TMP|EXSIEM_NODE_NAME|NODE_NAME|POD_NAME|POD_IP|HOST_IP)$/i;
+
+// The environment is reported from a strict allowlist, not by enumeration.
+// Anything set that is not on it is recorded as set-with-length only — the
+// same shape used for secrets — so a vendor agent's or CI system's variables
+// (proxy endpoints, internal labels, build paths) never travel by default.
+// The allowlist is the platform's own configuration namespaces plus a handful
+// of generic runtime facts, which is what a bundle reader actually needs.
+export const ENV_ALLOWLIST_NAMES = new Set([
+  "NODE_ENV", "PORT", "TZ", "LANG", "LC_ALL", "CLUSTER_WORKERS",
+]);
+export const ENV_ALLOWLIST_PREFIXES =
+  /^(EXSIEM_|INGEST_|LOG_|COLD_|FROZEN_|OTLP_|HEALTH_|DB_|BATCH_|CLUSTER_|DETECTION_|CORRELATION_|RETENTION_)/;
+
+// Path-like values are withheld even for allowlisted names: EXSIEM_DATA_DIR
+// legitimately carries deployment layout (usernames in /home/…, mount names)
+// that has no business in an uploaded file. "set (N chars)" still shows it is
+// configured, which is the diagnostic fact.
+const PATH_LIKE = /^(~|\/|\\\\|[A-Za-z]:[\\/])/;
+
+// The machine's own identifiers, for scrubbing values that survive the
+// allowlist — EXSIEM_MODE cannot leak a hostname, but a free-form label like
+// EXSIEM_CLUSTER_LABEL="rack4-$(hostname)" can. Both lookups can throw in
+// odd containers; a failure just disables the scrub.
+const LOCAL_IDENTITY_MARKERS = (() => {
+  const markers = [];
+  try { const h = os.hostname(); if (h && h.length >= 4) markers.push(h); } catch { /* unavailable */ }
+  try { const u = os.userInfo().username; if (u && u.length >= 4) markers.push(u); } catch { /* unavailable */ }
+  return markers;
+})();
+
+export function scrubIdentity(input) {
+  if (input === null || input === undefined) return input;
+  let s = String(input);
+  for (const marker of LOCAL_IDENTITY_MARKERS) {
+    const esc = marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    s = s.replace(new RegExp(esc, "gi"), "<host-identity redacted>");
+  }
+  return s;
+}
 
 // ── Redaction, layer 2: by shape ─────────────────────────────────────────────
 // Applied to every string in the document, including ones layer 1 already
@@ -183,11 +231,17 @@ export function safeUrl(raw) {
 
 // ── Environment ──────────────────────────────────────────────────────────────
 // Reports the SHAPE of the configuration: what is set, and the values of the
-// things that are safe to show. Never dumps process.env.
+// things that are safe to show. Never dumps process.env — and since EX27-001,
+// never shows a value unless its NAME is on the allowlist. Enumerate-and-
+// redact failed in practice: HOSTNAME carries no credential shape, so both
+// redaction layers passed it through and the raw hostname left the machine.
 
 export function describeEnv(env = process.env) {
   const shown = [];
   const setButHidden = [];
+  // Length is safe and genuinely diagnostic — "FIELD_ENCRYPTION_KEY is set,
+  // 12 chars" explains a failure that "it is set" does not.
+  const withhold = (name, value) => setButHidden.push([name, `set (${value.length} chars)`]);
   for (const name of Object.keys(env).sort()) {
     const value = env[name];
     if (value === undefined || value === "") continue;
@@ -195,15 +249,13 @@ export function describeEnv(env = process.env) {
       shown.push([name, safeUrl(value)]);
       continue;
     }
-    if (SECRET_NAME_PATTERN.test(name)) {
-      // Length is safe and genuinely diagnostic — "FIELD_ENCRYPTION_KEY is set,
-      // 12 chars" explains a failure that "it is set" does not.
-      setButHidden.push([name, `set (${value.length} chars)`]);
-      continue;
-    }
-    // Survived layer 1. Layer 2 still gets a look, and long values are clipped
-    // so a stray blob cannot ride along in the tail of one.
-    const safe = redact(value);
+    if (SECRET_NAME_PATTERN.test(name)) { withhold(name, value); continue; }
+    if (IDENTITY_NAME_PATTERN.test(name)) { withhold(name, value); continue; }
+    const allowlisted = ENV_ALLOWLIST_NAMES.has(name) || ENV_ALLOWLIST_PREFIXES.test(name);
+    if (!allowlisted || PATH_LIKE.test(value)) { withhold(name, value); continue; }
+    // Survived every layer by name. The value still gets the shape scan, the
+    // identity scrub, and a clip so a stray blob cannot ride along in the tail.
+    const safe = scrubIdentity(redact(value));
     shown.push([name, safe.length > 200 ? safe.slice(0, 200) + " …<clipped>" : safe]);
   }
   return { shown, setButHidden };
@@ -440,7 +492,10 @@ export async function buildReport(opts = {}) {
     ["last commit", git.lastCommit ? redact(git.lastCommit) : "unknown"],
     ["node", process.version],
     ["platform", `${os.platform()} ${os.release()} ${os.arch()}`],
-    ["hostname", redact(os.hostname())],
+    // Hashed, matching the support bundle: the raw hostname identifies the
+    // machine and must not travel, but a stable hash still correlates reports
+    // from the same deployment.
+    ["hostname (sha256/12)", crypto.createHash("sha256").update(os.hostname()).digest("hex").slice(0, 12)],
     ["EXSIEM_MODE", process.env.EXSIEM_MODE ?? "(unset — standalone)"],
     ["NODE_ENV", process.env.NODE_ENV ?? "(unset)"],
     ["process uptime", `${Math.round(process.uptime())}s (this report tool)`],
