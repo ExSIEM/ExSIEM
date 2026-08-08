@@ -2212,7 +2212,7 @@ const covered = new Set<string>();
 
   // The measured floor. Raising it requires adding corpus lines; lowering it
   // requires deleting this line in review — never silent.
-  const FLOOR = 2412;
+  const FLOOR = 2465;
   ok(exercised.length >= FLOOR,
     `coverage may only grow: ${exercised.length} exercised ≥ floor ${FLOOR} (raise the floor when you add corpus lines)`);
   if (exercised.length >= FLOOR) console.log(`  ✓ ratchet holds (floor ${FLOOR})`);
@@ -2657,6 +2657,23 @@ const covered = new Set<string>();
     /"(?:@?timestamp|eventTime|time|createdAt|created_at|published|start_time|CreationTime|alertCreationTime|requestReceivedTimestamp|when|datetime|_time|isotimestamp)"\s*:\s*"([^"]{8,40})"/,
     /\b(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:\s?[+-]\d{2}:?\d{2}|Z)?)/,
   ];
+  // A record may legitimately carry SEVERAL timestamps — CrowdStrike Spotlight
+  // has created_timestamp AND updated_timestamp, and preferring the update is
+  // the right call because the event IS the state change. Collect every one the
+  // line offers and accept a parse that matches any of them; matching only the
+  // first one found called a correct parser wrong.
+  const readAllLineTs = (line: string): number[] => {
+    const out: number[] = [];
+    for (const rx of [new RegExp(RXS[0].source, "g"), new RegExp(RXS[1].source, "g")]) {
+      for (const m of line.matchAll(rx)) {
+        let v = m[1].replace(" ", "T").replace(/\s+([+-]\d{2}):?(\d{2})$/, "$1:$2");
+        let d = Date.parse(v);
+        if (isNaN(d)) d = Date.parse(m[1]);
+        if (!isNaN(d)) out.push(d);
+      }
+    }
+    return out;
+  };
   const readLineTs = (line: string): number | null => {
     for (const rx of RXS) {
       const m = rx.exec(line);
@@ -2684,10 +2701,12 @@ const covered = new Set<string>();
     if (isNaN(got)) { wrong.push(`${p.parserUsed}: INVALID DATE [${c.label}]`); continue; }
     // Within a second of "now" while the line says otherwise means the event's
     // own time was thrown away for the moment it happened to arrive.
-    if (Math.abs(got - now) < 120_000 && Math.abs(got - lineTs) > 120_000) {
+    if (Math.abs(got - now) < 120_000 && !readAllLineTs(c.line).some(t => Math.abs(got - t) <= 120_000)) {
       wrong.push(`${p.parserUsed}: fell back to INGEST time [${c.label}]`); continue;
     }
-    if (Math.abs(got - lineTs) > 36e5) {
+    // Match ANY timestamp the record carries, not just the first one found.
+    const all = readAllLineTs(c.line);
+    if (!all.some(t => Math.abs(got - t) <= 36e5)) {
       wrong.push(`${p.parserUsed}: ${new Date(got).toISOString()} vs line ${new Date(lineTs).toISOString()} [${c.label}]`);
       continue;
     }
