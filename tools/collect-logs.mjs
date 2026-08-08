@@ -1,7 +1,7 @@
 // ExSIEM support bundle collector — one command, one uploadable file.
 //
 //     ./logs_collect --note="alerts stopped after the upgrade"
-//     → /var/log/exsiem/exsiem-support-3f9a1c-2026-08-08T00-14-52Z.tar.gz
+//     → /var/log/exsiem/exsiem-support-3f9a1c-2026-08-08T00-14-52Z.tar.xz
 //
 // A client runs this and sends the bundle onward — to their MSSP, to whoever
 // maintains the platform. It passes through hands that were not there when the
@@ -65,7 +65,7 @@ import { redact, buildReport } from "./exsiem-issue-report.mjs";
 import { resolveLogDir } from "./service-health-recorder.mjs";
 import {
   BUNDLE_SCHEMA_VERSION, buildInventory, collectDatabaseInventory,
-  commandRegistry, runCommand, discoverLogFiles, extraLogLocations,
+  commandRegistry, runCommand, discoverLogFiles, extraLogLocations, pickCompressor,
 } from "./support-bundle.mjs";
 
 const MB = 1024 * 1024;
@@ -219,6 +219,7 @@ WHAT THIS IS
   Deployment id   ${info.deploymentId}   (stable, anonymous - correlates bundles from the same install)
   Window          the last ${info.hours} hours
   Schema          ${info.schemaVersion}
+  Compression     ${info.compression}   (open with: ${info.extract} <this file>)
 ${info.note ? `\n  Reported problem\n    ${info.note}\n` : ""}
 READ IN THIS ORDER
   1. 00-ISSUE-REPORT.md    what is wrong right now, most severe first
@@ -269,6 +270,8 @@ ExSIEM support bundle collector
   ./logs_collect --no-commands                  skip diagnostic commands (logs only)
   ./logs_collect --no-db                        skip the database inventory
   ./logs_collect --raw                          NO redaction (local use only)
+  ./logs_collect --compress=max                 smallest possible (xz -9e, slow)
+  ./logs_collect --compress=fast                fastest (gzip, ~4.6x larger)
 
   -a, --all   Complete archive for your own use: no time window, no per-file cap,
               rotated and .gz archives included (decompressed so they are still
@@ -300,10 +303,18 @@ See docs/DIAGNOSTICS.md.
 
   const inventory = await buildInventory({ hours });
   const depId = inventory.deployment.deploymentId;
-  const outPath = path.resolve(value("out", path.join(logDir, `exsiem-support-${depId}-${stamp()}.tar.gz`)));
+  // If --out names a known archive extension, honour it — the caller has told
+  // us what the recipient can open. Otherwise pick the best available.
+  const outGiven = value("out", null);
+  const extMatch = outGiven && outGiven.match(/\.tar\.(xz|zst|bz2|gz)$|\.tgz$/);
+  const byExt = { xz: "xz", zst: "zstd", bz2: "bzip2", gz: "gzip" };
+  const comp = pickCompressor(
+    extMatch ? (byExt[extMatch[1]] ?? "gzip") : value("compress", "auto")
+  );
+  const outPath = path.resolve(outGiven ?? path.join(logDir, `exsiem-support-${depId}-${stamp()}.${comp.ext}`));
 
   const workRoot = fs.mkdtempSync(path.join(os.tmpdir(), "exsiem-bundle-"));
-  const bundleName = path.basename(outPath).replace(/\.tar\.gz$|\.tgz$/, "");
+  const bundleName = path.basename(outPath).replace(/\.tar\.(xz|zst|bz2|gz)$|\.tgz$/, "");
   const work = path.join(workRoot, bundleName);
   fs.mkdirSync(work, { recursive: true });
 
@@ -333,6 +344,7 @@ See docs/DIAGNOSTICS.md.
   manifest.push(`redaction       ${doRedact ? "ENABLED - by name and by shape" : "*** DISABLED (--raw) - MAY CONTAIN SECRETS. DO NOT UPLOAD. ***"}`);
   manifest.push(`per-file cap    ${maxFileMb}MB of each file's tail`);
   manifest.push(`archive cap     ${maxTotalMb}MB`);
+  manifest.push(`compression     ${comp.name} (${comp.program}) — open with: ${comp.extract} <file>`);
   if (note) manifest.push(`reported problem ${redact(note)}`);
   manifest.push("");
 
@@ -462,6 +474,7 @@ See docs/DIAGNOSTICS.md.
     generator: "exsiem support-bundle",
     reportedProblem: note ? redact(note) : null,
     mode: all ? "all" : "standard",
+    compression: { name: comp.name, program: comp.program, extract: `${comp.extract} <file>` },
     window: all ? { hours: null, since: null, note: "all history — no time window (--all)" }
                 : { hours, since: new Date(sinceMs).toISOString() },
     redacted: doRedact,
@@ -489,6 +502,7 @@ See docs/DIAGNOSTICS.md.
     deploymentId: depId,
     hours, note: note ? redact(note) : null,
     schemaVersion: BUNDLE_SCHEMA_VERSION,
+    compression: comp.name, extract: comp.extract,
   }));
 
   manifest.push("");
@@ -510,11 +524,36 @@ See docs/DIAGNOSTICS.md.
   // ── 7. pack ──
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   let packed = false;
+  // Uncompressed size, so the ratio reported below is real rather than guessed.
+  let rawBytes = 0;
   try {
-    execFileSync("tar", ["-czf", outPath, "-C", workRoot, bundleName], { stdio: ["ignore", "ignore", "pipe"], timeout: 600_000 });
+    rawBytes = Number(execFileSync("/bin/sh", ["-c", `du -sb ${JSON.stringify(work)} | cut -f1`],
+      { encoding: "utf8", timeout: 60_000 }).trim()) || 0;
+  } catch { /* ratio is a nicety, not worth failing over */ }
+
+  process.stdout.write(`  compressing    (${comp.name}) `);
+  const packStarted = Date.now();
+  try {
+    execFileSync("tar", ["-I", comp.program, "-cf", outPath, "-C", workRoot, bundleName],
+      { stdio: ["ignore", "ignore", "pipe"], timeout: 1_800_000 });
     packed = true;
   } catch (e) {
-    console.error(`\n  ! tar failed (${e?.message ?? e}) - leaving the collected files as a directory.`);
+    // A missing or failing compressor must not cost the whole bundle. Fall back
+    // to gzip, which is on every system that has tar at all.
+    console.log(`✗ ${comp.name} failed, falling back to gzip`);
+    try {
+      execFileSync("tar", ["-czf", outPath, "-C", workRoot, bundleName], { stdio: ["ignore", "ignore", "pipe"], timeout: 900_000 });
+      packed = true;
+      comp.name = "gzip (fallback)";
+      comp.extract = "tar -xzf";
+    } catch (e2) {
+      console.error(`  ! tar failed (${e2?.message ?? e2}) - leaving the collected files as a directory.`);
+    }
+  }
+  if (packed) {
+    const packedBytes = fs.statSync(outPath).size;
+    const ratio = rawBytes > 0 ? (rawBytes / packedBytes) : 0;
+    console.log(`✓ ${fmtSize(rawBytes)} → ${fmtSize(packedBytes)}${ratio ? ` (${ratio.toFixed(1)}x)` : ""} in ${((Date.now() - packStarted) / 1000).toFixed(1)}s`);
   }
 
   if (packed) {
@@ -523,6 +562,9 @@ See docs/DIAGNOSTICS.md.
     console.log(`\n✓ Support bundle written\n`);
     console.log(`    ${outPath}  (${fmtSize(size)})\n`);
     console.log(`  ExSIEM ${inventory.platform.version ?? "?"} · ${stats.logsIncluded} logs · ${stats.commandsRun} diagnostics · full inventory`);
+    // Whoever receives this may not know what .tar.xz is, and the whole point
+    // is that it opens without a conversation.
+    console.log(`  Open with:  ${comp.extract} ${path.basename(outPath)}`);
     if (stats.logsCapped) console.log(`  ! ${stats.logsCapped} file(s) skipped at the ${maxTotalMb}MB cap - see 00-MANIFEST.txt`);
     if (!doRedact) console.log(`\n  *** --raw was used: NOT redacted, may contain secrets. Do not upload. ***`);
     else console.log(`  Redacted by name and by shape. Safe to upload.`);
@@ -530,7 +572,7 @@ See docs/DIAGNOSTICS.md.
     return 0;
   }
 
-  const dirDest = outPath.replace(/\.tar\.gz$|\.tgz$/, "");
+  const dirDest = outPath.replace(/\.tar\.(xz|zst|bz2|gz)$|\.tgz$/, "");
   try {
     fs.rmSync(dirDest, { recursive: true, force: true });
     fs.renameSync(work, dirDest);
