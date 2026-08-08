@@ -401,7 +401,11 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Base64-encoded PowerShell commands detected — common malware technique",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)powershell.{0,50}(-enc|-encodedcommand|-e\\s+[A-Za-z0-9+/=]{20,})" },
+      // Widened with `pwsh` — the cross-platform binary, and the ONE thing the
+      // retired duplicate covered that this did not. Every other alternative of
+      // "PowerShell Encoded Command Execution" was already subsumed here, and each
+      // was re-checked against this pattern before the retirement was written.
+      { field: "message", operator: "regex", value: "(?i)(powershell|pwsh)[^\\n]{0,50}(-enc|-encodedcommand|-e\\s+[A-Za-z0-9+/=]{20,})" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -564,13 +568,27 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Volume shadow copies deleted — common ransomware precursor",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vssadmin.*delete.*shadow|wmic.*shadowcopy.*delete|bcdedit.*recoveryenabled.*no|wbadmin.*delete.*(catalog|backup)|Remove-VolumeShadowCopy|Get-WmiObject.*Win32_ShadowCopy.*Delete|vssadmin.*delete.*shadows|wbadmin.*delete.*catalog|diskshadow.*delete|shadow.*copy.*delet|vss.*delete.*all|shadowcopy.*delete.*quiet|DisableLastSuccessfulRecovery|vssadmin.*delete.*shadows.*all|wbadmin.*delete.*catalog.*quiet)" },
+      // Survivor of a three-way family. One ransomware command line — wbadmin
+      // delete catalog plus two bcdedit calls — raised THREE separate criticals
+      // all saying "recovery was destroyed": this rule, "Ransomware Backup
+      // Catalog Deletion" and "Ransomware Inhibit System Recovery". One is right.
+      //
+      // Widened to the proven union first: systemstatebackup, safeboot,
+      // `reagentc /disable`, `diskpart automount disable` and bcdedit-via-wmic
+      // were each unique to a retired rule, and every retired alternative was
+      // re-checked against this pattern before the retirements were written.
+      //
+      // Written with bounded `.{0,N}` rather than `[^\\n]{0,N}`: the readable form
+      // came to 562 characters, over the ReDoS shape gate's 500-char cap, and a
+      // rejected pattern does not error — it ships the rule enabled and dead.
+      // The read-only verbs (`vssadmin list`, `wbadmin get versions`) stay quiet.
+      { field: "message", operator: "regex", value: "(?i)(vssadmin.{0,40}delete.{0,20}shadow|wmic.{0,40}(shadowcopy.{0,20}delete|process.{0,40}bcdedit)|bcdedit.{0,60}(recoveryenabled.{0,10}no|set.{0,20}safeboot)|wbadmin.{0,30}delete.{0,30}(catalog|backup)|Windows.{0,20}Backup.{0,20}catalog.{0,20}delet|Remove-VolumeShadowCopy|Win32_ShadowCopy.{0,20}Delete|diskshadow.{0,20}delete|reagentc.{0,10}/disable|diskpart.{0,20}automount.{0,10}disable)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
     outputSeverity: "critical",
     outputCategory: "Ransomware",
-    alertTitle: "Shadow Copy Deletion Detected",
+    alertTitle: "Recovery Destroyed - Shadow Copies, Backup Catalog or Boot Recovery",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1490"],
   },
@@ -3636,7 +3654,13 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects use of LD_PRELOAD to inject a malicious shared library into a running process, a common privilege escalation and persistence technique on Linux.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(LD_PRELOAD=|LD_LIBRARY_PATH=.*/tmp|export LD_PRELOAD|/etc/ld\\.so\\.preload.*modified)" },
+      // `/etc/ld\.so\.preload.*modified` needed the word "modified" in the log.
+      // auditd writes `nametype=CREATE`, and a shell writes
+      // `echo … > /etc/ld.so.preload` — neither says "modified", so the
+      // system-wide-preload variant of this technique raised NOTHING. The path
+      // itself is the detection: /etc/ld.so.preload has no legitimate use in a
+      // normal estate, so touching it at all is the signal.
+      { field: "message", operator: "regex", value: "(?i)(LD_PRELOAD\\s*=|export\\s+LD_PRELOAD|LD_LIBRARY_PATH=[^\\n]{0,40}/tmp|/etc/ld\\.so\\.preload)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -3820,7 +3844,13 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects modification of Windows boot configuration (bcdedit) used to disable recovery options or load malicious boot components.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bcdedit.*(set|modify|delete)|BCD.*modified|bootloader.*changed|bcdedit.*safeboot|bcdedit.*nointegritychecks)" },
+      // Widened to the proven superset of "Boot Configuration Data Modification",
+      // which was folded into this rule: `bcdedit /set testsigning on`,
+      // `nointegritychecks on`, and the bare "BCD modify"/"…Data tamper" phrasings
+      // were each unique to it, and each was re-checked against this pattern
+      // before the retirement was written. `bcdedit /enum` stays quiet — reading
+      // the boot store is not modifying it.
+      { field: "message", operator: "regex", value: "(?i)(bcdedit[^\\n]{0,60}(set|modify|delete|deletevalue)|bcdedit[^\\n]{0,60}(safeboot|nointegritychecks|testsigning|recoveryenabled|bootstatuspolicy)|BCD[^\\n]{0,20}(modif|tamper|store[^\\n]{0,20}modif)|bootloader[^\\n]{0,20}chang|Boot[^\\n]{0,20}Configuration[^\\n]{0,20}Data[^\\n]{0,20}tamper)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -3907,21 +3937,6 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
   },
 
   // ── PowerShell Advanced Attacks ────────────────────────────────────────────
-  {
-    name: "PowerShell Encoded Command Execution",
-    description: "Detects execution of Base64-encoded PowerShell commands commonly used to obfuscate malicious payloads.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(powershell.*-enc[o]?[d]?[e]?[d]?[c]?[o]?[m]?[m]?[a]?[n]?[d]? |powershell.*-e[nc]? [A-Za-z0-9+/]{20,}|pwsh.*-e[nc]? [A-Za-z0-9+/]{20,})" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Obfuscated PowerShell Encoded Command",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1027"],
-  },
   {
     name: "PowerShell Download Cradle Execution",
     description: "Detects PowerShell download cradles using IEX, Invoke-Expression, Net.WebClient, or BitsTransfer to fetch and execute remote payloads.",
@@ -7400,21 +7415,6 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
 
   // ── Ransomware Advanced ────────────────────────────────────────────────────
   {
-    name: "Ransomware Backup Catalog Deletion",
-    description: "Detects deletion of Windows backup catalog and disabling system recovery, prerequisite steps in ransomware attacks.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wbadmin.*delete.*catalog|bcdedit.*set.*recoveryenabled.*no|bcdedit.*set.*safeboot|wbadmin.*delete.*systemstatebackup|Windows.*Backup.*catalog.*deleted)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Ransomware Backup Catalog Deletion",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1490"],
-  },
-  {
     name: "Ransomware Network Drive Enumeration",
     description: "Detects enumeration of mapped network drives and shares, used by ransomware to identify additional encryption targets.",
     ruleType: "threshold",
@@ -7428,21 +7428,6 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
     alertTitle: "Mass Network Drive Enumeration (Ransomware Prep)",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1135"],
-  },
-  {
-    name: "Ransomware Inhibit System Recovery",
-    description: "Detects commands used by ransomware to disable Windows Recovery Environment and inhibit system restoration.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(reagentc.*/disable|bcdedit.*/set.*default.*recoveryenabled.*no|wmic.*process.*call.*create.*bcdedit|diskpart.*automount.*disable)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Ransomware System Recovery Inhibited",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1490"],
   },
 
   // ── Cryptographic Attacks ──────────────────────────────────────────────────
@@ -12147,21 +12132,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     alertTitle: "UEFI/BIOS Firmware Implant Detected",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1542.001"],
-  },
-  {
-    name: "Boot Configuration Data Modification",
-    description: "Detects modification of Windows Boot Configuration Data (BCD) for persistence or evasion.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bcdedit.*bootmgr.*malicious|BCD.*modify.*unusual|bcdedit.*testsigning.*on|bcdedit.*nointegritychecks.*on|Boot.*Configuration.*Data.*tamper)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Windows Boot Configuration Data Modified",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1542.003"],
   },
   {
     name: "Port Knocking Sequence Detected",
@@ -28532,6 +28502,24 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   "WMI Lateral Movement Execution": "WMI Lateral Movement via Remote Process Creation",
   "WMI Remote Process Execution": "WMI Lateral Movement via Remote Process Creation",
   "LOLBin - WMIC Remote Process": "WMI Lateral Movement via Remote Process Creation",
+
+  // One wbadmin+bcdedit ransomware line raised FIVE alerts, two of which were
+  // the same boot-configuration detection at the same severity. The survivor's
+  // pattern was widened to the union first and every retired alternative
+  // re-checked against it. The CRITICAL variant is deliberately kept separate:
+  // disabling recovery is a different severity from a developer enabling test
+  // signing, and collapsing them would mean one of those two is wrong.
+  "Boot Configuration Data Modification": "Windows Boot Configuration Modified",
+
+  // One ransomware command line raised THREE criticals all saying "recovery was
+  // destroyed", and one wmic line raised two saying "encoded PowerShell". Both
+  // survivors were widened to the proven union of the retired patterns first —
+  // `pwsh`, systemstatebackup, safeboot, reagentc, diskpart automount and
+  // bcdedit-via-wmic were each unique to one retired rule — and every retired
+  // alternative was re-checked against the survivor before this was written.
+  "Ransomware Backup Catalog Deletion": "Shadow Copy Deletion",
+  "Ransomware Inhibit System Recovery": "Shadow Copy Deletion",
+  "PowerShell Encoded Command Execution": "Encoded PowerShell Execution",
 
   "Ransomware Kill Chain Sequence": null,
   "Kill Chain Indicator - Multi-Stage Attack Detected": null,

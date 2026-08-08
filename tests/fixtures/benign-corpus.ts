@@ -312,6 +312,14 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // routine versions of the same events — the ones an admin generates all day —
   // so the rewrite is measured against the traffic it could plausibly catch,
   // not just against the attack it was meant to catch.
+  // Two more rules were widened to read vendor text: LD_PRELOAD (which needed
+  // the word "modified" and so missed the auditd CREATE that is how the technique
+  // actually appears) and the boot-configuration rule (which absorbed a duplicate).
+  // These are the routine forms of both.
+  { id: "ldconfig-routine", bucket: "clean", why: "Ordinary dynamic-linker activity and a package install touching libraries. The ld.so.preload rule keys on that one file, which has no legitimate use.",
+    line: `<86>Aug  3 12:00:00 lnx01 ldconfig[{i}]: /sbin/ldconfig.real: /usr/lib/x86_64-linux-gnu/libc.so.6 is the dynamic linker, ignoring` },
+  { id: "bcdedit-enum-readonly", bucket: "clean", why: "A support script READING the boot store. `bcdedit /enum` is the read-only verb the widened boot rule must stay quiet on.",
+    line: `<13>Aug  3 12:00:00 {host} Sysmon: Process Create: CommandLine: bcdedit.exe /enum all Image: C:\\Windows\\System32\\bcdedit.exe ParentImage: C:\\Windows\\System32\\cmd.exe` },
   { id: "ad-gpo-routine-edit", bucket: "clean", why: "An admin editing a group policy. AD writes versionNumber and gPCMachineExtensionNames on every legitimate edit — the GPO rule must key on gPCFileSysPath, which a real edit does not touch.",
     line: `<13>Aug  3 12:00:00 DC01 Microsoft-Windows-Security-Auditing: 5136 A directory service object was modified. Object DN: CN={31B2F340-016D-11D2-945F-00C04FB984F9},CN=Policies,CN=System,DC=corp,DC=local Attribute LDAP Display Name: versionNumber Value: {i} Subject Account Name: {user}` },
   { id: "adcs-routine-machine-cert", bucket: "clean", why: "A workstation auto-enrolling for its machine certificate. Thousands of these a week, and none of them supply a SAN.",
