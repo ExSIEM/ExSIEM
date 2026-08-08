@@ -3,6 +3,24 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.859.0] - 2026-08-08
+
+Two more items off the 2.821.0 readiness list, exercised live: the Debian agent package installed and registered from a real `.deb`, and a bounded ingest soak held the data plane flat.
+
+### Verified — the Debian agent package, installed via its own postinst and registered
+
+The report flagged that "Linux, macOS, Windows, Docker, and Debian agent packages" all shipped broken. 2.856.0 proved the Linux script path live; this adds the **Debian** format, which is a different artifact — a real `dpkg-deb` format-2.0 binary package that **embeds** the runtime rather than downloading it. Downloaded from `GET /api/agents/:id/installer?os=debian` and inspected on an Ubuntu 24.04 host: 293 KB, `Depends: nodejs (>= 18)`, payload carries all **34** files (33 runtime modules + the SCA baseline), including the three (`exsiem-aiclient.js`, `exsiem-multiline.js`, `exsiem-otlp.js`) whose absence was the original release blocker. `dpkg -i` correctly **refused to configure** without the distro `nodejs` package present — standard, correct Debian dependency behaviour, not a product defect (a real host runs `apt install ./exsiem-agent.deb`, which pulls `nodejs` to `/usr/bin/node`). Satisfying that contract the way a real host would, the package's own **postinst** wrote the `0600` config and the systemd unit, and the agent — started from the unit's exact `ExecStart` — **registered with all 33 modules loading and no `MODULE_NOT_FOUND`**. Two of the five package formats are now proven end to end live (Linux script + Debian), on top of the static artifact test that unpacks and byte-checks every format's payload. systemd itself and the macOS/Windows/Docker formats remain on the runbook (this container has no PID 1 systemd).
+
+### Verified — a bounded ingest soak: flat heap, zero drops, linear persistence
+
+The report's beta bar includes "a 72-hour ingest and agent soak without unexplained drops, leaks, crashes, or continuously growing queues." A full 72h run is out of scope for this environment, but a **13-minute sustained soak** at **50 events/second** (realistic 4625/ASA/sshd lines with unique IPs and users to defeat the 60 s dedup window, run against the production `dist/` bundle) exercises the same failure modes on a shorter clock:
+
+- **39,050 events, 0 errors, 0 rejects** — every request accepted and gate-passed.
+- **Heap flat**: steady-state `heapUsed` oscillated 126–179 MB (GC sawtooth) with a net *decrease* across the window (159 MB → 139 MB), no upward trend — no leak signal.
+- **Persistence linear**: `security_logs` grew at exactly 3,000 rows/min, matching the 50 EPS input with no gap — the writer kept up and dropped nothing under continuous load.
+
+Scoped honestly: this is a 13-minute run (an environment restart cut it from the planned 20), not the report's 72 hours, and at 50 EPS it is far below the platform's published ceiling — it demonstrates a stable data plane under sustained load, not a scale or endurance claim. Those remain on the runbook. (No source changes this release; the harness lives in the session scratch, and every code gate re-ran green at current main: security-regression, smoke, `tsc`.)
+
 ## [2.858.0] - 2026-08-08
 
 An audit of code this session shipped. The AI enrichment path destroyed classifier verdicts on any ClickHouse blip, and on every restart.
