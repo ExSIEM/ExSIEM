@@ -3,6 +3,59 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.857.0] - 2026-08-08
+
+### Changed — coverage now reports fidelity separately from reachability
+
+The claim-coverage ratchet reads **2,465 of 3,840** and has been quoted
+throughout this audit as 64%. It counts an identity as exercised the moment
+**any** corpus line reaches it.
+
+1,322 of the 2,875 corpus lines — 46% — are machine-generated from each parser's
+own guard, every value a placeholder: `v1`, `id-9001`, `jdoe`, `203.0.113.5`.
+
+| | count | of 3,840 |
+| --- | ---: | ---: |
+| exercised by **any** line (the figure previously quoted) | 2,465 | 64.2% |
+| exercised by a **realistic** line | **1,147** | **29.9%** |
+| exercised **only** by a guard-derived line | 1,318 | 34.3% |
+
+A line built from the gate proves the gate is reachable and nothing more. It
+cannot show the parser reads the vendor's real field names — and when the gate is
+wrong, it **pins the defect as a contract**.
+
+That is not a hypothetical risk. Eight such fixtures have already been found and
+replaced one at a time during this audit:
+
+- one labelled `gen-parseTenableOTJson` that was, field for field, a **Rapid7 InsightIDR** record;
+- one labelled `gen-parseSectigoJson` naming **AppViewX's** own `workflowName` field;
+- one labelled `gen-parseCrowdStrikeOverWatchJson` that was a **Windows Defender** detection.
+
+Every one was found only because an unrelated fix happened to make it fail.
+
+### Added — a ratchet on the honest number
+
+Block 3o reports both figures and ratchets the one that matters:
+
+- a **floor** under realistic coverage, so it may only grow;
+- a **ceiling** over placeholder-only coverage, so it may only shrink and can never grow back;
+- the 1,318 placeholder-only identities written to `tests/fixtures/parser-placeholder-only.txt`, which turns "replace one with a realistic vendor record" into a unit of trackable work rather than something discovered by accident.
+
+### Not done — the guard-derived lines were not deleted
+
+They still prove dispatch reachability, and they still feed the adversarial
+throw/ReDoS batteries. They are weak evidence, not worthless evidence. Deleting
+them would trade a measurable weakness for an unmeasured gap. The change here is
+that the number a reader sees now states which kind of evidence it is.
+
+### Correction
+
+This corrects a figure quoted repeatedly in this audit, including in a direct
+answer about how much parser work remains. The honest answer is roughly twice
+what was previously stated: not ~1,441 unverified identities but ~2,693 —
+the 1,375 with no line at all, plus the 1,318 backed only by a line that
+certifies the gate.
+
 ## [2.856.0] - 2026-08-08
 
 The 2.844.0 ledger fix was one instance of a 56-table problem: every upgrade of a deployment that had ever booted proposed dropping boot-created tables. Also: a server-generated Linux agent package installed, registered, and heartbeated on a real host — the report's original smoking gun, exercised live.
