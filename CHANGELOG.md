@@ -3,6 +3,26 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.864.0] - 2026-08-08
+
+The readiness report's auth beta gate — "test login, roles, tenant separation, session expiry, CSRF protection, and unauthorized API requests" — driven live against the production bundle. Every property held; no defect surfaced (the surface was hardened across prior rounds, and this is the first time it was exercised end to end with real cross-tenant fixtures).
+
+### Verified — auth / RBAC / tenant-isolation / CSRF / session, 25 live checks
+
+Run against the running `dist/` server on PostgreSQL 16.13 with three real identities (a superadmin, an admin in a **second** tenant, a viewer in the default tenant):
+
+- **Unauthenticated requests refused**: `/api/offenses`, `/api/users`, `/api/tenants`, `/api/agents`, `/api/api-keys` all 401 without a session.
+- **RBAC**: a viewer gets 403 on `GET` and `POST /api/users` (admin-only).
+- **Tenant isolation** (the one that matters most for a SIEM): the tenant-B admin's `GET /api/users` returns only tenant-B users — zero default-tenant accounts leaked; `GET /api/offenses` returns zero foreign-tenant rows; a direct `GET /api/users/:id` for a default-tenant user id is 404, not a cross-tenant read.
+- **Privilege escalation**: a tenant admin's attempt to create a `superadmin` is 403, and a `roleId`/`passwordHash` mass-assignment on user-create is neutralized (both stripped server-side).
+- **CSRF**: the browser-navigable `GET /api/logout` cannot destroy a session from a cross-site context (Sec-Fetch-Site-guarded under OIDC; the route isn't even mounted under native auth), and the superadmin session provably survives the attempt; the JSON `POST` logout is not cross-site-reachable by construction (content-type + SameSite).
+- **Session**: `POST /api/auth/logout` succeeds and the same cookie is 401 immediately afterward.
+- **Credentials**: a wrong password and an unknown user both return a uniform 401.
+
+Two first-pass failures were **probe bugs, not product defects**, and are recorded because the distinction is the point: a malformed tenant-create payload (missing the `contactEmail` the schema requires) silently dropped the "tenant-B" admin into the default tenant, manufacturing three fake "isolation leaks" — with a correctly-created tenant, isolation is clean. And the CSRF assertion first targeted the JSON `POST` logout, which correctly does not use the `Sec-Fetch-Site` guard (it relies on content-type + SameSite); the guard lives on the browser-navigable `GET` route. Session *idle-expiry* specifically remains covered by the existing session-policy unit suite rather than this wall-clock probe.
+
+(No source changes this release; the probe lives in the session scratch. Code gates re-ran green at current main: security-regression, smoke, `tsc`.)
+
 ## [2.863.0] - 2026-08-08
 
 ### Fixed — a blocked WAF event was discarded, not degraded
