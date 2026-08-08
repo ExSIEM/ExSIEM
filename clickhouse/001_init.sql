@@ -62,7 +62,12 @@ CREATE TABLE IF NOT EXISTS security_logs (
     -- weight, since no predicate in this codebase can use one.
     INDEX idx_source        source                TYPE bloom_filter(0.01)       GRANULARITY 1,
     INDEX idx_message_lower lowerUTF8(message)    TYPE ngrambf_v1(3, 32768, 3, 0) GRANULARITY 1,
-    INDEX idx_source_ip     source_ip             TYPE bloom_filter(0.01)       GRANULARITY 1
+    INDEX idx_source_ip     source_ip             TYPE bloom_filter(0.01)       GRANULARITY 1,
+    -- dest_ip gets the same treatment as source_ip: the sort key is
+    -- (tenant_id, timestamp, source), so a dest_ip equality prunes nothing
+    -- without a skip index, and "who talked to this address?" is as routine a
+    -- hunt as "what did this host do?".
+    INDEX idx_dest_ip       dest_ip               TYPE bloom_filter(0.01)       GRANULARITY 1
 ) ENGINE = MergeTree()
 -- Month partitions, NOT (tenant_id, day): per-tenant daily partitions explode
 -- the part count (tenants x days x inserts) and hit max_parts_in_total.

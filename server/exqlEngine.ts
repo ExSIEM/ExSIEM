@@ -4115,6 +4115,15 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               ?? (_levelPipe ? (_levelPipe.args as any)?.value : undefined);
             const sourceFilter = parsed.filters.find(f => f.field === "source" && f.operator === "=")?.value;
             const sourceIpFilter = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=")?.value;
+            // dest_ip is pushable now. Without it a `dst:X` query asked ClickHouse
+            // for an UNFILTERED newest-N page of the range and dropped the
+            // non-matching rows in memory (filterTierRows) — so any dest-side hit
+            // older than that page silently did not exist, and "who talked to this
+            // C2 address?" over 90 days returned only what fell inside the newest
+            // few thousand rows. Suppressed under the ip:X pair for the same reason
+            // sourceIp is: ANDing both halves asks for source AND dest when the
+            // pair means source OR dest.
+            const destIpFilter = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "destinationIp" && f.operator === "=")?.value;
             const searchFilter = parsed.filters.find(f => f.field === "message" && f.operator === "contains")?.value
               ?? parsed.pipes.find(p => p.type === "search")?.args?.term as string | undefined;
             const queryLimit = requestedLimit;
@@ -4137,6 +4146,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 level: levelFilter,
                 source: sourceFilter,
                 sourceIp: sourceIpFilter,
+                destIp: destIpFilter as string | undefined,
                 search: searchFilter,
                 // Full page window under global offset paging (F-004); the CH
                 // fetch cap still applies — a deeper page than the cap can serve
@@ -4275,6 +4285,12 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 const gLevel = parsed.filters.find(f => f.field === "level" && f.operator === "=")?.value;
                 const gSource = parsed.filters.find(f => f.field === "source" && f.operator === "=")?.value;
                 const gSourceIp = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=")?.value;
+                // The Parquet reader has accepted a destination_ip exact filter all
+                // along (ColdQuery.filters); this call site just never passed one, so
+                // a `dst:X` gap-fill decoded whole objects and threw the non-matches
+                // away — the same silent truncation as the ClickHouse side, one tier
+                // down. Suppressed under the ip:X pair (source OR dest, not AND).
+                const gDestIp = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "destinationIp" && f.operator === "=")?.value;
                 const gCategory = parsed.filters.find(f => f.field === "category" && f.operator === "=")?.value;
                 const gSearch = parsed.filters.find(f => f.field === "message" && f.operator === "contains")?.value
                   ?? parsed.pipes.find(p => p.type === "search")?.args?.term as string | undefined;
@@ -4289,6 +4305,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                     level: gLevel as string | undefined,
                     source: gSource as string | undefined,
                     source_ip: gSourceIp as string | undefined,
+                    destination_ip: gDestIp as string | undefined,
                     category: gCategory as string | undefined,
                   },
                 });
@@ -4362,6 +4379,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               const levelFilter = parsed.filters.find(f => f.field === "level" && f.operator === "=")?.value;
               const sourceFilter = parsed.filters.find(f => f.field === "source" && f.operator === "=")?.value;
               const sourceIpFilter = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=")?.value;
+              // Same missing push-down as the gap-fill above; same suppression rule.
+              const destIpFilter = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "destinationIp" && f.operator === "=")?.value;
               const categoryFilter = parsed.filters.find(f => f.field === "category" && f.operator === "=")?.value;
               const searchFilter = parsed.filters.find(f => f.field === "message" && f.operator === "contains")?.value
                 ?? parsed.pipes.find(p => p.type === "search")?.args?.term as string | undefined;
@@ -4377,6 +4396,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   level: levelFilter as string | undefined,
                   source: sourceFilter as string | undefined,
                   source_ip: sourceIpFilter as string | undefined,
+                  destination_ip: destIpFilter as string | undefined,
                   category: categoryFilter as string | undefined,
                 },
               });
@@ -7851,13 +7871,30 @@ export function buildColdWarnings(cold: {
 }
 
 /** Extract CH-pushable equality filters; ok:false if ANY filter can't be represented. Exported for tests. */
-export function extractPushableCountFilters(parsed: ParsedQuery): { ok: boolean; level?: string; source?: string; sourceIp?: string; category?: string; search?: string } {
+export function extractPushableCountFilters(parsed: ParsedQuery): { ok: boolean; level?: string; source?: string; sourceIp?: string; destIp?: string; category?: string; search?: string } {
   const out: any = { ok: true };
   if (parsed.pipes.some(p => p.type === "where_or")) return { ok: false }; // OR can't be flattened
   const flat: Array<{ field: string; operator: string; value: any }> = [
     ...parsed.filters,
     ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as any),
   ];
+
+  // `ip:X` desugars to an equal-valued sourceIp + destinationIp PAIR that means
+  // "X as source OR destination" (see parseFilters, and the OR the PG path builds
+  // for it). Every filter below is ANDed into the ClickHouse WHERE, so pushing
+  // both halves of that pair would ask for source_ip = X AND dest_ip = X — a
+  // strictly narrower predicate that counts only self-to-self traffic.
+  //
+  // That is worse than the missing push-down it would replace: the fan-out hands
+  // its result to stripIfComplete, which REMOVES the coverage warning, so a
+  // near-zero UNDERCOUNT would be presented to the analyst as the exact answer
+  // for the one query shape ("show me everything involving this IP") most likely
+  // to be run during an incident. CHCountOptions cannot express OR, so refuse and
+  // keep the honest hot/warm partial.
+  const _srcEq = flat.find(f => (f.field === "sourceIp" || f.field === "source_ip") && f.operator === "=");
+  const _dstEq = flat.find(f => (f.field === "destinationIp" || f.field === "destination_ip" || f.field === "dest_ip") && f.operator === "=");
+  if (_srcEq && _dstEq && String(_srcEq.value) === String(_dstEq.value)) return { ok: false };
+
   for (const f of flat) {
     if (f.field === "message" && f.operator === "contains") { out.search = String(f.value); continue; }
     if (f.operator !== "=") return { ok: false };
@@ -7866,6 +7903,9 @@ export function extractPushableCountFilters(parsed: ParsedQuery): { ok: boolean;
       case "source":    out.source = String(f.value); break;
       case "sourceIp":
       case "source_ip": out.sourceIp = String(f.value); break;
+      case "destinationIp":
+      case "destination_ip":
+      case "dest_ip":   out.destIp = String(f.value); break;
       case "category":  out.category = String(f.value); break;
       default: return { ok: false }; // a filter CH can't apply → would over-count
     }
@@ -8010,7 +8050,7 @@ async function fanoutCountAggregation(
     // Whole range is within PG's physical retention → PG count already complete.
     if (chUntil.getTime() <= since.getTime()) return stripIfComplete(result);
 
-    const chOpts = { tenantId: ctx.tenantId, since, until: chUntil, level: push.level, source: push.source, sourceIp: push.sourceIp, category: push.category, search: push.search };
+    const chOpts = { tenantId: ctx.tenantId, since, until: chUntil, level: push.level, source: push.source, sourceIp: push.sourceIp, destIp: push.destIp, category: push.category, search: push.search };
 
     if (totalOnly) {
       const chTotal = await clickhouse.countTotal(chOpts);

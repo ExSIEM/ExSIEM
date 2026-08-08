@@ -3,6 +3,39 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.847.0] - 2026-08-08
+
+`dest_ip` was stored on every row and queryable by nothing.
+
+### Fixed
+
+- **Destination-IP hunting silently returned a fraction of the matches** (`server/clickhouseClient.ts`, `server/exqlEngine.ts`, `clickhouse/001_init.sql`).
+
+  `dest_ip` has had its own ClickHouse column since the table was created, and every insert populates it. Nothing could filter on it: neither `CHQueryOptions` nor `CHCountOptions` carried the field, so no predicate was ever emitted. Two different failures followed, in opposite directions.
+
+  The **row** fan-out asked ClickHouse for an unfiltered newest-N page of the range and dropped the non-matching rows in memory (`filterTierRows`). So `dst:203.0.113.7` over 90 days returned only the hits that happened to fall inside the newest few thousand rows of the whole tenant's traffic — anything older silently did not exist. The same call sites also never passed `destination_ip` to the cold tier, even though the Parquet reader has accepted that exact filter all along (`ColdQuery.filters`).
+
+  The **count** fan-out took the honest route and refused outright — `destinationIp` fell to the `default: return { ok: false }` branch — so a long-range `stats count` with a destination filter degraded to the warm window with a coverage warning. Correct, but the analyst lost 83 of 90 days.
+
+  "Who talked to this C2 address?" is not an exotic query; it is half of every containment decision, and the other half (`src:`) worked fine.
+
+  `destIp` is now a first-class option on both interfaces, emitted as a bound-parameter equality in `queryLogs` and in `buildCountWhere` (shared by `countTotal` and `countBy`), and pushed at all three row-path sites plus the count path. `dest_ip` also gains the `bloom_filter(0.01)` skip index `source_ip` already had — the sort key is `(tenant_id, timestamp, source)`, so an equality on `dest_ip` prunes nothing without one — reconciled onto already-existing tables via `ADD INDEX IF NOT EXISTS`, since `CREATE TABLE IF NOT EXISTS` is a no-op there and every pre-existing deployment would otherwise keep full-scanning.
+
+### Guarded
+
+- **The `ip:X` OR-pair must still refuse the count fan-out.** `ip:X` desugars to an equal-valued `sourceIp` + `destinationIp` pair meaning *source OR destination*. Every pushed filter is ANDed into the ClickHouse `WHERE`, so making `destinationIp` pushable without a guard would have turned that pair into `source_ip = X AND dest_ip = X` — only self-to-self traffic. `stripIfComplete` then removes the coverage warning, so a near-zero **undercount** would have been presented as the exact answer for the one query shape most likely to be run mid-incident. The pair is detected and refused explicitly, and all three row-path sites suppress `dest_ip` under it exactly as they already did for `source_ip`.
+
+  This is the defect the fix would have introduced, so it gets a test rather than a comment: removing the guard fails `exql-count-fanout`.
+
+### Added
+
+- Four assertions in `tests/exql-count-fanout.test.ts` (23 total): `destinationIp` and its snake_case alias push; a genuine `src→dst` pair with *different* values is a real AND and pushes both halves; the equal-valued pair refuses.
+- Nine assertions in `tests/clickhouse-guardrails.test.ts` (76 total): both option types carry `destIp`, both builders emit the equality, the skip index exists in the DDL and in the bootstrap SQL and is reconciled onto existing tables, the OR-pair guard holds, all three row sites suppress under it, and the cold tier gets the push-down. All nine fail on revert.
+
+### Still not measured
+
+No ClickHouse is reachable from this environment, so the skip index's effect is not benchmarked. The correctness half needs no benchmark: the missing predicate is established by reading the option types and the two query builders, and the truncation follows from the fan-out fetching a bounded page before filtering.
+
 ## [2.846.0] - 2026-08-08
 
 Retention deletion was capped at a rate ingest could beat, so data the operator was told had been erased stayed on disk indefinitely.
