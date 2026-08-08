@@ -7,7 +7,7 @@ Three API documents ship with ExSIEM — use the right one for the job:
 | Document | Use it for |
 |---|---|
 | **API.md** (this file) | Conventions, auth, and worked examples for every major API domain |
-| [API_DOCUMENTATION.md](API_DOCUMENTATION.md) | Auto-generated exhaustive index of **every** endpoint the server serves (1,029 at v2.868.0), grouped by path prefix |
+| [API_DOCUMENTATION.md](API_DOCUMENTATION.md) | Auto-generated exhaustive index of **every** endpoint the server serves (1,072 at v2.868.0), grouped by path prefix |
 | [openapi-spec.yaml](openapi-spec.yaml) | Machine-readable OpenAPI 3.0 spec (import into Postman, Insomnia, code generators) |
 
 The generated pair is produced by `scripts/generate-openapi.ts` from the live route table (`GET /api/meta/routes`, admin), so it cannot drift from the server. If an endpoint is absent here, check there.
@@ -51,8 +51,9 @@ All endpoints are prefixed with the base URL of your ExSIEM instance (e.g. `http
 | Method | Credential | Best for |
 |---|---|---|
 | **Session cookie** | `connect.sid` cookie set by `POST /api/auth/login` (httpOnly, SameSite=Lax, rolling TTL) | Browser UI, interactive scripts |
-| **API key** | `X-API-Key: exsiem_<64 hex>` header | Integrations, automation, CI |
-| **Agent token** | `Authorization: Bearer <agent-token>` | Log shippers and endpoint agents (ingest paths only) |
+| **API key** | `X-API-Key: exsiem_<64 hex>` header (also accepted as `Authorization: Bearer` on most session routes) | Integrations, automation, CI |
+| **Endpoint-agent key** | `Authorization: Bearer exs_<64 hex>` (returned once by `POST /api/agents`; rotated by installer download) | The `/api/agents/*` machine endpoints only |
+| **Per-source ingest token** | `X-Api-Key` / `X-Webhook-Token` / `Bearer` (minted at source creation, re-issued by `rotate-token`) | That source's `/api/siem/log-sources/:id/ingest` + `/webhook` |
 
 API keys are 256-bit secrets in the form `exsiem_<64 hex chars>`, shown once at creation, stored server-side as a SHA-256 hash, and governed by scopes, per-key IP allowlists, per-minute rate limits, and expiry (see [API Keys](#api-keys)).
 
@@ -110,6 +111,10 @@ Responses carry the standard draft rate-limit headers `RateLimit-Limit`, `RateLi
 
 List endpoints accept `limit` (and where noted `offset`/`page`) query parameters; defaults vary per endpoint and are listed with each. Time-range filters take ISO-8601 timestamps (`from`/`to` or `startTime`/`endTime` per endpoint).
 
+### Path aliases
+
+Several route groups answer under more than one prefix. The **SOC-operations group** (`/api/response/*`, `/api/stats/*`, `/api/iocs/bulk|quick-import|export`, `/api/offenses/bulk/*`, `/api/offenses/:id/export`, `/api/enrich/*`, `/api/entities/:type/:value/dossier`, `/api/backups/secure/*`, `/api/logs/ingest/batch`, `/api/log-sources/health`) is also mounted at **`/api/v1/…`** and **`/api/soc/…`** — all three spellings are live and identical. Individual aliases (e.g. `/api/alerts` → `/api/siem/alerts`) are noted where they occur.
+
 ---
 
 ## Authentication
@@ -121,7 +126,7 @@ ExSIEM supports native email/password login (with optional TOTP MFA), SAML 2.0, 
 ```
 GET /api/auth/setup-status        (alias: GET /api/setup/status)
 ```
-Public. Returns `{ "needsSetup": true }` when no users exist yet.
+Public. Returns `{ "firstInstall": true }` when no users exist yet. Callers from a **public (non-local) IP always get `{ "firstInstall": false }`** so scanners can't fingerprint unregistered installs (override with `EXSIEM_ALLOW_REMOTE_REGISTRATION=true`).
 
 ```
 POST /api/auth/register
@@ -137,15 +142,15 @@ Public, rate-limited (5/15 min/IP). Sets the `connect.sid` session cookie on suc
 
 **Request:** `{ "email": "admin@example.com", "password": "..." }`
 
-**Response (no MFA):** `{ "user": { "id", "email", "role", "tenantId" }, "requiresMfa": false }`
-**Response (MFA enabled):** `{ "requiresMfa": true, "mfaToken": "<temp token>" }` — finish with `mfa-login-verify`.
+**Response (no MFA):** `200 { "success": true, "user": { "id", "email", "role" } }`
+**Response (MFA enabled):** `200 { "mfaRequired": true }` — the pending state lives in the session cookie (valid 5 minutes); finish with `mfa-login-verify`.
 
-Repeated failures lock the account; locked accounts return `403` until unlocked (see `POST /api/security/lockouts/:userId/unlock`).
+Repeated failures lock the account; locked accounts are rejected until unlocked (see `POST /api/security/lockouts/:userId/unlock`).
 
 ```
 POST /api/auth/mfa-login-verify
 ```
-Public, rate-limited. Completes an MFA login. **Request:** `{ "code": "123456", "mfaToken": "<from login>" }` (backup codes accepted in place of TOTP codes).
+Public, rate-limited. Completes an MFA login using the pending session from `login`. **Request:** `{ "code": "123456" }` (backup codes accepted in place of TOTP codes). Returns `401` if there is no pending login or it is older than 5 minutes.
 
 ```
 GET /api/auth/user                 (alias: GET /api/auth/me)
@@ -153,9 +158,9 @@ GET /api/auth/user                 (alias: GET /api/auth/me)
 Returns the current authenticated user, or `401`. Exempt from rate limiting.
 
 ```
-POST /api/auth/logout              (also: GET /api/logout)
+POST /api/auth/logout
 ```
-Destroys the session.
+Destroys the session. (A redirect-based `GET /api/logout` also exists when OIDC SSO is configured.)
 
 ```
 POST /api/auth/change-password
@@ -292,7 +297,9 @@ ExSIEM ingests logs over syslog (UDP/TCP port 5514, no API), HTTP, per-source we
 POST /api/logs/ingest
 ```
 
-**Authentication:** `Authorization: Bearer <agent-token>` (from Settings → Log Sources) or `X-API-Key: <key>` with the `write:logs` scope. IP-restricted, read-only, or over-limit keys are rejected here exactly as everywhere else.
+**Authentication:** `X-API-Key: <key>` with the `write:logs` scope (the recommended path — IP-restricted, read-only, or over-limit keys are rejected here exactly as everywhere else), or `Authorization: Bearer <log-source token>` for legacy log-shipper tokens.
+
+> Note the three distinct machine credentials: **platform API keys** (`exsiem_…`, work here and across the API), **per-log-source ingest tokens** (work on that source's `/api/siem/log-sources/:id/ingest`/`webhook` endpoints), and **endpoint-agent keys** (`exs_…`, returned once by `POST /api/agents` and work only on the `/api/agents/*` machine endpoints — not here).
 
 **Content-Type:** `application/json` (array), `application/x-ndjson`, or `text/plain` (raw syslog lines).
 
@@ -355,7 +362,7 @@ POST /services/collector              (= /event)
 GET  /services/collector/health       (also /health/1.0)
 ```
 
-Authenticate the Splunk way: `Authorization: Splunk <token>` (agent token or API key with `write:logs`). Responses use Splunk's `{ "text": "...", "code": n }` envelope.
+Authenticate the Splunk way: `Authorization: Splunk <token>` (Bearer also accepted). The token is an ExSIEM **API key with `write:logs`** (recommended) or a legacy log-source token — endpoint-agent `exs_…` keys are not accepted. Responses use Splunk's `{ "text": "...", "code": n }` envelope.
 
 ### Cloud & Connector Collectors
 
@@ -1365,7 +1372,7 @@ The enrolled hostname is authoritative — a differing hostname in `register`/`i
 ```
 GET    /api/agents                       — list (?search=&conn=online|offline&staleAfterSecs=&limit=&offset=; X-Total-Count; keys masked)
 GET    /api/agents/summary               — fleet stat cards + version histogram
-POST   /api/agents                       — create an agent record (content_developer+; 409 on duplicate name)
+POST   /api/agents                       — create an agent record (content_developer+; 409 on duplicate name; the response includes the plaintext apiKey ("exs_<64 hex>") ONCE — only its hash is stored)
 GET    /api/agents/:id                   — one agent (masked)
 PATCH  /api/agents/:id/config            — push config (content_developer+; strict schema: FIM paths/interval, log sources, syslog, OTLP, process monitor…)
 POST   /api/agents/:id/revoke            — revoke the agent token (content_developer+)

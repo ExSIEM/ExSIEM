@@ -280,8 +280,6 @@ tags:
   -
     name: roles
   -
-    name: rules
-  -
     name: saved-searches
   -
     name: scheduled-reports
@@ -20714,35 +20712,6 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
-  /api/rules:
-    post:
-      tags:
-        - rules
-      summary: Create rule
-      operationId: post_api_rules
-      responses:
-        200:
-          description: Success
-        400:
-          description: Bad request
-        401:
-          description: Authentication required
-        403:
-          description: Forbidden (insufficient role / tenant)
-        404:
-          description: Not found
-        500:
-          description: Server error
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-      security:
-        -
-          cookieAuth: []
-        -
-          apiKeyAuth: []
   /api/saved-searches:
     get:
       tags:
@@ -25692,12 +25661,654 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/soc/backups/secure/{id}:
+    delete:
+      tags:
+        - soc
+      summary: Delete secure by id
+      operationId: delete_api_soc_backups_secure_id
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc/backups/secure/{id}/restore:
+    post:
+      tags:
+        - soc
+      summary: Restore restore
+      operationId: post_api_soc_backups_secure_id_restore
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc/backups/secure/create:
+    post:
+      tags:
+        - soc
+      summary: Create create
+      operationId: post_api_soc_backups_secure_create
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc/backups/secure/history:
+    get:
+      tags:
+        - soc
+      summary: Get history history
+      operationId: get_api_soc_backups_secure_history
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc/backups/secure/verify:
+    post:
+      tags:
+        - soc
+      summary: Verify verify
+      operationId: post_api_soc_backups_secure_verify
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc/enrich/{type}/{value}:
+    get:
+      tags:
+        - soc
+      summary: "Get :type by value"
+      operationId: get_api_soc_enrich_type_value
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: type
+          in: path
+          required: true
+          schema:
+            type: string
+          description: type identifier
+        -
+          name: value
+          in: path
+          required: true
+          schema:
+            type: string
+          description: value identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc/entities/{type}/{value}/dossier:
+    get:
+      tags:
+        - soc
+      summary: Get dossier dossier
+      operationId: get_api_soc_entities_type_value_dossier
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: type
+          in: path
+          required: true
+          schema:
+            type: string
+          description: type identifier
+        -
+          name: value
+          in: path
+          required: true
+          schema:
+            type: string
+          description: value identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc/iocs/bulk/import:
+    post:
+      tags:
+        - soc
+      summary: Import import
+      operationId: post_api_soc_iocs_bulk_import
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc/iocs/export:
+    get:
+      tags:
+        - soc
+      summary: Get export export
+      operationId: get_api_soc_iocs_export
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc/iocs/quick-import:
+    post:
+      tags:
+        - soc
+      summary: Quick import quick import
+      operationId: post_api_soc_iocs_quick_import
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc/log-sources/health:
+    get:
+      tags:
+        - soc
+      summary: Get health health
+      operationId: get_api_soc_log_sources_health
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc/logs/ingest/batch:
+    post:
+      tags:
+        - soc
+      summary: Batch batch
+      operationId: post_api_soc_logs_ingest_batch
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc/offenses/{id}/export:
+    get:
+      tags:
+        - soc
+      summary: Get export export
+      operationId: get_api_soc_offenses_id_export
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc/offenses/bulk/update:
+    post:
+      tags:
+        - soc
+      summary: Update update
+      operationId: post_api_soc_offenses_bulk_update
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/soc/overview:
     get:
       tags:
         - soc
       summary: List overviews
       operationId: get_api_soc_overview
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc/response/block-ip:
+    post:
+      tags:
+        - soc
+      summary: Block ip block ip
+      operationId: post_api_soc_response_block_ip
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc/response/isolate-host:
+    post:
+      tags:
+        - soc
+      summary: Isolate host isolate host
+      operationId: post_api_soc_response_isolate_host
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc/response/unblock-ip:
+    post:
+      tags:
+        - soc
+      summary: Unblock ip unblock ip
+      operationId: post_api_soc_response_unblock_ip
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc/response/unwatch-user:
+    post:
+      tags:
+        - soc
+      summary: Unwatch user unwatch user
+      operationId: post_api_soc_response_unwatch_user
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc/response/watch-user:
+    post:
+      tags:
+        - soc
+      summary: Watch user watch user
+      operationId: post_api_soc_response_watch_user
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc/stats/engines:
+    get:
+      tags:
+        - soc
+      summary: Get engine engine
+      operationId: get_api_soc_stats_engines
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc/stats/ingestion:
+    get:
+      tags:
+        - soc
+      summary: Get ingestion ingestion
+      operationId: get_api_soc_stats_ingestion
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soc/stats/pipeline:
+    get:
+      tags:
+        - soc
+      summary: Get pipeline pipeline
+      operationId: get_api_soc_stats_pipeline
       responses:
         200:
           description: Success
@@ -29795,12 +30406,376 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/v1/backups/secure/{id}:
+    delete:
+      tags:
+        - v1
+      summary: Delete secure by id
+      operationId: delete_api_v1_backups_secure_id
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/v1/backups/secure/{id}/restore:
+    post:
+      tags:
+        - v1
+      summary: Restore restore
+      operationId: post_api_v1_backups_secure_id_restore
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/v1/backups/secure/create:
+    post:
+      tags:
+        - v1
+      summary: Create create
+      operationId: post_api_v1_backups_secure_create
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/v1/backups/secure/history:
+    get:
+      tags:
+        - v1
+      summary: Get history history
+      operationId: get_api_v1_backups_secure_history
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/v1/backups/secure/verify:
+    post:
+      tags:
+        - v1
+      summary: Verify verify
+      operationId: post_api_v1_backups_secure_verify
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/v1/enrich/{type}/{value}:
+    get:
+      tags:
+        - v1
+      summary: "Get :type by value"
+      operationId: get_api_v1_enrich_type_value
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: type
+          in: path
+          required: true
+          schema:
+            type: string
+          description: type identifier
+        -
+          name: value
+          in: path
+          required: true
+          schema:
+            type: string
+          description: value identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/v1/entities/{type}/{value}/dossier:
+    get:
+      tags:
+        - v1
+      summary: Get dossier dossier
+      operationId: get_api_v1_entities_type_value_dossier
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: type
+          in: path
+          required: true
+          schema:
+            type: string
+          description: type identifier
+        -
+          name: value
+          in: path
+          required: true
+          schema:
+            type: string
+          description: value identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/v1/iocs/bulk/import:
+    post:
+      tags:
+        - v1
+      summary: Import import
+      operationId: post_api_v1_iocs_bulk_import
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/v1/iocs/export:
+    get:
+      tags:
+        - v1
+      summary: Get export export
+      operationId: get_api_v1_iocs_export
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/v1/iocs/quick-import:
+    post:
+      tags:
+        - v1
+      summary: Quick import quick import
+      operationId: post_api_v1_iocs_quick_import
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/v1/log-sources/health:
+    get:
+      tags:
+        - v1
+      summary: Get health health
+      operationId: get_api_v1_log_sources_health
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/v1/logs:
     post:
       tags:
         - v1
       summary: Create log
       operationId: post_api_v1_logs
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/v1/logs/ingest/batch:
+    post:
+      tags:
+        - v1
+      summary: Batch batch
+      operationId: post_api_v1_logs_ingest_batch
       responses:
         200:
           description: Success
@@ -29848,6 +30823,284 @@ paths:
           application/json:
             schema:
               type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/v1/offenses/{id}/export:
+    get:
+      tags:
+        - v1
+      summary: Get export export
+      operationId: get_api_v1_offenses_id_export
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/v1/offenses/bulk/update:
+    post:
+      tags:
+        - v1
+      summary: Update update
+      operationId: post_api_v1_offenses_bulk_update
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/v1/response/block-ip:
+    post:
+      tags:
+        - v1
+      summary: Block ip block ip
+      operationId: post_api_v1_response_block_ip
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/v1/response/isolate-host:
+    post:
+      tags:
+        - v1
+      summary: Isolate host isolate host
+      operationId: post_api_v1_response_isolate_host
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/v1/response/unblock-ip:
+    post:
+      tags:
+        - v1
+      summary: Unblock ip unblock ip
+      operationId: post_api_v1_response_unblock_ip
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/v1/response/unwatch-user:
+    post:
+      tags:
+        - v1
+      summary: Unwatch user unwatch user
+      operationId: post_api_v1_response_unwatch_user
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/v1/response/watch-user:
+    post:
+      tags:
+        - v1
+      summary: Watch user watch user
+      operationId: post_api_v1_response_watch_user
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/v1/stats/engines:
+    get:
+      tags:
+        - v1
+      summary: Get engine engine
+      operationId: get_api_v1_stats_engines
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/v1/stats/ingestion:
+    get:
+      tags:
+        - v1
+      summary: Get ingestion ingestion
+      operationId: get_api_v1_stats_ingestion
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/v1/stats/pipeline:
+    get:
+      tags:
+        - v1
+      summary: Get pipeline pipeline
+      operationId: get_api_v1_stats_pipeline
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
       security:
         -
           cookieAuth: []

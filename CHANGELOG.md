@@ -3,6 +3,191 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.871.0] - 2026-08-08
+
+An audit of the health recorder, run against real services rather than against
+the snapshots it was written with.
+
+### Fixed
+
+- **The Redis probe read one of Redis's own statistics as an error reply**
+  (`tools/service-health-recorder.mjs`).
+
+  The probe classified replies by substring:
+
+  ```js
+  if (raw.includes("NOAUTH")) → "authentication required"
+  ```
+
+  Redis's own `INFO` payload contains `errorstat_NOAUTH:count=N` as soon as the
+  server has rejected a single unauthenticated connection — which on any real
+  deployment is immediately, and then permanently. So a probe that
+  authenticated **successfully** and received a complete `INFO` response was
+  classified as unauthenticated, and every metric was discarded: memory,
+  evictions, rejected connections. Those are the three signals the probe exists
+  to surface.
+
+  It only reproduces against a server with history. A fresh Redis has no
+  errorstats, so the synthetic tests passed and the first live run against a
+  clean server passed too. It now matches `-NOAUTH` — the RESP error form, with
+  its leading dash — which cannot collide with a statistic name.
+
+- **AUTH was never sent.** On the most common production configuration —
+  `REDIS_URL` carrying credentials — the probe held the correct password and
+  still reported "authentication required, metrics unavailable".
+
+  It now authenticates when the URL has credentials, encoded as a
+  **length-prefixed RESP array rather than an inline command**: inline commands
+  split on whitespace, so a password containing a space would have
+  authenticated against the wrong string. Redis 6+ ACL usernames are supported.
+  Credentials that are *rejected* are now reported distinctly from credentials
+  that are *absent*, because they call for different operator action, and the
+  password never enters the probe's output.
+
+  Verified live against Redis 7.0.15 in four configurations — no password,
+  correct password, wrong password, and a server carrying both
+  `errorstat_NOAUTH` and `errorstat_WRONGPASS` — and confirmed to surface **266
+  evictions** on a `maxmemory`-bound server.
+
+- **An assertion shipped in 2.860.0 was wrong, and the correction matters more
+  than the original** (`tests/logger-multiprocess-rotation.test.ts`).
+
+  Its unfixed-behaviour section asserted only the size overshoot, on the stated
+  grounds that the overshoot was deterministic while the data loss was a race.
+  Three runs supported that. A later run under different load did not:
+
+  ```
+  biggest file 0.01MB (cap 1MB), 99.8% of writes not on disk
+  ```
+
+  Both symptoms are the same race seen from different sides. When the renames
+  interleave one way you get a file many times the cap; when they interleave the
+  other way the rotated generations clobber each other and nothing large
+  survives. Asserting either one alone is flaky — and it failed in the session
+  that shipped it.
+
+  What is invariant is that sharing a filename cannot be both **bounded and
+  lossless**, the exact negation of what section 1 proves the fix delivers. That
+  is now the assertion, with the context line reporting which side the race fell
+  on. Stable across five consecutive runs, two of which would have failed the
+  old assertion.
+
+### Added
+
+- `tests/redis-probe-protocol.test.ts` (28). A fake Redis over a real TCP socket
+  drives the actual probe end to end — socket handling, completion condition and
+  parsing — so it runs in CI with no live server. The fixture is a **real
+  204-line `INFO` payload captured from Redis 7.0.15** after it had recorded
+  both error kinds, so the collision is pinned by bytes the server actually
+  produced rather than by a string written here to match the assertion.
+
+  Covers: the errorstat collision, a genuine `-NOAUTH` reply, rejected vs absent
+  credentials, that AUTH is sent and RESP-encoded, a password containing a
+  space, ACL username form, that AUTH is *not* sent when no password is
+  configured, and that a server which accepts a connection and never replies
+  does not hang the probe.
+
+  **10 of the 28 fail on revert** of the errorstat fix; 6 fail on revert of AUTH.
+
+### Notes
+
+The pattern across the last three releases is the same: every defect came from
+validating against something built to match the code — hand-made stub tables, a
+synthetic snapshot, a fresh server with no history. None of them were found by
+reasoning about the code, and all of them were found within minutes of pointing
+it at the real thing.
+
+Gate **2596/0**; smoke **13,630/0**; `test:health` **3,796**; tsc clean.
+
+## [2.870.0] - 2026-08-08
+
+The flush built a live-log entry for every event and threw it away.
+
+### Fixed
+
+- **A comment that was true of the emit and false of the work** (`server/batchLogWriter.ts`, `server/liveLogBus.ts`).
+
+  The flush's live-log loop was labelled *"non-blocking, only if subscribers exist"*. `publishLog` does discard an entry no one is subscribed to — but the caller had already **allocated the object literal and called `Date.toISOString()`** to fill it. Per log. Per batch. Forever.
+
+  The steady state of a SIEM is that nobody is watching the live tail. At 500k EPS that is 500,000 wasted date-formats per second plus the garbage they generate, on the hottest path in the product — and the comment above it said it wasn't happening. That is exactly how the waste survived review.
+
+  Two gates now sit in front of the build, both cheap: one map-size check per **flush**, so a batch with no watchers skips the loop entirely, and the exact per-tenant predicate `publishLog` itself applies before each entry is constructed. Neither can drop a publish that would previously have happened — `hasLiveLogSubscribers` **is** `publishLog`'s own `emitter && listenerCount("log") > 0` condition, and the global gate is an over-approximation (it can be briefly true with zero listeners, costing a wasted build, never a dropped publish).
+
+### Added
+
+- `tests/live-log-publish-gating.test.ts` (15). It **counts entries actually built**, because a structural assertion that "a gate exists" would pass on a gate that gates nothing: with nobody watching, **0 of 5000** are built; with one of two tenants watched, **2500 of 5000** — the unwatched half now costs nothing. It also pins that the per-tenant gate and `publishLog` apply the identical predicate, which is the one way this could be wrong. All 15 fail on revert.
+
+### On the tests, a fourth time
+
+Two more self-inflicted problems worth recording rather than quietly fixing:
+
+- An assertion checked that the phrase *"only if subscribers exist"* was **absent**. The replacement comment quotes that phrase in order to explain what was wrong with it, so the check failed on the very edit that fixes the problem. It now asserts the correction is present instead — the same trap that previously bit the `tokenbf` and `EXPLAIN` assertions in this codebase.
+- The negative control initially crashed on the missing gate functions. Guarding them with optional calls would have been worse than the crash: with the gates absent, `built` stays 0 and the measurement would have **passed vacuously**, for entirely the wrong reason. The loop now falls back to unfixed behaviour (build everything) when the gates are missing, so a revert fails loudly and truthfully — 15 of 15.
+
+### Still not measured
+
+The CPU saving is reasoned from what the loop demonstrably does, not benchmarked: no load generator ran here. What *is* measured is the count of entries built, which is the thing the fix changes.
+
+## [2.869.0] - 2026-08-08
+
+### Fixed — every FortiGate record was stamped with ingest time
+
+`parseFortiGateJson` read `obj.timestamp`. **FortiOS JSON syslog has no such
+key.** It emits:
+
+- `eventtime` — epoch, **nanoseconds** on FortiOS 6.2+ and **seconds** on older builds;
+- and separately `date`, `time`, `tz`.
+
+So every record from one of the most widely deployed firewalls in existence was
+stamped with ingest time — moved into a different correlation window, a
+different threshold bucket and a different retention age, on a row that looks
+perfectly well-formed and reports no error.
+
+Confirmed against three real FortiOS shapes, all of which produced ingest time
+before and the record's own time after:
+
+| shape | before | after |
+| --- | --- | --- |
+| UTM/IPS alert, nanosecond `eventtime` | ingest time | `2024-05-02T14:22:11.443Z` |
+| traffic log, seconds `eventtime` | ingest time | `2024-05-02T14:22:11.000Z` |
+| `date` + `time` + `tz` only | ingest time | `2024-05-02T14:22:11.000Z` |
+
+The epoch unit is chosen **by magnitude** rather than assumed, so both FortiOS
+generations parse correctly, and the date/time fallback honours the `tz` offset
+instead of assuming UTC.
+
+### Added — 15 more realistic vendor records
+
+All validated before landing: route to the intended parser, non-empty message,
+legal level, valid timestamp. 15 accepted, 0 rejected.
+
+Realistic coverage rises **1,168 → 1,183** of 3,840. Corpus 2,896 → 2,911 lines.
+Floor raised.
+
+### Both coverage fan-outs have finished
+
+| | count |
+| --- | ---: |
+| slices completed | 26 |
+| defects claimed by the covering agents | 363 |
+| adjudicated by an agent asked to **refute** the claim | 58 |
+| survived refutation | 36 |
+
+That is roughly a **38% false-positive rate on raw agent claims** — and it is the
+reason nothing ships from this programme without a reproduction against the
+vendor's own documented payload. The dominant false positive remains a synthetic
+record missing a field the parser legitimately requires; parsers for Ivanti
+Neurons, Sophos Central and Trellix ENS were each accused that way and were
+correct.
+
+Ten confirmed defects remain queued for the next batches, including:
+
+- **Graylog GELF** — shadowed by a hoisted `version === "1.1"` gate ~1,900 lines earlier, so an A/B pair differing only in `version` routes to two different parsers;
+- **SentinelOne DeepViz** — routes correctly but reads field names SentinelOne never emits, so source IP, destination IP, user and hostname all come out empty;
+- **Cisco Meraki** — the documented webhook IDS alert is claimed by `parseLaceworkJson`;
+- **Armis** — the verbatim vendor alert is claimed by `siemplify-json`;
+- plus Azure AKS audit, Azure Blob, Defender for Cloud, GitHub Advanced Security, ThousandEyes and Tines.
+
 ## [2.868.0] - 2026-08-08
 
 Seven composites were declared at up to three sites and built one column short. The same name-only matching as 2.861.0, losing key columns instead of a predicate — and this half costs reads.
