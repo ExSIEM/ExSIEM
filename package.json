@@ -30,7 +30,7 @@
     "health:report": "node --env-file-if-exists=.env tools/service-health-recorder.mjs --report",
     "issue:report": "node --env-file-if-exists=.env tools/exsiem-issue-report.mjs",
     "logs:collect": "node --env-file-if-exists=.env tools/collect-logs.mjs",
-    "test:health": "tsx tests/service-health-recorder.test.ts && tsx tests/exsiem-issue-report.test.ts",
+    "test:health": "tsx tests/service-health-recorder.test.ts && tsx tests/exsiem-issue-report.test.ts && tsx tests/support-bundle.test.ts",
     "verify:pg-indexes": "node --env-file-if-exists=.env tools/pg-index-audit.mjs --ignore-known",
     "verify:clickhouse": "node --env-file-if-exists=.env --import tsx tools/verify-clickhouse.ts",
     "verify:audit": "node --env-file-if-exists=.env --import tsx tests/audit-tamper-evidence.test.ts",

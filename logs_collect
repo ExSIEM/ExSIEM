@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# logs_collect — collect every ExSIEM-relevant log into one uploadable archive.
+#
+#     ./logs_collect
+#     → /var/log/exsiem/exsiem-logs-2026-08-07T23-55-02Z.tar.gz  (2.1MB)
+#
+# Upload that file. It opens with a generated issue report summarising what is
+# wrong, then the actual logs from every service: ExSIEM, PostgreSQL, Redis,
+# ClickHouse and the system. Secrets are redacted by name and by shape, so the
+# archive is safe to send.
+#
+#   ./logs_collect --note="alerts stopped after the upgrade"
+#   ./logs_collect --hours=2                  # narrow the window (default 24)
+#   ./logs_collect --max-file-mb=100          # keep more of each file
+#   ./logs_collect --out=/tmp/bundle.tar.gz   # somewhere specific
+#   ./logs_collect --raw                      # NO redaction, local use only
+#
+# See docs/DIAGNOSTICS.md. Equivalent to `npm run logs:collect --`, but runnable
+# without npm — which matters, because the times you need this are the times the
+# rest of the installation is not working.
+#
+#Stump Industries, LLC
+set -euo pipefail
+
+# Resolve our own directory, following symlinks, so this works when it has been
+# linked into /usr/local/bin and run from anywhere.
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+APP_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+
+COLLECTOR="$APP_DIR/tools/collect-logs.mjs"
+if [ ! -f "$COLLECTOR" ]; then
+  echo "logs_collect: cannot find $COLLECTOR" >&2
+  echo "  This script must stay in the ExSIEM directory (or be symlinked to it)." >&2
+  exit 2
+fi
+
+# Find a node. A service that has fallen over may have taken its PATH shims with
+# it, so check the usual install locations rather than trusting PATH alone.
+NODE_BIN="${NODE:-}"
+if [ -z "$NODE_BIN" ]; then
+  for candidate in node /usr/local/bin/node /usr/bin/node /opt/node/bin/node; do
+    if command -v "$candidate" >/dev/null 2>&1; then NODE_BIN="$(command -v "$candidate")"; break; fi
+  done
+fi
+if [ -z "$NODE_BIN" ]; then
+  echo "logs_collect: node not found on PATH." >&2
+  echo "  Set NODE=/path/to/node and re-run." >&2
+  exit 2
+fi
+
+# Load .env if present so DATABASE_URL and friends are available for the live
+# probes — without it the report can still be produced, just with less in it.
+ENV_ARG=()
+if [ -f "$APP_DIR/.env" ]; then
+  ENV_ARG=(--env-file-if-exists="$APP_DIR/.env")
+fi
+
+cd "$APP_DIR"
+exec "$NODE_BIN" "${ENV_ARG[@]}" "$COLLECTOR" "$@"

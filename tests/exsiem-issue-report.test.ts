@@ -167,6 +167,34 @@ console.log("\n═══ issue report · redaction ═══\n");
   }
 }
 
+// ── 4d. The process table ────────────────────────────────────────────────────
+// A REAL leak, found by generating an actual bundle with planted secrets and
+// grepping every byte of it. `ps auxww` captures full command lines, so a
+// process started as `LDAP_BIND_PASSWORD=hunter2 node dist/index.js` puts the
+// password in the process table and from there into the bundle. No shape rule
+// can catch it — `hunter2` does not look like anything. The fix applies layer
+// 1's knowledge (which NAMES are secret) to free text.
+{
+  const cases: [string, string, string][] = [
+    ["inline env in ps output", "root 123 /bin/bash -c LDAP_BIND_PASSWORD=hunter2 node dist/index.js", "hunter2"],
+    ["FIELD_ENCRYPTION_KEY in ps", "root 99 FIELD_ENCRYPTION_KEY=abc123plain node x.js", "abc123plain"],
+    ["SESSION_SECRET in ps", "SESSION_SECRET=notrandom1 node dist/index.js", "notrandom1"],
+    ["PGPASSWORD", "PGPASSWORD=mypgpass psql -h localhost", "mypgpass"],
+    ["a .env line echoed into a log", "ANTHROPIC_API_KEY=sk-ant-plain123", "sk-ant-plain123"],
+    ["--password= argument", "psql --password=hunter2 -h db", "hunter2"],
+    ["--token argument", "curl --token abc123def -X POST", "abc123def"],
+    ["--client-secret argument", "oidc --client-secret sh4red -u x", "sh4red"],
+  ];
+  for (const [label, input, marker] of cases) {
+    noLeak(`4d ${label} is redacted`, redact(input), marker);
+  }
+  // The name must survive even though the value does not — knowing that
+  // LDAP_BIND_PASSWORD was passed on the command line is itself diagnostic.
+  check("4d9 the variable name survives so the reader knows it was set",
+    redact("LDAP_BIND_PASSWORD=hunter2 node x").includes("LDAP_BIND_PASSWORD"),
+    redact("LDAP_BIND_PASSWORD=hunter2 node x"));
+}
+
 // ── 5. What must NOT be redacted ─────────────────────────────────────────────
 // Over-redaction destroys the report's usefulness just as surely as
 // under-redaction destroys its safety. Both directions get asserted.
@@ -182,6 +210,14 @@ console.log("\n═══ issue report · redaction ═══\n");
     ["an error message", "FATAL: sorry, too many connections already"],
     ["a SQL statement", "SELECT * FROM security_events WHERE tenant_id = $1"],
     ["a stack frame", "at BatchLogWriter.flush (/app/server/batchLogWriter.ts:214:19)"],
+    // The NAME=value rule must not swallow ordinary operational config — those
+    // assignments are among the most useful lines in a process listing.
+    ["operational env in a command line", "NODE_ENV=production node dist/index.js"],
+    ["a port", "PORT=5000"],
+    ["worker count", "CLUSTER_WORKERS=8"],
+    ["the deployment mode", "EXSIEM_MODE=ingest"],
+    ["a pool size", "DB_MAX_CONNECTIONS=40"],
+    ["a query predicate", "WHERE tenant_id=abc AND severity=high"],
   ];
   for (const [label, input] of keep) {
     eq(`5a ${label} is left alone`, redact(input), input);
