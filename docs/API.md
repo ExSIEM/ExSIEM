@@ -1,152 +1,332 @@
 # ExSIEM API Reference
 
-All API endpoints are prefixed with the base URL of your ExSIEM instance (e.g., `https://your-exsiem.com`).
+The curated reference for the ExSIEM REST API: platform conventions, authentication, and the endpoints you will use day-to-day, with request/response examples taken from the implementation.
+
+Three API documents ship with ExSIEM — use the right one for the job:
+
+| Document | Use it for |
+|---|---|
+| **API.md** (this file) | Conventions, auth, and worked examples for every major API domain |
+| [API_DOCUMENTATION.md](API_DOCUMENTATION.md) | Auto-generated exhaustive index of **every** endpoint the server serves (928 at v2.863.0), grouped by path prefix |
+| [openapi-spec.yaml](openapi-spec.yaml) | Machine-readable OpenAPI 3.0 spec (import into Postman, Insomnia, code generators) |
+
+The generated pair is produced by `scripts/generate-openapi.ts` from the live route table (`GET /api/meta/routes`, admin), so it cannot drift from the server. If an endpoint is absent here, check there.
+
+All endpoints are prefixed with the base URL of your ExSIEM instance (e.g. `https://your-exsiem.example.com`). All request and response bodies are JSON unless noted (file uploads use `multipart/form-data`; some ingest endpoints accept NDJSON or plain text).
+
+---
+
+## Table of Contents
+
+**Getting started**
+[Conventions](#conventions) (auth methods, roles, tenancy, errors, rate limits) · [Authentication](#authentication) · [API Keys](#api-keys)
+
+**Ingest & search**
+[Log Ingestion](#log-ingestion) · [Search & ExQL](#search--exql) · [The /api/siem/* Namespace](#the-apisiem-namespace) (log sources, logs, alerts, correlation rules, compliance, integrations, SLA) · [Security Logs](#security-logs)
+
+**Triage & response**
+[Dashboard](#dashboard) · [Offenses](#offenses) · [Cases](#cases) · [SOAR & Active Response](#soar--active-response) · [Autonomous Investigation](#autonomous-investigation) · [SOC Analyst Metrics](#soc-analyst-metrics)
+
+**Detection engineering**
+[Detection Rules & Content](#detection-rules--content) (detection rules, Sigma feeds, threat-scan rules, gate rules, pipeline rules, custom parsers, validation)
+
+**Intelligence & analytics**
+[AI Models](#ai-models) · [Threat Intelligence](#threat-intelligence) · [UEBA](#ueba-user-and-entity-behavior-analytics) · [Entity Profiling](#entity-profiling) · [Threat Hunting](#threat-hunting) · [Deception](#deception-honeypots--honey-tokens) · [Zero Trust](#zero-trust) · [Supply Chain](#supply-chain) · [Purple Team & MITRE Coverage](#purple-team--mitre-coverage) · [Breach Exposure](#breach-exposure) · [Attack Chains & Paths](#attack-chains--attack-paths)
+
+**Fleet & endpoints**
+[Endpoint Agents & Fleet](#endpoint-agents--fleet) (agent auth, machine & operator endpoints, installers, groups, EDR collectors)
+
+**Reporting & governance**
+[Reports](#reports) · [Security & Access Control](#security--access-control) · [Webhooks & Notifications](#webhooks--notifications) · [Reference Sets & Network Inventory](#reference-sets--network-inventory)
+
+**Platform administration**
+[Data Export](#data-export) · [Storage, Retention & Backups](#storage-retention--backups) · [Cluster / HA](#cluster--ha) · [Multi-Tenant Management](#multi-tenant-management) · [Users, Roles & LDAP](#user-management-roles--ldap) · [GeoIP & Reputation](#geoip-enrichment--reputation) · [Executive Risk & ROI](#executive-risk--roi) · [License, Community & Support](#license-community--support) · [System & Observability](#system--observability) · [Mobile & Push](#mobile-api--push) · [WebSocket API](#websocket-api)
+
+---
+
+## Conventions
+
+### Authentication methods
+
+| Method | Credential | Best for |
+|---|---|---|
+| **Session cookie** | `connect.sid` cookie set by `POST /api/auth/login` (httpOnly, SameSite=Lax, rolling TTL) | Browser UI, interactive scripts |
+| **API key** | `X-API-Key: exsiem_<64 hex>` header | Integrations, automation, CI |
+| **Agent token** | `Authorization: Bearer <agent-token>` | Log shippers and endpoint agents (ingest paths only) |
+
+API keys are 256-bit secrets in the form `exsiem_<64 hex chars>`, shown once at creation, stored server-side as a SHA-256 hash, and governed by scopes, per-key IP allowlists, per-minute rate limits, and expiry (see [API Keys](#api-keys)).
+
+### Roles (RBAC)
+
+Every session/key acts as a user with one of five roles, lowest → highest privilege:
+
+| Role | Can |
+|---|---|
+| `viewer` | Read-only; cannot mutate anything |
+| `analyst` | Read + investigate + triage (acknowledge/resolve alerts, work cases) |
+| `content_developer` | Analyst + create/edit correlation rules, playbooks, MITRE mappings, IOC feeds |
+| `admin` | Content developer + user management, system config, storage, billing |
+| `superadmin` | Admin + cross-tenant operations |
+
+`superadmin` bypasses all role checks. Role-gated endpoints reply `403` with `{"message": "Access denied. Required role: … Your role: …"}`. Endpoints marked **Admin** below require `admin` or `superadmin`.
+
+### Tenant isolation
+
+Every query, API response, and WebSocket message is scoped to the caller's tenant. `superadmin` may pass `?tenantId=<uuid>` on many list endpoints to scope to a specific tenant; all other roles are pinned to their own tenant and cross-tenant access attempts are rejected by the `enforceTenantIsolation` middleware.
+
+### Error responses
+
+Errors use JSON with a human-readable `message` (most endpoints) or `error` key (a minority, mostly ingest/auth guards); check both when handling errors generically:
+
+```json
+{ "message": "Offense not found" }
+{ "error": "insufficient_scope", "message": "This API key does not hold a write scope that covers this resource." }
+```
+
+| HTTP status | Meaning |
+|---|---|
+| `400` | Bad request — invalid or failed-validation input |
+| `401` | Not authenticated — no/invalid session, key, or token |
+| `403` | Forbidden — insufficient role, missing key scope, IP not allowed, or cross-tenant access |
+| `404` | Resource not found (or not in your tenant) |
+| `409` | Conflict — duplicate resource |
+| `413` | Payload too large |
+| `429` | Rate limited |
+| `500` | Internal server error |
+
+### Rate limits
+
+| Endpoint group | Limit | Key |
+|---|---|---|
+| Auth (`/api/auth/login`, `register`, `mfa-login-verify`, `change-password`) | **5 / 15 min** | per IP |
+| General API (`/api/*`) | **500 / 15 min** | per IP + user |
+| AI search | **10 / 5 min** | per IP/user |
+| File uploads | **20 / hour** | per IP/user |
+| API-key requests | per-key `rateLimitPerMin` (configurable per key) | per key |
+
+Responses carry the standard draft rate-limit headers `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset` (not the legacy `X-RateLimit-*` names). Requests from a genuinely local client (loopback peer with no `X-Forwarded-For`) are exempt, as is the passive `GET /api/auth/user` auth check.
+
+### Pagination & filtering
+
+List endpoints accept `limit` (and where noted `offset`/`page`) query parameters; defaults vary per endpoint and are listed with each. Time-range filters take ISO-8601 timestamps (`from`/`to` or `startTime`/`endTime` per endpoint).
 
 ---
 
 ## Authentication
 
-ExSIEM uses **session-based authentication**. All endpoints (unless noted) require an active session established by logging in.
+ExSIEM supports native email/password login (with optional TOTP MFA), SAML 2.0, and OIDC SSO. Interactive callers get a session cookie; machine callers use [API keys](#api-keys) or agent tokens.
 
-### Native Login
-
-```
-POST /api/auth/login
-```
-
-**Request:**
-```json
-{
-  "email": "admin@example.com",
-  "password": "YourPassword123!"
-}
-```
-
-**Response (no MFA):** `200 OK`
-```json
-{
-  "user": { "id": "...", "email": "admin@example.com", "role": "admin", "tenantId": "..." },
-  "requiresMfa": false
-}
-```
-
-**Response (MFA enabled):** `200 OK`
-```json
-{ "requiresMfa": true, "mfaToken": "temp-token" }
-```
-
----
+### Bootstrap & login
 
 ```
-POST /api/auth/mfa-login-verify
+GET /api/auth/setup-status        (alias: GET /api/setup/status)
 ```
-
-Submit the 6-digit TOTP code after login when MFA is enabled.
-
-**Request:**
-```json
-{ "code": "123456", "mfaToken": "temp-token" }
-```
-
-**Response:** `200 OK` — same as login response without MFA.
-
----
+Public. Returns `{ "needsSetup": true }` when no users exist yet.
 
 ```
 POST /api/auth/register
 ```
+Public, rate-limited. Creates the **first admin account only** (returns `403` once any user exists).
 
-Create the first admin account (only works when no users exist).
+**Request:** `{ "email": "...", "password": "...", "firstName": "...", "lastName": "..." }`
+
+```
+POST /api/auth/login
+```
+Public, rate-limited (5/15 min/IP). Sets the `connect.sid` session cookie on success.
+
+**Request:** `{ "email": "admin@example.com", "password": "..." }`
+
+**Response (no MFA):** `{ "user": { "id", "email", "role", "tenantId" }, "requiresMfa": false }`
+**Response (MFA enabled):** `{ "requiresMfa": true, "mfaToken": "<temp token>" }` — finish with `mfa-login-verify`.
+
+Repeated failures lock the account; locked accounts return `403` until unlocked (see `POST /api/security/lockouts/:userId/unlock`).
+
+```
+POST /api/auth/mfa-login-verify
+```
+Public, rate-limited. Completes an MFA login. **Request:** `{ "code": "123456", "mfaToken": "<from login>" }` (backup codes accepted in place of TOTP codes).
+
+```
+GET /api/auth/user                 (alias: GET /api/auth/me)
+```
+Returns the current authenticated user, or `401`. Exempt from rate limiting.
+
+```
+POST /api/auth/logout              (also: GET /api/logout)
+```
+Destroys the session.
+
+```
+POST /api/auth/change-password
+```
+Authenticated + rate-limited. **Request:** `{ "currentPassword": "...", "newPassword": "..." }`. Honors account lockout.
+
+```
+POST /api/auth/accept-eula         (alias: POST /api/auth/eula/accept)
+```
+Records EULA acceptance for the current user.
+
+### MFA (TOTP)
+
+Setup flow: `mfa-generate` → scan QR → `mfa-enable` with a valid code.
+
+```
+POST /api/auth/mfa-generate        (aliases: /api/auth/mfa/generate, /api/auth/mfa/setup, /api/auth/mfa/totp/setup)
+```
+Generates a TOTP secret + `otpauth://` provisioning URL for the current user. Refuses (`400`) if MFA is already enabled — disable first (prevents silent re-binding of the second factor from a stolen session).
+
+```
+POST /api/auth/mfa-enable          (aliases: /api/auth/mfa/enable, /api/auth/mfa/verify)
+```
+**Request:** `{ "code": "123456" }` — verifies the 6-digit code against the generated secret and turns MFA on. Returns backup codes.
+
+```
+POST /api/auth/mfa-backup-codes    (alias: /api/auth/mfa/backup-codes)
+```
+Regenerates backup codes (requires a valid current TOTP code).
+
+```
+POST /api/auth/mfa-disable         (aliases: /api/auth/mfa/disable)
+```
+Disables MFA — requires a valid current TOTP code.
+
+```
+POST /api/auth/mfa-enterprise-setup (alias: /api/auth/mfa/enterprise-setup)
+```
+Admin-driven MFA enrollment for enterprise rollouts.
+
+### SSO (SAML / OIDC)
+
+```
+GET /api/auth/sso/providers
+```
+Public (the login page needs it). Returns the safe subset of SSO config — protocol, display name, login URL — for the tenant resolved from `?tenant=<slug>` or the request hostname: `{ "providers": [...] }`, or `{ "providers": [], "degraded": true }` if discovery fails.
+
+```
+GET  /api/auth/saml                — redirect to the IdP (SP-initiated login)
+POST /api/auth/saml/callback       — IdP assertion callback (regenerates the session; redirects to /)
+GET  /api/auth/saml/metadata       — SP metadata XML (404 when SAML is not configured)
+GET  /api/auth/saml/status         — lightweight enabled/disabled probe
+GET  /api/auth/saml/config         — read SAML config (admin)
+POST /api/auth/saml/config         — set SAML config (admin)
+```
+
+OIDC login/callback endpoints are mounted when OIDC is configured (`GET /api/login`, `GET /api/callback`). See [AUTHENTICATION_GUIDE.md](AUTHENTICATION_GUIDE.md) for IdP-side setup.
+
+### Sessions
+
+```
+GET    /api/security/sessions       — list active sessions for the current user
+DELETE /api/security/sessions/:id   — revoke one session
+DELETE /api/security/sessions       — revoke all sessions except the current one
+```
+
+Revoked sessions receive a `session_revoked` WebSocket frame and are terminated server-side.
+
+---
+
+## API Keys
+
+API keys authenticate machine callers via the `X-API-Key` header. A key acts **as its owner** (same role, same tenant) further restricted by its scopes, IP allowlist, per-minute rate limit, and expiry.
+
+```
+GET /api/api-keys
+```
+List keys for the current tenant (prefix, scopes, usage — never the secret).
+
+```
+POST /api/api-keys
+```
+Create a key. The full secret (`exsiem_<64 hex>`) is returned **only once**; store it immediately.
 
 **Request:**
 ```json
 {
-  "email": "admin@example.com",
-  "password": "StrongPassword123!",
-  "firstName": "Admin",
-  "lastName": "User"
+  "name": "Fluent Bit Agent",
+  "scopes": ["write:logs"],
+  "allowedIps": ["10.0.0.0/8"],
+  "rateLimitPerMin": 600,
+  "expiresAt": "2027-01-01T00:00:00Z"
 }
 ```
 
----
+**Response:** `{ "id": "...", "name": "...", "key": "exsiem_…", "keyPrefix": "exsiem_ab12cd…" }`
 
 ```
-GET /api/auth/setup-status
+DELETE /api/api-keys/:id
 ```
+Revoke a key.
 
-Returns whether initial setup is needed (no users in database).
+### Scopes
 
-**Response:**
-```json
-{ "needsSetup": true }
-```
+Unknown scope ids are silently dropped at creation; the catalog is served at `GET /api/api-keys/scopes` (the UI permission picker reads it verbatim). A key with **no scopes** is legacy-unrestricted; a key with explicit scopes is default-deny — every request must be covered by a scope:
 
----
+| Group | Scopes |
+|---|---|
+| Logs & Search | `read:logs`, `write:logs` (ingest), `read:search` (ExQL/saved searches), `manage:search` |
+| Alerts & Cases | `read:alerts`, `write:alerts`, `read:offenses`, `write:offenses`, `read:cases`, `write:cases` |
+| Threat Intelligence | `read:ioc`, `write:ioc`, `read:threat-intel`, `manage:threat-intel` |
+| Detection & Response | `read:rules`, `manage:rules`, `read:soar`, `manage:soar`, `respond:actions` |
+| Analytics | `read:ueba`, `manage:ueba`, `read:analytics`, `manage:reports` |
+| Assets & Network | `read:assets`, `write:assets`, `read:vulnerabilities` |
+| AI | `read:ai`, `use:ai`, `manage:ai` |
+| Compliance | `read:compliance`, `manage:compliance` |
+| Administration | `read:users`, `manage:users`, `read:config`, `manage:config`, `read:audit`, `manage:tenants`, `export:data` |
+| Full access | `admin` — everything the key's owner may call |
 
-```
-GET /api/auth/user
-```
-
-Returns the currently authenticated user.
-
----
-
-```
-GET /api/logout
-```
-
-Clears the session and redirects to `/`.
+Notes:
+- Log ingestion specifically requires `write:logs` — a key scoped only to e.g. `use:ai` cannot ingest.
+- `export:data` gates full backups and per-table exports (the most concentrated exfiltration capability) — nothing else implies it; grant sparingly.
+- Scope violations return `403 {"error": "insufficient_scope", ...}`; per-key rate-limit violations return `429`.
 
 ---
 
 ## Log Ingestion
 
-### HTTP Bulk Ingestion (Fluent Bit, Filebeat, etc.)
+ExSIEM ingests logs over syslog (UDP/TCP port 5514, no API), HTTP, per-source webhook endpoints, file upload, OTLP, and the endpoint agent. See [LOG_INGESTION_GUIDE.md](LOG_INGESTION_GUIDE.md) for shipper configs.
+
+### HTTP Bulk Ingestion (Fluent Bit, Filebeat, Vector, custom scripts)
 
 ```
 POST /api/logs/ingest
 ```
 
-**Authentication:** Bearer token (from Settings → Log Sources) or `X-Api-Key` header.
+**Authentication:** `Authorization: Bearer <agent-token>` (from Settings → Log Sources) or `X-API-Key: <key>` with the `write:logs` scope. IP-restricted, read-only, or over-limit keys are rejected here exactly as everywhere else.
 
-**Content-Type:** `application/json`, `application/x-ndjson`, or `text/plain`
+**Content-Type:** `application/json` (array), `application/x-ndjson`, or `text/plain` (raw syslog lines).
 
-**JSON Array format:**
+**JSON array format:**
 ```json
 [
   {
     "message": "SSH login failed for root from 10.0.0.1",
     "level": "warn",
     "source": "ubuntu-server-01",
-    "timestamp": "2026-03-02T12:00:00Z",
+    "timestamp": "2026-08-08T12:00:00Z",
     "category": "auth"
   }
 ]
 ```
 
-**ECS (Elastic Common Schema) format** — from Filebeat:
-```json
-{
-  "@timestamp": "2026-03-02T12:00:00Z",
-  "message": "Connection from 192.168.1.1",
-  "log": { "level": "info", "logger": "firewall" },
-  "host": { "name": "fw-01", "ip": "10.0.0.1" }
-}
+ECS-shaped events (Filebeat) and bare syslog text are also accepted and normalized.
+
+**Response:** `{ "accepted": 100, "rejected": 0, "batchId": "uuid", "total": 100 }` — logs are enqueued in the batch writer and flushed to the store within 10–100 ms.
+
+### Per-Source Ingest & Webhook Endpoints
+
+Each log source created in Settings → Log Sources gets its own ingest URL authenticated by a per-source token (stored hashed, verified constant-time):
+
+```
+POST /api/siem/log-sources/:id/ingest    — general-purpose (JSON object/array, NDJSON, or text/plain)
+POST /api/siem/log-sources/:id/webhook   — webhook-shaped payloads
 ```
 
-**Plain syslog text** (`Content-Type: text/plain`):
-```
-<134>Mar  2 12:00:00 firewall01 kernel: Blocked connection from 1.2.3.4
-```
+**Auth:** `X-Api-Key`, `X-Webhook-Token`, or `Authorization: Bearer <source-token>` (the webhook route also accepts `?token=`).
 
-**Response:**
-```json
-{ "accepted": 100, "rejected": 0, "batchId": "uuid", "total": 100 }
-```
+**Limits:** max **5000 entries per batch** (`400`/`413` above that); messages truncated at 64 KB; numeric timestamps between 1e9 and 1e12 are treated as epoch seconds. Disabled sources return `503`.
 
-Logs are enqueued in the batch writer and flushed to PostgreSQL within 10–100 ms.
-
----
+**Response:** `{ "processed": 4998, "dropped": 2, "filtered": 0, "total": 5000, "batchId": "batch-..." }`
 
 ### File Upload
 
@@ -154,416 +334,307 @@ Logs are enqueued in the batch writer and flushed to PostgreSQL within 10–100 
 POST /api/files/upload
 ```
 
-**Content-Type:** `multipart/form-data`
+`multipart/form-data` with `file` (CSV, TXT, JSON, NDJSON, syslog; max 50 MB) and optional `tenantId`. Rate-limited to 20 uploads/hour. **Response:** `{ "id", "filename", "size", "status": "processing" }`.
 
-**Fields:**
-- `file` — log file (CSV, TXT, JSON, NDJSON, syslog). Max 50 MB.
-- `tenantId` — (optional) target tenant ID
+### Agent-Based Ingestion
 
-**Response:**
-```json
-{
-  "id": "uuid",
-  "filename": "auth.log",
-  "size": 12345,
-  "status": "processing"
-}
+```
+POST /api/agents/logs                — endpoint agent bulk ingest (agent token; max 10,000 entries — see Endpoint Agents)
+POST /api/fluentbit/logs/:agentId    — Fluent Bit agent configs
+POST /api/bindplane/logs/:agentId    — BindPlane agent configs
 ```
 
 ---
 
-### Agent-Based Ingestion (BindPlane / Fluent Bit agent)
+## Search & ExQL
+
+ExQL is ExSIEM's pipe-based query language (`logs | search "failed password" | stats count by sourceIp | sort -count`). The authoritative grammar is served in-app:
 
 ```
-POST /api/fluentbit/logs/:agentId
-POST /api/bindplane/logs/:agentId
-POST /api/agents/logs
+GET /api/exql/syntax
+```
+Returns the full versioned syntax reference — pipes, operators, stats functions, shortcuts, examples (cached 1 h client-side).
+
+```
+POST /api/exql/execute        (alias: POST /api/logs/exql)
+```
+Execute an ExQL query. AI-search rate limit applies (10/5 min). Any authenticated role may query.
+
+**Request:** `{ "query": "firewall action=block last 1h | count by sourceIp", "timeRange"?: "7d", "limit"?: 1–10000, "offset"? }`. If the query carries no time expression or `head` pipe, the server injects them from `timeRange`/`limit`.
+
+**Response:**
+```json
+{
+  "success": true,
+  "query": "firewall last 1h | head 100",
+  "compiledSQL": "SELECT ...",
+  "rows": [ ... ],
+  "totalCount": 1234,
+  "executionMs": 42,
+  "columns": ["timestamp", "message"],
+  "aggregation": { "groupBy": "sourceIp", "values": { } },
+  "timechart": { "buckets": [ ] },
+  "format": "table",
+  "warnings": []
+}
 ```
 
-These endpoints accept logs from registered agent configurations. Create agents in Settings → Log Sources.
+**Learned queries** (NL→ExQL pairs the AI generator has learned, analyst+):
+
+```
+GET    /api/exql/learned        — list
+DELETE /api/exql/learned/:id    — prune one
+DELETE /api/exql/learned        — wipe the tenant's store
+```
+
+### AI Log Search
+
+```
+POST /api/logs/ai-search
+```
+Natural-language search across logs (analyst+, AI rate limit; queries are audit-logged). **Request:** `{ "query": "failed SSH logins from external IPs in the last hour" (≤2000 chars), "timeRange"?, "startDate"?, "endDate"?, "logLevel"?, "category"?, "source"? }`.
+
+`POST /api/logs/search`, `POST /api/log-search`, and `POST /api/siem/logs/search` are `307` redirects to this endpoint.
+
+`POST /api/siem/ai-log-search` is a **structured token search** (no model invoked — the response says so): supports a `severity:` / `source:` / `ip:` / `category:` / `after:` / `before:` DSL inside the query string plus free-text match.
+
+### Saved Searches
+
+Saved (optionally scheduled/alerting) ExQL searches. Writes need analyst+.
+
+```
+GET    /api/saved-searches              — list
+POST   /api/saved-searches              — create
+GET    /api/saved-searches/:id          — get one
+PATCH  /api/saved-searches/:id          — update
+DELETE /api/saved-searches/:id          — delete
+POST   /api/saved-searches/:id/run      — execute now and materialize the result cache
+GET    /api/saved-searches/:id/cached   — read the last result without re-running (sub-10 ms)
+GET    /api/saved-searches/:id/history  — last 50 runs (in-memory; lost on restart)
+```
+
+**Create request:** `{ "name" (required), "query" (required, ExQL), "description"?, "schedule"?, "isEnabled"?: true, "alertOnResults"?, "alertSeverity"?: "critical|high|medium|low", "alertMinResults"?: 1, "tags"? }`.
+
+---
+
+## The `/api/siem/*` Namespace
+
+`/api/siem/*` is the production SIEM core (~105 routes): log-source lifecycle and ingest, log/alert retrieval and lifecycle, correlation rules, MITRE and compliance reference data, integration connectors, SLA config, AI task routing, data fields, Sigma import, and suppression rules. All routes are session/API-key authenticated + tenant-isolated except the two per-source ingest routes above (token-authenticated).
+
+Several legacy prefixes are transparent aliases: `/api/alerts/*` → `/api/siem/alerts/*`, `/api/correlation-rules/*` → `/api/siem/correlation-rules/*`, `/api/logs/sources` → `/api/siem/log-sources`, `/api/siem/offenses` and `/api/soc/offenses` → `/api/offenses`.
+
+### Log Sources
+
+```
+GET    /api/siem/log-sources                       — list (max 500; ?search=&sourceType=&status=; secrets stripped; EPS computed)
+GET    /api/siem/log-sources/:id                   — one source
+POST   /api/siem/log-sources                       — create (admin)
+PATCH  /api/siem/log-sources/:id                   — update (admin; blank credential fields are back-filled, edits never wipe stored secrets)
+DELETE /api/siem/log-sources/:id                   — delete (admin)
+POST   /api/siem/log-sources/:id/rotate-token      — new ingest token, returned once (admin)
+POST   /api/siem/log-sources/:id/test              — reachability test (synthetic event, or a live poll for cloud_api sources)
+POST   /api/siem/log-sources/validate-endpoint     — dry-run cloud-API credentials before saving (admin)
+POST   /api/siem/log-sources/:id/poll-now          — force an immediate cloud-API poll (admin)
+```
+
+**Create request (key fields):** `{ "name" (required), "sourceType": "syslog_udp|syslog_tcp|syslog_tls|webhook|agent|cloud_api|file_watch|kafka|beats" (required), "parserType"?: "auto|syslog_rfc3164|syslog_rfc5424|json|cef|leef|csv|regex|grok", "isEnabled"?: true, "apiEndpoint"?, "pollIntervalMinutes"?: 1–1440, "pollCredentials"?: { "authType": "none|bearer|api_key|basic|custom", ... } }` (credentials encrypted at rest). For push-type sources the response includes the raw `webhookToken` **once**.
+
+### Logs
+
+```
+GET /api/siem/logs
+```
+Paginated log retrieval (requires the `read:logs` scope for API keys). **Query:** `page` (default 1), `limit` (1–500, default 50), `search`, `level`, `source`, `category`, `sourceIp`, `startDate`, `endDate`, and `tenantId` (superadmin only — superadmins search all tenants by default).
+
+**Response:** `{ "logs": [ { ..., "offenseId", "offenseTitle" } ], "total", "page", "totalPages", "limit" }`.
+
+### Alerts (`/api/siem/alerts`, aliased at `/api/alerts`)
+
+```
+GET   /api/siem/alerts                    — list (?limit=1–200&offset=&severity=&status=&search=) — bare array; total in X-Total-Count
+GET   /api/siem/alerts/:id                — one alert
+GET   /api/siem/alerts/clustered          — ML-deduplicated view (?severity=&limit=&hours=)
+GET   /api/siem/alerts/stats/summary      — counts by status/severity/category
+POST  /api/siem/alerts                    — create manually (analyst+)
+PATCH /api/siem/alerts/:id                — update fields/status (analyst+)
+POST  /api/siem/alerts/:id/acknowledge    — acknowledge & self-assign (400 if not status "new")
+POST  /api/siem/alerts/:id/resolve        — resolve: { "resolution" (required), "rootCause"?, "isFalsePositive"? }
+POST  /api/siem/alerts/:id/escalate       — escalate: { "escalatedTo"?, "reason"? }
+POST  /api/siem/alerts/:id/feedback       — false-positive feedback loop
+GET   /api/siem/alerts/:id/notes          — analyst notes
+POST  /api/siem/alerts/:id/notes          — add note { "content" }
+GET   /api/siem/alerts/sla/metrics        — SLA compliance metrics
+GET   /api/siem/alerts/sla/breaches       — current SLA breaches
+```
+
+**Create request:** `{ "title" (required), "severity": "critical|high|medium|low|informational" (required), "category": "malware|intrusion|phishing|dos|data_exfil|policy_violation|reconnaissance|other" (required), "description"?, "sourceRuleId"?, "mitreTechniqueIds"?, "threatScore"?: 0–100, "confidenceScore"?: 0–100 }`. Identical alerts within the last hour are deduplicated — you get `200` with `"deduplicated": true` instead of a new `201`.
+
+Status lifecycle: `new → acknowledged → investigating → escalated → resolved | closed | false_positive`. Lifecycle timestamps (`acknowledgedAt`, `resolvedAt`, `closedAt`) are stamped automatically; reopening clears `resolvedAt`.
+
+### Correlation Rules (`/api/siem/correlation-rules`, aliased at `/api/correlation-rules`)
+
+```
+GET    /api/siem/correlation-rules                 — list (?limit=&offset=&search=; 60 s cache)
+GET    /api/siem/correlation-rules/:id             — one rule
+GET    /api/siem/correlation-rules/stats           — totals
+GET    /api/siem/correlation-rules/noisy           — highest-firing rules
+GET    /api/siem/correlation-rules/:id/stats       — per-rule fire/false-positive stats
+POST   /api/siem/correlation-rules                 — create (content_developer+)
+PATCH  /api/siem/correlation-rules/:id             — update (content_developer+)
+DELETE /api/siem/correlation-rules/:id             — delete (content_developer+)
+POST   /api/siem/correlation-rules/:id/test        — evaluate against a sample event, no DB write
+POST   /api/siem/correlation-rules/:id/backtest    — replay over historical logs (analyst+)
+POST   /api/siem/correlation-rules/ai-generate     — draft a rule from natural language (content_developer+, AI rate limit)
+POST   /api/siem/correlation-rules/:id/suppress    — attach a suppression window (content_developer+)
+```
+
+**Create request:** `{ "name" (required), "description"?, "ruleType"?: "threshold|sequence|aggregation|pattern_match|baseline_deviation", "severity"?: "medium", "category"?, "conditions"?: [...], "timeWindow"?: 1–86400 (seconds, default 300), "threshold"?, "mitreTechniqueIds"?, "ruleLogic"? }`. Conditions using `regex`/`not_regex` operators are rejected unless the pattern passes the ReDoS safety check (rules run on the ingest hot path).
+
+**Sigma import:** `POST /api/siem/sigma/import` (bulk-convert Sigma YAML to correlation rules, content_developer+), `POST /api/siem/sigma/preview` (convert without persisting), `GET /api/siem/sigma/rules`, `DELETE /api/siem/sigma/rules/:id`.
+
+**Suppression rules:** `GET|POST /api/siem/suppression-rules`, `GET|DELETE /api/siem/suppression-rules/:id`, `POST /api/siem/suppression-rules/suggest` (propose suppressions from recent noise).
+
+### Reference Data, SLA, Integrations & More
+
+```
+GET /api/siem/mitre/techniques               — ATT&CK catalog (?tactic=&search=; global, not tenant-scoped)
+GET /api/siem/mitre/techniques/:techniqueId  — one technique (also .../rules and .../alerts, tenant-scoped)
+GET /api/siem/mitre/tactics                  — tactic list
+GET /api/siem/mitre/coverage                 — technique coverage matrix
+GET /api/siem/compliance-frameworks          — SOC 2, HIPAA, PCI DSS 4.0, NIST CSF, ISO 27001, GDPR, CIS Controls
+GET /api/siem/dashboard/summary              — SOC dashboard cards + alert/infrastructure/health rollup
+GET /api/siem/system-health                  — host + platform health (admin)
+GET /api/siem/metrics/realtime               — live tenant counters
+GET /api/siem/metrics/alert-trends           — alert time series
+```
+
+- **Compliance reports:** `GET|POST /api/siem/compliance-reports`, `POST /api/siem/compliance-reports/from-template`, `POST /api/siem/compliance-reports/:id/generate`, `GET /api/siem/compliance-reports/:id/runs`, `POST /api/siem/compliance/report` (ad-hoc), `GET /api/siem/compliance/coverage-matrix`. Frameworks: `soc2|hipaa|pci_dss|nist_csf|iso27001|gdpr|cis_controls|custom`.
+- **Integrations:** `GET /api/siem/integration-providers` (catalog), `GET|POST /api/siem/integrations`, `POST /api/siem/integrations/from-provider`, `POST /api/siem/integrations/:id/test`, `PATCH|DELETE /api/siem/integrations/:id` (admin). Providers: Slack, Discord, Teams, Telegram, Mattermost, SMTP, Jira, ServiceNow, PagerDuty, OpsGenie, ntfy, Twilio, custom webhook. Stored secrets are masked on read.
+- **SLA:** `GET|POST /api/siem/sla-configs`, `GET|PATCH|DELETE /api/siem/sla-configs/:id` (admin), `GET /api/siem/sla-metrics` — per-severity response/resolution targets.
+- **AI task routing:** `GET /api/siem/ai-task-types`, `GET|POST /api/siem/ai-task-assignments`, `GET|PATCH|DELETE /api/siem/ai-task-assignments/:id`, `POST /api/siem/ai-task-assignments/:taskType/test`, `GET|PUT /api/siem/ai-token-budget` (admin) — route each AI task type to a model and cap monthly spend.
+- **Data fields:** `GET|POST /api/siem/data-fields`, `GET|PATCH|DELETE /api/siem/data-fields/:id`, `GET /api/siem/data-fields/categories/summary`, `POST /api/siem/data-fields/seed` (content_developer+).
 
 ---
 
 ## Security Logs
 
 ```
-GET /api/security-logs
+GET /api/security-logs        (alias: /api/siem/security-logs)
 ```
 
-**Query parameters:**
-- `tenantId` — filter by tenant (admin only)
-- `limit` — number of results (default 500, max 10000)
-- `level` — filter by level: `error`, `warn`, `info`, `debug`
-- `source` — filter by source hostname
-- `category` — filter by category
+**Query parameters:** `tenantId` (superadmin), `limit` (default 500, max 10000), `level` (`error|warn|info|debug`), `source`, `category`.
 
-**Response:**
-```json
-[
-  {
-    "id": "uuid",
-    "tenantId": "uuid",
-    "source": "ubuntu-server-01",
-    "level": "warn",
-    "category": "auth",
-    "message": "SSH login failed for root",
-    "timestamp": "2026-03-02T12:00:00Z",
-    "sourceIp": "10.0.0.1",
-    "sourceAgentType": "syslog",
-    "rawPayload": { ... }
-  }
-]
-```
+**Response:** array of log rows: `{ "id", "tenantId", "source", "level", "category", "message", "timestamp", "sourceIp", "sourceAgentType", "rawPayload" }`.
 
----
+Related log endpoints:
 
 ```
-GET /api/logs/statistics
+GET  /api/logs/statistics         — aggregated stats by level/category/time window
+GET  /api/logs/analytics          — time-series volume trends
+GET  /api/logs/export             — export as CSV/JSON (?format=&from=&to=&level=&limit=)
+GET  /api/logs/disk-usage         — storage usage
+GET  /api/logs/health             — ingestion pipeline health (syslog, batch writer, queues)
+GET  /api/logs/management         — retention/tier configuration view
+POST /api/logs/archive            — archive old logs to cold storage
+POST /api/logs/cleanup            — remove logs past retention
+POST /api/logs/emergency-cleanup  — emergency space recovery (admin)
+POST /api/logs/verify-integrity   — verify stored checksums
 ```
-
-Aggregated log statistics by level, category, and time window.
-
----
-
-```
-GET /api/logs/analytics
-```
-
-Time-series analytics for log volume trends.
-
----
-
-```
-POST /api/logs/ai-search
-```
-
-AI-powered natural language search across logs.
-
-**Request:**
-```json
-{ "query": "show me failed SSH logins from external IPs in the last hour" }
-```
-
----
-
-```
-GET /api/logs/export
-```
-
-Export logs as CSV or JSON.
-
-**Query parameters:**
-- `format` — `csv` or `json`
-- `from` — ISO timestamp
-- `to` — ISO timestamp
-- `level` — filter
-- `limit` — max rows
-
----
-
-```
-GET /api/logs/disk-usage
-```
-
-Returns current log storage disk usage statistics.
-
----
-
-```
-GET /api/logs/health
-```
-
-Returns log ingestion pipeline health (syslog server status, batch writer stats, queue depths).
-
----
-
-```
-GET /api/logs/management
-```
-
-Returns log management configuration (retention policies, storage tiers).
-
----
-
-```
-POST /api/logs/archive
-```
-
-Manually trigger archiving of old logs to cold storage.
-
----
-
-```
-POST /api/logs/cleanup
-```
-
-Remove logs older than the configured retention period.
-
----
-
-```
-POST /api/logs/emergency-cleanup
-```
-
-Emergency cleanup — removes excess logs when storage is critically full.
-
-**Admin only.**
-
----
-
-```
-POST /api/logs/verify-integrity
-```
-
-Verify log integrity using stored checksums.
 
 ---
 
 ## Dashboard
 
 ```
-GET /api/dashboard-stats
+GET /api/dashboard-stats                    — summary (total logs, active threats, alert counts)
+GET /api/dashboard-data/security-logs       — recent logs for the dashboard widget
+GET /api/dashboard-data/ai-insights         — recent AI insights
+GET /api/dashboard-data/system-metrics      — CPU, memory, EPS
 ```
 
-Returns dashboard summary statistics (total logs, active threats, alert counts, etc.).
-
----
+### Custom Dashboards
 
 ```
-GET /api/dashboard-data/security-logs
+GET    /api/custom-dashboards                     — list
+POST   /api/custom-dashboards                     — create
+GET    /api/custom-dashboards/:id                 — one
+PUT    /api/custom-dashboards/:id                 — update
+DELETE /api/custom-dashboards/:id                 — delete
+POST   /api/custom-dashboards/ai-generate         — AI-generate a layout: { "description": "Executive overview with KPIs..." }
+GET    /api/custom-dashboards/:dashboardId/widgets — list widgets
+POST   /api/custom-dashboards/:dashboardId/widgets — add widget
+PUT    /api/dashboard-widgets/:id                 — update widget
+DELETE /api/dashboard-widgets/:id                 — delete widget
+GET    /api/custom-dashboards/:dashboardId/shares — list shares
+POST   /api/custom-dashboards/:dashboardId/share  — share with users/tenants
 ```
-
-Recent security logs formatted for the dashboard widget.
-
----
-
-```
-GET /api/dashboard-data/ai-insights
-```
-
-Recent AI-generated insights formatted for the dashboard widget.
-
----
-
-```
-GET /api/dashboard-data/system-metrics
-```
-
-System performance metrics (CPU, memory, EPS).
 
 ---
 
 ## Offenses
 
-Offenses are correlated security incidents composed of multiple related alerts and logs.
+Offenses are correlated security incidents composed of related alerts and logs. `/api/siem/offenses` and `/api/soc/offenses` are aliases. API keys need `read:offenses`/`write:offenses`.
 
 ```
-GET /api/offenses
+GET    /api/offenses         — list (?status=&severity=&search=&limit=1–500&offset=; X-Total-Count header)
+POST   /api/offenses         — create: { "title", "description", "severity", "status"?, "sourceIp"? }
+GET    /api/offenses/:id     — full details
+DELETE /api/offenses/:id     — delete
 ```
 
-List all offenses for the current tenant.
+`status` accepts a single value, `active` (= `open,investigating`), or a comma-separated list of `open|investigating|resolved|closed|false_positive`. `search` matches title/description/category and offense-id prefixes (with or without `#`).
 
-**Query parameters:**
-- `status` — `open`, `investigating`, `closed`
-- `severity` — `critical`, `high`, `medium`, `low`
-- `limit` — default 100
-
----
+### Offense Evidence & Collaboration
 
 ```
-POST /api/offenses
+GET  /api/offenses/:offenseId/logs         — associated logs
+POST /api/offenses/:offenseId/ai-summary   — AI summary + recommended actions + IOCs + MITRE techniques
 ```
 
-**Request:**
-```json
-{
-  "title": "Brute Force Attack on SSH",
-  "description": "Multiple failed login attempts detected",
-  "severity": "high",
-  "status": "open",
-  "sourceIp": "192.168.1.100"
-}
-```
-
----
+**Notes** (analyst+ to write):
 
 ```
-GET /api/offenses/:id
+GET    /api/offenses/:offenseId/notes   — list (with resolved author names)
+POST   /api/offenses/:offenseId/notes   — add: { "content", "title"?, "noteType"?: "general|investigation|remediation|escalation|closure", "priority"?, "tags"?, "isPrivate"?, "aiAccessible"? }
+GET    /api/offense-notes/:id           — one note
+PATCH  /api/offense-notes/:id           — edit (stamps editedBy)
+DELETE /api/offense-notes/:id           — delete
 ```
 
-Get a specific offense with full details.
-
----
+**Artifacts** (IOC-like items attached to an offense, analyst+ to write):
 
 ```
-DELETE /api/offenses/:id
+GET    /api/offense-artifacts        — list (?offenseId=)
+POST   /api/offense-artifacts        — add: { "offenseId" (required), "value" (required), "artifactType"?: "ip_address", "description"?, "confidence"?: 80, "isMalicious"? }
+GET    /api/offense-artifacts/:id    — one
+PATCH  /api/offense-artifacts/:id    — update ({ "description"?, "confidence"?, "isMalicious"?, "retentionDays"?: 1–3650, "expiresAt"? })
+DELETE /api/offense-artifacts/:id    — delete
 ```
 
-Delete an offense.
-
----
+**Note attachments** (25 MB max; images, PDF, txt/csv/json/log, doc(x)/xls(x), zip, pcap — MIME type *and* extension checked):
 
 ```
-GET /api/offenses/:offenseId/logs
+POST   /api/offense-notes/:noteId/attachments   — upload (multipart field "file")
+GET    /api/offense-notes/:noteId/attachments   — list
+GET    /api/note-attachments/:id                — metadata
+GET    /api/note-attachments/:id/download       — stream (Content-Disposition: attachment)
+DELETE /api/note-attachments/:id                — delete
 ```
-
-Get all logs associated with an offense.
-
----
-
-```
-GET /api/offenses/:offenseId/notes
-POST /api/offenses/:offenseId/notes
-```
-
-Get or add analyst notes to an offense.
-
----
-
-```
-GET /api/offenses/:offenseId/attachments
-```
-
-List file attachments on an offense.
-
----
-
-```
-POST /api/offenses/:offenseId/ai-summary
-```
-
-Generate an AI-powered summary and recommended response for the offense.
-
-**Response:**
-```json
-{
-  "summary": "A brute-force SSH attack from 192.168.1.100 made 847 attempts...",
-  "severity": "high",
-  "recommendedActions": ["Block IP 192.168.1.100", "Review SSH config", ...],
-  "iocs": ["192.168.1.100"],
-  "mitreTechniques": ["T1110.001"]
-}
-```
-
----
-
-## Alerts
-
-```
-GET /api/alerts
-```
-
-List alerts. Optionally filter by status, severity, or time range.
-
----
-
-```
-POST /api/alerts
-```
-
-Create a new alert manually.
-
----
-
-```
-GET /api/alerts/:id
-```
-
-Get alert details.
-
----
-
-```
-PATCH /api/alerts/:id
-```
-
-Update alert fields (status, assignee, notes).
-
----
-
-```
-POST /api/alerts/:id/acknowledge
-```
-
-Acknowledge an alert.
-
----
-
-```
-POST /api/alerts/:id/resolve
-```
-
-Resolve an alert.
-
----
-
-```
-POST /api/alerts/:id/escalate
-```
-
-Escalate an alert (creates offense if not already linked).
-
----
-
-```
-GET /api/alerts/:id/notes
-POST /api/alerts/:id/notes
-```
-
-Get or add analyst notes to an alert.
-
----
-
-```
-GET /api/alerts/sla/metrics
-GET /api/alerts/sla/breaches
-```
-
-SLA compliance metrics and breach list.
-
----
-
-```
-GET /api/alerts/stats/summary
-```
-
-Alert counts by status, severity, and category.
 
 ---
 
 ## AI Models
 
 ```
-GET /api/ai-models
+GET  /api/ai-models             — list configured models
+POST /api/ai-models             — add a model
+POST /api/ai-models/:id/test    — test connectivity → { "success", "latencyMs", "modelResponse" }
+GET  /api/ai/discover-local     — auto-discover local Ollama models
+GET  /api/ai-model-status       — health of all models (latency, error rate, circuit breaker)
+GET  /api/ai-cache-stats        — AI response cache stats
 ```
 
-List all configured AI models for the current tenant.
-
-**Response:**
-```json
-[
-  {
-    "id": "uuid",
-    "name": "llama3.2",
-    "modelType": "ollama",
-    "endpoint": "http://localhost:11434",
-    "isActive": true,
-    "gpuAccelerated": true,
-    "maxTokens": 4096,
-    "temperature": 0.7
-  }
-]
-```
-
----
-
-```
-POST /api/ai-models
-```
-
-Add a new AI model.
-
-**Request:**
+**Add-model request:**
 ```json
 {
   "name": "llama3.2",
@@ -575,1055 +646,1035 @@ Add a new AI model.
 }
 ```
 
-`modelType` values: `openai`, `anthropic`, `google`, `azure`, `ollama`, `vllm`, `llamafile`, `lmstudio`, `custom_api`
+`modelType` values: `openai`, `anthropic`, `google`, `azure`, `ollama`, `vllm`, `llamafile`, `lmstudio`, `custom_api`. API keys for model management use the `read:ai` / `use:ai` / `manage:ai` scopes.
+
+Per-task model routing and token budgets live under `/api/siem/ai-task-assignments` and `/api/siem/ai-token-budget` (see [the /api/siem namespace](#the-apisiem-namespace)); AI harness metrics at `GET /api/ai/harness/metrics`. See [AI_MODEL_GUIDE.md](AI_MODEL_GUIDE.md).
 
 ---
 
-```
-POST /api/ai-models/:id/test
-```
+## Threat Intelligence
 
-Test connectivity and response from a configured AI model.
-
-**Response:**
-```json
-{
-  "success": true,
-  "latencyMs": 423,
-  "modelResponse": "I am llama3.2, ready to analyze security logs..."
-}
-```
-
----
+### MISP
 
 ```
-GET /api/ai/discover-local
+GET  /api/misp-configs                          — list MISP servers
+POST /api/misp-configs                          — add: { "name", "url", "apiKey", "verifySsl"?, "isActive"? }
+POST /api/misp-configs/:id/sync                 — manual sync
+POST /api/misp-configs/:id/test                 — connectivity test
+POST /api/misp-configs/:id/search-attributes    — search IOCs: { "value", "type" }
+POST /api/misp-configs/:id/import-attributes    — import attributes from a MISP event
+GET  /api/misp-configs/:id/events/:eventId      — one MISP event
 ```
 
-Auto-discover AI models running on the local machine (Ollama at `http://localhost:11434`).
-
-**Response:**
-```json
-{
-  "ollama": {
-    "available": true,
-    "baseUrl": "http://localhost:11434",
-    "models": [
-      { "name": "llama3.2", "size": 2000000000, "modifiedAt": "2026-03-01T..." }
-    ]
-  }
-}
-```
-
----
+### IOC Management
 
 ```
-GET /api/ai-model-status
+GET    /api/iocs                       — list (?type=ip|domain|hash|email|url&severity=&limit=)
+POST   /api/iocs                       — create: { "value", "type", "severity", "description"?, "tags"? }
+DELETE /api/iocs/:id                   — delete
+POST   /api/iocs/:iocId/enrich-misp    — enrich from all configured MISP servers
 ```
 
-Current health status of all AI models (latency, error rate, circuit breaker state).
+IOCs are deduplicated per tenant on `(type, value)`. API keys use `read:ioc` / `write:ioc`.
 
----
-
-```
-GET /api/ai-cache-stats
-```
-
-AI response cache statistics (hit rate, entries, memory usage).
-
----
-
-## MISP Threat Intelligence
+### Threat Actors & Feeds
 
 ```
-GET /api/misp-configs
+GET /api/threat-actors            — threat actor profiles
+GET /api/threat-intel/feeds       — configured feeds (DELETE /api/threat-intel/feeds/:id to remove)
 ```
 
-List all MISP server configurations.
-
----
+### Dark Web & Credential Monitoring
 
 ```
-POST /api/misp-configs
+GET   /api/dark-web-mentions        — list (?status=&limit=)
+POST  /api/dark-web-mentions        — create (analyst+)
+GET   /api/dark-web-mentions/:id    — one
+PATCH /api/dark-web-mentions/:id    — update (analyst+)
+
+GET    /api/credential-monitoring/domains          — monitored domains
+POST   /api/credential-monitoring/domains          — add (admin; response includes the DNS-TXT verificationCode)
+GET    /api/credential-monitoring/domains/:id      — one
+PATCH  /api/credential-monitoring/domains/:id      — update (admin)
+DELETE /api/credential-monitoring/domains/:id      — remove (admin)
+POST   /api/credential-monitoring/domains/:id/scan — scan now (analyst+; 403 until the domain is DNS-verified, 429 during cooldown, 503 when the upstream circuit is open)
+
+GET   /api/credential-breaches       — list (?status=&limit=)
+POST  /api/credential-breaches       — create (analyst+)
+GET   /api/credential-breaches/:id   — one
+PATCH /api/credential-breaches/:id   — update (analyst+)
 ```
 
-Add a MISP server.
-
-**Request:**
-```json
-{
-  "name": "Main MISP",
-  "url": "https://misp.example.com",
-  "apiKey": "your-misp-api-key",
-  "verifySsl": true,
-  "isActive": true
-}
-```
-
----
-
-```
-POST /api/misp-configs/:id/sync
-```
-
-Trigger a manual sync with the MISP instance.
-
----
-
-```
-POST /api/misp-configs/:id/test
-```
-
-Test connectivity to a MISP server.
-
----
-
-```
-POST /api/misp-configs/:id/search-attributes
-```
-
-Search for IOCs in the MISP instance.
-
-**Request:**
-```json
-{ "value": "192.168.1.100", "type": "ip-dst" }
-```
-
----
-
-```
-POST /api/misp-configs/:id/import-attributes
-```
-
-Import attributes from a MISP event into ExSIEM.
-
----
-
-```
-GET /api/misp-configs/:id/events/:eventId
-```
-
-Get a specific MISP event.
-
----
-
-## IOC Management
-
-```
-GET /api/iocs
-```
-
-List all IOC entries for the tenant.
-
-**Query parameters:**
-- `type` — `ip`, `domain`, `hash`, `email`, `url`
-- `severity` — `critical`, `high`, `medium`, `low`
-- `limit` — default 500
-
----
-
-```
-POST /api/iocs
-```
-
-Create an IOC entry manually.
-
-**Request:**
-```json
-{
-  "value": "192.168.1.100",
-  "type": "ip",
-  "severity": "high",
-  "description": "Known C2 server",
-  "tags": ["apt29", "c2"]
-}
-```
-
----
-
-```
-DELETE /api/iocs/:id
-```
-
-Delete an IOC entry.
-
----
-
-```
-POST /api/iocs/:iocId/enrich-misp
-```
-
-Enrich an IOC with data from all configured MISP servers.
-
----
-
-## Playbooks (SOAR)
-
-```
-GET /api/playbooks
-```
-
-List all playbooks.
-
----
-
-```
-POST /api/playbooks
-```
-
-Create a playbook.
-
-**Request:**
-```json
-{
-  "name": "Block Brute Force IP",
-  "description": "Automatically block IPs with 10+ failed logins",
-  "trigger": "alert",
-  "conditions": [
-    { "field": "category", "operator": "equals", "value": "auth" },
-    { "field": "failedAttempts", "operator": "greaterThan", "value": 10 }
-  ],
-  "actions": [
-    { "type": "block_ip", "params": { "duration": 3600 } },
-    { "type": "create_offense" },
-    { "type": "notify_slack", "params": { "channel": "#security" } }
-  ]
-}
-```
-
----
-
-```
-POST /api/playbooks/:id/execute
-```
-
-Manually execute a playbook against a specific offense or alert.
-
-**Request:**
-```json
-{ "offenseId": "uuid" }
-```
-
----
-
-```
-GET /api/playbooks/:id/executions
-```
-
-List execution history for a playbook.
-
----
-
-```
-GET /api/soar/playbooks
-POST /api/soar/playbooks
-GET /api/soar/playbooks/:id
-POST /api/soar/playbooks/:id/execute
-GET /api/soar/executions
-POST /api/soar/check-triggers
-```
-
-SOAR (Security Orchestration, Automation, and Response) endpoints — used by the SOAR engine for automated playbook execution.
-
----
-
-## Correlation Rules
-
-```
-GET /api/correlation-rules
-```
-
-List all correlation rules.
-
----
-
-```
-POST /api/correlation-rules
-```
-
-Create a correlation rule.
-
-**Request:**
-```json
-{
-  "name": "SSH Brute Force Detection",
-  "description": "Triggers when 10+ failed logins from same IP in 5 minutes",
-  "conditions": "COUNT(events) > 10 AND events.category = 'auth' AND events.level = 'warn'",
-  "timeWindow": 300,
-  "severity": "high",
-  "mitreAttack": ["T1110"],
-  "isActive": true
-}
-```
-
----
-
-```
-POST /api/correlation-rules/ai-generate
-```
-
-Use AI to automatically generate a correlation rule from a natural language description.
-
-**Request:**
-```json
-{ "description": "Alert when a user logs in from two different countries within 1 hour" }
-```
-
----
-
-```
-PATCH /api/correlation-rules/:id
-DELETE /api/correlation-rules/:id
-```
-
-Update or delete a correlation rule.
+See [THREAT_INTELLIGENCE_GUIDE.md](THREAT_INTELLIGENCE_GUIDE.md).
 
 ---
 
 ## UEBA (User and Entity Behavior Analytics)
 
 ```
-GET /api/ueba/user-profiles
-POST /api/ueba/user-profiles
-PATCH /api/ueba/user-profiles/:id
+GET|POST /api/ueba/user-profiles           PATCH /api/ueba/user-profiles/:id      — behavior profiles
+GET|POST /api/ueba/anomalies               PATCH /api/ueba/anomalies/:id          — detected anomalies
+GET|POST /api/ueba/risk-rules              PATCH|DELETE /api/ueba/risk-rules/:id  — risk scoring rules
 ```
 
-Manage UEBA user behavior profiles.
-
----
-
-```
-GET /api/ueba/anomalies
-POST /api/ueba/anomalies
-PATCH /api/ueba/anomalies/:id
-```
-
-Manage detected behavioral anomalies.
-
----
-
-```
-GET /api/ueba/risk-rules
-POST /api/ueba/risk-rules
-PATCH /api/ueba/risk-rules/:id
-DELETE /api/ueba/risk-rules/:id
-```
-
-Configure UEBA risk scoring rules.
+API keys use `read:ueba` / `manage:ueba`. Users can be flagged for enhanced monitoring via `POST /api/response/watch-user` (see [SOAR & Active Response](#soar--active-response)).
 
 ---
 
 ## Entity Profiling
 
 ```
-GET /api/entity-profiling/entity-profiles
-```
-
-List all entity profiles (IPs, domains, users, hashes, emails).
-
----
-
-```
-GET /api/entity-profiling/entity-profiles/:id
-```
-
-Get a specific entity profile with full details.
-
----
-
-```
-GET /api/entity-profiling/entity-profiles/:id/sightings
-```
-
-Get all sightings (occurrences) of an entity across logs, IOCs, and UEBA.
-
----
-
-```
-POST /api/entity-profiling/entity-profiling/aggregate
-```
-
-Trigger entity aggregation — scans all sources and builds/updates entity profiles.
-
----
-
-```
-GET /api/entity-profiling/entity-profiling/stats
-```
-
-Entity profiling statistics (total profiles, high-risk count, last run time).
-
----
-
-```
-GET /api/entity-profiling/entity-profiling-configs
-POST /api/entity-profiling/entity-profiling-configs
+GET  /api/entity-profiling/entity-profiles                 — list (IPs, domains, users, hashes, emails)
+GET  /api/entity-profiling/entity-profiles/:id             — one profile
+GET  /api/entity-profiling/entity-profiles/:id/sightings   — occurrences across logs, IOCs, UEBA
+POST /api/entity-profiling/entity-profiling/aggregate      — rebuild profiles from all sources
+GET  /api/entity-profiling/entity-profiling/stats          — totals, high-risk count, last run
+GET|POST /api/entity-profiling/entity-profiling-configs    — ML weights & thresholds per entity type
 PATCH /api/entity-profiling/entity-profiling-configs/:id
 ```
-
-Configure ML weights and risk thresholds per entity type.
-
----
-
-## Compliance
-
-```
-GET /api/compliance/frameworks
-```
-
-List available compliance frameworks.
-
-**Response:**
-```json
-[
-  { "id": "soc2", "name": "SOC 2", "controls": 64 },
-  { "id": "hipaa", "name": "HIPAA", "controls": 45 },
-  { "id": "pci-dss", "name": "PCI-DSS", "controls": 281 },
-  { "id": "nist", "name": "NIST CSF", "controls": 108 },
-  { "id": "iso27001", "name": "ISO 27001", "controls": 93 }
-]
-```
-
----
-
-```
-GET /api/compliance/reports
-POST /api/compliance/reports
-POST /api/compliance/reports/generate
-```
-
-Generate and list compliance reports.
-
-**Generate request:**
-```json
-{
-  "frameworkId": "soc2",
-  "title": "Q1 2026 SOC 2 Assessment",
-  "period": { "from": "2026-01-01", "to": "2026-03-31" }
-}
-```
-
----
-
-## Multi-Tenant Management
-
-```
-GET /api/tenants
-```
-
-List all tenants. **Admin only.**
-
----
-
-```
-POST /api/tenants
-```
-
-Create a new tenant.
-
-**Request:**
-```json
-{
-  "name": "Acme Corp",
-  "slug": "acme",
-  "plan": "enterprise",
-  "contactEmail": "security@acme.com"
-}
-```
-
----
-
-```
-PATCH /api/tenants/:id
-```
-
-Update tenant settings.
-
----
-
-## User Management
-
-```
-GET /api/users
-```
-
-List users for the current tenant. **Admin only.**
-
----
-
-```
-POST /api/users
-```
-
-Create a new user.
-
-**Request:**
-```json
-{
-  "email": "analyst@example.com",
-  "password": "StrongPassword123!",
-  "firstName": "Jane",
-  "lastName": "Analyst",
-  "role": "analyst"
-}
-```
-
-`role` values: `admin`, `analyst`
-
----
-
-```
-PATCH /api/users/:id
-DELETE /api/users/:id
-```
-
-Update or delete a user.
-
----
-
-## Security & Access Control
-
-### API Keys
-
-```
-GET /api/api-keys
-```
-
-List API keys for the current tenant.
-
----
-
-```
-POST /api/api-keys
-```
-
-Create an API key.
-
-**Request:**
-```json
-{
-  "name": "Fluent Bit Agent",
-  "scopes": ["logs:write"],
-  "expiresAt": "2027-01-01T00:00:00Z"
-}
-```
-
-**Response includes the key value only once:**
-```json
-{
-  "id": "uuid",
-  "name": "Fluent Bit Agent",
-  "key": "exsiem_sk_...",   // Only shown at creation
-  "prefix": "exsiem_sk_abc1"
-}
-```
-
----
-
-```
-DELETE /api/api-keys/:id
-```
-
-Revoke an API key.
-
----
-
-### IP Access Rules
-
-```
-GET /api/ip-access-rules
-POST /api/ip-access-rules
-DELETE /api/ip-access-rules/:id
-```
-
-Manage IP allow/block rules (supports CIDR notation).
-
-**Create request:**
-```json
-{
-  "type": "block",
-  "cidr": "192.168.100.0/24",
-  "description": "Block legacy office subnet"
-}
-```
-
----
-
-### MFA
-
-```
-POST /api/auth/mfa-setup
-```
-
-Initiate TOTP 2FA setup. Returns a QR code URL and backup codes.
-
----
-
-```
-POST /api/auth/mfa-verify
-```
-
-Verify a TOTP code to complete 2FA setup.
-
-**Request:**
-```json
-{ "code": "123456" }
-```
-
----
-
-```
-POST /api/auth/mfa-disable
-```
-
-Disable 2FA (requires password confirmation).
-
----
-
-## Security Audit Log
-
-```
-GET /api/security/login-events
-```
-
-List login events with IP addresses and success/failure status.
-
----
-
-```
-GET /api/security/audit-events
-```
-
-List all security audit events (logins, API key creation, config changes, etc.).
-
----
-
-```
-GET /api/security/sessions
-```
-
-List active sessions for the current user.
-
----
-
-```
-DELETE /api/security/sessions/:id
-```
-
-Revoke a specific session.
-
----
-
-```
-DELETE /api/security/sessions
-```
-
-Revoke all sessions except the current one.
-
----
-
-```
-GET /api/security/lockouts
-```
-
-List locked-out accounts. **Admin only.**
-
----
-
-```
-POST /api/security/lockouts/:userId/unlock
-```
-
-Unlock a locked-out account. **Admin only.**
-
----
-
-```
-GET /api/security/dashboard
-```
-
-Security dashboard summary (recent logins, suspicious activity, critical events).
-
----
-
-## Webhooks & Notifications
-
-```
-GET /api/webhooks
-POST /api/webhooks
-PATCH /api/webhooks/:id
-DELETE /api/webhooks/:id
-```
-
-Manage notification webhooks (Slack, Discord, Teams, Telegram, PagerDuty, OpsGenie, ServiceNow, Jira, ntfy.sh, custom HTTP).
-
-**Create request:**
-```json
-{
-  "name": "Security Team Slack",
-  "type": "slack",
-  "url": "https://hooks.slack.com/services/...",
-  "events": ["offense.created", "alert.critical", "threat.detected"],
-  "isActive": true
-}
-```
-
-Supported `type` values: `slack`, `discord`, `teams`, `telegram`, `pagerduty`, `opsgenie`, `servicenow`, `jira`, `ntfy`, `email`, `custom`
-
----
-
-## Log Sources (Agents)
-
-```
-GET /api/agents
-```
-
-List all registered log source agents.
-
----
-
-```
-POST /api/agents
-```
-
-Register a new log source / agent token.
-
-**Request:**
-```json
-{
-  "name": "Production Web Servers",
-  "type": "fluent-bit",
-  "description": "Fluent Bit agents on web tier"
-}
-```
-
-**Response includes the agent token (shown once):**
-```json
-{
-  "id": "uuid",
-  "name": "Production Web Servers",
-  "token": "exsiem_agent_...",
-  "createdAt": "2026-03-02T..."
-}
-```
-
----
-
-```
-POST /api/agents/:id/revoke
-```
-
-Revoke an agent token.
 
 ---
 
 ## Reports
 
 ```
-GET /api/reports
+GET  /api/reports                       — list generated reports
+POST /api/reports/generate              — generate: { "templateId", "period": { "from", "to" }, "title" }
+GET  /api/reports/download/:filename    — download
+GET|POST /api/report-templates          — templates (GET /:id, DELETE /:id)
+GET|POST /api/scheduled-reports         — recurring report schedules (GET|PATCH|DELETE /:id)
 ```
 
-List generated reports.
+Compliance reporting lives under `/api/siem/compliance-reports` (see [the /api/siem namespace](#the-apisiem-namespace)).
 
 ---
 
+## Security & Access Control
+
+### IP Access Rules
+
 ```
-POST /api/reports/generate
+GET    /api/ip-access-rules        — list
+POST   /api/ip-access-rules        — create: { "type": "block" | "allow", "cidr", "description"? }
+GET    /api/ip-access-rules/:id    — one
+DELETE /api/ip-access-rules/:id    — delete
 ```
 
-Generate a new threat intelligence report.
+### Security Audit Log
 
-**Request:**
-```json
-{
-  "templateId": "uuid",
-  "period": { "from": "2026-01-01", "to": "2026-03-31" },
-  "title": "Q1 2026 Threat Report"
-}
+```
+GET  /api/security/login-events            — login events with IP + outcome
+GET  /api/security/audit-events            — all audit events (logins, key creation, config changes, response actions)
+GET  /api/security/lockouts                — locked-out accounts (admin)
+POST /api/security/lockouts/:userId/unlock — unlock (admin)
+GET  /api/security/dashboard               — security summary (recent logins, suspicious activity)
+```
+
+API keys reading audit data need `read:audit`. Session management endpoints are under [Authentication → Sessions](#sessions).
+
+---
+
+## Webhooks & Notifications
+
+Inbound alert notifications (distinct from [Data Export](#data-export) drains):
+
+```
+GET    /api/webhooks        — list
+POST   /api/webhooks        — create
+PATCH  /api/webhooks/:id    — update
+DELETE /api/webhooks/:id    — delete
+
+GET|POST /api/notification-channels        — notification channel configs
+GET|PATCH|DELETE /api/notification-channels/:id
+```
+
+**Create request:** `{ "name", "type", "url", "events": ["offense.created", "alert.critical", "threat.detected"], "isActive" }`. `type` values: `slack`, `discord`, `teams`, `telegram`, `pagerduty`, `opsgenie`, `servicenow`, `jira`, `ntfy`, `email`, `custom`. Webhook secrets are encrypted at rest and never returned on reads.
+
+---
+
+## Reference Sets & Network Inventory
+
+```
+GET|POST /api/reference-sets                 — known-good lists (IPs, domains, users) used in rules
+GET|PATCH|DELETE /api/reference-sets/:id
+
+GET|POST /api/network-assets                 — asset inventory (agent inventory upserts land here too)
+GET|PATCH|DELETE /api/network-assets/:id
+
+GET|POST /api/network-segments               — network zones
+GET|PATCH|DELETE /api/network-segments/:id
+```
+
+API keys use `read:assets` / `write:assets`.
+
+---
+
+## Cases
+
+Full incident case management with timelines, evidence, SLA tracking, and a restorable recycle bin. Reads need any authenticated role; writes need `analyst`+; delete/restore need **admin**.
+
+```
+GET    /api/cases                       — list (filters below; X-Total-Count header)
+POST   /api/cases                       — create (analyst+)
+GET    /api/cases/stats/summary         — counts by status/priority + live SLA-breach count
+GET    /api/cases/deleted               — recycle bin (admin; ?limit=200, max 500)
+GET    /api/cases/:id                   — case + timeline (activities) + evidence
+PATCH  /api/cases/:id                   — update fields/status/assignment/SLA (analyst+)
+DELETE /api/cases/:id                   — delete, snapshotted restorably (admin)
+POST   /api/cases/:id/restore           — restore a deleted case (admin)
+```
+
+**List query params:** `status` (`open|in_progress|pending|resolved|closed`), `priority` (`critical|high|medium|low`), `assignedTo`, `search` (matches title, description, or case id), `limit` (default 100, max 200), `offset`.
+
+**Create request:** `{ "title" (required, ≤500), "description"?, "priority"?: "medium", "severity"?, "category"?, "assignedTo"?, "offenseId"?, "tags"?, "slaDeadline"? }`. Status always starts `open`; `assignedTo`/`offenseId` must reference rows in your tenant (`400` otherwise). Closing a case via PATCH stamps `closedAt`/`closedBy` with the authenticated user (a client-supplied `closedBy` is ignored).
+
+**Timeline & evidence:**
+
+```
+GET    /api/cases/:id/activities              — timeline (newest first, max 500)
+POST   /api/cases/:id/activities              — add entry (analyst+): { "content" (required), "activityType"?: "comment" }
+GET    /api/cases/:id/evidence                — list evidence
+POST   /api/cases/:id/evidence                — attach (analyst+): { "title" (required), "evidenceType"?: "note", "description"?, "content"?, "source"? }
+DELETE /api/cases/:id/evidence/:evidenceId    — remove (admin)
+POST   /api/cases/:id/assign                  — { "assignedTo": "<userId>" | null } (analyst+)
+POST   /api/cases/:id/link-offense            — { "offenseId": "..." } (analyst+)
+```
+
+`evidenceType` values: `log_snippet`, `screenshot`, `file`, `ip_address`, `domain`, `hash`, `note`, `artifact`.
+
+---
+
+## SOAR & Active Response
+
+### Playbooks
+
+```
+GET    /api/soar/playbooks                    — list
+GET    /api/soar/playbooks/:id                — playbook + steps (secrets redacted)
+POST   /api/soar/playbooks                    — create (requires playbooks:create permission)
+PATCH  /api/soar/playbooks/:id                — update (content_developer+)
+DELETE /api/soar/playbooks/:id                — delete (content_developer+)
+GET    /api/soar/playbooks/:id/steps          — list steps (action config secrets masked)
+POST   /api/soar/playbooks/:id/steps          — add step
+PATCH  /api/soar/playbooks/:id/steps/:stepId  — update step (masked secrets are merged back, edits never wipe stored credentials)
+DELETE /api/soar/playbooks/:id/steps/:stepId  — delete step
+GET    /api/soar/templates                    — built-in playbook templates
+GET    /api/soar/playbooks/:id/export         — JSON export download (secrets redacted)
+POST   /api/soar/playbooks/import             — import { "playbook": {...}, "steps": [...] }
+```
+
+**Create request:** `{ "name" (required), "description"?, "category"?: "investigation", "triggerType"?: "manual" | "alert_based" | "offense_based" | "scheduled" | "threshold", "triggerConditions"?, "isEnabled"?, "priority"?: 1–10, "requiresApproval"?, "tags"?, "steps"?: [ { "name", "actionType", "actionConfig", "onSuccess", "onFailure", "stepOrder" } ] }`.
+
+Playbooks containing `run_script` steps can only be created or edited by **admins** (`403` otherwise). Step `actionConfig` secrets are encrypted at rest and masked on every read.
+
+### Execution & approval
+
+```
+POST  /api/soar/playbooks/:id/execute   — run (requires playbooks:execute permission)
+POST  /api/soar/playbooks/:id/test      — dry run: resolves the full step plan, no side effects
+GET   /api/soar/executions              — list (?playbookId=)
+GET   /api/soar/executions/:id          — one execution
+PATCH /api/soar/executions/:id          — approve/reject/cancel (analyst+)
+POST  /api/soar/check-triggers          — fire matching alert_based playbooks (admin)
+GET   /api/soar/metrics                 — automation health summary
+```
+
+**Execute request:** `{ "triggerSource"?: "manual", "triggerEntityId"?, "triggerEntityType"?, "inputData"? }`. If the playbook `requiresApproval`, a `201` execution is created in `waiting_approval` and nothing runs; otherwise `202 { "message": "Playbook execution started" }` and the run proceeds asynchronously.
+
+**Approval:** `PATCH /api/soar/executions/:id` with `{ "status": "approved" | "rejected" | "cancelled" }`. Allowed transitions: `waiting_approval → approved|rejected`, `running → cancelled`. Separation of duties is enforced — you cannot approve an execution you requested (`403`); concurrent approvals return `409`.
+
+**Metrics response:** `{ "totalPlaybooks", "enabledPlaybooks", "totalExecutions", "successfulExecutions", "failedExecutions", "runningExecutions", "avgDurationMs", "successRate", "actionTypeCounts": {...}, "recentExecutions": [...] }`.
+
+### One-click actions
+
+```
+POST /api/soar/execute           — dispatch a containment action (analyst+)
+GET  /api/soar/actions           — history (?alertId=&offenseId=&limit=&offset=)
+GET  /api/soar/action-playbooks  — static catalog of one-click action types
+```
+
+**Request:** `{ "actionType": "block_ip" | "create_ticket" | "isolate_host" | "quarantine_file" | "disable_user", "target" (required), "alertId"?, "offenseId"?, "hostHint"? }`. Returns `201` with `status: "success"` when the action actually took effect, or **`502`** with `status: "failed"` when no effector (firewall/EDR/agent) was reachable — the API fails closed rather than pretending containment happened.
+
+### Active response (`/api/response/*`)
+
+Direct containment endpoints — analyst+ with the `respond:actions` API-key scope. Also mounted at `/api/v1/response/*` and `/api/soc/response/*`.
+
+```
+POST /api/response/block-ip       — { "ip" (required), "reason"?, "duration"? } — records an IOC and dispatches a real perimeter block
+POST /api/response/unblock-ip     — { "ip" (required), "reason"? } — deactivates the IOC and removes the rule (verified by read-back)
+POST /api/response/isolate-host   — { "hostname" or "ip" (required), "reason"? }
+POST /api/response/watch-user     — { "username" (required), "reason"? } — flags the UEBA profile for enhanced monitoring
+POST /api/response/unwatch-user   — { "username" (required) }
+```
+
+Block/isolate return `200 { "success": true, "enforced": true, "via": "<effector>", ... }` on real enforcement, or **`502`** with `"enforced": false` when nothing acknowledged the action (the indicator is still recorded).
+
+---
+
+## Autonomous Investigation
+
+AI-driven end-to-end investigation (context gathering → IOC enrichment → MITRE mapping → AI summary → remediation → recommended playbooks). Analyst+; AI-rate-limited.
+
+```
+POST /api/investigate/alert/:alertId       — investigate an alert (409 if already in progress)
+POST /api/investigate/offense/:offenseId   — investigate an offense
+GET  /api/investigate/report/:id           — retrieve a stored report
+GET  /api/investigate/running              — in-flight investigations (cluster-wide, tenant-scoped)
+GET  /api/investigate/auto-status          — auto-trigger status and decline counters
+```
+
+Automatic triggering is configured with env vars `AI_AUTO_INVESTIGATE` (`off | ai-platform | all`), `AI_AUTO_INVESTIGATE_MIN_SEVERITY`, `AI_AUTO_INVESTIGATE_MAX_PER_HOUR`.
+
+---
+
+## SOC Analyst Metrics
+
+Analyst performance tracking and gamification (`/api/soc-metrics/*`).
+
+```
+GET  /api/soc-metrics/leaderboard          — top 10 by score (?period=daily|weekly|monthly|all_time)
+GET  /api/soc-metrics/me                   — caller's metrics + rank + achievements + 30-day history
+GET  /api/soc-metrics/analyst/:userId      — one analyst's metrics
+GET  /api/soc-metrics/achievements         — achievement catalog
+GET  /api/soc-metrics/achievements/earned  — earned achievements, tenant-wide
+POST /api/soc-metrics/record               — record an action & award points (analyst+)
+GET  /api/soc-metrics/team-summary         — tenant roll-up (MTTR, FP rate, top performer, coverage)
+```
+
+**Record request:** `{ "action": "alert_triaged" | "alert_correctly_closed" | "false_positive_identified" | "offense_resolved" | "offense_created_from_hunt" | "mttr_under_30min" | "mttr_under_5min" | "streak_day" | "playbook_executed" | "true_positive_found" | "threat_hunt_completed", "metadata"?: { "mttrMinutes"? } }` → `{ "pointsEarned", "newScore", "newRank", "newAchievements", "rankInfo" }`.
+
+---
+
+## Detection Rules & Content
+
+ExSIEM has several detection layers, each with its own API: **correlation rules** (threshold/aggregation rules, documented under [the /api/siem namespace](#the-apisiem-namespace)), **detection rules** (IDS-style pattern rules, incl. imported Sigma content), **threat-scan rules** (file hash/YARA-subset rules pulled by endpoint agents), **gate rules** (ingest-time drop/keep filters), and **log pipeline rules** (agent-side drop/sample/redact/enrich). Content-mutating endpoints require the `content_developer` role or higher (gate rules require `admin`).
+
+### Detection Rules
+
+```
+GET    /api/detection-rules            — list tenant rules (served from a 60 s cache)
+GET    /api/detection-rules/:id        — get one rule
+POST   /api/detection-rules            — create (content_developer+)
+PATCH  /api/detection-rules/:id        — partial update (content_developer+)
+DELETE /api/detection-rules/:id        — delete (content_developer+)
+```
+
+**Create request (key fields):** `name` (required), `category` (default `custom`), `severity` (default `medium`), `ruleType` (default `correlation`), `ruleLogic` (`{ "operator": "AND", "conditions": [...] }`), `isEnabled`. Validation failures return `400 {"message": "Validation failed", "details": [...]}`.
+
+```
+POST /api/detection-rules/:id/backtest
+```
+Replays the rule against up to 50,000 historical logs. **Request:** `{ "days": 7 }` (1–90). **Response:** `{ "totalEvents", "matchingEvents", "matchRate", "wouldHaveFired", "avgMatchesPerDay", "sampleMatches": [...], "recommendation" }`. Regex patterns are only applied if they pass the ReDoS safety check.
+
+```
+POST /api/detection-rules/seed-cloud
+```
+**Admin.** Seeds the built-in AWS/Azure/GCP rule pack (deduped by Sigma id): `{ "success": true, "inserted": 42, "skipped": 6 }`.
+
+### Detection Content Hub (Sigma feeds)
+
+All `content_developer`+. Imported rules always arrive **disabled** pending review (`autoEnableRules` defaults to false).
+
+```
+GET    /api/detection-content/catalog             — curated Sigma sources + enablement state
+PUT    /api/detection-content/catalog/:catalogId  — { "isEnabled": bool } toggle a curated source
+GET    /api/detection-content/sources             — list configured sources (API keys never returned)
+POST   /api/detection-content/sources             — register a custom Sigma feed
+PATCH  /api/detection-content/sources/:id         — { "isEnabled": bool }
+DELETE /api/detection-content/sources/:id         — remove a source
+POST   /api/detection-content/sources/:id/poll    — poll immediately, ignoring the schedule
+```
+
+**Register request:** `{ "name", "url", "format": "sigma" | "sigma_github_dir", "licence"?, "autoEnableRules"?: false, "pollIntervalMinutes"?: 15–43200, "apiKey"? }`. The server fetches the URL, so it is checked against the SSRF allowlist (`400` if not allowed). **Poll response:** `{ "imported": 37, "skipped": 4, "errors": [], "rulesEnabled": false, "message": "..." }` — upstream fetch failures land in `errors[]`, not as an HTTP error.
+
+### Threat-Scan Rules
+
+File-scanning rules (hash lists, YARA-subset) distributed to endpoint agents.
+
+```
+GET    /api/threat-rules        — list
+POST   /api/threat-rules        — create (content_developer+)
+PATCH  /api/threat-rules/:id    — update enabled/name/severity/definition (content_developer+)
+DELETE /api/threat-rules/:id    — delete (content_developer+)
+```
+
+**Create request:** `{ "kind": <one of the supported rule kinds>, "name", "severity"?: "high", "definition": { ... }, "enabled"?: true }`. The `definition` is validated with the same validator the agent runs; invalid definitions return `400 {"message": "Invalid <kind> rule: <reason>"}`.
+
+### Gate Rules (ingest filter)
+
+**Admin.** Layer-2 drop/keep regex rules applied in the ingest gate; changes take effect within ~30 s.
+
+```
+GET    /api/gate-rules        — list (up to 500)
+GET    /api/gate-rules/:id    — get one
+POST   /api/gate-rules        — create
+PUT    /api/gate-rules/:id    — full replace (omitted fields are cleared)
+DELETE /api/gate-rules/:id    — delete
+```
+
+**Create request:** `{ "name", "type": "drop" | "keep", "pattern": "<regex>", "source"?, "category"?, "isEnabled"?: true, "priority"?: 100 }` — lower priority evaluates first. Patterns failing the ReDoS check are rejected with `400`.
+
+### Log Pipeline Rules (agent-side)
+
+Drop/sample/redact/enrich rules that agents apply **before** shipping events; evaluated in ascending `priority`.
+
+```
+GET    /api/log-pipeline-rules        — list
+POST   /api/log-pipeline-rules        — create (content_developer+)
+PATCH  /api/log-pipeline-rules/:id    — update (content_developer+)
+DELETE /api/log-pipeline-rules/:id    — delete (content_developer+)
+```
+
+**Create request:** `{ "name", "definition": { ... }, "priority"?: 100, "enabled"?: true }` — the definition is validated with the same validator the agent uses.
+
+### Custom Parsers
+
+Tenant-defined log parsers, hot-reloaded on change. Mutations require `content_developer`+.
+
+```
+GET    /api/custom-parsers          — list (ordered by priority)
+GET    /api/custom-parsers/stats    — compiled-engine stats { "loaded", "overrides", "lastRefresh" }
+GET    /api/custom-parsers/:id      — get one
+POST   /api/custom-parsers          — create
+PATCH  /api/custom-parsers/:id      — partial update
+DELETE /api/custom-parsers/:id      — delete
+POST   /api/custom-parsers/test     — dry-run a config against sample lines
+```
+
+**Create request (key fields):** `{ "name", "detectRegex" (required), "detectContains"?, "fieldRules": [ { "field", "regex"?, "group"?, "value"?, "default"?, "map"?, "type"? } ], "priority"?: 1–999, "defaultSource"?, "defaultCategory"?, "defaultLevel"?, "timestampField"?, "timestampFormat"?, "overridesBuiltIn"? }`. All regexes are ReDoS-checked (`400` on rejection).
+
+**Test request:** `{ "config": { ... }, "sampleLines": ["<raw line>", ...] }` — max 20 lines, each truncated to 2000 chars. **Response:** `{ "results": [ <NormalizedLog> | null ], "errors": [...] }`.
+
+### Detection Validation
+
+Continuous purple-team validation — injects fabricated telemetry and verifies rules fire.
+
+```
+GET  /api/detection-validation/history    — coverage time series + regression stats (?limit=96, max 500)
+POST /api/detection-validation/run        — run one cycle now (analyst+); { "scenarioIds"?: [...] }
+```
+
+**Run response:** `{ "snapshot": { "overallCoverage", "detectedCount", "partialCount", "missedCount", "perScenario": [...], "regressions": [...] }, "regressionCount": 1 }`. Returns `409` with code `VALIDATION_RUN_IN_PROGRESS` if a cycle is already running.
+
+---
+
+## Threat Hunting
+
+Two distinct hunting features:
+
+| | `/api/threat-hunts/*` | `/api/hunts/*` |
+|---|---|---|
+| Concept | Hypothesis-driven investigation case (lifecycle, evidence, AI analysis, escalation to offense) | Saved ExQL search run on a schedule, alerting on result count |
+| Query engine | Keyword/regex/IOC scan of security logs (50-row cap) | Full ExQL engine |
+
+### Hypothesis Hunts (`/api/threat-hunts`)
+
+Writes need analyst+.
+
+```
+GET    /api/threat-hunts                          — list (?status=&priority=&assignedTo=; max 200)
+POST   /api/threat-hunts                          — create: { "title" (required), "hypothesis"?, "huntType"?, "priority"?, "assignedTo"?, "tags"? }
+GET    /api/threat-hunts/:id                      — one hunt
+PATCH  /api/threat-hunts/:id                      — update (status "active" stamps startedAt)
+DELETE /api/threat-hunts/:id                      — delete (204)
+POST   /api/threat-hunts/:id/queries              — run a query & append: { "query" (required), "queryType"?: "exql|regex|ioc", "description"? }
+GET    /api/threat-hunts/:id/queries              — stored queries
+POST   /api/threat-hunts/:id/evidence             — attach: { "logId"?, "summary"?, "relevance"?: 1–10 }
+PATCH  /api/threat-hunts/:id/evidence/:evidenceId — re-score relevance
+DELETE /api/threat-hunts/:id/evidence/:evidenceId — remove (204)
+POST   /api/threat-hunts/:id/analyze              — AI assessment of the evidence (falls back to rule-based if AI is down)
+POST   /api/threat-hunts/:id/conclude             — { "conclusion"?, "isTruePositive"?, "severity"?, "mitreMapping"? }
+POST   /api/threat-hunts/:id/escalate             — create a linked offense (no body) → { "offenseId", "message" }
+```
+
+Enums: `status` `draft|active|evidence_gathering|analyzing|concluded|false_positive`; `huntType` `hypothesis|ioc_sweep|ttp_hunt|anomaly_hunt|scheduled`; `priority` `critical|high|medium|low`.
+
+### Saved Hunts / Hunt Workbench (`/api/hunts`)
+
+Writes need analyst+.
+
+```
+GET    /api/hunts               — list
+POST   /api/hunts               — create: { "name" (required), "query" (required, ExQL), "description"?, "tags"?, "schedule"?: "hourly|daily|weekly", "alertOnResults"?, "alertThreshold"? }
+GET    /api/hunts/:id           — one hunt
+PUT    /api/hunts/:id           — update
+DELETE /api/hunts/:id           — delete (204)
+POST   /api/hunts/:id/run       — run now; records a result row
+GET    /api/hunts/:id/results   — last 10 runs
+```
+
+**Run response:** `{ "resultCount": 4210, "results": [ ≤1000 rows ], "returnedRows": 1000, "truncated": true, "durationMs": 812, "triggered": true }`. When `alertOnResults` is set and `resultCount >= alertThreshold`, a medium alert is created and a `hunt_alert` WebSocket event broadcast. A failing query returns `200` with the message in `error`, not a `500`.
+
+---
+
+## Deception (Honeypots & Honey Tokens)
+
+**All deception endpoints are admin-only — including reads** (revealing trap locations or token values to ordinary users defeats the deception). Decoy paths are also excluded from the route inventory and generated docs.
+
+```
+GET    /api/deception/honeypots       — list
+POST   /api/deception/honeypots       — create
+GET    /api/deception/honeypots/:id   — one
+PATCH  /api/deception/honeypots/:id   — update/toggle (isActive: false unregisters the live route)
+DELETE /api/deception/honeypots/:id   — deactivate + delete
+GET    /api/deception/events          — decoy-hit events (?page=&limit=&honeypotId=&sourceIp=&timeRange=1h|24h|7d|30d)
+GET    /api/deception/stats           — summary tiles (triggers, unique attacker IPs, top trap)
+POST   /api/deception/test/:id        — fire a synthetic trigger (marked isTest)
+GET    /api/deception/honey-tokens    — list honey tokens
+POST   /api/deception/honey-tokens    — generate a canary credential
+GET    /api/deception/attacker-intel  — top 50 attacker IPs, last 7 days
+```
+
+**Create honeypot:** `{ "name" (required), "honeypotType": "http_endpoint|fake_login|honey_token|canary_file|fake_service|dns_sinkhole", "path"? (required for endpoint types; must be a plain path, reserved prefixes like /api rejected), "tokenValue"?, "alertSeverity"?: "critical", "responseTemplate"?, "description"? }`. Path collisions return `409`. Decoy bodies with active content types (HTML/XML) are **superadmin-only**; inert types (`text/plain`, `application/json`, `text/csv`) are fine for tenant admins.
+
+**Create honey token:** `{ "name" (required), "tokenType"?: "github|aws_access_key|aws_secret|slack|generic", "alertSeverity"?, "description"? }` — the server generates a realistic canary value (e.g. `AKIAEXSIEM…`).
+
+---
+
+## Zero Trust
+
+Zero-trust maturity assessment across six pillars (identity, device, network, application, data, visibility).
+
+```
+GET  /api/zero-trust/assessment   — latest assessment (kicks a background compute and returns a "pending" placeholder if none exists)
+POST /api/zero-trust/assess       — run a fresh assessment now (admin)
+GET  /api/zero-trust/history      — historical assessments (up to 52)
+GET  /api/zero-trust/gaps         — latest gaps, sorted by impact ([] when never assessed)
+GET  /api/zero-trust/roadmap      — improvements sorted by estimated score gain
+```
+
+**Assessment shape:** `{ "overallScore": 62, "maturityLevel": "initial|developing|advanced|optimal", "pillarScores": { "identity": 70, ... }, "gaps": [...], "improvements": [...] }`.
+
+---
+
+## Supply Chain
+
+Third-party/supply-chain risk detection over ingested logs. Triage and scans require admin.
+
+```
+GET    /api/supply-chain/risks             — list (?status=&severity=&riskType=&limit=; alias: /api/supply-chain/vendors)
+GET    /api/supply-chain/risks/:id         — one risk
+PATCH  /api/supply-chain/risks/:id         — triage: { "status": "active|investigating|resolved|false_positive" } (admin)
+GET    /api/supply-chain/stats             — dashboard counters + risk-type breakdown + last scan
+POST   /api/supply-chain/scan              — scan now (admin; 429 if one is already running)
+GET    /api/supply-chain/allowlist         — trusted package sources (built-in + custom)
+POST   /api/supply-chain/allowlist         — add hostname: { "hostname" (required), "description"? } (admin; 409 on duplicate)
+DELETE /api/supply-chain/allowlist/:id     — remove (admin)
+GET    /api/supply-chain/scan-history      — last 20 scans
 ```
 
 ---
 
+## Purple Team & MITRE Coverage
+
+### Attack Simulation (`/api/purple-team`)
+
+Built-in scenario library; running a simulation **injects fabricated attack telemetry into the live pipeline** (fires real alerts) — analyst+ required.
+
 ```
-GET /api/reports/download/:filename
+GET  /api/purple-team/scenarios       — scenario library (?tactic=&category=&difficulty=)
+GET  /api/purple-team/scenarios/:id   — full detail incl. log templates
+POST /api/purple-team/run             — start: { "scenarioIds": "all" | [...], "dryRun"?: false, "delayMs"?: 500–30000 }
+GET  /api/purple-team/runs            — recent runs (?limit=)
+GET  /api/purple-team/runs/:id        — full run detail with per-scenario results
+GET  /api/purple-team/coverage        — aggregate coverage matrix by tactic (?historyLimit=)
 ```
 
-Download a generated report file.
+Run returns `202` with a poll pointer (or `200` with the finished run for fast dry-runs); `409` if a simulation is already running for the tenant. Scoring: detected = 100, partial = 50, missed = 0.
+
+### MITRE Coverage (`/api/mitre-coverage`)
+
+Telemetry-verified ATT&CK coverage (viewer-accessible, 5-min cache):
+
+```
+GET /api/mitre-coverage          — full heatmap + summary (naive vs telemetry-verified coverage, blind techniques, critical gaps)
+GET /api/mitre-coverage/gaps     — uncovered techniques ranked by CISA KEV priority, with remediation hints
+GET /api/mitre-coverage/export   — CSV export for auditors
+```
+
+A technique is `blind` when a rule exists but its data source isn't ingesting — the summary separates `coveragePercent` (verified) from `naiveCoveragePercent`.
 
 ---
 
+## Breach Exposure
+
+### Breach Assessments (`/api/breach-assessments`)
+
+Regulatory fine/exposure calculator (GDPR, state breach laws, etc.). Writes need analyst+.
+
 ```
-GET /api/report-templates
-POST /api/report-templates
-DELETE /api/report-templates/:id
+GET  /api/breach-assessments                       — list
+POST /api/breach-assessments                       — create (returns the record + computed exposure)
+GET  /api/breach-assessments/:id                   — record + freshly computed exposure
+PATCH /api/breach-assessments/:id                  — update & recompute
+POST /api/breach-assessments/:id/recalculate       — recompute only
+POST /api/breach-assessments/auto-detect/:offenseId — build an assessment from an offense
 ```
 
-Manage report templates.
+**Create fields:** `offenseId`?, `assessmentName`?, `breachType`?, `dataTypesExposed`?, `estimatedRecordsAffected`?, `affectedCountries`?, `affectedUSStates`?, `industryVertical`?, `annualRevenue`?, `hasEncryption`?/`hasDataBackups`?/`hasIncidentResponsePlan`?/`hasPriorViolations`?, `breachDiscoveredAt`?, `breachOccurredAt`?. **Exposure:** `{ "regulations": {...}, "notificationDeadlines": {...}, "totalLikelyFineUSD", "reputationScore", "mitigationFactors", "aiNarrative" }`.
+
+### Breach Likelihood (`/api/breach-likelihood`)
+
+Predictive breach-probability score, recomputed continuously.
+
+```
+GET  /api/breach-likelihood            — current score (cached ≤5 min); 404 until first computed
+GET  /api/breach-likelihood/history    — up to 288 entries (24 h at 5-min intervals)
+POST /api/breach-likelihood/compute    — force a fresh computation (broadcasts BREACH_LIKELIHOOD_UPDATE over WebSocket)
+```
+
+**Score shape:** `{ "probability1h": 0.08, "probability4h": 0.19, "probability24h": 0.41, "riskLevel": "high", "confidenceScore", "drivingFactors": [...], "recommendations": [...], "estimatedBreachWindow", "trendDirection" }`.
 
 ---
 
-## Data Retention
+## Attack Chains & Attack Paths
+
+**Attack chains** are engine-generated kill-chain correlations (a background analyzer runs every 5 minutes); **attack paths** are analyst-authored graph visualizations.
 
 ```
-GET /api/retention-policies
-POST /api/retention-policies
-GET /api/retention-policies/default
-GET /api/retention-policies/:id
-PATCH /api/retention-policies/:id  
-DELETE /api/retention-policies/:id
-GET /api/retention-policies/tenant/:tenantId
+GET   /api/attack-chains              — list (?status=active|resolved|monitoring|all)
+GET   /api/attack-chains/active       — active chains
+GET   /api/attack-chains/:id          — chain + predicted next moves
+POST  /api/attack-chains/analyze      — run the analyzer now (analyst+)
+PATCH /api/attack-chains/:id/status   — { "status": "active|resolved|monitoring" } (analyst+)
+
+GET    /api/attack-paths        — list (?offenseId=)
+GET    /api/attack-paths/:id    — path + nodes + edges
+POST   /api/attack-paths        — create with inline nodes/edges (analyst+; edges resolve node tempIds)
+PATCH  /api/attack-paths/:id    — update (analyst+)
+DELETE /api/attack-paths/:id    — delete (analyst+)
 ```
 
-Manage data retention policies (how long logs, alerts, and offenses are kept before automatic deletion).
+Chain rows carry `observedTactics/Techniques`, `predictedNextTactics`, `sourceIps`, `targetAssets`, `alertIds`, `attackerProfile`, `killChainProgress`, and `confidence`.
 
 ---
 
-## Storage Backends
+## Endpoint Agents & Fleet
+
+The endpoint agent (XDR) has **two disjoint auth paths**:
+
+- **Machine endpoints** — called by the running agent with `Authorization: Bearer <agentApiKey>`. If the agent has a pinned client certificate, mTLS is also enforced (the Bearer key alone is insufficient; fingerprint compared constant-time). Keys are stored hashed; downloading a new installer **rotates the key** and locks out the previously deployed copy.
+- **Operator endpoints** — session/API-key auth + RBAC + tenant isolation, for managing the fleet from the UI or automation.
+
+### Machine endpoints (agent token)
 
 ```
-GET /api/storage/buckets
-POST /api/storage/buckets
-PATCH /api/storage/buckets/:id
-DELETE /api/storage/buckets/:id
-POST /api/storage/buckets/:id/test
-GET /api/storage/config
-POST /api/storage/config
-GET /api/storage/usage
+POST /api/agents/register                     — startup check-in; enriches the agent record with host facts
+POST /api/agents/heartbeat                    — periodic liveness + resource metrics (drives fleet health)
+GET  /api/agents/config                       — pull effective config (group template ⊕ agent overrides; configUpdatedAt drives re-pull)
+GET  /api/agents/version                      — signed manifest of the agent runtime (self-upgrade)
+GET  /api/agents/addons                       — signed manifest of optional kernel-telemetry sidecars (eBPF/ETW)
+GET  /api/agents/threat-rules                 — pull enabled file-scan rules (hashes + YARA subset)
+GET  /api/agents/log-pipeline                 — pull edge pipeline rules (drop/sample/redact/enrich)
+GET  /api/agents/detection-rules              — pull on-endpoint detection rules
+POST /api/agents/logs                         — bulk log ingest (JSON array, max 10,000 entries; 413 above)
+POST /api/agents/inventory                    — asset-inventory snapshot (packages, ports, users, patches, dependencies)
+POST /api/agents/enroll-cert                  — trust-on-first-use mTLS pin: { "certificateFingerprint" } or { "certificatePem" }
+GET  /api/agents/actions/pending              — poll pending response actions (pending → sent)
+POST /api/agents/actions/:actionId/result     — report outcome: { "status": "completed|failed", "result"? } (HMAC re-verified; 409 on tampering)
+GET  /api/agents/queries/pending              — poll pending live queries
+POST /api/agents/queries/:queryId/result      — report query rows (row/byte-capped)
 ```
 
-Configure cloud/on-premise object storage backends (for log archiving and report storage).
+The enrolled hostname is authoritative — a differing hostname in `register`/`inventory` bodies is logged and ignored (host-identity forgery guard); credential-shaped keys are stripped from `cloudMetadata`.
+
+### Operator endpoints
+
+```
+GET    /api/agents                       — list (?search=&conn=online|offline&staleAfterSecs=&limit=&offset=; X-Total-Count; keys masked)
+GET    /api/agents/summary               — fleet stat cards + version histogram
+POST   /api/agents                       — create an agent record (content_developer+; 409 on duplicate name)
+GET    /api/agents/:id                   — one agent (masked)
+PATCH  /api/agents/:id/config            — push config (content_developer+; strict schema: FIM paths/interval, log sources, syslog, OTLP, process monitor…)
+POST   /api/agents/:id/revoke            — revoke the agent token (content_developer+)
+POST   /api/agents/:id/enroll-cert       — admin pin/rotate the agent's client cert (content_developer+)
+POST   /api/agents/:id/unpin-cert        — remove the pin, reverting to Bearer-only (content_developer+)
+POST   /api/agents/:id/group             — { "groupId": "..." | null } (content_developer+)
+GET    /api/agents/attack-coverage       — tenant ATT&CK coverage derived from agent capabilities + enabled rules
+GET    /api/agent-version                — current runtime version the server ships (drives the "outdated" badge)
+```
+
+**Response actions & live queries (admin):** every dispatch requires a `reason` (≥3 chars, audited) and is HMAC-signed; results are verified against the signature (`409` on mismatch).
+
+```
+POST /api/agents/:id/actions             — enqueue: { "actionType": "block_ip|unblock_ip|kill_process|disable_user|isolate_host|unisolate_host", "params", "reason" (required), "ttlSecs"? }
+GET  /api/agents/:id/actions             — audit list (?status=)
+POST /api/agents/:id/queries             — enqueue a read-only live query: { "queryType": "processes|connections|listening_ports|users|installed_package|file|find_file|service_status|kernel_modules", "params", "reason", "ttlSecs"? }
+GET  /api/agents/:id/queries             — audit list + answers
+POST /api/agents/queries/broadcast       — same query to many agents: { "queryType", "params", "reason", "target": {"mode":"all"} | {"mode":"group","groupId"} | {"mode":"agents","agentIds":[...]} } (max 1000 targets)
+GET  /api/agents/queries/batches         — recent broadcast batches with rollups
+GET  /api/agents/queries/batches/:id     — batch detail + per-agent rows (row-budgeted to 5000 total)
+```
+
+Destructive actions are capped by a blast-radius breaker (`EXSIEM_ACTIVE_RESPONSE_MAX_PER_WINDOW` per window; reversals never capped) — `429` when tripped.
+
+### Installer & downloads
+
+```
+GET /api/agents/:id/installer?os=windows|linux|debian|macos|docker
+```
+Generates a ready-to-run installer with the server URL and a **freshly minted agent key** baked in (content_developer+). ⚠️ Downloading rotates the credential — the previous installer's key stops working. Cross-site requests are refused (`403`).
+
+Unauthenticated, whitelisted artifact downloads: `GET /downloads/agent/:file` (runtime), `GET /downloads/node/:file` (offline Node.js dist), `GET /downloads/agent-addons/:file` (sidecar binaries, sha256-verified by the agent).
+
+### Agent Groups
+
+Groups carry a partial config template; a member's effective config = template ⊕ its own overrides. Mutations need content_developer+.
+
+```
+GET    /api/agent-groups        — list with member counts
+POST   /api/agent-groups        — create: { "name", "description"?, "config"? } (409 on duplicate name)
+PATCH  /api/agent-groups/:id    — update (config change bumps configUpdatedAt → members re-pull)
+DELETE /api/agent-groups/:id    — delete; members are unassigned, never deleted
+```
+
+### Agent Detection Rules
+
+On-endpoint rules evaluated locally by the agent (distinct from server-side correlation rules). Mutations need content_developer+.
+
+```
+GET    /api/agent-detection-rules       — list
+POST   /api/agent-detection-rules       — create: { "name", "definition" (required), "target": "process|log|connection|container", "severity"?, "mitre"?, "enabled"? }
+PATCH  /api/agent-detection-rules/:id   — update (definition re-validated)
+DELETE /api/agent-detection-rules/:id   — delete
+```
+
+### Fleet
+
+Two scopes: cluster-node infrastructure (**superadmin**) and tenant endpoint-agent health (**admin**).
+
+```
+GET  /api/fleet/overview                 — cluster-wide node rollup (superadmin)
+GET  /api/fleet/nodes/:nodeId/history    — node metric time series (?hours=1–168)
+GET  /api/fleet/eps-trend                — 24 h EPS in 5-min buckets per node
+GET  /api/fleet/alerts                   — fan-out alert query across online nodes (response includes coverage: partial results are flagged, an empty list is not an all-clear)
+GET  /api/fleet/storage                  — latest disk/log usage per node
+POST /api/fleet/nodes/:nodeId/ping       — force an immediate poll (SSRF-guarded)
+
+GET  /api/fleet/health                   — endpoint-agent health roster with live staleness (admin)
+GET  /api/fleet/health-policy            — effective SLA policy (admin)
+PUT  /api/fleet/health-policy            — upsert: { "staleAfterSecs": 30–86400, "degradedCpuPct", "degradedRamPct", "degradedDiskPct", "autoQuarantineOnTamper", "enabled" }
+```
+
+### EDR Collectors
+
+Third-party EDR pollers (CrowdStrike/SentinelOne-class). Credentials are encrypted at rest and redacted on every read; posting the mask back preserves the stored secret. Mutations need admin.
+
+```
+GET    /api/edr-collectors            — list (redacted)
+POST   /api/edr-collectors            — create: { "name", "platform", "baseUrl"?, "clientId"?, "clientSecret"?, "apiToken"?, "extraConfig"?, "enabled"?, "pollInterval"? }
+GET    /api/edr-collectors/:id        — one (redacted)
+PUT    /api/edr-collectors/:id        — update
+DELETE /api/edr-collectors/:id        — delete
+POST   /api/edr-collectors/test       — pre-save connectivity check (persists nothing)
+POST   /api/edr-collectors/:id/test   — connectivity check with stored secrets
+POST   /api/edr-collectors/:id/poll   — poll now → { "eventsIngested", "cursor" }
+GET    /api/edr-collectors/:id/stats  — poll telemetry (events collected, last cursor, last error)
+```
+
+`baseUrl` must be a public URL — private/loopback addresses are blocked (`400`, SSRF guard).
 
 ---
 
-## Backup
+## Data Export
+
+Outbound event forwarding to external systems. **All endpoints admin-only** (they configure channels holding tokens and arbitrary URLs). Every destination URL is SSRF-guarded: must be a public HTTPS endpoint (private/loopback/metadata addresses, decimal/hex IP tricks, and `.local`/`.internal` names are rejected; plain HTTP only with `EXSIEM_EXPORT_ALLOW_HTTP=true`).
+
+### Webhook Drains
 
 ```
-GET /api/backups
+GET    /api/data-export/webhooks          — list
+GET    /api/data-export/webhooks/:id      — one
+POST   /api/data-export/webhooks          — create (max 50/tenant; 409 above)
+PUT    /api/data-export/webhooks/:id      — partial update
+DELETE /api/data-export/webhooks/:id      — remove (delivery stops immediately)
+POST   /api/data-export/webhooks/:id/test — send a synthetic alert
 ```
 
-List all backups.
+**Create request:** `{ "name" (required), "url" (required), "secret"? (HMAC key, encrypted, never read back), "format"?: "json|cef|leef", "events"?: ["alert", "offense", "log", "threat", "ioc", "compliance", "audit", "all", "alert.created", "offense.created", "log.critical", "log.warning"] }`.
 
----
-
-```
-POST /api/backups
-```
-
-Create a new backup of all database tables.
-
----
+### Splunk HEC
 
 ```
-GET /api/backups/:id/download
+GET    /api/data-export/hec/config   — read (token omitted)
+POST   /api/data-export/hec/config   — upsert: { "splunkUrl" (required), "token" (required, encrypted), "index"?: "main", "source"?: "exsiem" }
+DELETE /api/data-export/hec/config   — stop forwarding
+POST   /api/data-export/hec/test     — POST a test event to /services/collector/event
 ```
 
-Download a backup file.
-
----
+### OTLP Drains
 
 ```
-GET /api/exports/:tableName
-```
-
-Export a specific database table as JSON or CSV.
-
-**Query parameters:**
-- `format` — `json` (default) or `csv`
-
----
-
-```
-GET /api/storage-info
-```
-
-Object storage information (total size, backup count, available space).
-
----
-
-## Custom Dashboards
-
-```
-GET /api/custom-dashboards
-POST /api/custom-dashboards
-GET /api/custom-dashboards/:id
-PUT /api/custom-dashboards/:id
-DELETE /api/custom-dashboards/:id
-```
-
-CRUD for custom dashboards.
-
----
-
-```
-POST /api/custom-dashboards/ai-generate
-```
-
-Generate a custom dashboard layout using AI.
-
-**Request:**
-```json
-{ "description": "Executive security overview with KPIs and trend charts" }
+GET    /api/data-export/otlp          — list
+POST   /api/data-export/otlp          — create: { "name", "endpoint" (e.g. https://collector/v1/logs), "headers"? (encrypted, never read back), "minSeverity"?: "info|low|medium|high|critical", "enabled"? } (max 20/tenant)
+PUT    /api/data-export/otlp/:id      — update
+DELETE /api/data-export/otlp/:id      — delete
+POST   /api/data-export/otlp/:id/test — send one sample OTLP log
 ```
 
 ---
 
-```
-GET /api/custom-dashboards/:dashboardId/widgets
-POST /api/custom-dashboards/:dashboardId/widgets
-PUT /api/dashboard-widgets/:id
-DELETE /api/dashboard-widgets/:id
-```
+## Storage, Retention & Backups
 
-Manage widgets within a custom dashboard.
-
----
+### Log Storage Configuration
 
 ```
-GET /api/custom-dashboards/:dashboardId/shares
-POST /api/custom-dashboards/:dashboardId/share
+GET  /api/storage/config    — tenant storage backend config (synthesizes a local default when unset)
+POST /api/storage/config    — create/update (admin; audited)
+POST /api/storage/test      — test with body-supplied credentials (admin)
+GET  /api/storage/usage     — per-tier byte totals { "totalSize", "hotTierSize", "warmTierSize", "coldTierSize", "archiveTierSize", "objectCount" }
 ```
 
-Share a dashboard with other users or tenants.
+**Config fields:** `storageBackend` (`local|s3|gcs|azure|minio`), `bucketName`, `bucketRegion`, `basePath`, `customEndpoint` (SSRF-guarded), `encryptionEnabled` (default true, `aes-256-gcm`), `keyRotationDays`, `compressionEnabled`, `hotRetentionDays`/`coldRetentionDays`/`archiveRetentionDays`, `autoTierEnabled`, `storageFormat` (default `parquet`), `partitionBy`, plus write-only backend credentials (vaulted, never echoed).
 
----
+### Storage Buckets
 
-## Enterprise Observability
+Multiple named buckets per tenant (credentials masked as `***ENCRYPTED***` on read). Admin.
 
 ```
-GET /api/enterprise/observability
+GET    /api/storage/buckets           — list
+GET    /api/storage/buckets/:id       — one
+POST   /api/storage/buckets           — create
+PATCH  /api/storage/buckets/:id       — update
+DELETE /api/storage/buckets/:id       — delete
+POST   /api/storage/buckets/:id/test  — probe the stored bucket
+POST   /api/storage/buckets/test      — probe with body credentials before saving
 ```
 
-**Requires authentication.**
+**Disk tiering** (opt-in via `STORAGE_DISK_TIERS_ENABLED=true`; node-wide, admin): `GET /api/storage/disk-tiers?nodeId=`, `POST /api/storage/disk-tiers/measure` (`{ "mountPath" }` → measured IOPS + class), `POST /api/storage/disk-tiers/designate` (rank disks hot/warm/cold/frozen and provision tablespaces).
 
-Returns full system observability data including:
-- Health score (0-100)
-- **Batch log writer stats** (EPS, peak EPS, batch sizes, queue depths per priority lane)
-- Event queue stats (priority queues, back-pressure, circuit breaker)
-- AI load balancer stats (model health, latency, circuit breakers, token usage)
-- System metrics (uptime, memory)
+### ClickHouse / TimescaleDB
 
-**Response:**
-```json
-{
-  "timestamp": "2026-03-02T...",
-  "healthScore": 95,
-  "batchWriter": {
-    "eventsPerSecond": 245000,
-    "peakEps": 487000,
-    "totalEnqueued": 1500000000,
-    "totalWritten": 1499998000,
-    "totalDropped": 2000,
-    "totalBatches": 8500,
-    "avgBatchSize": 5882,
-    "lastFlushMs": 8,
-    "queueDepths": {
-      "critical": 0,
-      "high": 142,
-      "medium": 8000,
-      "low": 12000
-    }
-  },
-  "eventQueue": { ... },
-  "aiModels": {
-    "totalRequests": 45000,
-    "successRate": "99.2",
-    "avgLatency": 387,
-    "healthyModels": 3,
-    "models": [ ... ]
-  },
-  "system": {
-    "uptime": 86400,
-    "memoryMB": 512,
-    "memoryMaxMB": 8192
-  }
-}
+```
+GET  /api/clickhouse/status          — configured/reachable (degrades to enabled:false, never errors)
+GET  /api/clickhouse/storage-tiers   — bytes/parts/rows per physical disk (admin)
+POST /api/clickhouse/move-cold       — { "olderThanDays"?: 30 } force-move old partitions to the S3 volume (admin; requires CH_S3_TIER=on)
+GET  /api/timescaledb/status         — extension version + compression stats (admin)
+```
+
+### Retention Policies
+
+```
+GET    /api/retention-policies                  — list
+GET    /api/retention-policies/default          — platform default (admin)
+GET    /api/retention-policies/tenant/:tenantId — effective policy for a tenant (superadmin may read any)
+GET    /api/retention-policies/:id              — one
+POST   /api/retention-policies                  — create (admin; isDefault: true needs superadmin)
+PATCH  /api/retention-policies/:id              — update (admin)
+DELETE /api/retention-policies/:id              — delete (admin; the default policy cannot be deleted)
+```
+
+**Fields:** `name`, `logRetentionDays` (alias `retentionDays`), `warmRetentionDays`, `coldRetentionDays`, `frozenRetentionDays`, `isDefault`. Validation rejects `logRetentionDays` shorter than warm/cold tiers. All mutations emit `RETENTION_POLICY_*` audit events.
+
+### Backups & Table Exports
+
+Admin; API keys additionally need the `export:data` scope (a backup contains the whole tenant — grant sparingly).
+
+```
+GET  /api/backups                 — tenant backup history
+POST /api/backups                 — create a backup (audited DATA_EXPORT; response flags truncation)
+GET  /api/backups/:id/download    — stream the backup JSON (audited)
+GET  /api/exports/:tableName      — dump one table (?format=json|csv; global tables like users/tenants need superadmin; X-Export-Row-Count / X-Export-Truncated headers)
+GET  /api/storage-info            — { "storageBackend", "backupDir", "backupCount", "totalBackupSize", "lastBackup": {...} }
 ```
 
 ---
 
+## Cluster / HA
+
+Multi-node deployments: collector/data nodes register with the manager and forward logs. Node-to-node routes authenticate with the shared `CLUSTER_KEY` plus per-node secrets (never user sessions); management routes are superadmin/admin.
+
 ```
-GET /api/enterprise/queue-stats
+POST   /api/cluster/nodes/register      — node self-registration (CLUSTER_KEY + x-enrollment-token; returns a per-node secret)
+POST   /api/cluster/nodes/heartbeat     — node liveness + EPS counters (x-node-id / x-node-secret)
+POST   /api/cluster/logs/forward        — forward a log batch (written under the registered node's tenant; body tenantId ignored)
+POST   /api/cluster/enrollment-tokens   — mint a single-use, expiring, tenant-bound token (superadmin): { "tenantId"?, "nodeType"?, "ttlMinutes"?: 1–10080 }
+GET    /api/cluster/nodes               — list nodes with heartbeat age (superadmin)
+DELETE /api/cluster/nodes/:id           — mark a node offline (superadmin)
+GET    /api/cluster/status              — rollup { "mode", "nodeCount", "onlineCount", "totalEps", "managerIp" } (admin; alias /api/system/cluster-status)
+GET    /api/cluster/ai-pool             — AI endpoint-pool health (admin)
 ```
 
-Event queue statistics only.
+See [HA_AND_RECOVERY.md](HA_AND_RECOVERY.md) for topology and failover.
 
 ---
 
+## Multi-Tenant Management
+
 ```
-GET /api/enterprise/ai-health
+GET   /api/tenants        — list tenants (admin)
+POST  /api/tenants        — create: { "name", "slug", "plan"?, "contactEmail"? }
+PATCH /api/tenants/:id    — update
 ```
 
-AI load balancer health — all model statuses.
+All data is tenant-scoped; see [Conventions](#conventions). Per-tenant AI budgets live at `GET|POST /api/enterprise/budget/:tenantId`.
 
 ---
 
+## User Management, Roles & LDAP
+
+### Users
+
 ```
-GET /api/enterprise/cache
-DELETE /api/enterprise/cache
+GET    /api/users        — list tenant users (admin; passwordHash/mfaSecret/backupCodes always masked)
+POST   /api/users        — create: { "email", "password", "firstName", "lastName", "role" }
+GET    /api/users/:id    — one user (masked)
+PATCH  /api/users/:id    — update (assigning superadmin requires superadmin)
+DELETE /api/users/:id    — delete
 ```
 
-View and clear AI response cache.
+`role` is one of `viewer`, `analyst`, `content_developer`, `admin`, `superadmin` (see [Conventions → Roles](#roles-rbac)).
+
+### Custom Roles
+
+```
+GET    /api/roles        — list tenant roles
+POST   /api/roles        — create: { "name" (1–100), "displayName"?, "description"?, "permissions"? } (admin)
+GET    /api/roles/:id    — one role (own tenant or a system built-in)
+PATCH  /api/roles/:id    — update a non-system role (admin; system roles are 403)
+DELETE /api/roles/:id    — delete a non-system role (admin)
+```
+
+The names `admin` and `superadmin` are reserved (`400` on create or rename).
+
+### LDAP / Active Directory
+
+All admin. Configuration is env-driven (`LDAP_*` vars); the PUT endpoint documents the required variables rather than persisting anything.
+
+```
+POST /api/ldap/test     — bind-test a supplied config: { "host", "baseDn", "bindDn" (required), "bindPassword"?, "port"?: 389, "userFilter"?, "emailAttr"?, "groupAttr"?, "adminGroupDn"?, "analystGroupDn"?, "useSsl"? }
+POST /api/ldap/sync     — sync users → { "synced", "created", "updated", "errors": [] } (audited)
+GET  /api/ldap/config   — current env config (password redacted to bindPasswordSet: true/false)
+PUT  /api/ldap/config   — informational: returns the required env var names
+```
 
 ---
 
-```
-GET /api/enterprise/budget/:tenantId
-POST /api/enterprise/budget/:tenantId
-```
+## GeoIP, Enrichment & Reputation
 
-Get or set AI token/cost budget for a tenant.
+```
+GET  /api/geoip/maxmind             — MaxMind config (admin; returns hasLicense, never the key)
+PUT  /api/geoip/maxmind             — save { "accountId", "licenseKey", "editionId", "enabled" } (admin)
+POST /api/geoip/maxmind/test        — validate the stored license
+POST /api/geoip/maxmind/sync        — download/import GeoLite2 ({ "fromFile"? } for air-gapped loads)
+GET  /api/geoip/maxmind/lookup/:ip  — look up an IP in the local DB
+
+GET  /api/enrich/ip/:ip       — IP context: geo, IOC hit, recent alerts/logs (prefers local MaxMind, falls back to ip-api.com)
+GET  /api/reputation/ip/:ip   — full reputation score for one IP
+POST /api/reputation/ips      — batch: { "ips": ["1.2.3.4", ...] } → object keyed by IP (analyst+)
+```
 
 ---
 
-## MITRE ATT&CK
+## Executive Risk & ROI
 
 ```
-GET /api/mitre/tactics
-GET /api/mitre/techniques
-GET /api/mitre/techniques/:techniqueId
-GET /api/mitre/techniques/:techniqueId/alerts
-GET /api/mitre/techniques/:techniqueId/rules
-GET /api/mitre/coverage
+GET /api/executive/risk-summary   — board-level rollup: overall risk score, trend, breach probability, MTTD/MTTR, posture grade, top risks, recommendations
+GET /api/executive/report         — the same data rendered as a text/plain board briefing
 ```
 
-MITRE ATT&CK framework integration — view techniques, coverage, and associated alerts.
+MTTD/MTTR are `null` (not fabricated) when too few resolved incidents support a measurement; compliance scores are always `null` — ExSIEM does not assess control compliance.
+
+```
+GET  /api/cost-metrics                 — stored cost metrics (?periodType=)
+POST /api/cost-metrics                 — create (admin)
+GET  /api/threat-value-estimates       — global threat-cost reference table
+POST /api/threat-value-estimates       — upsert an install-wide estimate (admin)
+GET  /api/calculated-roi-metrics       — derived ROI (?periodType=daily|weekly|monthly|quarterly|yearly)
+```
+
+ROI dollar fields stay `null` until `ROI_ANALYST_HOURLY_USD`, `ROI_HOURS_PER_RESPONSE`, `ROI_PLATFORM_COST_PER_DAY_USD`, and `ROI_AVG_INCIDENT_COST_USD` are configured — counts and timings are always measured from platform data.
+
+**GPU hosting (Ori.co):** `POST /api/ori/configure` (admin), `GET /api/ori/instance-types`, `POST /api/ori/deploy` (admin), `GET /api/ori/instances/:instanceId`, `POST .../pause|resume`, `DELETE /api/ori/instances/:instanceId` (analyst+), `GET /api/ori/cost-summary`.
 
 ---
 
-## System
+## License, Community & Support
+
+### License
+
+ExSIEM is GPLv2 — `edition` is always `"community"` and **no feature is gated on a key**; the license endpoints manage an optional support-access grant.
 
 ```
-GET /api/system-status
+GET    /api/license/status     — current grant (non-admins see only the minimal shape)
+POST   /api/license/activate   — { "key" } validate & persist (superadmin; a rejected key returns 200 with valid: false)
+DELETE /api/license/activate   — revoke early (superadmin)
 ```
 
-Returns overall system health status (database, syslog server, AI models, batch writer).
+### Community Threat Network
+
+Opt-in IOC sharing across ExSIEM installs (anonymized). Writes need admin.
+
+```
+GET  /api/community/config                  — sharing config
+POST /api/community/opt-in                  — { "shareThreshold"?: "critical|high|medium", "anonymizationLevel"?: "full|partial" }
+POST /api/community/opt-out                 — leave
+GET  /api/community/feed                    — received IOCs (?page=&limit=&type=&threatLevel=&malwareFamily=&search=)
+GET  /api/community/stats                   — global + per-tenant contribution stats
+GET  /api/community/enrichment/:iocValue    — community context for one indicator
+GET  /api/community/trending                — top-10 last-24h IOCs, family breakdown, threat of the day
+GET  /api/community/contributions           — this tenant's shared IOCs + percentile rank
+POST /api/community/sync                    — force a feed sync
+POST /api/community/share                   — share one IOC: { "iocValue", "iocType", "threatLevel", "tags"?, "malwareFamily"? } (409 with a reason if refused)
+```
+
+### Support
+
+```
+GET  /api/support/status     — registration state
+POST /api/support/register   — trigger the registration ping (admin; { "companyName"? })
+```
 
 ---
 
+## System & Observability
+
+### Health Probes (unauthenticated — for load balancers / Kubernetes)
+
 ```
-GET /api/metrics
+GET /api/health      (alias /health)   — 200 {"status":"healthy"} or 503; body deliberately minimal
+GET /api/readiness   (alias /ready)    — 200 ready / 503 with reason (ingest_critical, rules_loading)
+GET /api/liveness    (alias /alive)    — always 200 with uptime
+GET /api/metrics/prometheus (alias /metrics) — Prometheus text; gated on METRICS_ENABLED, optional METRICS_TOKEN bearer
 ```
 
-Raw performance metrics (request counts, latency percentiles, error rates).
+### Authenticated Diagnostics (admin)
+
+```
+GET /api/health/detailed    — full diagnostics (DB latency, replicas, heap, ingest metrics)
+GET /api/metrics            — latest stored system metrics, or live pipeline stats (EPS, drops, cluster totals)
+GET /api/meta/routes        — self-describing route inventory { "count", "groups", "routes": [...] } — feeds the OpenAPI generator
+GET /api/system-status      — overall system health (database, syslog, AI models, batch writer)
+```
+
+### Performance Monitoring
+
+```
+GET /api/performance/dashboard     — composite tenant dashboard
+GET /api/performance/api           — per-endpoint analytics
+GET /api/performance/system       — host/process metrics (superadmin)
+GET /api/performance/alerts        — performance alerts (?timeWindow= minutes, max 10080)
+GET /api/performance/regressions   — detected regressions
+GET /api/performance/analytics     — trends (?period=&component=)
+```
+
+### Enterprise Observability
+
+```
+GET    /api/enterprise/observability   — health score, batch-writer stats (EPS, peak, queue depths per lane), event queue, AI load balancer, system
+GET    /api/enterprise/queue-stats     — event queue only
+GET    /api/enterprise/ai-health       — AI load balancer health
+GET    /api/enterprise/cache           — AI response cache stats
+DELETE /api/enterprise/cache           — clear the AI cache
+GET    /api/enterprise/budget/:tenantId — AI token/cost budget
+POST   /api/enterprise/budget/:tenantId — set budget
+```
 
 ---
 
-```
-GET /api/performance/dashboard
-GET /api/performance/system
-GET /api/performance/api
-GET /api/performance/analytics
-GET /api/performance/regressions
-GET /api/performance/alerts
-```
+## Mobile API & Push
 
-Performance monitoring endpoints.
-
----
-
-## Mobile API
-
-Optimized endpoints for mobile app consumption. All return minimal payloads.
+Minimal-payload endpoints for the mobile app:
 
 ```
 GET /api/mobile/dashboard
@@ -1634,130 +1685,37 @@ GET /api/mobile/playbooks
 GET /api/mobile/quick-stats
 ```
 
----
-
-## Dark Web Monitoring
+Web push notifications:
 
 ```
-GET /api/dark-web-mentions
-POST /api/dark-web-mentions
+GET    /api/push/vapid-public-key   — public VAPID key (unauthenticated — needed before subscribing)
+POST   /api/push/subscribe          — { "endpoint", "keys": { "p256dh", "auth" } }
+DELETE /api/push/unsubscribe        — { "endpoint" } (scoped to the caller)
+GET    /api/push/status             — { "subscribed", "count" }
 ```
-
-Dark web mention tracking for brand/credential exposure monitoring.
-
----
-
-```
-GET /api/credential-monitoring/domains
-POST /api/credential-monitoring/domains
-DELETE /api/credential-monitoring/domains/:id
-GET /api/credential-breaches
-POST /api/credential-breaches
-```
-
-Credential breach monitoring and domain watchlist management.
-
----
-
-## Reference Sets
-
-```
-GET /api/reference-sets
-POST /api/reference-sets
-```
-
-Manage reference sets (lists of known-good IPs, domains, users) used in correlation rules.
-
----
-
-## Network Assets
-
-```
-GET /api/network-assets
-POST /api/network-assets
-PATCH /api/network-assets/:id
-DELETE /api/network-assets/:id
-```
-
-Network asset inventory management.
-
----
-
-```
-GET /api/network-segments
-POST /api/network-segments
-PATCH /api/network-segments/:id
-DELETE /api/network-segments/:id
-```
-
-Network segment/zone management.
-
----
-
-## Error Responses
-
-All error responses follow this format:
-
-```json
-{
-  "message": "Human-readable error description",
-  "code": "ERROR_CODE",
-  "details": { ... }
-}
-```
-
-| HTTP Status | Meaning |
-|---|---|
-| `400` | Bad request — invalid input |
-| `401` | Unauthenticated — login required |
-| `403` | Unauthorized — insufficient permissions |
-| `404` | Resource not found |
-| `409` | Conflict — duplicate resource |
-| `422` | Validation error |
-| `429` | Rate limited |
-| `500` | Internal server error |
-
----
-
-## Rate Limits
-
-| Endpoint Group | Limit |
-|---|---|
-| Authentication (`/api/auth/*`) | 10 requests / 15 minutes / IP |
-| AI endpoints (`/api/ai/*`, AI search) | 30 requests / 15 minutes / user |
-| Log ingestion (`/api/logs/ingest`) | 500 requests / 15 minutes / token |
-| General API | 100 requests / 15 minutes / IP |
-
-Rate limit headers are included in all responses:
-- `X-RateLimit-Limit` — requests allowed in window
-- `X-RateLimit-Remaining` — requests remaining
-- `X-RateLimit-Reset` — Unix timestamp when window resets
 
 ---
 
 ## WebSocket API
 
-Connect to real-time events via WebSocket at `/ws`.
+Real-time events at `wss://your-exsiem/ws`.
 
-**Authentication:** Requires an active browser session (cookie).
-
-After connecting, subscribe to channels:
+- **Auth:** the session cookie is checked **before** the handshake completes — unauthenticated upgrades are rejected with `401`. Cross-origin handshakes are refused unless the Origin matches the host or `ALLOWED_ORIGINS`.
+- **Tenancy:** every channel is transparently tenant-scoped server-side (you subscribe to `threats`, the server keys it as `<tenantId>:threats`).
+- **Limits:** 64 KB max message, per-connection message rate limit and subscription cap.
 
 ```javascript
 const ws = new WebSocket('wss://your-exsiem/ws');
 
 ws.onopen = () => {
-  ws.send(JSON.stringify({
-    type: 'subscribe',
-    channel: 'threats'    // or 'offenses', 'alerts', 'ueba', 'dark_web'
-  }));
+  ws.send(JSON.stringify({ type: 'subscribe', channel: 'threats' }));  // or 'offenses', 'alerts', 'ueba', 'dark_web', ...
 };
 
 ws.onmessage = (event) => {
   const msg = JSON.parse(event.data);
-  // msg.type: 'new_threat' | 'new_offense' | 'new_alert' | 'ueba_anomaly' | ...
-  // msg.data: { ... }
+  // msg.type: 'subscribed' | 'new_threat' | 'new_offense' | 'new_alert' | 'ueba_anomaly'
+  //         | 'hunt_alert' | 'BREACH_LIKELIHOOD_UPDATE' | 'session_revoked' | 'pong' | 'error'
 };
 ```
 
-All WebSocket messages are scoped to the authenticated user's tenant. Cross-tenant data is never broadcast.
+Client → server frames: `{ "type": "subscribe" | "unsubscribe", "channel": "<name>" }` and `{ "type": "ping" }` (answered with `pong`). If your session is revoked you receive `session_revoked` and the socket is closed.
