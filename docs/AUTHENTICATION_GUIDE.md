@@ -287,7 +287,7 @@ const authLimiter = rateLimit({
 ```typescript
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100, // Limit each IP to 100 requests per windowMs
+  max: 500, // Limit each IP+user to 500 requests per windowMs
   message: { error: 'API rate limit exceeded' },
   standardHeaders: true,
   legacyHeaders: false
@@ -597,7 +597,7 @@ import { LoadingSpinner } from '@/components/ui/loading-spinner';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
-  requiredRole?: 'admin' | 'analyst';
+  requiredRole?: 'viewer' | 'analyst' | 'content_developer' | 'admin' | 'superadmin';
 }
 
 export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({

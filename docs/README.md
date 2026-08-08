@@ -349,12 +349,12 @@ Every guide that ships with ExSIEM, grouped by task. Links are relative to this
 
 | Document | What it covers |
 |---|---|
-| [API.md](API.md) | REST API reference — endpoints, auth, request/response formats |
-| [API_DOCUMENTATION.md](API_DOCUMENTATION.md) | Exhaustive endpoint-by-endpoint API documentation |
-| [SOC_API_REFERENCE.md](SOC_API_REFERENCE.md) | SOC-operations API (offenses, cases, response actions) |
+| [API.md](API.md) | Curated REST API reference — conventions (auth, roles, rate limits, tenancy), full API-key scope catalog, and per-domain endpoint documentation with request/response examples |
+| [API_DOCUMENTATION.md](API_DOCUMENTATION.md) | Generated exhaustive index of every endpoint the server serves (1,029 at v2.863.0) — regenerate with `scripts/generate-openapi.ts` |
+| [SOC_API_REFERENCE.md](SOC_API_REFERENCE.md) | Copy-paste curl cookbook for SOC operations (alerts, offenses, response actions, hunting) |
 | [SDK_CODE_EXAMPLES.md](SDK_CODE_EXAMPLES.md) | Copy-paste SDK examples (auth, ingest, search, integrations) in multiple languages |
-| [openapi-spec.yaml](openapi-spec.yaml) | Machine-readable OpenAPI 3 spec for the whole REST surface |
-| [API_GAPS.md](API_GAPS.md) | Known API coverage backlog / not-yet-documented endpoints |
+| [openapi-spec.yaml](openapi-spec.yaml) | Machine-readable OpenAPI 3 spec for the whole REST surface (import into Postman/Insomnia) |
+| [API_GAPS.md](API_GAPS.md) | Known API coverage backlog (single-item GET gaps, intentionally-left entries) |
 
 > **ExQL search language.** The complete, always-current ExQL syntax reference and
 > examples are served **in-app** at `GET /api/exql/syntax` (also surfaced in the

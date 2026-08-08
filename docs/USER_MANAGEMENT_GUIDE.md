@@ -24,7 +24,7 @@ interface User {
   email: string;           // Unique email address
   firstName: string;       // User's first name
   lastName: string;        // User's last name
-  role: 'admin' | 'analyst'; // User role
+  role: 'viewer' | 'analyst' | 'content_developer' | 'admin' | 'superadmin'; // User role (lowest → highest privilege)
   tenantId: string;        // Tenant isolation
   createdAt: Date;         // Creation timestamp
   updatedAt: Date;         // Last update timestamp
@@ -60,7 +60,7 @@ Authorization: Session (admin role required)
 **Implementation Details:**
 - **Authorization**: Admin role required
 - **Tenant Isolation**: Automatically filtered by tenant
-- **Rate Limiting**: 100 requests per 15 minutes per IP/user
+- **Rate Limiting**: 500 requests per 15 minutes per IP/user (general API limiter)
 
 **Response:**
 ```json
@@ -321,17 +321,22 @@ const deleteUser = async (
 
 ### Role System
 
-ExSIEM implements a hierarchical role-based access control system:
+ExSIEM implements a hierarchical role-based access control system (`server/rbac.ts`):
 
-#### Role Hierarchy
-1. **Admin**: Full system access, user management, configuration
-2. **Analyst**: Security analysis, investigation, limited configuration
+#### Role Hierarchy (lowest → highest privilege)
+1. **Viewer**: Read-only; cannot mutate anything
+2. **Analyst**: Read + investigate + triage (acknowledge/resolve alerts, work cases); cannot modify detection content or system config
+3. **Content Developer**: Analyst + create/edit correlation rules, playbooks, MITRE mappings, IOC feeds
+4. **Admin**: Content developer + user management, system config, storage, billing
+5. **Superadmin**: Admin + cross-tenant operations; bypasses all role checks
 
 #### Role Definitions
 ```typescript
-interface Role {
+type Role = 'viewer' | 'analyst' | 'content_developer' | 'admin' | 'superadmin';
+
+interface CustomRole {          // tenant-defined roles, /api/roles
   id: string;
-  name: 'admin' | 'analyst';
+  name: string;                 // 'admin' and 'superadmin' are reserved
   displayName: string;
   permissions: Permission[];
   tenantId: string;
@@ -347,16 +352,21 @@ interface Permission {
 
 #### Permission Matrix
 
-| Resource | Admin | Analyst |
-|----------|-------|---------|
-| Users | CRUD | Read (self) |
-| Agents | CRUD | Read |
-| AI Models | CRUD | Read |
-| Dashboards | CRUD | CRUD (own) |
-| System Security | CRUD | None |
-| Threat Intelligence | CRUD | CRUD |
-| Logs | CRUD | CRUD |
-| Reports | CRUD | CRUD |
+| Resource | Viewer | Analyst | Content Dev | Admin | Superadmin |
+|----------|--------|---------|-------------|-------|------------|
+| Users | Read (self) | Read (self) | Read (self) | CRUD | CRUD (all tenants) |
+| Agents | Read | Read | CRUD | CRUD | CRUD |
+| Detection rules / Playbooks | Read | Read | CRUD | CRUD | CRUD |
+| Alerts / Offenses / Cases | Read | Triage & update | Triage & update | CRUD | CRUD |
+| AI Models | Read | Read | Read | CRUD | CRUD |
+| Dashboards | Read | CRUD (own) | CRUD (own) | CRUD | CRUD |
+| System Security / Storage | None | None | None | CRUD | CRUD |
+| Threat Intelligence | Read | CRUD | CRUD | CRUD | CRUD |
+| Logs | Read | Read + search | Read + search | CRUD | CRUD |
+| Reports | Read | CRUD | CRUD | CRUD | CRUD |
+| Tenants / Cluster | None | None | None | Own tenant | CRUD |
+
+Unknown or missing roles fail safe to **viewer**.
 
 ### Role Validation Middleware
 
@@ -389,8 +399,9 @@ const requireRole = (requiredRole: string | string[]) => {
 };
 
 // Usage examples
-app.get('/api/users', requireRole('admin'), getUsersHandler);
-app.get('/api/dashboards', requireRole(['admin', 'analyst']), getDashboardsHandler);
+app.get('/api/users', requireRole('admin'), getUsersHandler);              // superadmin always passes
+app.get('/api/rules', requireRole('content_developer', 'admin'), handler); // detection content
+app.get('/api/dashboards', requireRole('analyst', 'admin'), getDashboardsHandler);
 ```
 
 ## Tenant Isolation Architecture
