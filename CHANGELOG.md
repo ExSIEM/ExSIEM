@@ -3,6 +3,40 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.851.0] - 2026-08-08
+
+Three more places that reported health they had not established.
+
+### Fixed
+
+- **A cross-tenant search claimed ClickHouse answered it** (`server/exqlEngine.ts`).
+
+  `queryLogs` always carries `tenant_id = {tenantId:String}` in its `WHERE`, and the fan-out call site passes `tenantId ?? ""`. A cross-tenant query — `tenantId === null`, which the route permits only for superadmins — was therefore asking ClickHouse for `tenant_id = ''`, a value no row can hold because every insert writes a real tenant id. The tier returned **zero rows**, and the plan still listed `clickhouse` among the tiers that answered, with no `degraded` entry. A superadmin's 90-day search came back with Postgres's ~7 days and read as complete.
+
+  The fan-out now requires a tenant id, and the case where it *would* have run is reported as a degraded, incomplete tier naming what to do instead. Skipping is deliberate rather than the easier fix: making this a real cross-tenant read means dropping the tenant predicate, and `executeExQL` is reachable with a null tenantId from more than one caller. Auditing every one of them is a separate change — but returning a wrong answer quietly is not an acceptable stand-in for it, and what this release fixes is the silence.
+
+- **A failed `CREATE INDEX CONCURRENTLY` left an index that cost writes forever and served no query** (`server/dbOptimize.ts`).
+
+  A CONCURRENTLY build that fails — a duplicate key on a UNIQUE index, a cancelled session, a deadlock — leaves the index behind marked `indisvalid = false`. Postgres then does the worst available thing with it: the planner will never **use** an invalid index, but every subsequent `INSERT` and `UPDATE` still **maintains** it. And it is permanent, because `CREATE INDEX CONCURRENTLY IF NOT EXISTS` on the next startup finds a relation with that name and no-ops. Nothing reports it; the schema looks correct in `\di` while the index does nothing but slow down ingest.
+
+  This module made it worse: its apply loop discarded any error mentioning `"CONCURRENTLY"` — precisely the class that leaves one behind. The one error with a lasting cost was the one nobody heard about.
+
+  Invalid indexes are now dropped before the create loop so the create rebuilds them, scoped to names this file creates: an invalid index is indistinguishable by catalog flags from one a DBA is building *right now* (`indisready = true, indisvalid = false` in both), so an unscoped sweep could sabotage a live build. Ours cannot be mid-build here — `optimizeDatabase` is leader-gated and serialized. The `DROP` is itself `CONCURRENTLY`, so startup takes no `ACCESS EXCLUSIVE` lock on a hot table.
+
+  All three claims were verified against a live PostgreSQL 16 rather than reasoned from the docs — including the load-bearing one, that re-running the same `IF NOT EXISTS` statement reports `relation … already exists, skipping` and leaves `indisvalid = false`.
+
+- **Five maintenance probes reported "ok" when the probe itself had failed** (`server/maintenanceMonitor.ts`). Disk, ingestion, AI models, DB pool and backups each returned `status: "ok"` with a message like `probe error: …`. `"ok"` means *verified healthy*, and nothing downstream reads the message: reconcile takes the ok branch, no alert opens, the health page is green. A monitor whose probe is broken looked identical to a monitor reporting a healthy system — the disk probe going blind is not evidence the disk is fine.
+
+  A new `"unknown"` status covers it, distinct from `"disabled"` (an optional component intentionally off, which really is non-alerting). It **alerts** at warning severity, persisted in the vocabulary the alerts table and health page already understand so the condition is rendered rather than merely modelled, and each is titled "… check failed" so an operator can tell *this is unhealthy* from *we cannot tell whether this is healthy*. The AI probe's comment claiming `ai_inference_events` "may not exist yet" was stale — the table is declared in `shared/schema.ts`, so a throw there means something is actually wrong.
+
+### Changed
+
+- **A gate assertion pinned the fan-out gate as one literal line** and failed on the pure rename that composing the tenant requirement needed. It now asserts the composition, plus two new assertions carrying the tenant requirement and its degraded-tier reporting.
+
+### Added
+
+- `tests/health-and-index-integrity.test.ts` (22): 16 structural assertions, all failing on revert, plus 6 live-PostgreSQL checks that establish what a failed CONCURRENTLY build actually leaves behind and that `IF NOT EXISTS` never repairs it. Those 6 pass either way by design — they are the oracle, not the subject.
+
 ## [2.850.0] - 2026-08-08
 
 Four ClickHouse paths where something did not work and nothing said so.

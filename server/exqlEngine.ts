@@ -4055,7 +4055,26 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           // sees everything. Merge semantics are unchanged: PG rows win on id
           // overlap, residual filters re-apply, so turning this on can only ADD
           // rows PG no longer retains — never change or drop a PG-served row.
-          const useFanout = rowsAreRawLogRows && (isLongRange || (_CH_PRIMARY_ON && since != null)) && clickhouse.isEnabled;
+          const _fanoutWanted = rowsAreRawLogRows && (isLongRange || (_CH_PRIMARY_ON && since != null)) && clickhouse.isEnabled;
+          // The fan-out needs a tenant id, and used to run without one.
+          //
+          // queryLogs ALWAYS carries `tenant_id = {tenantId:String}` in its WHERE,
+          // and the call site below passes `tenantId ?? ""`. A cross-tenant query
+          // (tenantId === null, which the route permits only for superadmins) was
+          // therefore asking ClickHouse for `tenant_id = ''` — a value no row can
+          // hold, since every insert writes a real tenant id. The tier returned
+          // ZERO rows, and the plan still listed `clickhouse` among the tiers that
+          // answered, with no `degraded` entry. A superadmin's 90-day search came
+          // back with Postgres's ~7 days and read as complete.
+          //
+          // Skipping is the fail-closed choice and it is deliberate: making this a
+          // real cross-tenant read means dropping the tenant predicate, and
+          // `executeExQL` is reachable with a null tenantId from more than one
+          // caller. Auditing every one of them is a separate change; returning a
+          // wrong answer quietly is not an acceptable stand-in for it. What this
+          // fixes is the silence — the plan now says the tier was not consulted.
+          const _fanoutNeedsTenant = _fanoutWanted && !tenantId;
+          const useFanout = _fanoutWanted && !!tenantId;
           // ── Global cross-tier offset paging (audit F-004) ─────────────────────
           // PG pushes `offset` down to SQL, but CH is fetched from offset 0 and the
           // cold tier has no offset at all — so page ≥2 of a multi-tier query merged
@@ -4400,6 +4419,18 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 log.warn(`cold-tier gap-fill after CH fan-out failed: ${String(gapErr)}`);
               }
             }
+          } else if (_fanoutNeedsTenant) {
+            queryPlan = {
+              tiers: ["hot_warm"],
+              reason: (isLongRange
+                ? `time range crosses the ${fanoutBoundaryDays}d warm-retention boundary`
+                : `EXQL_CH_PRIMARY=on`)
+                + `, but this is a CROSS-TENANT query and the ClickHouse fan-out requires a tenant id`
+                + ` — these results cover only what Postgres still retains. Re-run scoped to a tenant for the full range.`,
+              perTier: [{ tier: "hot_warm", rows: rows.length }],
+              degraded: [{ tier: "clickhouse", error: "cross-tenant query (no tenant id): the ClickHouse fan-out is tenant-scoped and was skipped" }],
+              incomplete: true,
+            };
           } else if (rowsAreRawLogRows && isLongRange && tenantId && coldOnlyWanted > 0) {
             // Cold-tier (Parquet / gzip-NDJSON) fan-out for long-range queries
             // when ClickHouse isn't available. Skipped when PG already filled the

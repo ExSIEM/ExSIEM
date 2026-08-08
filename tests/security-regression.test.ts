@@ -7268,8 +7268,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // is only sound while `rows` still holds raw log rows (skipDbAgg in-memory
   // aggregations / pooled dedup / ioclookup transform rows and used to fall
   // through here, concatenating raw tier rows onto aggregate buckets).
-  ok(/const useFanout = rowsAreRawLogRows && \(isLongRange \|\| \(_CH_PRIMARY_ON && since != null\)\) && clickhouse\.isEnabled;/.test(ex),
+  // The gate is now composed from a named condition, because the tenant
+  // requirement below reuses it. Assert the composition rather than one literal
+  // line — the previous form failed on a pure rename while every property it
+  // cared about still held.
+  ok(/const _fanoutWanted = rowsAreRawLogRows && \(isLongRange \|\| \(_CH_PRIMARY_ON && since != null\)\) && clickhouse\.isEnabled;/.test(ex),
     "exqlEngine: fan-out gate = raw-rows AND (long-range OR CH-primary-with-time-bound) AND clickhouse.isEnabled");
+  // …and one condition more than it used to have. queryLogs ALWAYS carries
+  // `tenant_id = {tenantId:String}` and the call site passes `tenantId ?? ""`,
+  // so a cross-tenant query asked ClickHouse for a value no row can hold, got
+  // zero rows, and the plan still listed clickhouse among the tiers that
+  // answered — a superadmin's 90-day search served from Postgres's 7 days and
+  // presented as complete.
+  ok(/const useFanout = _fanoutWanted && !!tenantId;/.test(ex),
+    "exqlEngine: the fan-out additionally requires a tenant id — it is tenant-scoped, and running it without one silently returns nothing");
+  ok(/_fanoutNeedsTenant\)[\s\S]{0,900}?degraded: \[\{ tier: "clickhouse"[\s\S]{0,300}?incomplete: true/.test(ex),
+    "exqlEngine: …and skipping it for a cross-tenant query is reported as a DEGRADED, INCOMPLETE tier rather than passing silently");
   ok(/storageTier: r\.storage_tier \?\? r\.storageTier \?\? "clickhouse",/.test(ex),
     "exqlEngine: CH-tier rows default storageTier to \"clickhouse\" (honest provenance in the UI)");
   ok(/const _CH_PRIMARY_ON = \/\^\(1\|on\|true\)\$\/i\.test\(process\.env\.EXQL_CH_PRIMARY \?\? ""\);/.test(ex),
