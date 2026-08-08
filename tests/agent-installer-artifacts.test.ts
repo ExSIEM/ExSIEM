@@ -26,7 +26,7 @@ import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from "fs
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
-import { generateInstaller, RUNTIME_JS, type InstallerOs } from "../server/agentInstaller";
+import { generateInstaller, RUNTIME_JS, RUNTIME_POLICY, type InstallerOs } from "../server/agentInstaller";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -83,6 +83,25 @@ for (const os of ["linux", "macos", "windows"] as const) {
   const absent = RUNTIME_JS.filter((f) => !text.includes(f));
   ok(absent.length === 0,
     `${os}: the generated script requests every file in the manifest — missing from the download list: ${absent.join(", ") || "none"}`);
+}
+
+// ── Every target must provision the SCA policy, not just most of them ───────
+//
+// Docker used to create /app/sca-policies and then never fill it, while linux,
+// macos and windows fetched RUNTIME_POLICY and the .deb shipped it inside the
+// package. Enabling SCA therefore worked on four targets out of five and, on
+// Docker alone, logged "[sca] Policy file not found" and assessed nothing.
+//
+// A per-target loop is what catches this: checking "the installers fetch the
+// policy" against any single format would have passed throughout, because four
+// of them always did. The .deb is covered separately below by unpacking it,
+// which is stronger than a substring search over compressed bytes.
+for (const os of ["linux", "macos", "windows", "docker"] as const) {
+  const art = artifacts.get(os);
+  if (!art) continue;
+  const text = art.body.toString("utf8");
+  ok(text.includes(RUNTIME_POLICY),
+    `${os}: provisions the SCA policy (${RUNTIME_POLICY}) — an installer that creates sca-policies/ and leaves it empty makes configuration assessment a no-op on that platform alone`);
 }
 
 // ── Debian package: unpack it and read the payload ──────────────────────────

@@ -41,7 +41,11 @@ export const AGENT_VERSION = "1.29.6";
 // graph from agent/exsiem-agent.js and fails if it is not exactly this set, so
 // adding a collector without shipping it can no longer reach a release.
 export const RUNTIME_JS = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js", "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js", "exsiem-identity.js", "exsiem-usbmon.js", "exsiem-fwmon.js", "exsiem-kmod.js", "exsiem-dnsmon.js", "exsiem-cryptomine.js", "exsiem-ktelemetry.js", "exsiem-ktelfetch.js", "exsiem-aiclient.js", "exsiem-multiline.js", "exsiem-otlp.js"];
-const RUNTIME_POLICY = "sca-policies/linux-baseline.json";
+// Exported so tests assert against the real constant. A test carrying its own
+// copy of this string would keep passing if the policy were renamed here and
+// only some installers updated — which is the exact class of drift that left
+// Docker shipping an empty sca-policies/ directory.
+export const RUNTIME_POLICY = "sca-policies/linux-baseline.json";
 
 // Node.js runtime the script installers auto-download when the host has no
 // Node 18+. Pinned to a current LTS; the installer fetches the official
@@ -478,6 +482,19 @@ Write-Host "ExSIEM agent installed and started (scheduled task 'ExSIEM Agent')."
 }
 
 // ── Docker ────────────────────────────────────────────────────────────────────
+// Docker was the ONE target of five that created sca-policies/ and then left it
+// empty. Linux, macOS and Windows fetch RUNTIME_POLICY; the .deb ships it in the
+// package. So enabling SCA — a documented feature, and one the package
+// description advertises as "configuration assessment" — worked everywhere
+// except Docker, where the agent logged "[sca] Policy file not found" and
+// assessed nothing. (It warns rather than reporting a clean pass, so this was a
+// packaging inconsistency, not false compliance.)
+//
+// Fetched best-effort (`|| true`), matching the other three. That matters more
+// here than anywhere else: this is a single `&&` chain that ends in `node
+// exsiem-agent.js`, so an unconditional wget failure would abort the boot
+// command, and `restart: unless-stopped` would turn one missing file into a
+// permanent restart loop for an agent that is otherwise fully functional.
 function buildDockerCompose(opts: InstallerOpts): GeneratedInstaller {
   const url = sanitizeBaseUrl(opts.baseUrl);
   const dl = RUNTIME_JS.map((f) => `wget -qO /app/${f} ${url}/downloads/agent/${f}`).join(" && ");
@@ -499,7 +516,7 @@ services:
     command:
       - sh
       - -c
-      - "mkdir -p /app/sca-policies && ${dl} && node exsiem-agent.js"
+      - "mkdir -p /app/sca-policies && ${dl} && (wget -qO /app/${RUNTIME_POLICY} ${url}/downloads/agent/${RUNTIME_POLICY} || true) && node exsiem-agent.js"
 `;
   return { filename: "docker-compose.yml", contentType: "application/x-yaml; charset=utf-8", body: Buffer.from(body, "utf8") };
 }
