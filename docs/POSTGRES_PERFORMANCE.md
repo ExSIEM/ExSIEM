@@ -110,9 +110,21 @@ synchronous_commit    on          wal_compression       off
 ```
 
 `random_page_cost = 1.2` is correct for SSD/NVMe. `synchronous_commit` is
-deliberately **on** database-wide — it is relaxed only for the high-throughput
-COPY ingest pool (`db.ts` `copyPool`), because losing a committed alert, audit or
+deliberately **on** database-wide, because losing a committed alert, audit or
 lockout row on a crash is not an acceptable trade for ingest speed.
+
+That scoping was described here before it was true: `db.ts` set
+`synchronous_commit=off` on all three pools, so the alerts, audit and lockout
+writes this paragraph promised to protect were exposed anyway. It is now
+enforced, and asserted per-connection (`-c synchronous_commit=on`) rather than
+inherited, so a `postgresql.conf` that sets it off cannot silently revoke it.
+
+The COPY ingest pool is durable by default too: scoping alone was not enough, as
+2 of 4 hard-kill soaks still lost ~380 acknowledged events depending only on
+whether the crash landed just after a successful COPY commit. Sites that want
+the throughput back set `INGEST_FAST_COMMIT=true`, which relaxes the log COPY
+pool alone — measured at ~7.6% ingest throughput, against a loss window of
+roughly half a second of logs on an unclean stop.
 
 ## What to do next
 

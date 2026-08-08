@@ -164,8 +164,16 @@ const IDLE_TIMEOUT    = parseInt(process.env.DB_IDLE_TIMEOUT ?? "30000", 10);
 // silently losing evidence, which is close to the whole product promise. Sites
 // that would rather have the throughput and accept a sub-second loss window on
 // an unclean stop can opt back in explicitly.
+// Stated EXPLICITLY, not inherited. Omitting the option would let the pools take
+// the server default — and docs/DEPLOYMENT.md and docs/CONFIGURATION.md both
+// tell operators to put `synchronous_commit = off` in postgresql.conf ("Safe for
+// logs"). An operator following the shipped guidance would silently undo this
+// protection for alerts, audit and lockout writes, with nothing to indicate it.
+// A durability guarantee that any postgresql.conf can quietly revoke is not a
+// guarantee, so these pools assert it per-connection.
+const DURABLE_POOL_OPTIONS = '-c synchronous_commit=on';
 const INGEST_FAST_COMMIT = process.env.INGEST_FAST_COMMIT === "true";
-const COPY_POOL_OPTIONS = INGEST_FAST_COMMIT ? '-c synchronous_commit=off' : undefined;
+const COPY_POOL_OPTIONS = INGEST_FAST_COMMIT ? '-c synchronous_commit=off' : DURABLE_POOL_OPTIONS;
 if (INGEST_FAST_COMMIT) {
   dbConnLog.warn(
     "[DB] INGEST_FAST_COMMIT=true — the bulk-log COPY pool acknowledges commits before the WAL is on disk. " +
@@ -286,6 +294,7 @@ if (isNeon) {
     connectionString: process.env.DATABASE_URL,
     // Durable commits: this pool writes alerts, offenses, audit records and
     // lockout state. See the commit-durability note above.
+    options: DURABLE_POOL_OPTIONS,
     max: POOL_PER_WORKER,
     min: POOL_MIN,
     idleTimeoutMillis: IDLE_TIMEOUT,
@@ -346,6 +355,7 @@ if (isNeon) {
     connectionString: process.env.DATABASE_URL,
     // Durable commits: the session store writes here. A session or lockout row
     // lost to a crash is an authentication-state loss, not a throughput concern.
+    options: DURABLE_POOL_OPTIONS,
     max: INTERACTIVE_POOL_SIZE,
     min: 1,
     idleTimeoutMillis: IDLE_TIMEOUT,

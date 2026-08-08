@@ -65,6 +65,17 @@ function resolvePools(env: Record<string, string>): { main: string; copy: string
 }
 
 const hasAsyncCommit = (s: string) => /synchronous_commit\s*=\s*off/i.test(s);
+/**
+ * Durability must be ASSERTED per-connection, not inherited from the server.
+ *
+ * docs/DEPLOYMENT.md and docs/CONFIGURATION.md both tell operators to put
+ * `synchronous_commit = off` in postgresql.conf ("Safe for logs"). A pool that
+ * merely omits the option inherits that, so an operator following the shipped
+ * guidance would silently strip durability from alerts, audit and lockout
+ * writes. Requiring the explicit `=on` is what makes the guarantee independent
+ * of whatever the server was tuned to.
+ */
+const assertsDurable = (s: string) => /synchronous_commit\s*=\s*on/i.test(s);
 
 async function main(): Promise<void> {
   console.log("\n═══════════════════════════════════════════════════════════");
@@ -87,11 +98,11 @@ async function main(): Promise<void> {
     if (!p) { ok(false, "resolved the pool configuration with default settings"); }
     else {
       console.log(`\n  default → main="${p.main}" copy="${p.copy}" interactive="${p.interactive}"\n`);
-      ok(!hasAsyncCommit(p.main),
-        "main pool commits durably — it writes alerts, offenses and audit records");
-      ok(!hasAsyncCommit(p.interactive),
-        "interactive pool commits durably — it writes session and account-lockout state");
-      ok(!hasAsyncCommit(p.copy),
+      ok(assertsDurable(p.main),
+        "main pool ASSERTS durable commits — it writes alerts, offenses and audit records");
+      ok(assertsDurable(p.interactive),
+        "interactive pool ASSERTS durable commits — it writes session and account-lockout state");
+      ok(assertsDurable(p.copy),
         "COPY pool commits durably by default — an unclean stop must not silently discard ingested events");
     }
   }
