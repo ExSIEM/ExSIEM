@@ -14351,6 +14351,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and it is wired into npm run verify:db so a real DB exercises it");
 }
 
+
+// ── 767. GELF severity was INVERTED: Emergency read as debug ───────────────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // normalizeLevel's numeric arms are CEF/ArcSight severity, where 10 is the
+  // worst. GELF `level` is the SYSLOG number, where 0 is the worst. Feeding one
+  // through the other inverted every GELF record: Emergency(0) and Alert(1)
+  // came out "debug", Critical(2) and Error(3) came out "info", and Debug(7)
+  // came out "warn". GELF is Graylog's native format and what Docker's gelf log
+  // driver and the logback/log4j appenders emit, so this was not a corner.
+  ok(/GELF `level` is the SYSLOG severity number, where LOWER IS MORE SEVERE/.test(raw),
+    "gelf: the two opposing numeric conventions are named at the parser");
+  ok(/n <= 3 \? "error" : n === 4 \? "warn" : n <= 6 \? "info" : "debug"/.test(lp),
+    "gelf: syslog severity is mapped explicitly rather than run through the CEF scale");
+  // normalizeLevel must NOT be changed to suit GELF — it is right for CEF.
+  ok(/normalizeLevel is right for CEF and must not change; map syslog here/.test(raw),
+    "…and the fix is at the parser, because normalizeLevel's convention is correct for CEF");
+
+  // A parser that claims a record and then drops everything in it.
+  ok(/SentinelOne Deep Visibility emits camelCase/.test(raw)
+     && /obj\?\.src_ip \?\? obj\?\.srcIp/.test(lp),
+    "sentinelone-deepviz: the vendor's own camelCase field names are read");
+  ok(/obj\?\.trueUser \?\? obj\?\.true_user/.test(lp) && /obj\?\.endpointName \?\? obj\?\.endpoint_name/.test(lp),
+    "…and the record names an actor and a machine, which it previously never did");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

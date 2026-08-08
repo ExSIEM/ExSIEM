@@ -111,5 +111,13 @@
       "category": "*"
     },
     "line": "{\"date\": \"2024-05-02\", \"time\": \"14:22:11\", \"tz\": \"+0000\", \"eventtime\": 1714659731443210123, \"logid\": \"0419016384\", \"type\": \"utm\", \"subtype\": \"ips\", \"level\": \"alert\", \"devname\": \"FG100F-EDGE\", \"srcip\": \"203.0.113.77\", \"dstip\": \"10.4.0.21\", \"dstport\": 443, \"action\": \"dropped\", \"attack\": \"SQL.Injection\", \"policyid\": 12, \"severity\": \"critical\"}"
+  },
+  {
+    "label": "parseSentinelOneDeepVizJson",
+    "wantSourceIp": "10.22.8.41",
+    "wantFields": {
+      "category": "*"
+    },
+    "line": "{\"eventType\": \"IP Connect\", \"agentId\": \"1885234567890123456\", \"srcIp\": \"10.22.8.41\", \"dstIp\": \"203.0.113.90\", \"srcPort\": 51234, \"dstPort\": 443, \"processName\": \"powershell.exe\", \"trueUser\": \"CORP\\\\\\\\jrivera\", \"endpointName\": \"FIN-WS-014\", \"fileSha256\": \"908b64b1971a979cf1e2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8\", \"timestamp\": \"2024-05-02T14:22:11.000Z\"}"
   }
 ]

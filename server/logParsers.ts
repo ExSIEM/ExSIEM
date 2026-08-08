@@ -49150,11 +49150,17 @@ function parseMSDefenderEndpointRich(obj: any): NormalizedLog | null {
 //   { "event_type": "DNS", "src_ip": "10.0.0.1", "dst_ip": "8.8.8.8", "process_name": "svchost.exe", "file_path": "...", "sha256": "...", "network_direction": "outbound" }
 function parseSentinelOneDeepVizJson(obj: any): NormalizedLog | null {
   const evtType = obj?.event_type ?? obj?.eventType ?? obj?.type;
-  const srcIp = obj?.src_ip ?? obj?.sourceIp ?? obj?.source?.ip;
-  const dstIp = obj?.dst_ip ?? obj?.destinationIp ?? obj?.destination?.ip;
+  // SentinelOne Deep Visibility emits camelCase — srcIp / dstIp / srcPort /
+  // dstPort / trueUser / endpointName — and only the snake_case and
+  // fully-spelled forms were read. So a record whose fields were all present,
+  // under SentinelOne's OWN names, parsed with sourceIp, destinationIp, user
+  // and hostname ALL EMPTY: the connection had no endpoints and the event no
+  // actor. The parser claimed the record and then dropped everything in it.
+  const srcIp = obj?.src_ip ?? obj?.srcIp ?? obj?.sourceIp ?? obj?.source?.ip;
+  const dstIp = obj?.dst_ip ?? obj?.dstIp ?? obj?.destinationIp ?? obj?.destination?.ip;
   const processName = obj?.process_name ?? obj?.processName ?? obj?.process?.name;
   const filePath = obj?.file_path ?? obj?.filePath;
-  const sha256 = obj?.sha256 ?? obj?.sha256Hash;
+  const sha256 = obj?.sha256 ?? obj?.sha256Hash ?? obj?.fileSha256 ?? obj?.tgtFileSha256;
   const agentId = obj?.agent_id ?? obj?.agentId;
   if (!evtType || !processName) return null;
   if (!agentId && !srcIp && !filePath) return null;
@@ -49167,6 +49173,12 @@ function parseSentinelOneDeepVizJson(obj: any): NormalizedLog | null {
     message: `S1 Deep Visibility: ${evtType} process=${processName} src=${srcIp ?? "?"} dst=${dstIp ?? "?"}${sha256 ? " sha256=" + sha256.slice(0, 16) + "..." : ""}`,
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
+    // Neither of these was emitted at all, so a Deep Visibility event named no
+    // actor and no machine — the two things an analyst pivots on first.
+    user: safeUser(obj?.trueUser ?? obj?.true_user ?? obj?.loginsUserName
+                   ?? obj?.user ?? obj?.userName),
+    hostname: obj?.endpointName ?? obj?.endpoint_name ?? obj?.agentComputerName
+              ?? obj?.hostname ?? obj?.computerName,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseSentinelOneDeepVizJson",
   };
@@ -55853,7 +55865,21 @@ function parseGELF(obj: any): NormalizedLog | null {
   return {
     timestamp: typeof obj.timestamp === "number" ? new Date(obj.timestamp * 1000) : new Date(),
     source: obj.host,
-    level: normalizeLevel(String(obj.level ?? 6)),
+    // GELF `level` is the SYSLOG severity number, where LOWER IS MORE SEVERE
+    // (0 Emergency … 7 Debug). normalizeLevel reads numbers the other way round
+    // — its numeric arms are CEF/ArcSight severity, where 10 is the worst — so
+    // feeding a GELF level through it INVERTED every record: Emergency(0) and
+    // Alert(1) came out "debug", Critical(2) and Error(3) came out "info",
+    // while Debug(7) came out "warn". The most urgent records in the format
+    // were filed at the lowest severity, and the least urgent at the highest.
+    // normalizeLevel is right for CEF and must not change; map syslog here.
+    level: (() => {
+      const n = Number(obj.level);
+      if (Number.isFinite(n) && n >= 0 && n <= 7) {
+        return n <= 3 ? "error" : n === 4 ? "warn" : n <= 6 ? "info" : "debug";
+      }
+      return normalizeLevel(String(obj.level ?? 6));
+    })(),
     category: obj._category || obj._facility || "application",
     message: (obj.full_message || obj.short_message).substring(0, 500),
     sourceIp: safeIp(obj._src_ip || obj._source_ip || extractIPs(obj.short_message)[0]),
