@@ -193,7 +193,14 @@ const covered = new Set<string>();
       `<34>${mon} 15 14:22:31 host01 sshd[1]: Failed password for root from 198.51.100.9 port 22 ssh2`,
       `<13>${mon} 15 14:22:31 host01 someprog: routine status line`,
     ]) {
-      const r: any = parseLogLine(line);
+      // parseLogLine must never THROW. When it did — a parser handing a
+      // non-string to `action`, which normalizeAction then lowercased — this
+      // unguarded call killed the whole suite with a stack trace instead of
+      // reporting a named failure, which is the least useful way for a gate to
+      // fail. Catch it here so the offender is named.
+      let r: any = null;
+      try { r = parseLogLine(line); }
+      catch (e: any) { offenders.push(`${mon}: parseLogLine THREW: ${String(e?.message ?? e).slice(0, 80)}`); continue; }
       if (!r?.timestamp) { offenders.push(`${mon}: no timestamp`); continue; }
       const ms = r.timestamp instanceof Date ? r.timestamp.getTime() : Date.parse(String(r.timestamp));
       if (ms - now > TOL) offenders.push(`${mon} → ${new Date(ms).toISOString()} (future)`);
@@ -2874,6 +2881,50 @@ const covered = new Set<string>();
     `# Replacing one with a realistic vendor record is the unit of work.\n` +
     onlyPlaceholder.sort().join("\n") + "\n");
   console.log(`  list written: tests/fixtures/parser-placeholder-only.txt (${onlyPlaceholder.length} entries)`);
+}
+
+
+// ── 3p. A vendor may send an ARRAY where the schema says string ────────────
+// `action` is typed string, but nothing enforces it: ~900 parsers assign it
+// straight from the vendor payload. Akamai's SIEM connectors emit
+// attackData.ruleActions as a PARALLEL ARRAY, parseAkamai passed it through,
+// and normalizeAction — called from parseLogLine OUTSIDE
+// parseLogLineInternal's try/catch — threw TypeError. A blocked WAF event was
+// DISCARDED rather than degraded, which is the worst possible direction for
+// that failure. The 8,497-input adversarial battery never caught it because it
+// mutates the INPUT LINE; this defect lives in what a parser hands downstream.
+{
+  const akamaiArray = JSON.stringify({
+    type: "akamai_siem", format: "json", version: "1.0",
+    attackData: { configId: "84213", policyId: "qik1_26732", clientIP: "203.0.113.99",
+      rules: ["950002"], ruleActions: ["deny"], ruleMessages: ["SQL Injection Attack"],
+      ruleTags: ["WEB_ATTACK/SQL_INJECTION"] },
+    httpMessage: { method: "POST", host: "www.example.com", path: "/api/v2/login",
+      status: "403", start: "1786180442" },
+  });
+  let r: any = null, threw = "";
+  try { r = parseLogLine(akamaiArray); } catch (e: any) { threw = String(e?.message ?? e); }
+  ok(!threw, `3p: an Akamai record with an ARRAY ruleActions does not throw (${threw})`);
+  ok(/^block$/i.test(String(r?.action ?? "")),
+    `3p: …and the deny verdict survives rather than being dropped (action=${r?.action})`);
+
+  // The general property, at the choke point: whatever a parser puts in a typed
+  // string field, parseLogLine must not throw and must not leak a non-string.
+  const shapes: Array<[string, any]> = [
+    ["array", ["deny", "alert"]], ["number", 403], ["bool", true],
+    ["object", { verdict: "deny" }], ["nested array", [["deny"]]], ["empty array", []],
+    ["null in array", [null, "deny"]],
+  ];
+  for (const [what, val] of shapes) {
+    const line = JSON.stringify({ type: "akamai_siem", format: "json", version: "1.0",
+      attackData: { configId: "84213", clientIP: "203.0.113.99", ruleActions: val },
+      httpMessage: { method: "GET", host: "a.example.com", path: "/", status: "200" } });
+    let out: any = null, err = "";
+    try { out = parseLogLine(line); } catch (e: any) { err = String(e?.message ?? e); }
+    ok(!err, `3p: ruleActions as ${what} does not throw (${err})`);
+    ok(out == null || out.action === undefined || typeof out.action === "string",
+      `3p: …and never leaves a non-string in \`action\` (${what} -> ${typeof out?.action})`);
+  }
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

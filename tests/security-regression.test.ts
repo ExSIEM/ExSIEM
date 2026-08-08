@@ -14163,6 +14163,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 }
 
+
+// ── 762. A blocked WAF event was DISCARDED, not degraded ───────────────────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // `action` is typed string and nothing enforces it. Akamai's SIEM connectors
+  // emit attackData.ruleActions as a parallel ARRAY; parseAkamai passed it
+  // through; normalizeAction is called from parseLogLine OUTSIDE
+  // parseLogLineInternal's try/catch, so `.toLowerCase()` threw and the whole
+  // line was lost. Losing a `deny` is the worst direction for that failure.
+  ok(/a vendor is free to send an array/.test(raw)
+     && /function normalizeAction\(action: unknown\)/.test(lp),
+    "normalizeAction: coerces whatever a parser put in `action` instead of assuming a string");
+  ok(/const first = Array\.isArray\(action\)/.test(lp),
+    "…taking the first usable element of an array rather than throwing on it");
+  ok(/return raw;/.test(lp) && !/^\s*return action;\s*$/m.test(lp),
+    "…and returning the COERCED string, so an unrecognised value never leaks an object into a string field");
+  ok(/ruleActions is a PARALLEL ARRAY/.test(raw)
+     && /list\.some\(v => \/deny\|block\/i\.test\(v\)\)/.test(lp),
+    "akamai: the parallel array collapses to its most severe verdict, not a raw array");
+
+  // Why the existing battery missed it — worth recording so the gap is not reopened.
+  const pu = read("tests/parser-universe.test.ts");
+  ok(/mutates the INPUT LINE; this defect lives in what a parser hands downstream/.test(pu),
+    "parser-universe: records that the adversarial battery mutates inputs, not parser OUTPUT");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
