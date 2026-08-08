@@ -3,6 +3,24 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.872.0] - 2026-08-08
+
+Exercising the readiness report's backup/restore gate surfaced a real defect: the app's encrypted backup could be created but **never restored** — every restore silently recovered zero rows.
+
+### Fixed
+
+- **`restoreSecureBackup` recovered ZERO rows from every backup** (`server/secureBackupService.ts`). A secure backup is JSON, so every timestamp column (`createdAt`, `updatedAt`, `lastTriggered`, …) round-trips as an ISO **string**. Restore fed each decrypted row straight into Drizzle's `insert`, whose timestamp mapper calls `value.toISOString()` — which throws `value.toISOString is not a function` on a string. The per-row `try/catch` (there so one bad row can't fail the batch) swallowed the throw, so **every row of every table was skipped** and the restore reported `ok` having written nothing. This is the disaster-recovery path, so the failure mode is the worst kind: a backup you can create, list, download, and decrypt, that silently restores nothing — discovered only when you actually need it. Measured against the live database: a backup of 1,910 records restored **0** rows before, **1,910** after. Restore now enumerates each table's real columns via `getTableColumns`, and revives every `date`-typed column from its string/number form back to a `Date` before insert — inside the same map that force-stamps the caller's tenant, so the tenant-isolation guarantee is unchanged.
+- Found the honest way: by running the round-trip (seed → encrypted backup → delete the row → restore → assert it's back) against a real PostgreSQL, not by reading the code — the throw was invisible at the source because the `catch` that hid it looks like ordinary per-row resilience.
+
+### Added
+
+- **`tests/secure-backup-restore-roundtrip.test.ts`** — the behavioural guard, wired into `npm run verify:db`. Seeds a marker rule, backs up, deletes it, restores, and asserts the row is actually back with the caller's tenant, plus the passphrase gate (wrong passphrase → no decrypt). Reverting the date-revive fix drops restore to 0 rows and fails "the lost row is restored" — proven both directions. `verify:db` now runs 4 live gates.
+- **Security-regression invariant 766** pinning the `getTableColumns` + date-revive shape at the source and asserting the behavioural test exists and is wired into `verify:db`. Reverting the fix fails two of its assertions by name. Gate **2601/0**.
+
+### Verified — the operator DR path (pg_dump), on real data
+
+Separately, the disaster-recovery mechanism `install.sh` actually schedules — the nightly `pg_dump`, not the in-app export — was exercised end to end via `tests/backup-restore.sh`: the live database (**40,548 security_logs** from the sustained-soak round plus offenses/alerts/agents/users) was dumped and restored into a fresh target, and **all 183 tables matched row-for-row, 63,559 rows recovered**. So both restore paths — the operator's `pg_dump` DR and the app's encrypted backup — now demonstrably reproduce the data, where a moment ago one of them silently didn't.
+
 ## [2.871.0] - 2026-08-08
 
 An audit of the health recorder, run against real services rather than against

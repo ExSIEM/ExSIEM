@@ -14328,6 +14328,29 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…falling back to the date/time/tz triple, honouring the offset rather than assuming UTC");
 }
 
+// ── 766. The encrypted backup could be created but never restored ──────────
+{
+  const raw = read("server/secureBackupService.ts");
+  const sb = stripComments(raw);
+  // The backup is JSON, so every timestamp column round-trips as an ISO STRING.
+  // restoreSecureBackup fed those strings straight into Drizzle's insert, whose
+  // timestamp mapper calls value.toISOString() — which throws on a string. The
+  // per-row try/catch swallowed it, so EVERY row of EVERY table was skipped and
+  // restore silently recovered ZERO rows: the disaster-recovery path was dead
+  // and looked like it worked.
+  ok(/getTableColumns/.test(sb) && /import\s*\{[^}]*getTableColumns[^}]*\}\s*from\s*['"]drizzle-orm['"]/.test(sb),
+    "restore: enumerates the table's real columns to find the date-typed ones");
+  ok(/dataType\s*===\s*"date"/.test(sb) && /new Date\(v\)/.test(sb),
+    "restore: revives each date column from its JSON string/number back to a Date before insert");
+  ok(/\.map\(\(r: any\) => \{[\s\S]*?dateCols[\s\S]*?return row;\s*\}\)/.test(sb),
+    "restore: the tenant-forcing map also rehydrates dates (a bare {...r, tenantId} spread would re-break it)");
+  // The permanent behavioural guard lives in the verify:db suite.
+  ok(existsSync(join(ROOT, "tests/secure-backup-restore-roundtrip.test.ts")),
+    "a live backup→restore round-trip test exists (seed→backup→delete→restore→verify)");
+  ok(/secure-backup-restore-roundtrip\.test\.ts/.test(read("tools/verify-db-gates.mjs")),
+    "…and it is wired into npm run verify:db so a real DB exercises it");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
