@@ -28,6 +28,19 @@ interface ExQLResult {
   timechart?: { buckets: Array<{ bucket: string; count: number }> };
   format?: string;
   error?: string;
+  /**
+   * Cross-tier query plan. `totalCountIsLowerBound` is set when the fan-out
+   * filled its ClickHouse page and then re-applied in memory the filters
+   * ClickHouse could not evaluate — the total is then a floor, not a count, and
+   * rendering it as "N results" invites an analyst to close an investigation on
+   * a number that may be orders of magnitude short.
+   */
+  plan?: {
+    tiers?: string[];
+    reason?: string;
+    incomplete?: boolean;
+    totalCountIsLowerBound?: boolean;
+  };
 }
 
 interface SyntaxHelp {
@@ -448,9 +461,22 @@ export default function ExQLExplorer() {
                   {result.success ? (
                     <>
                       <Zap className="h-4 w-4 text-cyan-400" />
-                      <span className="text-sm font-medium text-slate-200">
+                      <span
+                        className="text-sm font-medium text-slate-200"
+                        title={result.plan?.totalCountIsLowerBound ? result.plan.reason : undefined}
+                      >
+                        {result.plan?.totalCountIsLowerBound && "at least "}
                         {(result.totalCount ?? 0).toLocaleString()} results
                       </span>
+                      {result.plan?.totalCountIsLowerBound && (
+                        <span
+                          className="text-xs text-amber-400"
+                          title={result.plan.reason}
+                          data-testid="total-lower-bound"
+                        >
+                          (lower bound — the historical tier returned a full page and was filtered in memory)
+                        </span>
+                      )}
                       {result.rows.length < result.totalCount && (
                         <span className="text-xs text-slate-500 dark:text-slate-400">
                           (showing {result.rows.length.toLocaleString()})
@@ -585,10 +611,13 @@ export default function ExQLExplorer() {
                       No results matched your query.
                     </div>
                   )}
-                  {result.totalCount > PAGE_SIZE && (
+                  {/* A lower-bound total under-reports, so gating the pager on it alone
+                      hides paging exactly when there is more to page through. */}
+                  {(result.totalCount > PAGE_SIZE
+                    || (result.plan?.totalCountIsLowerBound && result.rows.length >= PAGE_SIZE)) && (
                     <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 py-3 px-4 border-t border-slate-700/30">
                       <span>
-                        Showing {offset + 1}–{Math.min(offset + result.rows.length, result.totalCount)} of {result.totalCount.toLocaleString()} results
+                        Showing {offset + 1}–{Math.min(offset + result.rows.length, result.totalCount)} of {result.plan?.totalCountIsLowerBound ? "at least " : ""}{result.totalCount.toLocaleString()} results
                       </span>
                       <div className="flex items-center gap-2">
                         <button
@@ -599,7 +628,13 @@ export default function ExQLExplorer() {
                         <span className="text-slate-600">Page {Math.floor(offset / PAGE_SIZE) + 1}</span>
                         <button
                           onClick={handleLoadMore}
-                          disabled={offset + result.rows.length >= result.totalCount || executeMutation.isPending}
+                          // With a lower-bound total, `offset + rows >= totalCount`
+                          // goes true while rows remain, disabling Next at a boundary
+                          // that isn't the end of the data. Fall back to the only
+                          // honest signal there: a full page means ask for another.
+                          disabled={executeMutation.isPending || (result.plan?.totalCountIsLowerBound
+                            ? result.rows.length < PAGE_SIZE
+                            : offset + result.rows.length >= result.totalCount)}
                           className="px-3 py-1 rounded border border-slate-700 hover:border-cyan-500 hover:text-cyan-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
                         >Next →</button>
                       </div>

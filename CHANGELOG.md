@@ -3,6 +3,32 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.849.0] - 2026-08-08
+
+A long-range filtered search reported a page-capped number as the result count, with nothing to say it was a floor.
+
+### Fixed
+
+- **`totalCount` could be orders of magnitude short, and read as exact** (`server/exqlEngine.ts`, `client/src/pages/exql-explorer.tsx`).
+
+  The cross-tier row fan-out fetches a **bounded page** from ClickHouse — `min(tierMergeNeed, 5000)` rows — and then re-applies in memory the filters ClickHouse cannot evaluate (`action:`, `port:`, `user:`, `| where` pipes). In that branch the total is `pgTotal + chFiltered.length`, and `chFiltered.length` is the number of matches **within that page**, not within the range. An `action:denied last 60d` with half a million matches came back as a few thousand, and the explorer rendered it flat: *"1,247 results"*.
+
+  Reporting the sum is still correct. The alternative — ClickHouse's own `count()` — only saw the pushed-down predicates and would count the **unfiltered** window, over-reporting far more grossly in the other direction (which is what 2.7xx fixed by introducing this sum). Neither number is the answer, so the fix is not to pick a different direction to be wrong in; it is to say which one this is.
+
+  The plan now carries `totalCountIsLowerBound`, set only when the ClickHouse page came back **full** — under the cap the page held the whole window and the sum is exact, so the label must not fire. It also sets the existing `incomplete` flag, since "do not present these rows as exhaustive" is the same claim, and appends the reason to the plan text alongside every other partial-coverage condition this engine already surfaces.
+
+- **The explorer renders it.** The headline reads "at least N results" with an amber callout naming the cause; the pagination line reads "of at least N". A flag the UI ignores is a fix on paper.
+
+- **Paging no longer stops at a boundary that isn't the end.** Two separate bugs fell out of the under-reported total: the pager was hidden entirely when the floor was below `PAGE_SIZE`, and `Next` was disabled once `offset + rows >= totalCount` — a boundary the data had not reached. Under a floor total both now key off the only honest signal available, a full page.
+
+### Changed
+
+- **A gate assertion tested the spelling, not the invariant.** Gate #295 pinned the inline ternary for this total; hoisting the condition to a name — which the floor detection reuses — failed it on a pure rename. It now accepts either form and checks that *this* condition selects *this* pair of expressions, and a second assertion was added so the gate carries the floor-labelling invariant too.
+
+### Added
+
+- `tests/exql-total-lower-bound.test.ts` (12) — the floor is detected from a full page and not otherwise, against the same cap expression the fetch used; the flag reaches the client type, the headline, the callout and the pagination line; and the pager keys off page-fullness. All 12 fail on revert.
+
 ## [2.848.0] - 2026-08-08
 
 The EULA modal was silently overlaying both browser harnesses — one timed out honestly, the other passed 384 checks through the overlay.
