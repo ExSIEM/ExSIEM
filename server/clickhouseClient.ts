@@ -83,14 +83,46 @@ const _CH_STORAGE_POLICY = process.env.CH_STORAGE_POLICY ?? "hot_cold";
 const _CH_S3_VOLUME = process.env.CH_S3_VOLUME ?? "s3";
 
 // TTL clause: when S3 tiering is on, a two-expression TTL that MOVEs to the
-// cold volume then DELETEs; otherwise the plain single-DELETE TTL. The move
-// horizon must be < the delete horizon (clamped) or CH rejects the TTL.
+// cold volume then DELETEs; otherwise the plain single-DELETE TTL.
+//
+// The move horizon must be < the delete horizon or ClickHouse rejects the TTL.
+// This used to say the horizon was "clamped". It is not — nothing here clamps
+// anything. When CH_S3_TIER_DAYS >= the effective horizon the move rule is
+// silently OMITTED, which means S3 tiering is entirely OFF while the operator
+// who set CH_S3_TIER=on believes it is running and, reading that comment, would
+// have assumed their value had been adjusted to fit. Note the horizon is now
+// mutable (setRawRetentionDays raises it to cover the longest tenant retention),
+// so a configuration that was valid at boot can become inert later. The
+// omission is still the right behaviour — moving data at a horizon the operator
+// did not ask for would be worse — but it is now announced.
 function _chTtlClause(): string {
+  if (_CH_S3_TIER && _CH_S3_TIER_DAYS >= _chEffectiveTtlDays) {
+    chLog.warn(
+      `CH_S3_TIER is ON but CH_S3_TIER_DAYS (${_CH_S3_TIER_DAYS}) is not below the raw-log horizon ` +
+      `(${_chEffectiveTtlDays} days), so NO data would ever reach the S3 volume before being deleted. ` +
+      `S3 tiering is inactive for this table. Lower CH_S3_TIER_DAYS below the horizon to enable it.`,
+    );
+  }
   if (_CH_S3_TIER && _CH_S3_TIER_DAYS < _chEffectiveTtlDays) {
     return `TTL toDateTime(timestamp) + INTERVAL ${_CH_S3_TIER_DAYS} DAY TO VOLUME '${_CH_S3_VOLUME}',\n              toDateTime(timestamp) + INTERVAL ${_chEffectiveTtlDays} DAY DELETE`;
   }
   return `TTL toDateTime(timestamp) + INTERVAL ${_chEffectiveTtlDays} DAY`;
 }
+// Per-insert rollup materialized views (eps_counters_mv, source_hourly_mv).
+//
+// Every materialized view runs its SELECT on EVERY inserted block — that is
+// ingest-path CPU on the hottest path in the product. Both of these have reader
+// methods written (getTimeSeries, getSourceBreakdown) but NOTHING in this
+// repository calls either one, so on a stock deployment the cost is paid and the
+// benefit is never collected.
+//
+// Default ON, deliberately: unlike the dead `proj_by_user` projection dropped in
+// 2.839.0 — which had no reader code at all — these have complete read paths
+// someone intended to wire up, and an out-of-repo consumer could be reading the
+// rollup tables directly. Removing that silently is not this release's call to
+// make. What it can do is name the cost and hand over the switch.
+const _CH_ROLLUP_MVS = !/^(0|off|false)$/i.test(process.env.CH_ROLLUP_MVS ?? "on");
+
 // Block-hash deduplication window for the SINGLE-NODE engine.
 //
 // ReplicatedMergeTree dedups inserted blocks via Keeper and needs nothing here.
@@ -1285,6 +1317,15 @@ class ClickHouseService {
         await this.client.command({
           query: `ALTER TABLE security_logs MODIFY COLUMN message String DEFAULT '' CODEC(ZSTD(3))`,
         });
+        // raw_line was declared with CODEC(ZSTD(3)) in the DDL but was MISSING
+        // from this reconcile, so only fresh installs ever got it. On every
+        // upgraded deployment the single LARGEST column in the table — the whole
+        // raw log line, which is also the most repetitive and therefore the most
+        // compressible — stayed on the default LZ4. The reconcile covered the two
+        // smaller columns and skipped the one where the $/PB actually is.
+        await this.client.command({
+          query: `ALTER TABLE security_logs MODIFY COLUMN raw_line String DEFAULT '' CODEC(ZSTD(3))`,
+        });
       } catch (codecErr) {
         chLog.warn(`security_logs codec reconcile skipped: ${(codecErr as any)?.message ?? String(codecErr)}`);
       }
@@ -1303,7 +1344,18 @@ class ClickHouseService {
         `,
       });
 
-      await this.client.command({
+      if (!_CH_ROLLUP_MVS) {
+        // Shed the per-insert cost on request. The rollup TABLES are kept — they
+        // are TTL'd and may hold history an out-of-repo consumer reads; only the
+        // views that write to them on every block go.
+        for (const mv of ["eps_counters_mv", "source_hourly_mv"]) {
+          try { await this.client.command({ query: `DROP VIEW IF EXISTS ${mv}` }); }
+          catch (e) { chLog.warn(`${mv} drop skipped: ${(e as any)?.message ?? String(e)}`); }
+        }
+        chLog.info("CH_ROLLUP_MVS=off — eps_counters_mv / source_hourly_mv are not maintained (nothing in this repo reads them)");
+      }
+
+      if (_CH_ROLLUP_MVS) await this.client.command({
         query: `
           CREATE MATERIALIZED VIEW IF NOT EXISTS eps_counters_mv
           TO eps_counters AS
@@ -1332,7 +1384,7 @@ class ClickHouseService {
         `,
       });
 
-      await this.client.command({
+      if (_CH_ROLLUP_MVS) await this.client.command({
         query: `
           CREATE MATERIALIZED VIEW IF NOT EXISTS source_hourly_mv
           TO source_hourly AS
@@ -1363,22 +1415,30 @@ class ClickHouseService {
         `,
       });
 
-      await this.client.command({
-        query: `
-          CREATE MATERIALIZED VIEW IF NOT EXISTS threat_hourly_mv
-          TO threat_hourly AS
-          SELECT
-            tenant_id,
-            toStartOfHour(timestamp) AS hour,
-            ai_category,
-            ai_mitre_technique       AS mitre_technique,
-            count()                  AS count,
-            sum(ai_threat_score)     AS total_score
-          FROM security_logs
-          WHERE ai_category != ''
-          GROUP BY tenant_id, hour, ai_category, mitre_technique
-        `,
-      });
+      // threat_hourly_mv is NOT created, and is dropped where it exists.
+      //
+      // It cannot ever hold correct data, and this file already knew that:
+      // getThreatSummary carries a comment explaining that AI category/technique/
+      // score are applied POST-insert via `updateAIEnrichment` (an ALTER … UPDATE
+      // mutation), and ClickHouse mutations do NOT fire materialized views. So
+      // every row reached this view with ai_category = '' and was removed by its
+      // own WHERE clause. The view was permanently empty by construction.
+      //
+      // getThreatSummary was rewritten to aggregate the base table instead — but
+      // the view was left in place, so it kept running its SELECT and its GROUP BY
+      // on every inserted block, forever, to produce nothing. That is pure ingest
+      // overhead for a query shape that cannot be served. The DROP is
+      // unconditional (not behind CH_ROLLUP_MVS): the other two views are merely
+      // unread, while this one is incapable of being right.
+      //
+      // The threat_hourly TABLE is kept — it is TTL'd, holds whatever it holds,
+      // and dropping an operator's table is a different decision from dropping a
+      // view that writes garbage into it.
+      try {
+        await this.client.command({ query: `DROP VIEW IF EXISTS threat_hourly_mv` });
+      } catch (mvErr) {
+        chLog.warn(`threat_hourly_mv drop skipped: ${(mvErr as any)?.message ?? String(mvErr)}`);
+      }
 
       // Reconcile the ROLLUP TTLs on an already-existing table, exactly as the
       // security_logs reconcile above does. CREATE TABLE IF NOT EXISTS is a no-op

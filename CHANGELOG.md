@@ -3,6 +3,39 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.852.0] - 2026-08-08
+
+Work on the ingest path that bought nothing, and a compression fix on the column where the bytes actually are.
+
+### Fixed
+
+- **A materialized view that could never be correct ran on every inserted block** (`server/clickhouseClient.ts`, `clickhouse/001_init.sql`).
+
+  `threat_hourly_mv` aggregated AI category, technique and score. Those fields are applied **post-insert** by `updateAIEnrichment`, an `ALTER … UPDATE` mutation — and ClickHouse mutations do **not** fire materialized views. So every row reached the view with `ai_category = ''` and was removed by the view's own `WHERE ai_category != ''`. It was permanently empty *by construction*.
+
+  This file already knew: `getThreatSummary` carries a comment explaining exactly that, and was rewritten to aggregate the base table instead. But the view was left in place, so it kept running its `SELECT` and its `GROUP BY` on every inserted block, forever, to produce nothing. It is now dropped — unconditionally, because the other rollup views are merely *unread* while this one is incapable of being right — and no longer created by the bootstrap SQL. The `threat_hourly` **table** is kept: it is TTL'd, and dropping an operator's table is a different decision from not writing garbage into it.
+
+- **The codec reconcile covered the two smaller columns and skipped the large one** (`server/clickhouseClient.ts`). `raw_line` was declared with `CODEC(ZSTD(3))` in the DDL but was **missing** from the reconcile that applies codecs to already-existing tables — so only fresh installs ever got it. On every upgraded deployment the single largest column in the table, holding the whole raw log line and therefore the most repetitive and most compressible data in it, stayed on the default LZ4 while `timestamp` and `message` were reconciled. It is now included.
+
+- **A comment claimed a clamp that does not exist** (`server/clickhouseClient.ts`). `_chTtlClause()` said the S3 move horizon "must be < the delete horizon (clamped)". Nothing clamps: when `CH_S3_TIER_DAYS >= ` the effective horizon the move rule is **silently omitted**, meaning S3 tiering is entirely off while an operator who set `CH_S3_TIER=on` believes it is running — and, reading "clamped", would have assumed their value had been adjusted to fit. The horizon is also mutable now (`setRawRetentionDays` raises it to cover the longest tenant retention), so a configuration valid at boot can become inert later. The omission is still the right behaviour — moving data at a horizon the operator did not ask for would be worse — but it is now announced with the values and the fix.
+
+### Changed
+
+- **`eps_counters_mv` and `source_hourly_mv` are gateable via `CH_ROLLUP_MVS`, default ON.** Their reader methods exist — `getTimeSeries`, `getSourceBreakdown` — but nothing in this repository calls either, so on a stock deployment the per-block cost is paid and the benefit is never collected. Default ON is deliberate: unlike the dead `proj_by_user` projection dropped in 2.839.0, which had no reader code at all, these have complete read paths someone intended to wire up, and an out-of-repo consumer could be reading the rollup tables directly. Removing that silently is not this release's call to make; naming the cost and handing over the switch is. Turning it off drops the views on existing deployments, not merely skips creation, and keeps the tables.
+
+### Added
+
+- Nine assertions in `tests/clickhouse-guardrails.test.ts` (85 total). All nine fail on revert.
+
+### Not measured, and not guessed
+
+Two findings from the same sweep are deliberately **not** acted on, because acting on them would mean shipping a change I cannot justify from this environment:
+
+- **Specialised codecs on the remaining columns** (`source_ip`, `dest_ip`, `hostname`). Plausible, but a codec choice is a compression-ratio-versus-CPU trade that depends on the data. `raw_line` above is not in this category — it was already declared with ZSTD(3) and the reconcile simply failed to apply it, so that is a consistency fix, not a speculative one.
+- **`id String` → `UUID`.** A narrower type is faster and smaller, but changing a column type rewrites the whole table, and the ids originate in Postgres where the column is a plain varchar with no guarantee every historical value parses as a UUID. A migration that silently drops rows it cannot convert is worse than a wide column.
+
+No ClickHouse is reachable from this environment, so no compression or throughput figure in this release is benchmarked. The dead-view finding needs none: it is established by reading what fires a materialized view and what does not.
+
 ## [2.851.0] - 2026-08-08
 
 Three more places that reported health they had not established.
