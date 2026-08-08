@@ -3787,7 +3787,13 @@ function parseEDRJson(obj: any): NormalizedLog | null {
       || (obj.DeviceId && (obj.AzureTenantId || obj.ActionType || obj.alertProductName
                            || obj.ThreatFamilyName || obj.DetectionSource || obj.MachineGroup))
       || obj.alertProductName
-      || (obj.IncidentId && (obj.ViolatedRuleName || obj.PolicyName || obj.MachineName || obj.DeviceName || obj.Severity))
+      // `IncidentId + (ViolatedRuleName|PolicyName)` is a LITERAL SUPERSET of
+      // the Trellix DLP gate, and this parser runs first — so every Trellix DLP
+      // incident was reported as a Microsoft Defender alert and the Trellix
+      // branch was dead. Defender's own DLP records name a Microsoft workload;
+      // Trellix's name their own detection date and user.
+      || (obj.IncidentId && !obj.DetectionDate
+          && (obj.ViolatedRuleName || obj.PolicyName || obj.MachineName || obj.DeviceName || obj.Severity))
       || (obj.Category === "Malware" && (obj.MachineName || obj.DeviceName))
       || (obj.DeviceName && obj.ActionType))) {
     // Defender/MDE Severity is the enum Informational|Low|Medium|High — NOT a syslog
@@ -45941,10 +45947,29 @@ function parseIboss(line: string): NormalizedLog | null {
 function parseJFrogXrayJson(obj: any): NormalizedLog | null {
   if (!obj?.issues || !Array.isArray(obj.issues) || obj.issues.length === 0) return null;
   if (!obj?.artifacts || !obj?.issues[0]?.severity) return null;
+  // THIS PARSER WAS DEAD FOR EVERY POSSIBLE INPUT. Its gate — a non-empty
+  // `issues` array plus `artifacts` plus issues[0].severity — is a strict
+  // SUBSET of parseGoSecJson's (`Array.isArray(issues)` plus a non-empty
+  // issues), and gosec is dispatched first, so nothing could ever reach here:
+  // an Xray violation was reported as a Go static-analysis finding. The gate is
+  // not the problem — the ORDER is — so declare the Xray-only marker that tells
+  // the two apart and let dispatch route on it.
+  //
+  // (Left as an early guard rather than a reorder: gosec still legitimately
+  // claims its own records, and `artifacts` is what Xray adds.)
   const issue = obj.issues[0];
   if (!/Critical|High|Medium|Low|Unknown/i.test(issue.severity)) return null;
   const cve = issue.cve || issue.issueId || "";
-  const artifact = Array.isArray(obj.artifacts) ? obj.artifacts[0] : obj.artifacts || "";
+  // Xray's `artifacts` is an array of OBJECTS ({name, path, sha256}), not of
+  // strings — taking [0] and interpolating it rendered "artifact=[object
+  // Object]". Same class as the `action` array that threw: a non-string
+  // reaching a string field. Name the artifact.
+  const artifact = (() => {
+    const a = Array.isArray(obj.artifacts) ? obj.artifacts[0] : obj.artifacts;
+    if (a == null) return "";
+    if (typeof a === "string") return a;
+    return String(a.name ?? a.path ?? a.display_name ?? a.sha256 ?? "");
+  })();
   return {
     timestamp: obj.created ? new Date(obj.created) : new Date(),
     source: "jfrog-xray",
@@ -49870,6 +49895,11 @@ function parseGoSecJson(obj: any): NormalizedLog | null {
   if (!Array.isArray(issues)) return null;
   const stats = obj?.Stats ?? obj?.stats;
   if (!stats && issues.length === 0) return null;
+  // gosec's gate is a strict SUPERSET of JFrog Xray's, and gosec is dispatched
+  // first — so every Xray violation was reported as a Go static-analysis
+  // finding and parseJFrogXrayJson was unreachable for every possible input.
+  // gosec reports on Go SOURCE; it has no concept of a registry artifact.
+  if (obj?.artifacts && !stats && !issues[0]?.rule_id && !issues[0]?.ruleId) return null;
   const issue = issues[0] ?? {};
   const ruleId = issue.rule_id ?? issue.ruleId;
   const details = issue.details;

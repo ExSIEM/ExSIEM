@@ -11177,7 +11177,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // A bare IncidentId is not a Defender marker; M365 DLP carries one too.
   ok(/const isDlpRecord = typeof obj\.Operation === "string" && \/\^Dlp\/i\.test\(obj\.Operation\);/.test(lp),
     "logParsers defender: a Purview/DLP record is never claimed as an EDR alert");
-  ok(/obj\.IncidentId && \(obj\.ViolatedRuleName \|\| obj\.PolicyName \|\| obj\.MachineName/.test(lp),
+  // The pairing now also excludes Trellix DLP, whose gate this one was a
+  // literal superset of — so the expression carries a !DetectionDate term.
+  ok(/obj\.IncidentId && !obj\.DetectionDate/.test(lp)
+     && /\(obj\.ViolatedRuleName \|\| obj\.PolicyName \|\| obj\.MachineName/.test(lp),
     "…and a bare IncidentId no longer qualifies a record as Defender");
   // The DLP payload is entirely inside PolicyDetails.
   ok(/SensitiveInformationTypeName/.test(lp) && /dlpAction=/.test(lp),
@@ -14188,6 +14191,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const pu = read("tests/parser-universe.test.ts");
   ok(/mutates the INPUT LINE; this defect lives in what a parser hands downstream/.test(pu),
     "parser-universe: records that the adversarial battery mutates inputs, not parser OUTPUT");
+}
+
+
+// ── 763. A gate that is a SUBSET of an earlier one is dead for every input ──
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // Two parsers were unreachable not for some inputs but for ALL of them,
+  // because an earlier parser's gate is a strict superset of theirs. This is
+  // worse than an over-broad gate: there is no record, however realistic, that
+  // could ever have reached them.
+  ok(/THIS PARSER WAS DEAD FOR EVERY POSSIBLE INPUT/.test(raw),
+    "jfrog-xray: the unconditional shadowing is recorded where it happened");
+  ok(/gosec reports on Go SOURCE; it has no concept of a registry artifact/.test(raw)
+     && /if \(obj\?\.artifacts && !stats && !issues\[0\]\?\.rule_id/.test(lp),
+    "gosec: declines a record carrying Xray's artifacts envelope, so Xray is reachable");
+  ok(/is a LITERAL SUPERSET of\s*\n?\s*\/\/ the Trellix DLP gate/.test(raw)
+     && /obj\.IncidentId && !obj\.DetectionDate/.test(lp),
+    "defender: no longer claims every Trellix DLP incident, which had made that branch dead");
+
+  // Same class as the array that threw: a non-string reaching a string field.
+  ok(/is an array of OBJECTS/.test(raw)
+     && /String\(a\.name \?\? a\.path \?\? a\.display_name/.test(lp),
+    "jfrog-xray: the artifact is named rather than rendered as [object Object]");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
