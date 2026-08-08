@@ -411,6 +411,51 @@ console.log("\n═══ issue report · redaction ═══\n");
   fs.rmSync(logDir, { recursive: true, force: true });
 }
 
+// ── 9b. Clustered deployments: every worker's errors must surface ────────────
+// server/logger.ts gives each cluster worker its own file, because a shared
+// filename made N workers race their rotations and lose data. The consequence
+// for this tool is that ExSIEM.error is one writer's file, so reading the
+// symlink alone would make every worker's errors invisible — in the report
+// whose entire job is surfacing errors. It reads the whole STREAM instead.
+{
+  const logDir = fs.mkdtempSync(path.join(os.tmpdir(), "exsiem-cluster-"));
+  const now = new Date();
+  const p = (n: number, w = 2) => String(n).padStart(w, "0");
+  const ts = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())} ` +
+             `${p(now.getHours())}:${p(now.getMinutes())}:${p(now.getSeconds())}.000`;
+  const day = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+
+  for (const w of [0, 1, 2, 3]) {
+    fs.writeFileSync(path.join(logDir, `ExSIEM-error-${day}-w${w}.log`),
+      JSON.stringify({ timestamp: ts, level: "error", message: `WORKER${w}_UNIQUE_FAILURE`, service: "ingest" }) + "\n");
+  }
+  // The primary's own file, unsuffixed — both shapes coexist in a real cluster.
+  fs.writeFileSync(path.join(logDir, `ExSIEM-error-${day}.log`),
+    JSON.stringify({ timestamp: ts, level: "error", message: "PRIMARY_UNIQUE_FAILURE", service: "cluster" }) + "\n");
+  fs.writeFileSync(path.join(logDir, `ExSIEM-${day}.log`),
+    JSON.stringify({ timestamp: ts, level: "info", message: "primary boot" }) + "\n");
+
+  const report = await buildReport({ hours: 24, logDir, note: "cluster visibility" });
+  for (const w of [0, 1, 2, 3]) {
+    check(`9b${w} worker ${w}'s error appears in the report`, report.includes(`WORKER${w}_UNIQUE_FAILURE`),
+      "a worker's errors are invisible — the clustered logger fix broke the report");
+  }
+  check("9b4 the primary's error appears too", report.includes("PRIMARY_UNIQUE_FAILURE"));
+  check("9b5 the report says how many files it read", /ExSIEM-error-\*\.log \(5 file/.test(report),
+    (report.match(/## Errors[^\n]*\n/) ?? [""])[0]);
+
+  // A real (non-symlink) ExSIEM.error must still be picked up — the health
+  // recorder creates one when no symlink exists.
+  const plainDir = fs.mkdtempSync(path.join(os.tmpdir(), "exsiem-plain-"));
+  fs.writeFileSync(path.join(plainDir, "ExSIEM.error"),
+    JSON.stringify({ timestamp: ts, level: "error", message: "PLAIN_FILE_FAILURE", service: "health" }) + "\n");
+  const plainReport = await buildReport({ hours: 24, logDir: plainDir, note: "" });
+  check("9b6 a plain ExSIEM.error file is still read", plainReport.includes("PLAIN_FILE_FAILURE"));
+
+  fs.rmSync(logDir, { recursive: true, force: true });
+  fs.rmSync(plainDir, { recursive: true, force: true });
+}
+
 // ── 10. The redactor is not trivially defeated by volume ─────────────────────
 // Redaction runs on every line of megabytes of logs. If it is quadratic or
 // throws on odd input, it fails exactly when the logs are worth collecting.

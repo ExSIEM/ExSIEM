@@ -28,6 +28,40 @@ const LOG_DIR = resolveLogDir();
 const LOG_FILE = path.join(LOG_DIR, 'ExSIEM.log');
 const ERROR_FILE = path.join(LOG_DIR, 'ExSIEM.error');
 
+// ── Multi-process safety ─────────────────────────────────────────────────────
+// winston-daily-rotate-file tracks the current file size in a PROCESS-LOCAL
+// counter (file-stream-rotator: `curSize += Buffer.byteLength(str)`), and
+// rotates when THAT counter passes maxSize — not when the file on disk does.
+//
+// ExSIEM runs N workers that each import this module, so every worker had its
+// own counter against the SAME filename. Two things followed, both measured
+// rather than theorised, with 8 writers against a 1MB cap:
+//
+//   · the file reached 7.6MB — roughly N x maxSize, because no single worker
+//     had written enough to trip its own counter
+//   · 64% of everything written was LOST in one run, because workers rename
+//     `X.log` → `X.log.1` concurrently and each rename clobbers the previous
+//     worker's rotated generation
+//
+// The same fingerprint is visible in this repository's own /var/log/exsiem:
+// a 398MB ExSIEM-error log against `maxSize: '50m'` — 7.96x, against a default
+// worker cap of 8 — plus seven zero-byte .gz archives from racing compressions.
+// For a SIEM, silently discarding its own logs and filling its own disk are
+// both serious.
+//
+// The fix is one writer per file. WORKER_INDEX is the stable slot assigned by
+// server/cluster.ts at fork; it is deliberately NOT cluster.worker.id, which
+// auto-increments on every respawn and would leak a fresh log file per crash.
+// A process without WORKER_INDEX (primary, or a standalone server) keeps the
+// original filenames, so single-process deployments are unchanged.
+const WORKER_INDEX = process.env.WORKER_INDEX;
+const IS_WORKER = WORKER_INDEX !== undefined && WORKER_INDEX !== '';
+const WORKER_SUFFIX = IS_WORKER ? `-w${WORKER_INDEX}` : '';
+
+// Only the process that owns the canonical filenames maintains the symlinks.
+// N workers racing to create the same symlink is the same class of bug again.
+const OWNS_SYMLINK = !IS_WORKER;
+
 // ── Log Levels & Colors ──────────────────────────────────────────────────────
 
 const logLevels = { error: 0, warn: 1, info: 2, http: 3, debug: 4 };
@@ -76,10 +110,10 @@ const consoleFormat = winston.format.combine(
 
 // /var/log/ExSIEM.log — ALL levels, daily rotation, 30-day retention
 const mainFileTransport = new DailyRotateFile({
-  filename: path.join(LOG_DIR, 'ExSIEM-%DATE%.log'),
+  filename: path.join(LOG_DIR, `ExSIEM-${'%DATE%'}${WORKER_SUFFIX}.log`),
   datePattern: 'YYYY-MM-DD',
   symlinkName: 'ExSIEM.log',
-  createSymlink: true,
+  createSymlink: OWNS_SYMLINK,
   zippedArchive: true,
   maxSize: '100m',
   maxFiles: '30d',
@@ -88,10 +122,10 @@ const mainFileTransport = new DailyRotateFile({
 
 // /var/log/ExSIEM.error — ERROR level only, daily rotation, 90-day retention
 const errorFileTransport = new DailyRotateFile({
-  filename: path.join(LOG_DIR, 'ExSIEM-error-%DATE%.log'),
+  filename: path.join(LOG_DIR, `ExSIEM-error-${'%DATE%'}${WORKER_SUFFIX}.log`),
   datePattern: 'YYYY-MM-DD',
   symlinkName: 'ExSIEM.error',
-  createSymlink: true,
+  createSymlink: OWNS_SYMLINK,
   zippedArchive: true,
   maxSize: '50m',
   maxFiles: '90d',
@@ -101,10 +135,10 @@ const errorFileTransport = new DailyRotateFile({
 
 // Audit logs — 1-year retention (compliance)
 const auditTransport = new DailyRotateFile({
-  filename: path.join(LOG_DIR, 'ExSIEM-audit-%DATE%.log'),
+  filename: path.join(LOG_DIR, `ExSIEM-audit-${'%DATE%'}${WORKER_SUFFIX}.log`),
   datePattern: 'YYYY-MM-DD',
   symlinkName: 'ExSIEM-audit.log',
-  createSymlink: true,
+  createSymlink: OWNS_SYMLINK,
   zippedArchive: true,
   maxSize: '50m',
   maxFiles: '365d',
@@ -113,10 +147,10 @@ const auditTransport = new DailyRotateFile({
 
 // Security logs — 1-year retention
 const securityTransport = new DailyRotateFile({
-  filename: path.join(LOG_DIR, 'ExSIEM-security-%DATE%.log'),
+  filename: path.join(LOG_DIR, `ExSIEM-security-${'%DATE%'}${WORKER_SUFFIX}.log`),
   datePattern: 'YYYY-MM-DD',
   symlinkName: 'ExSIEM-security.log',
-  createSymlink: true,
+  createSymlink: OWNS_SYMLINK,
   zippedArchive: true,
   maxSize: '50m',
   maxFiles: '365d',
@@ -125,10 +159,10 @@ const securityTransport = new DailyRotateFile({
 
 // Performance logs — 30-day retention
 const performanceTransport = new DailyRotateFile({
-  filename: path.join(LOG_DIR, 'ExSIEM-performance-%DATE%.log'),
+  filename: path.join(LOG_DIR, `ExSIEM-performance-${'%DATE%'}${WORKER_SUFFIX}.log`),
   datePattern: 'YYYY-MM-DD',
   symlinkName: 'ExSIEM-performance.log',
-  createSymlink: true,
+  createSymlink: OWNS_SYMLINK,
   zippedArchive: true,
   maxSize: '20m',
   maxFiles: '30d',

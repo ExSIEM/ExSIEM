@@ -417,9 +417,41 @@ somewhere the application does not.
 | --- | --- |
 | `/var/log/exsiem/ExSIEM.log` | Application logs **and** every health event |
 | `/var/log/exsiem/ExSIEM.error` | Error-level only, from both |
+| `/var/log/exsiem/ExSIEM-<date>-w<N>.log` | Per-worker files in a **clustered** deployment (see below) |
 | `/var/log/exsiem/ExSIEM-health.jsonl` | Every raw health snapshot (self-rotating) |
 | `/var/log/exsiem/exsiem-issue-*.md` | Generated issue reports |
 | `/var/log/exsiem/exsiem-support-*.tar.gz` | Generated support bundles |
+
+### Why clustered deployments write one file per worker
+
+`winston-daily-rotate-file` tracks the current file size in a **process-local**
+counter and rotates when *that* counter passes `maxSize` — not when the file on
+disk does. Every ExSIEM worker imports `server/logger.ts`, so when they all wrote
+one filename, each rotated on its own share. Measured with 8 writers against a
+1 MB cap:
+
+```
+run 1: 7.64MB written, 7.64MB kept, biggest file 4.77MB
+run 2: 7.64MB written, 2.73MB kept — 64.3% LOST
+run 3: 7.64MB written, 7.64MB kept, biggest file 7.64MB
+```
+
+The loss comes from concurrent `X.log → X.log.1` renames clobbering each other.
+The same fingerprint was sitting in this repository's own `/var/log/exsiem`: a
+**398 MB** `ExSIEM-error` log against `maxSize: '50m'` — 7.96×, against a default
+worker cap of 8 — plus seven zero-byte `.gz` archives from racing compressions.
+
+Each worker now writes its own file, keyed on `WORKER_INDEX` (the stable slot
+`server/cluster.ts` assigns at fork — deliberately *not* `cluster.worker.id`,
+which changes on every respawn and would leak a fresh log file per crash). After
+the fix, all three runs: **0% lost, biggest file 0.95 MB.**
+
+A process without `WORKER_INDEX` — standalone, or the primary — keeps the
+original filenames, so single-process deployments are unchanged, and only that
+process maintains the `ExSIEM.log` / `ExSIEM.error` symlinks.
+
+`npm run issue:report` reads the whole **stream** (`ExSIEM-error-*.log`) rather
+than following the symlink, so every worker's errors still surface.
 
 Health events share `ExSIEM.log` on purpose: when the app dies you want its last
 words and the machine's condition interleaved in one file, ordered by time, not

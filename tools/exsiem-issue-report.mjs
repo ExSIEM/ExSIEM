@@ -228,6 +228,52 @@ function readTail(file, maxBytes) {
   }
 }
 
+// Read a whole log STREAM, not a single file.
+//
+// server/logger.ts gives each cluster worker its own file
+// (ExSIEM-error-2026-08-08-w3.log) because a shared filename made N workers
+// race their rotations and lose data. That means the ExSIEM.error symlink only
+// ever points at ONE writer's file, so reading it alone would make every
+// worker's errors invisible — in the tool whose entire job is surfacing errors.
+//
+// So this globs the stream instead: the primary's dated file and every worker's,
+// newest first, merged under one byte budget. The symlink itself is skipped
+// rather than followed, since its target is already in the glob and following it
+// would double-count.
+function readStream(logDir, matches, maxBytes) {
+  let names;
+  try { names = fs.readdirSync(logDir); }
+  catch (e) { return { text: "", truncated: false, size: 0, files: [], error: e?.code ?? String(e) }; }
+
+  const candidates = [];
+  for (const name of names) {
+    if (!matches(name)) continue;
+    let st;
+    try { st = fs.lstatSync(path.join(logDir, name)); } catch { continue; }
+    if (!st.isFile()) continue;                       // skips the symlink
+    candidates.push({ name, mtime: st.mtimeMs, size: st.size });
+  }
+  // Newest first, so a tight budget keeps the most recent evidence.
+  candidates.sort((a, b) => b.mtime - a.mtime);
+
+  let budget = maxBytes;
+  let text = "";
+  let truncated = false;
+  let total = 0;
+  const used = [];
+  for (const c of candidates) {
+    total += c.size;
+    if (budget <= 0) { truncated = true; continue; }
+    const part = readTail(path.join(logDir, c.name), budget);
+    if (part.error) continue;
+    if (part.truncated) truncated = true;
+    text += part.text;
+    budget -= Buffer.byteLength(part.text);
+    used.push(c.name);
+  }
+  return { text, truncated, size: total, files: used, error: null };
+}
+
 function parseTs(ts) {
   // winston writes 'YYYY-MM-DD HH:mm:ss.SSS' in local time.
   if (!ts || typeof ts !== "string") return null;
@@ -401,8 +447,13 @@ export async function buildReport(opts = {}) {
   ]));
 
   // ── errors, grouped ──
-  const errorFile = path.join(logDir, "ExSIEM.error");
-  const errTail = readTail(errorFile, perFileBytes);
+  // The whole error STREAM across every worker, not just the symlink's target.
+  const errTail = readStream(logDir,
+    (n) => (n.startsWith("ExSIEM-error-") && n.endsWith(".log")) || n === "ExSIEM.error",
+    perFileBytes);
+  const errorFile = errTail.files.length
+    ? `${logDir}/ExSIEM-error-*.log (${errTail.files.length} file(s): ${errTail.files.slice(0, 6).join(", ")}${errTail.files.length > 6 ? ", …" : ""})`
+    : path.join(logDir, "ExSIEM.error");
   const errGrouped = groupLogLines(errTail.text, sinceMs);
   out.push(h(2, `Errors — ${errorFile}`));
   if (errTail.error) {
@@ -430,7 +481,12 @@ export async function buildReport(opts = {}) {
 
   // ── the health record ──
   const mainFile = path.join(logDir, "ExSIEM.log");
-  const mainTail = readTail(mainFile, perFileBytes);
+  // Health events are written to ExSIEM.log directly by the recorder, and the
+  // app writes ExSIEM-<date>[-wN].log — read both so the health record is not
+  // lost in a clustered deployment.
+  const mainTail = readStream(logDir,
+    (n) => (/^ExSIEM-\d{4}-\d{2}-\d{2}(-w\d+)?\.log$/.test(n)) || n === "ExSIEM.log",
+    perFileBytes);
   const health = summariseEvents(mainTail.text.split("\n").filter(Boolean));
   out.push(h(2, "Service health record"));
   if (health.byEvent.length === 0) {
