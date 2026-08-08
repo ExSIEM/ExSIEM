@@ -31,6 +31,7 @@
  *   node tools/pg-index-audit.mjs --ignore-known   # exit 0 for the documented set
  */
 import pg from "pg";
+import { readFileSync } from "node:fs";
 
 // Indexes we KNOW are redundant and already drop at boot (dbOptimize's
 // DROP_HEAVY_INDEXES). A database that has not rebooted since the fix still
@@ -136,6 +137,45 @@ const FK_ACCEPTED = new Map([
   ["soar_playbooks.last_modified_by", "same as soar_playbooks.created_by"],
 ]);
 
+// Declared-vs-live predicate divergence. `CREATE INDEX ... IF NOT EXISTS` matches
+// on the index NAME and nothing else: if a name already exists, the statement is
+// skipped with a notice, however different its definition. With two declaration
+// sites that is not hypothetical — it silently cost a live database 19.8 MB of
+// all-NULL entries on `idx_security_logs_tenant_user_ts`, maintained on every
+// insert into the 500k-EPS ingest table.
+//
+// Intent is read from the source files, not a hand-maintained list. Only the
+// unambiguous direction is reported: DECLARED partial but LIVE full. A live index
+// whose predicate merely DIFFERS is a judgement call and stays out of the ratchet.
+const DECLARATION_SITES = ["server/dbOptimize.ts", "shared/schema.ts"];
+
+function declaredPartialIndexes() {
+  const names = new Set();
+  for (const file of DECLARATION_SITES) {
+    let src;
+    try { src = readFileSync(file, "utf8"); } catch { continue; }
+    // Raw SQL (dbOptimize): the WHERE lives in the same statement string.
+    for (const m of src.matchAll(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+([A-Za-z0-9_]+)([^`]*)/gi)) {
+      if (/\sWHERE\s/i.test(m[2])) names.add(m[1].toLowerCase());
+    }
+    // Drizzle (schema.ts): `index("name")...on(...).where(sql\`...\`)`. The chain
+    // may wrap over several lines, so scan forward to the next declaration.
+    for (const m of src.matchAll(/\b(?:unique)?[iI]ndex\("([A-Za-z0-9_]+)"\)([\s\S]{0,400}?)(?=\n\s*(?:unique)?[iI]ndex\(|\n\]\)|$)/g)) {
+      if (/\.where\(/.test(m[2])) names.add(m[1].toLowerCase());
+    }
+  }
+  return names;
+}
+
+const LIVE_FULL_SQL = `
+SELECT i.relname AS name, x.indrelid::regclass::text AS tbl,
+       pg_relation_size(x.indexrelid) AS bytes
+FROM pg_index x
+JOIN pg_class i ON i.oid = x.indexrelid
+JOIN pg_namespace n ON n.oid = i.relnamespace
+WHERE n.nspname = ANY (current_schemas(false)) AND x.indpred IS NULL
+ORDER BY pg_relation_size(x.indexrelid) DESC`;
+
 const mb = (b) => `${(Number(b) / 1048576).toFixed(1)} MB`;
 const ignoreKnown = process.argv.includes("--ignore-known");
 
@@ -189,6 +229,21 @@ try {
     .filter((r) => FK_ACCEPTED.has(`${r.child}.${r.col}`));
   for (const r of accepted) {
     console.log(`  ·  ${r.child}.${r.col} — accepted: ${FK_ACCEPTED.get(`${r.child}.${r.col}`)}`);
+  }
+
+  // Declared partial, live full — see DECLARATION_SITES above.
+  const declared = declaredPartialIndexes();
+  const diverged = (await client.query(LIVE_FULL_SQL)).rows.filter((r) => declared.has(r.name.toLowerCase()));
+  console.log(`\n── Indexes declared partial but live as full (${declared.size} partial declarations checked) ──`);
+  if (!declared.size) {
+    findings++;
+    console.log("  ❌ parsed zero partial declarations — the source scan is broken, not the database");
+  } else if (!diverged.length) {
+    console.log("  none");
+  }
+  for (const r of diverged) {
+    findings++;
+    console.log(`  ❌ ${r.tbl}.${r.name} is declared WHERE …, live without it   (${mb(r.bytes)}; CREATE INDEX IF NOT EXISTS matched the name and skipped the definition)`);
   }
 
   // Index-to-heap ratio on the hot ingest table: the number that actually

@@ -5468,7 +5468,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const opt = stripComments(read("server/dbOptimize.ts"));
   // The unique index is what makes ON CONFLICT DO NOTHING a real dedup so log_count
   // can count unique mapped logs, not once-per-alert.
-  ok(/uniqueIndex\("uq_log_offense_mapping_log_offense"\)\.on\(table\.logId, table\.offenseId\)/.test(sch),
+  // Whitespace-tolerant: the declaration is a multi-line chain since it gained the
+  // `.where(…)` that keeps it in step with dbOptimize's partial definition.
+  ok(/uniqueIndex\("uq_log_offense_mapping_log_offense"\)\s*\.on\(table\.logId, table\.offenseId\)/.test(sch),
     "schema: log_offense_mapping must have a unique (log_id, offense_id) index");
   ok(/CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uq_log_offense_mapping_log_offense/.test(opt),
     "dbOptimize: must build the unique log_offense_mapping index at boot");
@@ -14079,6 +14081,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 }
 
 
+
 // ── 760. Coverage that certifies the GATE is not coverage ──────────────────
 {
   const pu = read("tests/parser-universe.test.ts");
@@ -14097,6 +14100,67 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and a ceiling so guard-derived-only coverage can never grow back");
   ok(/parser-placeholder-only\.txt/.test(pu),
     "…and writes the backlog out, so replacing one is a unit of trackable work");
+}
+
+// ── 761. A partial index declared at both sites must not be built as a full one ─
+{
+  const opt = read("server/dbOptimize.ts");
+  const sch = read("shared/schema.ts");
+  const audit = read("tools/pg-index-audit.mjs");
+
+  // `CREATE INDEX ... IF NOT EXISTS` matches on the index NAME and nothing else.
+  // With two declaration sites (Drizzle in schema.ts, raw SQL in dbOptimize.ts),
+  // a name declared partial in one and full in the other resolves to whichever
+  // ran first — permanently, and with no error. Measured cost on a real database:
+  // idx_security_logs_tenant_user_ts was live as a full index over 627,775 rows of
+  // which 5 have a non-NULL user, on the 500k-EPS ingest table.
+  ok(/reconcileDivergentPredicates/.test(opt),
+    "dbOptimize rebuilds managed indexes whose live definition lost the declared WHERE clause");
+  // Build-then-swap, not drop-then-build: three of these are UNIQUE and a drop
+  // first leaves a startup window where their uniqueness is unenforced.
+  ok(/ALTER INDEX \$\{tmp\} RENAME TO \$\{name\}/.test(opt),
+    "…by building under a temporary name and swapping, so a UNIQUE index is never absent");
+  ok(/if \(live\.get\(name\) !== true\) continue;/.test(opt),
+    "…and skips indexes that are already partial, so it does not rebuild them on every boot");
+
+  // Both declaration sites must agree, or the reconciler just fights db:push.
+  for (const [name, site] of [
+    ["idx_security_logs_tenant_user_ts", "security_logs"],
+    ["idx_correlation_rules_tenant_enabled", "correlation_rules"],
+    ["idx_cred_breaches_dedup", "credential_breaches"],
+    ["uq_log_offense_mapping_log_offense", "log_offense_mapping"],
+    ["idx_network_assets_tenant_ip", "network_assets"],
+    ["idx_soar_playbooks_trigger", "soar_playbooks"],
+    ["idx_offense_artifacts_expires", "offense_artifacts"],
+  ] as const) {
+    const decl = new RegExp(`[iI]ndex\\("${name}"\\)[\\s\\S]{0,300}?\\.where\\(`);
+    ok(decl.test(sch),
+      `shared/schema.ts declares ${name} partial too (${site}) — otherwise db:push recreates the full index dbOptimize just repaired`);
+  }
+
+  // The artifact indexes live in their own array and their own entry point, so
+  // they need the sweep wired separately — the first fix missed exactly this.
+  ok(/reconcileDivergentPredicates\(ARTIFACT_INDEXES\)/.test(opt),
+    "optimizeArtifactIndexes runs the same sweep (its statements are managed too)");
+
+  // And the ratchet that catches the next one.
+  ok(/declaredPartialIndexes/.test(audit) && /indpred IS NULL/.test(audit),
+    "pg-index-audit reports indexes declared partial but live as full");
+  ok(/DECLARATION_SITES/.test(audit) && /shared\/schema\.ts/.test(audit),
+    "…reading intent from BOTH declaration sites rather than a hand-maintained list");
+  // A source-scan detector that silently parses nothing reports 'none' forever.
+  ok(/parsed zero partial declarations/.test(audit),
+    "…and fails loudly if the source scan matches nothing, instead of reporting a false all-clear");
+
+  // pg_stat_statements is not a trusted extension, so the app role cannot create
+  // it. An earlier comment here claimed the boot-time CREATE EXTENSION left it
+  // "ready"; it does not, and pg-tune is where it actually gets created.
+  const tune = read("scripts/pg-tune.sh");
+  ok(/CREATE EXTENSION IF NOT EXISTS pg_stat_statements/.test(tune),
+    "pg-tune.sh creates pg_stat_statements as postgres after the restart (the app role gets permission denied)");
+  ok(/SQLSTATE 42501/.test(opt),
+    "dbOptimize records that its own CREATE EXTENSION attempt fails on non-superuser deployments");
+
 }
 
 console.log("\n═══════════════════════════════════════════════════");

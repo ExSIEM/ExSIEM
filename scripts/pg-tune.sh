@@ -137,8 +137,11 @@ max_parallel_maintenance_workers = $(($(nproc) / 4 > 0 ? $(nproc) / 4 : 1))
 # from measured top-N-by-total-time. It is a small fixed shared-memory cost and
 # is the single highest-value thing to have already running when an incident
 # starts. Requires a RESTART (shared_preload_libraries is postmaster-context),
-# which this script already performs below; the extension itself is created by
-# dbOptimize at boot.
+# which this script already performs below. The CREATE EXTENSION also happens
+# below, after the restart — dbOptimize attempts it at boot but pg_stat_statements
+# is not a trusted extension, so ExSIEM's non-superuser application role gets
+# "permission denied to create extension". This script runs as postgres, so it is
+# the only place the extension can actually be created on a normal deployment.
 shared_preload_libraries = 'pg_stat_statements'
 pg_stat_statements.max = 10000
 pg_stat_statements.track = top
@@ -203,6 +206,15 @@ sleep 3
 # Verify PostgreSQL is accepting connections (works with or without systemd)
 if sudo -u postgres psql -c "SELECT 1;" >/dev/null 2>&1; then
   echo "✅ PostgreSQL restarted with optimized configuration"
+  # Now that the module is preloaded and we are the postgres superuser, create the
+  # extension. Without this the preload is inert: the shared memory is allocated
+  # and the counters are collected, but no view exists to read them from, and the
+  # application role cannot create one.
+  if sudo -u postgres psql -q -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements;" >/dev/null 2>&1; then
+    echo "✅ pg_stat_statements extension ready"
+  else
+    echo "⚠️  Could not create pg_stat_statements — query observability will be unavailable"
+  fi
 else
   echo "❌ PostgreSQL failed to start — restoring backup"
   cp "${PG_CONF}.bak.$(date +%Y%m%d)" "$PG_CONF"

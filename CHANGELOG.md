@@ -3,6 +3,46 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.861.0] - 2026-08-08
+
+Seven indexes were declared partial and silently built as full ones. `CREATE INDEX ... IF NOT EXISTS` compares names, not definitions.
+
+### Fixed
+
+- **A partial index declared at both sites is built as a full index, permanently** (`server/dbOptimize.ts`, `shared/schema.ts`).
+  ExSIEM declares indexes in two places — Drizzle in `shared/schema.ts` (applied by `db:push`) and raw SQL in `server/dbOptimize.ts` (applied at every boot). `IF NOT EXISTS` matches on the index **name alone**: if the name exists, the statement is skipped with a notice, however different its definition. It never errors and never warns. Seven indexes had diverged this way, the declaration carrying a `WHERE` clause the live index did not:
+
+  | Index | Declared | Live |
+  | --- | --- | --- |
+  | `security_logs.idx_security_logs_tenant_user_ts` | `WHERE "user" IS NOT NULL` | full, 19.8 MB |
+  | `correlation_rules.idx_correlation_rules_tenant_enabled` | `WHERE is_enabled = true` | full, 2.0 MB |
+  | `log_offense_mapping.uq_log_offense_mapping_log_offense` | both cols `IS NOT NULL` | full, 0.9 MB |
+  | `soar_playbooks.idx_soar_playbooks_trigger` | `WHERE is_enabled = true` | full, 48 kB |
+  | `network_assets.idx_network_assets_tenant_ip` | both cols `IS NOT NULL` | full, 16 kB |
+  | `offense_artifacts.idx_offense_artifacts_expires` | `WHERE expires_at IS NOT NULL` | full, 16 kB |
+  | `credential_breaches.idx_cred_breaches_dedup` | `WHERE email_hash IS NOT NULL` | full, 8 kB |
+
+  The first one carries the cost. It sits on `security_logs`, the 500k-EPS ingest table: of 627,775 rows, **5** have a non-NULL `user`, so all but five entries are NULLs that no query can use — every predicate on the column in the codebase is `=` or `ILIKE`, and neither can match NULL. Rebuilt as declared it is **16 kB**. Two size numbers, because they answer different questions: the live index was 19.8 MB, while a *freshly built* full index of the same shape is 4.7 MB — the difference is bloat, so 19.8 MB is what the deployment was carrying and 4.7 MB is the honest steady-state comparison.
+
+  The lasting cost is on the write path. Interleaved trials, 120k rows, one scratch table per arm, 5% of rows carrying a user: full index **588 ms / 203,957 rows/s / 6024 kB**; partial **289 ms / 414,925 rows/s / 328 kB** — **50.8% less insert time**. Read that as the cost of *that one index*: the scratch tables carry a single index each and `security_logs` carries 32, so it is one of 32 such costs, not half of ingest.
+
+  `optimizeDatabase()` now runs `reconcileDivergentPredicates()` before the create loop, driven by the declarations themselves rather than a list. It **builds under a temporary name, then drops the old, then renames** — not drop-then-build — because three of the seven are `UNIQUE` and dropping first leaves a window at every startup where the uniqueness they enforce is not enforced. Indexes already partial are skipped, so it does not churn a hot table's indexes on every boot: a second pass measures **4 ms**. This replaces a pattern the file was accumulating by hand — bespoke one-off reconcilers existed for two of the seven, written one index at a time while six others diverged unnoticed. `optimizeArtifactIndexes()` gets the same sweep; its array has its own entry point and the first cut of the fix missed exactly that.
+
+  Making a **unique** index partial changes `ON CONFLICT` arbiter inference, so that was checked rather than assumed — with `EXPLAIN`, which plans (and so infers) without executing. Targetless `ON CONFLICT DO NOTHING` is fine (`offenseEvidence`, `darkWebMonitor`, the seeders). `assetDiscovery`'s `onConflictDoUpdate` **with** `targetWhere` is inferred; the same statement **without** it is rejected — *"there is no unique or exclusion constraint matching the ON CONFLICT specification"*. `assetDiscovery` already passed `targetWhere` and its comment already cited `shared/schema.ts` as declaring the index partial: the application code had been written against the intended schema all along, and only the schema was wrong.
+
+- **`CREATE EXTENSION pg_stat_statements` never worked as documented** (`server/dbOptimize.ts`, `scripts/pg-tune.sh`).
+  A comment this session wrote recorded that the statement *succeeds* even without the `shared_preload_libraries` entry, leaving the extension "ready" for `pg-tune.sh`. That was verified on a **superuser** connection and is not what the application does. `pg_stat_statements` is not a trusted extension, so it requires superuser; ExSIEM's role is not one and the boot-time statement fails with `permission denied to create extension` (SQLSTATE 42501) on every start. The error is swallowed, so it is harmless — but it never had the effect claimed. `pg-tune.sh` now issues the `CREATE EXTENSION` itself, as `postgres`, after the restart that activates the preload: the only point in a normal deployment where it can succeed.
+
+### Added
+
+- **A fourth detector in the index ratchet** (`tools/pg-index-audit.mjs`): indexes **declared partial but live as full**. Intent is parsed from *both* declaration sites, never a hand-maintained list, and only this unambiguous direction is reported — an index whose live predicate merely *differs* is a judgement call and stays out of the ratchet. A source-scan detector that quietly matches nothing would report "none" forever, so parsing zero partial declarations is itself a finding.
+- Invariant **761** pins the reconciler, the build-then-swap ordering, the skip-if-already-partial guard, the `ARTIFACT_INDEXES` wiring, agreement between both declaration sites for all seven indexes, the new detector, and the corrected `pg_stat_statements` record.
+
+### Verified
+
+- End-to-end on a live database: regressed `idx_security_logs_tenant_user_ts` back to a full index → the audit fired and exited 1 → the shipped `optimizeDatabase()` path healed it → audit green, no leftover temporary indexes, no invalid indexes.
+- Gate **2564/0**; `tsc` clean; **13,693** smoke assertions; `verify:pg-indexes` clean across all four detectors.
+
 ## [2.860.0] - 2026-08-08
 
 Diagnostics that can answer "what happened to this system" — and the first
