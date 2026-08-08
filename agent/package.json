@@ -1,0 +1,17 @@
+{
+  "name": "exsiem-agent",
+  "version": "1.29.6",
+  "description": "ExSIEM endpoint agent — ships logs, metrics and security events to an ExSIEM manager. Zero runtime dependencies; Node.js 18+ on Windows, Linux, macOS and AIX.",
+  "type": "commonjs",
+  "private": true,
+  "main": "exsiem-agent.js",
+  "license": "GPL-2.0-only",
+  "author": "Stump Industries, LLC",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node exsiem-agent.js",
+    "collect": "node exsiem-agent-collect.js"
+  }
+}

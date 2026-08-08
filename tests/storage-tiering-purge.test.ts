@@ -134,8 +134,13 @@ console.log("\n=== the purge must DRAIN, not nibble (deletion cannot lose a race
     "the drain is still BOUNDED — by an object budget and a wall-clock budget, so one tenant cannot monopolise the cycle");
   ok(/budgetExhausted/.test(purgeFn) && /tlog\.warn\(/.test(purgeFn) && /remaining/.test(purgeFn),
     "an exhausted budget is LOGGED with how much is still past retention — a purge that stopped early must never look like a purge that finished");
-  ok(/orderBy\(asc\(logObjectReferences\.maxTimestamp\)\)/.test(purgeFn),
+  // Oldest-first is the invariant; a tiebreaker after it does not weaken that,
+  // it only orders WITHIN equal timestamps. Pinning the exact call broke on the
+  // tiebreaker that made the offset paging sound.
+  ok(/orderBy\(asc\(logObjectReferences\.maxTimestamp\)/.test(purgeFn),
     "…and it erases OLDEST-first, so if the budget does run out the data that has been past retention longest is the data that went");
+  ok(/orderBy\(asc\(logObjectReferences\.maxTimestamp\), asc\(logObjectReferences\.id\)\)/.test(purgeFn),
+    "…with a TOTAL order: the stuckOffset arithmetic assumes successive SELECTs agree on relative order, and ORDER BY on a non-unique key promises nothing for ties");
   ok(/\.offset\(stuckOffset\)/.test(purgeFn) && /stuckOffset \+= /.test(purgeFn),
     "objects whose bytes could not be erased are skipped past, not re-selected forever — they keep their reference by design (never fake destruction), so a plain re-SELECT would spin on the same page and the drain would never progress");
 

@@ -333,9 +333,24 @@ function _extSyslogBody(line: string): string {
 // Normalize vendor-specific action strings to a consistent set:
 //   allow | block | detect | quarantine | fail | challenge
 // Unrecognized values are returned as-is so no data is lost.
-function normalizeAction(action: string | undefined | null): string | undefined {
-  if (!action) return action ?? undefined;
-  const a = action.toLowerCase().trim();
+function normalizeAction(action: unknown): string | undefined {
+  if (action === null || action === undefined || action === "") return undefined;
+  // `action` is typed string but nothing enforces it: ~900 parsers assign it
+  // straight from the vendor payload, and a vendor is free to send an array.
+  // Akamai's SIEM connectors emit attackData.ruleActions as a PARALLEL ARRAY
+  // (`["deny"]`), and parseAkamai passed it through — so `.toLowerCase()` threw
+  // TypeError from parseLogLine, OUTSIDE parseLogLineInternal's try/catch, and
+  // a blocked WAF event was DISCARDED rather than degraded. Dropping a `deny`
+  // is the worst possible direction for that failure. Coerce here, at the one
+  // place every parser's action passes through.
+  const first = Array.isArray(action)
+    ? action.find(v => typeof v === "string" || typeof v === "number")
+    : action;
+  if (first === null || first === undefined || first === "") return undefined;
+  if (typeof first === "object") return undefined;
+  const raw = String(first);
+  if (!raw.trim()) return undefined;
+  const a = raw.toLowerCase().trim();
   if (/^(allow|allowed|accept|accepted|permit|permitted|pass|passed|forward|forwarded|trust|trusted|ok|success|succeeded|built|build|open|opened|established|connect|connected|grant|granted|authorize|authorized|clean|safe|none|noaction|no.action|skip|skipped|exempt|exempted|whitelist|whitelisted)$/.test(a)) return "allow";
   if (/^(block|blocked|deny|denied|drop|dropped|reject|rejected|reset|reset-client|reset-server|reset-both|reset-both|discard|discarded|prevent|prevented|close|closed|kill|killed|abort|aborted|terminate|terminated|refuse|refused|teardown|blacklist|blacklisted|sinkhole|sinkhol)$/.test(a)) return "block";
   if (/^(alert|detected|detect|monitor|monitored|observe|observed|log|logged|scan|scanned|audit|audited|flag|flagged|mark|marked|inspect|inspected|warn|warned|threat-indicator|threat.indicator|indicator|ioc|suspicious|anomaly|anomalous)$/.test(a)) return "detect";
@@ -345,7 +360,9 @@ function normalizeAction(action: string | undefined | null): string | undefined 
   if (/^(quarantine|quarantined|isolate|isolated|sandbox|sandboxed|contain|contained|remediate|remediated|mitigate|mitigated|clean|cleaned|cleanedup|cleaned.up|cleanup)$/.test(a)) return "quarantine";
   if (/^(fail|failed|failure|error|unauthorized|unauthenticated|invalid|invalid.credential|expire|expired|lockout|locked.out|locked|ban|banned|revoke|revoked)$/.test(a)) return "fail";
   if (/^(challenge|challenged|mfa|prompt|prompted|step.up|redirect|redirected|verify|verified|captcha|2fa|otp)$/.test(a)) return "challenge";
-  return action;
+  // Unrecognised values are returned as-is so no data is lost — but as the
+  // COERCED string, never the caller's original object.
+  return raw;
 }
 
 // ── Text parsers must decline a JSON DOCUMENT ────────────────────────────────
@@ -5899,7 +5916,16 @@ function parseAkamai(obj: any): NormalizedLog | null {
     // Kona SIEM puts the client address in attackData.clientIP (capital IP).
     sourceIp: safeIp(obj.attackData?.clientIP || obj.httpMessage?.clientIp || obj.geo?.ip),
     port: safePort(obj.httpMessage?.port),
-    action: obj.attackData?.ruleActions || (obj.attackData ? "blocked" : "allowed"),
+    // ruleActions is a PARALLEL ARRAY in the decoded shape Akamai's own SIEM /
+    // Splunk connectors emit. Take the most severe verdict present rather than
+    // handing an array to a string field.
+    action: (() => {
+      const ra = obj.attackData?.ruleActions;
+      const list = Array.isArray(ra) ? ra.map((x: any) => String(x)) : ra ? [String(ra)] : [];
+      if (list.some(v => /deny|block/i.test(v))) return "deny";
+      if (list.length) return list[0];
+      return obj.attackData ? "blocked" : "allowed";
+    })(),
     rawLine: JSON.stringify(obj), parserUsed: "akamai",
   };
 }

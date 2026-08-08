@@ -3,6 +3,451 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.863.0] - 2026-08-08
+
+### Fixed — a blocked WAF event was discarded, not degraded
+
+`action` is typed `string`, and nothing enforces it: roughly 900 parsers assign
+it straight from the vendor payload.
+
+Akamai's SIEM and Splunk connectors emit `attackData.ruleActions` as a **parallel
+array** — `["deny"]`. `parseAkamai` passed it through unchanged, and
+`normalizeAction` — which `parseLogLine` calls **outside**
+`parseLogLineInternal`'s try/catch — called `.toLowerCase()` on it:
+
+```
+TypeError: action.toLowerCase is not a function
+    at normalizeAction (server/logParsers.ts:338)
+    at parseLogLine (server/logParsers.ts:105114)
+```
+
+So a blocked SQL-injection event did not degrade to a partial parse. It threw out
+of the public entry point and the line was **dropped**. Losing a `deny` is the
+worst possible direction for a parser failure.
+
+Fixed in two places:
+
+- **`normalizeAction`** now coerces whatever it is handed — array (taking the first usable element), number, boolean — and returns `undefined` for anything with no string form. Unrecognised values still pass through unchanged, but as the **coerced** string, so an object can never leak into a string field.
+- **`parseAkamai`** collapses the parallel array to its most severe verdict.
+
+### The choke point is the load-bearing fix, and the class is broader than Akamai
+
+Reverting **only** `normalizeAction`, with the Akamai parser fix left in place,
+still crashes the suite — and it crashes on a **plain syslog line**, not an
+Akamai one. Some other parser also hands a non-string to `action`. The vendor
+that exposed this was not the only one affected.
+
+Measured against the pristine tree: **189 passed / 9 failed plus a hard crash**.
+After: **198 / 0**.
+
+### Two things this exposed about the tests themselves
+
+**The adversarial battery could not have caught it.** It runs 8,497 inputs and
+asserts "0 throws" — but it mutates the **input line**. This defect lives in what
+a parser hands **downstream**, which no amount of input fuzzing reaches.
+
+**An unguarded call killed the suite instead of naming the offender.** The
+syslog-month block called `parseLogLine` without a try/catch, so the throw
+produced a stack trace and no test results at all — the least useful way for a
+gate to fail. It now reports the offending line by name.
+
+### Added — block 3p
+
+Pins the Akamai record and sweeps seven shapes a vendor might legitimately send
+where the schema says string — array, number, boolean, object, nested array,
+empty array, null-in-array — asserting `parseLogLine` neither throws nor leaves a
+non-string in `action`. Invariant 762.
+
+## [2.862.0] - 2026-08-08
+
+A second audit of code this session shipped. One real gap, one latent unsoundness — labelled as what each is.
+
+### Fixed
+
+- **The only ClickHouse failure in the product that is PERMANENT was the only one with no metric** (`server/batchLogWriter.ts`, `server/index.ts`, `server/routes/metrics.ts`).
+
+  The spool replay writes to Postgres first and treats ClickHouse as best-effort. That is deliberate and correct — throwing would replay the same batch forever, and the spool is finite and back-pressures ingest — but it means the cursor advances and those events are absent from the raw store of record **for good**. Unlike the normal flush, there is no fallback: Postgres has them only within its warm window, after which a long-range search will never find them.
+
+  It also calls `clickhouse.insertLogs()` directly rather than going through `flush()`, so it never reached the failure counter added in 2.850.0. Every recoverable ClickHouse failure was counted; the one unrecoverable path was not.
+
+  It is now counted as `clickhouseSpoolReplayDropped` and published as `exsiem_clickhouse_spool_replay_dropped_total` — a **separate series**, deliberately. Folding it into `exsiem_clickhouse_write_failures_total` would report a permanent loss at the severity of a retry. The log line says "PERMANENTLY absent" for the same reason. The counter moves by the number of **events**, not batches: a 5000-event batch is not one drop.
+
+### Hardened (not a bug fix — see below)
+
+- **Both retention drains now tie-break on `id`** (`server/storageTieringEngine.ts`). They page by `OFFSET` over a table they are deleting from, skipping past objects whose bytes could not be erased with `stuckOffset += page.length - deleted`. That arithmetic assumes successive `SELECT`s agree on relative order, and `ORDER BY` on a non-unique key promises nothing for ties — which are ordinary here (a low-volume tenant's exports, or two objects whose newest row lands in the same millisecond).
+
+  **This was not observed to misbehave.** A tie-saturated drain — 100 deletable and 20 undeletable objects all sharing one `max_timestamp` — completes correctly on PostgreSQL 16 today, before and after the change. The ordering is simply not *guaranteed*, and offset paging over a table being mutated is the wrong place to rely on the planner's habits. It is recorded as insurance, not as a fix for a failure that happened.
+
+### Changed
+
+- **A guardrail from 2.846.0 pinned the exact `orderBy` call** and broke on the tiebreaker. Oldest-first is the invariant; a second sort key only orders *within* equal timestamps and does not weaken it. It now asserts the invariant, plus a new assertion requiring the total order.
+
+### Added
+
+- `tests/tiering-drain-tie-ordering.test.ts` (11). Six fail on revert — all of them the spool-replay half. The tie-ordering half passes either way, which the file says in its own header so it is not read as more than it is.
+
+### On the test itself, again
+
+The first version called `recordSpoolReplayClickHouseLoss` unguarded, so on unfixed code it threw at the third assertion and hid the remaining six. A negative control that crashes proves less than one that fails. It now uses an optional call and a numeric fallback, and the reverted code fails all six cleanly.
+
+## [2.861.0] - 2026-08-08
+
+Seven indexes were declared partial and silently built as full ones. `CREATE INDEX ... IF NOT EXISTS` compares names, not definitions.
+
+### Fixed
+
+- **A partial index declared at both sites is built as a full index, permanently** (`server/dbOptimize.ts`, `shared/schema.ts`).
+  ExSIEM declares indexes in two places — Drizzle in `shared/schema.ts` (applied by `db:push`) and raw SQL in `server/dbOptimize.ts` (applied at every boot). `IF NOT EXISTS` matches on the index **name alone**: if the name exists, the statement is skipped with a notice, however different its definition. It never errors and never warns. Seven indexes had diverged this way, the declaration carrying a `WHERE` clause the live index did not:
+
+  | Index | Declared | Live |
+  | --- | --- | --- |
+  | `security_logs.idx_security_logs_tenant_user_ts` | `WHERE "user" IS NOT NULL` | full, 19.8 MB |
+  | `correlation_rules.idx_correlation_rules_tenant_enabled` | `WHERE is_enabled = true` | full, 2.0 MB |
+  | `log_offense_mapping.uq_log_offense_mapping_log_offense` | both cols `IS NOT NULL` | full, 0.9 MB |
+  | `soar_playbooks.idx_soar_playbooks_trigger` | `WHERE is_enabled = true` | full, 48 kB |
+  | `network_assets.idx_network_assets_tenant_ip` | both cols `IS NOT NULL` | full, 16 kB |
+  | `offense_artifacts.idx_offense_artifacts_expires` | `WHERE expires_at IS NOT NULL` | full, 16 kB |
+  | `credential_breaches.idx_cred_breaches_dedup` | `WHERE email_hash IS NOT NULL` | full, 8 kB |
+
+  The first one carries the cost. It sits on `security_logs`, the 500k-EPS ingest table: of 627,775 rows, **5** have a non-NULL `user`, so all but five entries are NULLs that no query can use — every predicate on the column in the codebase is `=` or `ILIKE`, and neither can match NULL. Rebuilt as declared it is **16 kB**. Two size numbers, because they answer different questions: the live index was 19.8 MB, while a *freshly built* full index of the same shape is 4.7 MB — the difference is bloat, so 19.8 MB is what the deployment was carrying and 4.7 MB is the honest steady-state comparison.
+
+  The lasting cost is on the write path. Interleaved trials, 120k rows, one scratch table per arm, 5% of rows carrying a user: full index **588 ms / 203,957 rows/s / 6024 kB**; partial **289 ms / 414,925 rows/s / 328 kB** — **50.8% less insert time**. Read that as the cost of *that one index*: the scratch tables carry a single index each and `security_logs` carries 32, so it is one of 32 such costs, not half of ingest.
+
+  `optimizeDatabase()` now runs `reconcileDivergentPredicates()` before the create loop, driven by the declarations themselves rather than a list. It **builds under a temporary name, then drops the old, then renames** — not drop-then-build — because three of the seven are `UNIQUE` and dropping first leaves a window at every startup where the uniqueness they enforce is not enforced. Indexes already partial are skipped, so it does not churn a hot table's indexes on every boot: a second pass measures **4 ms**. This replaces a pattern the file was accumulating by hand — bespoke one-off reconcilers existed for two of the seven, written one index at a time while six others diverged unnoticed. `optimizeArtifactIndexes()` gets the same sweep; its array has its own entry point and the first cut of the fix missed exactly that.
+
+  Making a **unique** index partial changes `ON CONFLICT` arbiter inference, so that was checked rather than assumed — with `EXPLAIN`, which plans (and so infers) without executing. Targetless `ON CONFLICT DO NOTHING` is fine (`offenseEvidence`, `darkWebMonitor`, the seeders). `assetDiscovery`'s `onConflictDoUpdate` **with** `targetWhere` is inferred; the same statement **without** it is rejected — *"there is no unique or exclusion constraint matching the ON CONFLICT specification"*. `assetDiscovery` already passed `targetWhere` and its comment already cited `shared/schema.ts` as declaring the index partial: the application code had been written against the intended schema all along, and only the schema was wrong.
+
+- **`CREATE EXTENSION pg_stat_statements` never worked as documented** (`server/dbOptimize.ts`, `scripts/pg-tune.sh`).
+  A comment this session wrote recorded that the statement *succeeds* even without the `shared_preload_libraries` entry, leaving the extension "ready" for `pg-tune.sh`. That was verified on a **superuser** connection and is not what the application does. `pg_stat_statements` is not a trusted extension, so it requires superuser; ExSIEM's role is not one and the boot-time statement fails with `permission denied to create extension` (SQLSTATE 42501) on every start. The error is swallowed, so it is harmless — but it never had the effect claimed. `pg-tune.sh` now issues the `CREATE EXTENSION` itself, as `postgres`, after the restart that activates the preload: the only point in a normal deployment where it can succeed.
+
+### Added
+
+- **A fourth detector in the index ratchet** (`tools/pg-index-audit.mjs`): indexes **declared partial but live as full**. Intent is parsed from *both* declaration sites, never a hand-maintained list, and only this unambiguous direction is reported — an index whose live predicate merely *differs* is a judgement call and stays out of the ratchet. A source-scan detector that quietly matches nothing would report "none" forever, so parsing zero partial declarations is itself a finding.
+- Invariant **761** pins the reconciler, the build-then-swap ordering, the skip-if-already-partial guard, the `ARTIFACT_INDEXES` wiring, agreement between both declaration sites for all seven indexes, the new detector, and the corrected `pg_stat_statements` record.
+
+### Verified
+
+- End-to-end on a live database: regressed `idx_security_logs_tenant_user_ts` back to a full index → the audit fired and exited 1 → the shipped `optimizeDatabase()` path healed it → audit green, no leftover temporary indexes, no invalid indexes.
+- Gate **2564/0**; `tsc` clean; **13,693** smoke assertions; `verify:pg-indexes` clean across all four detectors.
+
+## [2.860.0] - 2026-08-08
+
+Diagnostics that can answer "what happened to this system" — and the first
+production defect they found, in this repository's own log directory.
+
+### Fixed
+
+- **Clustered workers were losing and unbounding their own logs** (`server/logger.ts`).
+
+  `winston-daily-rotate-file` tracks the current file size in a **process-local**
+  counter (`file-stream-rotator`: `curSize += Buffer.byteLength(str)`) and rotates
+  when *that* counter passes `maxSize` — not when the file on disk does. Every
+  ExSIEM worker imports this module, so N workers each kept their own counter
+  pointed at the **same filename**.
+
+  Measured with 8 writers against a 1 MB cap, rather than argued:
+
+  ```
+  run 1: 7.64MB written, 7.64MB kept, biggest file 4.77MB
+  run 2: 7.64MB written, 2.73MB kept — 64.3% LOST
+  run 3: 7.64MB written, 7.64MB kept, biggest file 7.64MB
+  ```
+
+  The loss is concurrent `X.log → X.log.1` renames clobbering each other; the
+  overshoot is that no single worker wrote enough to trip its own counter.
+
+  The same fingerprint was already sitting in this repository's `/var/log/exsiem`:
+  a **398 MB** `ExSIEM-error` log against `maxSize: '50m'` — **7.96×**, against a
+  default worker cap of **8** — a 481 MB main log against `'100m'`, and seven
+  **zero-byte** `.gz` archives from racing compressions. The overshoot ratio
+  equalling the worker count is what pointed at the mechanism.
+
+  Each worker now writes its own file keyed on `WORKER_INDEX` — the stable slot
+  `server/cluster.ts` assigns at fork, deliberately **not** `cluster.worker.id`,
+  which auto-increments on every respawn and would leak a fresh log file per
+  crash. `cluster.ts` already made that distinction for its own bookkeeping and
+  explains why; the logger now follows it. A process without `WORKER_INDEX` —
+  standalone, or the primary — keeps the original filenames, so single-process
+  deployments are byte-for-byte unchanged, and only that process maintains the
+  `ExSIEM.log` / `ExSIEM.error` symlinks. After the fix, all three runs: **0%
+  lost, biggest file 0.95 MB, zero empty archives.**
+
+  For a SIEM, silently discarding its own logs and filling its own disk are both
+  serious, and neither was visible from inside the application.
+
+- **A regression caught before it shipped, in the same change.** Per-worker files
+  mean `ExSIEM.error` points at one writer's file — so `tools/exsiem-issue-report.mjs`
+  would have gone blind to every worker's errors, in the tool whose entire job is
+  surfacing errors. It now reads the whole **stream** (`ExSIEM-error-*.log`,
+  newest first, under one byte budget), skipping the symlink rather than following
+  it so its target is not double-counted.
+
+### Added
+
+- **`./logs_collect` — one uploadable support bundle** (`tools/collect-logs.mjs`,
+  `tools/support-bundle.mjs`). A client runs it and sends one file onward; it
+  passes through hands that were not present when the problem happened, so it is
+  self-describing and schema-versioned. Carries version, git build, all 148
+  dependencies as *declared vs actually installed*, deployment mode, a
+  PostgreSQL inventory (16 queries: settings, blocking chains, table sizes,
+  bloat, unused indexes, applied migrations, audit-chain state), 46 diagnostic
+  commands, and every log under `/var/log`.
+
+  `/var/log` is **walked**, not enumerated — the log you need is always the one
+  that was not on the hardcoded list. `-a` takes the caps off for local use:
+  rotated and `.gz` generations included (decompressed, so they are still
+  redacted), binary `wtmp`/`btmp` rendered via `last`/`lastb`, every journald boot.
+
+  Both registries are held read-only **mechanically**: every command is checked
+  against 20 destructive patterns and every SQL query must be a `SELECT`, so a
+  destructive addition fails the suite rather than shipping. Row counts use
+  `reltuples` estimates, never `count(*)` — a count over `security_events` would
+  time out the bundle on exactly the busiest systems.
+
+- **`npm run health:watch` — a service-health recorder** (`tools/service-health-recorder.mjs`).
+  Records **transitions, not samples**: PostgreSQL restarts (via
+  `postmaster_start_time` moving, so a restart is caught even when no sample saw
+  an outage), host restarts, CPU-count changes, worker loss, OOM kills, resource
+  pressure, rotation failure. Warnings are edge-triggered, and counter deltas
+  survive the reset a service restart causes. Writes to `ExSIEM.log` /
+  `ExSIEM.error` in winston's exact format, so the app's last words and the
+  machine's condition sit in one timeline. Imports nothing from `server/` and
+  needs no build or database — it has to keep recording when the server is what
+  died.
+
+- **`node exsiem-agent-collect.js` — the same bundle for endpoint agents**
+  (`agent/exsiem-agent-collect.js`). `component: "agent"`, so one reader handles
+  both. Spool backlog is the signal that matters: a deep, *old* spool means the
+  agent is alive and collecting but cannot **deliver** — indistinguishable from a
+  dead agent server-side. DNS, TCP and HTTP are probed separately, because
+  "stopped reporting" is nearly always exactly one of them.
+
+  Zero dependencies by necessity (it ships to endpoints alone), including a
+  hand-written ustar writer because `tar` is not reliable on Windows — validated
+  by having the system `tar` read it back.
+
+- **Redaction, in two independent layers**, applied to every string entering
+  either bundle: by variable **name**, and by value **shape** (JWTs, `sk-`/`ghp_`/
+  `AKIA`/`AIza` keys, PEM bodies, `Authorization` headers, `user:pass@host`,
+  high-entropy blobs). Layer 2 exists because layer 1 cannot know about the
+  secret added next week.
+
+  Two real leaks were found by planting markers in every dangerous variable,
+  generating a bundle, and grepping every byte of the extracted archive:
+  `ps auxww` captures full command lines, so `LDAP_BIND_PASSWORD=hunter2 node …`
+  put the password in the process table (no shape rule can catch `hunter2` — the
+  fix applies layer 1's *names* to free text); and the `Authorization` rule
+  masked the word "Bearer" while leaving the token, because a generic header
+  rule ran before the specific one. Rule ordering is now load-bearing and says so.
+
+  The blob threshold is 32 characters, not 40, **set by measurement**:
+  `openssl rand -hex 16` falls under 40, and across 80 MB of this system's real
+  logs there are zero 32-char hex strings. Accepted trade-off, documented in
+  code: an MD5 hash is indistinguishable by shape from a 16-byte key.
+
+- **`agent/package.json`** declaring `"type": "commonjs"`. All 31 agent modules
+  are CommonJS, but the root `package.json` sets `"type": "module"`, so
+  `node exsiem-agent.js` failed with *"require is not defined in ES module scope"*
+  — the agent worked on endpoints and nowhere else. It is now runnable and
+  testable from the repository for the first time. Nothing in the build, tsconfig
+  or tooling references `agent/`.
+
+### Changed
+
+- **Bundles are compressed with `xz -6 -T0`**, chosen by measurement. On a 95 MB
+  tar of four real ExSIEM logs: `gzip -6` 26.8×/0.8 s, **`xz -6 -T0` 123.7×/4.0 s**,
+  `xz -9e -T0` 133.0×/53.7 s. The default is **4.6× smaller than gzip and faster
+  than single-threaded xz**; `-9e` buys 7% for 12× the time, so it is
+  `--compress=max`. Memory decided it as much as speed: `xz -6` needs ~2 MB to
+  *decompress* against `-9e`'s 65 MB, and a bundle the recipient cannot open
+  defeats the purpose. On a real `-a` bundle: **1370.1 MB → 7.7 MB (177.0×) in
+  24.2 s**, down from 32.6 MB under gzip.
+
+### Checked and found correct
+
+- **The file tailer's worker gate.** `if (wid === 0 || wid === 1)` reads like two
+  workers, and the comment above it says the tailer is a singleton because "two
+  workers on the SAME host tailing one file would double-ingest every line". It
+  is correct: `workerId()` returns 0 for standalone/primary and `WORKER_INDEX`
+  for workers, and `cluster.ts` assigns slots `i + 1` — **1-based** — so exactly
+  one process satisfies it in either topology.
+- **The ingest spool.** Already gives each process its own subdirectory
+  explicitly to avoid two processes racing one segment (`server/ingestSpool.ts`).
+- **`installCert`.** Stages, validates, then writes `.tmp` and atomically
+  renames; it is an operator action rather than a boot-time race.
+
+### Tests
+
+- `tests/logger-multiprocess-rotation.test.ts` (13) — spawns **real processes**,
+  because a concurrency bug between processes cannot be shown any other way. It
+  asserts the fixed behaviour first, then demonstrates the unfixed behaviour so
+  the fix is visibly load-bearing, and deliberately asserts only the **size
+  overshoot** there, not the data loss: the loss is a race that did not reproduce
+  on every run, and asserting a race would make the suite flaky. The loss is
+  reported as context. A third section pins that all **five** transports carry
+  the suffix — missing one reintroduces the bug for that stream only, the hardest
+  version to notice.
+- `tests/support-bundle.test.ts` (2,926), `tests/exsiem-issue-report.test.ts` (225),
+  `tests/service-health-recorder.test.ts` (131), `tests/agent-bundle.test.ts` (460).
+- The agent carries a **duplicated** copy of the redaction rules, because it
+  ships to endpoints alone and cannot import the server's. Two copies of a
+  security control is the real liability — the copy that drifts is the one on ten
+  thousand endpoints — so both implementations are run over a shared 46-case
+  corpus and must agree **character for character**. Verified by mutation:
+  deleting one rule from the agent's copy fails the gate and names the exact
+  inputs that diverged.
+- The security gate caught that the new agent suite was not registered in CI —
+  coverage CI does not run is not coverage. Registering it surfaced that the
+  three earlier diagnostics suites were unregistered too. **All five now are.**
+
+Gate **2548/0**; smoke **13,693/0**; `test:health` **3,755**; tsc clean.
+
+## [2.859.0] - 2026-08-08
+
+Two more items off the 2.821.0 readiness list, exercised live: the Debian agent package installed and registered from a real `.deb`, and a bounded ingest soak held the data plane flat.
+
+### Verified — the Debian agent package, installed via its own postinst and registered
+
+The report flagged that "Linux, macOS, Windows, Docker, and Debian agent packages" all shipped broken. 2.856.0 proved the Linux script path live; this adds the **Debian** format, which is a different artifact — a real `dpkg-deb` format-2.0 binary package that **embeds** the runtime rather than downloading it. Downloaded from `GET /api/agents/:id/installer?os=debian` and inspected on an Ubuntu 24.04 host: 293 KB, `Depends: nodejs (>= 18)`, payload carries all **34** files (33 runtime modules + the SCA baseline), including the three (`exsiem-aiclient.js`, `exsiem-multiline.js`, `exsiem-otlp.js`) whose absence was the original release blocker. `dpkg -i` correctly **refused to configure** without the distro `nodejs` package present — standard, correct Debian dependency behaviour, not a product defect (a real host runs `apt install ./exsiem-agent.deb`, which pulls `nodejs` to `/usr/bin/node`). Satisfying that contract the way a real host would, the package's own **postinst** wrote the `0600` config and the systemd unit, and the agent — started from the unit's exact `ExecStart` — **registered with all 33 modules loading and no `MODULE_NOT_FOUND`**. Two of the five package formats are now proven end to end live (Linux script + Debian), on top of the static artifact test that unpacks and byte-checks every format's payload. systemd itself and the macOS/Windows/Docker formats remain on the runbook (this container has no PID 1 systemd).
+
+### Verified — a bounded ingest soak: flat heap, zero drops, linear persistence
+
+The report's beta bar includes "a 72-hour ingest and agent soak without unexplained drops, leaks, crashes, or continuously growing queues." A full 72h run is out of scope for this environment, but a **13-minute sustained soak** at **50 events/second** (realistic 4625/ASA/sshd lines with unique IPs and users to defeat the 60 s dedup window, run against the production `dist/` bundle) exercises the same failure modes on a shorter clock:
+
+- **39,050 events, 0 errors, 0 rejects** — every request accepted and gate-passed.
+- **Heap flat**: steady-state `heapUsed` oscillated 126–179 MB (GC sawtooth) with a net *decrease* across the window (159 MB → 139 MB), no upward trend — no leak signal.
+- **Persistence linear**: `security_logs` grew at exactly 3,000 rows/min, matching the 50 EPS input with no gap — the writer kept up and dropped nothing under continuous load.
+
+Scoped honestly: this is a 13-minute run (an environment restart cut it from the planned 20), not the report's 72 hours, and at 50 EPS it is far below the platform's published ceiling — it demonstrates a stable data plane under sustained load, not a scale or endurance claim. Those remain on the runbook. (No source changes this release; the harness lives in the session scratch, and every code gate re-ran green at current main: security-regression, smoke, `tsc`.)
+
+## [2.858.0] - 2026-08-08
+
+An audit of code this session shipped. The AI enrichment path destroyed classifier verdicts on any ClickHouse blip, and on every restart.
+
+### Fixed
+
+- **A failed flush destroyed the batch** (`server/clickhouseClient.ts`).
+
+  `flushEnrichment` called `pendingEnrichment.clear()` at the **top**, before attempting any mutation. A throw therefore discarded the classifier's verdicts outright: no retry, no counter, nothing spooled. The affected rows keep `ai_category = ''` permanently — and because `getThreatSummary` aggregates the base table, every threat summary from that moment on silently under-reports.
+
+  Everywhere else in this codebase a transient write failure is retried or spilled to the durable spool. This path alone dropped the data, and it is code from earlier in this same session.
+
+  Failed entries are now put back. The re-queue is bounded on both axes: the queue cap still applies (oldest out, counted), and a batch failing `CH_ENRICH_MAX_RETRIES` (5) times consecutively is abandoned **loudly** rather than retried every interval for the life of the process — a malformed query must not spin forever. A re-queued entry never overwrites a newer verdict that arrived while the flush was in flight.
+
+- **Every restart discarded the queue** (`server/index.ts`). The verdicts lived only in an in-memory `Map` flushed on a timer, and `gracefulShutdown` had no drain for it — so up to `CH_ENRICH_MAX_PENDING` (20,000) classifications vanished on each restart and each deploy, with no record that a verdict had ever been reached. It is now flushed **before** the log writer, while ClickHouse is still reachable, and anything still unflushed is reported as lost rather than passing silently.
+
+- **Submission was counted as application.** `applied += ids.length` ran immediately after `command()` — but `ALTER … UPDATE` is a ClickHouse mutation and `command()` returns on *acceptance*. The counter is now `submitted`, which is what the call actually establishes; whether the mutation ran is answered by `getMutationHealth()`, added in 2.850.0 and already read on the retention cycle.
+
+### Added
+
+- `exsiem_clickhouse_enrichment_lost_total` and `exsiem_clickhouse_enrichment_pending` (`server/routes/metrics.ts`), both `scope="worker"`. A lost verdict is invisible otherwise: nothing about the running system looks wrong, the threat summary is just quietly low.
+- `tests/clickhouse-enrichment-durability.test.ts` (17). Behavioural, not structural — the client is driven with a stub whose `command()` fails and then recovers, and the assertions are on what survives. **10 fail on revert**, showing the defect directly: the queue reads 0 after a failed flush, and the retry loop "gives up after 1 attempt" because there is nothing left to retry.
+
+### Checked and found correct
+
+- The `UUID_RE` filter in the enrichment path drops ids that do not match. That would be catastrophic if row ids were not UUIDs — they are (`randomUUID()` in the batch writer, `gen_random_uuid()` in the schema), so it is a legitimate injection guard rather than a silent drop-everything.
+
+### On the test itself
+
+The first version of this suite read the queue through the accessor the fix introduces, which made its negative control worthless: on unfixed code it threw at the first assertion and proved only that a getter was missing, never that the verdicts were destroyed. It now reads `pendingEnrichment` directly, so the reverted code demonstrates the data loss.
+
+### Still not measured
+
+No ClickHouse is reachable from this environment. The failure and recovery paths above are exercised against a stub transport, which is what makes them behavioural; the mutation's cost on a real table is not benchmarked.
+
+## [2.857.0] - 2026-08-08
+
+### Changed — coverage now reports fidelity separately from reachability
+
+The claim-coverage ratchet reads **2,465 of 3,840** and has been quoted
+throughout this audit as 64%. It counts an identity as exercised the moment
+**any** corpus line reaches it.
+
+1,322 of the 2,875 corpus lines — 46% — are machine-generated from each parser's
+own guard, every value a placeholder: `v1`, `id-9001`, `jdoe`, `203.0.113.5`.
+
+| | count | of 3,840 |
+| --- | ---: | ---: |
+| exercised by **any** line (the figure previously quoted) | 2,465 | 64.2% |
+| exercised by a **realistic** line | **1,147** | **29.9%** |
+| exercised **only** by a guard-derived line | 1,318 | 34.3% |
+
+A line built from the gate proves the gate is reachable and nothing more. It
+cannot show the parser reads the vendor's real field names — and when the gate is
+wrong, it **pins the defect as a contract**.
+
+That is not a hypothetical risk. Eight such fixtures have already been found and
+replaced one at a time during this audit:
+
+- one labelled `gen-parseTenableOTJson` that was, field for field, a **Rapid7 InsightIDR** record;
+- one labelled `gen-parseSectigoJson` naming **AppViewX's** own `workflowName` field;
+- one labelled `gen-parseCrowdStrikeOverWatchJson` that was a **Windows Defender** detection.
+
+Every one was found only because an unrelated fix happened to make it fail.
+
+### Added — a ratchet on the honest number
+
+Block 3o reports both figures and ratchets the one that matters:
+
+- a **floor** under realistic coverage, so it may only grow;
+- a **ceiling** over placeholder-only coverage, so it may only shrink and can never grow back;
+- the 1,318 placeholder-only identities written to `tests/fixtures/parser-placeholder-only.txt`, which turns "replace one with a realistic vendor record" into a unit of trackable work rather than something discovered by accident.
+
+### Not done — the guard-derived lines were not deleted
+
+They still prove dispatch reachability, and they still feed the adversarial
+throw/ReDoS batteries. They are weak evidence, not worthless evidence. Deleting
+them would trade a measurable weakness for an unmeasured gap. The change here is
+that the number a reader sees now states which kind of evidence it is.
+
+### Correction
+
+This corrects a figure quoted repeatedly in this audit, including in a direct
+answer about how much parser work remains. The honest answer is roughly twice
+what was previously stated: not ~1,441 unverified identities but ~2,693 —
+the 1,375 with no line at all, plus the 1,318 backed only by a line that
+certifies the gate.
+
+## [2.856.0] - 2026-08-08
+
+The 2.844.0 ledger fix was one instance of a 56-table problem: every upgrade of a deployment that had ever booted proposed dropping boot-created tables. Also: a server-generated Linux agent package installed, registered, and heartbeated on a real host — the report's original smoking gun, exercised live.
+
+### Fixed
+
+- **56 boot-created tables were exposed to `drizzle-kit push`'s DROP proposal — 2.844.0 had protected exactly one of them** (`drizzle.config.ts`). Server modules create tables at boot with `CREATE TABLE IF NOT EXISTS` — honeypots, node metrics, case-deletion audit trails, backup records, AI-agent identity, cluster registry, 51 more — none declared in `shared/schema.ts`, so `drizzle-kit push` proposes to DROP every one of them. The 2.844.0 verification missed this because it pushed against a database the app had **never booted on**; the moment a deployment boots once (i.e., every real deployment), the next `db:migrate` finds populated undeclared tables, raises the data-loss prompt, and the non-TTY guard fails the upgrade hard. Observed live: a booted database offered "delete honeypots table with 6 items" and seven more. `BOOT_CREATED_TABLES` in `drizzle.config.ts` now filters all 56 + the applier's ledger, and the fresh-push → boot → re-push lifecycle was executed live: the re-push is a clean no-op with every table and its rows intact.
+- **The pin is a closure, not a list check** (`tests/deploy-migration-lifecycle.test.ts`, 25 assertions). The expected set is re-derived at test time by walking every `CREATE TABLE IF NOT EXISTS` in `server/` (ClickHouse DDL excluded, `pgTable` declarations excluded), then compared to the filter **both directions**: a new boot-created table that isn't protected fails by name, and a stale filter entry that nothing creates fails by name. Revert-proven both ways. This is the agent-runtime-closure lesson applied to the schema: the 2.844.0 assertion checked that one hand-picked name was present, which is why the other 55 shipped past it.
+
+### Verified — a generated Linux agent package, installed and running against the server that generated it
+
+The 2.821.0 readiness report's lead finding was that every consumer agent installer produced an agent that could not start. The full path now executed live on Ubuntu 24.04: agent created via API → Linux installer downloaded from `GET /api/agents/:id/installer` (key minted at download, never at rest) → installer run as root — all **33 runtime modules** fetched including the three the 2.828.0 defect omitted, config written `0600`, systemd unit written — → agent started with the unit's exact `ExecStart`. It **registered**, pulled central config (11 baked-in pre-detect rules → **53** from the server), enabled FIM and its 50 MB disk spool, and settled into steady state: **`sent=6 dropped=0 queue=0`** over three 30-second cycles, with `last_heartbeat_at` advancing server-side each minute and `agent_version 1.29.6` recorded. The one step this container cannot exercise is systemd itself (no PID 1 systemd) — the unit file is written and the process it would supervise runs; a systemd host and the remaining four package formats stay on the runbook.
+
+Also this round: agent-installer suites re-run green at current main (94 + 21 + 6), and the booted-upgrade scenario above re-verified the 2.844.0 fix composing with this one.
+
+## [2.855.0] - 2026-08-08
+
+### Unindexed foreign keys: deleting one user seq-scanned 74 MB of correlation rules
+
+PostgreSQL does **not** index a foreign key automatically. Every `DELETE` (or key `UPDATE`) of a **parent** row must then prove no child references it — a full scan of the child table, per FK, per parent row. Nine such FKs existed on child tables over 1 MB.
+
+`correlation_rules.created_by → users` was the expensive one. The child is **74 MB / 76,734 rows** and grows with every tenant (`seedOutOfBoxRules` tops each one up), so deleting a user — tenant offboarding, the cleanup tools — ran a **Parallel Seq Scan of 9,413 buffers taking 60.6 ms on 4 workers**, getting linearly worse over time.
+
+**Every addition was measured, not assumed** — an earlier round removed redundant indexes precisely because an index is a permanent write cost, and adding them back on principle would contradict that. On a same-shape 76k-row clone:
+
+| | FK check | `last_triggered` UPDATE |
+| --- | --- | --- |
+| no `created_by` index | 7.02 ms | 0.516 ms/row |
+| with `created_by` index | **0.16 ms** (44x faster) | **0.383 ms/row** (no regression) |
+
+The hot write path is unaffected because **`created_by` never changes**, so the realtime pipeline's `last_triggered`/`trigger_count` bumps remain **HOT** (heap-only) updates that skip index maintenance entirely. On the real table the FK check went from **9,413 buffers / 60.6 ms to 2 buffers / 0.007 ms**.
+
+Also indexed: the three `attack_path_edges` FKs, all `ON DELETE CASCADE` — a cascade *must* locate its children, so the scan is on the delete path itself, and the causality engine expires attack paths continuously.
+
+**Deliberately not indexed**, recorded as judgements rather than silently skipped: `alerts.{assigned_to, escalated_to, source_rule_id}` — `alerts` is written on every detection, so three more indexes is a permanent ingest cost paid for user/rule deletions that are rare and already bounded by retention; and `soar_playbooks.{created_by, last_modified_by}` — a 1 MB table where the scan is cheaper than the index. The audit prints these as accepted, with their reasons, so the decision is visible rather than an omission.
+
+`tools/pg-index-audit.mjs` gains this as its **third detector**, restricted to single-column FKs (a composite FK needs an index leading with the same columns in the same order — a judgement, not a mechanical finding), completing the index-hygiene ratchet: exact duplicates, prefix redundancy, and missing FK indexes.
+
+Gate invariant **#316** extended; gate **2544/0**; tsc clean; smoke green; live ingest→alert→offense **7/7**; all four indexes confirmed present after a real server boot.
+
 ## [2.854.0] - 2026-08-08
 
 A long-range `count by` silently returned only the most frequent groups — and showed wrong numbers for some of the ones it did return.

@@ -307,6 +307,29 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<13>Aug  3 12:00:00 {host} Microsoft-Windows-Windows Defender: EventID=1001 Microsoft Defender Antivirus scan has finished. Scan Type: Antimalware Scan Parameters: Quick Scan User: CORP\\{user} Scan Resources: C:\\Users\\{user}\\Downloads Threats Detected: 0 Duration: {i}s` },
   { id: "auditd-path-downloads", bucket: "clean", why: "Linux auditd naming a file under ~/Downloads. Same collision, other operating system.",
     line: `<86>Aug  3 12:00:00 lnx01 audispd: type=PATH msg=audit(1754220000.{i}:991): item=0 name="/home/{user}/Downloads/report.pdf" nametype=NORMAL` },
+  // Four rules were rewritten to read VENDOR text instead of an analyst's
+  // description of the technique, which necessarily widened them. These are the
+  // routine versions of the same events — the ones an admin generates all day —
+  // so the rewrite is measured against the traffic it could plausibly catch,
+  // not just against the attack it was meant to catch.
+  // Two more rules were widened to read vendor text: LD_PRELOAD (which needed
+  // the word "modified" and so missed the auditd CREATE that is how the technique
+  // actually appears) and the boot-configuration rule (which absorbed a duplicate).
+  // These are the routine forms of both.
+  { id: "ldconfig-routine", bucket: "clean", why: "Ordinary dynamic-linker activity and a package install touching libraries. The ld.so.preload rule keys on that one file, which has no legitimate use.",
+    line: `<86>Aug  3 12:00:00 lnx01 ldconfig[{i}]: /sbin/ldconfig.real: /usr/lib/x86_64-linux-gnu/libc.so.6 is the dynamic linker, ignoring` },
+  { id: "bcdedit-enum-readonly", bucket: "clean", why: "A support script READING the boot store. `bcdedit /enum` is the read-only verb the widened boot rule must stay quiet on.",
+    line: `<13>Aug  3 12:00:00 {host} Sysmon: Process Create: CommandLine: bcdedit.exe /enum all Image: C:\\Windows\\System32\\bcdedit.exe ParentImage: C:\\Windows\\System32\\cmd.exe` },
+  { id: "ad-gpo-routine-edit", bucket: "clean", why: "An admin editing a group policy. AD writes versionNumber and gPCMachineExtensionNames on every legitimate edit — the GPO rule must key on gPCFileSysPath, which a real edit does not touch.",
+    line: `<13>Aug  3 12:00:00 DC01 Microsoft-Windows-Security-Auditing: 5136 A directory service object was modified. Object DN: CN={31B2F340-016D-11D2-945F-00C04FB984F9},CN=Policies,CN=System,DC=corp,DC=local Attribute LDAP Display Name: versionNumber Value: {i} Subject Account Name: {user}` },
+  { id: "adcs-routine-machine-cert", bucket: "clean", why: "A workstation auto-enrolling for its machine certificate. Thousands of these a week, and none of them supply a SAN.",
+    line: `<13>Aug  3 12:00:00 CA01 Microsoft-Windows-Security-Auditing: 4886 Certificate Services received a certificate request. Request ID: {i} Requester: CORP\\{host}$ Attributes: CertificateTemplate:Machine` },
+  { id: "smb-named-pipe-srvsvc", bucket: "clean", why: "An ordinary SMB named-pipe connect. The PetitPotam rule keys on the efsrpc pipe specifically, not on pipes in general.",
+    line: `<13>Aug  3 12:00:00 {host} Sysmon: Pipe connected: PipeName: \\srvsvc Image: System ProcessId: {i}` },
+  { id: "switch-admin-login", bucket: "clean", why: "The network admin logging into a switch under their own name. `admin` and `root` are deliberately not in the default-username list for exactly this reason.",
+    line: `<38>Aug  3 12:00:00 sw-core-01 %AAA-5-LOGIN: User {user} logged in from {ip} tty{i}` },
+  { id: "windows-hello-enrolment", bucket: "clean", why: "Windows Hello for Business enrolment — the ONE legitimate writer of msDS-KeyCredentialLink. Included so the shadow-credentials rule's real cost is on the record rather than assumed to be zero.",
+    line: `<13>Aug  3 12:00:00 DC01 Microsoft-Windows-Security-Auditing: 5136 A directory service object was modified. Object DN: CN={user},CN=Users,DC=corp,DC=local Attribute LDAP Display Name: msDS-KeyCredentialLink Subject Account Name: {user} Operation Type: Value Added` },
   { id: "asa-svc-compression", bucket: "clean", why: "A staff member connecting to the VPN. Cisco logs whether the tunnel negotiated compression, and 'co(mpress)ion' contains the packer name MPRESS — so this raised 'Packing or Obfuscation Tool Detected' on every single VPN login.",
     line: `<134>Aug  3 12:00:00 asa-fw01 %ASA-6-722022: Group <SSL-VPN-Users> User <{user}> IP <{ip}> TCP SVC connection established without compression` },
   { id: "order-velocity-check", bucket: "clean", why: "An e-commerce fraud check that passed. Shares the word 'velocity' with the travel rule and means something entirely different.",

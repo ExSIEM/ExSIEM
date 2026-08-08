@@ -4414,6 +4414,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and detects prefix redundancy, not just exact duplicates");
   ok(JSON.parse(read("package.json")).scripts?.["verify:pg-indexes"]?.includes("pg-index-audit.mjs"),
     "…and is exposed as npm run verify:pg-indexes");
+
+  // PostgreSQL does NOT index a foreign key automatically, so every DELETE of a
+  // PARENT row scans the whole child table, per FK, to prove nothing references
+  // it. correlation_rules is 74 MB / 76,734 rows and grows with every tenant, so
+  // deleting a user (offboarding, the cleanup tools) was a Parallel Seq Scan of
+  // 9,413 buffers / 60 ms on 4 workers — measured 9,413 -> 2 buffers and
+  // 60.6 ms -> 0.007 ms once indexed, with the hot last_triggered UPDATE path
+  // showing NO regression (created_by never changes, so those stay HOT updates).
+  ok(/idx_correlation_rules_created_by ON correlation_rules \(created_by\)/.test(opt),
+    "dbOptimize indexes correlation_rules.created_by (a user delete no longer seq-scans 74 MB of rules)");
+  // The attack_path_edges FKs are ON DELETE CASCADE, so the scan is on the delete
+  // path itself and the causality engine expires paths continuously.
+  for (const col of ["attack_path_id", "source_node_id", "target_node_id"]) {
+    ok(new RegExp(`ON attack_path_edges \\(${col}\\)`).test(opt),
+      `dbOptimize indexes attack_path_edges.${col} (ON DELETE CASCADE must locate children)`);
+  }
+  // …and the audit detects the class, with the deliberate non-additions recorded
+  // as judgements rather than silently ignored (an index is a write cost too).
+  ok(/UNINDEXED_FK_SQL/.test(audit) && /FK_ACCEPTED/.test(audit),
+    "pg-index-audit detects unindexed foreign keys and records the deliberate exceptions with reasons");
+  ok(/array_length\(c\.conkey, 1\) = 1/.test(audit),
+    "…restricted to single-column FKs (a composite FK needs a leading-column match, which is a judgement)");
 }
 
 // ── 317. UI must not hardcode the app version (display drift v2.0.0 vs 2.29x) ─
@@ -5446,7 +5468,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const opt = stripComments(read("server/dbOptimize.ts"));
   // The unique index is what makes ON CONFLICT DO NOTHING a real dedup so log_count
   // can count unique mapped logs, not once-per-alert.
-  ok(/uniqueIndex\("uq_log_offense_mapping_log_offense"\)\.on\(table\.logId, table\.offenseId\)/.test(sch),
+  // Whitespace-tolerant: the declaration is a multi-line chain since it gained the
+  // `.where(…)` that keeps it in step with dbOptimize's partial definition.
+  ok(/uniqueIndex\("uq_log_offense_mapping_log_offense"\)\s*\.on\(table\.logId, table\.offenseId\)/.test(sch),
     "schema: log_offense_mapping must have a unique (log_id, offense_id) index");
   ok(/CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uq_log_offense_mapping_log_offense/.test(opt),
     "dbOptimize: must build the unique log_offense_mapping index at boot");
@@ -13729,7 +13753,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/T1531 — Windows account deleted \(4726\)/.test(read("tests/detection-efficacy.scenarios.ts")) === false ||
      read("tests/detection-efficacy.scenarios.ts").includes('desc: "Windows account deleted (4726)"'),
     "…and the efficacy corpus pins all four forms so the coverage cannot regress");
-  ok(/EFFICACY_FLOOR \?\? "112"/.test(read("tests/detection-efficacy.test.ts")),
+  ok(/EFFICACY_FLOOR \?\? "143"/.test(read("tests/detection-efficacy.test.ts")),
     "…with the efficacy floor raised to match");
 }
 
@@ -14054,6 +14078,116 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "cloudflare: the RFC3339/nanosecond ambiguity is recorded at the parser");
   ok(/const salvaged = new Date\(extractTimestamp\(line\)\);/.test(lp),
     "post-parse: the clamp salvage — the load-bearing half — is still in place");
+}
+
+
+
+// ── 760. Coverage that certifies the GATE is not coverage ──────────────────
+{
+  const pu = read("tests/parser-universe.test.ts");
+  // The claim-coverage ratchet reads 2465/3840 and has been quoted as 64%.
+  // It counts an identity as exercised when ANY line reaches it — and 1,318 of
+  // those identities are backed ONLY by a machine-generated line built from the
+  // parser's own guard, every value a placeholder. Such a line proves the gate
+  // is reachable and nothing else; worse, when the gate is wrong it PINS the
+  // defect as a contract. Eight of them have already been found and replaced
+  // one at a time in this audit. Honest coverage is 1,147/3,840.
+  ok(/Coverage that certifies the GATE is not coverage/.test(pu),
+    "parser-universe: the corpus reports realistic coverage separately from reachability");
+  ok(/const REAL_FLOOR = \d+/.test(pu) && /realistic coverage may only grow/.test(pu),
+    "…with a floor that ratchets the REALISTIC number upward");
+  ok(/const PLACEHOLDER_ONLY_CEILING = \d+/.test(pu) && /may only shrink/.test(pu),
+    "…and a ceiling so guard-derived-only coverage can never grow back");
+  ok(/parser-placeholder-only\.txt/.test(pu),
+    "…and writes the backlog out, so replacing one is a unit of trackable work");
+}
+
+// ── 761. A partial index declared at both sites must not be built as a full one ─
+{
+  const opt = read("server/dbOptimize.ts");
+  const sch = read("shared/schema.ts");
+  const audit = read("tools/pg-index-audit.mjs");
+
+  // `CREATE INDEX ... IF NOT EXISTS` matches on the index NAME and nothing else.
+  // With two declaration sites (Drizzle in schema.ts, raw SQL in dbOptimize.ts),
+  // a name declared partial in one and full in the other resolves to whichever
+  // ran first — permanently, and with no error. Measured cost on a real database:
+  // idx_security_logs_tenant_user_ts was live as a full index over 627,775 rows of
+  // which 5 have a non-NULL user, on the 500k-EPS ingest table.
+  ok(/reconcileDivergentPredicates/.test(opt),
+    "dbOptimize rebuilds managed indexes whose live definition lost the declared WHERE clause");
+  // Build-then-swap, not drop-then-build: three of these are UNIQUE and a drop
+  // first leaves a startup window where their uniqueness is unenforced.
+  ok(/ALTER INDEX \$\{tmp\} RENAME TO \$\{name\}/.test(opt),
+    "…by building under a temporary name and swapping, so a UNIQUE index is never absent");
+  ok(/if \(live\.get\(name\) !== true\) continue;/.test(opt),
+    "…and skips indexes that are already partial, so it does not rebuild them on every boot");
+
+  // Both declaration sites must agree, or the reconciler just fights db:push.
+  for (const [name, site] of [
+    ["idx_security_logs_tenant_user_ts", "security_logs"],
+    ["idx_correlation_rules_tenant_enabled", "correlation_rules"],
+    ["idx_cred_breaches_dedup", "credential_breaches"],
+    ["uq_log_offense_mapping_log_offense", "log_offense_mapping"],
+    ["idx_network_assets_tenant_ip", "network_assets"],
+    ["idx_soar_playbooks_trigger", "soar_playbooks"],
+    ["idx_offense_artifacts_expires", "offense_artifacts"],
+  ] as const) {
+    const decl = new RegExp(`[iI]ndex\\("${name}"\\)[\\s\\S]{0,300}?\\.where\\(`);
+    ok(decl.test(sch),
+      `shared/schema.ts declares ${name} partial too (${site}) — otherwise db:push recreates the full index dbOptimize just repaired`);
+  }
+
+  // The artifact indexes live in their own array and their own entry point, so
+  // they need the sweep wired separately — the first fix missed exactly this.
+  ok(/reconcileDivergentPredicates\(ARTIFACT_INDEXES\)/.test(opt),
+    "optimizeArtifactIndexes runs the same sweep (its statements are managed too)");
+
+  // And the ratchet that catches the next one.
+  ok(/declaredPartialIndexes/.test(audit) && /indpred IS NULL/.test(audit),
+    "pg-index-audit reports indexes declared partial but live as full");
+  ok(/DECLARATION_SITES/.test(audit) && /shared\/schema\.ts/.test(audit),
+    "…reading intent from BOTH declaration sites rather than a hand-maintained list");
+  // A source-scan detector that silently parses nothing reports 'none' forever.
+  ok(/parsed zero partial declarations/.test(audit),
+    "…and fails loudly if the source scan matches nothing, instead of reporting a false all-clear");
+
+  // pg_stat_statements is not a trusted extension, so the app role cannot create
+  // it. An earlier comment here claimed the boot-time CREATE EXTENSION left it
+  // "ready"; it does not, and pg-tune is where it actually gets created.
+  const tune = read("scripts/pg-tune.sh");
+  ok(/CREATE EXTENSION IF NOT EXISTS pg_stat_statements/.test(tune),
+    "pg-tune.sh creates pg_stat_statements as postgres after the restart (the app role gets permission denied)");
+  ok(/SQLSTATE 42501/.test(opt),
+    "dbOptimize records that its own CREATE EXTENSION attempt fails on non-superuser deployments");
+
+}
+
+
+// ── 762. A blocked WAF event was DISCARDED, not degraded ───────────────────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // `action` is typed string and nothing enforces it. Akamai's SIEM connectors
+  // emit attackData.ruleActions as a parallel ARRAY; parseAkamai passed it
+  // through; normalizeAction is called from parseLogLine OUTSIDE
+  // parseLogLineInternal's try/catch, so `.toLowerCase()` threw and the whole
+  // line was lost. Losing a `deny` is the worst direction for that failure.
+  ok(/a vendor is free to send an array/.test(raw)
+     && /function normalizeAction\(action: unknown\)/.test(lp),
+    "normalizeAction: coerces whatever a parser put in `action` instead of assuming a string");
+  ok(/const first = Array\.isArray\(action\)/.test(lp),
+    "…taking the first usable element of an array rather than throwing on it");
+  ok(/return raw;/.test(lp) && !/^\s*return action;\s*$/m.test(lp),
+    "…and returning the COERCED string, so an unrecognised value never leaks an object into a string field");
+  ok(/ruleActions is a PARALLEL ARRAY/.test(raw)
+     && /list\.some\(v => \/deny\|block\/i\.test\(v\)\)/.test(lp),
+    "akamai: the parallel array collapses to its most severe verdict, not a raw array");
+
+  // Why the existing battery missed it — worth recording so the gap is not reopened.
+  const pu = read("tests/parser-universe.test.ts");
+  ok(/mutates the INPUT LINE; this defect lives in what a parser hands downstream/.test(pu),
+    "parser-universe: records that the adversarial battery mutates inputs, not parser OUTPUT");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

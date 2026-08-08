@@ -24,14 +24,21 @@ const CRITICAL_INDEXES = [
   // the difference between "which query is slow" being a measurement and being
   // guesswork.
   //
-  // Verified behaviour (PG 16), because the intuitive guess is wrong: CREATE
-  // EXTENSION *succeeds* even when the module is NOT in shared_preload_libraries
-  // — it is only SELECTing from the view that then errors with "pg_stat_statements
-  // must be loaded via shared_preload_libraries". So this statement is harmless
-  // either way, and the extension sits ready for the moment an operator runs
-  // scripts/pg-tune.sh (which adds the preload and restarts). Any consumer of the
-  // view must therefore tolerate that error rather than assume presence of the
-  // extension means presence of the data.
+  // Two verified behaviours, because both intuitive guesses are wrong:
+  //
+  // 1. Missing preload does NOT make this fail. CREATE EXTENSION succeeds even
+  //    when the module is absent from shared_preload_libraries — it is only
+  //    SELECTing from the view that then errors with "pg_stat_statements must be
+  //    loaded via shared_preload_libraries". Consumers must tolerate that error
+  //    rather than read the extension's presence as the data's presence.
+  //
+  // 2. As the APPLICATION role this usually fails anyway, with "permission denied
+  //    to create extension" (SQLSTATE 42501). pg_stat_statements is not a trusted
+  //    extension, so it needs superuser — and ExSIEM's own role is not one. The
+  //    error is swallowed by the caller's catch, so the statement is harmless, but
+  //    it earns its place only on superuser deployments. Everywhere else the
+  //    extension arrives via scripts/pg-tune.sh, which runs as postgres and adds
+  //    the preload in the same pass.
   `CREATE EXTENSION IF NOT EXISTS pg_stat_statements`,
 
   // securityLogs — the most queried table (btree only; GIN trgm in TRGM_INDEXES below)
@@ -211,6 +218,41 @@ const CRITICAL_INDEXES = [
   // webhook_logs — delivery history is WHERE webhook_id=? ORDER BY created_at
   // DESC (no index on webhook_id previously → seq scan of a high-write log table).
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_webhook_logs_webhook_created ON webhook_logs (webhook_id, created_at DESC)`,
+
+  // ── Unindexed foreign keys (see `npm run verify:pg-indexes`) ────────────────
+  // PostgreSQL does NOT index a foreign key automatically. Every DELETE (or key
+  // UPDATE) of a PARENT row must then prove no child references it — a full scan
+  // of the child table, per FK, per parent row.
+  //
+  // Added SELECTIVELY. Last round removed redundant indexes precisely because an
+  // index is a write cost, so each of these carries its measurement rather than
+  // being added on principle:
+  //
+  // correlation_rules.created_by → users. The child is 74 MB / 76,734 rows and
+  // grows with every tenant (seedOutOfBoxRules tops each one up), so deleting a
+  // user — tenant offboarding, the cleanup tools — was a Parallel Seq Scan of
+  // 9,413 buffers taking 60 ms on 4 workers, and getting linearly worse. Measured
+  // on a same-shape 76k-row clone:
+  //     FK check                    7.02 ms  ->  0.16 ms   (44x faster)
+  //     last_triggered UPDATE      0.516    ->  0.383 ms/row  (NO regression)
+  // The write path is unaffected because created_by never changes, so the
+  // realtime pipeline's last_triggered/trigger_count bumps stay HOT (heap-only)
+  // updates that skip index maintenance entirely.
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_correlation_rules_created_by ON correlation_rules (created_by) WHERE created_by IS NOT NULL`,
+  // attack_path_edges → attack_path_nodes / attack_paths, all ON DELETE CASCADE.
+  // A cascade MUST locate the children, so these scans are on the delete path
+  // itself: the causality engine creates and expires attack paths continuously,
+  // and each expiry seq-scanned the edge table three times (once per FK).
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_attack_path_edges_path ON attack_path_edges (attack_path_id)`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_attack_path_edges_source ON attack_path_edges (source_node_id)`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_attack_path_edges_target ON attack_path_edges (target_node_id)`,
+  // DELIBERATELY NOT ADDED — the audit reports them; these are the judgement:
+  //   alerts.{assigned_to, escalated_to, source_rule_id} — alerts is written on
+  //     every detection, so three more indexes there is a permanent ingest cost
+  //     paid for user/rule deletions that are rare and already bounded by the
+  //     table's own retention. Revisit if rule deletion becomes routine.
+  //   soar_playbooks.{created_by, last_modified_by} — a 1 MB table; the scan the
+  //     index would replace is cheaper than the index.
 
   // integration_connectors — sendNotificationToAllIntegrations runs
   // WHERE tenant_id=? AND is_enabled AND status='active' on the per-alert
@@ -411,6 +453,92 @@ async function dropInvalidManagedIndexes(stmts: string[]): Promise<number> {
   return dropped;
 }
 
+/**
+ * Rebuild managed indexes whose live definition lost the predicate this file
+ * declares for them.
+ *
+ * The failure this repairs: ExSIEM declares indexes in two places — Drizzle in
+ * `shared/schema.ts` (applied by db:push) and the raw statements here (applied at
+ * every boot). When both declare the same NAME but only one declares a WHERE
+ * clause, whichever runs first wins permanently, because `CREATE INDEX ... IF NOT
+ * EXISTS` matches on the name alone. It does not compare definitions; it emits a
+ * notice and skips. So the partial index is never built and nothing ever says so.
+ *
+ * Measured on a 627,775-row `security_logs`: `idx_security_logs_tenant_user_ts`
+ * is declared partial here (`WHERE "user" IS NOT NULL`) and was live as a full
+ * index at 19.8 MB. Only 5 rows have a non-NULL user, so 19.8 MB of that index is
+ * NULL entries — maintained on every INSERT into the 500k-EPS ingest table, and
+ * unusable by every query that reads the column (all of them are `=` or ILIKE,
+ * neither of which can match NULL).
+ *
+ * Scoped to the one unambiguous case: DECLARED partial, LIVE full. A live index
+ * that is partial with a *different* predicate is a judgement call, so it is left
+ * alone and reported by `tools/pg-index-audit.mjs` instead.
+ *
+ * Build-then-swap rather than drop-then-build: three of these are UNIQUE, and
+ * dropping first would leave a window at startup where the uniqueness they
+ * enforce is not enforced. The new index is built under a temporary name while
+ * the old one still guards the table, and only then swapped in.
+ */
+const RP_SUFFIX = "_rp";
+const repairName = (name: string) => `${name.slice(0, 63 - RP_SUFFIX.length)}${RP_SUFFIX}`;
+
+async function reconcileDivergentPredicates(stmts: string[]): Promise<number> {
+  const declaredPartial = new Map<string, string>();
+  for (const stmt of stmts) {
+    const m = stmt.match(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+([A-Za-z0-9_]+)/i);
+    if (m && /\sWHERE\s/i.test(stmt)) declaredPartial.set(m[1].toLowerCase(), stmt);
+  }
+  if (declaredPartial.size === 0) return 0;
+
+  let repaired = 0;
+  try {
+    const res: any = await db.execute(sql`
+      SELECT i.relname AS name, (x.indpred IS NULL) AS is_full
+      FROM pg_index x
+      JOIN pg_class i ON i.oid = x.indexrelid
+      JOIN pg_namespace n ON n.oid = i.relnamespace
+      WHERE n.nspname = ANY (current_schemas(false))
+    `);
+    const live = new Map<string, boolean>();
+    for (const r of ((res?.rows ?? res ?? []) as any[])) live.set(String(r.name).toLowerCase(), r.is_full === true);
+
+    for (const [name, stmt] of declaredPartial) {
+      const tmp = repairName(name);
+      // A leftover temporary index means a previous repair died between build and
+      // swap. Drop it before reusing the name — never adopt it, since we cannot
+      // tell whether its build completed.
+      if (live.has(tmp)) {
+        try { await db.execute(sql.raw(`DROP INDEX CONCURRENTLY IF EXISTS ${tmp}`)); } catch { /* next boot retries */ }
+      }
+      // Absent → the CREATE loop below builds it correctly. Already partial →
+      // nothing to do, and skipping keeps this from churning the index every boot.
+      if (live.get(name) !== true) continue;
+
+      try {
+        await db.execute(sql.raw(stmt.replace(
+          /(CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+)IF\s+NOT\s+EXISTS\s+[A-Za-z0-9_]+/i,
+          `$1${tmp}`,
+        )));
+        await db.execute(sql.raw(`DROP INDEX CONCURRENTLY IF EXISTS ${name}`));
+        await db.execute(sql.raw(`ALTER INDEX ${tmp} RENAME TO ${name}`));
+        repaired++;
+        dlog.info(
+          `Rebuilt ${name} as the partial index it is declared to be. It was live as a full ` +
+          `index because CREATE INDEX IF NOT EXISTS matches on name only and silently kept ` +
+          `the other declaration site's definition.`,
+        );
+      } catch (e: any) {
+        dlog.warn(`could not rebuild divergent index ${name}: ${e?.message ?? String(e)}`);
+      }
+    }
+  } catch (e: any) {
+    // Not fatal: without the sweep we are exactly where we were before.
+    dlog.warn(`divergent-predicate sweep skipped: ${e?.message ?? String(e)}`);
+  }
+  return repaired;
+}
+
 export async function optimizeDatabase(): Promise<{ applied: number; errors: number }> {
   let applied = 0;
   let errors = 0;
@@ -498,6 +626,10 @@ export async function optimizeDatabase(): Promise<{ applied: number; errors: num
   // otherwise IF NOT EXISTS finds the broken relation and skips the repair.
   const reclaimed = await dropInvalidManagedIndexes(stmts);
 
+  // Same class of problem as the sweep above — IF NOT EXISTS finding a relation
+  // it will not inspect — but for definitions rather than validity.
+  await reconcileDivergentPredicates(stmts);
+
   for (const stmt of stmts) {
     try {
       // CONCURRENTLY can't run inside a transaction, so use raw execute
@@ -567,6 +699,9 @@ const ARTIFACT_INDEXES = [
 
 // Run after main optimization
 export async function optimizeArtifactIndexes(): Promise<void> {
+  // These are managed statements too, so they are subject to the same
+  // name-collision-beats-definition problem optimizeDatabase() repairs.
+  await reconcileDivergentPredicates(ARTIFACT_INDEXES);
   for (const stmt of ARTIFACT_INDEXES) {
     try {
       await db.execute(sql.raw(stmt));

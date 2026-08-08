@@ -780,7 +780,16 @@ export const securityLogs = pgTable("security_logs", {
   // the whole tenant/time window and saturates the pool under sustained ingest.
   index("idx_security_logs_tenant_lower_src_ip_ts").on(table.tenantId, sql`lower(source_ip)`, table.timestamp),
   index("idx_security_logs_tenant_dst_ip_ts").on(table.tenantId, table.destinationIp, table.timestamp),
-  index("idx_security_logs_tenant_user_ts").on(table.tenantId, table.user, table.timestamp),
+  // Partial on purpose, and the predicate MUST match dbOptimize's declaration of
+  // the same name. Most log lines carry no user, and no query here ever asks for
+  // `user IS NULL` — every predicate is `=` or ILIKE, neither of which can match
+  // a NULL — so indexing the NULL rows is pure write amplification on the hottest
+  // table in the product. When the two sites disagree, whichever runs first wins
+  // and CREATE INDEX IF NOT EXISTS silently keeps it: the name already exists, so
+  // the divergent definition is skipped without an error.
+  index("idx_security_logs_tenant_user_ts")
+    .on(table.tenantId, table.user, table.timestamp)
+    .where(sql`${table.user} IS NOT NULL`),
   index("idx_security_logs_ingest_batch").on(table.ingestBatchId),
 ]);
 
@@ -1171,7 +1180,11 @@ export const networkAssets = pgTable("network_assets", {
 }, (table) => [
   index("idx_network_assets_tenant").on(table.tenantId),
   index("idx_network_assets_ip").on(table.ipAddress),
-  uniqueIndex("idx_network_assets_tenant_ip").on(table.tenantId, table.ipAddress),
+  // Predicate must match dbOptimize's declaration of the same name — see the note
+  // on idx_security_logs_tenant_user_ts for why a mismatch is silently kept.
+  uniqueIndex("idx_network_assets_tenant_ip")
+    .on(table.tenantId, table.ipAddress)
+    .where(sql`${table.tenantId} IS NOT NULL AND ${table.ipAddress} IS NOT NULL`),
 ]);
 
 // Network hierarchy and topology
@@ -1531,7 +1544,7 @@ export const offenseArtifacts = pgTable("offense_artifacts", {
   index("idx_offense_artifacts_type").on(table.artifactType),
   index("idx_offense_artifacts_value").on(table.value),
   index("idx_offense_artifacts_tenant_value").on(table.tenantId, table.value),
-  index("idx_offense_artifacts_expires").on(table.expiresAt),
+  index("idx_offense_artifacts_expires").on(table.expiresAt).where(sql`${table.expiresAt} IS NOT NULL`),
   index("idx_offense_artifacts_relevance").on(table.relevanceScore),
 ]);
 
@@ -1550,7 +1563,9 @@ export const logOffenseMapping = pgTable("log_offense_mapping", {
   // offense.log_count can be incremented only by newly-inserted unique rows (FIND-02):
   // a single source log producing several stitched alerts must count once, not once
   // per alert. Enforced at runtime via dbOptimize's CREATE UNIQUE INDEX (with dedup).
-  uniqueIndex("uq_log_offense_mapping_log_offense").on(table.logId, table.offenseId),
+  uniqueIndex("uq_log_offense_mapping_log_offense")
+    .on(table.logId, table.offenseId)
+    .where(sql`${table.logId} IS NOT NULL AND ${table.offenseId} IS NOT NULL`),
 ]);
 
 // Offense timeline and activity tracking
@@ -3048,7 +3063,9 @@ export const correlationRules = pgTable("correlation_rules", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 }, (table) => [
-  index("idx_correlation_rules_tenant_enabled").on(table.tenantId, table.isEnabled),
+  index("idx_correlation_rules_tenant_enabled")
+    .on(table.tenantId, table.isEnabled)
+    .where(sql`${table.isEnabled} = true`),
   index("idx_correlation_rules_type").on(table.ruleType),
 ]);
 
@@ -3441,7 +3458,7 @@ export const soarPlaybooks = pgTable("soar_playbooks", {
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (table) => [
   index("idx_soar_playbooks_tenant").on(table.tenantId, table.isEnabled),
-  index("idx_soar_playbooks_trigger").on(table.triggerType),
+  index("idx_soar_playbooks_trigger").on(table.triggerType).where(sql`${table.isEnabled} = true`),
 ]);
 
 export const soarPlaybookSteps = pgTable("soar_playbook_steps", {
@@ -3670,7 +3687,9 @@ export const credentialBreaches = pgTable("credential_breaches", {
 }, (table) => [
   index("idx_cred_breaches_domain").on(table.domainId),
   index("idx_cred_breaches_tenant").on(table.tenantId, table.status),
-  uniqueIndex("idx_cred_breaches_dedup").on(table.domainId, table.breachSource, table.emailHash),
+  uniqueIndex("idx_cred_breaches_dedup")
+    .on(table.domainId, table.breachSource, table.emailHash)
+    .where(sql`${table.emailHash} IS NOT NULL`),
 ]);
 
 export const darkWebMentions = pgTable("dark_web_mentions", {

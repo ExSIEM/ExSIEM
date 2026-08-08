@@ -27,13 +27,57 @@ DATABASE_URL=postgresql://…  npm run verify:pg-indexes
 `tools/pg-index-audit.mjs` re-derives everything from `pg_index` — nothing is
 hand-maintained — and exits non-zero when a new redundancy appears.
 
-### Two detectors
+### Unindexed foreign keys
+
+PostgreSQL does **not** index a foreign key automatically. Every `DELETE` (or key
+`UPDATE`) of a **parent** row must then prove no child references it — a full scan
+of the child table, per FK, per parent row.
+
+`correlation_rules.created_by → users` was the expensive one: the child is 74 MB /
+76,734 rows and grows with every tenant (`seedOutOfBoxRules` tops each one up), so
+deleting a user — tenant offboarding, the cleanup tools — ran a **Parallel Seq Scan
+of 9,413 buffers taking 60.6 ms on 4 workers**, getting linearly worse over time.
+
+Indexes are a write cost too, so each addition was measured rather than assumed. On
+a same-shape 76k-row clone:
+
+| | FK check | `last_triggered` UPDATE |
+| --- | --- | --- |
+| no `created_by` index | 7.02 ms | 0.516 ms/row |
+| with `created_by` index | **0.16 ms** | **0.383 ms/row** |
+
+The hot write path did **not** regress — `created_by` never changes, so the
+realtime pipeline's `last_triggered`/`trigger_count` bumps stay **HOT** (heap-only)
+updates that skip index maintenance entirely. On the real table the FK check went
+from 9,413 buffers / 60.6 ms to **2 buffers / 0.007 ms**.
+
+Also indexed: the three `attack_path_edges` FKs, all `ON DELETE CASCADE` — a
+cascade *must* locate its children, so the scan is on the delete path itself, and
+the causality engine expires attack paths continuously.
+
+**Deliberately not indexed** (the audit reports them as accepted, with reasons):
+`alerts.{assigned_to, escalated_to, source_rule_id}` — `alerts` is written on every
+detection, so three more indexes there is a permanent ingest cost paid for
+user/rule deletions that are rare and already bounded by retention; and
+`soar_playbooks.{created_by, last_modified_by}` — a 1 MB table where the scan is
+cheaper than the index.
+
+### Four detectors
 
 1. **Exact duplicates** — same table, same key columns, same **access method**,
    same predicate/expressions. Sort *direction* is deliberately ignored, because
    a btree is scanned backward at no cost (see below).
 2. **Prefix redundancy** — `(a)` is redundant when `(a, b)` exists with the same
    access method and predicate.
+3. **Unindexed foreign keys** — single-column FKs whose child table has no index
+   leading with that column (see above). Multi-column FKs are excluded: they need
+   an index leading with the same columns in the same order, which is a judgement
+   rather than a mechanical finding.
+4. **Declared partial, live full** — an index the source declares with a `WHERE`
+   clause that exists in the database without one. Intent is parsed from *both*
+   declaration sites, never a hand-maintained list. Only this one direction is
+   reported: an index whose live predicate merely *differs* from the declared one
+   is a judgement call and stays out of the ratchet.
 
 > **The access method is part of both keys on purpose.** `ioc_entries` carries a
 > **btree** and a **GIN/trgm** index on the same `value` column. A column-only
@@ -125,6 +169,98 @@ whether the crash landed just after a successful COPY commit. Sites that want
 the throughput back set `INGEST_FAST_COMMIT=true`, which relaxes the log COPY
 pool alone — measured at ~7.6% ingest throughput, against a loss window of
 roughly half a second of logs on an unclean stop.
+
+## `CREATE INDEX ... IF NOT EXISTS` compares names, not definitions
+
+The two-declaration-site problem has a second failure mode, and it is quieter than
+redundancy. `IF NOT EXISTS` matches on the index **name alone**. If a name already
+exists, the statement is skipped with a notice — however different its definition.
+It never errors, never warns, and nothing downstream can tell.
+
+So when `shared/schema.ts` declares a name **without** a predicate and
+`server/dbOptimize.ts` declares the same name **with** one, `db:push` wins the race
+and the partial index is never built. On this database that had happened to
+**seven** indexes:
+
+| Index | Declared predicate | Live |
+| --- | --- | --- |
+| `security_logs.idx_security_logs_tenant_user_ts` | `WHERE "user" IS NOT NULL` | full, 19.8 MB |
+| `correlation_rules.idx_correlation_rules_tenant_enabled` | `WHERE is_enabled = true` | full, 2.0 MB |
+| `log_offense_mapping.uq_log_offense_mapping_log_offense` | both cols `IS NOT NULL` | full, 0.9 MB |
+| `soar_playbooks.idx_soar_playbooks_trigger` | `WHERE is_enabled = true` | full, 48 kB |
+| `network_assets.idx_network_assets_tenant_ip` | both cols `IS NOT NULL` | full, 16 kB |
+| `offense_artifacts.idx_offense_artifacts_expires` | `WHERE expires_at IS NOT NULL` | full, 16 kB |
+| `credential_breaches.idx_cred_breaches_dedup` | `WHERE email_hash IS NOT NULL` | full, 8 kB |
+
+The first one is the one that matters: it sits on `security_logs`, the 500k-EPS
+ingest table. Of 627,775 rows, **5** have a non-NULL `user`. Every other entry in
+that index is a NULL that no query can use — every predicate on the column in the
+codebase is `=` or `ILIKE`, and neither can match NULL. After the rebuild it is
+**16 kB**.
+
+Two size numbers, because they answer different questions. The live index was
+19.8 MB; a *freshly built* full index of the same shape is 4.7 MB. The difference
+is accumulated bloat, so 19.8 MB is what the deployment was actually carrying and
+4.7 MB is the honest steady-state comparison against 16 kB.
+
+The cost that outlives both is on the write path. Interleaved trials, 120k rows,
+one table with the full index and one with the partial, 5% of rows carrying a user:
+
+| Index | Insert time | Throughput | Index size |
+| --- | --- | --- | --- |
+| full `(tenant, user, ts)` | 588 ms | 203,957 rows/s | 6024 kB |
+| partial `WHERE user IS NOT NULL` | 289 ms | 414,925 rows/s | 328 kB |
+
+**50.8% less insert time** — but read that as *the cost of that one index*, not an
+end-to-end ingest number. These scratch tables carry a single index each;
+`security_logs` carries 32, so this is one of 32 such costs, not half of ingest.
+
+### The fix: build-then-swap, driven by the declaration
+
+`optimizeDatabase()` now runs `reconcileDivergentPredicates()` before the create
+loop. For each managed statement that declares a `WHERE`, it asks the catalog
+whether the live index of that name has a predicate; if it does not, it rebuilds.
+
+It **builds under a temporary name, then drops the old, then renames** — rather
+than dropping first. Three of the seven are `UNIQUE`, and dropping first would
+leave a window at every startup where the uniqueness they enforce is not enforced.
+It also skips indexes that are already partial, so it does not churn a 500k-EPS
+table's indexes on every boot: a second pass measured **4 ms**.
+
+This replaces a pattern the file was already accumulating by hand — there was a
+bespoke one-off reconciler for `idx_cred_breaches_dedup` (non-unique → unique) and
+another for `uq_log_offense_mapping_log_offense`, written one index at a time while
+six others diverged unnoticed.
+
+Making a **unique** index partial is not free of consequences, and this was checked
+rather than assumed. `ON CONFLICT` can only use a partial unique index as its
+arbiter if the statement restates the predicate. Verified against the live database
+with `EXPLAIN`, which plans (and so performs arbiter inference) without executing:
+
+- `ON CONFLICT DO NOTHING` with no target — **fine**, no inference needed. This is
+  what `offenseEvidence`, `darkWebMonitor`, and the seeders use.
+- `assetDiscovery`'s `onConflictDoUpdate` with `targetWhere` — **inferred**.
+- the same statement *without* `targetWhere` — **rejected**: *"there is no unique or
+  exclusion constraint matching the ON CONFLICT specification"*.
+
+`assetDiscovery` already passed `targetWhere`, and its comment already cited
+`shared/schema.ts` as declaring the index partial. The application code had been
+written against the intended schema all along; only the schema was wrong.
+
+### A correction: `CREATE EXTENSION pg_stat_statements` does not work here
+
+An earlier revision of this document and a comment in `dbOptimize.ts` recorded that
+`CREATE EXTENSION IF NOT EXISTS pg_stat_statements` *succeeds* even without the
+`shared_preload_libraries` entry, leaving the extension "ready". That was verified
+on a **superuser** connection, and it is not what the application does.
+
+`pg_stat_statements` is not a *trusted* extension, so creating it requires
+superuser. ExSIEM's role is not one, and the boot-time statement fails with
+`permission denied to create extension` (SQLSTATE 42501) on every start. The error
+is swallowed by the caller's catch, so it is harmless — but it never had the effect
+claimed for it. `scripts/pg-tune.sh` now issues the `CREATE EXTENSION` itself, as
+`postgres`, after the restart that activates the preload. That is the only point in
+the deployment where it can actually succeed.
 
 ## What to do next
 

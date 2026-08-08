@@ -40,7 +40,7 @@ import { prometheusMetrics } from "./routes/metrics";
 import productionSiemRoutes from "./routes/productionSiem";
 import agentIdentityRoutes from "./routes/agentIdentity";
 import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId } from "./security";
-import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs } from "@shared/schema";
+import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs, systemSettings } from "@shared/schema";
 import { z } from "zod";
 import { db, readQuery } from "./db";
 import { sql, and, eq, inArray, desc, ilike, or } from "drizzle-orm";
@@ -5972,6 +5972,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
         recentAlerts: 0,
         threatScore: 0
       });
+    }
+  });
+
+  // System-wide settings — a global key/value store (server/licenseService.ts
+  // also persists the license_key here). Registered on both path spellings to
+  // match the /api/system-status ⇄ /api/system/status aliasing convention; the
+  // v2.856 regression flagged /api/system/settings as a 404 (no route existed).
+  // Admin-gated, and any sensitive key (license/secret/token/password/api-key)
+  // is redacted so the store's secrets never leave the server.
+  app.get(["/api/system-settings", "/api/system/settings"], isAuthenticated, apiLimiter, requireAdmin, async (_req: any, res) => {
+    try {
+      const rows = await db.select().from(systemSettings);
+      const SENSITIVE = /(license|secret|password|token|api[_-]?key|private)/i;
+      const settings: Record<string, string | null> = {};
+      for (const row of rows) {
+        settings[row.key] = SENSITIVE.test(row.key) ? "***redacted***" : row.value;
+      }
+      res.json({ settings, count: rows.length });
+    } catch (error: any) {
+      routeLog.error(`Error fetching system settings: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch system settings" });
     }
   });
 

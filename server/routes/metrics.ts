@@ -17,6 +17,7 @@ import { Request, Response } from "express";
 import { timingSafeEqual } from "crypto";
 import { getIngestMetrics, getCapacityState } from "../capacityMonitor";
 import { batchLogWriter } from "../batchLogWriter";
+import { clickhouse } from "../clickhouseClient";
 import { getIngestQueueStats } from "../ingestQueue";
 import { getIngestQueueDrainStats } from "../ingestQueueDrain";
 import { isReplicaConfigured, isReplicaHealthy } from "../db";
@@ -138,6 +139,28 @@ export function renderPrometheus(): string {
   out += line("exsiem_clickhouse_write_failures_total",
     "Batches whose ClickHouse insert failed and fell back to Postgres-primary (this worker).",
     "counter", bw.clickhouseWriteFailures ?? 0, '{scope="worker"}');
+  // AI enrichment verdicts that were LOST -- abandoned after the retry budget, or
+  // evicted by the queue cap. Distinct from a write failure: the row keeps
+  // ai_category='' forever, so every threat summary under-reports from then on,
+  // and nothing about the running system looks wrong.
+  try {
+    const chStats = (clickhouse as any)?.enrichmentStats;
+    if (chStats) {
+      out += line("exsiem_clickhouse_enrichment_lost_total",
+        "AI enrichment verdicts lost (abandoned after retries, or evicted by the queue cap) on this worker.",
+        "counter", Number(chStats.lost ?? 0), '{scope="worker"}');
+      out += line("exsiem_clickhouse_enrichment_pending",
+        "AI enrichment verdicts queued in memory awaiting a mutation on this worker.",
+        "gauge", Number(chStats.pending ?? 0), '{scope="worker"}');
+    }
+  } catch { /* metrics must never throw */ }
+
+  // Distinct series from the recoverable failure above: these events are gone
+  // from the ClickHouse tier for good, so a long-range search will never find
+  // them there. Postgres still has them within its warm window.
+  out += line("exsiem_clickhouse_spool_replay_dropped_total",
+    "Events permanently absent from ClickHouse after a failed spool-replay write (this worker).",
+    "counter", bw.clickhouseSpoolReplayDropped ?? 0, '{scope="worker"}');
   out += line("exsiem_clickhouse_last_write_failure_timestamp_seconds",
     "Unix time of the most recent ClickHouse insert failure on this worker; 0 if never.",
     "gauge", Math.floor((bw.clickhouseLastFailureAt ?? 0) / 1000), '{scope="worker"}');

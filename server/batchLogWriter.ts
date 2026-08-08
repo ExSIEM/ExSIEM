@@ -105,6 +105,19 @@ interface BatchWriterStats {
    * out of a 7-day Postgres window.
    */
   clickhouseWriteFailures: number;
+  /**
+   * Events dropped from the ClickHouse tier during SPOOL REPLAY.
+   *
+   * Kept separate from clickhouseWriteFailures on purpose. That counter tracks
+   * a RECOVERABLE failure: the flush falls back to Postgres-primary, keeps
+   * rawPayload, and nothing is lost. This one is PERMANENT. The replay writes to
+   * Postgres first and treats ClickHouse as best-effort — deliberately, because
+   * throwing would replay the same batch forever and the spool is finite — so
+   * the cursor advances and those events are absent from the raw store of record
+   * for good. Conflating the two would report a permanent loss at the severity
+   * of a retry.
+   */
+  clickhouseSpoolReplayDropped: number;
   /** Epoch ms of the most recent ClickHouse insert failure, 0 if never. */
   clickhouseLastFailureAt: number;
   totalEnqueued: number;
@@ -197,6 +210,7 @@ class BatchLogWriter {
     lastFlushErrorAt: "",
     lastFlushError: "",
     clickhouseWriteFailures: 0,
+    clickhouseSpoolReplayDropped: 0,
     clickhouseLastFailureAt: 0,
   };
 
@@ -769,6 +783,19 @@ await clickhouse.insertLogs(freshEntries.map(log => toClickHouseRow(log)));
     await Promise.all(
       (Object.keys(this.lanes) as LogPriority[]).map(p => this.flush(p, true))
     );
+  }
+
+  /**
+   * Record events the spool replay could not put into ClickHouse.
+   *
+   * The replay calls clickhouse.insertLogs() directly rather than going through
+   * flush(), so it never reached the counter in the flush catch — the ONE path
+   * where a ClickHouse failure is permanent was the one path with no metric.
+   */
+  recordSpoolReplayClickHouseLoss(events: number): void {
+    if (!Number.isFinite(events) || events <= 0) return;
+    this.stats.clickhouseSpoolReplayDropped += events;
+    this.stats.clickhouseLastFailureAt = Date.now();
   }
 
   getStats(): BatchWriterStats {

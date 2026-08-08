@@ -31,6 +31,7 @@
  *   node tools/pg-index-audit.mjs --ignore-known   # exit 0 for the documented set
  */
 import pg from "pg";
+import { readFileSync } from "node:fs";
 
 // Indexes we KNOW are redundant and already drop at boot (dbOptimize's
 // DROP_HEAVY_INDEXES). A database that has not rebooted since the fix still
@@ -103,6 +104,78 @@ JOIN ix b ON a.tbl = b.tbl AND a.idx <> b.idx AND a.amname = b.amname
 WHERE NOT a.indisunique AND NOT a.indisprimary
 ORDER BY a.bytes DESC`;
 
+// A foreign key with no index on the CHILD side: every DELETE (or key UPDATE) of
+// a parent row must scan the whole child table to prove nothing references it.
+// PostgreSQL does not create this index for you. Only single-column FKs are
+// checked — a multi-column FK needs the index to lead with the same columns in
+// the same order, which is a judgement call rather than a mechanical finding.
+const UNINDEXED_FK_SQL = `
+SELECT c.conrelid::regclass::text  AS child,
+       a.attname                   AS col,
+       c.confrelid::regclass::text AS parent,
+       CASE c.confdeltype WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL'
+                          WHEN 'a' THEN 'NO ACTION' ELSE c.confdeltype::text END AS on_delete,
+       pg_relation_size(c.conrelid) AS bytes
+FROM pg_constraint c
+JOIN unnest(c.conkey) WITH ORDINALITY k(attnum, ord) ON true
+JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum
+WHERE c.contype = 'f'
+  AND array_length(c.conkey, 1) = 1
+  AND NOT EXISTS (
+    SELECT 1 FROM pg_index i
+    WHERE i.indrelid = c.conrelid
+      AND (string_to_array(i.indkey::text, ' '))[1] = c.conkey[1]::text)
+ORDER BY pg_relation_size(c.conrelid) DESC`;
+
+// FKs we have deliberately chosen NOT to index, each with the reason. An index is
+// a permanent write cost; on a hot table it can be worse than the scan it avoids.
+const FK_ACCEPTED = new Map([
+  ["alerts.assigned_to",     "alerts is written on every detection; user deletion is rare"],
+  ["alerts.escalated_to",    "same as alerts.assigned_to"],
+  ["alerts.source_rule_id",  "same; rule deletion is rare and bounded by alert retention"],
+  ["soar_playbooks.created_by",       "1 MB table — the scan is cheaper than the index"],
+  ["soar_playbooks.last_modified_by", "same as soar_playbooks.created_by"],
+]);
+
+// Declared-vs-live predicate divergence. `CREATE INDEX ... IF NOT EXISTS` matches
+// on the index NAME and nothing else: if a name already exists, the statement is
+// skipped with a notice, however different its definition. With two declaration
+// sites that is not hypothetical — it silently cost a live database 19.8 MB of
+// all-NULL entries on `idx_security_logs_tenant_user_ts`, maintained on every
+// insert into the 500k-EPS ingest table.
+//
+// Intent is read from the source files, not a hand-maintained list. Only the
+// unambiguous direction is reported: DECLARED partial but LIVE full. A live index
+// whose predicate merely DIFFERS is a judgement call and stays out of the ratchet.
+const DECLARATION_SITES = ["server/dbOptimize.ts", "shared/schema.ts"];
+
+function declaredPartialIndexes() {
+  const names = new Set();
+  for (const file of DECLARATION_SITES) {
+    let src;
+    try { src = readFileSync(file, "utf8"); } catch { continue; }
+    // Raw SQL (dbOptimize): the WHERE lives in the same statement string.
+    for (const m of src.matchAll(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+([A-Za-z0-9_]+)([^`]*)/gi)) {
+      if (/\sWHERE\s/i.test(m[2])) names.add(m[1].toLowerCase());
+    }
+    // Drizzle (schema.ts): `index("name")...on(...).where(sql\`...\`)`. The chain
+    // may wrap over several lines, so scan forward to the next declaration.
+    for (const m of src.matchAll(/\b(?:unique)?[iI]ndex\("([A-Za-z0-9_]+)"\)([\s\S]{0,400}?)(?=\n\s*(?:unique)?[iI]ndex\(|\n\]\)|$)/g)) {
+      if (/\.where\(/.test(m[2])) names.add(m[1].toLowerCase());
+    }
+  }
+  return names;
+}
+
+const LIVE_FULL_SQL = `
+SELECT i.relname AS name, x.indrelid::regclass::text AS tbl,
+       pg_relation_size(x.indexrelid) AS bytes
+FROM pg_index x
+JOIN pg_class i ON i.oid = x.indexrelid
+JOIN pg_namespace n ON n.oid = i.relnamespace
+WHERE n.nspname = ANY (current_schemas(false)) AND x.indpred IS NULL
+ORDER BY pg_relation_size(x.indexrelid) DESC`;
+
 const mb = (b) => `${(Number(b) / 1048576).toFixed(1)} MB`;
 const ignoreKnown = process.argv.includes("--ignore-known");
 
@@ -139,6 +212,39 @@ try {
   }
   const trivial = pre.length - material.length;
   if (trivial) console.log(`  (${trivial} sub-1 MB prefix overlaps not flagged)`);
+
+  // Unindexed foreign keys. Only material child tables are flagged — scanning a
+  // 100 kB table to validate an FK is cheaper than maintaining an index on it.
+  const FK_MATERIAL = 1024 * 1024;
+  const fks = (await client.query(UNINDEXED_FK_SQL)).rows
+    .filter((r) => Number(r.bytes) >= FK_MATERIAL)
+    .filter((r) => !FK_ACCEPTED.has(`${r.child}.${r.col}`));
+  console.log(`\n── Unindexed foreign keys on child tables >= 1 MB ──`);
+  if (!fks.length) console.log("  none");
+  for (const r of fks) {
+    findings++;
+    console.log(`  ❌ ${r.child}.${r.col} → ${r.parent}  ON DELETE ${r.on_delete}  (child ${mb(r.bytes)}: a parent delete scans all of it)`);
+  }
+  const accepted = (await client.query(UNINDEXED_FK_SQL)).rows
+    .filter((r) => FK_ACCEPTED.has(`${r.child}.${r.col}`));
+  for (const r of accepted) {
+    console.log(`  ·  ${r.child}.${r.col} — accepted: ${FK_ACCEPTED.get(`${r.child}.${r.col}`)}`);
+  }
+
+  // Declared partial, live full — see DECLARATION_SITES above.
+  const declared = declaredPartialIndexes();
+  const diverged = (await client.query(LIVE_FULL_SQL)).rows.filter((r) => declared.has(r.name.toLowerCase()));
+  console.log(`\n── Indexes declared partial but live as full (${declared.size} partial declarations checked) ──`);
+  if (!declared.size) {
+    findings++;
+    console.log("  ❌ parsed zero partial declarations — the source scan is broken, not the database");
+  } else if (!diverged.length) {
+    console.log("  none");
+  }
+  for (const r of diverged) {
+    findings++;
+    console.log(`  ❌ ${r.tbl}.${r.name} is declared WHERE …, live without it   (${mb(r.bytes)}; CREATE INDEX IF NOT EXISTS matched the name and skipped the definition)`);
+  }
 
   // Index-to-heap ratio on the hot ingest table: the number that actually
   // predicts ingest cost. Reported, never asserted — it is a trend, not a bound.
