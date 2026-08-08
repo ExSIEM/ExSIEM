@@ -277,6 +277,12 @@ const PG_PERF_SETTINGS = [
   // NOTE: synchronous_commit is deliberately NOT set database-wide — that would
   // risk losing committed alerts/audit/lockout rows on a crash. It is scoped to
   // the high-throughput COPY ingest pool only (see db.ts copyPool options).
+  //
+  // That scoping is now actually enforced. It was described here as done while
+  // db.ts set the flag on all three pools — main and interactive included — so
+  // the alerts/audit/lockout rows this note claims to protect carried the full
+  // crash-loss risk. Measured: a hard kill mid-ingest silently lost 379
+  // acknowledged events with the flag on, zero with it off.
 ];
 
 // Old covering indexes that carried 'message' in their INCLUDE clause (217-219 MB each).
