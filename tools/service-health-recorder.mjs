@@ -162,8 +162,23 @@ function parseUrl(raw, defaultPort) {
   if (!raw) return null;
   try {
     const u = new URL(raw);
-    return { host: u.hostname || "127.0.0.1", port: parseInt(u.port, 10) || defaultPort };
+    return {
+      host: u.hostname || "127.0.0.1",
+      port: parseInt(u.port, 10) || defaultPort,
+      // Credentials are carried so a probe can authenticate. They are used and
+      // never reported — nothing derived from them enters a snapshot.
+      username: u.username ? decodeURIComponent(u.username) : "",
+      password: u.password ? decodeURIComponent(u.password) : "",
+    };
   } catch { return null; }
+}
+
+// Encode a Redis command as a RESP array rather than an inline command.
+// Inline commands split on whitespace, so an AUTH with a password containing a
+// space would silently authenticate against the wrong string. RESP is
+// length-prefixed and takes any bytes.
+function resp(...parts) {
+  return `*${parts.length}\r\n` + parts.map((p) => `$${Buffer.byteLength(p)}\r\n${p}\r\n`).join("");
 }
 
 // PostgreSQL. The distinction that matters is unreachable vs reachable-but-sick,
@@ -247,13 +262,26 @@ export async function probeRedis() {
       sock.setTimeout(THRESHOLDS.probeTimeoutMs);
       sock.once("timeout", () => done({ error: "timeout" }));
       sock.once("error", (e) => done({ error: e?.code ?? e?.message ?? "error" }));
-      sock.once("connect", () => sock.write("PING\r\nINFO\r\n"));
+      sock.once("connect", () => {
+        // AUTH first when the URL carries credentials — otherwise a
+        // password-protected Redis answers -NOAUTH to INFO and the eviction and
+        // rejected-connection counters, the two that actually matter, are lost
+        // on the most common production configuration. Redis 6+ ACLs take a
+        // username; a bare password is the 5.x form.
+        let preamble = "";
+        if (target.password) {
+          preamble = target.username
+            ? resp("AUTH", target.username, target.password)
+            : resp("AUTH", target.password);
+        }
+        sock.write(preamble + resp("PING") + resp("INFO"));
+      });
       sock.on("data", (d) => {
         buf += d.toString("utf8");
         // Stop as soon as INFO's payload has the two fields we key off, rather
         // than waiting for close — an idle Redis will hold the socket open.
         if (buf.includes("redis_version") && buf.includes("used_memory:")) done({ raw: buf });
-        if (buf.includes("NOAUTH")) done({ raw: buf });
+        if (buf.includes("-NOAUTH") || buf.includes("-WRONGPASS")) done({ raw: buf });
       });
       sock.once("close", () => done({ raw: buf }));
       try { sock.connect(target.port, target.host); } catch (e) { done({ error: e?.message ?? "connect threw" }); }
@@ -264,11 +292,28 @@ export async function probeRedis() {
 
   if (info.error && !info.raw) { out.error = info.error; return out; }
   const raw = info.raw ?? "";
-  if (raw.startsWith("-NOAUTH") || raw.includes("NOAUTH")) {
+  // Match the RESP ERROR form, with its leading '-', not a bare substring.
+  //
+  // Redis's own INFO payload contains `errorstat_NOAUTH:count=N` and
+  // `errorstat_WRONGPASS:count=N` once the server has ever rejected a
+  // connection. A bare `raw.includes("NOAUTH")` therefore matched the STATISTIC
+  // inside a perfectly good INFO response, so a successfully authenticated
+  // probe was reported as "authentication required" — permanently, on any Redis
+  // that has ever seen one unauthenticated connection attempt, which on a real
+  // deployment is all of them. `-NOAUTH` only ever appears as a reply.
+  if (raw.includes("-WRONGPASS") || raw.includes("-ERR invalid username-password")) {
+    // Credentials were supplied and REJECTED — a different operator action from
+    // "no credentials configured", so it gets its own message. The password
+    // itself is never echoed.
+    out.reachable = true;
+    out.note = "authentication FAILED — the configured REDIS_URL credentials were rejected";
+    return out;
+  }
+  if (raw.includes("-NOAUTH")) {
     // Answering, but password-protected. Up, and we say so honestly rather than
     // reporting a healthy Redis we never actually measured.
     out.reachable = true;
-    out.note = "authentication required — metrics unavailable";
+    out.note = "authentication required — no credentials in REDIS_URL, so metrics are unavailable";
     return out;
   }
   if (!raw.includes("+PONG") && !raw.includes("redis_version")) { out.error = info.error ?? "no PONG"; return out; }
