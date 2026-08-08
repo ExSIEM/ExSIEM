@@ -39,7 +39,10 @@ function loadInventory(): Route[] {
   return scanSource();
 }
 
-const ROUTER_PREFIX: Record<string, string> = {
+// A file may be mounted at several prefixes (socOperations serves /api,
+// /api/v1 and /api/soc) — every prefix gets its own documented route, matching
+// what the live router actually serves.
+const ROUTER_PREFIX: Record<string, string | string[]> = {
   "productionSiem.ts": "/api/siem",
   "mobileRoutes.ts": "/api/mobile",
   "integrationRoutes.ts": "/api/integrations",
@@ -49,7 +52,7 @@ const ROUTER_PREFIX: Record<string, string> = {
   "entityProfilingRoutes.ts": "/api",
   "featureRoutes.ts": "/api",
   "missingRoutes.ts": "/api",
-  "socOperations.ts": "/api",
+  "socOperations.ts": ["/api", "/api/v1", "/api/soc"],
   "detectionCoverage.ts": "/api", // its own paths already carry /detection-coverage
   "ssoConfig.ts": "/api/sso-configs",
   "cloudTrailPoller.ts": "/api/cloudtrail-collectors",
@@ -90,20 +93,29 @@ function scanSource(): Route[] {
   const seen = new Set<string>();
   const routes: Route[] = [];
   const add = (base: string, obj: string, method: string, path: string) => {
-    let full: string;
-    if (obj === "app") full = path;
-    else {
-      const prefix = ROUTER_PREFIX[base];
-      if (!prefix) return;
-      full = path === "/" ? prefix : prefix.replace(/\/$/, "") + "/" + path.replace(/^\//, "");
+    const prefixes = obj === "app" ? [""] : (() => {
+      const p = ROUTER_PREFIX[base];
+      return p === undefined ? [] : (Array.isArray(p) ? p : [p]);
+    })();
+    for (const prefix of prefixes) {
+      const full = prefix === "" ? path
+        : (path === "/" ? prefix : prefix.replace(/\/$/, "") + "/" + path.replace(/^\//, ""));
+      if (!full.startsWith("/api")) continue;
+      const key = method.toUpperCase() + " " + full;
+      if (!seen.has(key)) { seen.add(key); routes.push({ method: method.toUpperCase(), path: full }); }
     }
-    if (!full.startsWith("/api")) return;
-    const key = method.toUpperCase() + " " + full;
-    if (!seen.has(key)) { seen.add(key); routes.push({ method: method.toUpperCase(), path: full }); }
   };
   for (const f of walkTs(join(ROOT, "server"))) {
     const base = f.split("/").pop()!;
-    const txt = readFileSync(f, "utf8");
+    // Strip comment lines before scanning — rbac.ts (and others) carry
+    // `app.post('/api/…')` usage examples in doc comments that would otherwise
+    // become phantom documented routes. Line-based (drop lines starting with
+    // //, /* or *) rather than a cross-line /*…*/ regex, which could eat real
+    // code between two glob strings like "**/*.ts".
+    const txt = readFileSync(f, "utf8")
+      .split("\n")
+      .filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l))
+      .join("\n");
     let m: RegExpExecArray | null;
     while ((m = re.exec(txt))) add(base, m[1], m[2], m[4]);
     while ((m = reArr.exec(txt))) {

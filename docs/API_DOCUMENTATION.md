@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.868.0 · 1029 endpoints · generated from the live route table.
+> Version 2.868.0 · 1072 endpoints · generated from the live route table.
 
 Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoints are JSON, rate-limited, audited, and tenant-isolated unless noted.
 
@@ -138,7 +138,6 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [response](#response) (5)
 - [retention-policies](#retention-policies) (7)
 - [roles](#roles) (5)
-- [rules](#rules) (1)
 - [saved-searches](#saved-searches) (8)
 - [scheduled-reports](#scheduled-reports) (6)
 - [security](#security) (16)
@@ -148,7 +147,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [siem](#siem) (106)
 - [sla-configs](#sla-configs) (1)
 - [soar](#soar) (22)
-- [soc](#soc) (1)
+- [soc](#soc) (23)
 - [soc-metrics](#soc-metrics) (7)
 - [source-health](#source-health) (1)
 - [sso-configs](#sso-configs) (9)
@@ -173,7 +172,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [ueba](#ueba) (21)
 - [user](#user) (1)
 - [users](#users) (11)
-- [v1](#v1) (3)
+- [v1](#v1) (25)
 - [vulnerabilities](#vulnerabilities) (1)
 - [webhooks](#webhooks) (6)
 - [zero-trust](#zero-trust) (5)
@@ -1545,12 +1544,6 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/roles/:id` | Get role by id |
 | `PATCH` | `/api/roles/:id` | Update role |
 
-## rules
-
-| Method | Path | Description |
-|--------|------|-------------|
-| `POST` | `/api/rules` | Create rule |
-
 ## saved-searches
 
 | Method | Path | Description |
@@ -1762,7 +1755,29 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 
 | Method | Path | Description |
 |--------|------|-------------|
+| `DELETE` | `/api/soc/backups/secure/:id` | Delete secure by id |
+| `POST` | `/api/soc/backups/secure/:id/restore` | Restore restore |
+| `POST` | `/api/soc/backups/secure/create` | Create create |
+| `GET` | `/api/soc/backups/secure/history` | Get history history |
+| `POST` | `/api/soc/backups/secure/verify` | Verify verify |
+| `GET` | `/api/soc/enrich/:type/:value` | Get :type by value |
+| `GET` | `/api/soc/entities/:type/:value/dossier` | Get dossier dossier |
+| `POST` | `/api/soc/iocs/bulk/import` | Import import |
+| `GET` | `/api/soc/iocs/export` | Get export export |
+| `POST` | `/api/soc/iocs/quick-import` | Quick import quick import |
+| `GET` | `/api/soc/log-sources/health` | Get health health |
+| `POST` | `/api/soc/logs/ingest/batch` | Batch batch |
+| `GET` | `/api/soc/offenses/:id/export` | Get export export |
+| `POST` | `/api/soc/offenses/bulk/update` | Update update |
 | `GET` | `/api/soc/overview` | List overviews |
+| `POST` | `/api/soc/response/block-ip` | Block ip block ip |
+| `POST` | `/api/soc/response/isolate-host` | Isolate host isolate host |
+| `POST` | `/api/soc/response/unblock-ip` | Unblock ip unblock ip |
+| `POST` | `/api/soc/response/unwatch-user` | Unwatch user unwatch user |
+| `POST` | `/api/soc/response/watch-user` | Watch user watch user |
+| `GET` | `/api/soc/stats/engines` | Get engine engine |
+| `GET` | `/api/soc/stats/ingestion` | Get ingestion ingestion |
+| `GET` | `/api/soc/stats/pipeline` | Get pipeline pipeline |
 
 ## soc-metrics
 
@@ -2036,8 +2051,30 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 
 | Method | Path | Description |
 |--------|------|-------------|
+| `DELETE` | `/api/v1/backups/secure/:id` | Delete secure by id |
+| `POST` | `/api/v1/backups/secure/:id/restore` | Restore restore |
+| `POST` | `/api/v1/backups/secure/create` | Create create |
+| `GET` | `/api/v1/backups/secure/history` | Get history history |
+| `POST` | `/api/v1/backups/secure/verify` | Verify verify |
+| `GET` | `/api/v1/enrich/:type/:value` | Get :type by value |
+| `GET` | `/api/v1/entities/:type/:value/dossier` | Get dossier dossier |
+| `POST` | `/api/v1/iocs/bulk/import` | Import import |
+| `GET` | `/api/v1/iocs/export` | Get export export |
+| `POST` | `/api/v1/iocs/quick-import` | Quick import quick import |
+| `GET` | `/api/v1/log-sources/health` | Get health health |
 | `POST` | `/api/v1/logs` | Create log |
+| `POST` | `/api/v1/logs/ingest/batch` | Batch batch |
 | `POST` | `/api/v1/metrics` | Create metric |
+| `GET` | `/api/v1/offenses/:id/export` | Get export export |
+| `POST` | `/api/v1/offenses/bulk/update` | Update update |
+| `POST` | `/api/v1/response/block-ip` | Block ip block ip |
+| `POST` | `/api/v1/response/isolate-host` | Isolate host isolate host |
+| `POST` | `/api/v1/response/unblock-ip` | Unblock ip unblock ip |
+| `POST` | `/api/v1/response/unwatch-user` | Unwatch user unwatch user |
+| `POST` | `/api/v1/response/watch-user` | Watch user watch user |
+| `GET` | `/api/v1/stats/engines` | Get engine engine |
+| `GET` | `/api/v1/stats/ingestion` | Get ingestion ingestion |
+| `GET` | `/api/v1/stats/pipeline` | Get pipeline pipeline |
 | `POST` | `/api/v1/traces` | Create trace |
 
 ## vulnerabilities

@@ -13,6 +13,7 @@
  */
 import type { Express } from "express";
 import { isDecoyPath } from "./deceptionEngine";
+import { detectionCoverageRouter } from "./detectionCoverage";
 
 export interface RouteInfo {
   method: string;
@@ -48,7 +49,11 @@ function walk(layers: any[], prefix: string, out: RouteInfo[], seen: Set<string>
         .filter((m) => layer.route.methods[m] && m !== "_all")
         .map((m) => m.toUpperCase());
       for (const rp of rawPaths) {
-        const path = (prefix + String(rp)).replace(/\/{2,}/g, "/") || "/";
+        // Normalize away a trailing slash (router.get("/") under a mount would
+        // otherwise print as "<prefix>/" while every consumer writes "<prefix>";
+        // Express serves both spellings, so the inventory keeps the canonical one).
+        let path = (prefix + String(rp)).replace(/\/{2,}/g, "/") || "/";
+        if (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
         for (const method of methods) {
           const key = `${method} ${path}`;
           if (!seen.has(key)) { seen.add(key); out.push({ method, path }); }
@@ -64,8 +69,14 @@ function walk(layers: any[], prefix: string, out: RouteInfo[], seen: Set<string>
 /** Every registered route on the app, sorted by path then method. */
 export function listRoutes(app: Express): RouteInfo[] {
   const out: RouteInfo[] = [];
+  const seen = new Set<string>();
   const stack = (app as any)._router?.stack ?? (app as any).router?.stack ?? [];
-  walk(stack, "", out, new Set<string>());
+  walk(stack, "", out, seen);
+  // The detection-coverage router is served through a plain forwarding
+  // middleware (see its mount in routes.ts — its blanket auth must not gate all
+  // of /api), so the app-stack walk above cannot see it. Walk its own stack
+  // directly so /api/detection-coverage/* appears in the inventory it belongs in.
+  walk((detectionCoverageRouter as any)?.stack ?? [], "/api", out, seen);
   // Never expose deception decoys (honeypots) in the inventory or generated docs —
   // disclosing a trap defeats it.
   const visible = out.filter((r) => !isDecoyPath(r.path));
