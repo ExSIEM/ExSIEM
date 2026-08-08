@@ -3,6 +3,58 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.865.0] - 2026-08-08
+
+### Fixed — two parsers were unreachable for every possible input
+
+Harder than the over-broad gates fixed earlier in this audit. Those claimed
+records they should not have; these could never be reached **at all**, because an
+earlier parser's gate is a strict superset of theirs.
+
+| Parser | Its gate | Shadowed by | Which gates on |
+| --- | --- | --- | --- |
+| `parseJFrogXrayJson` | non-empty `issues` + `artifacts` + `issues[0].severity` | `parseGoSecJson` (dispatched first) | `Array.isArray(issues)` + non-empty `issues` — a strict superset |
+| Trellix DLP branch | `IncidentId && (ViolatedRuleName \|\| PolicyName)` | Defender branch (dispatched first) | `IncidentId && (ViolatedRuleName \|\| PolicyName \|\| MachineName \|\| DeviceName \|\| Severity)` — a literal superset |
+
+So every JFrog Xray violation was reported as a **Go static-analysis finding**,
+and every Trellix DLP incident as a **Microsoft Defender alert**.
+
+- gosec now declines a record carrying Xray's `artifacts` envelope. It reports on Go **source**; it has no concept of a registry artifact.
+- Defender now excludes records carrying Trellix's own `DetectionDate`.
+
+Both parsers are reachable, and both now have a realistic corpus record.
+
+### Fixed — `artifact=[object Object]`
+
+Xray's `artifacts` is an array of **objects** (`{name, path, sha256}`), and the
+parser took `[0]` and interpolated it. This is the same class as the crash fixed
+in the previous release — a non-string reaching a string field — and it surfaced
+only because the parser became reachable. It names the artifact now.
+
+### Added — 19 more realistic vendor records
+
+All validated before landing: route to the intended parser, non-empty message,
+level in `error|warn|info|debug`, valid timestamp. 19 accepted, 0 rejected.
+
+Realistic coverage rises **1,147 → 1,168** of 3,840. Corpus 2,875 → 2,896 lines.
+Floor raised.
+
+### On the verification step
+
+Of 167 defects claimed across the JSON slices, 17 have been adjudicated and **12
+survived** an explicit attempt to refute them. That ratio is the point of the
+step: the dominant false positive in this codebase is a synthetic record missing
+a field the parser legitimately requires, and parsers for Ivanti Neurons, Sophos
+Central and Trellix ENS were each accused that way and were correct.
+
+The two fixed here each arrived with a reproduction against the **vendor's own
+documented payload** — not a synthetic built from the gate.
+
+### Note
+
+An existing Defender invariant named the exact expression this change edits. It
+was updated to match the new expression rather than weakened or deleted.
+
 ## [2.864.0] - 2026-08-08
 
 The readiness report's auth beta gate — "test login, roles, tenant separation, session expiry, CSRF protection, and unauthorized API requests" — driven live against the production bundle. Every property held; no defect surfaced (the surface was hardened across prior rounds, and this is the first time it was exercised end to end with real cross-tenant fixtures).
