@@ -649,8 +649,17 @@ async function startServer(): Promise<void> {
             // must not stall spool drain (the spool is finite and back-pressures
             // ingest), and the spool cursor only advances on the writer
             // resolving. Throwing here would replay the same batch forever.
-            await clickhouse.insertLogs(logs.map((l) => toClickHouseRow(l))).catch((e: any) =>
-              log(`Spool replay: ClickHouse write failed for ${logs.length} events: ${e?.message ?? String(e)}`));
+            await clickhouse.insertLogs(logs.map((l) => toClickHouseRow(l))).catch((e: any) => {
+              // COUNT it. This is the one ClickHouse failure in the product that
+              // is permanent — the flush path falls back to Postgres-primary and
+              // keeps rawPayload, but here the cursor advances and these events
+              // are absent from the raw store of record for good. It also calls
+              // insertLogs directly rather than through flush(), so it never
+              // reached the counter in the flush catch: the only unrecoverable
+              // path was the only unmetered one.
+              batchLogWriter.recordSpoolReplayClickHouseLoss(logs.length);
+              log(`Spool replay: ClickHouse write failed for ${logs.length} events — they are PERMANENTLY absent from the ClickHouse tier (Postgres has them): ${e?.message ?? String(e)}`);
+            });
           }
         })
         .then((r) => { if (r.replayed > 0) log(`Replayed ${r.replayed} durably-spooled events from a prior run`); })

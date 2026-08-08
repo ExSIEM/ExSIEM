@@ -155,6 +155,12 @@ export function renderPrometheus(): string {
     }
   } catch { /* metrics must never throw */ }
 
+  // Distinct series from the recoverable failure above: these events are gone
+  // from the ClickHouse tier for good, so a long-range search will never find
+  // them there. Postgres still has them within its warm window.
+  out += line("exsiem_clickhouse_spool_replay_dropped_total",
+    "Events permanently absent from ClickHouse after a failed spool-replay write (this worker).",
+    "counter", bw.clickhouseSpoolReplayDropped ?? 0, '{scope="worker"}');
   out += line("exsiem_clickhouse_last_write_failure_timestamp_seconds",
     "Unix time of the most recent ClickHouse insert failure on this worker; 0 if never.",
     "gauge", Math.floor((bw.clickhouseLastFailureAt ?? 0) / 1000), '{scope="worker"}');

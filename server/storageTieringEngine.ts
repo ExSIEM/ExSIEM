@@ -575,7 +575,15 @@ async function transitionColdToFrozen(tenantId: string, config: TierConfig): Pro
 
     const page = await db.select().from(logObjectReferences)
       .where(coldWhere)
-      .orderBy(asc(logObjectReferences.minTimestamp))
+      // Tie-broken by id. The offset arithmetic below assumes the next SELECT
+      // returns rows in the same relative order as the last one, and `ORDER BY`
+      // on a non-unique key gives no such guarantee — ties are ordinary here
+      // (a low-volume tenant's exports, or two objects whose newest row lands in
+      // the same millisecond). This has not been observed to misbehave, and a
+      // tie-saturated drain completes correctly on PostgreSQL 16 today; the
+      // ordering is simply not GUARANTEED, and offset paging over a table we are
+      // deleting from is the wrong place to depend on the planner's habits.
+      .orderBy(asc(logObjectReferences.minTimestamp), asc(logObjectReferences.id))
       .limit(MOVE_PAGE)
       .offset(stuckOffset);
 
@@ -767,7 +775,9 @@ export async function purgeObjectReferencesOlderThan(
       .where(expiredWhere)
       // Oldest first: if the budget does run out, the data that has been past
       // retention the longest is the data that got erased.
-      .orderBy(asc(logObjectReferences.maxTimestamp))
+      // Same total-order requirement as the cold→frozen drain above: the
+      // stuckOffset arithmetic is only sound if ties order deterministically.
+      .orderBy(asc(logObjectReferences.maxTimestamp), asc(logObjectReferences.id))
       .limit(PURGE_PAGE)
       .offset(stuckOffset);
 

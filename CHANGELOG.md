@@ -3,6 +3,38 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.862.0] - 2026-08-08
+
+A second audit of code this session shipped. One real gap, one latent unsoundness — labelled as what each is.
+
+### Fixed
+
+- **The only ClickHouse failure in the product that is PERMANENT was the only one with no metric** (`server/batchLogWriter.ts`, `server/index.ts`, `server/routes/metrics.ts`).
+
+  The spool replay writes to Postgres first and treats ClickHouse as best-effort. That is deliberate and correct — throwing would replay the same batch forever, and the spool is finite and back-pressures ingest — but it means the cursor advances and those events are absent from the raw store of record **for good**. Unlike the normal flush, there is no fallback: Postgres has them only within its warm window, after which a long-range search will never find them.
+
+  It also calls `clickhouse.insertLogs()` directly rather than going through `flush()`, so it never reached the failure counter added in 2.850.0. Every recoverable ClickHouse failure was counted; the one unrecoverable path was not.
+
+  It is now counted as `clickhouseSpoolReplayDropped` and published as `exsiem_clickhouse_spool_replay_dropped_total` — a **separate series**, deliberately. Folding it into `exsiem_clickhouse_write_failures_total` would report a permanent loss at the severity of a retry. The log line says "PERMANENTLY absent" for the same reason. The counter moves by the number of **events**, not batches: a 5000-event batch is not one drop.
+
+### Hardened (not a bug fix — see below)
+
+- **Both retention drains now tie-break on `id`** (`server/storageTieringEngine.ts`). They page by `OFFSET` over a table they are deleting from, skipping past objects whose bytes could not be erased with `stuckOffset += page.length - deleted`. That arithmetic assumes successive `SELECT`s agree on relative order, and `ORDER BY` on a non-unique key promises nothing for ties — which are ordinary here (a low-volume tenant's exports, or two objects whose newest row lands in the same millisecond).
+
+  **This was not observed to misbehave.** A tie-saturated drain — 100 deletable and 20 undeletable objects all sharing one `max_timestamp` — completes correctly on PostgreSQL 16 today, before and after the change. The ordering is simply not *guaranteed*, and offset paging over a table being mutated is the wrong place to rely on the planner's habits. It is recorded as insurance, not as a fix for a failure that happened.
+
+### Changed
+
+- **A guardrail from 2.846.0 pinned the exact `orderBy` call** and broke on the tiebreaker. Oldest-first is the invariant; a second sort key only orders *within* equal timestamps and does not weaken it. It now asserts the invariant, plus a new assertion requiring the total order.
+
+### Added
+
+- `tests/tiering-drain-tie-ordering.test.ts` (11). Six fail on revert — all of them the spool-replay half. The tie-ordering half passes either way, which the file says in its own header so it is not read as more than it is.
+
+### On the test itself, again
+
+The first version called `recordSpoolReplayClickHouseLoss` unguarded, so on unfixed code it threw at the third assertion and hid the remaining six. A negative control that crashes proves less than one that fails. It now uses an optional call and a numeric fallback, and the reverted code fails all six cleanly.
+
 ## [2.861.0] - 2026-08-08
 
 Seven indexes were declared partial and silently built as full ones. `CREATE INDEX ... IF NOT EXISTS` compares names, not definitions.
