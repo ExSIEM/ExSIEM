@@ -109,7 +109,7 @@ import {
 } from "./realtimePipeline";
 import { isSafeRegexShape } from "./customParserEngine";
 import { extractRegexRequiredSets } from "./lib/literalPrefilter";
-import { getSuppressionRules, shouldSuppress } from "./suppressionEngine";
+import { getSuppressionRules, shouldSuppress, buildSuppressionAlert } from "./suppressionEngine";
 import type { BatchLogEntry } from "./batchLogWriter";
 
 const log = createChildLogger("detection-coverage");
@@ -2038,24 +2038,11 @@ export function runPreparedSuite(
     const { triggerEntry, ...res } = evaluateCase(prepared, tc, tenantId, i);
     const out: RuleTestResult = res;
     if (res.actual === "fire" && triggerEntry && suppressionRules.length > 0) {
-      // Same alertData shape createAlertFromRule builds before calling
-      // shouldSuppress — a different shape would test a different question.
-      // `port` and `protocol` are part of that shape: the suppression rule builder
-      // offers both, and omitting them made the harness miss a suppression rule
-      // keyed on either, reporting a fire that production would have silenced.
-      const alertData = {
-        message: (triggerEntry as any).message,
-        sourceIp: (triggerEntry as any).sourceIp ?? undefined,
-        destinationIp: (triggerEntry as any).destinationIp ?? undefined,
-        category: (triggerEntry as any).category,
-        source: (triggerEntry as any).source,
-        level: (triggerEntry as any).level,
-        user: (triggerEntry as any).user ?? undefined,
-        port: (triggerEntry as any).port ?? undefined,
-        protocol: (triggerEntry as any).protocol ?? undefined,
-        action: (triggerEntry as any).action ?? undefined,
-        threatScore: (triggerEntry as any).threatScore ?? undefined,
-      };
+      // The SAME projection createAlertFromRule uses — a different shape would test
+      // a different question. This was two hand-duplicated eleven-key literals kept
+      // in step by a comment, and the harness had already drifted once (`port` and
+      // `protocol` were missing, so it reported a fire that production silenced).
+      const alertData = buildSuppressionAlert(triggerEntry as any);
       // Read-only on purpose: recordSuppressionHit() is NOT called. A test run
       // must never move a production counter an operator uses to tune suppression.
       const { suppressed, rule: sr } = shouldSuppress(alertData, suppressionRules);

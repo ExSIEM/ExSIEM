@@ -39,7 +39,7 @@ import { correlationRules, alerts, offenses, iocEntries, aiInsights as aiInsight
 import { eq, and, desc, sql, inArray, or, isNotNull, ne } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { ClusterRateLimiter } from "./clusterRateLimiter";
-import { getSuppressionRules, shouldSuppress, recordSuppressionHit } from "./suppressionEngine";
+import { getSuppressionRules, shouldSuppress, recordSuppressionHit, buildSuppressionAlert } from "./suppressionEngine";
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
 import { enqueueAutoInvestigation } from "./autoInvestigationTrigger";
 import { recordOffenseLogMappings, drainPendingOffenseMappings } from "./offenseEvidence";
@@ -2363,22 +2363,12 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
     try {
       const suppressionRules = await getSuppressionRules(tenantId);
       if (suppressionRules.length > 0) {
-        // Expose the trigger log's common fields so a suppression rule can match
-        // on any of them (the rule-builder UI offers exactly this set). Keep the
-        // camelCase names the builder emits (sourceIp/destinationIp/threatScore).
-        const alertData = {
-          message: triggerLog.message,
-          sourceIp: triggerLog.sourceIp ?? undefined,
-          destinationIp: (triggerLog as any).destinationIp ?? undefined,
-          category: triggerLog.category,
-          source: triggerLog.source,
-          level: triggerLog.level,
-          user: (triggerLog as any).user ?? undefined,
-          port: (triggerLog as any).port ?? undefined,
-          protocol: (triggerLog as any).protocol ?? undefined,
-          action: (triggerLog as any).action ?? undefined,
-          threatScore: (triggerLog as any).threatScore ?? undefined,
-        };
+        // Project onto SUPPRESSION_ALERT_FIELDS — the one definition of what a
+        // suppression rule may match on, shared with the test harness and with the
+        // matcher's notExists guard. Keys are always present (possibly undefined),
+        // which is what lets `notExists` distinguish "field is empty" from "field
+        // is not part of this shape at all".
+        const alertData = buildSuppressionAlert(triggerLog as any);
         const { suppressed, rule: matchedRule } = shouldSuppress(alertData, suppressionRules);
         if (suppressed && matchedRule) {
           plog.info("Alert suppressed by suppression rule", {
