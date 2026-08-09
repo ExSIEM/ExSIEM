@@ -3,6 +3,202 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.885.0] - 2026-08-09
+
+Continued API hardening: the retention-policy write API stored non-positive day windows that the engine then silently ignored. Found by live validation-boundary testing.
+
+### Fixed — retention-policy writes accepted negative/zero day windows and stored them
+
+`POST` / `PATCH /api/retention-policies` validated tier **ordering** (log ≥ warm ≥ cold) but not the **sign** of any `*RetentionDays` field, so `{"logRetentionDays": -10}` was accepted and stored. The retention engine's `posDays()` clamp (`server/retentionEngine.ts`) then substitutes the column default for any value `< 1` — so the stored policy said `-10` while the engine ran `90`. The configured policy and the effective policy diverged with no error, and an operator reading the policy back saw a number the system never honored. (The clamp means it was never data-destructive — that safety net stays — but the API should not store a value it will silently override.)
+
+Both handlers now screen every retention-day field (`logRetentionDays`, `warm`/`cold`/`frozen`/`hot`/`archive`, plus `alert`/`aiInsight`/`offense`/`ioc`/`report`) for a positive integer and reject with `400 "<field> must be a positive integer (>= 1 day)."` — at the same gate as the existing ordering check, on both create and update.
+
+### Verified
+
+- Live: valid positive windows still create/update `200`; negative and zero rejected `400` on both `POST` and `PATCH`; a rejected `PATCH` leaves the stored value intact. The wider validation sweep (invalid alert status/severity, offense severity, IOC type, case priority, correlation-rule negatives) confirmed those endpoints already reject bad input — retention was the one gap.
+- Security-regression invariant **771** (gate **2630/0**): both handlers must call the positive-integer screen, and the engine-side `posDays` clamp must remain as the authoritative net. `tsc` clean; doc-verification 158/158.
+
+## [2.884.0] - 2026-08-09
+
+The index audit answered "no redundant indexes" while blind to two whole classes. 28 redundant indexes were hiding behind them.
+
+### Fixed
+
+- **The duplicate and prefix detectors compared raw parse-tree text** (`tools/pg-index-audit.mjs`).
+  Both compared `pg_index.indpred::text`, which is the raw nodeTree — and it embeds a `:location` field, the character offset of the predicate inside its own `CREATE` statement. Two **identical** predicates written in different statements therefore compared unequal, so every partial-index pair fell out of the join and the audit reported them as absent. `alerts` was carrying two the whole time: `idx_alerts_offense` inside `idx_alerts_offense_tenant`, and `idx_alerts_correlation_rule` inside `idx_alerts_rule_created`, both with the identical predicate that made them invisible. `pg_get_expr(indpred, indrelid)` deparses to canonical SQL, which compares equal.
+
+- **An absolute size floor made the audit answer differently on an empty database** (`tools/pg-index-audit.mjs`).
+  Prefix findings were gated at 1 MB, on the reasoning that a 16 kB index is noise. But size is a property of the **dataset**, not the schema: on a development or freshly-provisioned database every table is under the floor, so the audit printed `none` and put the real answer in a parenthetical — *"34 sub-1 MB prefix overlaps not flagged"* — on `alerts`, `ioc_entries`, `login_events`, `ueba_user_profiles`, `entity_profiles` and `agent_activity`, all of which are large in production. Prefix overlaps are now reported at any size.
+
+- **28 prefix-redundant indexes dropped** (`server/dbOptimize.ts`, `shared/schema.ts`).
+  Measured rather than assumed, on a 500k-row alerts-shaped table comparing `(tenant_id, status)` against `(tenant_id, status, severity, created_at DESC)`: the short index wins **8%** on the narrow count it optimises (7.53 ms vs 8.18 ms — real, not noise; it won 10 of 10 paired rounds) and costs **24.7%** of insert time (1471 ms vs 1108 ms per 120k rows). On `alerts`, written on every detection, that is not a close call. Live result: **503 → 475 indexes**, second pass a no-op, no invalid indexes.
+
+  A first pass measured the read side sequentially and reported 19%. The "wide top-50" query also appeared to improve, which the short index cannot affect — that tell exposed the number as cache warming, and it was redone interleaved. 8% is the honest figure.
+
+- **`DROP_HEAVY_INDEXES` dropped three indexes that `shared/schema.ts` re-declares** (`shared/schema.ts`).
+  `db:push` runs the Drizzle declarations on **every deploy**, so an index that is both declared and dropped-at-boot is rebuilt and destroyed forever. Three were in that state — `idx_security_logs_destination_ip`, `idx_security_logs_ingest_batch`, `idx_security_logs_tenant_category_ts` — all on `security_logs`, where the rebuild is an index on a 568 MB table. Their declarations are gone, as are the declarations for all 28 indexes dropped above.
+
+- **A hand-maintained `KNOWN_DROPPED` list that was already stale** (`tools/pg-index-audit.mjs`).
+  Eleven names typed by hand, three of them missing from the previous change — so a database that had not rebooted since that fix failed CI for a fix that had already shipped. The set is now read out of `DROP_HEAVY_INDEXES`; parsing zero names is itself a finding.
+
+- **A gate invariant anchored on an index that this change removes** (`tests/security-regression.test.ts`).
+  The `idx_alerts_offense_tenant` check sliced `shared/schema.ts` starting at `index("idx_alerts_tenant_status")`. With that index dropped, `indexOf` returned `-1` and the slice inspected the wrong region, failing an invariant whose subject was perfectly intact. Re-anchored on the table declaration.
+
+### Added
+
+- **Two detectors** (`tools/pg-index-audit.mjs`), bringing it to seven:
+  - **Drop/recreate churn** — an index dropped at boot *and* created by a declaration site. It found the three `security_logs` cases above **and three more that this very change was about to introduce**: `idx_ioc_entries_tenant`, `idx_ioc_entries_tenant_type` and `idx_ueba_profiles_tenant` are in `dbOptimize`'s *own* CREATE list, so it would have dropped them at the top of `optimizeDatabase()` and rebuilt them seconds later in the same function, every boot. `migrations/*.sql` is excluded on purpose: those are checksum-ledgered and apply once, so a drop legitimately cleans up after them — and editing one changes its checksum and re-runs it on every existing install.
+  - **Coverage survival** (`--explain-coverage`) — proves a whole batch of drops at once, not pairwise. A pairwise check is not sufficient: `ioc_entries` has a chain where `(tenant_id)` is covered by `(tenant_id, type)`, which is itself being dropped, and only the unique `(tenant_id, type, value)` survives to cover both.
+- Invariant **769** pins the deparsed comparison, the absence of a size floor, both new detectors, the derived known-dropped set, the fail-loud empty scans, and — for a sample across the write-hot tables — that each index is dropped **and** no longer declared.
+
+### Verified
+
+- `optimizeDatabase()` against a live database: 503 → 475 indexes in 413 ms, second pass 90 ms with no change, no invalid indexes, no leftover temporaries.
+- `verify:pg-indexes` clean across all seven detectors with `--ignore-known` **off**, so nothing is filtered.
+- Gate **2655/0**; `tsc` clean; smoke suite green.
+
+
+## [2.883.0] - 2026-08-08
+
+Fourteen parsers extracted a file hash and then put it where nothing could read it.
+
+### Fixed
+
+- **Hash-IOC matching could not fire for container scanners, vuln scanners or SentinelOne Deep Visibility** (`server/logParsers.ts`).
+
+  `extractLogHashes` (realtimePipeline) is the **only** path from a log to a hash-IOC candidate, and it reads exactly two places: `log.iocs`, and bare hex tokens in `log.message`. It does **not** read `rawLine`.
+
+  So a parser that keeps the digest only in `rawLine` contributes nothing — and neither does one that writes a **truncated** digest into the message, which is what `parseSentinelOneDeepVizJson` did: `sha256.slice(0, 16) + "..."`. Sixteen hex characters match none of the `{32}/{40}/{64}` alternatives, so the candidate list came back empty and a record carrying a known-bad SHA-256 produced **zero hits**.
+
+  That is precisely the failure `extractLogHashes` exists to fix. It was fixed at the **matcher** while these parsers still never presented the hash where the matcher looks.
+
+  A new `_hashIocs()` helper emits `sha256:`/`sha1:`/`md5:` entries into the persisted `iocs` column, wired into all fourteen flagged parsers (Trivy, Grype, Anchore ×2, Aqua ×2, Harbor, JFrog Xray, Mend, SonarQube, Chef InSpec, container-scan, Tetragon, Trellix DLP, Cisco IDS, SentinelOne Deep Visibility). The fidelity audit's **HASH category went 12 → 0** — every flagged parser now reaches the matcher. (Total dropped discriminators read 18 → 6 in isolation; after merging main's new Azure corpus the total is 9, all of them DETECTION/VERDICT/STATUS/COMMAND findings in the newly-added lines, none of them HASH.) Measured end-to-end on the real corpus: **39 lines now produce a hash IOC and all 39 are reachable by `extractLogHashes`**, up from 30.
+
+### The rule, and why it is not simpler
+
+Two things had to be true at once, and either extreme gets one of them wrong.
+
+- **A name allowlist alone is too narrow.** Trivy's `ImageID`, Grype's `imageID` and Tetragon's `id` carry real content digests.
+- **Hex shape alone is too broad.** The corpus is full of hex-shaped values that are *identifiers*: `aid`, `SensorId`, `DeviceId`, `machineId`, `container_id`, `sys_id`, `ja3`, `thumbprint`. Filing those as file hashes would be inert for matching (only exact cache hits fire) but `iocs` is a persisted column ExQL search and the attack-chain builder read, so junk in it is a real cost to analysts.
+
+  The distinguishing fact is in the **value**: `id: "9f2c1a4b…"` is an identifier; `id: "sha256:9f2c…"` is a digest. So a self-describing value is accepted on sight whatever the field is called, and bare hex only under an allowlisted name. A 60-hex value is refused under either rule — it cannot equal any real digest.
+
+- **Depth 8, not 4.** Kubernetes-shaped records nest deeply: Tetragon's digest sits at `.process_exec.process.pod.container.image.id`, depth 6, and a limit of 4 walked straight past the only hash in the record.
+
+### Added
+
+- `tests/parser-hash-ioc-reachability.test.ts` (17) — drives real corpus lines through the real parser and the real extractor, so it measures *reachability* rather than asserting a field exists. **9 fail on revert.**
+
+### On the test, corrected mid-flight
+
+The first version asserted only "some lines emit a hash" and "all emitted hashes are reachable". Both hold on the **unfixed** code — 30 lines already emitted hashes from CEF/LEEF parsers, 30/30 reachable — so the suite passed whether or not the fix existed. The fix is the *delta*, so it now pins the nine specific parsers that went from contributing nothing to contributing a reachable digest.
+
+### Also corrected
+
+Mid-investigation I read six audit findings as 60-character malformed fixtures. They were `sha256:<64 hex>` — valid digests whose display the audit had truncated. The fixtures were fine; my allowlist was rejecting them. Recorded because the wrong reading would have led to "fix" the corpus instead of the code.
+
+## [2.882.0] - 2026-08-09
+
+### Fixed — one generic gate shadowed every resource-specific Azure parser
+
+Every Azure Monitor diagnostic record carries a `/subscriptions/...`
+`resourceId`. `parseAzureLog`'s gate accepts exactly that, and it is dispatched
+roughly **2,000 lines ahead** of every resource-specific Azure parser.
+
+So AKS kube-audit, Azure Firewall and Storage/Blob records were all flattened to
+a bare operation name by the generic handler, while the parsers written to read
+their contents — each keyed on `category`, which is narrow and correct — were
+unreachable. This is one root cause behind several separately-confirmed defects.
+
+`parseAzureLog` now defers to the resource-specific parsers, falling through to
+its generic handling when none claims, so nothing that previously parsed stops
+parsing. Same shape as the 42 batch-stub deferrals.
+
+### Making them reachable exposed that two could not have worked anyway
+
+| Parser | Read | The vendor actually ships |
+| --- | --- | --- |
+| `parseAzureAKSAuditJson` | `properties.log` as an object | a **serialized JSON string** — so `verb`, `user.username` and `objectRef` were all undefined |
+| `parseAzureFirewallJson` | `properties.sourceIp` / `destinationIp` | **no structured address fields at all** — the 5-tuple is in the free-text `msg` |
+
+The AKS case means the entire Kubernetes audit event was sitting inside the
+record and none of it was read. The Firewall case means every firewall event had
+no source, no destination and no port — the three things the event exists to
+report.
+
+This is the second batch running in which widening a gate exposed a body that
+could not handle the shape it now admits. Stated as a rule: **a gate widened
+without reading the body it unlocks is not a fix.**
+
+### Fixed — a failing check that was wrong rather than right
+
+`parser-universe`'s dead-code sweep sliced each text parser's body up to the next
+`(line: string)` function. Every obj-taking parser sitting between two text
+parsers was therefore swept into the preceding one — so the `JSON.parse` added to
+`parseAzureAKSAuditJson` was attributed to `parseIboss`, reporting a live parser
+as dead code.
+
+Bodies are now bounded at the next function of **any** signature. The corrected
+slicing also found one more text parser it had been mis-attributing: 1,935 →
+1,936 guarded.
+
+### Fixed — stale README version surfaces
+
+`VERSION` and `package.json` had been bumped without the two README surfaces, so
+`main` was failing its own F-010 stale-banner guard. This release restores all
+four, which is what `tools/release-notes.mjs` exists to guarantee.
+
+### Coverage
+
+Realistic coverage rises to **1,207** of 3,840. Corpus 2,950 lines. Invariant 770.
+
+
+## [2.881.0] - 2026-08-09
+
+The gate-rule write API wrote two phantom columns — `PUT` could never change a rule's `source`/`category`, and the ReDoS write-guard validated the wrong fields. Found by API round-trip testing against a live server.
+
+### Fixed — `PUT /api/gate-rules/:id` silently dropped every `source`/`category` change
+
+The handler destructured `sourceFilter`/`categoryFilter` from the body and wrote them straight into `.set()` — but the columns are `source` and `category` (`shared/schema.ts`). Drizzle ignores keys that aren't columns, so those two body fields hit nothing:
+
+- A rule's source or category restriction **could not be changed through `PUT` at all** — you'd send `{"source": "web02"}`, get `200` with the rule unchanged, and never know the edit was dropped. A gate rule ("drop this noise, but only from this source") was effectively frozen on those fields after creation.
+- `PUT` also did **no validation** — no zod, no enum check on `type`, no ReDoS guard — where `POST` did.
+
+`PUT` now validates with `insertGateRuleSchema.partial()` (writing only real columns), applies the same ReDoS guard as `POST`, updates only the fields supplied, and refuses to let a caller reassign `tenantId`/`createdBy`.
+
+### Fixed — the gate-rule ReDoS write-guard checked field names that don't exist
+
+`POST /api/gate-rules` validated `["pattern", "sourceFilter", "categoryFilter"]`, but the columns are `pattern`/`source`/`category`, and **all three are compiled to regexes on the ingest hot path** (`server/logGate.ts` `safeGateRegex` → `.test()` on every event). So an unsafe (catastrophic-backtracking) regex in `source` or `category` passed write-time validation. The runtime guard (`safeGateRegex`) then returned `undefined` for the bad pattern and **silently voided that filter** — turning a source-scoped drop rule into an unscoped one that discarded more traffic than intended. The guard now checks the real columns, so an unsafe `source`/`category` regex is rejected with `400` at write time on both `POST` and `PUT`.
+
+### Verified
+
+- Live round-trip against a running server (7/7): create persists `source`/`category`; `PUT` changes them and preserves omitted fields; ReDoS in `source` (POST) and `category` (PUT) each rejected `400`; a rejected `PUT` leaves the stored value intact.
+- Security-regression invariants added (gate **2627/0**): the ReDoS guard must name `pattern`/`source`/`category`, and no gate-rule handler may reference the phantom `sourceFilter`. Both fail by name when the fix is reverted.
+- API doc-verification harness 158/158; `tsc` clean; `docs/API.md` corrected (the `PUT` description had documented the dropped-field behavior as an intended "full replace").
+
+## [2.880.0] - 2026-08-09
+
+Parser sweep round two: ten more zero-coverage identities got realistic vendor records — kubernetes, klog, kafka, consul (hclog), nagios, macos-asl, gitleaks, grafana-loki, microsoft-dhcp, github-advanced-security-json — and three of them turned out to be unreachable for the only shapes their vendors emit.
+
+### Fixed
+
+- **Every subsystem-qualified HashiCorp hclog line fell to the kv-generic fallback** (dispatch gate for `parseConsul`).
+  The structural gate demanded an UNdotted subsystem token (`\w[\w-]*:`), but real hclog subsystems are dotted — `agent.server.raft:`, `core.cluster-listener:` — so a Consul raft election warning parsed as generic key=value with no source attribution. The token now admits dots.
+- **Grafana Loki's parser declined its own documented format** (`parseGrafanaLoki`).
+  A LogQL line STARTS with `{` — the label set (`{job="…"}`) is brace-delimited but is not JSON — and the blanket `_isJsonDoc` guard (added across 1,936 text parsers precisely to stop JSON theft) made this parser reject every label-set line. The guard is refined, not removed: a JSON document quotes its first key (`{"`), a label set never does (`{job=`), so only the quoted-first-key shape is declined. The entry's own timestamp (the token after the label set) is now honored too.
+- **Windows DHCP server logs could not reach their parser at all** (`parseMicrosoftDHCP` + its dispatch gate).
+  `DhcpSrvLog-*.log` rows are bare CSV — `10,08/08/26,14:22:31,Assign,10.44.2.117,host,MAC,…` — with no "DHCP" text anywhere on the line, and the gate demanded a DHCP marker; prefixing a marker in turn breaks the numeric-id check on column 0. No line can satisfy both, so every real row went to `raw`. The bare shape is now accepted structurally (numeric id, `MM/DD/YY(YY)` date column, `HH:MM:SS` time column) at both the parser and the literal-prefiltered dispatch gate, and the row's own date/time columns become the timestamp.
+
+### Added
+
+- **15 realistic vendor records** (`tests/fixtures/parser-corpus/coverage_realistic_5.json`): the ten identities above plus pins for already-covered neighbours (NX-OS `%ETHPORT`/`%VSHD` through the generic Cisco parser, MongoDB Atlas auth-failure audit, GCP SCC finding, Teams `MemberAdded` through the Office 365 parser).
+- Coverage ratchets raised: any-line 2513 → **2523**/3840, realistic 1195 → **1205**/3840; corpus 2948 lines.
+
+### Verified
+
+- parser-universe 212/0 — including both directions of the JSON-guard structural invariant on the refined Loki gate; parser-corpus routing/fields green; ReDoS gate green; parser-completeness, parser-affinity green; security gate green; `tsc` clean.
+
+
 ## [2.879.0] - 2026-08-09
 
 Parser coverage sweep, next round: nine identities that had NO corpus line — crowdstrike, cisco-ftd, cisco-amp, fail2ban, falco, k8s-event, netflow, datadog, nessus — got realistic vendor records, and writing them surfaced five parser defects of the same classes previous rounds found. Each was reproduced against the live dispatch chain before any change.

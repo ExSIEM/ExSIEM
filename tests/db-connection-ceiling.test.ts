@@ -26,6 +26,7 @@
  */
 
 import { spawnSync } from "child_process";
+import { randomBytes } from "crypto";
 import { writeFileSync, unlinkSync } from "fs";
 import { join } from "path";
 
@@ -91,7 +92,7 @@ async function main(): Promise<void> {
     return;
   }
   if (!process.env.SESSION_SECRET) {
-    process.env.SESSION_SECRET = require("crypto").randomBytes(48).toString("hex");
+    process.env.SESSION_SECRET = randomBytes(48).toString("hex");
   }
 
   // Ask the server directly — this is the number the app must respect, and

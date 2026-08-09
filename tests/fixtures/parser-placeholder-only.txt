@@ -2,7 +2,7 @@
 # corpus line — every value a placeholder. These are REACHABLE but NOT
 # VERIFIED: nothing here shows the parser reads the vendor's real fields,
 # and a guard-derived line PINS the gate's behaviour even when it is wrong.
-# 1318 of 3840 as of the last run.
+# 1316 of 3840 as of the last run.
 # Replacing one with a realistic vendor record is the unit of work.
 actimize-syslog
 acunetix
@@ -470,7 +470,6 @@ parseComforteSyslog
 parseCommvaultExtJson
 parseConfluenceSyslog
 parseConsulAuditSyslog
-parseConsulConnectSyslogB159
 parseContainerdSyslog
 parseContrastSecSyslog
 parseCoralogixSyslog
@@ -941,7 +940,6 @@ parsePromptSecuritySyslog
 parseProofpointB233Syslog
 parseProofpointEmailExtSyslog
 parseProofpointSaSyslog
-parseProofpointTapExtSyslog
 parseProsperOpsSyslog
 parseProtectAISyslog
 parseProtectAiSyslog

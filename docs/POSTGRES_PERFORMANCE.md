@@ -62,7 +62,7 @@ user/rule deletions that are rare and already bounded by retention; and
 `soar_playbooks.{created_by, last_modified_by}` — a 1 MB table where the scan is
 cheaper than the index.
 
-### Five detectors
+### Seven detectors
 
 1. **Exact duplicates** — same table, same key columns, same **access method**,
    same predicate/expressions. Sort *direction* is deliberately ignored, because
@@ -84,6 +84,14 @@ cheaper than the index.
    including `migrations/0001_performance.sql`; declarations the conservative
    parser cannot read (expressions, operator classes) are counted and reported
    rather than guessed at.
+6. **Drop/recreate churn** — an index that `dbOptimize` drops at boot *and* a
+   declaration site re-creates. `db:push` runs the Drizzle declarations on every
+   deploy, so such an index is rebuilt and destroyed forever.
+7. **Coverage survival** (`--explain-coverage`) — for the whole batch of dropped
+   indexes at once, does every one still have a surviving index that leads with
+   the same columns? A pairwise check cannot answer this: in a chain
+   `(a) ⊂ (a,b) ⊂ (a,b,c)`, dropping the middle one leaves `(a)` looking covered
+   by an index that is itself going away.
 
 > **The access method is part of both keys on purpose.** `ioc_entries` carries a
 > **btree** and a **GIN/trgm** index on the same `value` column. A column-only
@@ -323,7 +331,95 @@ many declarations it skipped (**14 of 110**) so that gap stays visible.
 > pins the cast. This is exactly the failure mode the whole document is about — a
 > repair that reports success while doing nothing — reproduced inside the repair.
 
-### A correction: `CREATE EXTENSION pg_stat_statements` does not work here
+### The audit reported "none" while blind to two whole classes
+
+A verification tool that answers "clean" is only worth what its coverage is worth.
+Two blind spots in this one hid **28 redundant indexes**.
+
+### 1. Comparing raw nodeTree text
+
+Both the duplicate and prefix detectors compared `pg_index.indpred::text`. That is
+the *raw parse tree*, and it embeds a `:location` field — the character offset of
+the predicate inside its own `CREATE` statement:
+
+```
+idx_alerts_offense         … :varattnosyn 31 :location 91}  … :location 102}
+idx_alerts_offense_tenant  … :varattnosyn 31 :location 98}  … :location 120}
+```
+
+Both predicates are `(offense_id IS NOT NULL)`. They are written in different
+statements, so their offsets differ, so the text differs, so **every partial-index
+pair fell out of the join**. `alerts` was carrying two — `idx_alerts_offense` ⊂
+`idx_alerts_offense_tenant` and `idx_alerts_correlation_rule` ⊂
+`idx_alerts_rule_created` — while the audit reported no redundant indexes.
+
+`pg_get_expr(indpred, indrelid)` deparses to canonical SQL, which compares equal.
+
+### 2. An absolute size floor
+
+Prefix findings were gated at 1 MB, on the reasoning that a 16 kB index is noise.
+But **size is a property of the dataset, not the schema**. On an empty or
+development database every table is under the floor, so the audit printed `none`
+and tucked the real answer into a parenthetical: *"34 sub-1 MB prefix overlaps not
+flagged"*. Those overlaps were on `alerts`, `ioc_entries`, `login_events`,
+`ueba_user_profiles`, `entity_profiles`, `agent_activity` — tables that are large
+in production. A schema-level check has to answer the same way at any row count.
+
+### What it was hiding, and the trade that settled it
+
+Keeping a prefix-redundant index is not free either way, so it was measured rather
+than argued. A 500k-row alerts-shaped table, `(tenant_id, status)` against
+`(tenant_id, status, severity, created_at DESC)`:
+
+| | With the short index | Long index only |
+| --- | --- | --- |
+| `count(*) WHERE tenant=? AND status=?` | 7.53 ms | 8.18 ms |
+| insert 120k rows (interleaved) | 1471 ms | **1108 ms** |
+
+The short index wins **8%** (0.66 ms) on the narrow count — real, not noise: it won
+10 of 10 paired rounds. It costs **24.7%** of insert time. On `alerts`, written on
+every detection, that is not a close call.
+
+> A first pass measured the read side *sequentially* and reported 19%. The
+> "wide top-50" query also appeared to improve, which the short index cannot
+> affect — that tell exposed the number as cache warming, and the measurement was
+> redone interleaved. 8% is the honest figure.
+
+**28 indexes dropped**, 503 → 475. Before dropping anything, `--explain-coverage`
+proved the batch as a whole: for each name, an index *not in the drop set* still
+leads with the same columns and carries the same predicate. A pairwise check would
+not have been enough — `ioc_entries` has a chain where `(tenant_id)` is covered by
+`(tenant_id, type)`, which is itself being dropped; only the unique
+`(tenant_id, type, value)` survives to cover both.
+
+### 3. Dropping what a declaration site rebuilds
+
+`DROP_HEAVY_INDEXES` is only safe when nothing declares the index. Nothing checked
+that. `db:push` runs the Drizzle declarations on **every deploy**, so an index that
+is both declared and dropped-at-boot is rebuilt and destroyed forever — three were
+in that state, all on `security_logs`, where the rebuild is an index on a 568 MB
+table.
+
+The new detector found those three, **and three more that the change adding it was
+about to introduce**: `idx_ioc_entries_tenant`, `idx_ioc_entries_tenant_type` and
+`idx_ueba_profiles_tenant` are in `dbOptimize`'s *own* CREATE list, so it would
+have dropped them at the top of `optimizeDatabase()` and rebuilt them seconds later
+in the same function, on every boot.
+
+`migrations/*.sql` is deliberately **excluded** from this detector. Those files are
+checksum-ledgered and apply once, so a boot-time drop legitimately cleans up after
+them — and editing one changes its checksum, which makes it re-run on every
+existing install.
+
+### 4. A hand-maintained list that was already stale
+
+`KNOWN_DROPPED` — the set the audit forgives on a database that has not rebooted
+since a fix — was eleven names typed by hand, and three from the previous change
+were missing, so a not-yet-rebooted database failed CI for a fix that had already
+shipped. It is now read out of `DROP_HEAVY_INDEXES`, and parsing zero names is
+itself a finding.
+
+## A correction: `CREATE EXTENSION pg_stat_statements` does not work here
 
 An earlier revision of this document and a comment in `dbOptimize.ts` recorded that
 `CREATE EXTENSION IF NOT EXISTS pg_stat_statements` *succeeds* even without the

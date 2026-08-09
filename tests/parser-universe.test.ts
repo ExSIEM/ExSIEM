@@ -1783,14 +1783,20 @@ const covered = new Set<string>();
   // Every parser that takes a raw line and does not itself parse JSON must
   // decline a JSON document. Verified structurally: the guard is present in each.
   const lpSrc = src;
-  const fnRe = /^function (parse\w+)\(line: string\): NormalizedLog \| null \{$/gm;
-  const bodies: [string, string][] = [];
-  const idx: [number, string][] = [];
+  // Bound each body at the next function of ANY signature, not the next
+  // `(line: string)` one. Slicing only between text parsers swept up every
+  // obj-taking parser that happened to sit between two of them, so a
+  // `JSON.parse` added to an unrelated (obj: any) parser was attributed to
+  // whichever text parser preceded it — reporting a live parser as dead code.
+  const anyFnRe = /^function (parse\w+)\((line|obj): [\w ]+\): NormalizedLog \| null \{$/gm;
+  const all: [number, string, string][] = [];
   let fm: RegExpExecArray | null;
-  while ((fm = fnRe.exec(lpSrc)) !== null) idx.push([fm.index, fm[1]]);
-  for (let i = 0; i < idx.length; i++) {
-    const end = i + 1 < idx.length ? idx[i + 1][0] : lpSrc.length;
-    bodies.push([idx[i][1], lpSrc.slice(idx[i][0], end)]);
+  while ((fm = anyFnRe.exec(lpSrc)) !== null) all.push([fm.index, fm[1], fm[2]]);
+  const bodies: [string, string][] = [];
+  for (let i = 0; i < all.length; i++) {
+    if (all[i][2] !== "line") continue;                  // text parsers only
+    const end = i + 1 < all.length ? all[i + 1][0] : lpSrc.length;
+    bodies.push([all[i][1], lpSrc.slice(all[i][0], end)]);
   }
   let textParsers = 0, guarded = 0;
   for (const [name, body] of bodies) {
@@ -2219,7 +2225,7 @@ const covered = new Set<string>();
 
   // The measured floor. Raising it requires adding corpus lines; lowering it
   // requires deleting this line in review — never silent.
-  const FLOOR = 2513;
+  const FLOOR = 2526;
   ok(exercised.length >= FLOOR,
     `coverage may only grow: ${exercised.length} exercised ≥ floor ${FLOOR} (raise the floor when you add corpus lines)`);
   if (exercised.length >= FLOOR) console.log(`  ✓ ratchet holds (floor ${FLOOR})`);
@@ -2858,7 +2864,7 @@ const covered = new Set<string>();
   console.log(`  exercised ONLY by a guard-derived line      : ${onlyPlaceholder.length}`);
 
   // Realistic coverage may only grow.
-  const REAL_FLOOR = 1195;
+  const REAL_FLOOR = 1205;
   ok(realistic.size >= REAL_FLOOR,
     `3o: realistic coverage may only grow: ${realistic.size} >= floor ${REAL_FLOOR} (raise the floor when you add realistic records)`);
   if (realistic.size > REAL_FLOOR + 10) {

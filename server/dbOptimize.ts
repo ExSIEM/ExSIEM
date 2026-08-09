@@ -47,7 +47,7 @@ const CRITICAL_INDEXES = [
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_tenant_user_ts ON security_logs (tenant_id, \"user\", timestamp DESC) WHERE \"user\" IS NOT NULL`,
 
   // IOC entries
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ioc_entries_tenant ON ioc_entries (tenant_id)`,
+  // No bare (tenant_id) index: ioc_entries_tenant_type_value_unique leads with it.
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ioc_entries_value ON ioc_entries (value)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ioc_entries_type ON ioc_entries (type)`,
 
@@ -74,7 +74,7 @@ const CRITICAL_INDEXES = [
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_soar_executions_tenant ON soar_playbook_executions (tenant_id, created_at DESC)`,
 
   // UEBA
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_profiles_tenant ON ueba_user_profiles (tenant_id)`,
+  // No bare (tenant_id) index: four (tenant_id, …) composites below lead with it.
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_profiles_risk ON ueba_user_profiles (risk_score DESC)`,
   // Composite (tenant_id, risk_score DESC) — covers WHERE tenant_id=? ORDER BY risk_score DESC
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_profiles_tenant_risk ON ueba_user_profiles (tenant_id, risk_score DESC)`,
@@ -190,7 +190,7 @@ const CRITICAL_INDEXES = [
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_users_tenant ON users (tenant_id)`,
 
   // ioc_entries — queried by tenant + type for enrichment pipelines
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ioc_entries_tenant_type ON ioc_entries (tenant_id, type)`,
+  // No (tenant_id, type) index: ioc_entries_tenant_type_value_unique is (tenant_id, type, value).
 
   // login_events — queried by user_id for UEBA behavioral analysis
   // Same as idx_soar_executions_tenant: the migration's name, because the short
@@ -409,6 +409,48 @@ const DROP_HEAVY_INDEXES = [
   `DROP INDEX CONCURRENTLY IF EXISTS idx_soar_exec_tenant`,
   `DROP INDEX CONCURRENTLY IF EXISTS idx_soar_exec_playbook`,
   `DROP INDEX CONCURRENTLY IF EXISTS idx_login_events_user`,
+
+  // ── Prefix-redundant indexes ────────────────────────────────────────────────
+  // Each of these is a strict PREFIX of another index on the same table with the
+  // same access method and predicate, so the longer one serves every lookup the
+  // short one does. Measured on a 500k-row alerts-shaped table: keeping the short
+  // index buys 8% on the narrow count it optimises (0.66 ms, 10/10 paired rounds)
+  // and costs 24.7% of insert time. Their shared/schema.ts declarations are gone
+  // too — leaving them there re-created each index on every db:push, so the drop
+  // and the declaration would fight forever.
+  //
+  // Coverage was proven before dropping: for every name below, an index that is
+  // NOT in this list still leads with the same columns and carries the same
+  // predicate (tools/pg-index-audit.mjs, --explain-coverage).
+
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_agent_activity_agent`,   // ⊂ idx_agent_activity_agent_ts
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_agent_detection_rules_tenant`,   // ⊂ idx_agent_detection_rules_tenant_target
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_agent_groups_tenant`,   // ⊂ agent_groups_tenant_name_unique
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_agents_tenant`,   // ⊂ agents_tenant_name_unique
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_ai_model_user_access_user`,   // ⊂ idx_ai_model_user_access_uniq
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_ai_task_user_access_user`,   // ⊂ idx_ai_task_user_access_uniq
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_alerts_correlation_rule`,   // ⊂ idx_alerts_rule_created
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_alerts_offense`,   // ⊂ idx_alerts_offense_tenant
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_alerts_tenant_status`,   // ⊂ idx_alerts_tenant_status_sev
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_community_shares_tenant`,   // ⊂ idx_community_shares_received
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_custom_parsers_tenant`,   // ⊂ idx_custom_parsers_tenant_enabled
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_detection_content_tenant`,   // ⊂ idx_detection_content_tenant_url
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_entity_profiles_tenant`,   // ⊂ idx_entity_profiles_tenant_type_value
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_exql_learned_tenant`,   // ⊂ idx_exql_learned_uniq
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_hunt_results_hunt`,   // ⊂ idx_hunt_results_ran_at
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_ioc_entries_tenant`,   // ⊂ ioc_entries_tenant_type_value_unique
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_ioc_entries_tenant_type`,   // ⊂ ioc_entries_tenant_type_value_unique
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_log_pipeline_rules_tenant`,   // ⊂ idx_log_pipeline_rules_tenant_priority
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_login_events_tenant`,   // ⊂ idx_login_events_tenant_created
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_offense_artifacts_tenant`,   // ⊂ idx_offense_artifacts_tenant_value
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_saved_hunts_tenant`,   // ⊂ idx_saved_hunts_active
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_saved_searches_tenant`,   // ⊂ idx_saved_searches_tenant_enabled
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_storage_buckets_tenant`,   // ⊂ idx_storage_buckets_role
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_threat_rules_tenant`,   // ⊂ idx_threat_rules_tenant_kind
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_ueba_profiles_risk_level`,   // ⊂ idx_ueba_profiles_tenant_level_risk
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_ueba_profiles_tenant`,   // ⊂ idx_ueba_profiles_tenant_risk
+  `DROP INDEX CONCURRENTLY IF EXISTS reference_set_entries_set_idx`,   // ⊂ reference_set_entries_set_value_uidx
+  `DROP INDEX CONCURRENTLY IF EXISTS sso_configs_tenant_idx`,   // ⊂ sso_configs_tenant_protocol_uniq
 ];
 
 /**

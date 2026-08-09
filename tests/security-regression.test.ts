@@ -491,6 +491,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const rt = stripLineComments(read("server/routes.ts"));
   ok(/not a safe regex \(ReDoS risk/.test(rt),
     "routes.ts: POST /api/gate-rules must reject unsafe regex fields at write time");
+  // The ReDoS write-guard must check the REAL columns compiled onto the hot path
+  // (pattern/source/category via safeGateRegex in logGate.ts), not the phantom
+  // sourceFilter/categoryFilter names the handlers once used — those keys hit no
+  // column, so an unsafe source/category regex slipped past validation and the
+  // runtime guard then voided the filter, widening what a drop rule matched.
+  ok(/\["pattern",\s*"source",\s*"category"\]/.test(rt),
+    "routes.ts: gate-rule ReDoS guard must check pattern/source/category (the real columns), not *Filter aliases");
+  // `sourceFilter` was unique to the buggy gate-rule handlers (the SSE
+  // /api/logs/live endpoint legitimately uses a local `categoryFilter`, so that
+  // token alone is not a reliable marker). Its absence proves the PUT no longer
+  // writes phantom columns.
+  ok(!/sourceFilter/.test(rt),
+    "routes.ts: gate-rule handlers must not reference the non-column sourceFilter (PUT silently dropped source/category writes)");
 }
 
 // ── 30. Agent predetect/logpipe must reject catastrophic-backtracking regex ───
@@ -3506,7 +3519,11 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // shared/schema.ts), with _journal.json registering only 0000.
   {
     const sch = read("shared/schema.ts");
-    const alertsIdx = sch.slice(sch.indexOf('index("idx_alerts_tenant_status")'), sch.indexOf("export const alertNotes"));
+    // Anchored on the table declaration, not on a particular index. The previous
+    // anchor was index("idx_alerts_tenant_status"), which has since been dropped as
+    // prefix-redundant — indexOf returned -1 and the slice silently inspected the
+    // wrong region, failing an invariant whose subject was perfectly intact.
+    const alertsIdx = sch.slice(sch.indexOf('export const alerts = pgTable("alerts"'), sch.indexOf("export const alertNotes"));
     ok(/index\("idx_alerts_offense_tenant"\)[\s\S]{0,120}\.on\(table\.offenseId, table\.tenantId\)/.test(alertsIdx),
       "shared/schema.ts: alerts must declare idx_alerts_offense_tenant — an unindexed offense_id FK seq-scans alerts for every offense-scoped lookup");
     const dbopt = read("server/dbOptimize.ts");
@@ -11384,6 +11401,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(oob.includes("[a-z0-9.-]{1,80}:(?!443"),
     "proxy tunnelling alerts on a non-standard port or a raw IP, not on CONNECT itself");
 
+  // ── Benign-corpus template ids must be unique ─────────────────────────────
+  // A batch of sixteen routine templates was added and one reused an existing
+  // id, "printer-job". Nothing failed: the per-template report keys on id, so
+  // one silently masked the other, and the older parameterised version was the
+  // one the report NAMED while the new hardcoded-user version was the one that
+  // filled a threshold window. The bench blamed the rule. The rule was fine.
+  const corpus = read("tests/fixtures/benign-corpus.ts");
+  const ids = [...corpus.matchAll(/\bid:\s*"([^"]+)"/g)].map((m) => m[1]);
+  const dupes = ids.filter((v, i) => ids.indexOf(v) !== i);
+  ok(dupes.length === 0,
+    `benign corpus has duplicate template id(s): ${[...new Set(dupes)].join(", ")} — ` +
+    `the per-template report keys on id, so a duplicate hides one template's result behind another`);
+  ok(ids.length > 100, `expected the benign corpus to be intact, found only ${ids.length} templates`);
+
   // ── The suite must KNOW which rules have been tested ──────────────────────
   // Every other rule gate answers a question about the library as a whole. None
   // of them could say whether a NAMED rule had ever been shown a log line, and
@@ -14463,6 +14494,125 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/c\?\.operator === "endsWith" \|\|/.test(psiem),
     "…and endsWith joins the empty-value rejection: it was the one string operator missing, so an empty endsWith stored an inert rule");
 
+}
+
+
+
+// ── 769. One generic gate shadowed every resource-specific Azure parser ────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // EVERY Azure Monitor diagnostic record carries a `/subscriptions/...`
+  // resourceId, so parseAzureLog's own gate matches all of them — and it is
+  // dispatched ~2,000 lines ahead of every resource-specific Azure parser. AKS
+  // kube-audit, Azure Firewall and Storage/Blob records were all flattened to a
+  // bare operation name, and the parsers written to read their contents were
+  // unreachable. Each of those keys on `category`, which is narrow and correct.
+  ok(/EVERY Azure Monitor diagnostic record carries a `\/subscriptions\/\.\.\.`/.test(raw)
+     && /const specific = parseAzureAKSAuditJson\(obj\)/.test(lp),
+    "azure: the generic parser defers to the resource-specific ones");
+
+  // Two defects the deferral exposed, both of which made the specific parsers
+  // useless even once reachable.
+  ok(/`properties\.log` as a SERIALIZED JSON\s*\n?\s*\/\/ STRING/.test(raw)
+     && /try \{ return JSON\.parse\(rawLog\); \} catch \{ return obj; \}/.test(lp),
+    "aks-audit: properties.log is parsed as the JSON STRING Azure actually ships");
+  ok(/the whole 5-tuple is inside the free-text `msg`/.test(raw)
+     && /from\\s\+\(\\d\{1,3\}/.test(lp),
+    "azure-firewall: the source, destination and port are read out of the msg text");
+
+  // The instrument that flagged this change was itself wrong.
+  const pu = read("tests/parser-universe.test.ts");
+  ok(/Bound each body at the next function of ANY signature/.test(pu),
+    "parser-universe: the dead-code check no longer attributes an obj-parser's JSON.parse to a text parser");
+}
+
+// ── 770. The index audit reported "none" while blind to partial indexes ───────
+{
+  const audit = read("tools/pg-index-audit.mjs");
+  const opt = read("server/dbOptimize.ts");
+  const sch = read("shared/schema.ts");
+
+  // pg_index.indpred::text is the raw nodeTree, and it embeds a :location field —
+  // the character offset of the predicate inside its own CREATE statement. Two
+  // semantically identical predicates written in different statements therefore
+  // compare UNEQUAL, so every partial-index duplicate and prefix silently dropped
+  // out of the report. `alerts` was carrying two such pairs while the audit said
+  // "no redundant indexes". pg_get_expr deparses to canonical SQL.
+  // Matched on the code form, not the bare token: the file explains the trap in a
+  // comment that necessarily names indpred::text.
+  ok(!/COALESCE\(i\.indpred::text/.test(audit) && !/COALESCE\(i\.indexprs::text/.test(audit),
+    "pg-index-audit must not compare raw nodeTree text — :location makes identical predicates differ");
+  ok((audit.match(/pg_get_expr\(i\.indpred, i\.indrelid\)/g) ?? []).length >= 2,
+    "…both the duplicate and prefix detectors deparse the predicate instead");
+
+  // Size is a property of the dataset, not the schema. A 1 MB floor made the audit
+  // print "none" on an empty or development database while 34 real redundancies
+  // sat behind a parenthetical — on alerts, ioc_entries, login_events and other
+  // tables that are large in production.
+  ok(!/sub-1 MB prefix overlaps not flagged/.test(audit),
+    "pg-index-audit flags prefix overlaps at any size — a size floor is a false all-clear on a small database");
+
+  // Dropped at boot AND declared in schema.ts = rebuilt by every db:push and
+  // destroyed by the next boot. This detector caught three cases in the very
+  // change that added it, where dbOptimize dropped an index its own CREATE list
+  // rebuilt seconds later.
+  ok(/drop\/recreate churn/.test(audit) && /DECLARED_IN_SCHEMA/.test(audit) && /CREATED_BY_OPT/.test(audit),
+    "pg-index-audit detects an index that is dropped at boot and re-created by a declaration site");
+  ok(/checksum-ledgered and apply/.test(audit),
+    "…and excludes migrations/*.sql on purpose, recording why (applied once; editing one re-runs it everywhere)");
+  ok(/explain-coverage/.test(audit) && /EVERY covering index is also being dropped/.test(audit),
+    "pg-index-audit can prove that a batch of drops leaves every access path covered");
+
+  // The known-dropped set is READ from DROP_HEAVY_INDEXES. As a hand-maintained
+  // list it was already stale — three names from the previous change were missing,
+  // so a not-yet-rebooted database failed CI for a fix that had shipped.
+  ok(/const DROP_HEAVY = \(\(\) => \{/.test(audit) && /const KNOWN_DROPPED = new Set\(DROP_HEAVY\)/.test(audit),
+    "pg-index-audit derives its known-dropped set from dbOptimize's DROP list rather than restating it");
+  ok(/parsed zero DROP statements/.test(audit),
+    "…and fails loudly if that scan matches nothing instead of reporting a false all-clear");
+
+  // The drops themselves, and the declarations that must NOT come back. A sample
+  // across the write-hot tables; the audit covers the rest mechanically.
+  for (const name of [
+    "idx_alerts_tenant_status", "idx_alerts_offense", "idx_alerts_correlation_rule",
+    "idx_ioc_entries_tenant", "idx_ioc_entries_tenant_type", "idx_ueba_profiles_tenant",
+    "idx_login_events_tenant", "idx_entity_profiles_tenant", "idx_agent_activity_agent",
+  ]) {
+    ok(new RegExp(`DROP INDEX CONCURRENTLY IF EXISTS ${name}\\b`).test(opt),
+      `dbOptimize drops ${name} — a strict prefix of a longer index on the same table`);
+    ok(!new RegExp(`[iI]ndex\\("${name}"\\)`).test(sch),
+      `…and shared/schema.ts does not declare ${name}, or db:push would rebuild it every deploy`);
+  }
+  // Three security_logs indexes were dropped at boot yet still declared, so every
+  // deploy rebuilt them on a 568 MB table for the next boot to destroy.
+  for (const name of ["idx_security_logs_destination_ip", "idx_security_logs_ingest_batch",
+                      "idx_security_logs_tenant_category_ts"]) {
+    ok(!new RegExp(`[iI]ndex\\("${name}"\\)`).test(sch),
+      `shared/schema.ts no longer declares ${name} (dropped at boot; declaring it made every db:push rebuild it)`);
+  }
+}
+
+// ── 771. Retention-policy writes must reject non-positive day windows ──────────
+{
+  const rt = stripLineComments(read("server/routes.ts"));
+  const re = stripComments(read("server/retentionEngine.ts"));
+  // A negative/zero *RetentionDays is silently rewritten by the engine's posDays()
+  // clamp to the column default, so a stored `logRetentionDays:-10` runs as 90 —
+  // the configured policy and the effective policy diverge with no error. The
+  // write API (POST + PATCH /api/retention-policies) must reject it at validation
+  // time so the two never disagree.
+  ok(/RETENTION_DAY_FIELDS\s*=\s*\[/.test(rt) && /firstBadRetentionDay/.test(rt),
+    "routes.ts: retention handlers must screen every *RetentionDays field for a positive integer");
+  const guardCount = (rt.match(/firstBadRetentionDay\(vd\)/g) || []).length;
+  ok(guardCount >= 2,
+    `routes.ts: both POST and PATCH /api/retention-policies must call firstBadRetentionDay (found ${guardCount}, need >=2)`);
+  ok(/must be a positive integer \(>= 1 day\)/.test(rt),
+    "routes.ts: retention day guard must 400 with a positive-integer message");
+  // The engine-side clamp stays as the authoritative non-destructive net — the
+  // API guard is defense-in-depth, not a replacement, so both must exist.
+  ok(/n >= 1 \? n : def/.test(re),
+    "retentionEngine.ts: posDays runtime clamp (>= 1 else default) must remain as the authoritative safety net");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

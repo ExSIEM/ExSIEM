@@ -1,5 +1,5 @@
 # Parser identities with NO corpus line exercising them.
-# 1340 of 3840 as of the last run of tests/parser-universe.test.ts.
+# 1328 of 3840 as of the last run of tests/parser-universe.test.ts.
 # Each entry is a parserUsed value from server/logParsers.ts. Adding a
 # realistic line to tests/fixtures/parser-corpus/ that the parser claims
 # removes it from this list and raises the ratchet.
@@ -16,7 +16,6 @@ cisco-talos
 cisco-threat-grid-json
 cisco-wlc-json
 clickhouse-json
-consul
 cortex-xdr-json
 cortex-xsoar-syslog
 crowdstrike-identity-json
@@ -39,13 +38,10 @@ fastly-ngwaf-syslog
 freshservice-json
 gcp-audit
 gcp-scc-finding
-github-advanced-security-json
-gitleaks
 google-chronicle
 google-cloud-ids-json
 google-drive
 gosec-json
-grafana-loki
 hadoop
 harfanglab-json
 humio
@@ -55,24 +51,17 @@ in-toto-syslog
 ivanti-vpn
 json
 k8s-pod
-kafka
-klog
 kube-bench-json
-kubernetes
 kyverno-json
 logstash-syslog
 lookout
-macos-asl
 mcafee-dam-syslog
 messagetrace-csv
-microsoft-dhcp
 mongodb-atlas-json
 ms-defender-endpoint
 ms-teams
-nagios
 nats-server-syslog
 nessus-scan-json
-nginx-ingress
 nozomi
 observeit-syslog
 onelogin-json
@@ -186,7 +175,6 @@ parseAwsXRayJson
 parseAxoniusB213Json
 parseAzureADB201Json
 parseAzureADPIMSyslog
-parseAzureAKSAuditJson
 parseAzureActivityLogsJson
 parseAzureApimJson
 parseAzureAppGatewayWAFJson
@@ -205,7 +193,6 @@ parseAzureDiskEncryptionJson
 parseAzureEntraB234Json
 parseAzureExpressRouteLogsJson
 parseAzureFirewallB295Json
-parseAzureFirewallJson
 parseAzureInfoProtCloudJson
 parseAzureIotEdgeJson
 parseAzureIotEdgeSyslog
@@ -1307,7 +1294,6 @@ syslog3164
 syslog3164_auth
 syslog5424
 syslog5424_auth
-tenable-cloud
 terraform-cloud
 thycotic
 tines

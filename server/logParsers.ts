@@ -678,6 +678,85 @@ function _withPriorityFields(lead: string, obj: any): string {
   return bits.length ? `${lead} ${bits.join(" ")}`.slice(0, 900) : lead;
 }
 
+/**
+ * File hashes from a parsed JSON record, as `sha256:<hex>` / `sha1:` / `md5:`
+ * entries for the persisted `iocs` text[].
+ *
+ * WHY THIS EXISTS. `extractLogHashes` (realtimePipeline) is the only thing that
+ * turns a log into a hash-IOC candidate, and it reads exactly two places:
+ * `log.iocs`, and bare hex tokens in `log.message`. It does NOT read `rawLine`.
+ *
+ * So a parser that keeps the digest only in rawLine — or writes a TRUNCATED one
+ * into the message, as the SentinelOne Deep Visibility parser did with
+ * `sha256.slice(0, 16) + "..."` — contributes nothing. Sixteen hex characters
+ * match none of the {32}/{40}/{64} alternatives, so the candidate list comes
+ * back empty and a record carrying a known-bad SHA-256 produces zero hits.
+ * That is the exact failure `extractLogHashes` was written to fix; it was fixed
+ * at the matcher while these parsers still never presented the hash where the
+ * matcher looks.
+ *
+ * NAME allowlist, deliberately, NOT hex shape. The corpus is full of hex-shaped
+ * values that are identifiers rather than file hashes — `aid`, `SensorId`,
+ * `DeviceId`, `machineId`, `container_id`, `sys_id`, `ja3`, `thumbprint`.
+ * Matching on shape would file every one of them as a file hash. They would be
+ * inert for MATCHING (only exact cache hits fire), but `iocs` is a persisted
+ * column that ExQL search and the attack-chain builder read and analysts see, so
+ * junk in it is a real cost.
+ */
+const _HASH_FIELD_NAMES = new Set([
+  "sha256", "sha256hash", "sha256hashdata", "sha256string", "sha256_after",
+  "filesha256", "tgtfilesha256", "process_sha256", "processsha256",
+  "causality_actor_process_image_sha256", "imagesha256",
+  "sha1", "sha1hash", "sha1string", "filesha1", "process_sha1",
+  "md5", "md5hash", "md5string", "filemd5", "process_md5",
+  "hash", "filehash", "file_hash", "digest", "imagedigest", "image_digest",
+  "artifactdigest", "artifact_digest", "manifestdigest", "manifest_digest",
+]);
+const _HASH_HEX = /^(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
+function _hashIocs(obj: any, extra?: Array<string | undefined | null>): string[] | undefined {
+  const out = new Set<string>();
+  const add = (raw: any) => {
+    if (out.size >= 8 || typeof raw !== "string") return;
+    // Registry digests arrive as "sha256:<hex>" — keep the algorithm, drop the
+    // duplicate prefix rather than emitting "sha256:sha256:<hex>".
+    const v = raw.trim().replace(/^(sha256|sha1|md5)\s*[:=]\s*/i, "").toLowerCase();
+    if (!_HASH_HEX.test(v)) return;
+    const algo = v.length === 64 ? "sha256" : v.length === 40 ? "sha1" : "md5";
+    out.add(`${algo}:${v}`);
+  };
+  for (const e of extra ?? []) add(e);
+  // A value that NAMES its own algorithm is unambiguous whatever the field is
+  // called. Container tooling relies on this: Trivy's `ImageID`, Grype's
+  // `imageID` and Tetragon's `id` all carry "sha256:<64 hex>" — real content
+  // digests, in fields a name allowlist would (correctly, for bare hex) refuse.
+  // `id: "9f2c1a4b…"` is an identifier; `id: "sha256:9f2c…"` is a digest, and
+  // the prefix is what tells them apart. So: self-describing values are accepted
+  // on sight, bare hex only under an allowlisted name.
+  const _SELF_DESCRIBING = /^(sha256|sha1|md5)\s*[:=]\s*[0-9a-f]{32,64}$/i;
+  // Depth 8, not 4: Kubernetes-shaped records nest deeply and the digest is
+  // often at the bottom. Tetragon puts the image digest at
+  // .process_exec.process.pod.container.image.id — depth 6 — so a limit of 4
+  // walked past the only hash in the record. Still bounded, and the 8-value cap
+  // stops a pathological document doing work.
+  const walk = (o: any, key: string, depth: number) => {
+    if (depth > 8 || out.size >= 8) return;
+    if (Array.isArray(o)) { for (const v of o) walk(v, key, depth + 1); return; }
+    if (o && typeof o === "object") {
+      for (const k of Object.keys(o)) walk(o[k], k, depth + 1);
+      return;
+    }
+    if (typeof o !== "string") return;
+    if (_SELF_DESCRIBING.test(o.trim()) || _HASH_FIELD_NAMES.has(key.toLowerCase())) add(o);
+  };
+  walk(obj, "", 0);
+  return out.size ? Array.from(out) : undefined;
+}
+
+/** Exported for tests/parser-hash-ioc-reachability.test.ts — the allowlist's
+ *  identifier-vs-digest distinction is the part worth pinning. */
+export const _testHashIocs = (obj: any) => _hashIocs(obj);
+
 function _msgOrSummary(obj: any): string {
   if (obj == null || typeof obj !== "object") return "";
   for (const k of _MSG_DIRECT) {
@@ -2579,6 +2658,7 @@ function parseMcAfeeJSON(obj: any): NormalizedLog | null {
       source: "trellix-dlp", level: "warn", category: "data_loss_prevention",
       message: `DLP: ${obj.ViolatedRuleName || obj.PolicyName || ""} by ${obj.UserName || "unknown"}`,
       sourceIp: safeIp(obj.SourceIP), user: safeUser(obj.UserName), hostname: obj.MachineName,
+      iocs: _hashIocs(obj),
       rawLine: JSON.stringify(obj), parserUsed: "trellix-dlp-json",
     };
   }
@@ -3451,6 +3531,23 @@ function parseAzureLog(obj: any): NormalizedLog | null {
     && !(obj.operationName && obj.properties?.initiatedBy)
   ) {
     return null;
+  }
+
+  // EVERY Azure Monitor diagnostic record carries a `/subscriptions/...`
+  // resourceId, so this generic parser's own gate matches all of them — and it
+  // is dispatched roughly 2,000 lines ahead of every resource-specific Azure
+  // parser. The result was that AKS kube-audit, Azure Firewall, Storage/Blob
+  // and Key Vault records were all flattened to a bare operation name by the
+  // generic handler, and the parsers written to read their actual contents were
+  // unreachable. Each of those keys on `category`, which is the correct
+  // discriminator and is narrow, so defer to them here — the same shape as the
+  // batch-stub deferrals. Falls through to the generic handling when none
+  // claims, so nothing that previously parsed stops parsing.
+  {
+    const specific = parseAzureAKSAuditJson(obj)
+      ?? parseAzureFirewallJson(obj)
+      ?? parseAzureBlobJson(obj);
+    if (specific) return specific;
   }
 
   const initiator = obj.properties?.initiatedBy?.user || obj.properties?.initiatedBy?.app;
@@ -8503,8 +8600,29 @@ function parseAnsibleTower(line: string): NormalizedLog | null {
 function parseNginxIngress(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/nginx.ingress|ingress.nginx|kubernetes.io\/ingress/i.test(line)) return null;
-  if (!/\[nginx\]|nginx_ingress|ingress_nginx/i.test(line)) return null;
-  const m = line.match(/^(\S+)\s+-\s+(\S+)\s+\[([^\]]+)\]\s+"(\S+)\s+(\S+)\s+\S+"\s+(\d+)\s+(\d+)/);
+  // `nginx-ingress` (hyphen) is the controller's actual name and the tag it logs
+  // under; only the underscore forms were accepted before, so the real one fell
+  // through.
+  // Both spellings are real products: `ingress-nginx` is the Kubernetes
+  // project (tag `ingress-nginx-controller`), `nginx-ingress` is NGINX Inc.'s.
+  // Only the underscore forms were accepted, so neither real tag matched.
+  if (!/\[nginx\]|nginx_ingress|ingress_nginx|nginx-ingress|ingress-nginx/i.test(line)) return null;
+  // The CLF match is anchored, so it has to run against the BODY, not the raw
+  // line. These two gates and this anchor used to be mutually exclusive and the
+  // parser could never fire:
+  //
+  //   · bare container stdout starts with the client IP and satisfies the
+  //     anchor, but the k8s access-log format contains no "nginx" token at all,
+  //     so the gates above reject it (correctly — a bare CLF line carries
+  //     nothing that identifies it as ingress rather than any other web server)
+  //   · a syslog-forwarded line DOES carry the marker, in the tag — and that
+  //     same prefix then pushed the client IP off the start of the line, so the
+  //     anchor failed
+  //
+  // Stripping the syslog header and the program tag leaves the CLF payload the
+  // anchor was written for, which is the form that actually reaches a SIEM.
+  const body = _extSyslogBody(line).replace(/^[\w.-]+(?:\[\d+\])?:\s+/, "");
+  const m = body.match(/^(\S+)\s+-\s+(\S+)\s+\[([^\]]+)\]\s+"(\S+)\s+(\S+)\s+\S+"\s+(\d+)\s+(\d+)/);
   if (!m) return null;
   const status = parseInt(m[6]);
   return {
@@ -31674,6 +31792,7 @@ function parseAquaSecurityJsonB146(line: string): NormalizedLog | null {
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
+      iocs: _hashIocs(obj),
       rawLine: line,
       parserUsed: "parseAquaSecurityJsonB146",
     };
@@ -31699,6 +31818,7 @@ function parseAnchoreJsonB146(line: string): NormalizedLog | null {
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
+      iocs: _hashIocs(obj),
       rawLine: line,
       parserUsed: "parseAnchoreJsonB146",
     };
@@ -39453,6 +39573,7 @@ function parseAquaSecurityJson(obj: any): NormalizedLog | null {
     message: `Aqua ${category} container=${String(containerId).slice(0, 12)} image=${image} user=${user} cmd="${cmd}" action=${action} risk=${risk}`,
     user: safeUser(user),
     action: String(action),
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseAquaSecurityJson",
   };
@@ -45132,7 +45253,13 @@ function parseMSSQLExtEvents(line: string): NormalizedLog | null {
 // Grafana Loki structured log (LogQL push / query result text line)
 //   {job="nginx", instance="server1"} 2024-01-01T12:00:00Z level=error msg="..."
 function parseGrafanaLoki(line: string): NormalizedLog | null {
-  if (_isJsonDoc(line)) return null;
+  // A Loki line legitimately STARTS with '{': the label set ({job="…"}) is
+  // brace-delimited but is not JSON. The blanket _isJsonDoc guard used by
+  // other text parsers made this one decline its own documented format —
+  // every label-set line fell through to the kv-generic fallback. Refine the
+  // guard: a JSON document quotes its FIRST KEY (`{"…`); a LogQL label set
+  // never does (`{job=`), so only the quoted-first-key shape is declined.
+  if (_isJsonDoc(line) && /^\{\s*"/.test(line)) return null;
   if (!/\{[^}]*job="[^"]*"[^}]*\}|\{[^}]*service_name="[^"]*"[^}]*\}/i.test(line)) return null;
   const labelsM = line.match(/^\{([^}]+)\}/);
   if (!labelsM) return null;
@@ -45141,8 +45268,11 @@ function parseGrafanaLoki(line: string): NormalizedLog | null {
   const message = line.replace(/^\{[^}]+\}\s+\S+\s*/, "").substring(0, 400);
   const level = labels.level || labels.severity || (message.match(/\blevel[=:\s]+(\w+)/i)?.[1] || "info");
   const isError = /error|critical/i.test(level);
+  // The token after the label set is the entry's own timestamp — honor it.
+  const lokiTs = line.match(/^\{[^}]+\}\s+(\d{4}-\d{2}-\d{2}T[\d:.]+Z?)/)?.[1];
+  const lokiTsD = lokiTs ? new Date(lokiTs) : null;
   return {
-    timestamp: new Date(),
+    timestamp: lokiTsD && !isNaN(lokiTsD.getTime()) ? lokiTsD : new Date(),
     source: "loki",
     level: isError ? "error" : /warn/i.test(level) ? "warn" : "info",
     category: "application",
@@ -45690,7 +45820,14 @@ function parseMicrosoftDNS(line: string): NormalizedLog | null {
 //   10,01/01/2024,12:00:00,Assign,192.168.1.100,client-pc,00-11-22-33-44-55
 function parseMicrosoftDHCP(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/dhcp.*\d+,\d{2}\/\d{2}\/\d{4}|DhcpSrv|DHCP.*Assign|DHCP.*Release|DHCP.*Deny/i.test(line)) return null;
+  // The DHCP server writes DhcpSrvLog-*.log rows as BARE CSV —
+  // "10,08/08/26,14:22:31,Assign,10.44.2.117,host,MAC,…" — with no "DHCP"
+  // marker anywhere on the line, so the marker-demanding gate sent every real
+  // row to raw; a marker-prefixed line in turn breaks the numeric-id check on
+  // column 0. Accept the bare shape by structure: numeric id, MM/DD/YY(YY)
+  // date column, HH:MM:SS time column.
+  const bareCsv = /^\d{1,5},\d{2}\/\d{2}\/(?:\d{4}|\d{2}),\d{2}:\d{2}:\d{2},/.test(line);
+  if (!bareCsv && !/dhcp.*\d+,\d{2}\/\d{2}\/\d{4}|DhcpSrv|DHCP.*Assign|DHCP.*Release|DHCP.*Deny/i.test(line)) return null;
   const parts = line.split(",");
   if (parts.length < 5) return null;
   // Columns are ID,Date,Time,Description,IP,Host,MAC — Date and Time are SEPARATE columns,
@@ -45704,8 +45841,18 @@ function parseMicrosoftDHCP(line: string): NormalizedLog | null {
   const mac  = parts[6]?.trim();
   const isDenied = /deny|decline|nack/i.test(eventId || desc || "");
   if (!/^\d+$/.test(eventId)) return null;
+  // Columns 1–2 are the event's own date and time (2- or 4-digit year, local
+  // clock) — honor them rather than the moment of ingest.
+  const dhcpDate = parts[1]?.trim().match(/^(\d{2})\/(\d{2})\/(\d{2}|\d{4})$/);
+  const dhcpTime = /^\d{2}:\d{2}:\d{2}$/.test(parts[2]?.trim() ?? "") ? parts[2].trim() : null;
+  let dhcpTs: Date | null = null;
+  if (dhcpDate && dhcpTime) {
+    const yyyy = dhcpDate[3].length === 2 ? `20${dhcpDate[3]}` : dhcpDate[3];
+    dhcpTs = new Date(`${yyyy}-${dhcpDate[1]}-${dhcpDate[2]}T${dhcpTime}`);
+    if (isNaN(dhcpTs.getTime())) dhcpTs = null;
+  }
   return {
-    timestamp: new Date(),
+    timestamp: dhcpTs ?? new Date(),
     source: "microsoft-dhcp",
     level: isDenied ? "warn" : "info",
     category: "network",
@@ -46071,6 +46218,7 @@ function parseJFrogXrayJson(obj: any): NormalizedLog | null {
     category: "vulnerability",
     message: `[JFrog Xray] ${cve} severity=${issue.severity} artifact=${artifact} summary="${(issue.summary || "").substring(0, 100)}"`,
     action: "deny",
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "jfrog-xray-json",
   };
@@ -47591,9 +47739,16 @@ function parseAzureFirewallJson(obj: any): NormalizedLog | null {
   const props = obj.properties ?? {};
   const msg = props.msg ?? props.message ?? obj.properties?.msg ?? "";
   const action = /Deny/i.test(msg) ? "Deny" : /Allow/i.test(msg) ? "Allow" : (props.action ?? "");
-  const srcIp = props.sourceIp ?? props.srcIp ?? "";
-  const dstIp = props.destinationIp ?? props.dstIp ?? "";
-  const port = props.destinationPort ?? props.dstPort ?? "";
+  // Azure Firewall's diagnostic record does NOT carry structured address
+  // fields: the whole 5-tuple is inside the free-text `msg`, e.g.
+  // "TCP request from 10.4.0.21:44122 to 203.0.113.90:443. Action: Deny."
+  // Reading only props.sourceIp/destinationIp left every firewall event with no
+  // source, no destination and no port — the three things the event exists to
+  // report.
+  const tuple = /from\s+(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?\s+to\s+(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?/i.exec(String(msg));
+  const srcIp = props.sourceIp ?? props.srcIp ?? tuple?.[1] ?? "";
+  const dstIp = props.destinationIp ?? props.dstIp ?? tuple?.[3] ?? "";
+  const port = props.destinationPort ?? props.dstPort ?? tuple?.[4] ?? "";
   const protocol = props.protocol ?? "";
   const ruleName = props.ruleName ?? props.rule ?? "";
   const lvl = /Deny/i.test(action) ? "warn" : "info";
@@ -48575,7 +48730,17 @@ function parseAzureSQLAuditJson(obj: any): NormalizedLog | null {
 function parseAzureAKSAuditJson(obj: any): NormalizedLog | null {
   const category = obj?.category ?? obj?.Category;
   if (!/kube-audit|aks.*audit/i.test(category ?? "")) return null;
-  const log = obj?.properties?.log ?? obj?.log ?? obj;
+  // Azure Monitor ships kube-audit with `properties.log` as a SERIALIZED JSON
+  // STRING, not an object — so every field read off it (`log.verb`,
+  // `log.user.username`, `log.objectRef`) was undefined, and the record fell
+  // back to the generic Azure handler which reports only the operation name.
+  // The entire Kubernetes audit event was inside the record and none of it was
+  // read.
+  const rawLog = obj?.properties?.log ?? obj?.log ?? obj;
+  const log = (() => {
+    if (typeof rawLog !== "string") return rawLog;
+    try { return JSON.parse(rawLog); } catch { return obj; }
+  })();
   const verb = log?.verb;
   const username = log?.user?.username ?? log?.impersonatedUser?.username;
   const resource = log?.objectRef?.resource;
@@ -49256,6 +49421,10 @@ function parseSentinelOneDeepVizJson(obj: any): NormalizedLog | null {
                    ?? obj?.user ?? obj?.userName),
     hostname: obj?.endpointName ?? obj?.endpoint_name ?? obj?.agentComputerName
               ?? obj?.hostname ?? obj?.computerName,
+    // The message deliberately shows a 16-char prefix for readability. That is
+    // display, not data: extractLogHashes cannot use it (16 chars match none of
+    // {32}/{40}/{64}), so the FULL digest goes to iocs, which is what it reads.
+    iocs: _hashIocs(obj, [sha256]),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseSentinelOneDeepVizJson",
   };
@@ -49456,6 +49625,7 @@ function parseAnchoreJson(obj: any): NormalizedLog | null {
     level: sevMap[severity ?? "Medium"] ?? "warn",
     category: "vulnerability",
     message: `Anchore: ${cve ?? "finding"} in ${pkg ?? "?"} severity=${severity ?? "?"} fix=${fix ?? "none"} — image=${typeof imageDigest === "string" ? imageDigest.slice(0, 20) : "?"}... (${vulns.length} total)`,
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseAnchoreJson",
   };
@@ -49600,6 +49770,7 @@ function parseTetragonJson(obj: any): NormalizedLog | null {
     category: "security",
     message: `Tetragon: ${evtType}${funcName ? " func=" + funcName : ""} binary=${binary ?? "?"} pid=${pid ?? "?"} node=${node}`,
     hostname: node,
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseTetragonJson",
   };
@@ -50374,6 +50545,7 @@ function parseGrype(obj: any): NormalizedLog | null {
     level,
     category: "vulnerability_management",
     message: `Grype: ${image} — ${critCount} critical, ${highCount} high (${matches.length} total)${topMatch?.vulnerability?.id ? `; top: ${topMatch.vulnerability.id} in ${topMatch.artifact?.name ?? "?"}` : ""}`,
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "grype-json",
   };
@@ -50454,6 +50626,7 @@ function parseHarborRegistry(obj: any): NormalizedLog | null {
     category: "container_security",
     message: `Harbor: ${eventType}${repo ? ` on ${repo}` : ""}${tag ? `:${tag}` : ""}${scanSeverity ? ` [scan: ${scanSeverity}]` : ""}${operator ? ` by ${operator}` : ""}`,
     user: safeUser(operator || undefined),
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "harbor-registry-json",
   };
@@ -50774,6 +50947,7 @@ function parseChefInSpecJson(obj: any): NormalizedLog | null {
     level: failedCount > 0 ? "warn" : "info",
     category: "compliance",
     message: `InSpec: profile "${profileName}" — ${failedCount} failed, ${passedCount} passed of ${totalControls}${topFailed ? `; top failure: ${topFailed.id ?? topFailed.title}` : ""}`,
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "chef-inspec-json",
   };
@@ -50905,6 +51079,7 @@ function parseSonarQube(obj: any): NormalizedLog | null {
     level: sevMap[severity] ?? "info",
     category: "application_security",
     message: `SonarQube: [${severity}] ${type} — ${rule}${component ? ` in ${component}` : ""}${project ? ` (${project})` : ""}`,
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "sonarqube-json",
   };
@@ -51031,6 +51206,7 @@ function parseTrivyJson(obj: any): NormalizedLog | null {
     level,
     category: "vulnerability_management",
     message: `Trivy scan: ${artifactName} — ${criticalCount} critical, ${highCount} high (${allVulns.length} total)${topVuln?.VulnerabilityID ? `; top: ${topVuln.VulnerabilityID} in ${topVuln.PkgName ?? "?"}` : ""}`,
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "trivy-json",
   };
@@ -51124,6 +51300,7 @@ function parseMend(obj: any): NormalizedLog | null {
     level,
     category: "vulnerability_management",
     message: `Mend/WhiteSource: [${severity}] ${vulnName}${cvss ? ` (CVSS ${cvss})` : ""}${library ? ` in ${library}` : ""}${product ? ` — ${product}` : ""}${policy ? ` [policy: ${policy}]` : ""}`,
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "mend-json",
   };
@@ -54455,6 +54632,7 @@ function parseContainerScan(obj: any): NormalizedLog | null {
     category: "vulnerability",
     message: `[ContainerScan] ${obj.vulnerability.id} sev=${obj.vulnerability.severity} pkg=${obj.artifact.name}@${obj.artifact.version || "?"} fix=${hasFix ? "available" : "none"}`,
     action: "allow",
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "container-scan",
   };
@@ -70765,6 +70943,7 @@ function parseCiscoIdsB239Json(line: string): NormalizedLog | null {
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
+      iocs: _hashIocs(obj),
       rawLine: line,
       parserUsed: "parseCiscoIdsB239Json",
     };
@@ -97660,7 +97839,11 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   // CloudWatch / app logs share the prefix but never use the `word:` tail).
   if (
     /\b(consul|nomad|vault|boundary)\b/i.test(trimmed)
-    || /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+\[(?:ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\]\s+\w[\w-]*:\s/i.test(trimmed)
+    // The subsystem token is DOTTED in real hclog — "agent.server.raft:",
+    // "core.cluster-listener:" — and `\w[\w-]*:` allowed no dot, so every
+    // subsystem-qualified Consul/Vault/Nomad line failed this structural
+    // gate and fell through to the kv-generic fallback.
+    || /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+\[(?:ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\]\s+\w[\w.-]*:\s/i.test(trimmed)
   ) {
     const parsed = parseConsul(trimmed);
     if (parsed) return _memoHit(parseConsul, parsed);
@@ -98451,8 +98634,12 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     if (parsed) return _memoHit(parseMicrosoftDNS, parsed);
   }
 
-  // 233. Microsoft Windows DHCP Server log (CSV)
-  if ((NG.has(6580323)||NG.has(6386547)) && /*lit:dhcp,dhcpsrv,assign*/ /dhcp.*\d+,\d{2}\/\d{2}\/\d{4}|DhcpSrv|DHCP.*Assign|DHCP.*Deny/i.test(trimmed)) {
+  // 233. Microsoft Windows DHCP Server log (CSV). The server's own
+  // DhcpSrvLog-*.log rows are BARE CSV with no "dhcp" text on the line, so the
+  // literal prefilter can never see them — the structural alternative
+  // (numeric id, MM/DD/YY(YY), HH:MM:SS) is checked without it.
+  if (((NG.has(6580323)||NG.has(6386547)) && /*lit:dhcp,dhcpsrv,assign*/ /dhcp.*\d+,\d{2}\/\d{2}\/\d{4}|DhcpSrv|DHCP.*Assign|DHCP.*Deny/i.test(trimmed))
+      || /^\d{1,5},\d{2}\/\d{2}\/(?:\d{4}|\d{2}),\d{2}:\d{2}:\d{2},/.test(trimmed)) {
     const parsed = parseMicrosoftDHCP(trimmed);
     if (parsed) return _memoHit(parseMicrosoftDHCP, parsed);
   }
@@ -105451,6 +105638,20 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
     if (!result.user) {
       const u = safeUser(kv(["user", "username", "user_name", "usr", "suser", "account", "accountname", "principal", "upn"]));
       if (u) result.user = u;
+    }
+    // Space-separated principal, e.g. CUPS' `Sent 3 pages … for user alice`.
+    // Kept separate from the `key=value` harvest above and much tighter, because
+    // "user" followed by a space is also ordinary English: "no user found",
+    // "the user was notified". A stopword guard rejects those rather than
+    // writing `found` in as a grouping key — a wrong `user` is worse than an
+    // absent one, since it splits a threshold window instead of leaving it empty.
+    if (!result.user) {
+      const m = /(?:^|[\s,;(\[])(?:for\s+)?user(?:name)?\s+([A-Za-z0-9._\\@-]{2,64})(?=[,;)\]\s]|$)/i.exec(line);
+      const cand = m?.[1];
+      if (cand && !/^(found|none|unknown|name|id|list|account|access|agent|data|input|error|is|was|not|no|the|a|an)$/i.test(cand)) {
+        const u = safeUser(cand);
+        if (u) result.user = u;
+      }
     }
     if (!result.sourceIp) {
       const ip = safeIp(kv(["src_ip", "srcip", "src", "source_ip", "sourceip", "client_ip", "clientip", "remote_addr", "remoteip"]));

@@ -24910,7 +24910,14 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     // past reading-a-report and into emptying-a-filing-cabinet. Grouped by host
     // rather than counted site-wide so a busy office of ordinary printing cannot
     // add up into an alert.
-    ruleLogic: { threshold: 60, groupBy: "source" },
+    // Grouped by SOURCE, so every print job in the company shared the key
+    // "cups" and 60 jobs ORG-WIDE filled the window — measured firing on
+    // attack-free traffic by tools/bench-threshold-false-positives.ts. A rule
+    // titled "Insider Threat" is a claim about ONE person, so it has to count
+    // per person. The CUPS parser did not set `user` either (the line says
+    // "for user alice", not "user=alice"), which is why the grouping was wrong
+    // in a way that still appeared to work — fixed in parseLogLine alongside.
+    ruleLogic: { threshold: 60, groupBy: "user" },
     timeWindowMinutes: 60,
     outputSeverity: "medium",
     outputCategory: "Insider Threat",
