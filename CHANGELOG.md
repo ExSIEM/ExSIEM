@@ -3,6 +3,44 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.877.0] - 2026-08-09
+
+### Added — a behavioral gate on the clipboard helper, and a sweep so an eighth page cannot appear
+
+2.876.0 fixed the seven pages that claimed a clipboard copy without checking
+the result. Both remediation passes pinned those fixes with source checks
+only; nothing exercised `copyText` itself, and nothing stops the ignored-result
+pattern from being reintroduced on a page no test names.
+`tests/token-rotation-clipboard.test.ts` (24 assertions, wired into CI)
+closes both gaps:
+
+- **The helper's boolean contract, executed** — the real
+  `client/src/lib/copyText.ts` is imported and driven through every
+  environment EX27-003 involved, via stubbed `navigator`/`document` globals:
+  secure context (resolves true, exact token reaches the API), clipboard
+  denied (falls back to `execCommand`, textarea cleaned up), insecure origin
+  (no `navigator.clipboard` at all — the plain-HTTP on-prem posture the
+  fallback exists for), `execCommand` refusing or throwing (false), and no
+  DOM whatsoever (false, without throwing into the click handler).
+- **The rotation flow's shape, pinned** — `rotateTokenMutation` is lifted
+  from `log-sources.tsx` and must await the copy, keep the success toast
+  inside the `copied === true` branch, and retain the plaintext for the
+  recovery dialog — which must render the token, offer retry and download,
+  and expose no accidental-dismissal path (`onOpenChange` absent).
+- **A client-wide call-site sweep** — every `copyText(` call in
+  `client/src` is classified; a site that discards the result and then
+  claims "copied" within the following lines fails the gate. Run against
+  the pre-2.876.0 tree, this sweep is what caught `deception.tsx`,
+  `mfa-setup.tsx` and `support.tsx`. Silent fire-and-forget stays legal;
+  claiming success you did not have does not.
+
+### Verified
+
+- token-rotation-clipboard 24/0 against the merged tree; release-hygiene,
+  deb-postinst 7/7, support-bundle, issue-report, ui-integration 8/8,
+  a11y 34/34 all green; `tsc` clean.
+
+
 ## [2.876.0] - 2026-08-09
 
 Hardening on top of the 2.869.0 EX27 remediation: the fixes for the 2.856.0 review findings shipped in 2.869.0; this release closes the residual gaps a second, independent pass found around the same four findings.

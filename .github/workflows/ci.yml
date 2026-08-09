@@ -103,6 +103,8 @@ jobs:
         run: npx tsx tests/release-hygiene.test.ts
       - name: Deb postinst failure semantics (activation failure exits non-zero; no-systemd is stated, not hidden)
         run: npx tsx tests/deb-postinst-failure-semantics.test.ts
+      - name: Token-rotation clipboard honesty (copyText contract under denied/insecure/no-DOM; no page claims "copied" while discarding the result)
+        run: npx tsx tests/token-rotation-clipboard.test.ts
       - name: Crash-time ingest durability (fatal uncaughtException drains lanes to the spool)
         run: npx tsx tests/crash-drain-spool.test.ts
       - name: Single-process supervision advisory (warn when a crash would go un-restarted)
