@@ -14378,6 +14378,40 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the record names an actor and a machine, which it previously never did");
 }
 
+
+// ── 768. Gates written for a shape the vendor does not POST ────────────────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // Meraki's webhook v0.1 — the shape Meraki actually POSTs — names the network
+  // FLAT (`networkName`) and the event `alertType` ("IDS alert"), not
+  // `network.name` and `type`. The parser demanded the nested form, so the
+  // documented webhook could not reach it and parseLaceworkJson claimed it: a
+  // network intrusion filed as a cloud posture finding with both IPs dropped.
+  ok(/the shape Meraki actually POSTs/.test(raw)
+     && /const merakiNet = obj\?\.network\?\.name \?\? obj\?\.networkName/.test(lp),
+    "cisco-meraki: the flat webhook shape reaches its own parser");
+  // Making it reachable exposed that the BODY still dereferenced obj.network.name.
+  ok(/it THREW and the line fell through to\s*\n?\s*\/\/ `raw` — worse than the mis-attribution it replaced/.test(raw)
+     && !/net=\$\{obj\.network\.name\}/.test(lp),
+    "…and the body uses the resolved value, so widening the gate cannot throw");
+  ok(/const bare = \(v: any\) => \(typeof v === "string" \? v\.split\(":"\)\[0\] : v\);/.test(lp),
+    "…stripping the :port suffix the webhook puts on both addresses");
+
+  // Lacework's `alertType` alternative is what claimed it.
+  ok(/Cisco Meraki's webhook\s*\n?\s*\/\/ carries `alertType: "IDS alert"`/.test(raw)
+     && /obj\.alertType != null && \(obj\.lacework != null \|\| obj\.policyId != null/.test(lp),
+    "lacework: `alertType` alone no longer qualifies a record");
+
+  // Armis references its device rather than embedding it.
+  ok(/the device is a REFERENCE, resolved separately/.test(raw)
+     && /Array\.isArray\(obj\?\.deviceIds\) && obj\.deviceIds\.length/.test(lp),
+    "armis: the Alerts API deviceIds form reaches the parser");
+  ok(/universal alerting\s*\n?\s*\/\/ vocabulary, not Siemplify's/.test(raw)
+     && /obj\?\.alertId && \(obj\?\.environment \|\| obj\?\.siemplify/.test(lp),
+    "siemplify: a bare alertId no longer makes a record a SOAR case");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

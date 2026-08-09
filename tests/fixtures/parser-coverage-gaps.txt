@@ -1,10 +1,9 @@
 # Parser identities with NO corpus line exercising them.
-# 1351 of 3840 as of the last run of tests/parser-universe.test.ts.
+# 1349 of 3840 as of the last run of tests/parser-universe.test.ts.
 # Each entry is a parserUsed value from server/logParsers.ts. Adding a
 # realistic line to tests/fixtures/parser-corpus/ that the parser claims
 # removes it from this list and raises the ratchet.
 arcsight-cef
-armis-json
 asimily-json
 azure-ad-json
 azure-key-vault-json
@@ -14,7 +13,6 @@ cisco-amp
 cisco-fmc
 cisco-ftd
 cisco-ios-xe
-cisco-meraki-json
 cisco-nxos
 cisco-talos
 cisco-threat-grid-json
