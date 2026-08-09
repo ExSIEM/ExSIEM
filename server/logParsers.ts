@@ -51187,8 +51187,18 @@ function parseProofpointTAPJson(obj: any): NormalizedLog | null {
   const subject = String(obj.subject ?? "");
   // The attachment/URL hashes are the pivot for "who else received this", and the
   // post-parse IOC sweep only scans `message`, where they never appeared.
+  // Prefer the ATTACHED part over messageParts[0]: Proofpoint lists the inline
+  // body first, so [0] is normally the "text.txt" body part. On the sample
+  // corpus record that reported fileName="text.txt" for a message whose actual
+  // malicious attachment was "Invoice_88213.pdf" — the wrong name handed to an
+  // analyst pivoting on it, with nothing indicating the substitution.
+  const ppParts: any[] = Array.isArray(obj.messageParts) ? obj.messageParts : [];
+  const ppAttachedPart =
+    ppParts.find((p: any) => String(p?.disposition ?? "").toLowerCase() === "attached" && p?.filename)
+    ?? ppParts.find((p: any) => p?.filename);
+  const ppAttachedName = ppAttachedPart?.filename ? String(ppAttachedPart.filename).slice(0, 300) : "";
   const ppIocs: string[] = [];
-  for (const t of [...tim, ...(Array.isArray(obj.messageParts) ? obj.messageParts : [])].slice(0, 20)) {
+  for (const t of [...tim, ...ppParts].slice(0, 20)) {
     for (const h of [t?.threat, t?.sha256, t?.md5]) {
       if (typeof h === "string" && /^[0-9a-f]{64}$/i.test(h)) ppIocs.push(`sha256:${h.toLowerCase()}`);
       else if (typeof h === "string" && /^[0-9a-f]{32}$/i.test(h)) ppIocs.push(`md5:${h.toLowerCase()}`);
@@ -51214,8 +51224,21 @@ function parseProofpointTAPJson(obj: any): NormalizedLog | null {
       ...(sender && sender !== "unknown" ? { senderAddress: sender.slice(0, 320) } : {}),
       ...(recipients ? { recipients: recipients.slice(0, 400) } : {}),
       ...(subject ? { subject: subject.slice(0, 300) } : {}),
-      ...(Array.isArray(obj.messageParts) && obj.messageParts[0]?.filename
-        ? { fileName: String(obj.messageParts[0].filename).slice(0, 300) } : {}),
+      // The ATTACHED part, not messageParts[0]. Proofpoint lists the inline body
+      // first, so [0] is normally the "text.txt" body part — on the sample
+      // corpus record this reported fileName="text.txt" for a message whose
+      // actual malicious attachment was "Invoice_88213.pdf". An analyst pivoting
+      // on the filename, or a responder pulling the file to detonate it, was
+      // handed the wrong name with nothing indicating it.
+      ...(ppAttachedName ? { fileName: ppAttachedName } : {}),
+      // The VECTOR (attachment / url / messageText) is a different fact from the
+      // classification (malware / phish / spam), and only the classification was
+      // kept: threatsInfoMap[].threatType sat last in the fallback chain behind
+      // .classification, so it was never reached. "malware, delivered as an
+      // attachment" and "malware, delivered as a link" call for different
+      // response, and the record distinguishes them.
+      ...(tim[0]?.threatType ? { threatVector: String(tim[0].threatType).slice(0, 60) } : {}),
+      ...(tim[0]?.classification ? { threatClassification: String(tim[0].classification).slice(0, 60) } : {}),
     },
     rawLine: JSON.stringify(obj),
     parserUsed: "proofpoint-tap-json",

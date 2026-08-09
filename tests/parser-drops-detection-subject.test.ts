@@ -161,6 +161,51 @@ async function main(): Promise<void> {
   ok(cmdField.length > 0 && cmdField.length <= 300,
     `a long command line is capped at 300 chars (cmd= field is ${cmdField.length})`);
 
+  // ── Proofpoint TAP: the attachment that was actually blocked ───────────────
+  //
+  // fields.fileName took messageParts[0], and Proofpoint lists the inline body
+  // first — so a message whose malicious attachment was "Invoice_88213.pdf"
+  // reported "text.txt". An analyst pivoting on the filename, or a responder
+  // pulling the file to detonate, got the wrong name with nothing flagging it.
+  //
+  // Separately, threatsInfoMap[].threatType (the VECTOR: attachment / url /
+  // messageText) sat last in a fallback chain behind .classification, so it was
+  // never reached. "malware as an attachment" and "malware as a link" need
+  // different response, and the record distinguishes them.
+  // Wrapped in messagesBlocked[], which is the shape the TAP SIEM API actually
+  // returns and what routes the record to this parser rather than the generic
+  // proofpoint one.
+  const pp: any = parseLogLine(JSON.stringify({ queryEndTime: "2026-08-07T17:00:00Z", messagesBlocked: [{
+    sender: "billing@invoicesecure-mail.com",
+    recipients: ["ap@acme.com"],
+    subject: "Invoice 88213 past due",
+    messageTime: "2026-08-07T16:45:20Z",
+    threatsInfoMap: [{ classification: "malware", threatType: "attachment", threatStatus: "active" }],
+    messageParts: [
+      { contentType: "text/plain", disposition: "inline",   filename: "text.txt" },
+      { contentType: "application/pdf", disposition: "attached", filename: "Invoice_88213.pdf" },
+    ],
+  }] }));
+  ok(String(pp?.parserUsed) === "proofpoint-tap-json", `the TAP record is claimed by its parser (got '${pp?.parserUsed}')`);
+  ok(pp?.fields?.fileName === "Invoice_88213.pdf",
+    `fileName is the ATTACHED part, not the inline body (got '${pp?.fields?.fileName}')`);
+  ok(pp?.fields?.threatVector === "attachment",
+    `the delivery vector is kept alongside the classification (got '${pp?.fields?.threatVector}')`);
+  ok(pp?.fields?.threatClassification === "malware",
+    `the classification is still reported (got '${pp?.fields?.threatClassification}')`);
+
+  // A message with no attached part must fall back rather than report nothing,
+  // and must not invent a filename.
+  const ppInline: any = parseLogLine(JSON.stringify({ queryEndTime: "2026-08-07T17:00:00Z", messagesBlocked: [{
+    sender: "a@b.test", recipients: ["c@d.test"], subject: "hi",
+    threatsInfoMap: [{ classification: "phish", threatType: "url" }],
+    messageParts: [{ contentType: "text/plain", disposition: "inline", filename: "body.txt" }],
+  }] }));
+  ok(ppInline?.fields?.fileName === "body.txt",
+    `with no attached part it falls back to the first named part (got '${ppInline?.fields?.fileName}')`);
+  ok(ppInline?.fields?.threatVector === "url",
+    `a link-borne threat reports vector=url, not attachment (got '${ppInline?.fields?.threatVector}')`);
+
   report();
 }
 
@@ -170,8 +215,8 @@ function report(): void {
   console.log("═══════════════════════════════════════════════════");
   if (failed > 0) {
     console.log("\nFailures:\n  - " + fails.join("\n  - "));
-    console.log("\nA FIM alert that does not name the file cannot drive a file-based");
-    console.log("detection, however many such rules are shipped.");
+    console.log("\nA parser that drops the subject of a detection makes that rule inert,");
+    console.log("however many such rules are shipped.");
     process.exit(1);
   }
   console.log("\n✅ the subject of each detection reaches the rules that need it.");
