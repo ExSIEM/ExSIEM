@@ -319,6 +319,15 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // Three more rules were rewritten to read vendor text — browser credential
   // stores, repository clone counts, Vault unseal. Each widening gets the routine
   // form of the same event, because "it detects the attack" is only half a claim.
+  // The rogue-DHCP and DoH rules now read vendor text rather than a verdict, so
+  // the routine form of each has to be on the record. Both are HIGH volume: every
+  // device on the network gets a DHCP lease, and DNS runs constantly.
+  { id: "dhcp-normal-lease", bucket: "clean", why: "A laptop getting its address from the real DHCP server. The rule keys on DHCP snooping rejecting an offer from an untrusted port, not on leases as such.",
+    line: `<30>Aug  3 12:00:00 dhcp01 dhcpd: DHCPACK on 10.0.5.{i} to 00:1a:2b:3c:4d:5e ({host}) via eth0 lease-time 86400` },
+  { id: "dns-internal-resolver", bucket: "clean", why: "Ordinary DNS to the internal resolver. The DoH rule keys on the public DoH endpoints and the dns-query path, neither of which appear here.",
+    line: `<30>Aug  3 12:00:00 dns01 named: client {ip}#51234 (www.microsoft.com): query: www.microsoft.com IN A + (10.0.0.53)` },
+  { id: "https-to-cdn", bucket: "clean", why: "An ordinary HTTPS tunnel to a Microsoft CDN — the shape a DoH tunnel is distinguished from.",
+    line: `<14>Aug  3 12:00:00 proxy01 squid: {ip} TCP_TUNNEL/200 41200 CONNECT teams.microsoft.com:443 - HIER_DIRECT/52.113.194.132` },
   { id: "chrome-normal-launch", bucket: "clean", why: "Chrome starting a renderer. The browser-credential rule now matches the profile PATH in both directions, so ordinary Chrome activity has to be measured against it.",
     line: `<13>Aug  3 12:00:00 {host} Sysmon: Process Create: Image: C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe CommandLine: "chrome.exe" --type=renderer --lang=en-GB --user-data-dir="C:\\Users\\{user}\\AppData\\Local\\Google\\Chrome\\User Data" ProcessId: {i}` },
   { id: "git-single-clone-ci", bucket: "clean", why: "A CI runner checking out one repository — thousands a day. The mass-clone rule keys on a COUNT next to 'repositories', which a single checkout has not got.",

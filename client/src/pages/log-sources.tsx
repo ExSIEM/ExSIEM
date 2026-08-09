@@ -408,11 +408,11 @@ interface EdrCollectorRow {
 export default function LogSources() {
   const [searchQuery, setSearchQuery] = useState("");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
+  // Set only when a rotation succeeded server-side but the clipboard copy did
+  // not. Holds the one and only copy of the new plaintext token.
+  const [uncopiedToken, setUncopiedToken] = useState<string | null>(null);
+  const [retryCopyFailed, setRetryCopyFailed] = useState(false);
   const [newSourceToken, setNewSourceToken] = useState<{ name: string; token: string; id: string; sourceType?: string } | null>(null);
-  // Set only when a rotation's clipboard write fails: by then the old token is
-  // already invalid server-side, so this dialog is the only remaining copy of
-  // the replacement.
-  const [rotatedToken, setRotatedToken] = useState<{ name: string; token: string; id: string } | null>(null);
   const [isBulkUploadOpen, setIsBulkUploadOpen] = useState(false);
   const [selectedSource, setSelectedSource] = useState<LogSource | null>(null);
   const [parsedSources, setParsedSources] = useState<ParsedLogSource[]>([]);
@@ -683,20 +683,26 @@ export default function LogSources() {
   const rotateTokenMutation = useMutation({
     mutationFn: async (id: string) =>
       apiJson<{ token: string }>(`/api/siem/log-sources/${id}/rotate-token`, 'POST'),
-    onSuccess: async (data, id) => {
+    // The server has already invalidated the old token and stored only a hash of
+    // the new one, so this response is the ONLY time the plaintext exists
+    // anywhere. `void copyText(...)` discarded a Promise<boolean> that returns
+    // false whenever both clipboard paths fail — notably on the plain-HTTP
+    // on-prem deployments copyText exists to support — and the toast claimed the
+    // token was copied regardless. An administrator following that message would
+    // paste nothing, having already broken the integration, with no way back
+    // except another rotation.
+    //
+    // So: await the result, and only claim success when it is true. On failure
+    // the token is surfaced in a dialog that cannot be dismissed by accident,
+    // because closing it loses the credential permanently.
+    onSuccess: async (data) => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources'] });
-      // The server stores only the hash and the old token is already invalid,
-      // so the clipboard result decides what the operator is told. copyText
-      // resolves false when both clipboard paths fail (permission denied,
-      // insecure origin); claiming "copied" on that path would discard the only
-      // plaintext copy and strand the integration until the next rotation.
       const copied = await copyText(data.token);
       if (copied) {
         toast({ title: "Token rotated", description: "New API token copied to clipboard. Update any integrations using the old token." });
-      } else {
-        const source = sources.find((s) => s.id === id);
-        setRotatedToken({ id, name: source?.name ?? "log source", token: data.token });
+        return;
       }
+      setUncopiedToken(data.token);
     },
     onError: (err: any) => {
       toast({ title: "Rotation failed", description: err?.message || "Unknown error", variant: "destructive" });
@@ -1360,6 +1366,80 @@ export default function LogSources() {
               <ParseHealthSection />
             </TabsContent>
           </Tabs>
+
+      {/*
+        Token recovery. Reached only when the rotation SUCCEEDED and the copy
+        did not, which means the old token is already dead and this string is the
+        only surviving copy of its replacement. onOpenChange is deliberately not
+        wired: an outside click or Escape must not discard a credential the user
+        cannot get back. The single explicit close is the acknowledgement below.
+      */}
+      <Dialog open={!!uncopiedToken}>
+        <DialogContent className="max-w-lg" onInteractOutside={(e) => e.preventDefault()} onEscapeKeyDown={(e) => e.preventDefault()}>
+          <DialogHeader>
+            <DialogTitle className="text-amber-500">Copy this token now — it will not be shown again</DialogTitle>
+            <DialogDescription>
+              The token was rotated successfully, but it could not be copied to your clipboard
+              (this happens on plain-HTTP origins and when the browser denies clipboard access).
+              <strong className="block mt-2 text-amber-500">
+                The previous token has already been revoked. Any integration still using it is failing now.
+              </strong>
+            </DialogDescription>
+          </DialogHeader>
+          <div className="rounded border border-slate-700 bg-slate-900 p-3">
+            <code className="block break-all select-all font-mono text-sm text-slate-100" data-testid="uncopied-token">
+              {uncopiedToken}
+            </code>
+          </div>
+          {retryCopyFailed && (
+            <p className="text-xs text-amber-500">
+              Still could not reach the clipboard. Select the text above manually, or download it.
+            </p>
+          )}
+          <DialogFooter className="gap-2">
+            <Button
+              variant="outline"
+              onClick={async () => {
+                const okCopy = uncopiedToken ? await copyText(uncopiedToken) : false;
+                if (okCopy) {
+                  setRetryCopyFailed(false);
+                  setUncopiedToken(null);
+                  toast({ title: "Token copied", description: "Update any integrations using the old token." });
+                } else {
+                  setRetryCopyFailed(true);
+                }
+              }}
+            >
+              Copy again
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => {
+                if (!uncopiedToken) return;
+                // A download needs no clipboard permission and no secure origin,
+                // so it works precisely where the copy just failed.
+                const blob = new Blob([uncopiedToken], { type: "text/plain" });
+                const href = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = href;
+                a.download = "exsiem-log-source-token.txt";
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(href);
+              }}
+            >
+              Download
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => { setUncopiedToken(null); setRetryCopyFailed(false); }}
+            >
+              I have saved it
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={isCreateOpen || !!selectedSource} onOpenChange={(open) => {
         if (!open) {
@@ -2175,60 +2255,6 @@ headers=x-api-key:${newSourceToken?.token},Content-Type:application/json`}</pre>
               <Copy className="h-4 w-4 mr-2" /> Copy Token
             </Button>
             <Button onClick={() => setNewSourceToken(null)}>Done</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Rotation recovery dialog — shown ONLY when the automatic clipboard
-          copy after a token rotation fails. The old token is already invalid
-          and the server keeps only a hash, so this dialog holds the last copy
-          of the plaintext. It cannot be dismissed by clicking away or pressing
-          Escape: losing it means rotating again and re-breaking the source. */}
-      <Dialog open={!!rotatedToken} onOpenChange={() => { /* close only via the acknowledge button */ }}>
-        <DialogContent
-          className="max-w-xl"
-          onInteractOutside={(e) => e.preventDefault()}
-          onEscapeKeyDown={(e) => e.preventDefault()}
-        >
-          <DialogHeader>
-            <DialogTitle>Token rotated — copy it now</DialogTitle>
-            <DialogDescription>
-              Automatic clipboard copy failed, and the previous token for{" "}
-              <span className="font-medium">{rotatedToken?.name}</span> has already been
-              invalidated. This token is shown once — copy or download it before closing,
-              or the integration stays broken until you rotate again.
-            </DialogDescription>
-          </DialogHeader>
-          <div>
-            <Label className="text-xs text-muted-foreground">New API token (not shown again)</Label>
-            <code className="block mt-1 text-xs bg-muted p-2 rounded break-all select-all font-mono">
-              {rotatedToken?.token}
-            </code>
-          </div>
-          <DialogFooter className="gap-2">
-            <Button variant="outline"
-              onClick={async () => {
-                if (await copyText(rotatedToken?.token ?? "")) {
-                  toast({ title: "Copied", description: "New API token copied to clipboard." });
-                } else {
-                  toast({ title: "Copy failed", description: "Select the token text and copy it manually, or use Download.", variant: "destructive" });
-                }
-              }}>
-              <Copy className="h-4 w-4 mr-2" /> Copy Token
-            </Button>
-            <Button variant="outline"
-              onClick={() => {
-                const blob = new Blob([rotatedToken?.token ?? ""], { type: "text/plain" });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement("a");
-                a.href = url;
-                a.download = `exsiem-log-source-token-${rotatedToken?.id ?? "rotated"}.txt`;
-                a.click();
-                URL.revokeObjectURL(url);
-              }}>
-              <Download className="h-4 w-4 mr-2" /> Download
-            </Button>
-            <Button onClick={() => setRotatedToken(null)}>I've saved the token</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

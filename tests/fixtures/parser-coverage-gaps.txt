@@ -1,5 +1,5 @@
 # Parser identities with NO corpus line exercising them.
-# 1367 of 3840 as of the last run of tests/parser-universe.test.ts.
+# 1351 of 3840 as of the last run of tests/parser-universe.test.ts.
 # Each entry is a parserUsed value from server/logParsers.ts. Adding a
 # realistic line to tests/fixtures/parser-corpus/ that the parser claims
 # removes it from this list and raises the ratchet.
@@ -9,9 +9,7 @@ asimily-json
 azure-ad-json
 azure-key-vault-json
 beyondtrust-pm
-bind-named
 bug-bounty
-checkmarx-syslog
 cisco-amp
 cisco-fmc
 cisco-ftd
@@ -22,7 +20,6 @@ cisco-talos
 cisco-threat-grid-json
 cisco-wlc-json
 clickhouse-json
-cloudfront
 consul
 cortex-xdr-json
 cortex-xsoar-syslog
@@ -98,13 +95,11 @@ paloalto-auth
 parseA10NetworksB205Json
 parseA10NetworksB205Syslog
 parseACF2Json
-parseAIDE
 parseAWSAppMeshControlPlaneJson
 parseAWSAppMeshControlPlaneSyslog
 parseAWSAuditManagerJson
 parseAWSCloudTrailLakeJson
 parseAWSConfigConformancePackJson
-parseAWSDetectiveExtJson
 parseAWSDetectiveJson
 parseAWSDetectiveSyslog
 parseAWSDirectConnectLogsJson
@@ -124,7 +119,6 @@ parseAWSSecretsManagerB302Json
 parseAWSSecretsManagerJson
 parseAWSShieldB322Json
 parseAWSShieldSyslog
-parseAWSTransitGatewayLogsJson
 parseAWSVPCFlowLogsJson
 parseAWSVPCLatticeJson
 parseAbbAbilityJson
@@ -160,7 +154,6 @@ parseAquaSecurityJsonB146
 parseAquaTrivyExtJson
 parseAquaWorkloadJson
 parseArborDDoSB205Json
-parseArcSightB202Json
 parseAristaEOSSyslog
 parseArmisB213Json
 parseArmisCentrixJson
@@ -175,7 +168,6 @@ parseArubaClpSyslog
 parseAsanaEnterpriseAuditJson
 parseAtBayJson
 parseAtlassianCloudAuditJson
-parseAttackerKbJson
 parseAudit2RbacJson
 parseAuditbeatJson
 parseAuth0AuditJson
@@ -194,7 +186,6 @@ parseAwsIamRolesAnywhereJson
 parseAwsIotDeviceDefenderJson
 parseAwsIotGreengrassJson
 parseAwsIotGreengrassSyslog
-parseAwsMacieExtJson
 parseAwsMacieExtSyslog
 parseAwsNitroEnclavesJson
 parseAwsRedshiftAuditJson
@@ -245,7 +236,6 @@ parseAzureSynapseAuditJson
 parseAzureVirtualWANLogsJson
 parseAzureWorkloadIdentityJson
 parseBMCAMISecurityJson
-parseBanditSyslog
 parseBarracudaB233Json
 parseBarracudaEmailExtB337Json
 parseBarracudaEmailExtB337Syslog
@@ -257,7 +247,6 @@ parseBeyondTrustEPMB211Json
 parseBeyondTrustEPMB211Syslog
 parseBeyondTrustFimJson
 parseBeyondTrustFimSyslog
-parseBeyondTrustPRAB289Json
 parseBeyondTrustPRAB289Syslog
 parseBeyondTrustPRAJson
 parseBeyondTrustPRASyslog
@@ -298,7 +287,6 @@ parseCarbonBlackEDRJson
 parseCarbonBlackExtSyslog
 parseCatoNetworksB237Json
 parseCatoSyslog
-parseCensysAsmB240Json
 parseCentrifyAuditTrailJson
 parseCentrifyB168Syslog
 parseCentrifyCloudSuiteJson
@@ -308,7 +296,6 @@ parseCentrifyTAJson
 parseCentrifyTASyslog
 parseChainalysisReactorExtJson
 parseChaosMonkeyJson
-parseCheckPointExtJson
 parseCheckPointInfinityJson
 parseCheckmarxCxSASTB316Json
 parseChromeEnterpriseJson
@@ -323,7 +310,6 @@ parseCiscoEdgeIntelJson
 parseCiscoEmailExtJson
 parseCiscoFirepowerExtJson
 parseCiscoIOSSyslog
-parseCiscoIdsB239Json
 parseCiscoKineticIotJson
 parseCiscoSecureEmailExtJson
 parseCiscoSecureEmailExtSyslog
@@ -546,7 +532,6 @@ parseForescoutSilentDefenseB319Syslog
 parseForgeRockB201Json
 parseForgeRockB201Syslog
 parseFortiGateExtJson
-parseFortiGateJson
 parseFortifyStaticCodeB316Json
 parseFortinetFortiNACIoTJson
 parseFortinetFortiNACIoTSyslog
@@ -1031,7 +1016,6 @@ parseSenhaseguraAuditJson
 parseSenhaseguraAuditSyslog
 parseSenhaseguraCryptoApplianceJson
 parseSenhaseguraCryptoApplianceSyslog
-parseSentinelOneDeepVizJson
 parseSentinelOneSingularityCloudJson
 parseSentinelOneStorylineJson
 parseSentinelOneXDRJson

@@ -11365,6 +11365,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/impossible\[ _-\]\?travel/.test(oob) && /New Geo-Location/.test(oob),
     "impossible-travel reads the provider verdict (Azure riskEventType, Okta behaviours), not a login+verdict AND");
 
+  // ── Rules must read OBSERVATIONS, not conclusions ─────────────────────────
+  // Eleven rules this session carried a technique's name and could not match that
+  // technique's log, all the same way: the pattern waited for a word that names a
+  // JUDGEMENT — "hijack", "unauthorized", "suspicious", "coerce" — in a log
+  // written by a switch, a domain controller or a CA. None of those editorialise.
+  // tools/rule-vocabulary-audit.mjs turns that from a hand-find into a sweep, and
+  // these pin the specific fixes on BEHAVIOUR so a revert is caught.
+  ok(/DHCP_SNOOPING/.test(oob),
+    "rogue DHCP reads the switch's own snooping message, not the word \"rogue\"");
+  ok(oob.includes("cloudflare-dns") && oob.includes("dns-query"),
+    "DoH tunnelling reads the resolver hostnames and the /dns-query endpoint, not \"DoH.*C2.*tunnel\"");
+  ok(/gPCFileSysPath/.test(oob) && /msDS-KeyCredentialLink/.test(oob) && /\bsan:/.test(oob),
+    "AD and ADCS rules read the attributes those systems actually write");
+  // A CONNECT is not an event. `TCP_TUNNEL.*CONNECT` matched every HTTPS request
+  // through the proxy and raised a medium on each; one benign template exposed it
+  // at 100/100. What is anomalous is the PORT or a raw-IP destination.
+  ok(oob.includes("[a-z0-9.-]{1,80}:(?!443"),
+    "proxy tunnelling alerts on a non-standard port or a raw IP, not on CONNECT itself");
+
   // ── The suite must KNOW which rules have been tested ──────────────────────
   // Every other rule gate answers a question about the library as a whole. None
   // of them could say whether a NAMED rule had ever been shown a log line, and
@@ -13756,7 +13775,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/T1531 — Windows account deleted \(4726\)/.test(read("tests/detection-efficacy.scenarios.ts")) === false ||
      read("tests/detection-efficacy.scenarios.ts").includes('desc: "Windows account deleted (4726)"'),
     "…and the efficacy corpus pins all four forms so the coverage cannot regress");
-  ok(/EFFICACY_FLOOR \?\? "159"/.test(read("tests/detection-efficacy.test.ts")),
+  ok(/EFFICACY_FLOOR \?\? "167"/.test(read("tests/detection-efficacy.test.ts")),
     "…with the efficacy floor raised to match");
 }
 
@@ -14287,6 +14306,76 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/array_agg\(a\.attname::text ORDER BY k\.ord\)/.test(opt),
     "the live-key query casts attname to text, or node-postgres hands back an unparsed string");
 
+}
+
+
+// ── 765. FortiOS never emits `timestamp` — every record got ingest time ────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // parseFortiGateJson read `obj.timestamp`. FortiOS JSON syslog does not have
+  // that key: it emits `eventtime` (nanoseconds on 6.2+, seconds on older
+  // builds) plus separate date / time / tz. So EVERY FortiGate record — one of
+  // the most widely deployed firewalls there is — was stamped with ingest time
+  // and moved into the wrong correlation window and retention bucket.
+  ok(/FortiOS JSON syslog NEVER emits a `timestamp` key/.test(raw),
+    "fortigate: the vendor's actual time fields are documented at the parser");
+  ok(/const et = obj\.eventtime \?\? obj\.event_time;/.test(lp),
+    "…and `eventtime` is read");
+  ok(/n > 1e17 \? n \/ 1e6 : n > 1e14 \? n \/ 1e3 : n > 1e11 \? n : n \* 1000/.test(lp),
+    "…with the epoch unit chosen by magnitude, so 6.2+ nanoseconds and older seconds both work");
+  ok(/if \(obj\.date && obj\.time\)/.test(lp) && /\$\{tz\.slice\(0, 3\)\}:\$\{tz\.slice\(3\)\}/.test(lp),
+    "…falling back to the date/time/tz triple, honouring the offset rather than assuming UTC");
+}
+
+// ── 766. The encrypted backup could be created but never restored ──────────
+{
+  const raw = read("server/secureBackupService.ts");
+  const sb = stripComments(raw);
+  // The backup is JSON, so every timestamp column round-trips as an ISO STRING.
+  // restoreSecureBackup fed those strings straight into Drizzle's insert, whose
+  // timestamp mapper calls value.toISOString() — which throws on a string. The
+  // per-row try/catch swallowed it, so EVERY row of EVERY table was skipped and
+  // restore silently recovered ZERO rows: the disaster-recovery path was dead
+  // and looked like it worked.
+  ok(/getTableColumns/.test(sb) && /import\s*\{[^}]*getTableColumns[^}]*\}\s*from\s*['"]drizzle-orm['"]/.test(sb),
+    "restore: enumerates the table's real columns to find the date-typed ones");
+  ok(/dataType\s*===\s*"date"/.test(sb) && /new Date\(v\)/.test(sb),
+    "restore: revives each date column from its JSON string/number back to a Date before insert");
+  ok(/\.map\(\(r: any\) => \{[\s\S]*?dateCols[\s\S]*?return row;\s*\}\)/.test(sb),
+    "restore: the tenant-forcing map also rehydrates dates (a bare {...r, tenantId} spread would re-break it)");
+  // The permanent behavioural guard lives in the verify:db suite.
+  ok(existsSync(join(ROOT, "tests/secure-backup-restore-roundtrip.test.ts")),
+    "a live backup→restore round-trip test exists (seed→backup→delete→restore→verify)");
+  ok(/secure-backup-restore-roundtrip\.test\.ts/.test(read("tools/verify-db-gates.mjs")),
+    "…and it is wired into npm run verify:db so a real DB exercises it");
+}
+
+
+// ── 767. GELF severity was INVERTED: Emergency read as debug ───────────────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // normalizeLevel's numeric arms are CEF/ArcSight severity, where 10 is the
+  // worst. GELF `level` is the SYSLOG number, where 0 is the worst. Feeding one
+  // through the other inverted every GELF record: Emergency(0) and Alert(1)
+  // came out "debug", Critical(2) and Error(3) came out "info", and Debug(7)
+  // came out "warn". GELF is Graylog's native format and what Docker's gelf log
+  // driver and the logback/log4j appenders emit, so this was not a corner.
+  ok(/GELF `level` is the SYSLOG severity number, where LOWER IS MORE SEVERE/.test(raw),
+    "gelf: the two opposing numeric conventions are named at the parser");
+  ok(/n <= 3 \? "error" : n === 4 \? "warn" : n <= 6 \? "info" : "debug"/.test(lp),
+    "gelf: syslog severity is mapped explicitly rather than run through the CEF scale");
+  // normalizeLevel must NOT be changed to suit GELF — it is right for CEF.
+  ok(/normalizeLevel is right for CEF and must not change; map syslog here/.test(raw),
+    "…and the fix is at the parser, because normalizeLevel's convention is correct for CEF");
+
+  // A parser that claims a record and then drops everything in it.
+  ok(/SentinelOne Deep Visibility emits camelCase/.test(raw)
+     && /obj\?\.src_ip \?\? obj\?\.srcIp/.test(lp),
+    "sentinelone-deepviz: the vendor's own camelCase field names are read");
+  ok(/obj\?\.trueUser \?\? obj\?\.true_user/.test(lp) && /obj\?\.endpointName \?\? obj\?\.endpoint_name/.test(lp),
+    "…and the record names an actor and a machine, which it previously never did");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

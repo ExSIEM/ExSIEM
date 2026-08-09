@@ -11021,7 +11021,13 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects C2 communication tunneled through DNS-over-HTTPS to bypass traditional DNS monitoring.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DoH.*C2.*tunnel|dns.*over.*https.*C2|doh.*malicious.*query|DNS-over-HTTPS.*suspicious.*query|DoH.*provider.*malware.*beacon)" },
+            // Same audit, same shape: "DoH.*C2.*tunnel" needs the log to have already
+      // concluded it is C2. What is observable is the DESTINATION — the public
+      // DoH resolvers by name, the /dns-query endpoint, and the
+      // application/dns-message content type. Measured SILENT on a real Suricata
+      // "ET POLICY DNS over HTTPS Request" alert. Ordinary DNS to the internal
+      // resolver and ordinary HTTPS to a CDN stay quiet.
+      { field: "message", operator: "regex", value: "(?i)(DoH[^\\n]{0,30}(C2|tunnel|beacon)|dns[^\\n]{0,10}over[^\\n]{0,10}https|DNS-over-HTTPS|\\b(cloudflare-dns\\.com|dns\\.google|dns\\.quad9\\.net|doh\\.opendns\\.com|mozilla\\.cloudflare-dns\\.com|dns\\.nextdns\\.io)\\b|/dns-query\\b|application/dns-message)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "src_ip" },
     timeWindowMinutes: 10,
@@ -26447,7 +26453,18 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects suspicious CONNECT tunneling through proxy which may indicate C2 or data exfiltration.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(TCP_TUNNEL.*CONNECT|squid.*CONNECT.*tunnel|CONNECT.*:[0-9]+.*TCP_TUNNEL|proxy.*CONNECT.*method|SSL.*bump.*CONNECT|TCP_TUNNEL.*DIRECT)" },
+            // `TCP_TUNNEL.*CONNECT` matched EVERY HTTPS request through the proxy — the
+      // single highest-volume event in a proxied network — and raised a medium on
+      // each. Found by adding one benign template: an ordinary CONNECT to
+      // teams.microsoft.com, which fired it 100/100.
+      //
+      // A CONNECT is not suspicious. What is suspicious is a tunnel to a
+      // NON-STANDARD PORT (something other than HTTPS being carried over the
+      // proxy — SSH on 22, a C2 on 9001) or to a RAW IP with no hostname. Those
+      // are what this matches now. Tunnels to named hosts on 443/8443 — which is
+      // essentially all legitimate traffic — stay quiet, and the C2 and DoH rules
+      // still cover the destination-based cases on 443.
+      { field: "message", operator: "regex", value: "(?i)CONNECT\\s+[a-z0-9.-]{1,80}:(?!443\\b|8443\\b)\\d{2,5}|CONNECT\\s+\\d{1,3}[\\d.]{5,13}:\\d+|proxy[^\\n]{0,30}CONNECT[^\\n]{0,30}(non-?standard|unusual)[^\\n]{0,10}port|SSL[^\\n]{0,10}bump[^\\n]{0,20}CONNECT[^\\n]{0,30}(fail|error|bypass)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -26967,7 +26984,14 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects unauthorized DHCP server activity that may enable man-in-the-middle attacks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rogue.*DHCP.*server|unauthorized.*DHCP.*offer|DHCPOFFER.*rogue|DHCP.*rogue.*server.*detect|rogue.*dhcp.*server.*detected|DHCP.*unauthorized.*server)" },
+            // Found by tools/rule-vocabulary-audit.mjs: every alternative needed the
+      // word "rogue" or "unauthorized" IN the log. A switch does not know a DHCP
+      // server is rogue — it knows the OFFER arrived on an untrusted port, and it
+      // says so: `%DHCP_SNOOPING-5-DHCP_SNOOPING_UNTRUSTED_PORT: … DHCPOFFER …`.
+      // That is the observable, and it is what a small business with managed
+      // switches actually has. Measured SILENT on exactly that line; normal
+      // DHCPACK/DHCPREQUEST traffic stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(rogue[^\\n]{0,20}dhcp|dhcp[^\\n]{0,20}rogue|DHCP_SNOOPING[^\\n]{0,60}(untrusted|drop)|dhcp[^\\n]{0,20}snooping[^\\n]{0,40}(untrusted|violation|drop)|unauthoriz[^\\n]{0,20}dhcp|DHCPOFFER[^\\n]{0,60}(untrusted|rogue|unauthoriz)|dhcp[^\\n]{0,20}server[^\\n]{0,20}(spoof|impersonat))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

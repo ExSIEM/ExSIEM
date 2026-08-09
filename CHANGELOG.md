@@ -3,32 +3,305 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.869.0] - 2026-08-08
+## [2.875.0] - 2026-08-09
 
-Remediates all four findings of the 2.856.0 installation/agent/UI external review (EX27-001 … EX27-004): the "Safe to upload" support bundle leaked raw host identifiers, the .deb reported success with the agent dead, token rotation could claim a copy that never happened, and Python bytecode caches rode into the source release.
+Hardening on top of the 2.869.0 EX27 remediation: the fixes for the 2.856.0 review findings shipped in 2.869.0; this release closes the residual gaps a second, independent pass found around the same four findings.
 
 ### Fixed
 
-- **EX27-001 — Support bundle leaked raw host/environment identifiers despite the "Safe to upload" claim** (`tools/exsiem-issue-report.mjs`, `tools/support-bundle.mjs`).
-  `buildInventory` hashed `os.hostname()`, but `configuration.shown` copied `describeEnv()` wholesale — and `describeEnv` enumerated `process.env`, showing every value that didn't *look* like a credential. `HOSTNAME`, `USER`, `HOME`, proxy endpoints and vendor labels carry no credential shape, so both redaction layers waved them through and the raw hostname left the machine in a bundle documented as safe. Enumerate-and-redact is replaced with a strict allowlist: values travel only for the platform's own configuration namespaces (`EXSIEM_*`, `INGEST_*`, `LOG_*`, `DB_*`, …) plus generic runtime facts (`NODE_ENV`, `PORT`, `TZ`, …). A new identity layer (`IDENTITY_NAME_PATTERN`) withholds host/account/filesystem names outright; path-like values are withheld even on allowlisted names; every unknown variable is recorded as `set (N chars)` only. Values that do survive are additionally scrubbed for the machine's own hostname and username. The issue report's build table now prints the hostname hashed (sha256/12, matching the bundle) instead of raw.
-- **EX27-002 — Debian package postinst reported success even when every systemd activation step failed** (`server/agentInstaller.ts` `buildDeb()`).
-  The generated postinst ran `systemctl daemon-reload || true; systemctl enable … || true; systemctl restart … || true; exit 0`, so dpkg/apt reported a clean install with the endpoint agent disabled or dead — telemetry silently absent while the fleet looks covered. On a systemd host (detected via `/run/systemd/system` + `systemctl` on PATH) every step now runs unguarded under `set -e` and is then verified with `systemctl is-enabled --quiet` and `is-active --quiet`; any failure exits non-zero with a diagnosis pointer. Hosts genuinely without systemd (containers, chroots) are tolerated only when detected, with an explicit warning that the agent was installed but NOT activated — never a silent success.
-- **EX27-003 — Log-source token rotation invalidated the old credential while falsely claiming the replacement was copied** (`client/src/pages/log-sources.tsx`).
-  The rotation success handler fired `void copyText(data.token)` and immediately toasted "New API token copied to clipboard" — but `copyText` resolves `false` when both clipboard paths fail (denied permission, insecure origin), and by then the server has already replaced the token's hash, so the page's claim was the only copy and it was wrong. The handler now awaits the result: on success the toast is truthful; on failure a recovery dialog holds the plaintext with explicit Copy and Download controls, warns that the old token is already invalid, and cannot be dismissed by click-away or Escape — only by acknowledging the token was saved. The same ignored-result pattern is fixed on every other page that claimed a copy without checking (`correlation-rules`, `executive-dashboard`, `offense-detail`, `data-fields`, `deception`, `mfa-setup` backup codes, `support`): success feedback now appears only when the helper returns `true`, with a destructive toast on failure where a toast is in scope.
-- **EX27-004 — Source release carried CPython bytecode caches** (`.gitignore`).
-  Three interpreter-specific `__pycache__/*.pyc` files (from `art-runner/`, `deploy/ai-service/`, `tools/`) shipped in the 2.856.0 source archive, and nothing excluded the next ones. `.gitignore` now excludes `__pycache__/` and `*.py[cod]`.
+- **The issue report still printed the raw hostname** (`tools/exsiem-issue-report.mjs`).
+  2.869.0's allowlist stopped `HOSTNAME` leaking through the environment table, but the report's own "Build and platform" table printed `os.hostname()` directly — and a hostname carries no credential shape, so `redact()` cannot catch it. It is now hashed (sha256/12), matching the support bundle's inventory: still stable enough to correlate reports from one deployment, no longer naming the machine.
+- **Seven more pages claimed a clipboard copy without checking the result** (`correlation-rules`, `executive-dashboard`, `offense-detail`, `data-fields`, `deception`, `mfa-setup`, `support`).
+  The same ignored-`copyText` pattern as the rotation flow (EX27-003), at lower stakes: a "Copied" toast or check-mark appeared whether or not the write succeeded. Every success claim is now gated on the helper returning `true`, with a destructive toast on failure where a toast is in scope. The MFA backup-codes copy is the one that mattered: a false "copied" there costs an account lockout.
 
 ### Added
 
-- **Planted-identifier regression coverage across the bundle inventory** (`tests/support-bundle.test.ts` 4b, `tests/exsiem-issue-report.test.ts` 2b): one identifier of each class — hostname, username, `$HOME`, proxy endpoint, unknown vendor label, path on an allowlisted name — planted into the environment and grepped out of the serialised inventory and the rendered env tables, alongside an assertion that allowlisted platform config still shows (redaction must stay diagnostic).
-- **postinst failure-semantics tests** (`tests/agent-installer-artifacts.test.ts`): the postinst is extracted from the generated `.deb`'s `control.tar.gz` and (a) statically checked — no `|| true` on systemctl, no unconditional `exit 0`, verification and detection present — and (b) behaviorally executed against a sandboxed root with a scripted `systemctl`: all-steps-fail, restart-succeeds-but-unit-dead, and unit-did-not-enable must each exit non-zero, and the all-good path must exit zero. The all-steps-fail case is exactly the review's reproduction, which used to return rc=0.
-- **Release-hygiene gate** (`tests/release-hygiene.test.ts`, wired into CI): walks the real tree (not `git ls-files` — release archives are built from the working directory) and fails on `__pycache__`, `*.py[cod]`, editor swap files and `.DS_Store`, verifies the `.gitignore` exclusions exist, and separately fails if any banned artifact is git-tracked.
+- **Planted-identifier regression cases across the whole serialised inventory** (`tests/support-bundle.test.ts` 4b, `tests/exsiem-issue-report.test.ts` 2b): one marker per identifier class — hostname, username, `$HOME`, proxy endpoint, unknown vendor label, path under an allowlisted name — planted into the environment and grepped out of the full bundle inventory JSON and the rendered env tables, plus an assertion that allowlisted platform config still shows (redaction must stay diagnostic).
+- **Release-hygiene gate** (`tests/release-hygiene.test.ts`, wired into CI): walks the working tree — not `git ls-files`, because release archives are built from the working directory — and fails on `__pycache__`, `*.py[cod]`, editor swap files and `.DS_Store`; verifies the `.gitignore` exclusions exist; and separately fails if any banned artifact is git-tracked. This is the enforcement half of the 2.869.0 `.gitignore` fix (EX27-004), which an ignore rule alone cannot provide.
+- **CI wiring for the deb postinst failure-semantics suite** (`.github/workflows/ci.yml`): `tests/deb-postinst-failure-semantics.test.ts` existed but no CI step ran it; the EX27-002 regression it pins (activation failure must exit non-zero) is now release-blocking.
 
 ### Verified
 
-- `tsc` clean; support-bundle 2,946, issue-report-redaction 234, agent-bundle 460, service-health-recorder 131, agent-installer 94, agent-installer-artifacts 34, release-hygiene 4, a11y icon-labels 34 — all green; smoke suite green.
-- `exsiem-issue-report.mjs` run end-to-end with `HOSTNAME` exported: the generated report contains no raw hostname.
+- Gate green; `tsc` clean; support-bundle, issue-report redaction, deb-postinst 7/7, agent-installer suites, release-hygiene, a11y and smoke all green after the merge of both remediation lineages.
 
+
+## [2.874.0] - 2026-08-08
+
+### Fixed — GELF severity was inverted
+
+`normalizeLevel` reads bare numbers as **CEF/ArcSight** severity, where 10 is the
+worst. GELF `level` is the **syslog** number, where 0 is the worst. Feeding one
+through the other inverted every GELF record:
+
+| GELF / syslog | meaning | was reported as | now |
+| ---: | --- | --- | --- |
+| 0 | Emergency | `debug` | `error` |
+| 1 | Alert | `debug` | `error` |
+| 2 | Critical | `info` | `error` |
+| 3 | Error | `info` | `error` |
+| 4 | Warning | `warn` | `warn` |
+| 5 | Notice | `warn` | `info` |
+| 6 | Informational | `warn` | `info` |
+| 7 | Debug | `warn` | `debug` |
+
+The most urgent records in the format were filed at the **lowest** severity, and
+the least urgent at the highest. GELF is Graylog's native format, and what
+Docker's `gelf` log driver and the logback/log4j appenders emit — so an
+application emergency arrived as a debug line, beneath every severity threshold
+an alert or dashboard applies.
+
+Fixed **at the parser**, deliberately not in `normalizeLevel`: that function's
+numeric convention is correct for CEF/ArcSight, and changing it would invert
+those instead.
+
+### Fixed — a parser that claimed a record and then dropped everything in it
+
+SentinelOne Deep Visibility emits camelCase: `srcIp`, `dstIp`, `srcPort`,
+`dstPort`, `trueUser`, `endpointName`. `parseSentinelOneDeepVizJson` read only
+the snake_case and fully-spelled forms.
+
+So a record with **every field present, under SentinelOne's own names**, parsed
+with `sourceIp`, `destinationIp`, `user` and `hostname` all empty — the
+connection had no endpoints and the event no actor. `user` and `hostname` were
+never emitted by that parser at all; both are added now.
+
+This is the failure mode that routing-based checks cannot see. The parser claimed
+the record, so every coverage and self-routing metric counted it as handled.
+
+### On how both were found
+
+Both came from the coverage fan-out, and both were reproduced independently
+before anything changed. The GELF verification — an A/B pair differing only in
+`version`, plus a full level 0–7 sweep — showed the inversion was **worse** than
+the original report described: the report noted one record reading `info` instead
+of `error`; the sweep showed the entire scale reversed.
+
+## [2.873.0] - 2026-08-08
+
+Triage of an external "Full API Sweep" of v2.868 (232 endpoints, 83 reported failures) whose headline finding — a "Phantom API defect" — does not exist.
+
+### Not a defect — the "Phantom API" claim is a wrong-path sweep, refuted against the real route table
+
+The report concluded that "dozens of routes are registered in the routing table but their underlying handler functions or database tables do not exist," returning 404, and recommended deleting routes from `routes.ts` or making them return 501. That is a falsifiable claim, and the report supplied the means to falsify it: its own extraction of the **647 registered routes**. Cross-referencing every one of the 83 failures against that table:
+
+| Category | Count | What it actually is |
+| --- | --- | --- |
+| Registered route returning 404 (**the claimed defect**) | **0** | — there is not one phantom route |
+| Path never registered (Express 404) | 77 | a guessed collection-root (`/api/zero-trust`, `/api/deception`, `/api/data-export`) or a wrong sibling (`/api/metrics/overview`, `/api/soar/stats`) — the product serves the sub-paths, not the bare index a generic checklist assumes |
+| Guess that hit a `:id` route | 2 | `/api/offenses/stats` and `/api/cases/stats` routed to `…/:id` and got a truthful "no offense/case with id `stats`" |
+| Correct 400 validation | 3 | `gate-rules` enum, `hunts` requires an ExQL query, `cases` rejected an invalid status |
+| 401 auth | 1 | `/api/agents/me` needs an agent token, as the report itself noted |
+
+So the failure the report is built on — *registered but unhandled* — occurs zero times. Every 404 is the API truthfully declining a path this product never claimed to serve. This is the **same class** as the v2.821 sweep (18 of 31 "missing endpoints" were wrong paths), which is why `tests/api-surface.test.ts` exists: it asserts nothing the UI calls is unrouted, and pins the canonical path for every domain a checklist guesses at. The recommendation to return 501 is inapplicable — 501 means "registered but not implemented," and nothing here is registered-but-unimplemented; a 404 for an unregistered path is correct HTTP.
+
+The report's genuinely useful half stands and is worth repeating: **0 × 500 across 232 endpoints** — the server did not throw once.
+
+### Added
+
+- **20 canonical-path pins** in `tests/api-surface.test.ts` (now 91 assertions), one per domain this sweep guessed wrong — `/api/soar/stats → /api/soar/metrics`, `/api/mitre-coverage/summary → /api/mitre-coverage`, `/api/user/profile → /api/auth/user`, `/api/data-export → /api/data-export/webhooks`, and so on — each asserting the real sibling is a registered handler. Two more headline "phantom" paths (`/api/blade/status`, `/api/ori/risks`) are added to the negative control, which proves the checker can still answer *no*: both are correctly unrouted, so their 404 is the truth. The next sweep's 404s now self-diagnose against this file instead of costing a day to disprove.
+
+## [2.872.0] - 2026-08-08
+
+Exercising the readiness report's backup/restore gate surfaced a real defect: the app's encrypted backup could be created but **never restored** — every restore silently recovered zero rows.
+
+### Fixed
+
+- **`restoreSecureBackup` recovered ZERO rows from every backup** (`server/secureBackupService.ts`). A secure backup is JSON, so every timestamp column (`createdAt`, `updatedAt`, `lastTriggered`, …) round-trips as an ISO **string**. Restore fed each decrypted row straight into Drizzle's `insert`, whose timestamp mapper calls `value.toISOString()` — which throws `value.toISOString is not a function` on a string. The per-row `try/catch` (there so one bad row can't fail the batch) swallowed the throw, so **every row of every table was skipped** and the restore reported `ok` having written nothing. This is the disaster-recovery path, so the failure mode is the worst kind: a backup you can create, list, download, and decrypt, that silently restores nothing — discovered only when you actually need it. Measured against the live database: a backup of 1,910 records restored **0** rows before, **1,910** after. Restore now enumerates each table's real columns via `getTableColumns`, and revives every `date`-typed column from its string/number form back to a `Date` before insert — inside the same map that force-stamps the caller's tenant, so the tenant-isolation guarantee is unchanged.
+- Found the honest way: by running the round-trip (seed → encrypted backup → delete the row → restore → assert it's back) against a real PostgreSQL, not by reading the code — the throw was invisible at the source because the `catch` that hid it looks like ordinary per-row resilience.
+
+### Added
+
+- **`tests/secure-backup-restore-roundtrip.test.ts`** — the behavioural guard, wired into `npm run verify:db`. Seeds a marker rule, backs up, deletes it, restores, and asserts the row is actually back with the caller's tenant, plus the passphrase gate (wrong passphrase → no decrypt). Reverting the date-revive fix drops restore to 0 rows and fails "the lost row is restored" — proven both directions. `verify:db` now runs 4 live gates.
+- **Security-regression invariant 766** pinning the `getTableColumns` + date-revive shape at the source and asserting the behavioural test exists and is wired into `verify:db`. Reverting the fix fails two of its assertions by name. Gate **2601/0**.
+
+### Verified — the operator DR path (pg_dump), on real data
+
+Separately, the disaster-recovery mechanism `install.sh` actually schedules — the nightly `pg_dump`, not the in-app export — was exercised end to end via `tests/backup-restore.sh`: the live database (**40,548 security_logs** from the sustained-soak round plus offenses/alerts/agents/users) was dumped and restored into a fresh target, and **all 183 tables matched row-for-row, 63,559 rows recovered**. So both restore paths — the operator's `pg_dump` DR and the app's encrypted backup — now demonstrably reproduce the data, where a moment ago one of them silently didn't.
+
+## [2.871.0] - 2026-08-08
+
+An audit of the health recorder, run against real services rather than against
+the snapshots it was written with.
+
+### Fixed
+
+- **The Redis probe read one of Redis's own statistics as an error reply**
+  (`tools/service-health-recorder.mjs`).
+
+  The probe classified replies by substring:
+
+  ```js
+  if (raw.includes("NOAUTH")) → "authentication required"
+  ```
+
+  Redis's own `INFO` payload contains `errorstat_NOAUTH:count=N` as soon as the
+  server has rejected a single unauthenticated connection — which on any real
+  deployment is immediately, and then permanently. So a probe that
+  authenticated **successfully** and received a complete `INFO` response was
+  classified as unauthenticated, and every metric was discarded: memory,
+  evictions, rejected connections. Those are the three signals the probe exists
+  to surface.
+
+  It only reproduces against a server with history. A fresh Redis has no
+  errorstats, so the synthetic tests passed and the first live run against a
+  clean server passed too. It now matches `-NOAUTH` — the RESP error form, with
+  its leading dash — which cannot collide with a statistic name.
+
+- **AUTH was never sent.** On the most common production configuration —
+  `REDIS_URL` carrying credentials — the probe held the correct password and
+  still reported "authentication required, metrics unavailable".
+
+  It now authenticates when the URL has credentials, encoded as a
+  **length-prefixed RESP array rather than an inline command**: inline commands
+  split on whitespace, so a password containing a space would have
+  authenticated against the wrong string. Redis 6+ ACL usernames are supported.
+  Credentials that are *rejected* are now reported distinctly from credentials
+  that are *absent*, because they call for different operator action, and the
+  password never enters the probe's output.
+
+  Verified live against Redis 7.0.15 in four configurations — no password,
+  correct password, wrong password, and a server carrying both
+  `errorstat_NOAUTH` and `errorstat_WRONGPASS` — and confirmed to surface **266
+  evictions** on a `maxmemory`-bound server.
+
+- **An assertion shipped in 2.860.0 was wrong, and the correction matters more
+  than the original** (`tests/logger-multiprocess-rotation.test.ts`).
+
+  Its unfixed-behaviour section asserted only the size overshoot, on the stated
+  grounds that the overshoot was deterministic while the data loss was a race.
+  Three runs supported that. A later run under different load did not:
+
+  ```
+  biggest file 0.01MB (cap 1MB), 99.8% of writes not on disk
+  ```
+
+  Both symptoms are the same race seen from different sides. When the renames
+  interleave one way you get a file many times the cap; when they interleave the
+  other way the rotated generations clobber each other and nothing large
+  survives. Asserting either one alone is flaky — and it failed in the session
+  that shipped it.
+
+  What is invariant is that sharing a filename cannot be both **bounded and
+  lossless**, the exact negation of what section 1 proves the fix delivers. That
+  is now the assertion, with the context line reporting which side the race fell
+  on. Stable across five consecutive runs, two of which would have failed the
+  old assertion.
+
+### Added
+
+- `tests/redis-probe-protocol.test.ts` (28). A fake Redis over a real TCP socket
+  drives the actual probe end to end — socket handling, completion condition and
+  parsing — so it runs in CI with no live server. The fixture is a **real
+  204-line `INFO` payload captured from Redis 7.0.15** after it had recorded
+  both error kinds, so the collision is pinned by bytes the server actually
+  produced rather than by a string written here to match the assertion.
+
+  Covers: the errorstat collision, a genuine `-NOAUTH` reply, rejected vs absent
+  credentials, that AUTH is sent and RESP-encoded, a password containing a
+  space, ACL username form, that AUTH is *not* sent when no password is
+  configured, and that a server which accepts a connection and never replies
+  does not hang the probe.
+
+  **10 of the 28 fail on revert** of the errorstat fix; 6 fail on revert of AUTH.
+
+### Notes
+
+The pattern across the last three releases is the same: every defect came from
+validating against something built to match the code — hand-made stub tables, a
+synthetic snapshot, a fresh server with no history. None of them were found by
+reasoning about the code, and all of them were found within minutes of pointing
+it at the real thing.
+
+Gate **2596/0**; smoke **13,630/0**; `test:health` **3,796**; tsc clean.
+
+## [2.870.0] - 2026-08-08
+
+The flush built a live-log entry for every event and threw it away.
+
+### Fixed
+
+- **A comment that was true of the emit and false of the work** (`server/batchLogWriter.ts`, `server/liveLogBus.ts`).
+
+  The flush's live-log loop was labelled *"non-blocking, only if subscribers exist"*. `publishLog` does discard an entry no one is subscribed to — but the caller had already **allocated the object literal and called `Date.toISOString()`** to fill it. Per log. Per batch. Forever.
+
+  The steady state of a SIEM is that nobody is watching the live tail. At 500k EPS that is 500,000 wasted date-formats per second plus the garbage they generate, on the hottest path in the product — and the comment above it said it wasn't happening. That is exactly how the waste survived review.
+
+  Two gates now sit in front of the build, both cheap: one map-size check per **flush**, so a batch with no watchers skips the loop entirely, and the exact per-tenant predicate `publishLog` itself applies before each entry is constructed. Neither can drop a publish that would previously have happened — `hasLiveLogSubscribers` **is** `publishLog`'s own `emitter && listenerCount("log") > 0` condition, and the global gate is an over-approximation (it can be briefly true with zero listeners, costing a wasted build, never a dropped publish).
+
+### Added
+
+- `tests/live-log-publish-gating.test.ts` (15). It **counts entries actually built**, because a structural assertion that "a gate exists" would pass on a gate that gates nothing: with nobody watching, **0 of 5000** are built; with one of two tenants watched, **2500 of 5000** — the unwatched half now costs nothing. It also pins that the per-tenant gate and `publishLog` apply the identical predicate, which is the one way this could be wrong. All 15 fail on revert.
+
+### On the tests, a fourth time
+
+Two more self-inflicted problems worth recording rather than quietly fixing:
+
+- An assertion checked that the phrase *"only if subscribers exist"* was **absent**. The replacement comment quotes that phrase in order to explain what was wrong with it, so the check failed on the very edit that fixes the problem. It now asserts the correction is present instead — the same trap that previously bit the `tokenbf` and `EXPLAIN` assertions in this codebase.
+- The negative control initially crashed on the missing gate functions. Guarding them with optional calls would have been worse than the crash: with the gates absent, `built` stays 0 and the measurement would have **passed vacuously**, for entirely the wrong reason. The loop now falls back to unfixed behaviour (build everything) when the gates are missing, so a revert fails loudly and truthfully — 15 of 15.
+
+### Still not measured
+
+The CPU saving is reasoned from what the loop demonstrably does, not benchmarked: no load generator ran here. What *is* measured is the count of entries built, which is the thing the fix changes.
+
+## [2.869.0] - 2026-08-08
+
+### Fixed — every FortiGate record was stamped with ingest time
+
+`parseFortiGateJson` read `obj.timestamp`. **FortiOS JSON syslog has no such
+key.** It emits:
+
+- `eventtime` — epoch, **nanoseconds** on FortiOS 6.2+ and **seconds** on older builds;
+- and separately `date`, `time`, `tz`.
+
+So every record from one of the most widely deployed firewalls in existence was
+stamped with ingest time — moved into a different correlation window, a
+different threshold bucket and a different retention age, on a row that looks
+perfectly well-formed and reports no error.
+
+Confirmed against three real FortiOS shapes, all of which produced ingest time
+before and the record's own time after:
+
+| shape | before | after |
+| --- | --- | --- |
+| UTM/IPS alert, nanosecond `eventtime` | ingest time | `2024-05-02T14:22:11.443Z` |
+| traffic log, seconds `eventtime` | ingest time | `2024-05-02T14:22:11.000Z` |
+| `date` + `time` + `tz` only | ingest time | `2024-05-02T14:22:11.000Z` |
+
+The epoch unit is chosen **by magnitude** rather than assumed, so both FortiOS
+generations parse correctly, and the date/time fallback honours the `tz` offset
+instead of assuming UTC.
+
+### Added — 15 more realistic vendor records
+
+All validated before landing: route to the intended parser, non-empty message,
+legal level, valid timestamp. 15 accepted, 0 rejected.
+
+Realistic coverage rises **1,168 → 1,183** of 3,840. Corpus 2,896 → 2,911 lines.
+Floor raised.
+
+### Both coverage fan-outs have finished
+
+| | count |
+| --- | ---: |
+| slices completed | 26 |
+| defects claimed by the covering agents | 363 |
+| adjudicated by an agent asked to **refute** the claim | 58 |
+| survived refutation | 36 |
+
+That is roughly a **38% false-positive rate on raw agent claims** — and it is the
+reason nothing ships from this programme without a reproduction against the
+vendor's own documented payload. The dominant false positive remains a synthetic
+record missing a field the parser legitimately requires; parsers for Ivanti
+Neurons, Sophos Central and Trellix ENS were each accused that way and were
+correct.
+
+Ten confirmed defects remain queued for the next batches, including:
+
+- **Graylog GELF** — shadowed by a hoisted `version === "1.1"` gate ~1,900 lines earlier, so an A/B pair differing only in `version` routes to two different parsers;
+- **SentinelOne DeepViz** — routes correctly but reads field names SentinelOne never emits, so source IP, destination IP, user and hostname all come out empty;
+- **Cisco Meraki** — the documented webhook IDS alert is claimed by `parseLaceworkJson`;
+- **Armis** — the verbatim vendor alert is claimed by `siemplify-json`;
+- plus Azure AKS audit, Azure Blob, Defender for Cloud, GitHub Advanced Security, ThousandEyes and Tines.
 
 ## [2.868.0] - 2026-08-08
 

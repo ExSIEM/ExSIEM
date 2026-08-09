@@ -76,53 +76,6 @@ export const SECRET_NAME_PATTERN =
 // useful facts in the whole report — so they are kept, with credentials masked.
 export const URL_NAME_PATTERN = /(_URL$|^DATABASE_URL$|^REDIS_URL$|ENDPOINT$|_BASE$|BROKERS$|^LDAP_HOST$)/i;
 
-// ── Redaction, layer 3: identity ─────────────────────────────────────────────
-// Variables whose VALUES name the machine, the account or the filesystem
-// layout. None of them look like a credential, so layers 1 and 2 wave them
-// through — which is exactly how a raw hostname rode into a bundle described
-// as "Safe to upload". They are withheld like secrets: name and length only.
-export const IDENTITY_NAME_PATTERN =
-  /^(HOSTNAME|HOST|COMPUTERNAME|USER|USERNAME|LOGNAME|LOGONSERVER|USERDOMAIN\w*|HOME|USERPROFILE|HOMEPATH|HOMEDRIVE|PWD|OLDPWD|INIT_CWD|MAIL|SHELL|EDITOR|VISUAL|SUDO_\w+|SSH_\w+|DISPLAY|WAYLAND_DISPLAY|XDG_\w+|DBUS_\w+|TMPDIR|TEMP|TMP|EXSIEM_NODE_NAME|NODE_NAME|POD_NAME|POD_IP|HOST_IP)$/i;
-
-// The environment is reported from a strict allowlist, not by enumeration.
-// Anything set that is not on it is recorded as set-with-length only — the
-// same shape used for secrets — so a vendor agent's or CI system's variables
-// (proxy endpoints, internal labels, build paths) never travel by default.
-// The allowlist is the platform's own configuration namespaces plus a handful
-// of generic runtime facts, which is what a bundle reader actually needs.
-export const ENV_ALLOWLIST_NAMES = new Set([
-  "NODE_ENV", "PORT", "TZ", "LANG", "LC_ALL", "CLUSTER_WORKERS",
-]);
-export const ENV_ALLOWLIST_PREFIXES =
-  /^(EXSIEM_|INGEST_|LOG_|COLD_|FROZEN_|OTLP_|HEALTH_|DB_|BATCH_|CLUSTER_|DETECTION_|CORRELATION_|RETENTION_)/;
-
-// Path-like values are withheld even for allowlisted names: EXSIEM_DATA_DIR
-// legitimately carries deployment layout (usernames in /home/…, mount names)
-// that has no business in an uploaded file. "set (N chars)" still shows it is
-// configured, which is the diagnostic fact.
-const PATH_LIKE = /^(~|\/|\\\\|[A-Za-z]:[\\/])/;
-
-// The machine's own identifiers, for scrubbing values that survive the
-// allowlist — EXSIEM_MODE cannot leak a hostname, but a free-form label like
-// EXSIEM_CLUSTER_LABEL="rack4-$(hostname)" can. Both lookups can throw in
-// odd containers; a failure just disables the scrub.
-const LOCAL_IDENTITY_MARKERS = (() => {
-  const markers = [];
-  try { const h = os.hostname(); if (h && h.length >= 4) markers.push(h); } catch { /* unavailable */ }
-  try { const u = os.userInfo().username; if (u && u.length >= 4) markers.push(u); } catch { /* unavailable */ }
-  return markers;
-})();
-
-export function scrubIdentity(input) {
-  if (input === null || input === undefined) return input;
-  let s = String(input);
-  for (const marker of LOCAL_IDENTITY_MARKERS) {
-    const esc = marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    s = s.replace(new RegExp(esc, "gi"), "<host-identity redacted>");
-  }
-  return s;
-}
-
 // ── Redaction, layer 2: by shape ─────────────────────────────────────────────
 // Applied to every string in the document, including ones layer 1 already
 // approved and every line of every log excerpt.
@@ -231,31 +184,87 @@ export function safeUrl(raw) {
 
 // ── Environment ──────────────────────────────────────────────────────────────
 // Reports the SHAPE of the configuration: what is set, and the values of the
-// things that are safe to show. Never dumps process.env — and since EX27-001,
-// never shows a value unless its NAME is on the allowlist. Enumerate-and-
-// redact failed in practice: HOSTNAME carries no credential shape, so both
-// redaction layers passed it through and the raw hostname left the machine.
+// things that are safe to show. Never dumps process.env.
+
+/**
+ * Environment variables whose VALUE may appear in an uploadable bundle.
+ *
+ * An ALLOWLIST, because the previous denylist was only as good as its two name
+ * patterns and everything unmatched fell through to `shown`. Measured on a
+ * synthetic but realistic environment, the bundle disclosed the host FQDN
+ * (`prod-siem-01.internal.acme.corp`), the service account (`USER`, `LOGNAME`),
+ * the home path, and the Kubernetes API address — while `PWD` happened to be
+ * hidden only because its NAME matches the password pattern. Protection by
+ * coincidence is not protection, and `tools/collect-logs.mjs` tells the customer
+ * the bundle is "Safe to upload".
+ *
+ * The inversion is the point: a variable nobody has thought about is now
+ * reported as set/unset rather than printed. Adding a new deployment knob can no
+ * longer silently widen what leaves the customer's network.
+ *
+ * Entries here must be non-identifying: they describe the SHAPE of a
+ * deployment, never who or where it is.
+ */
+export const ENV_VALUE_ALLOWLIST = new Set([
+  // Runtime posture
+  "NODE_ENV", "TZ", "LANG", "LC_ALL", "PORT", "EXSIEM_MODE", "LOG_LEVEL",
+  // Cluster / capacity shape — the numbers that explain a performance report
+  "CLUSTER_WORKERS", "CLUSTER_WORKERS_MAX", "WORKER_INDEX",
+  "DB_POOL_MAX", "DB_POOL_MIN", "DB_IDLE_TIMEOUT", "DB_MAX_CONNECTIONS",
+  "COPY_POOL_SIZE", "INTERACTIVE_POOL_SIZE", "BATCH_MAX_WAIT_MS",
+  // Feature switches that change which code path ran
+  "EXSIEM_OFFLINE", "ENABLE_TRGM_INDEXES", "INGEST_SPOOL_ENABLED",
+  "INGEST_FAST_COMMIT", "SYSLOG_STAGING_TABLE", "FAST_LANE",
+  // Node's own knobs, which explain OOM and GC reports
+  "NODE_OPTIONS", "UV_THREADPOOL_SIZE",
+]);
+
+/** Names that are pure host/user/path identity — never shown, not even clipped. */
+const IDENTITY_NAME_PATTERN =
+  /(^HOSTNAME$|^HOST$|^COMPUTERNAME$|^USER$|^USERNAME$|^LOGNAME$|^HOME$|^PWD$|^OLDPWD$|^PATH$|^SHELL$|^TMPDIR$|^MAIL$|^SSH_|^KUBERNETES_|^AWS_|^AZURE_|^GOOGLE_|^GCP_|_HOST$|_HOSTNAME$|_USER$|_ACCOUNT$|_TENANT$|_DOMAIN$)/i;
 
 export function describeEnv(env = process.env) {
   const shown = [];
   const setButHidden = [];
-  // Length is safe and genuinely diagnostic — "FIELD_ENCRYPTION_KEY is set,
-  // 12 chars" explains a failure that "it is set" does not.
-  const withhold = (name, value) => setButHidden.push([name, `set (${value.length} chars)`]);
   for (const name of Object.keys(env).sort()) {
     const value = env[name];
     if (value === undefined || value === "") continue;
+
+    // Secrets are classified FIRST. The identity pattern below matches whole
+    // provider prefixes (^AWS_, ^AZURE_, …), and a secret that happens to sit
+    // under one — AWS_SECRET_ACCESS_KEY is the obvious case — must still be
+    // reported with its length, which is the diagnostic that distinguishes "the
+    // key is empty" from "the key is wrong". Neither branch prints the value, so
+    // the order costs nothing in disclosure and keeps the length.
+    if (SECRET_NAME_PATTERN.test(name)) {
+      // Length is safe and genuinely diagnostic — "FIELD_ENCRYPTION_KEY is set,
+      // 12 chars" explains a failure that "it is set" does not.
+      setButHidden.push([name, `set (${value.length} chars)`]);
+      continue;
+    }
+    // URL-named variables keep their existing credential-masking treatment: the
+    // host/port/database of a connection string is the single most useful fact
+    // in a support report, and safeUrl already strips the credentials. Checked
+    // before the identity pattern so its `_HOST$` rule does not swallow
+    // LDAP_HOST, which URL_NAME_PATTERN names explicitly.
     if (URL_NAME_PATTERN.test(name) && !/PRIVATE_KEY|SECRET|PASSWORD/i.test(name)) {
       shown.push([name, safeUrl(value)]);
       continue;
     }
-    if (SECRET_NAME_PATTERN.test(name)) { withhold(name, value); continue; }
-    if (IDENTITY_NAME_PATTERN.test(name)) { withhold(name, value); continue; }
-    const allowlisted = ENV_ALLOWLIST_NAMES.has(name) || ENV_ALLOWLIST_PREFIXES.test(name);
-    if (!allowlisted || PATH_LIKE.test(value)) { withhold(name, value); continue; }
-    // Survived every layer by name. The value still gets the shape scan, the
-    // identity scrub, and a clip so a stray blob cannot ride along in the tail.
-    const safe = scrubIdentity(redact(value));
+    if (IDENTITY_NAME_PATTERN.test(name)) {
+      setButHidden.push([name, "set"]);
+      continue;
+    }
+    if (!ENV_VALUE_ALLOWLIST.has(name)) {
+      // The default for anything unrecognised. Its presence is still reported,
+      // because "is X configured at all" is most of the diagnostic value and
+      // costs nothing to disclose.
+      setButHidden.push([name, "set"]);
+      continue;
+    }
+    // Allowlisted. Layer 2 still gets a look, and long values are clipped so a
+    // stray blob cannot ride along in the tail of one.
+    const safe = redact(value);
     shown.push([name, safe.length > 200 ? safe.slice(0, 200) + " …<clipped>" : safe]);
   }
   return { shown, setButHidden };
@@ -492,9 +501,10 @@ export async function buildReport(opts = {}) {
     ["last commit", git.lastCommit ? redact(git.lastCommit) : "unknown"],
     ["node", process.version],
     ["platform", `${os.platform()} ${os.release()} ${os.arch()}`],
-    // Hashed, matching the support bundle: the raw hostname identifies the
-    // machine and must not travel, but a stable hash still correlates reports
-    // from the same deployment.
+    // Hashed, matching the support bundle's inventory: the raw hostname
+    // identifies the machine and must not travel, but a stable hash still
+    // correlates reports from the same deployment. redact() cannot catch it —
+    // a hostname carries no credential shape.
     ["hostname (sha256/12)", crypto.createHash("sha256").update(os.hostname()).digest("hex").slice(0, 12)],
     ["EXSIEM_MODE", process.env.EXSIEM_MODE ?? "(unset — standalone)"],
     ["NODE_ENV", process.env.NODE_ENV ?? "(unset)"],

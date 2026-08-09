@@ -89,6 +89,8 @@ jobs:
         run: npx tsx tests/self-healing-observability.test.ts
       - name: Logger multi-process rotation (N workers must not blow past maxSize or lose each other's rotations)
         run: npx tsx tests/logger-multiprocess-rotation.test.ts
+      - name: Redis probe protocol (errorstat_NOAUTH in INFO must not read as a NOAUTH reply; AUTH is sent and RESP-encoded)
+        run: npx tsx tests/redis-probe-protocol.test.ts
       - name: Service health recorder (transitions not samples; edge-triggered; counter resets survive a restart)
         run: npx tsx tests/service-health-recorder.test.ts
       - name: Issue-report redaction (every secret-bearing env var planted and grepped out of a generated report)
@@ -99,6 +101,8 @@ jobs:
         run: npx tsx tests/agent-bundle.test.ts
       - name: Release hygiene (no interpreter caches or build-host artifacts in the tree or tracked)
         run: npx tsx tests/release-hygiene.test.ts
+      - name: Deb postinst failure semantics (activation failure exits non-zero; no-systemd is stated, not hidden)
+        run: npx tsx tests/deb-postinst-failure-semantics.test.ts
       - name: Crash-time ingest durability (fatal uncaughtException drains lanes to the spool)
         run: npx tsx tests/crash-drain-spool.test.ts
       - name: Single-process supervision advisory (warn when a crash would go un-restarted)
@@ -667,6 +671,8 @@ jobs:
         run: npx tsx tests/shipped-rules-compile.test.ts
       - name: 'Rule verification ledger: no DEAD or NOISY rules; proof cannot fall and untested debt cannot grow silently'
         run: npx tsx tests/rule-verification.test.ts
+      - name: 'Vocabulary audit (report-only): rules whose every path to firing needs a word describing a conclusion, not an observation'
+        run: npx tsx tools/rule-vocabulary-audit.mjs --limit=15
       - name: Correlation regexes are execution-budgeted at compile time (catastrophic patterns rejected; zero vendor-rule regression)
         run: npx tsx tests/correlation-regex-execution-budget.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)

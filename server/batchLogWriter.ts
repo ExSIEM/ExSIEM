@@ -25,7 +25,7 @@ const writerLog = createChildLogger("batch-writer");
 import { storage } from "./storage";
 import type { InsertSecurityLog } from "@shared/schema";
 import { clickhouse } from "./clickhouseClient";
-import { publishLog } from "./liveLogBus";
+import { publishLog, hasAnyLiveLogSubscribers, hasLiveLogSubscribers } from "./liveLogBus";
 import { db } from "./db";
 import { logIngestionSources } from "@shared/schema";
 import { eq, and, sql, inArray } from "drizzle-orm";
@@ -602,12 +602,27 @@ await clickhouse.insertLogs(freshEntries.map(log => toClickHouseRow(log)));
         writerLog.info(`[BatchWriter] Flushed ${batch.length} ${priority} logs in ${elapsed}ms`);
       }
 
-      // Publish to live log bus for SSE streaming (non-blocking, only if subscribers exist).
-      // Skipped in FAST_LANE mode — O(N) overhead per flush limits max ingest throughput.
-      if (!FAST_LANE) {
+      // Publish to the live log bus for SSE streaming.
+      //
+      // The old comment claimed this ran "only if subscribers exist". That was
+      // true of the EMIT and false of the WORK: publishLog discards a
+      // non-subscribed entry, but this loop had already allocated the object and
+      // called Date.toISOString() to build it — per log, per batch, forever. The
+      // steady state of a SIEM is that nobody is watching the live tail, so at
+      // 500k EPS that was 500k wasted date-formats a second plus the garbage they
+      // generate, on the hottest path in the product.
+      //
+      // Two gates, both cheap: one map-size check per FLUSH to skip the loop
+      // entirely when no tenant is streaming, and the exact per-tenant predicate
+      // publishLog itself applies before building each entry. Neither can drop a
+      // publish that would previously have happened — hasLiveLogSubscribers IS
+      // publishLog's own condition, and the global gate is an over-approximation.
+      //
+      // Still skipped entirely in FAST_LANE mode.
+      if (!FAST_LANE && hasAnyLiveLogSubscribers()) {
         for (const log of batch) {
           const tenantId = (log as any).tenantId;
-          if (tenantId) {
+          if (tenantId && hasLiveLogSubscribers(tenantId)) {
             publishLog(tenantId, {
               timestamp: (log.timestamp ?? new Date()).toISOString(),
               level: log.level ?? "info",

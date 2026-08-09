@@ -22,7 +22,7 @@
  *   npx tsx tests/agent-installer-artifacts.test.ts
  */
 import { execFileSync } from "child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from "fs";
+import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
@@ -144,76 +144,10 @@ if (deb) {
           `debian: ${f} is in the package — its absence is what stopped every installed agent from starting`);
       }
     }
-
-    // ── postinst failure semantics (EX27-002) ───────────────────────────────
-    // The generated postinst used to run every systemd step as
-    // `systemctl … || true` and end with an unconditional `exit 0`, so dpkg
-    // reported a successful install even when daemon-reload, enable and
-    // restart ALL failed — an endpoint that looks protected and sends nothing.
-    const controlTar = join(dir, "control.tar.gz");
-    let postinst = "";
-    if (existsSync(controlTar)) {
-      try {
-        const ctrl = join(dir, "ctrl");
-        mkdirSync(ctrl);
-        execFileSync("tar", ["xf", controlTar, "-C", ctrl]);
-        postinst = readFileSync(join(ctrl, "postinst"), "utf8");
-      } catch (e: any) {
-        ok(false, `debian: could not extract postinst from control.tar.gz (${e?.message ?? String(e)})`);
-      }
-    }
-    if (postinst) {
-      ok(!/systemctl[^\n]*\|\|\s*true/.test(postinst),
-        "debian: postinst does not swallow systemctl failures with '|| true'");
-      ok(/systemctl is-enabled --quiet exsiem-agent/.test(postinst),
-        "debian: postinst verifies the unit actually enabled");
-      ok(/systemctl is-active --quiet exsiem-agent/.test(postinst),
-        "debian: postinst verifies the unit is actually running");
-      ok(!/^\s*exit 0\s*$/m.test(postinst),
-        "debian: postinst carries no unconditional 'exit 0' masking earlier failures");
-      ok(/\[ -d \/run\/systemd\/system \]/.test(postinst),
-        "debian: a host without systemd is tolerated only when explicitly detected");
-
-      // Behavioral: run the script against a sandboxed root with a scripted
-      // systemctl. Absolute paths are prefixed into the sandbox before running;
-      // that rewrite cannot alter control flow, which is what is under test.
-      const sandbox = mkdtempSync(join(tmpdir(), "exsiem-postinst-"));
-      try {
-        for (const d of ["opt/exsiem-agent", "etc/systemd/system", "run/systemd/system", "bin"]) {
-          mkdirSync(join(sandbox, d), { recursive: true });
-        }
-        const relocated = postinst
-          .split("/opt/exsiem-agent").join(join(sandbox, "opt/exsiem-agent"))
-          .split("/etc/systemd/system").join(join(sandbox, "etc/systemd/system"))
-          .split("/run/systemd/system").join(join(sandbox, "run/systemd/system"));
-        const script = join(sandbox, "postinst");
-        writeFileSync(script, relocated, { mode: 0o755 });
-
-        const runWith = (systemctlBody: string): number => {
-          writeFileSync(join(sandbox, "bin/systemctl"), `#!/bin/sh\n${systemctlBody}\n`, { mode: 0o755 });
-          try {
-            execFileSync("sh", [script], {
-              env: { ...process.env, PATH: `${join(sandbox, "bin")}:${process.env.PATH}` },
-              stdio: "pipe",
-            });
-            return 0;
-          } catch (e: any) {
-            return typeof e?.status === "number" && e.status !== 0 ? e.status : 1;
-          }
-        };
-
-        ok(runWith("exit 0") === 0,
-          "debian: postinst succeeds when every systemd step succeeds");
-        ok(runWith("exit 1") !== 0,
-          "debian: postinst FAILS when systemd activation fails — it used to report rc=0 with every systemctl call broken");
-        ok(runWith(`case "$1" in is-active) exit 3;; *) exit 0;; esac`) !== 0,
-          "debian: postinst fails when the unit is dead even though restart itself returned success");
-        ok(runWith(`case "$1" in is-enabled) exit 1;; *) exit 0;; esac`) !== 0,
-          "debian: postinst fails when the unit did not enable — the agent would vanish on the next reboot");
-      } finally {
-        rmSync(sandbox, { recursive: true, force: true });
-      }
-    }
+    // postinst failure semantics (the `|| true` / unconditional `exit 0`
+    // defect) are covered by tests/deb-postinst-failure-semantics.test.ts,
+    // which extracts the script from this same package and executes it against
+    // scripted systemctl outcomes.
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

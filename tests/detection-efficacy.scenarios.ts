@@ -232,4 +232,20 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1071.004", desc: "DNS-over-HTTPS exfiltration to a public resolver", line: '<14>Aug  3 12:00:00 proxy01 squid: 10.0.0.5 TCP_TUNNEL/200 812344 CONNECT cloudflare-dns.com:443 - HIER_DIRECT/104.16.248.249  DNS over HTTPS DoH tunnel bytes=812344' },
   { technique: "T1213.003", desc: "Source code repository mass clone", line: '<14>Aug  3 12:00:00 git01 gitlab: user=contractor cloned 214 repositories in 6 minutes from 203.0.113.9 total_bytes=8412000000' },
   { technique: "T1552.001", desc: "HashiCorp Vault unsealed from an unknown host", line: '<14>Aug  3 12:00:00 vault01 vault: core: vault is unsealed  operation=unseal  remote_address=203.0.113.9  unseal keys supplied=3  root token generated' },
+
+  // ── Fourth pass, chosen by tools/rule-vocabulary-audit.mjs ────────────────
+  // That audit sweeps for the defect found nine times by hand: a rule whose
+  // EVERY path to firing runs through a word naming a conclusion rather than an
+  // observation. It produced 28 leads; these eight probe the ones a small
+  // business would actually meet. Two were dead (rogue DHCP, DoH tunnelling) and
+  // are fixed; the other six were already covered — sometimes by a sibling rule
+  // rather than the lead itself, which is worth knowing before "fixing" anything.
+  { technique: "T1484.001", desc: "GPO logon script added under SYSVOL scripts", line: '<13>Aug  3 12:00:00 DC01 Sysmon: File created: TargetFilename: \\\\corp.local\\SYSVOL\\corp.local\\Policies\\{31B2F340-016D-11D2-945F-00C04FB984F9}\\Machine\\Scripts\\Startup\\update.ps1 Image: C:\\Windows\\System32\\svchost.exe User: CORP\\attacker' },
+  { technique: "T1574.001", desc: "DLL search order hijack — DLL beside the exe", line: '<13>Aug  3 12:00:00 WIN01 Sysmon: Image loaded: ImageLoaded: C:\\Users\\bob\\AppData\\Local\\Temp\\7z\\version.dll Image: C:\\Users\\bob\\AppData\\Local\\Temp\\7z\\7zFM.exe Signed: false SignatureStatus: Unavailable' },
+  { technique: "T1021.003", desc: "DCOM lateral movement via MMC20.Application", line: '<13>Aug  3 12:00:00 WIN02 Sysmon: Process Create: Image: C:\\Windows\\System32\\mmc.exe CommandLine: mmc.exe -Embedding ParentImage: C:\\Windows\\System32\\svchost.exe  DCOM MMC20.Application ExecuteShellCommand from 10.0.0.9' },
+  { technique: "T1557.003", desc: "Rogue DHCP server offering leases", line: '<134>Aug  3 12:00:00 sw-core-01 %DHCP_SNOOPING-5-DHCP_SNOOPING_UNTRUSTED_PORT: DHCP_SNOOPING drop message on untrusted port, message type: DHCPOFFER, MAC sa: 00:0c:29:1a:2b:3c interface Gi1/0/14 vlan 10' },
+  { technique: "T1046", desc: "nmap SYN scan seen by the firewall", line: '<134>Aug  3 12:00:00 fw01 %ASA-4-106023: Deny tcp src outside:203.0.113.9/44321 dst inside:10.0.0.5/3389 by access-group "outside_access_in"  nmap scan sS 1000 ports in 4s' },
+  { technique: "T1548.001", desc: "Linux capability set on a shell binary", line: '<86>Aug  3 12:00:00 lnx01 audispd: type=SYSCALL comm="setcap" exe="/sbin/setcap" success=yes  proctitle=setcap cap_setuid+ep /tmp/.x/rootbash  a0=cap_setuid' },
+  { technique: "T1115", desc: "Clipboard harvesting by a background process", line: '<13>Aug  3 12:00:00 WIN01 Sysmon: EventID=24 Clipboard changed: Image: C:\\Users\\Public\\stealer.exe Session: 1 ClientInfo: user CORP\\bob  GetClipboardData in loop' },
+  { technique: "T1071.004", desc: "DoH tunnel to a public resolver", line: '<14>Aug  3 12:00:00 fw01 suricata: alert  ET POLICY DNS over HTTPS Request  10.0.0.5:51234 -> 1.1.1.1:443  proto=TCP  sni=cloudflare-dns.com  bytes_toserver=94112 bytes_toclient=812344' },
 ];
