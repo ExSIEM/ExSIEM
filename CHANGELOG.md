@@ -3,6 +3,61 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.882.0] - 2026-08-09
+
+### Fixed — one generic gate shadowed every resource-specific Azure parser
+
+Every Azure Monitor diagnostic record carries a `/subscriptions/...`
+`resourceId`. `parseAzureLog`'s gate accepts exactly that, and it is dispatched
+roughly **2,000 lines ahead** of every resource-specific Azure parser.
+
+So AKS kube-audit, Azure Firewall and Storage/Blob records were all flattened to
+a bare operation name by the generic handler, while the parsers written to read
+their contents — each keyed on `category`, which is narrow and correct — were
+unreachable. This is one root cause behind several separately-confirmed defects.
+
+`parseAzureLog` now defers to the resource-specific parsers, falling through to
+its generic handling when none claims, so nothing that previously parsed stops
+parsing. Same shape as the 42 batch-stub deferrals.
+
+### Making them reachable exposed that two could not have worked anyway
+
+| Parser | Read | The vendor actually ships |
+| --- | --- | --- |
+| `parseAzureAKSAuditJson` | `properties.log` as an object | a **serialized JSON string** — so `verb`, `user.username` and `objectRef` were all undefined |
+| `parseAzureFirewallJson` | `properties.sourceIp` / `destinationIp` | **no structured address fields at all** — the 5-tuple is in the free-text `msg` |
+
+The AKS case means the entire Kubernetes audit event was sitting inside the
+record and none of it was read. The Firewall case means every firewall event had
+no source, no destination and no port — the three things the event exists to
+report.
+
+This is the second batch running in which widening a gate exposed a body that
+could not handle the shape it now admits. Stated as a rule: **a gate widened
+without reading the body it unlocks is not a fix.**
+
+### Fixed — a failing check that was wrong rather than right
+
+`parser-universe`'s dead-code sweep sliced each text parser's body up to the next
+`(line: string)` function. Every obj-taking parser sitting between two text
+parsers was therefore swept into the preceding one — so the `JSON.parse` added to
+`parseAzureAKSAuditJson` was attributed to `parseIboss`, reporting a live parser
+as dead code.
+
+Bodies are now bounded at the next function of **any** signature. The corrected
+slicing also found one more text parser it had been mis-attributing: 1,935 →
+1,936 guarded.
+
+### Fixed — stale README version surfaces
+
+`VERSION` and `package.json` had been bumped without the two README surfaces, so
+`main` was failing its own F-010 stale-banner guard. This release restores all
+four, which is what `tools/release-notes.mjs` exists to guarantee.
+
+### Coverage
+
+Realistic coverage rises to **1,207** of 3,840. Corpus 2,950 lines. Invariant 770.
+
 ## [2.881.0] - 2026-08-09
 
 The gate-rule write API wrote two phantom columns — `PUT` could never change a rule's `source`/`category`, and the ReDoS write-guard validated the wrong fields. Found by API round-trip testing against a live server.
