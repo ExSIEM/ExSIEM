@@ -326,6 +326,17 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // rewritten cloud rules are measured against the routine forms. These are the
   // discriminators made explicit: the official sync client identifies itself, a
   // browser identifies itself as a browser, and a document save is kilobytes.
+  // The SSM false positive, and the read-only verbs the rewritten rules must
+  // ignore. Routine cloud patching is one of the highest-volume events an estate
+  // produces, and it was raising a HIGH persistence alert on every run.
+  { id: "aws-ssm-patch-baseline", bucket: "clean", why: "Routine AWS patching. Every CloudTrail record carries awsRe(g)ion and sourceIPA(dd)ress, and AWS-RunPatchBaseline supplies the 'Run' — which is how `reg.*add.*Run` raised 'Registry Run Key Persistence' at HIGH on patch day.",
+    line: `{"eventVersion":"1.08","eventSource":"ssm.amazonaws.com","eventName":"SendCommand","awsRegion":"us-east-1","sourceIPAddress":"{ip}","userIdentity":{"userName":"svc-patch"},"requestParameters":{"documentName":"AWS-RunPatchBaseline","instanceIds":["i-0abc{i}"]}}` },
+  { id: "reg-query-run-key", bucket: "clean", why: "A support script READING the Run key. Reconnaissance of a persistence location is not persistence, and this rule is titled Persistence.",
+    line: `<13>Aug  3 12:00:00 {host} Sysmon: Process Create: CommandLine: reg.exe query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" Image: C:\\Windows\\System32\\reg.exe` },
+  { id: "ec2-nightly-snapshot", bucket: "clean", why: "The nightly backup snapshot. The VM-snapshot rule needs a snapshot to be SHARED or ATTACHED elsewhere, not merely taken.",
+    line: `{"eventVersion":"1.08","eventSource":"ec2.amazonaws.com","eventName":"CreateSnapshot","awsRegion":"us-east-1","sourceIPAddress":"{ip}","userIdentity":{"userName":"svc-backup"},"requestParameters":{"volumeId":"vol-0abc{i}","description":"nightly"}}` },
+  { id: "pam-single-checkout", bucket: "clean", why: "One engineer checking out one password with a ticket. The PAM rule keys on a COUNT between the verb and the noun — a first attempt matched the 4412 in ticket=INC-4412.",
+    line: `<14>Aug  3 12:00:00 pam01 CyberArk: PSMConnect user={user} safe=Prod-Windows retrieved 1 password reason="scheduled maintenance" ticket=INC-{i}` },
   { id: "onedrive-sync-client", bucket: "clean", why: "The official OneDrive sync client doing its job. The C2 rule keys on SCRIPTED access to the storage API, which announces itself as python-requests or PowerShell, not as SkyDriveSync.",
     line: `<14>Aug  3 12:00:00 proxy01 squid: {ip} TCP_MISS/200 41200 GET https://api.onedrive.com/v1.0/drives/me/root - HIER_DIRECT/13.107.42.12 user-agent="Microsoft SkyDriveSync 23.184.0902.0001" user={user}` },
   { id: "onedrive-small-doc-save", bucket: "clean", why: "Someone saving a 41 KB Word document to OneDrive. The exfil rule requires an 8-digit byte count next to the storage host, so this stays quiet and a multi-gigabyte archive does not.",
