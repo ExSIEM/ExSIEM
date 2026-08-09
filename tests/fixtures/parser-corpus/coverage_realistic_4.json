@@ -1,0 +1,165 @@
+[
+  {
+    "label": "crowdstrike-audit",
+    "line": "{\"metadata\":{\"customerIDString\":\"a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6\",\"offset\":88213,\"eventType\":\"AuthActivityAuditEvent\",\"eventCreationTime\":1786198951000,\"version\":\"1.0\"},\"event\":{\"UserId\":\"amcguire@acme.example\",\"UserIp\":\"198.51.100.24\",\"OperationName\":\"twoFactorAuthenticate\",\"ServiceName\":\"CrowdStrike Authentication\",\"Success\":true,\"UTCTimestamp\":1786198951}}",
+    "wantSourceIp": "198.51.100.24",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "cisco-ftd",
+    "line": "%FTD-1-430002: Intrusion Event: SourceIP=203.0.113.45, DestinationIP=10.20.4.17, SourcePort=51844, DestinationPort=443, Protocol=tcp, IngressInterface=outside, EgressInterface=dmz, Message=SERVER-WEBAPP Apache Struts remote code execution attempt, Classification=Attempted Administrator Privilege Gain, InlineResult=Blocked, IntrusionPolicy=Balanced-Security, ACPolicy=Corp-Edge",
+    "wantSourceIp": "203.0.113.45",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "fail2ban",
+    "line": "2026-08-08 14:22:31,481 fail2ban.actions        [812]: NOTICE  [sshd] Ban 203.0.113.99",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "falco-text",
+    "line": "14:22:31.337261579: Warning Sensitive file opened for reading by non-trusted program (user=root user_loginuid=1000 program=cat command=cat /etc/shadow file=/etc/shadow parent=bash gparent=sshd container_id=8c7b44hx2 proc.name=cat container.name=payments-api)",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "k8s-event",
+    "line": "2026-08-08T14:22:31Z 4 BackOff pod/payments/payments-api-6f9d8c7b44-hx2lq Back-off restarting failed container payments-api in pod payments-api-6f9d8c7b44-hx2lq_payments",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "nginx-ingress",
+    "line": "203.0.113.72 - api-client [08/Aug/2026:14:22:31 +0000] \"POST /api/v1/orders HTTP/2.0\" 502 87 \"-\" \"Mozilla/5.0 (X11; Linux x86_64)\" 412 0.083 [payments-payments-api-80] ingress_nginx/payments-api 10.244.3.17:8080 0 0.080 502 6f9d8c7b44hx2lq",
+    "wantSourceIp": "203.0.113.72",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "netflow-nfdump",
+    "line": "2026-08-08 14:22:31.847     0.012 TCP       10.44.2.117:51844 ->    203.0.113.45:443       17     5324",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "datadog-signal",
+    "line": "{\"id\":\"AAAAAYkqPz2ZW8b1AAAAAABkX3NlYy1ycQ\",\"type\":\"signal\",\"attributes\":{\"timestamp\":\"2026-08-08T14:22:31.000Z\",\"title\":\"Impossible travel detected for user\",\"severity\":\"high\",\"message\":\"User amcguire@acme.example authenticated from IS and US within 5 minutes\",\"rule\":{\"id\":\"def-000-t8p\",\"name\":\"impossible_travel\",\"version\":12},\"tags\":[\"security:attack\",\"technique:T1078\",\"network.client.ip:198.51.100.24\",\"source:cloudtrail\"]}}",
+    "wantSourceIp": "198.51.100.24",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "nessus-scan",
+    "line": "{\"plugin_id\":51192,\"severity\":2,\"plugin_name\":\"SSL Certificate Cannot Be Trusted\",\"host\":{\"hostname\":\"db-ora-03.corp.example\",\"ip\":\"10.20.8.44\"},\"first_found\":\"2026-07-14T04:12:09Z\",\"last_found\":\"2026-08-08T04:15:22Z\",\"state\":\"ACTIVE\",\"port\":1521,\"protocol\":\"TCP\",\"plugin_family\":\"General\",\"cvss3_base_score\":6.5}",
+    "wantSourceIp": "10.20.8.44",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "cisco-amp-vendor-shape",
+    "line": "{\"version\":\"v1.2.0\",\"date\":\"2026-08-08T14:22:31+00:00\",\"event_type\":\"Threat Detected\",\"event_type_id\":1090519054,\"detection\":\"W32.7F83B1657F-95.SBX.TG\",\"detection_id\":\"6533537131396366336\",\"computer\":{\"connector_guid\":\"8f0e39cc-5a12-4a9e-b6ef-7c31c22f5d2a\",\"hostname\":\"FIN-WS-2214.corp.example\",\"network_addresses\":[{\"ip\":\"10.44.2.117\",\"mac\":\"38:f9:d3:4b:a2:11\"}]},\"file\":{\"file_name\":\"invoice_scan.exe\",\"identity\":{\"sha256\":\"7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069\"},\"file_path\":\"C:\\\\Users\\\\amcguire\\\\Downloads\\\\invoice_scan.exe\"}}",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "cisco-amp-legacy-shape",
+    "line": "{\"date\":\"2026-08-08T14:22:31+00:00\",\"event_type\":\"Threat Quarantined\",\"computer\":{\"hostname\":\"FIN-WS-2214.corp.example\",\"ip_addresses\":[\"10.44.2.117\"]},\"threat_name\":\"W32.Ransom.Conti\",\"file\":{\"file_name\":\"invoice_scan.exe\"}}",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "cyberark-pas",
+    "line": "CyberArk Vault: Activity=Retrieve password, Safe=Unix-Root, Requester=jmalik, Target Account=root@10.20.8.44, Address=10.20.8.44, Reason=CR-88213 emergency database maintenance, Station=10.44.2.117",
+    "wantSourceIp": "10.20.8.44",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "cisco-fmc",
+    "line": "FMC: Priority=1 DeviceUUID=4f2d8a90-1c3b-11ee-9df2-b2a84d4e2a10 EventType=IntrusionEvent Classification=attempted-admin SrcIP=203.0.113.45 DstIP=10.20.4.17 SrcPort=51844 DstPort=443 Protocol=tcp Action=Blocked GID=1 SID=58722 Message=SERVER-WEBAPP Log4j JNDI remote code execution attempt",
+    "wantSourceIp": "203.0.113.45",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "azure-ad-signin",
+    "line": "{\"id\":\"5f1c8a92-3b44-4c0e-9a2d-5f81c6b0d213\",\"createdDateTime\":\"2026-08-08T14:22:31Z\",\"userPrincipalName\":\"amcguire@acme.example\",\"userDisplayName\":\"Avery McGuire\",\"appDisplayName\":\"Microsoft Teams\",\"ipAddress\":\"198.51.100.24\",\"clientAppUsed\":\"Mobile Apps and Desktop clients\",\"conditionalAccessStatus\":\"success\",\"status\":{\"errorCode\":50126,\"failureReason\":\"Error validating credentials due to invalid username or password.\"},\"location\":{\"city\":\"Denver\",\"state\":\"Colorado\",\"countryOrRegion\":\"US\"},\"riskLevelDuringSignIn\":\"none\"}",
+    "wantSourceIp": "198.51.100.24",
+    "wantFields": {
+      "category": "*",
+      "user": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "entra-id-protection",
+    "line": "{\"id\":\"8f3c2d1e-9a44-4b0e-8c2d-1f81c6b0d213\",\"requestId\":\"c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f\",\"riskEventType\":\"unfamiliarFeatures\",\"riskState\":\"atRisk\",\"riskLevel\":\"high\",\"riskDetail\":\"none\",\"source\":\"IdentityProtection\",\"detectionTimingType\":\"realtime\",\"activity\":\"signin\",\"activityDateTime\":\"2026-08-08T14:22:31Z\",\"userPrincipalName\":\"amcguire@acme.example\",\"userId\":\"d5b2a84d-4e2a-4f2d-8a90-1c3b11ee9df2\",\"ipAddress\":\"198.51.100.24\",\"location\":{\"city\":\"Reykjavik\",\"countryOrRegion\":\"IS\"}}",
+    "wantSourceIp": "198.51.100.24",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "gcp-audit",
+    "line": "{\"logName\":\"projects/acme-prod-payments/logs/cloudaudit.googleapis.com%2Factivity\",\"severity\":\"NOTICE\",\"timestamp\":\"2026-08-08T14:22:31.847Z\",\"insertId\":\"h72bd1e2k9\",\"resource\":{\"type\":\"gce_instance\",\"labels\":{\"instance_id\":\"5312847791\",\"zone\":\"us-central1-a\"}},\"protoPayload\":{\"@type\":\"type.googleapis.com/google.cloud.audit.AuditLog\",\"methodName\":\"v1.compute.instances.setIamPolicy\",\"serviceName\":\"compute.googleapis.com\",\"resourceName\":\"projects/acme-prod-payments/zones/us-central1-a/instances/pay-worker-14\",\"authenticationInfo\":{\"principalEmail\":\"deploy-svc@acme-prod-payments.iam.gserviceaccount.com\"},\"requestMetadata\":{\"callerIp\":\"198.51.100.24\",\"callerSuppliedUserAgent\":\"google-cloud-sdk gcloud/492.0.0\"},\"status\":{}}}",
+    "wantSourceIp": "198.51.100.24",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "ms-defender-endpoint",
+    "line": "{\"id\":\"da637933136289666432_-1349860603\",\"incidentId\":88213,\"alertId\":\"da637933136289666432_-1349860603\",\"title\":\"Suspicious PowerShell command line\",\"severity\":\"Medium\",\"category\":\"Execution\",\"status\":\"New\",\"detectionSource\":\"WindowsDefenderAtp\",\"computerDnsName\":\"fin-ws-2214.corp.example\",\"alertCreationTime\":\"2026-08-08T14:22:31.5063226Z\",\"firstEventTime\":\"2026-08-08T14:21:58.66Z\",\"relatedUser\":{\"userName\":\"amcguire\",\"domainName\":\"CORP\"},\"evidence\":[{\"entityType\":\"Process\",\"sha256\":\"7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069\",\"fileName\":\"powershell.exe\",\"processCommandLine\":\"powershell.exe -NoP -NonI -W Hidden -Enc JABzAD0ATgBlAHcALQBPAGIAagBlAGMAdAA\"}]}",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "cortex-xdr",
+    "line": "{\"alert_id\":\"88213\",\"name\":\"WildFire Malware\",\"severity\":\"high\",\"category\":\"Malware\",\"alert_category\":\"Malware\",\"action\":\"BLOCKED\",\"endpoint_name\":\"FIN-WS-2214\",\"host_ip\":[\"10.44.2.117\"],\"actor_process_image_name\":\"invoice_scan.exe\",\"action_process_image_command_line\":\"C:\\\\Users\\\\amcguire\\\\Downloads\\\\invoice_scan.exe /S\",\"mitre_tactic_id_and_name\":[\"TA0002 - Execution\"],\"mitre_technique_id_and_name\":[\"T1204.002 - User Execution: Malicious File\"],\"detection_timestamp\":1786198951000,\"source\":\"XDR Agent\"}",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "crowdstrike-flattened-detect",
+    "line": "{\"event\":{\"ProcessStartTime\":1786198951,\"ComputerName\":\"FIN-WS-2214\",\"UserName\":\"amcguire\",\"DetectName\":\"Credential Access via OS Credential Dumping\",\"DetectDescription\":\"A process attempted to read LSASS memory. Review the process tree.\",\"Severity\":4,\"SeverityName\":\"High\",\"FileName\":\"procdump64.exe\",\"FilePath\":\"\\\\Device\\\\HarddiskVolume3\\\\Users\\\\amcguire\\\\Downloads\",\"CommandLine\":\"procdump64.exe -ma lsass.exe out.dmp\",\"SHA256String\":\"7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069\",\"MD5String\":\"2e5a8590cf6848968fc23de3fa1e25f1\",\"LocalIP\":\"10.44.2.117\",\"MachineDomain\":\"CORP\"}}",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  }
+]
