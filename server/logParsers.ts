@@ -9967,12 +9967,40 @@ function parseSpark(line: string): NormalizedLog | null {
 function parseWazuh(obj: any): NormalizedLog | null {
   if (!obj?.rule?.id || typeof obj.rule.description !== "string") return null;
   const lvl = typeof obj.rule.level === "number" ? obj.rule.level : 0;
+  // ── Carry the syscheck (FIM) subject into the message ──────────────────────
+  // Wazuh's rule.description for a file-integrity alert is generic — "Integrity
+  // checksum changed." — and says nothing about WHICH file. The path lives in
+  // syscheck.path, which this parser read for `user`/`action` and then dropped.
+  //
+  // The cost was not cosmetic. An analyst saw "[550] Integrity checksum
+  // changed." with no subject, and four shipped detections could not fire at
+  // all, because every one of them keys on the path: "/etc/passwd or
+  // /etc/shadow Modified", "Linux /etc/passwd Modification", "Linux /etc/passwd
+  // or /etc/shadow Modification", and "Path Traversal Attack". So file-integrity
+  // monitoring of the most security-critical files on a Linux host was present
+  // in the rule list and incapable of detecting anything — coverage on paper
+  // only.
+  //
+  // Appended rather than substituted: the "[id] description" prefix is what
+  // existing rules, fixtures and saved searches already match on, so adding to
+  // the tail can only make more rules fire, never fewer.
+  const sc = obj.syscheck;
+  const scPath = typeof sc?.path === "string" ? sc.path : "";
+  let scSuffix = "";
+  if (scPath) {
+    const verb = typeof sc?.event === "string" ? sc.event : "changed";
+    scSuffix = ` file=${scPath} event=${verb}`;
+    const who = sc?.uname_after ?? sc?.uname_before;
+    if (typeof who === "string" && who) scSuffix += ` owner=${who}`;
+    const mode = sc?.perm_after ?? sc?.perm_before;
+    if (typeof mode === "string" && mode) scSuffix += ` perm=${mode}`;
+  }
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: obj.manager?.name || obj.agent?.name || "wazuh",
     level: lvl >= 12 ? "error" : lvl >= 7 ? "warn" : "info",
     category: "edr",
-    message: `[${obj.rule.id}] ${obj.rule.description}`,
+    message: `[${obj.rule.id}] ${obj.rule.description}${scSuffix}`,
     // Fall back to the reporting agent's address when the alert data
     // carries no client srcip of its own.
     sourceIp: safeIp(obj.data?.srcip || obj.data?.src_ip || obj.agent?.ip),
