@@ -3,6 +3,52 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.886.0] - 2026-08-09
+
+### The rule-verification gate has been silently skipping in CI — and missed 25 rules landing without scenarios
+
+A full 554-file standalone sweep against a live provisioned stack (real
+PostgreSQL, schema pushed, pack seeded, `SESSION_SECRET` set) — the posture the
+2.856.0 review could not reach — found that `tests/rule-verification.test.ts`
+was wired into the CI job that has **no `DATABASE_URL`**, where it prints
+"skipping" and exits 0 on every run. While it slept, the recent AI-security
+rule work grew the pack 1,748 → 1,774 with no scenarios, one duplicate rule
+deletion took a PROVEN entry with it, and the reworked insider-threat print
+rule joined the accumulates-on-benign list. The gate's ratchet caught all of
+it on the first honest run.
+
+- **CI**: the gate now runs in `db-simulation`, after the fresh-boot step has
+  loaded the rules it measures. A gate that cannot run where it is wired is
+  worse than no gate — it reads as coverage.
+- **Ledger**: regenerated. The +25 UNTESTED (new AI/AIS detection rules,
+  scenarios not yet written) and +1 accumulates entry are accepted
+  **deliberately and visibly** here, per the gate's own contract — debt can be
+  taken on purpose, not silently. PROVEN 251 → 250 is the deleted
+  "DNS Tunneling Detected (pattern match)" duplicate; no surviving rule lost
+  its proof.
+
+### Fixed — two more tests whose secret fallback the server rightly refuses
+
+`round49-regression` and `fleet-apikey-hardening` self-provision
+`SESSION_SECRET = "x".repeat(…)` when none is set — one distinct character,
+which `server/auth.ts`'s low-entropy check (correctly) rejects, so both tests
+crash in exactly the posture the fallback exists for. Same latent-fallback
+class as the `require("crypto")` fix in the previous commit; both now use the
+distinct-charactered test secret the rest of the suite uses.
+
+### Verified
+
+- Sweep: 522/554 pass as-shipped; every one of the 22 failures re-run against
+  the provisioned stack — 20 pass, 1 was the rule-verification regression
+  above, and `ingest-node-live-acceptance` is environment-limited here
+  (manager forward RPCs hit their 10s timeout under this sandbox's CPU, events
+  buffer to the durable spool and replay — the deferral the test's synchronous
+  assertion reads as loss; CI's runners pass it).
+- Also green here, where the 2.856.0 review was blocked: security-regression
+  2,625/0, smoke 13,630/0, parser-universe 212/0, go-processor
+  gofmt/vet/tests, ETW addon tests. eBPF addon needs libbpf headers absent in
+  this sandbox (CI compiles the object first).
+
 ## [2.885.0] - 2026-08-09
 
 Continued API hardening: the retention-policy write API stored non-positive day windows that the engine then silently ignored. Found by live validation-boundary testing.

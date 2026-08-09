@@ -8,7 +8,7 @@
  * by the http-integration + api-coverage suites.
  */
 if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgres://ci:ci@127.0.0.1:5432/ci_novalue";
-if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "x".repeat(48);
+if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "test-session-secret-at-least-16-chars-long";
 if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "x".repeat(64);
 
 let passed = 0, failed = 0;

@@ -16,7 +16,7 @@
  * Usage: npx tsx tests/fleet-apikey-hardening.test.ts
  */
 process.env.DATABASE_URL = process.env.DATABASE_URL || "postgres://u:p@localhost:5432/db";
-process.env.SESSION_SECRET = process.env.SESSION_SECRET || "x".repeat(40);
+process.env.SESSION_SECRET = process.env.SESSION_SECRET || "test-session-secret-at-least-16-chars-long";
 process.env.CLUSTER_KEY = process.env.CLUSTER_KEY || "test-cluster-key";
 
 let passed = 0, failed = 0;
