@@ -1250,12 +1250,15 @@ export default function DeceptionPage() {
                                   variant="outline"
                                   size="sm"
                                   className="h-7 text-xs border-red-300 text-red-700 hover:bg-red-50 dark:border-red-700 dark:text-red-400"
-                                  onClick={() => {
-                                    copyText(intel.sourceIp || "");
-                                    toast({
-                                      title: "IP Copied",
-                                      description: `${intel.sourceIp} copied — add to your firewall blocklist.`,
-                                    });
+                                  onClick={async () => {
+                                    if (await copyText(intel.sourceIp || "")) {
+                                      toast({
+                                        title: "IP Copied",
+                                        description: `${intel.sourceIp} copied — add to your firewall blocklist.`,
+                                      });
+                                    } else {
+                                      toast({ title: "Copy failed", description: "Could not access the clipboard. Copy the IP manually.", variant: "destructive" });
+                                    }
                                   }}
                                 >
                                   <Lock className="h-3 w-3 mr-1" /> Block

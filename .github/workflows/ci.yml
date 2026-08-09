@@ -101,6 +101,12 @@ jobs:
         run: npx tsx tests/support-bundle.test.ts
       - name: Agent support bundle (the agent's duplicated redactor must not drift from the server's)
         run: npx tsx tests/agent-bundle.test.ts
+      - name: Release hygiene (no interpreter caches or build-host artifacts in the tree or tracked)
+        run: npx tsx tests/release-hygiene.test.ts
+      - name: Deb postinst failure semantics (activation failure exits non-zero; no-systemd is stated, not hidden)
+        run: npx tsx tests/deb-postinst-failure-semantics.test.ts
+      - name: Token-rotation clipboard honesty (copyText contract under denied/insecure/no-DOM; no page claims "copied" while discarding the result)
+        run: npx tsx tests/token-rotation-clipboard.test.ts
       - name: Crash-time ingest durability (fatal uncaughtException drains lanes to the spool)
         run: npx tsx tests/crash-drain-spool.test.ts
       - name: Single-process supervision advisory (warn when a crash would go un-restarted)
@@ -669,6 +675,10 @@ jobs:
         run: npx tsx tests/shipped-rules-compile.test.ts
       - name: 'Rule verification ledger: no DEAD or NOISY rules; proof cannot fall and untested debt cannot grow silently'
         run: npx tsx tests/rule-verification.test.ts
+      - name: 'Vocabulary audit (report-only): rules whose every path to firing needs a word describing a conclusion, not an observation'
+        run: npx tsx tools/rule-vocabulary-audit.mjs --limit=15
+      - name: 'Parser ledger (report-only): which parsers extract a field a rule can key on, and which return only text'
+        run: npx tsx tools/parser-verification-ledger.mjs --limit=10
       - name: Correlation regexes are execution-budgeted at compile time (catastrophic patterns rejected; zero vendor-rule regression)
         run: npx tsx tests/correlation-regex-execution-budget.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)

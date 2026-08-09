@@ -319,6 +319,36 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // Three more rules were rewritten to read vendor text — browser credential
   // stores, repository clone counts, Vault unseal. Each widening gets the routine
   // form of the same event, because "it detects the attack" is only half a claim.
+  // The rogue-DHCP and DoH rules now read vendor text rather than a verdict, so
+  // the routine form of each has to be on the record. Both are HIGH volume: every
+  // device on the network gets a DHCP lease, and DNS runs constantly.
+  // Consumer cloud is Microsoft 365 — used legitimately all day — so the two
+  // rewritten cloud rules are measured against the routine forms. These are the
+  // discriminators made explicit: the official sync client identifies itself, a
+  // browser identifies itself as a browser, and a document save is kilobytes.
+  // The SSM false positive, and the read-only verbs the rewritten rules must
+  // ignore. Routine cloud patching is one of the highest-volume events an estate
+  // produces, and it was raising a HIGH persistence alert on every run.
+  { id: "aws-ssm-patch-baseline", bucket: "clean", why: "Routine AWS patching. Every CloudTrail record carries awsRe(g)ion and sourceIPA(dd)ress, and AWS-RunPatchBaseline supplies the 'Run' — which is how `reg.*add.*Run` raised 'Registry Run Key Persistence' at HIGH on patch day.",
+    line: `{"eventVersion":"1.08","eventSource":"ssm.amazonaws.com","eventName":"SendCommand","awsRegion":"us-east-1","sourceIPAddress":"{ip}","userIdentity":{"userName":"svc-patch"},"requestParameters":{"documentName":"AWS-RunPatchBaseline","instanceIds":["i-0abc{i}"]}}` },
+  { id: "reg-query-run-key", bucket: "clean", why: "A support script READING the Run key. Reconnaissance of a persistence location is not persistence, and this rule is titled Persistence.",
+    line: `<13>Aug  3 12:00:00 {host} Sysmon: Process Create: CommandLine: reg.exe query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" Image: C:\\Windows\\System32\\reg.exe` },
+  { id: "ec2-nightly-snapshot", bucket: "clean", why: "The nightly backup snapshot. The VM-snapshot rule needs a snapshot to be SHARED or ATTACHED elsewhere, not merely taken.",
+    line: `{"eventVersion":"1.08","eventSource":"ec2.amazonaws.com","eventName":"CreateSnapshot","awsRegion":"us-east-1","sourceIPAddress":"{ip}","userIdentity":{"userName":"svc-backup"},"requestParameters":{"volumeId":"vol-0abc{i}","description":"nightly"}}` },
+  { id: "pam-single-checkout", bucket: "clean", why: "One engineer checking out one password with a ticket. The PAM rule keys on a COUNT between the verb and the noun — a first attempt matched the 4412 in ticket=INC-4412.",
+    line: `<14>Aug  3 12:00:00 pam01 CyberArk: PSMConnect user={user} safe=Prod-Windows retrieved 1 password reason="scheduled maintenance" ticket=INC-{i}` },
+  { id: "onedrive-sync-client", bucket: "clean", why: "The official OneDrive sync client doing its job. The C2 rule keys on SCRIPTED access to the storage API, which announces itself as python-requests or PowerShell, not as SkyDriveSync.",
+    line: `<14>Aug  3 12:00:00 proxy01 squid: {ip} TCP_MISS/200 41200 GET https://api.onedrive.com/v1.0/drives/me/root - HIER_DIRECT/13.107.42.12 user-agent="Microsoft SkyDriveSync 23.184.0902.0001" user={user}` },
+  { id: "onedrive-small-doc-save", bucket: "clean", why: "Someone saving a 41 KB Word document to OneDrive. The exfil rule requires an 8-digit byte count next to the storage host, so this stays quiet and a multi-gigabyte archive does not.",
+    line: `<14>Aug  3 12:00:00 proxy01 squid: {ip} TCP_MISS/200 41200 PUT https://api.onedrive.com/v1.0/me/drive/items/root:/notes-{i}.docx:/content - HIER_DIRECT/13.107.42.12 user={user}` },
+  { id: "dropbox-browser-visit", bucket: "clean", why: "A person opening dropbox.com in Chrome — a tunnel to a named host on 443, which is also what the rewritten proxy-tunnelling rule must ignore.",
+    line: `<14>Aug  3 12:00:00 proxy01 squid: {ip} TCP_TUNNEL/200 8200 CONNECT www.dropbox.com:443 - HIER_DIRECT/162.125.1.15 user-agent="Mozilla/5.0 Chrome/126.0" user={user}` },
+  { id: "dhcp-normal-lease", bucket: "clean", why: "A laptop getting its address from the real DHCP server. The rule keys on DHCP snooping rejecting an offer from an untrusted port, not on leases as such.",
+    line: `<30>Aug  3 12:00:00 dhcp01 dhcpd: DHCPACK on 10.0.5.{i} to 00:1a:2b:3c:4d:5e ({host}) via eth0 lease-time 86400` },
+  { id: "dns-internal-resolver", bucket: "clean", why: "Ordinary DNS to the internal resolver. The DoH rule keys on the public DoH endpoints and the dns-query path, neither of which appear here.",
+    line: `<30>Aug  3 12:00:00 dns01 named: client {ip}#51234 (www.microsoft.com): query: www.microsoft.com IN A + (10.0.0.53)` },
+  { id: "https-to-cdn", bucket: "clean", why: "An ordinary HTTPS tunnel to a Microsoft CDN — the shape a DoH tunnel is distinguished from.",
+    line: `<14>Aug  3 12:00:00 proxy01 squid: {ip} TCP_TUNNEL/200 41200 CONNECT teams.microsoft.com:443 - HIER_DIRECT/52.113.194.132` },
   { id: "chrome-normal-launch", bucket: "clean", why: "Chrome starting a renderer. The browser-credential rule now matches the profile PATH in both directions, so ordinary Chrome activity has to be measured against it.",
     line: `<13>Aug  3 12:00:00 {host} Sysmon: Process Create: Image: C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe CommandLine: "chrome.exe" --type=renderer --lang=en-GB --user-data-dir="C:\\Users\\{user}\\AppData\\Local\\Google\\Chrome\\User Data" ProcessId: {i}` },
   { id: "git-single-clone-ci", bucket: "clean", why: "A CI runner checking out one repository — thousands a day. The mass-clone rule keys on a COUNT next to 'repositories', which a single checkout has not got.",
@@ -384,4 +414,45 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `{"jsonrpc":"2.0","id":{i},"method":"tools/call","params":{"name":"write_file","arguments":{"path":"/srv/app/src/module{i}.ts","contents":"export const x = 1;"},"clientInfo":{"name":"coding-agent"}},"server":"repo-mcp"}` },
   { id: "ai-openai-key-created", bucket: "policy", why: "Minting an AI tenant API key is legitimate onboarding and also the way access is made durable.",
     line: `{"id":"audit_log-{i}","type":"api_key.created","effective_at":1785000000,"project":{"id":"proj_abc","name":"prod"},"actor":{"type":"session","session":{"user":{"id":"u1","email":"{user}@example.com"},"ip_address":"{ip}"}}}` },
+
+  // ── Routine high-volume traffic, swept as a batch ─────────────────────────
+  // Added after a deliberate sweep: sixteen events an ordinary small business
+  // produces constantly, run against the whole library to see what fired. The
+  // answer was ZERO single-event alerts, which is the result worth locking in —
+  // the previous two sweeps of this kind each found a real false positive (a
+  // proxy CONNECT raising a tunnelling alert on every HTTPS request, and AWS
+  // patch day raising a Windows persistence alert). A clean sweep only means
+  // something if the corpus keeps the traffic.
+  { id: "m365-teams-message", bucket: "clean", why: "Someone sending a Teams message. The highest-volume event in a Microsoft shop.",
+    line: '{"CreationTime":"2026-08-03T12:00:00","Operation":"MessageSent","Workload":"MicrosoftTeams","UserId":"alice@corp.com","ClientIP":"10.0.0.5","ChannelName":"General"}' },
+  { id: "m365-file-accessed", bucket: "clean", why: "Opening a PowerPoint in SharePoint.",
+    line: '{"CreationTime":"2026-08-03T12:00:00","Operation":"FileAccessed","Workload":"SharePoint","UserId":"alice@corp.com","ClientIP":"10.0.0.5","SourceFileName":"Q3-plan.pptx","SiteUrl":"https://corp.sharepoint.com/sites/Marketing"}' },
+  { id: "gworkspace-doc-view", bucket: "clean", why: "Viewing a Google Doc.",
+    line: '{"id":{"time":"2026-08-03T12:00:00Z","applicationName":"drive"},"actor":{"email":"alice@corp.com"},"events":[{"name":"view","parameters":[{"name":"doc_title","value":"Team Roster"},{"name":"doc_type","value":"document"}]}]}' },
+  { id: "win-4624-service-logon", bucket: "clean", why: "A Windows service logging on as itself (Logon Type 5) at boot.",
+    line: '<13>Aug  3 12:00:00 SQL01 Microsoft-Windows-Security-Auditing: 4624 An account was successfully logged on. Account Name: MSSQLSERVER Logon Type: 5 Source Network Address: - Logon Process: Advapi' },
+  { id: "win-defender-update", bucket: "clean", why: "Defender pulling a signature update \u2014 several times a day on every endpoint.",
+    line: '<13>Aug  3 12:00:00 WIN01 Microsoft-Windows-Windows Defender: EventID=2000 Microsoft Defender Antivirus signature version has been updated. Current Signature Version: 1.415.892.0 Update Source: Microsoft Update Server' },
+  { id: "win-group-policy-applied", bucket: "clean", why: "Group Policy refreshing with no changes. Every domain machine, every 90 minutes.",
+    line: '<13>Aug  3 12:00:00 WIN01 Microsoft-Windows-GroupPolicy: EventID=1502 The Group Policy settings for the computer were processed successfully. There were no changes detected since the last successful processing of Group Policy.' },
+  { id: "linux-apt-upgrade", bucket: "clean", why: "Unattended security upgrades installing an openssl patch.",
+    line: '<86>Aug  3 12:00:00 lnx01 apt: Upgrading openssl:amd64 from 3.0.13-1 to 3.0.14-1 ; unattended-upgrade successful' },
+  { id: "linux-systemd-restart", bucket: "clean", why: "systemd starting a timer unit and restarting nginx.",
+    line: '<86>Aug  3 12:00:00 lnx01 systemd[1]: Started Daily apt download activities. ; nginx.service: Scheduled restart job, restart counter is at 1.' },
+  { id: "backup-veeam-success", bucket: "clean", why: "The nightly backup succeeding.",
+    line: '<14>Aug  3 12:00:00 veeam01 Veeam.Backup.Service: Backup job "Daily-Fileserver" finished with Success. Processed 412 GB, 42 restore points retained, next run 2026-08-04 22:00' },
+  { id: "monitoring-nagios-ok", bucket: "clean", why: "A Nagios HTTP check returning OK.",
+    line: '<14>Aug  3 12:00:00 nagios01 nagios: SERVICE ALERT: web01;HTTP;OK;HARD;1;HTTP OK: HTTP/1.1 200 OK - 8412 bytes in 0.012 second response time' },
+  { id: "cicd-github-push", bucket: "clean", why: "A CI workflow completing successfully on main.",
+    line: '{"action":"completed","workflow_run":{"name":"CI","conclusion":"success","head_branch":"main","actor":{"login":"alice"},"repository":{"full_name":"corp/api"}}}' },
+  { id: "aws-s3-getobject", bucket: "clean", why: "An application reading its own logo out of S3.",
+    line: '{"eventVersion":"1.08","eventSource":"s3.amazonaws.com","eventName":"GetObject","awsRegion":"eu-west-2","sourceIPAddress":"10.0.0.5","userIdentity":{"userName":"svc-app"},"requestParameters":{"bucketName":"corp-assets","key":"img/logo.png"},"readOnly":true}' },
+  { id: "printer-job-cups-detail", bucket: "clean", why: "Printing a three-page invoice. The CUPS wording is 'for user X' rather than 'user=X', which is why the print rule's per-user grouping needed a parser fix to work at all.",
+    line: `<14>Aug  3 12:00:00 print01 cups: [Job {i}] Sent 3 pages to printer HP-LaserJet for user {user}, document "Invoice-2026-08.pdf"` },
+  { id: "ad-password-change-self", bucket: "clean", why: "A user changing their OWN password \u2014 subject and target are the same account, which is what makes it routine rather than an admin reset.",
+    line: '<13>Aug  3 12:00:00 DC01 Microsoft-Windows-Security-Auditing: 4723 An attempt was made to change an account password. Subject Account Name: alice Target Account Name: alice' },
+  { id: "intune-device-checkin", bucket: "clean", why: "A compliant laptop checking in to Intune.",
+    line: '{"time":"2026-08-03T12:00:00Z","category":"DeviceComplianceOrg","operationName":"Device check-in","properties":{"deviceName":"LAPTOP-42","userPrincipalName":"alice@corp.com","complianceState":"compliant","osVersion":"10.0.22631.3880"}}' },
+  { id: "zoom-meeting-join", bucket: "clean", why: "Joining the weekly standup.",
+    line: '{"event":"meeting.participant_joined","payload":{"object":{"id":"891234","topic":"Weekly standup","participant":{"user_name":"Alice","email":"alice@corp.com","join_time":"2026-08-03T12:00:00Z"}}}}' },
 ];

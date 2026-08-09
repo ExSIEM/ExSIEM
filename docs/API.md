@@ -1082,11 +1082,11 @@ DELETE /api/threat-rules/:id    — delete (content_developer+)
 GET    /api/gate-rules        — list (up to 500)
 GET    /api/gate-rules/:id    — get one
 POST   /api/gate-rules        — create
-PUT    /api/gate-rules/:id    — full replace (omitted fields are cleared)
+PUT    /api/gate-rules/:id    — update the supplied fields (validated; omitted fields are left unchanged)
 DELETE /api/gate-rules/:id    — delete
 ```
 
-**Create request:** `{ "name", "type": "drop" | "keep", "pattern": "<regex>", "source"?, "category"?, "isEnabled"?: true, "priority"?: 100 }` — lower priority evaluates first. Patterns failing the ReDoS check are rejected with `400`.
+**Create/update request:** `{ "name", "type": "drop" | "keep", "pattern": "<regex>", "source"?, "category"?, "isEnabled"?: true, "priority"?: 100 }` — lower priority evaluates first. `pattern`, `source`, and `category` are all compiled as regexes on the ingest hot path, so each is ReDoS-checked; an unsafe pattern is rejected with `400`.
 
 ### Log Pipeline Rules (agent-side)
 

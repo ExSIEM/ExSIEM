@@ -777,7 +777,31 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Modification of registry run keys used for persistence",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HKCU\\\\Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run|HKLM.*CurrentVersion.*Run|reg.*add.*\\\\Run|registry.*run.*key)" },
+            // `reg.*add.*Run` matched an AWS CloudTrail record. Not by accident and not
+      // rarely: every record carries `awsRe(g)ion` and `sourceIPA(dd)ress`, and
+      // any AWS action whose name contains "Run" completes the chain — so routine
+      // patching via `AWS-RunPatchBaseline`, and every `RunInstances`, raised
+      // "Registry Run Key Persistence" at HIGH. Measured, not theorised.
+      //
+      // Same `Address`-contains-`add` collision already fixed in "User Added to
+      // Admin Group"; this is the class recurring in a different rule. Now the
+      // registry path needs a WRITE verb in front of it, which also stops
+      // `reg query` of the Run key — reconnaissance, not persistence — firing a
+      // persistence rule.
+            // `reg.*add.*Run` matched an AWS CloudTrail record. Not by accident and not
+      // rarely: every record carries `awsRe(g)ion` and `sourceIPA(dd)ress`, and any
+      // AWS action whose name contains "Run" completes the chain — so routine
+      // patching via `AWS-RunPatchBaseline`, and every `RunInstances`, raised
+      // "Registry Run Key Persistence" at HIGH. Measured, not theorised. Same
+      // `Address`-contains-`add` collision already fixed in "User Added to Admin
+      // Group"; this is that class recurring in a different rule.
+      //
+      // The registry path now needs a WRITE verb in front of it, which also stops
+      // `reg query` of the Run key — reconnaissance, not persistence — firing a
+      // persistence rule. WINLOGON Shell/Userinit hijacking is carried here too:
+      // one of the three same-named copies covered it and nothing else did, so a
+      // first pass at this fix silently dropped it.
+      { field: "message", operator: "regex", value: "(?i)((?:registry value set|reg(?:\\.exe)?\\s+add|set-itemproperty|new-itemproperty|regsetvalue)[^\\n]{0,160}CurrentVersion[^\\n]{0,40}(Run|Winlogon)|HK(CU|LM)[^\\n]{0,80}CurrentVersion\\\\(Run\\\\|Winlogon\\\\(Shell|Userinit))|\\bregistry\\b[^\\n]{0,20}\\brun\\b[^\\n]{0,10}\\bkey\\b[^\\n]{0,30}(creat|add|set|writ))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1568,7 +1592,31 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "New autorun entry added to registry run keys for persistence",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HKLM|HKCU)\\\\(SOFTWARE\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run|SOFTWARE\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\Winlogon).*(Set-ItemProperty|reg.*add|RegSetValueEx)" },
+            // `reg.*add.*Run` matched an AWS CloudTrail record. Not by accident and not
+      // rarely: every record carries `awsRe(g)ion` and `sourceIPA(dd)ress`, and
+      // any AWS action whose name contains "Run" completes the chain — so routine
+      // patching via `AWS-RunPatchBaseline`, and every `RunInstances`, raised
+      // "Registry Run Key Persistence" at HIGH. Measured, not theorised.
+      //
+      // Same `Address`-contains-`add` collision already fixed in "User Added to
+      // Admin Group"; this is the class recurring in a different rule. Now the
+      // registry path needs a WRITE verb in front of it, which also stops
+      // `reg query` of the Run key — reconnaissance, not persistence — firing a
+      // persistence rule.
+            // `reg.*add.*Run` matched an AWS CloudTrail record. Not by accident and not
+      // rarely: every record carries `awsRe(g)ion` and `sourceIPA(dd)ress`, and any
+      // AWS action whose name contains "Run" completes the chain — so routine
+      // patching via `AWS-RunPatchBaseline`, and every `RunInstances`, raised
+      // "Registry Run Key Persistence" at HIGH. Measured, not theorised. Same
+      // `Address`-contains-`add` collision already fixed in "User Added to Admin
+      // Group"; this is that class recurring in a different rule.
+      //
+      // The registry path now needs a WRITE verb in front of it, which also stops
+      // `reg query` of the Run key — reconnaissance, not persistence — firing a
+      // persistence rule. WINLOGON Shell/Userinit hijacking is carried here too:
+      // one of the three same-named copies covered it and nothing else did, so a
+      // first pass at this fix silently dropped it.
+      { field: "message", operator: "regex", value: "(?i)((?:registry value set|reg(?:\\.exe)?\\s+add|set-itemproperty|new-itemproperty|regsetvalue)[^\\n]{0,160}CurrentVersion[^\\n]{0,40}(Run|Winlogon)|HK(CU|LM)[^\\n]{0,80}CurrentVersion\\\\(Run\\\\|Winlogon\\\\(Shell|Userinit))|\\bregistry\\b[^\\n]{0,20}\\brun\\b[^\\n]{0,10}\\bkey\\b[^\\n]{0,30}(creat|add|set|writ))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2247,7 +2295,17 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Detects large file transfers to cloud storage services such as Dropbox, Google Drive, Box, or personal OneDrive accounts.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(upload.*dropbox|google.*drive.*upload|box\\.com.*upload|onedrive.*personal.*upload|mega\\.nz|wetransfer|bytes.*sent.*[0-9]{7,})" },
+            // `upload.*dropbox` needed the word "upload"; a proxy logs the HTTP verb and
+      // a byte count, not a verb in English. Measured SILENT on a 2.4 GB PUT to
+      // api.onedrive.com — the single most common way data leaves a small
+      // business.
+      //
+      // SIZE is the discriminator, and it has to be: OneDrive and SharePoint are
+      // Microsoft 365, so the host alone would alert on every document anyone
+      // saves. The storage-host branch now requires an 8-digit byte count
+      // (>=10 MB) adjacent to it, so a 41 KB .docx save stays quiet and a
+      // multi-gigabyte archive does not.
+      { field: "message", operator: "regex", value: "(?i)((dropbox|onedrive|drive\\.google|googledrive|box\\.com|mega\\.nz|wetransfer|icloud|pcloud|mediafire)[^\\n]{0,120}\\b\\d{8,}\\b|\\b\\d{8,}\\b[^\\n]{0,120}(dropbox|onedrive|drive\\.google|box\\.com|mega\\.nz|wetransfer|icloud)|upload[^\\n]{0,20}(dropbox|mega\\.nz|wetransfer)|bytes[^\\n]{0,10}sent[^\\n]{0,10}\\d{7,})" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 30,
@@ -2466,7 +2524,20 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Detects modification of standard Windows Run/RunOnce registry keys for persistence establishment.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HKCU.*Software.*Microsoft.*Windows.*CurrentVersion.*Run|HKLM.*Software.*Microsoft.*Windows.*CurrentVersion.*Run|reg.*add.*Run|Set-ItemProperty.*Run)" },
+            // `reg.*add.*Run` matched an AWS CloudTrail record. Not by accident and not
+      // rarely: every record carries `awsRe(g)ion` and `sourceIPA(dd)ress`, and any
+      // AWS action whose name contains "Run" completes the chain — so routine
+      // patching via `AWS-RunPatchBaseline`, and every `RunInstances`, raised
+      // "Registry Run Key Persistence" at HIGH. Measured, not theorised. Same
+      // `Address`-contains-`add` collision already fixed in "User Added to Admin
+      // Group"; this is that class recurring in a different rule.
+      //
+      // The registry path now needs a WRITE verb in front of it, which also stops
+      // `reg query` of the Run key — reconnaissance, not persistence — firing a
+      // persistence rule. WINLOGON Shell/Userinit hijacking is carried here too:
+      // one of the three same-named copies covered it and nothing else did, so a
+      // first pass at this fix silently dropped it.
+      { field: "message", operator: "regex", value: "(?i)((?:registry value set|reg(?:\\.exe)?\\s+add|set-itemproperty|new-itemproperty|regsetvalue)[^\\n]{0,160}CurrentVersion[^\\n]{0,40}(Run|Winlogon)|HK(CU|LM)[^\\n]{0,80}CurrentVersion\\\\(Run\\\\|Winlogon\\\\(Shell|Userinit))|\\bregistry\\b[^\\n]{0,20}\\brun\\b[^\\n]{0,10}\\bkey\\b[^\\n]{0,30}(creat|add|set|writ))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -6919,7 +6990,12 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
     description: "Detects C2 beaconing that only occurs during business hours, a technique to blend in with normal traffic and avoid anomaly detection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(c2.*business.*hours.*only|beacon.*8am.*5pm|malicious.*ip.*workday.*only|c2.*traffic.*business.*hours.*pattern)" },
+            // Required the log to say "c2 business hours only" — a sentence no device
+      // emits. The observable is the firewall's own threat-intel verdict:
+      // `threat_intel_match=true`, an IOC hit, a reputation lookup returning
+      // malicious. Measured SILENT on a real ASA line carrying exactly that, which
+      // meant a firewall feeding threat intelligence raised NOTHING.
+      { field: "message", operator: "regex", value: "(?i)(threat[_ -]?intel(ligence)?[_ -]?(match|hit)|\\bIOC[_ -]?(match|hit)\\b|reputation[^\\n]{0,20}(malicious|known[_ -]?bad)|blocklist[^\\n]{0,10}(match|hit)|known[_ -]?(bad|malicious)[^\\n]{0,10}(ip|host|domain)|c2[^\\n]{0,20}business[^\\n]{0,10}hours)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,
@@ -11021,7 +11097,13 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects C2 communication tunneled through DNS-over-HTTPS to bypass traditional DNS monitoring.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DoH.*C2.*tunnel|dns.*over.*https.*C2|doh.*malicious.*query|DNS-over-HTTPS.*suspicious.*query|DoH.*provider.*malware.*beacon)" },
+            // Same audit, same shape: "DoH.*C2.*tunnel" needs the log to have already
+      // concluded it is C2. What is observable is the DESTINATION — the public
+      // DoH resolvers by name, the /dns-query endpoint, and the
+      // application/dns-message content type. Measured SILENT on a real Suricata
+      // "ET POLICY DNS over HTTPS Request" alert. Ordinary DNS to the internal
+      // resolver and ordinary HTTPS to a CDN stay quiet.
+      { field: "message", operator: "regex", value: "(?i)(DoH[^\\n]{0,30}(C2|tunnel|beacon)|dns[^\\n]{0,10}over[^\\n]{0,10}https|DNS-over-HTTPS|\\b(cloudflare-dns\\.com|dns\\.google|dns\\.quad9\\.net|doh\\.opendns\\.com|mozilla\\.cloudflare-dns\\.com|dns\\.nextdns\\.io)\\b|/dns-query\\b|application/dns-message)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "src_ip" },
     timeWindowMinutes: 10,
@@ -11287,7 +11369,12 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects anomalous patterns of privileged credential checkouts from PAM vaults (CyberArk, Delinea).",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PAM.*vault.*checkout.*anomaly|CyberArk.*credential.*bulk.*checkout|Delinea.*privileged.*checkout.*unusual|BeyondTrust.*mass.*checkout|PAM.*vault.*unusual.*access)" },
+            // `CyberArk.*credential.*bulk.*checkout` — three words in an order CyberArk
+      // does not write. It writes "retrieved 47 passwords". The COUNT is the
+      // detection, and it has to sit between the verb and the noun: a first
+      // attempt allowed 40 characters of slack and matched the 4412 in
+      // `ticket=INC-4412` on a single legitimate checkout.
+      { field: "message", operator: "regex", value: "(?i)((CyberArk|Delinea|Thycotic|BeyondTrust|Secret ?Server|HashiCorp Vault|PAM)[^\\n]{0,160}(retriev|checkout|check-out|fetch)\\w{0,4}[^\\n]{0,4}\\b\\d{2,}\\b[^\\n]{0,4}(password|secret|credential)|\\b\\d{2,}\\b[^\\n]{0,4}(password|secret|credential)s[^\\n]{0,40}(retriev|checkout|check-out)|(PAM|vault)[^\\n]{0,20}(bulk|mass)[^\\n]{0,20}(checkout|retriev))" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user" },
     timeWindowMinutes: 30,
@@ -15155,7 +15242,11 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects attackers abusing legitimate cloud services as C2 to blend with normal traffic.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cloud.*service.*C2.*blend|OneDrive.*C2.*channel|Google.*Docs.*C2.*abuse|Dropbox.*C2.*malware|SharePoint.*C2.*channel.*detect)" },
+            // "Living off the cloud" means using the provider's OWN tooling to execute
+      // on hosts — SSM SendCommand, Azure RunCommand — not a phrase about blending
+      // in. The pattern now requires that tooling AND a payload shape (curl, bash,
+      // -enc), so routine patching through the same API stays quiet.
+      { field: "message", operator: "regex", value: "(?i)((ssm[^\\n]{0,60}SendCommand|AWS-RunShellScript|AWS-RunPowerShellScript|RunCommand|Invoke-AzVMRunCommand|gcloud compute ssh)[^\\n]{0,300}(curl|wget|bash|powershell|IEX|base64|-enc)|(OneDrive|Google Docs|Dropbox|SharePoint)[^\\n]{0,20}C2)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 30,
@@ -16708,7 +16799,17 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects malware using cloud storage APIs as covert C2 channels.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(OneDrive.*API.*C2.*malware|Dropbox.*API.*C2.*command|cloud.*storage.*API.*C2.*detect|Google.*Drive.*API.*C2.*beacon|Box.*API.*C2.*channel)" },
+            // Every alternative needed the log to say "C2" — `OneDrive.*API.*C2.*malware`.
+      // A proxy does not classify traffic as command-and-control; it records a
+      // POST to content.dropboxapi.com with a bearer token and a python-requests
+      // user-agent. THAT is the observable, and it is also the discriminator:
+      // consumer cloud is used legitimately all day, but the official sync client
+      // identifies itself (Microsoft SkyDriveSync) and a browser identifies itself
+      // as a browser. Scripted access to the storage API does not.
+      //
+      // Kept at threshold 3 grouped by process, because one API call is a file
+      // and three in a window is a channel.
+      { field: "message", operator: "regex", value: "(?i)((content\\.dropboxapi\\.com|api\\.dropboxapi\\.com|api\\.onedrive\\.com|graph\\.microsoft\\.com[^\\n]{0,30}/drive|www\\.googleapis\\.com[^\\n]{0,20}/drive|api\\.box\\.com|api\\.pcloud\\.com)[^\\n]{0,200}(python-requests|curl/|Go-http-client|powershell|WinHttp|libcurl|okhttp|Bearer\\s)|(OneDrive|Dropbox|Google[ _-]?Drive|Box)[^\\n]{0,20}API[^\\n]{0,20}(C2|beacon|command[ _-]?channel))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "process_name" },
     timeWindowMinutes: 30,
@@ -20421,7 +20522,12 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects unauthorized creation or export of VM snapshots that may contain sensitive data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(VM.*snapshot.*unauthorized.*export|virtual.*machine.*snapshot.*copy.*anomaly|vSphere.*snapshot.*unauthorized.*create|VMware.*VMDK.*export.*unauthorized|VM.*disk.*image.*export.*unauthorized|snapshot.*clone.*unauthorized.*download)" },
+            // Needed "unauthorized" or "anomaly" in the log. AWS writes CreateSnapshot
+      // and then AttachVolume; VMware writes an export. Neither says the operator
+      // lacked authority — that is the SIEM's job. Reading a production disk by
+      // snapshotting it and mounting the copy elsewhere leaves exactly that trail,
+      // and a nightly backup snapshot with no attach or share stays quiet.
+      { field: "message", operator: "regex", value: "(?i)((CreateSnapshot|CopySnapshot|CreateImage|ModifySnapshotAttribute)[^\\n]{0,300}(AttachVolume|createVolumePermission|\"add\"|shared|restore)|VM[^\\n]{0,20}snapshot[^\\n]{0,30}(export|unauthoriz|copy)|(vSphere|VMware)[^\\n]{0,20}(snapshot|VMDK)[^\\n]{0,30}(export|clone|download)|ModifySnapshotAttribute|snapshot[^\\n]{0,20}(mounted|attached)[^\\n]{0,30}(different|another|foreign))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -24804,7 +24910,14 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     // past reading-a-report and into emptying-a-filing-cabinet. Grouped by host
     // rather than counted site-wide so a busy office of ordinary printing cannot
     // add up into an alert.
-    ruleLogic: { threshold: 60, groupBy: "source" },
+    // Grouped by SOURCE, so every print job in the company shared the key
+    // "cups" and 60 jobs ORG-WIDE filled the window — measured firing on
+    // attack-free traffic by tools/bench-threshold-false-positives.ts. A rule
+    // titled "Insider Threat" is a claim about ONE person, so it has to count
+    // per person. The CUPS parser did not set `user` either (the line says
+    // "for user alice", not "user=alice"), which is why the grouping was wrong
+    // in a way that still appeared to work — fixed in parseLogLine alongside.
+    ruleLogic: { threshold: 60, groupBy: "user" },
     timeWindowMinutes: 60,
     outputSeverity: "medium",
     outputCategory: "Insider Threat",
@@ -26447,7 +26560,18 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects suspicious CONNECT tunneling through proxy which may indicate C2 or data exfiltration.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(TCP_TUNNEL.*CONNECT|squid.*CONNECT.*tunnel|CONNECT.*:[0-9]+.*TCP_TUNNEL|proxy.*CONNECT.*method|SSL.*bump.*CONNECT|TCP_TUNNEL.*DIRECT)" },
+            // `TCP_TUNNEL.*CONNECT` matched EVERY HTTPS request through the proxy — the
+      // single highest-volume event in a proxied network — and raised a medium on
+      // each. Found by adding one benign template: an ordinary CONNECT to
+      // teams.microsoft.com, which fired it 100/100.
+      //
+      // A CONNECT is not suspicious. What is suspicious is a tunnel to a
+      // NON-STANDARD PORT (something other than HTTPS being carried over the
+      // proxy — SSH on 22, a C2 on 9001) or to a RAW IP with no hostname. Those
+      // are what this matches now. Tunnels to named hosts on 443/8443 — which is
+      // essentially all legitimate traffic — stay quiet, and the C2 and DoH rules
+      // still cover the destination-based cases on 443.
+      { field: "message", operator: "regex", value: "(?i)CONNECT\\s+[a-z0-9.-]{1,80}:(?!443\\b|8443\\b)\\d{2,5}|CONNECT\\s+\\d{1,3}[\\d.]{5,13}:\\d+|proxy[^\\n]{0,30}CONNECT[^\\n]{0,30}(non-?standard|unusual)[^\\n]{0,10}port|SSL[^\\n]{0,10}bump[^\\n]{0,20}CONNECT[^\\n]{0,30}(fail|error|bypass)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -26967,7 +27091,14 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects unauthorized DHCP server activity that may enable man-in-the-middle attacks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rogue.*DHCP.*server|unauthorized.*DHCP.*offer|DHCPOFFER.*rogue|DHCP.*rogue.*server.*detect|rogue.*dhcp.*server.*detected|DHCP.*unauthorized.*server)" },
+            // Found by tools/rule-vocabulary-audit.mjs: every alternative needed the
+      // word "rogue" or "unauthorized" IN the log. A switch does not know a DHCP
+      // server is rogue — it knows the OFFER arrived on an untrusted port, and it
+      // says so: `%DHCP_SNOOPING-5-DHCP_SNOOPING_UNTRUSTED_PORT: … DHCPOFFER …`.
+      // That is the observable, and it is what a small business with managed
+      // switches actually has. Measured SILENT on exactly that line; normal
+      // DHCPACK/DHCPREQUEST traffic stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(rogue[^\\n]{0,20}dhcp|dhcp[^\\n]{0,20}rogue|DHCP_SNOOPING[^\\n]{0,60}(untrusted|drop)|dhcp[^\\n]{0,20}snooping[^\\n]{0,40}(untrusted|violation|drop)|unauthoriz[^\\n]{0,20}dhcp|DHCPOFFER[^\\n]{0,60}(untrusted|rogue|unauthoriz)|dhcp[^\\n]{0,20}server[^\\n]{0,20}(spoof|impersonat))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

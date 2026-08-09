@@ -408,6 +408,10 @@ interface EdrCollectorRow {
 export default function LogSources() {
   const [searchQuery, setSearchQuery] = useState("");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
+  // Set only when a rotation succeeded server-side but the clipboard copy did
+  // not. Holds the one and only copy of the new plaintext token.
+  const [uncopiedToken, setUncopiedToken] = useState<string | null>(null);
+  const [retryCopyFailed, setRetryCopyFailed] = useState(false);
   const [newSourceToken, setNewSourceToken] = useState<{ name: string; token: string; id: string; sourceType?: string } | null>(null);
   const [isBulkUploadOpen, setIsBulkUploadOpen] = useState(false);
   const [selectedSource, setSelectedSource] = useState<LogSource | null>(null);
@@ -679,10 +683,26 @@ export default function LogSources() {
   const rotateTokenMutation = useMutation({
     mutationFn: async (id: string) =>
       apiJson<{ token: string }>(`/api/siem/log-sources/${id}/rotate-token`, 'POST'),
-    onSuccess: (data) => {
-      void copyText(data.token);
-      toast({ title: "Token rotated", description: "New API token copied to clipboard. Update any integrations using the old token." });
+    // The server has already invalidated the old token and stored only a hash of
+    // the new one, so this response is the ONLY time the plaintext exists
+    // anywhere. `void copyText(...)` discarded a Promise<boolean> that returns
+    // false whenever both clipboard paths fail — notably on the plain-HTTP
+    // on-prem deployments copyText exists to support — and the toast claimed the
+    // token was copied regardless. An administrator following that message would
+    // paste nothing, having already broken the integration, with no way back
+    // except another rotation.
+    //
+    // So: await the result, and only claim success when it is true. On failure
+    // the token is surfaced in a dialog that cannot be dismissed by accident,
+    // because closing it loses the credential permanently.
+    onSuccess: async (data) => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources'] });
+      const copied = await copyText(data.token);
+      if (copied) {
+        toast({ title: "Token rotated", description: "New API token copied to clipboard. Update any integrations using the old token." });
+        return;
+      }
+      setUncopiedToken(data.token);
     },
     onError: (err: any) => {
       toast({ title: "Rotation failed", description: err?.message || "Unknown error", variant: "destructive" });
@@ -1346,6 +1366,80 @@ export default function LogSources() {
               <ParseHealthSection />
             </TabsContent>
           </Tabs>
+
+      {/*
+        Token recovery. Reached only when the rotation SUCCEEDED and the copy
+        did not, which means the old token is already dead and this string is the
+        only surviving copy of its replacement. onOpenChange is deliberately not
+        wired: an outside click or Escape must not discard a credential the user
+        cannot get back. The single explicit close is the acknowledgement below.
+      */}
+      <Dialog open={!!uncopiedToken}>
+        <DialogContent className="max-w-lg" onInteractOutside={(e) => e.preventDefault()} onEscapeKeyDown={(e) => e.preventDefault()}>
+          <DialogHeader>
+            <DialogTitle className="text-amber-500">Copy this token now — it will not be shown again</DialogTitle>
+            <DialogDescription>
+              The token was rotated successfully, but it could not be copied to your clipboard
+              (this happens on plain-HTTP origins and when the browser denies clipboard access).
+              <strong className="block mt-2 text-amber-500">
+                The previous token has already been revoked. Any integration still using it is failing now.
+              </strong>
+            </DialogDescription>
+          </DialogHeader>
+          <div className="rounded border border-slate-700 bg-slate-900 p-3">
+            <code className="block break-all select-all font-mono text-sm text-slate-100" data-testid="uncopied-token">
+              {uncopiedToken}
+            </code>
+          </div>
+          {retryCopyFailed && (
+            <p className="text-xs text-amber-500">
+              Still could not reach the clipboard. Select the text above manually, or download it.
+            </p>
+          )}
+          <DialogFooter className="gap-2">
+            <Button
+              variant="outline"
+              onClick={async () => {
+                const okCopy = uncopiedToken ? await copyText(uncopiedToken) : false;
+                if (okCopy) {
+                  setRetryCopyFailed(false);
+                  setUncopiedToken(null);
+                  toast({ title: "Token copied", description: "Update any integrations using the old token." });
+                } else {
+                  setRetryCopyFailed(true);
+                }
+              }}
+            >
+              Copy again
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => {
+                if (!uncopiedToken) return;
+                // A download needs no clipboard permission and no secure origin,
+                // so it works precisely where the copy just failed.
+                const blob = new Blob([uncopiedToken], { type: "text/plain" });
+                const href = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = href;
+                a.download = "exsiem-log-source-token.txt";
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(href);
+              }}
+            >
+              Download
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => { setUncopiedToken(null); setRetryCopyFailed(false); }}
+            >
+              I have saved it
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={isCreateOpen || !!selectedSource} onOpenChange={(open) => {
         if (!open) {

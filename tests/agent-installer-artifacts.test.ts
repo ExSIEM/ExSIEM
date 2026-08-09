@@ -144,6 +144,10 @@ if (deb) {
           `debian: ${f} is in the package — its absence is what stopped every installed agent from starting`);
       }
     }
+    // postinst failure semantics (the `|| true` / unconditional `exit 0`
+    // defect) are covered by tests/deb-postinst-failure-semantics.test.ts,
+    // which extracts the script from this same package and executes it against
+    // scripted systemctl outcomes.
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

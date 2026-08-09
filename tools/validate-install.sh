@@ -20,7 +20,6 @@ FIX_MODE=false
 [[ "$1" == "--fix" ]] && FIX_MODE=true
 
 INSTALL_DIR="${EXSIEM_INSTALL_DIR:-/opt/exsiem}"
-DB_NAME="${EXSIEM_DB_NAME:-exsiem_db}"
 SYSTEMD_UNIT="/etc/systemd/system/exsiem.service"
 
 # Derive the real install's identity from what install.sh actually wrote, so the
@@ -38,6 +37,27 @@ SERVICE_USER="${EXSIEM_SERVICE_USER:-${_unit_user:-exsiem}}"
 _env_port=""
 [[ -r "$INSTALL_DIR/.env" ]] && _env_port=$(grep -m1 '^PORT=' "$INSTALL_DIR/.env" 2>/dev/null | cut -d= -f2- | tr -cd '0-9')
 APP_PORT="${APP_PORT:-${_env_port:-5000}}"
+
+#   • DB_NAME: the install .env's DATABASE_URL is authoritative. It used to be a
+#     bare `${EXSIEM_DB_NAME:-exsiem_db}` — the one value in this block that did
+#     NOT follow the rule the block describes, and install.sh does not pass
+#     EXSIEM_DB_NAME when it invokes this script. So any install using the
+#     documented `--db-name` flag was validated against a database that does not
+#     exist, and every DB check failed. Measured on a healthy Ubuntu 24.04
+#     install with `--db-name exsiem_gate2`: 25 failures, including "table: users
+#     MISSING — likely drizzle-kit push didn't run", while the database in fact
+#     held all 170 tables.
+#
+#     That direction of wrongness is its own hazard. A validator that cries
+#     catastrophe on a good install is one operators learn to wave through, and
+#     then it cannot do the job it exists for.
+_env_db=""
+if [[ -r "$INSTALL_DIR/.env" ]]; then
+  # Take the path component of the URL, minus any ?query — postgresql://u:p@h:p/NAME?sslmode=require
+  _env_db=$(grep -m1 '^DATABASE_URL=' "$INSTALL_DIR/.env" 2>/dev/null \
+            | cut -d= -f2- | sed -e 's/[?].*$//' -e 's#/*$##' -e 's#.*/##')
+fi
+DB_NAME="${EXSIEM_DB_NAME:-${_env_db:-exsiem_db}}"
 # If the caller didn't pin a full URL, build it from the resolved port.
 APP_URL="${EXSIEM_URL:-http://localhost:${APP_PORT}}"
 LOGDIR="${EXSIEM_LOG_DIR:-/var/log/exsiem}"

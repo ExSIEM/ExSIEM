@@ -144,7 +144,11 @@ for (const known of ["/api/auth/login", "/api/health", "/api/offenses/deleted", 
 // own guesses, and this product genuinely does not serve them.
 // These name concepts this product genuinely does not have, and are not aliased
 // (see the rewriter's note on why aliasing them would answer with wrong data).
-for (const absent of ["/api/blade/models", "/api/ueba/risk-scores", "/api/nonexistent-xyz"]) {
+// /api/blade/* names a subsystem with no HTTP surface at all (bladeAI is
+// internal); /api/ori/risks is a sibling ORI never grew. Both were headline
+// "phantom routes" in the v2.868 report — and both are correctly unrouted, so
+// their 404 is the API telling the truth, not a missing handler.
+for (const absent of ["/api/blade/models", "/api/blade/status", "/api/ori/risks", "/api/ueba/risk-scores", "/api/nonexistent-xyz"]) {
   ok(!isRouted(absent),
     `the checker can say NO: ${absent} is correctly reported as unrouted, so a "nothing is missing" result below is a real finding`);
 }
@@ -196,6 +200,35 @@ const CANONICAL: Array<[guess: string, real: string]> = [
   ["/api/playbooks/executions", "/api/soar/executions"],
   ["/api/network/hierarchy",    "/api/ai/network-hierarchy"],
   ["/api/compliance/controls",  "/api/compliance/frameworks"],
+  // v2.868 "Full API Sweep" — 232 tested, 83 "failed", and a report concluding
+  // "dozens of routes are registered but their handlers/tables don't exist"
+  // (recommending routes.ts be cleaned up / made to return 501). Cross-referenced
+  // against the extracted 647-route table: 0 of the 83 were a registered route
+  // returning 404. 77 were paths never registered (a guessed collection-root or a
+  // wrong sibling), 2 hit a `:id` route and got a truthful resource-not-found, 3
+  // were correct 400 validation, 1 was 401. Not one phantom route. Same wrong-path
+  // class as v2.821 — each guess's real sibling, pinned so the next sweep self-
+  // diagnoses instead of costing a day to disprove:
+  ["/api/offenses/stats",       "/api/offenses/counts"],
+  ["/api/alerts/stats",         "/api/alerts"],
+  ["/api/soar/stats",           "/api/soar/metrics"],
+  ["/api/metrics/sla",          "/api/metrics"],
+  ["/api/performance/summary",  "/api/performance/dashboard"],
+  ["/api/soc-metrics",          "/api/soc-metrics/me"],
+  ["/api/mitre-coverage/summary","/api/mitre-coverage"],
+  ["/api/executive/summary",    "/api/executive/report"],
+  ["/api/user/profile",         "/api/auth/user"],
+  ["/api/supply-chain",         "/api/supply-chain/stats"],
+  ["/api/credential-monitoring","/api/credential-monitoring/domains"],
+  ["/api/ldap",                 "/api/ldap/config"],
+  ["/api/geoip",                "/api/geoip/maxmind"],
+  ["/api/storage",              "/api/storage/config"],
+  ["/api/exql/saved",           "/api/exql/learned"],
+  ["/api/data-export",          "/api/data-export/webhooks"],
+  ["/api/zero-trust",           "/api/zero-trust/assessment"],
+  ["/api/deception",            "/api/deception/stats"],
+  ["/api/ai-agent",             "/api/ai-agent/instances"],
+  ["/api/ai-analyst",           "/api/ai-analyst/actions"],
   // Not listed, and deliberately not aliased: /api/system/settings has no target
   // at all — "/api/settings" appears only as an API-key SCOPE prefix in
   // apiKeyService, never as a registered route, so aliasing to it would rewrite

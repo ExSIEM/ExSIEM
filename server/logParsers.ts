@@ -2246,6 +2246,12 @@ function parseCiscoSyslog(line: string): NormalizedLog | null {
   // the SOURCE ip as the destination (dst=src, port=src-port). Decline just that
   // shape — AAA/WebVPN/%ASA auth lines stay here for their user extraction.
   if (/%ASA-\d-\d{6}/.test(line) && /\bfor\s+\w+:[\d.]+\/\d+.*\bto\s+\w+:[\d.]+\/\d+/i.test(line)) return null;
+  // Same split for FTD intrusion/malware events (430001–430006): they have a
+  // DEDICATED parser (parseCiscoFTD) that reads the SourceIP=/DestinationIP=
+  // pairs and files them under "ids"/"malware". This generic parser claimed
+  // them first and filed an IPS detection under plain "network", where no
+  // intrusion dashboard or category-scoped rule ever looks.
+  if (/%FTD-\d-43000[1-6]\b/i.test(line)) return null;
 
   const severityNum = parseInt(m[2]);
   const facility = m[1].toUpperCase();
@@ -3750,8 +3756,13 @@ function parseEDRJson(obj: any): NormalizedLog | null {
     if (typeof evt.SHA1String === "string" && /^[0-9a-f]{40}$/i.test(evt.SHA1String)) csIocs.push(`sha1:${evt.SHA1String.toLowerCase()}`);
     if (typeof evt.MD5String === "string" && /^[0-9a-f]{32}$/i.test(evt.MD5String)) csIocs.push(`md5:${evt.MD5String.toLowerCase()}`);
     return {
+      // metadata.eventCreationTime is EPOCH MILLISECONDS in the Streaming API
+      // (ProcessStartTime is seconds); multiplying ms by 1000 filed events in
+      // the year ~58000. Scale by magnitude.
       timestamp: evt.ProcessStartTime ? new Date(evt.ProcessStartTime * 1000) :
-                 obj.metadata?.eventCreationTime ? new Date(obj.metadata.eventCreationTime * 1000) : new Date(),
+                 obj.metadata?.eventCreationTime
+                   ? new Date(obj.metadata.eventCreationTime > 1e12 ? obj.metadata.eventCreationTime : obj.metadata.eventCreationTime * 1000)
+                   : new Date(),
       source: "crowdstrike",
       level: evt.Severity >= 4 ? "error" : evt.Severity >= 2 ? "warn" : "info",
       category: "edr",
@@ -6305,6 +6316,13 @@ function parseCyberArk(line: string): NormalizedLog | null {
 
 function parseOneLogin(obj: any): NormalizedLog | null {
   if (!obj.event_type_id && !obj.actor_user_name) return null;
+  // event_type_id alone is not OneLogin-distinctive: Cisco Secure Endpoint
+  // events carry a numeric event_type_id too (e.g. 1090519054), and this gate
+  // used to claim a "Threat Detected" AMP record as an authentication event —
+  // computer, file and detection all dropped. Demand one of the fields the
+  // Events API actually populates alongside the id.
+  if (!obj.actor_user_name && !obj.user_name && obj.actor_user_id == null && obj.user_id == null
+      && obj.account_id == null && obj.ipaddr === undefined && obj.notes === undefined && !obj.app_name) return null;
   // The Events API exposes a NUMERIC event_type_id and puts the human-readable
   // description in `notes`; it does not send an `event_type` string. The message
   // was built from that missing field plus actor_user_name, so a real record
@@ -6445,10 +6463,18 @@ function parseCheckPoint(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 function parseFail2ban(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  const m = line.match(/fail2ban\.\w+\[?\d*\]?:\s+\w+\s+\[(\S+)\]\s+(Ban|Unban|Found|Restore\s+Ban)\s+(\S+)/i);
+  // The daemon's own log pads the logger name and space-separates the pid
+  // bracket — "fail2ban.actions        [812]: NOTICE  [sshd] Ban 1.2.3.4".
+  // The old pattern only matched a bracket glued to the name
+  // (fail2ban.actions[812]:), a shape fail2ban does not emit, so every real
+  // Ban line fell through to `raw`.
+  const m = line.match(/fail2ban\.\w+\s*\[?\d*\]?:\s+\w+\s+\[(\S+)\]\s+(Ban|Unban|Found|Restore\s+Ban)\s+(\S+)/i);
   if (!m) return null;
+  // fail2ban always stamps the line ("2026-08-08 14:22:31,481", local time,
+  // comma millis) — honor it instead of the moment of ingest.
+  const ts = line.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})(?:,(\d{3}))?/);
   return {
-    timestamp: new Date(),
+    timestamp: ts ? new Date(`${ts[1]}T${ts[2]}${ts[3] ? `.${ts[3]}` : ""}`) : new Date(),
     source: `fail2ban/${m[1]}`,
     level: /^ban/i.test(m[2]) ? "warn" : "info",
     category: "intrusion_prevention",
@@ -6556,8 +6582,12 @@ function parseCiscoFTD(line: string): NormalizedLog | null {
   const m = line.match(/%FTD-(\d)-(\d+):\s*(.*)/i);
   if (!m) return null;
   const msg = m[3];
+  // FTD emits BOTH pair styles: "SourceIP=1.2.3.4" on intrusion/malware events
+  // and the structured "SrcIP: 1.2.3.4, DstPort: 445" on connection events
+  // (430002/430003 as exported by FMC). Reading only "=" made this parser
+  // weaker than the generic cisco parser on the vendor's most common shape.
   const kv: Record<string, string> = {};
-  const re = /(\w+)=([^,\s]+)/g;
+  const re = /(\w+)[=:]\s*([^,\s]+)/g;
   let kvm;
   while ((kvm = re.exec(msg)) !== null) kv[kvm[1]] = kvm[2];
   const msgId = parseInt(m[2]);
@@ -6566,15 +6596,21 @@ function parseCiscoFTD(line: string): NormalizedLog | null {
   // malware events were labeled "ids". Narrow intrusion to the non-malware IDs.
   const isMalware  = msgId >= 430004 && msgId <= 430006;
   const isIntrusion = msgId >= 430001 && msgId <= 430003;
+  // Connection events stamp the flow's own FirstPacketSecond/EventSecond —
+  // honor them rather than the moment of ingest.
+  const evtSec = kv.FirstPacketSecond ?? kv.EventSecond ?? kv.LastPacketSecond;
+  const evtTs = evtSec ? new Date(evtSec) : null;
   return {
-    timestamp: new Date(),
+    timestamp: evtTs && !isNaN(evtTs.getTime()) ? evtTs : new Date(),
     source: "cisco-ftd",
     level: parseInt(m[1]) <= 3 ? "error" : parseInt(m[1]) <= 5 ? "warn" : "info",
     category: isIntrusion ? "ids" : isMalware ? "malware" : /deny|drop/i.test(msg) ? "firewall" : "network",
     message: msg,
-    sourceIp: safeIp(kv.SourceIP || kv.src || extractIPs(msg)[0]),
-    destinationIp: safeIp(kv.DestinationIP || kv.dst || extractIPs(msg)[1]),
-    port: safePort(kv.DestinationPort ? parseInt(kv.DestinationPort) : undefined),
+    sourceIp: safeIp(kv.SourceIP || kv.SrcIP || kv.src || extractIPs(msg)[0]),
+    destinationIp: safeIp(kv.DestinationIP || kv.DstIP || kv.dst || extractIPs(msg)[1]),
+    // Destination port only — SrcPort is the ephemeral client port, and the
+    // service port is what every detection rule pivots on.
+    port: safePort(kv.DestinationPort ?? kv.DstPort ? parseInt(kv.DestinationPort ?? kv.DstPort) : undefined),
     protocol: safeProto(kv.Protocol),
     action: /deny|drop|block/i.test(msg) ? "blocked" : /allow|permit/i.test(msg) ? "allowed" : undefined,
     user: safeUser(kv.User),
@@ -9988,12 +10024,40 @@ function parseSpark(line: string): NormalizedLog | null {
 function parseWazuh(obj: any): NormalizedLog | null {
   if (!obj?.rule?.id || typeof obj.rule.description !== "string") return null;
   const lvl = typeof obj.rule.level === "number" ? obj.rule.level : 0;
+  // ── Carry the syscheck (FIM) subject into the message ──────────────────────
+  // Wazuh's rule.description for a file-integrity alert is generic — "Integrity
+  // checksum changed." — and says nothing about WHICH file. The path lives in
+  // syscheck.path, which this parser read for `user`/`action` and then dropped.
+  //
+  // The cost was not cosmetic. An analyst saw "[550] Integrity checksum
+  // changed." with no subject, and four shipped detections could not fire at
+  // all, because every one of them keys on the path: "/etc/passwd or
+  // /etc/shadow Modified", "Linux /etc/passwd Modification", "Linux /etc/passwd
+  // or /etc/shadow Modification", and "Path Traversal Attack". So file-integrity
+  // monitoring of the most security-critical files on a Linux host was present
+  // in the rule list and incapable of detecting anything — coverage on paper
+  // only.
+  //
+  // Appended rather than substituted: the "[id] description" prefix is what
+  // existing rules, fixtures and saved searches already match on, so adding to
+  // the tail can only make more rules fire, never fewer.
+  const sc = obj.syscheck;
+  const scPath = typeof sc?.path === "string" ? sc.path : "";
+  let scSuffix = "";
+  if (scPath) {
+    const verb = typeof sc?.event === "string" ? sc.event : "changed";
+    scSuffix = ` file=${scPath} event=${verb}`;
+    const who = sc?.uname_after ?? sc?.uname_before;
+    if (typeof who === "string" && who) scSuffix += ` owner=${who}`;
+    const mode = sc?.perm_after ?? sc?.perm_before;
+    if (typeof mode === "string" && mode) scSuffix += ` perm=${mode}`;
+  }
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: obj.manager?.name || obj.agent?.name || "wazuh",
     level: lvl >= 12 ? "error" : lvl >= 7 ? "warn" : "info",
     category: "edr",
-    message: `[${obj.rule.id}] ${obj.rule.description}`,
+    message: `[${obj.rule.id}] ${obj.rule.description}${scSuffix}`,
     // Fall back to the reporting agent's address when the alert data
     // carries no client srcip of its own.
     sourceIp: safeIp(obj.data?.srcip || obj.data?.src_ip || obj.agent?.ip),
@@ -32487,6 +32551,12 @@ function parseTenableSCJson(obj: any): NormalizedLog | null {
   if (!obj?.tsc_version && !obj?.repository_id
       && (obj?.purdue_level !== undefined || obj?.controller || obj?.ot_protocol
           || obj?.plc || obj?.scada || obj?.firmware_version)) return null;
+  // Same company a third time: a Nessus scan export names the finding's HOST
+  // (host.ip / host.hostname) with a numeric 0–4 severity, and this parser ran
+  // first and dropped both — a vulnerability with no asset. Defer that shape
+  // to parseNessusScan, which reads them.
+  if (!obj?.tsc_version && !obj?.repository_id && obj?.plugin_name && obj?.host
+      && typeof obj?.severity === "number") return null;
   const level = obj.severity === "Critical" || obj.severity === "High" ? "error" : obj.severity === "Medium" ? "warn" : "info";
   return {
     timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -45083,7 +45153,13 @@ function parseMSSQLExtEvents(line: string): NormalizedLog | null {
 // Grafana Loki structured log (LogQL push / query result text line)
 //   {job="nginx", instance="server1"} 2024-01-01T12:00:00Z level=error msg="..."
 function parseGrafanaLoki(line: string): NormalizedLog | null {
-  if (_isJsonDoc(line)) return null;
+  // A Loki line legitimately STARTS with '{': the label set ({job="…"}) is
+  // brace-delimited but is not JSON. The blanket _isJsonDoc guard used by
+  // other text parsers made this one decline its own documented format —
+  // every label-set line fell through to the kv-generic fallback. Refine the
+  // guard: a JSON document quotes its FIRST KEY (`{"…`); a LogQL label set
+  // never does (`{job=`), so only the quoted-first-key shape is declined.
+  if (_isJsonDoc(line) && /^\{\s*"/.test(line)) return null;
   if (!/\{[^}]*job="[^"]*"[^}]*\}|\{[^}]*service_name="[^"]*"[^}]*\}/i.test(line)) return null;
   const labelsM = line.match(/^\{([^}]+)\}/);
   if (!labelsM) return null;
@@ -45092,8 +45168,11 @@ function parseGrafanaLoki(line: string): NormalizedLog | null {
   const message = line.replace(/^\{[^}]+\}\s+\S+\s*/, "").substring(0, 400);
   const level = labels.level || labels.severity || (message.match(/\blevel[=:\s]+(\w+)/i)?.[1] || "info");
   const isError = /error|critical/i.test(level);
+  // The token after the label set is the entry's own timestamp — honor it.
+  const lokiTs = line.match(/^\{[^}]+\}\s+(\d{4}-\d{2}-\d{2}T[\d:.]+Z?)/)?.[1];
+  const lokiTsD = lokiTs ? new Date(lokiTs) : null;
   return {
-    timestamp: new Date(),
+    timestamp: lokiTsD && !isNaN(lokiTsD.getTime()) ? lokiTsD : new Date(),
     source: "loki",
     level: isError ? "error" : /warn/i.test(level) ? "warn" : "info",
     category: "application",
@@ -45641,7 +45720,14 @@ function parseMicrosoftDNS(line: string): NormalizedLog | null {
 //   10,01/01/2024,12:00:00,Assign,192.168.1.100,client-pc,00-11-22-33-44-55
 function parseMicrosoftDHCP(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/dhcp.*\d+,\d{2}\/\d{2}\/\d{4}|DhcpSrv|DHCP.*Assign|DHCP.*Release|DHCP.*Deny/i.test(line)) return null;
+  // The DHCP server writes DhcpSrvLog-*.log rows as BARE CSV —
+  // "10,08/08/26,14:22:31,Assign,10.44.2.117,host,MAC,…" — with no "DHCP"
+  // marker anywhere on the line, so the marker-demanding gate sent every real
+  // row to raw; a marker-prefixed line in turn breaks the numeric-id check on
+  // column 0. Accept the bare shape by structure: numeric id, MM/DD/YY(YY)
+  // date column, HH:MM:SS time column.
+  const bareCsv = /^\d{1,5},\d{2}\/\d{2}\/(?:\d{4}|\d{2}),\d{2}:\d{2}:\d{2},/.test(line);
+  if (!bareCsv && !/dhcp.*\d+,\d{2}\/\d{2}\/\d{4}|DhcpSrv|DHCP.*Assign|DHCP.*Release|DHCP.*Deny/i.test(line)) return null;
   const parts = line.split(",");
   if (parts.length < 5) return null;
   // Columns are ID,Date,Time,Description,IP,Host,MAC — Date and Time are SEPARATE columns,
@@ -45655,8 +45741,18 @@ function parseMicrosoftDHCP(line: string): NormalizedLog | null {
   const mac  = parts[6]?.trim();
   const isDenied = /deny|decline|nack/i.test(eventId || desc || "");
   if (!/^\d+$/.test(eventId)) return null;
+  // Columns 1–2 are the event's own date and time (2- or 4-digit year, local
+  // clock) — honor them rather than the moment of ingest.
+  const dhcpDate = parts[1]?.trim().match(/^(\d{2})\/(\d{2})\/(\d{2}|\d{4})$/);
+  const dhcpTime = /^\d{2}:\d{2}:\d{2}$/.test(parts[2]?.trim() ?? "") ? parts[2].trim() : null;
+  let dhcpTs: Date | null = null;
+  if (dhcpDate && dhcpTime) {
+    const yyyy = dhcpDate[3].length === 2 ? `20${dhcpDate[3]}` : dhcpDate[3];
+    dhcpTs = new Date(`${yyyy}-${dhcpDate[1]}-${dhcpDate[2]}T${dhcpTime}`);
+    if (isNaN(dhcpTs.getTime())) dhcpTs = null;
+  }
   return {
-    timestamp: new Date(),
+    timestamp: dhcpTs ?? new Date(),
     source: "microsoft-dhcp",
     level: isDenied ? "warn" : "info",
     category: "network",
@@ -47302,7 +47398,14 @@ function parseLaceworkJson(obj: any): NormalizedLog | null {
   // others match it and were stolen here) — require a Lacework-distinctive
   // signal too: entityMap/alertProps/alertType, the LQL upper-case column
   // forms, or an explicit lacework marker.
-  const laceworkish = obj.entityMap != null || obj.alertProps != null || obj.alertType != null
+  // …and `alertType` on its own is NOT that signal: Cisco Meraki's webhook
+  // carries `alertType: "IDS alert"`, so a documented Meraki IDS alert was
+  // rendered as "Lacework alert=0 policy= severity=medium", with source
+  // lacework, category vulnerability and both IPs dropped — a network intrusion
+  // filed as a cloud posture finding. Pair it with a Lacework-specific shape.
+  const laceworkish = obj.entityMap != null || obj.alertProps != null
+    || (obj.alertType != null && (obj.lacework != null || obj.policyId != null
+                                  || obj.alertName != null || obj.accountName != null))
     || obj.ALERT_ID != null || obj.POLICY_ID != null || obj.SEVERITY != null
     || /lacework/i.test(String(obj.source ?? obj.vendor ?? ""));
   if (!laceworkish) return null;
@@ -49171,11 +49274,17 @@ function parseMSDefenderEndpointRich(obj: any): NormalizedLog | null {
 //   { "event_type": "DNS", "src_ip": "10.0.0.1", "dst_ip": "8.8.8.8", "process_name": "svchost.exe", "file_path": "...", "sha256": "...", "network_direction": "outbound" }
 function parseSentinelOneDeepVizJson(obj: any): NormalizedLog | null {
   const evtType = obj?.event_type ?? obj?.eventType ?? obj?.type;
-  const srcIp = obj?.src_ip ?? obj?.sourceIp ?? obj?.source?.ip;
-  const dstIp = obj?.dst_ip ?? obj?.destinationIp ?? obj?.destination?.ip;
+  // SentinelOne Deep Visibility emits camelCase — srcIp / dstIp / srcPort /
+  // dstPort / trueUser / endpointName — and only the snake_case and
+  // fully-spelled forms were read. So a record whose fields were all present,
+  // under SentinelOne's OWN names, parsed with sourceIp, destinationIp, user
+  // and hostname ALL EMPTY: the connection had no endpoints and the event no
+  // actor. The parser claimed the record and then dropped everything in it.
+  const srcIp = obj?.src_ip ?? obj?.srcIp ?? obj?.sourceIp ?? obj?.source?.ip;
+  const dstIp = obj?.dst_ip ?? obj?.dstIp ?? obj?.destinationIp ?? obj?.destination?.ip;
   const processName = obj?.process_name ?? obj?.processName ?? obj?.process?.name;
   const filePath = obj?.file_path ?? obj?.filePath;
-  const sha256 = obj?.sha256 ?? obj?.sha256Hash;
+  const sha256 = obj?.sha256 ?? obj?.sha256Hash ?? obj?.fileSha256 ?? obj?.tgtFileSha256;
   const agentId = obj?.agent_id ?? obj?.agentId;
   if (!evtType || !processName) return null;
   if (!agentId && !srcIp && !filePath) return null;
@@ -49188,6 +49297,12 @@ function parseSentinelOneDeepVizJson(obj: any): NormalizedLog | null {
     message: `S1 Deep Visibility: ${evtType} process=${processName} src=${srcIp ?? "?"} dst=${dstIp ?? "?"}${sha256 ? " sha256=" + sha256.slice(0, 16) + "..." : ""}`,
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
+    // Neither of these was emitted at all, so a Deep Visibility event named no
+    // actor and no machine — the two things an analyst pivots on first.
+    user: safeUser(obj?.trueUser ?? obj?.true_user ?? obj?.loginsUserName
+                   ?? obj?.user ?? obj?.userName),
+    hostname: obj?.endpointName ?? obj?.endpoint_name ?? obj?.agentComputerName
+              ?? obj?.hostname ?? obj?.computerName,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseSentinelOneDeepVizJson",
   };
@@ -51297,7 +51412,16 @@ function parseOneLoginJson(obj: any): NormalizedLog | null {
 //   { "caseId": 12345, "severity": "Critical", "ruleName": "...", "environment": "...",
 //     "status": "InProgress", "assignedUser": "...", "alerts": [...] }
 function parseSiemplifyJson(obj: any): NormalizedLog | null {
-  if (!obj?.caseId && !obj?.case_id && !obj?.alertId) return null;
+  // `alertId` + `severity` + `status` + `title` is universal alerting
+  // vocabulary, not Siemplify's. It claimed the vendor-documented Armis Centrix
+  // alert — an OT/medical device security platform — and rendered it as
+  // "Siemplify SOAR: case=… rule=…", putting an unmanaged-device finding into
+  // the SOAR case view under the wrong product. Siemplify names a CASE; an
+  // alert id alone is every product's.
+  if (!obj?.caseId && !obj?.case_id
+      && !(obj?.alertId && (obj?.environment || obj?.siemplify || obj?.displayId
+                            || obj?.playbookName || obj?.assignedUser || obj?.stage
+                            || obj?.workflowName))) return null;
   if (!obj?.severity || !obj?.status) return null;
   if (!obj?.ruleName && !obj?.rule_name && !obj?.title && !obj?.displayId) return null;
   const caseId = obj.caseId ?? obj.case_id ?? obj.alertId;
@@ -51506,7 +51630,15 @@ function parseZeroFoxJson(obj: any): NormalizedLog | null {
 //     "category": "...", "status": "Unresolved" }
 function parseArmisJson(obj: any): NormalizedLog | null {
   if (!obj?.title || !obj?.severity) return null;
-  if (!obj?.device?.name && !obj?.device?.ipAddress) return null;
+  // Armis alerts do not carry a nested `device` object. The Alerts API returns
+  // `deviceIds: [165722, 532]` alongside `alertId`, `activityUUIDs` and
+  // `connectionIds` — the device is a REFERENCE, resolved separately. Demanding
+  // `device.name`/`device.ipAddress` made this parser unreachable for the shape
+  // Armis actually emits, so a real alert fell through and was picked up by
+  // whatever generic gate matched next. Accept the reference form too.
+  if (!obj?.device?.name && !obj?.device?.ipAddress
+      && !(Array.isArray(obj?.deviceIds) && obj.deviceIds.length)
+      && !obj?.armis && !obj?.activityUUIDs && !obj?.connectionIds) return null;
   if (!obj?.category && !obj?.status) return null;
   const title = obj.title;
   const severity = obj.severity;
@@ -52641,8 +52773,14 @@ function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
   if (typeof ev.SHA256String === "string" && /^[0-9a-f]{64}$/i.test(ev.SHA256String)) iocs.push(`sha256:${ev.SHA256String.toLowerCase()}`);
   if (typeof ev.SHA1String === "string" && /^[0-9a-f]{40}$/i.test(ev.SHA1String)) iocs.push(`sha1:${ev.SHA1String.toLowerCase()}`);
   if (typeof ev.MD5String === "string" && /^[0-9a-f]{32}$/i.test(ev.MD5String)) iocs.push(`md5:${ev.MD5String.toLowerCase()}`);
+  // Auth/UserActivity audit events carry UTCTimestamp — seconds in most
+  // streams, milliseconds in some — where detections carry ProcessStartTime.
+  const utcTs = Number(ev.UTCTimestamp);
   return {
-    timestamp: ev.ProcessStartTime ? new Date(ev.ProcessStartTime * 1000) : ev.DetectTime ? new Date(ev.DetectTime * 1000) : new Date(),
+    timestamp: ev.ProcessStartTime ? new Date(ev.ProcessStartTime * 1000)
+      : ev.DetectTime ? new Date(ev.DetectTime * 1000)
+      : utcTs ? new Date(utcTs > 1e12 ? utcTs : utcTs * 1000)
+      : new Date(),
     source: "crowdstrike-falcon",
     level: sev >= 3 || /Critical|High/i.test(ev.SeverityName || "") ? "error" : sev >= 2 ? "warn" : "info",
     category: /Detection|Incident/i.test(obj.metadata.eventType) ? "threat" : "endpoint",
@@ -52652,10 +52790,15 @@ function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
     // a Falcon DetectionSummaryEvent for Ransomware fired ZERO of ~1,800 rules.
     // EDR is the highest-signal source in the stack and its verdict was being
     // dropped on the floor between the parser and the rules.
-    message: `[CrowdStrike Falcon] type=${obj.metadata.eventType}${ev.DetectName ? ` detect="${String(ev.DetectName).substring(0, 120)}"` : ""}${ev.DetectDescription ? ` desc="${String(ev.DetectDescription).substring(0, 160)}"` : ""} host=${ev.ComputerName || ""} user=${ev.UserName || ""} file="${ev.FileName || ""}" severity=${ev.SeverityName || sev} disposition="${(ev.PatternDispositionDescription || "").substring(0, 80)}"${ev.SHA256String ? ` sha256=${ev.SHA256String}` : ""}${ev.Tactic ? ` tactic=${ev.Tactic}` : ""}${ev.Technique ? ` technique=${ev.Technique}` : ""}`,
-    sourceIp: safeIp(ev.LocalIP || ev.NetworkAccessIP),
+    // Audit events (AuthActivityAuditEvent / UserActivityAuditEvent) name the
+    // principal UserId, the client UserIp and the operation OperationName —
+    // none of which this message read, so a two-factor denial rendered as
+    // 'type=AuthActivityAuditEvent host= user= file="" …' with every field
+    // empty. Include them when present; detection fields are unaffected.
+    message: `[CrowdStrike Falcon] type=${obj.metadata.eventType}${ev.DetectName ? ` detect="${String(ev.DetectName).substring(0, 120)}"` : ""}${ev.DetectDescription ? ` desc="${String(ev.DetectDescription).substring(0, 160)}"` : ""}${ev.OperationName ? ` op=${ev.OperationName}` : ""}${ev.ServiceName ? ` service="${ev.ServiceName}"` : ""}${ev.Success !== undefined ? ` success=${ev.Success}` : ""} host=${ev.ComputerName || ""} user=${ev.UserName || ev.UserId || ""} file="${ev.FileName || ""}" severity=${ev.SeverityName || sev} disposition="${(ev.PatternDispositionDescription || "").substring(0, 80)}"${ev.SHA256String ? ` sha256=${ev.SHA256String}` : ""}${ev.Tactic ? ` tactic=${ev.Tactic}` : ""}${ev.Technique ? ` technique=${ev.Technique}` : ""}`,
+    sourceIp: safeIp(ev.LocalIP || ev.NetworkAccessIP || ev.UserIp),
     hostname: ev.ComputerName,
-    user: safeUser(ev.UserName),
+    user: safeUser(ev.UserName || ev.UserId),
     // "allow" was the default for ANY event whose disposition text didn't say
     // Blocked/Prevented/Killed — so a detection Falcon merely REPORTED (the common
     // case for a DetectionSummaryEvent, where PatternDispositionDescription is
@@ -54068,18 +54211,38 @@ function parseRecordedFuture(obj: any): NormalizedLog | null {
 //   { "occurredAt": "...", "network": { "name": "..." }, "type": "security_event|vpn_connectivity_change",
 //     "eventData": { "decision": "block|allow", "srcIp": "...", "dstIp": "..." } }
 function parseCiscoMerakiJson(obj: any): NormalizedLog | null {
-  if (!obj?.occurredAt || !obj?.network?.name || !obj?.type) return null;
-  if (!/security_event|vpn_connectivity|client_vpn|ids_alerted|flows/i.test(obj.type)) return null;
+  // The webhook v0.1 payload — the shape Meraki actually POSTs — names the
+  // network as FLAT `networkName`/`networkId` and the event as `alertType`
+  // ("IDS alert"), not `network.name` and `type`. Requiring the nested form
+  // made this parser unreachable for the documented webhook, which was then
+  // claimed by parseLaceworkJson and rendered as a cloud posture finding with
+  // both IPs dropped. Accept both shapes.
+  const merakiType = obj?.type ?? obj?.alertType ?? obj?.alertTypeId;
+  const merakiNet = obj?.network?.name ?? obj?.networkName ?? obj?.networkId;
+  if (!(obj?.occurredAt || obj?.sentAt) || !merakiNet || !merakiType) return null;
+  if (!/security_event|vpn_connectivity|client_vpn|ids_alerted|ids.?alert|flows|malware/i.test(String(merakiType))) return null;
   const data = obj.eventData || obj.alertData || {};
-  const isDeny = /block|drop|deny/i.test(data.decision || "");
+  const isDeny = /block|drop|deny/i.test(data.decision || data.action || "");
+  // The body dereferenced `obj.network.name` unconditionally, so the moment the
+  // flat webhook shape became reachable it THREW and the line fell through to
+  // `raw` — worse than the mis-attribution it replaced. Use the resolved values.
+  // The webhook also spells the destination `destIp`, and both addresses carry
+  // an `:port` suffix that safeIp must not be handed verbatim.
+  const bare = (v: any) => (typeof v === "string" ? v.split(":")[0] : v);
+  const mSrc = bare(data.srcIp ?? data.src_ip ?? data.clientIp);
+  const mDst = bare(data.destIp ?? data.dstIp ?? data.dest_ip);
   return {
-    timestamp: new Date(obj.occurredAt),
+    timestamp: new Date(obj.occurredAt ?? obj.sentAt),
     source: "cisco-meraki",
-    level: /security_event|ids_alerted/i.test(obj.type) ? "warn" : "info",
-    category: /security_event/i.test(obj.type) ? "threat" : "network",
-    message: `[Meraki] ${obj.type} net=${obj.network.name} src=${data.srcIp || ""} dst=${data.dstIp || ""} decision=${data.decision || ""}`,
-    sourceIp: safeIp(data.srcIp),
-    destinationIp: safeIp(data.dstIp),
+    level: /security_event|ids_alerted|ids.?alert|malware/i.test(String(merakiType)) ? "warn" : "info",
+    category: /security_event|ids.?alert|malware/i.test(String(merakiType)) ? "threat" : "network",
+    message: `[Meraki] ${merakiType} net=${merakiNet}`
+      + `${data.signature ? ` sig=${data.signature}` : ""}`
+      + `${data.classification ? ` class="${data.classification}"` : ""}`
+      + ` src=${mSrc || ""} dst=${mDst || ""}`
+      + `${data.decision ? ` decision=${data.decision}` : ""}`,
+    sourceIp: safeIp(mSrc),
+    destinationIp: safeIp(mDst),
     action: isDeny ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "cisco-meraki-json",
@@ -55874,7 +56037,21 @@ function parseGELF(obj: any): NormalizedLog | null {
   return {
     timestamp: typeof obj.timestamp === "number" ? new Date(obj.timestamp * 1000) : new Date(),
     source: obj.host,
-    level: normalizeLevel(String(obj.level ?? 6)),
+    // GELF `level` is the SYSLOG severity number, where LOWER IS MORE SEVERE
+    // (0 Emergency … 7 Debug). normalizeLevel reads numbers the other way round
+    // — its numeric arms are CEF/ArcSight severity, where 10 is the worst — so
+    // feeding a GELF level through it INVERTED every record: Emergency(0) and
+    // Alert(1) came out "debug", Critical(2) and Error(3) came out "info",
+    // while Debug(7) came out "warn". The most urgent records in the format
+    // were filed at the lowest severity, and the least urgent at the highest.
+    // normalizeLevel is right for CEF and must not change; map syslog here.
+    level: (() => {
+      const n = Number(obj.level);
+      if (Number.isFinite(n) && n >= 0 && n <= 7) {
+        return n <= 3 ? "error" : n === 4 ? "warn" : n <= 6 ? "info" : "debug";
+      }
+      return normalizeLevel(String(obj.level ?? 6));
+    })(),
     category: obj._category || obj._facility || "application",
     message: (obj.full_message || obj.short_message).substring(0, 500),
     sourceIp: safeIp(obj._src_ip || obj._source_ip || extractIPs(obj.short_message)[0]),
@@ -55913,19 +56090,28 @@ function parseCiscoUmbrella(obj: any): NormalizedLog | null {
 //    { "date": "...", "event_type": "Threat Detected", "computer": {}, "file": {} }
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCiscoAMP(obj: any): NormalizedLog | null {
-  if (!obj?.event_type || !obj?.computer?.hostname || !obj?.computer?.ip_addresses) return null;
+  // The v1 event stream (webhook and /v1/events) nests addresses as
+  // computer.network_addresses[{ip,mac}] — ip_addresses[] appears only in some
+  // export tools. Demanding ip_addresses made the vendor's own shape
+  // unreachable here: it fell through to the OneLogin parser on its numeric
+  // event_type_id and a "Threat Detected" rendered as an authentication event.
+  const ampIp = obj?.computer?.ip_addresses?.[0] ?? obj?.computer?.network_addresses?.[0]?.ip;
+  if (!obj?.event_type || !obj?.computer?.hostname || !ampIp) return null;
   if (!obj?.file && !obj?.threat_name && !obj?.event_type) return null;
   const isAlert = /threat|malware|quarantine|blocked|exploit|trojan|ransomware/i.test(obj.event_type);
+  // v1 events name the verdict in `detection` ("W32.Ransom…"), not threat_name.
+  const ampSha = obj.file?.identity?.sha256;
   return {
     timestamp: obj.date ? new Date(obj.date) : new Date(),
     source: "cisco-amp",
     level: isAlert ? "error" : "info",
     category: "malware",
-    message: `${obj.event_type}: ${obj.file?.file_name || obj.threat_name || ""} on ${obj.computer.hostname}`,
-    sourceIp: safeIp(obj.computer.ip_addresses?.[0]),
+    message: `${obj.event_type}: ${obj.file?.file_name || obj.threat_name || obj.detection || ""} on ${obj.computer.hostname}`,
+    sourceIp: safeIp(ampIp),
     action: isAlert ? "blocked" : "allowed",
     hostname: obj.computer.hostname,
     user: safeUser(obj.user?.username),
+    iocs: typeof ampSha === "string" && /^[0-9a-f]{64}$/i.test(ampSha) ? [`sha256:${ampSha.toLowerCase()}`] : undefined,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "cisco-amp",
   };
@@ -57312,13 +57498,29 @@ function parseOsqueryJson(obj: any): NormalizedLog | null {
   const cols = obj.columns || {};
   const user = cols.username || cols.user || cols.uid;
   const pid = cols.pid;
+  // `path || cmdline` meant the command line was reported ONLY when the
+  // executable path was absent — and process_events almost always carries the
+  // path, so in practice cmdline was never seen. The arguments are where the
+  // behaviour lives: `path=/usr/bin/nc` is a utility present on most hosts,
+  // while `nc -e /bin/bash 185.220.101.7 4444` is a reverse shell. Three shipped
+  // detections key on the arguments and could not fire on any osquery
+  // process_event at all — "Reverse Shell Detection", "Reverse Shell Detected on
+  // Linux", "Reverse Shell via Netcat".
+  //
+  // Both are emitted now, and cmd= is omitted when it adds nothing over path=,
+  // so a bare execution does not gain a duplicate field. Appended after the
+  // existing tokens so anything already matching this message keeps matching.
   const path = cols.path || cols.cmdline;
+  const rawCmd = typeof cols.cmdline === "string" ? cols.cmdline : "";
+  // Capped: a command line is attacker-controlled and unbounded, and this string
+  // is fed to ~1750 rule regexes on the hot path.
+  const cmd = rawCmd && rawCmd !== path ? ` cmd=${rawCmd.slice(0, 300)}` : "";
   return {
     timestamp: obj.unixTime ? new Date(parseInt(obj.unixTime) * 1000) : new Date(),
     source: "osquery",
     level: obj.action === "removed" ? "info" : "warn",
     category: "endpoint",
-    message: `[${obj.name}] ${obj.action} on ${obj.hostIdentifier} user=${user || ""} pid=${pid || ""} ${path ? `path=${path}` : ""}`,
+    message: `[${obj.name}] ${obj.action} on ${obj.hostIdentifier} user=${user || ""} pid=${pid || ""} ${path ? `path=${path}` : ""}${cmd}`,
     user: safeUser(user),
     hostname: obj.hostIdentifier,
     // socket_events rows carry a more specific verb (connect/bind) in
@@ -97482,7 +97684,11 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   // CloudWatch / app logs share the prefix but never use the `word:` tail).
   if (
     /\b(consul|nomad|vault|boundary)\b/i.test(trimmed)
-    || /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+\[(?:ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\]\s+\w[\w-]*:\s/i.test(trimmed)
+    // The subsystem token is DOTTED in real hclog — "agent.server.raft:",
+    // "core.cluster-listener:" — and `\w[\w-]*:` allowed no dot, so every
+    // subsystem-qualified Consul/Vault/Nomad line failed this structural
+    // gate and fell through to the kv-generic fallback.
+    || /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+\[(?:ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\]\s+\w[\w.-]*:\s/i.test(trimmed)
   ) {
     const parsed = parseConsul(trimmed);
     if (parsed) return _memoHit(parseConsul, parsed);
@@ -98273,8 +98479,12 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     if (parsed) return _memoHit(parseMicrosoftDNS, parsed);
   }
 
-  // 233. Microsoft Windows DHCP Server log (CSV)
-  if ((NG.has(6580323)||NG.has(6386547)) && /*lit:dhcp,dhcpsrv,assign*/ /dhcp.*\d+,\d{2}\/\d{2}\/\d{4}|DhcpSrv|DHCP.*Assign|DHCP.*Deny/i.test(trimmed)) {
+  // 233. Microsoft Windows DHCP Server log (CSV). The server's own
+  // DhcpSrvLog-*.log rows are BARE CSV with no "dhcp" text on the line, so the
+  // literal prefilter can never see them — the structural alternative
+  // (numeric id, MM/DD/YY(YY), HH:MM:SS) is checked without it.
+  if (((NG.has(6580323)||NG.has(6386547)) && /*lit:dhcp,dhcpsrv,assign*/ /dhcp.*\d+,\d{2}\/\d{2}\/\d{4}|DhcpSrv|DHCP.*Assign|DHCP.*Deny/i.test(trimmed))
+      || /^\d{1,5},\d{2}\/\d{2}\/(?:\d{4}|\d{2}),\d{2}:\d{2}:\d{2},/.test(trimmed)) {
     const parsed = parseMicrosoftDHCP(trimmed);
     if (parsed) return _memoHit(parseMicrosoftDHCP, parsed);
   }
@@ -105242,6 +105452,78 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
       else if (cleaned !== v) (result as any)[k] = cleaned;
     }
   }
+  // ── Fallback key=value harvest ────────────────────────────────────────────
+  // Measured by tools/parser-verification-ledger.mjs: 482 parsers returned a
+  // tidy `message` and NO field a correlation rule can key on, while the line
+  // they were handed said `user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8` in
+  // plain sight. That is not 482 parser bugs. It is one missing fallback.
+  //
+  // Why it matters more than it looks: `user` and `sourceIp` are the GROUPING
+  // entities. A threshold rule counting "N failures for one account" against a
+  // source whose parser never sets `user` can never fill its window — the rule
+  // is enabled and cannot fire, the same silent-failure shape as an unresolvable
+  // uniqueField. Every field-keyed rule is blind to those 482 sources.
+  //
+  // Deliberately conservative:
+  //   · fills ONLY fields the parser left empty — a vendor parser that extracted
+  //     its own value always wins, so no existing extraction can regress
+  //   · runs only on key=value text, never on JSON (`{`-leading lines have their
+  //     own parsers, and harvesting inside a JSON body would pick up nested keys
+  //     that mean something different)
+  //   · reuses safeIp/safeUser/safePort, so a malformed value is dropped rather
+  //     than written through as a bogus grouping key
+  if (!/^\s*[[{]/.test(line)) {
+    const kv = (keys: string[]): string | undefined => {
+      for (const k of keys) {
+        const m = new RegExp(`(?:^|[\\s,;(\\[])${k}\\s*[=:]\\s*"?([^\\s",;)\\]]+)`, "i").exec(line);
+        if (m?.[1]) return m[1];
+      }
+      return undefined;
+    };
+    if (!result.user) {
+      const u = safeUser(kv(["user", "username", "user_name", "usr", "suser", "account", "accountname", "principal", "upn"]));
+      if (u) result.user = u;
+    }
+    // Space-separated principal, e.g. CUPS' `Sent 3 pages … for user alice`.
+    // Kept separate from the `key=value` harvest above and much tighter, because
+    // "user" followed by a space is also ordinary English: "no user found",
+    // "the user was notified". A stopword guard rejects those rather than
+    // writing `found` in as a grouping key — a wrong `user` is worse than an
+    // absent one, since it splits a threshold window instead of leaving it empty.
+    if (!result.user) {
+      const m = /(?:^|[\s,;(\[])(?:for\s+)?user(?:name)?\s+([A-Za-z0-9._\\@-]{2,64})(?=[,;)\]\s]|$)/i.exec(line);
+      const cand = m?.[1];
+      if (cand && !/^(found|none|unknown|name|id|list|account|access|agent|data|input|error|is|was|not|no|the|a|an)$/i.test(cand)) {
+        const u = safeUser(cand);
+        if (u) result.user = u;
+      }
+    }
+    if (!result.sourceIp) {
+      const ip = safeIp(kv(["src_ip", "srcip", "src", "source_ip", "sourceip", "client_ip", "clientip", "remote_addr", "remoteip"]));
+      if (ip) result.sourceIp = ip;
+    }
+    if (!result.destinationIp) {
+      const ip = safeIp(kv(["dst_ip", "dstip", "dst", "dest_ip", "destination_ip", "destip", "target_ip", "server_ip"]));
+      if (ip) result.destinationIp = ip;
+    }
+    if (result.port == null) {
+      const pt = safePort(kv(["dst_port", "dstport", "dport", "dpt", "destination_port", "destport", "server_port"]));
+      if (pt != null) result.port = pt;
+    }
+    if (!result.protocol) {
+      const pr = safeProto(kv(["proto", "protocol", "ip_proto", "transport"]));
+      if (pr) result.protocol = pr;
+    }
+    if (!result.hostname) {
+      const h = kv(["hostname", "host_name", "dvchost", "dvc", "computername", "device_name", "devname"]);
+      if (h && h.length <= 253) result.hostname = h;
+    }
+    if (!result.action) {
+      const a = kv(["action", "act", "disposition", "verdict", "outcome"]);
+      if (a) result.action = normalizeAction(a);
+    }
+  }
+
   // Backfill the event timestamp from the raw line when a vendor parser
   // stamped with new Date() (369 parsers do this today). Only override if
   // the parser-supplied timestamp is within 1s of now (i.e. the parser

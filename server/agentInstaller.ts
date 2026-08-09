@@ -619,9 +619,47 @@ RestartSec=10
 [Install]
 WantedBy=multi-user.target
 EOF
-systemctl daemon-reload || true
-systemctl enable exsiem-agent || true
-systemctl restart exsiem-agent || true
+# ── Activation ───────────────────────────────────────────────────────────────
+# Every step used to end in "|| true" and the script ended in "exit 0", so dpkg
+# reported a clean install even when daemon-reload, enable and restart had ALL
+# failed. An operator then had a package apt calls installed, a fleet console
+# with no agent, and nothing anywhere saying so — the worst shape for a security
+# agent, because the gap looks like coverage.
+#
+# The distinction that matters is "systemd is not the init system here"
+# (containers, chroots, WSL — legitimate, and the package should still install)
+# versus "systemd is present and refused" (a real failure). Only the first is
+# tolerated, and it is stated rather than hidden.
+# /run/systemd/system is systemd's own sd_booted() test and the one Debian
+# maintainer scripts use. "systemctl is-system-running" is NOT a substitute: it
+# exits non-zero when the system is merely DEGRADED — a normal state on a host
+# with one unrelated failed unit — which would misread a live systemd as absent
+# and skip activation in silence, reintroducing this defect through the check
+# meant to fix it.
+if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
+  echo "ExSIEM agent: files installed. systemd is not managing this system, so the agent was NOT started."
+  echo "ExSIEM agent: start it with your init system, or run: /usr/bin/node /opt/exsiem-agent/exsiem-agent.js"
+  exit 0
+fi
+
+activation_failed=0
+systemctl daemon-reload   || { echo "ExSIEM agent: systemctl daemon-reload FAILED" >&2; activation_failed=1; }
+systemctl enable exsiem-agent  || { echo "ExSIEM agent: systemctl enable FAILED — the agent will NOT start at boot" >&2; activation_failed=1; }
+systemctl restart exsiem-agent || { echo "ExSIEM agent: systemctl restart FAILED — the agent is NOT running" >&2; activation_failed=1; }
+
+# Asking systemd what it actually did, rather than trusting that the commands
+# returned 0: "enable" and "restart" can each succeed and still leave a unit that
+# is not enabled or has already died.
+systemctl is-enabled exsiem-agent >/dev/null 2>&1 || { echo "ExSIEM agent: unit is not enabled — it will NOT start at boot" >&2; activation_failed=1; }
+systemctl is-active  exsiem-agent >/dev/null 2>&1 || { echo "ExSIEM agent: unit is not active — no telemetry is being sent" >&2; activation_failed=1; }
+
+if [ "$activation_failed" -ne 0 ]; then
+  echo "ExSIEM agent: INSTALL INCOMPLETE — the package is unpacked but the agent is not running." >&2
+  echo "ExSIEM agent: diagnose with: systemctl status exsiem-agent; journalctl -u exsiem-agent -n 50" >&2
+  exit 1
+fi
+
+echo "ExSIEM agent installed and started. Check: systemctl status exsiem-agent"
 exit 0
 `;
 

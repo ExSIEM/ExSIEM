@@ -2,77 +2,132 @@
   {
     "label": "mcas-alert-json (was stolen by prisma/opsgenie/lacework/siemplify gates)",
     "line": "{\"alertId\":\"6081f2b3\",\"severity\":\"High\",\"policyId\":\"p-impossible-travel\",\"title\":\"Impossible travel\",\"user\":{\"userName\":\"alice@corp.com\"},\"IP\":{\"address\":\"198.51.100.7\"},\"status\":\"open\",\"timestamp\":\"2026-07-21T09:00:00Z\"}",
-    "wantFields": { "parserUsed": "mcas-alert", "user": "alice@corp.com", "sourceIp": "198.51.100.7" }
+    "wantFields": {
+      "parserUsed": "mcas-alert",
+      "user": "alice@corp.com",
+      "sourceIp": "198.51.100.7"
+    }
   },
   {
     "label": "mcas-with-actor-email (was stolen by google-workspace actor.email gate)",
     "line": "{\"alertId\":\"6082a9c1\",\"policyId\":\"p-mass-download\",\"user\":{\"userName\":\"bob@corp.com\"},\"actor\":{\"email\":\"bob@corp.com\"},\"status\":\"open\",\"severity\":\"Medium\"}",
-    "wantFields": { "parserUsed": "mcas-alert", "user": "bob@corp.com" }
+    "wantFields": {
+      "parserUsed": "mcas-alert",
+      "user": "bob@corp.com"
+    }
   },
   {
     "label": "google-workspace-legit (id wrapper + events[] still routes)",
     "line": "{\"id\":{\"applicationName\":\"login\",\"time\":\"2026-07-21T08:00:00Z\",\"uniqueQualifier\":\"q-771\"},\"actor\":{\"email\":\"carol@corp.com\"},\"ipAddress\":\"203.0.113.3\",\"events\":[{\"name\":\"login_failure\",\"type\":\"login\"}]}",
-    "wantFields": { "parserUsed": "google-workspace", "user": "carol@corp.com", "sourceIp": "203.0.113.3", "action": "login_failure" }
+    "wantFields": {
+      "parserUsed": "google-workspace",
+      "user": "carol@corp.com",
+      "sourceIp": "203.0.113.3",
+      "action": "login_failure"
+    }
   },
   {
     "label": "prisma-cloud-legit (tightened gate: policyId + cloudType)",
     "line": "{\"policyId\":\"pc-46\",\"cloudType\":\"aws\",\"alertRuleName\":\"S3 bucket public\",\"severity\":\"high\",\"message\":\"S3 bucket exposed to public read\"}",
-    "wantFields": { "parserUsed": "parsePrismaExtJson" }
+    "wantFields": {
+      "parserUsed": "parsePrismaExtJson"
+    }
   },
   {
     "label": "asa-302013-built (dedicated parser wins: dst/port now DIRECTIONALLY correct)",
     "line": "%ASA-6-302013: Built inbound TCP connection 11077 for outside:203.0.113.5/49722 (203.0.113.5/49722) to inside:10.1.1.5/443 (10.1.1.5/443)",
-    "wantFields": { "parserUsed": "parseCiscoASASyslog", "sourceIp": "203.0.113.5", "destinationIp": "10.1.1.5", "port": "443" }
+    "wantFields": {
+      "parserUsed": "parseCiscoASASyslog",
+      "sourceIp": "203.0.113.5",
+      "destinationIp": "10.1.1.5",
+      "port": "443"
+    }
   },
   {
     "label": "asa-113005-aaa (generic cisco KEEPS auth lines: user extraction preserved)",
     "line": "%ASA-6-113005: AAA user authentication Rejected : reason = AAA failure : server = 10.1.1.10 : user = bwhite : user IP = 10.4.4.4",
-    "wantFields": { "parserUsed": "cisco", "user": "bwhite", "sourceIp": "10.4.4.4" }
+    "wantFields": {
+      "parserUsed": "cisco",
+      "user": "bwhite",
+      "sourceIp": "10.4.4.4"
+    }
   },
   {
-    "label": "ftd-430003 (port is now DstPort 445, not the ephemeral SrcPort)",
+    "label": "ftd-430003 (dedicated FTD parser: port is DstPort 445, not the ephemeral SrcPort)",
     "line": "%FTD-1-430003: AccessControlRuleAction: Block, SrcIP: 203.0.113.66, DstIP: 10.0.0.8, SrcPort: 51820, DstPort: 445, Protocol: tcp, ACPolicy: prod-policy",
-    "wantFields": { "parserUsed": "cisco", "sourceIp": "203.0.113.66", "destinationIp": "10.0.0.8", "port": "445", "action": "block" }
+    "wantFields": {
+      "parserUsed": "cisco-ftd",
+      "sourceIp": "203.0.113.66",
+      "destinationIp": "10.0.0.8",
+      "port": "445",
+      "action": "block"
+    }
   },
   {
     "label": "forcepoint-legit (vendor token still routes after gate tightening)",
     "line": "Forcepoint NGFW node1 action=DROP protocol=TCP src_ip=203.0.113.4 src_port=55555 dst_ip=10.0.0.9 dst_port=3389 policy=Block-RDP",
-    "wantFields": { "parserUsed": "forcepoint", "sourceIp": "203.0.113.4", "destinationIp": "10.0.0.9", "port": "3389" }
+    "wantFields": {
+      "parserUsed": "forcepoint",
+      "sourceIp": "203.0.113.4",
+      "destinationIp": "10.0.0.9",
+      "port": "3389"
+    }
   },
   {
-    "label": "semperis-adfr (newly wired — was dead code)",
+    "label": "semperis-adfr (newly wired \u2014 was dead code)",
     "line": "SemperisADFR: severity=high msg=\"AD partition restore initiated by admin\" src=10.5.5.5",
-    "wantFields": { "parserUsed": "parseSemperisADFRSyslog", "sourceIp": "10.5.5.5" }
+    "wantFields": {
+      "parserUsed": "parseSemperisADFRSyslog",
+      "sourceIp": "10.5.5.5"
+    }
   },
   {
-    "label": "tenable-ad (newly wired — was dead code)",
+    "label": "tenable-ad (newly wired \u2014 was dead code)",
     "line": "TenableAD: indicator=\"DCShadow\" severity=critical src=10.9.9.9 msg=\"DCShadow attack detected\"",
-    "wantFields": { "parserUsed": "parseTenableADSyslog", "sourceIp": "10.9.9.9" }
+    "wantFields": {
+      "parserUsed": "parseTenableADSyslog",
+      "sourceIp": "10.9.9.9"
+    }
   },
   {
-    "label": "haproxy (newly wired — was dead code)",
+    "label": "haproxy (newly wired \u2014 was dead code)",
     "line": "10.0.0.1:51234 [21/Jul/2026:10:00:00.123] fe_https be_app/web1 0/0/1/12/13 200 1234 - - ---- 10/10/0/0/0 0/0 \"GET /api/health HTTP/1.1\"",
-    "wantFields": { "parserUsed": "haproxy", "sourceIp": "10.0.0.1" }
+    "wantFields": {
+      "parserUsed": "haproxy",
+      "sourceIp": "10.0.0.1"
+    }
   },
   {
     "label": "opsgenie-webhook-legit (tightened gate: alert wrapper still routes)",
     "line": "{\"action\":\"Create\",\"alert\":{\"alertId\":\"a-8812\",\"alias\":\"disk-full-web1\",\"message\":\"Disk full on web1\",\"priority\":\"P2\",\"source\":\"nagios\",\"status\":\"open\"}}",
-    "wantFields": { "parserUsed": "opsgenie-json" }
+    "wantFields": {
+      "parserUsed": "opsgenie-json"
+    }
   },
   {
     "label": "lacework-legit (tightened gate: entityMap/alertType still routes)",
     "line": "{\"alertId\":\"8911\",\"policyId\":\"lacework-global-46\",\"severity\":\"High\",\"alertType\":\"CloudActivityLogIngestion\",\"entityMap\":{},\"status\":\"Open\",\"startTime\":\"2026-07-21T05:00:00Z\"}",
-    "wantFields": { "parserUsed": "parseLaceworkJson" }
+    "wantFields": {
+      "parserUsed": "parseLaceworkJson"
+    }
   },
   {
     "label": "semperis-adfr-syslog (was stolen by syslog3164-bsd generic catch before late-chain reorder)",
     "line": "Jul 21 14:01:02 semperis01 SemperisADFR: severity=HIGH event=ForestRecovery user=admin src=10.4.4.4",
     "wantSourceIp": "10.4.4.4",
-    "wantFields": { "parserUsed": "parseSemperisADFRSyslog", "category": "security", "hostname": "semperis01" }
+    "wantFields": {
+      "parserUsed": "parseSemperisADFRSyslog",
+      "category": "security",
+      "hostname": "semperis01"
+    }
   },
   {
     "label": "harfanglab-edr-syslog (was stolen by syslog3164-bsd generic catch before late-chain reorder)",
     "line": "Jul 21 14:06:00 hlab01 harfanglab-agent: hostname=WS01 alert_id=HFL-2024-00812 type=MaliciousProcess process=powershell.exe severity=high",
-    "wantFields": { "parserUsed": "parseHarfangLabSyslog", "category": "edr", "hostname": "WS01" }
+    "wantFields": {
+      "parserUsed": "parseHarfangLabSyslog",
+      "category": "edr",
+      "hostname": "WS01"
+    }
   }
 ]

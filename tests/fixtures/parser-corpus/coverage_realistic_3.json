@@ -111,5 +111,28 @@
       "category": "*"
     },
     "line": "{\"date\": \"2024-05-02\", \"time\": \"14:22:11\", \"tz\": \"+0000\", \"eventtime\": 1714659731443210123, \"logid\": \"0419016384\", \"type\": \"utm\", \"subtype\": \"ips\", \"level\": \"alert\", \"devname\": \"FG100F-EDGE\", \"srcip\": \"203.0.113.77\", \"dstip\": \"10.4.0.21\", \"dstport\": 443, \"action\": \"dropped\", \"attack\": \"SQL.Injection\", \"policyid\": 12, \"severity\": \"critical\"}"
+  },
+  {
+    "label": "parseSentinelOneDeepVizJson",
+    "wantSourceIp": "10.22.8.41",
+    "wantFields": {
+      "category": "*"
+    },
+    "line": "{\"eventType\": \"IP Connect\", \"agentId\": \"1885234567890123456\", \"srcIp\": \"10.22.8.41\", \"dstIp\": \"203.0.113.90\", \"srcPort\": 51234, \"dstPort\": 443, \"processName\": \"powershell.exe\", \"trueUser\": \"CORP\\\\\\\\jrivera\", \"endpointName\": \"FIN-WS-014\", \"fileSha256\": \"908b64b1971a979cf1e2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8\", \"timestamp\": \"2024-05-02T14:22:11.000Z\"}"
+  },
+  {
+    "label": "cisco-meraki-json",
+    "wantSourceIp": "203.0.113.77",
+    "wantFields": {
+      "category": "*"
+    },
+    "line": "{\"version\": \"0.1\", \"sentAt\": \"2026-08-08T09:14:02.000000Z\", \"organizationName\": \"Acme Corp\", \"networkId\": \"N_24329156\", \"networkName\": \"HQ\", \"alertId\": \"0000000000000000\", \"alertType\": \"IDS alert\", \"alertTypeId\": \"ids_alert\", \"occurredAt\": \"2026-08-08T09:14:01.000000Z\", \"alertData\": {\"signature\": \"1:2019401:3\", \"priority\": \"1\", \"classification\": \"A Network Trojan was Detected\", \"srcIp\": \"203.0.113.77:44122\", \"destIp\": \"10.4.0.21:445\", \"protocol\": \"tcp\"}}"
+  },
+  {
+    "label": "armis-json",
+    "wantFields": {
+      "category": "*"
+    },
+    "line": "{\"alertId\": 3984, \"title\": \"Malicious Domain Communication\", \"description\": \"Device communicated with a known malicious domain\", \"severity\": \"Medium\", \"status\": \"Unhandled\", \"type\": \"Policy Violation\", \"time\": \"2026-08-08T09:14:02.000000+00:00\", \"deviceIds\": [165722, 532], \"activityUUIDs\": [\"e0e1c1f0-3b7e-4d19-9c0a-2e5f6a7b8c9d\"], \"connectionIds\": [88213]}"
   }
 ]

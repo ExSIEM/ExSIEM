@@ -56,7 +56,9 @@ check("gte",        [{ field: "threatScore", operator: "gte", value: "80" }], tr
 check("lt",         [{ field: "threatScore", operator: "lt", value: "90" }], true);
 check("lte",        [{ field: "threatScore", operator: "lte", value: "80" }], true);
 check("exists",     [{ field: "user", operator: "exists", value: "" }], true);
-check("notExists",  [{ field: "hostname", operator: "notExists", value: "" }], true);
+// `notExists` must name a field the matcher is actually handed. `destinationIp` is
+// one (SUPPRESSION_ALERT_FIELDS) and is absent from this alert, so it matches.
+check("notExists",  [{ field: "destinationIp", operator: "notExists", value: "" }], true);
 // AND semantics across conditions
 check("two-conditions-all-match",
   [{ field: "sourceIp", operator: "equals", value: "10.0.0.5" }, { field: "level", operator: "equals", value: "error" }], true);
@@ -67,6 +69,23 @@ check("notEquals-miss",[{ field: "sourceIp", operator: "notEquals", value: "10.0
 check("gt-miss",       [{ field: "threatScore", operator: "gt", value: "90" }], false);
 check("exists-miss",   [{ field: "hostname", operator: "exists", value: "" }], false);
 check("notExists-miss",[{ field: "user", operator: "notExists", value: "" }], false);
+
+// ── SAFETY: notExists on a field OUTSIDE the alert shape must not blanket-suppress ──
+// This assertion used to read `hostname notExists → true`, which looks like the plain
+// meaning of the operator but is a blanket suppression in production: the matcher is
+// only ever handed SUPPRESSION_ALERT_FIELDS, so a field outside that set is absent
+// from EVERY alert and a single such condition silences the tenant's whole alert
+// stream. `hostname` is not offered by the suppression rule builder; `severity` and
+// `title` are real alert attributes that simply are not in the shape, and the field
+// control is free text — so this is a plausible thing to type, not only a typo.
+// notExists is the ONLY operator that returns true for an absent field; every other
+// one already fails toward alerting.
+for (const f of ["hostname", "severity", "title", "ruleName", "zzz_typo"]) {
+  check(`notExists-outside-shape:${f}`, [{ field: f, operator: "notExists", value: "" }], false);
+}
+// …while every field the matcher IS handed keeps working, in both directions.
+check("notExists-in-shape-absent", [{ field: "protocol", operator: "notExists", value: "" }], true);
+check("notExists-in-shape-present",[{ field: "category", operator: "notExists", value: "" }], false);
 check("endsWith-miss", [{ field: "message", operator: "endsWith", value: "banana" }], false);
 check("two-conditions-one-miss",
   [{ field: "sourceIp", operator: "equals", value: "10.0.0.5" }, { field: "level", operator: "equals", value: "info" }], false);

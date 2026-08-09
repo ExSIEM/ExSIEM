@@ -2219,7 +2219,7 @@ const covered = new Set<string>();
 
   // The measured floor. Raising it requires adding corpus lines; lowering it
   // requires deleting this line in review — never silent.
-  const FLOOR = 2506;
+  const FLOOR = 2526;
   ok(exercised.length >= FLOOR,
     `coverage may only grow: ${exercised.length} exercised ≥ floor ${FLOOR} (raise the floor when you add corpus lines)`);
   if (exercised.length >= FLOOR) console.log(`  ✓ ratchet holds (floor ${FLOOR})`);
@@ -2858,7 +2858,7 @@ const covered = new Set<string>();
   console.log(`  exercised ONLY by a guard-derived line      : ${onlyPlaceholder.length}`);
 
   // Realistic coverage may only grow.
-  const REAL_FLOOR = 1183;
+  const REAL_FLOOR = 1205;
   ok(realistic.size >= REAL_FLOOR,
     `3o: realistic coverage may only grow: ${realistic.size} >= floor ${REAL_FLOOR} (raise the floor when you add realistic records)`);
   if (realistic.size > REAL_FLOOR + 10) {
@@ -2924,6 +2924,53 @@ const covered = new Set<string>();
     ok(!err, `3p: ruleActions as ${what} does not throw (${err})`);
     ok(out == null || out.action === undefined || typeof out.action === "string",
       `3p: …and never leaves a non-string in \`action\` (${what} -> ${typeof out?.action})`);
+  }
+}
+
+
+// ── 3q. GELF `level` is SYSLOG severity — lower is MORE severe ─────────────
+// normalizeLevel reads bare numbers as CEF/ArcSight severity, where 10 is the
+// worst. GELF/syslog runs the other way (0 Emergency … 7 Debug), so feeding a
+// GELF level through it INVERTED every record: the most urgent were filed at
+// the lowest severity and the least urgent at the highest.
+{
+  const base = { version: "1.1", host: "payments-api-7d9f",
+    short_message: "Connection refused connecting to payments-db",
+    timestamp: 1714659731.482, _facility: "payments-api" };
+  const want: Record<number, string> = {
+    0: "error", 1: "error", 2: "error", 3: "error",   // emerg alert crit err
+    4: "warn",                                        // warning
+    5: "info", 6: "info",                             // notice informational
+    7: "debug",
+  };
+  for (const [lvl, expected] of Object.entries(want)) {
+    const r: any = parseLogLine(JSON.stringify({ ...base, level: Number(lvl) }));
+    ok(r?.level === expected,
+      `3q: GELF level ${lvl} maps to ${expected}, not ${r?.level} (parser=${r?.parserUsed})`);
+  }
+  // An Emergency must never come out below a Debug — the specific inversion.
+  const emerg: any = parseLogLine(JSON.stringify({ ...base, level: 0 }));
+  const dbg: any = parseLogLine(JSON.stringify({ ...base, level: 7 }));
+  const rank: Record<string, number> = { debug: 0, info: 1, warn: 2, error: 3 };
+  ok(rank[String(emerg?.level)] > rank[String(dbg?.level)],
+    `3q: a GELF Emergency outranks a GELF Debug (emerg=${emerg?.level} debug=${dbg?.level})`);
+}
+
+// ── 3r. A parser that claims a record must not drop everything in it ───────
+{
+  // SentinelOne Deep Visibility emits camelCase. Only snake_case was read, so a
+  // record with every field present under the vendor's OWN names parsed with
+  // sourceIp, destinationIp, user and hostname all empty — the connection had no
+  // endpoints and the event no actor.
+  const r: any = parseLogLine(JSON.stringify({ eventType: "IP Connect",
+    agentId: "1885234567890123456", srcIp: "10.22.8.41", dstIp: "203.0.113.90",
+    srcPort: 51234, dstPort: 443, processName: "powershell.exe",
+    trueUser: "CORP\\jrivera", endpointName: "FIN-WS-014",
+    fileSha256: "908b64b1971a979cf1e2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8",
+    timestamp: "2024-05-02T14:22:11.000Z" }));
+  ok(r?.parserUsed === "parseSentinelOneDeepVizJson", `3r: the S1 record routes to its parser (${r?.parserUsed})`);
+  for (const f of ["sourceIp", "destinationIp", "user", "hostname"]) {
+    ok(!!String(r?.[f] ?? "").trim(), `3r: …and ${f} is populated from SentinelOne's own camelCase name (got ${r?.[f]})`);
   }
 }
 

@@ -1,0 +1,120 @@
+[
+  {
+    "label": "kubernetes-structured",
+    "line": "{\"ts\":\"2026-08-08T14:22:31.847Z\",\"level\":\"error\",\"msg\":\"Readiness probe failed: HTTP probe failed with statuscode: 503\",\"pod\":\"payments-api-6f9d8c7b44-hx2lq\",\"namespace\":\"payments\",\"container\":\"payments-api\",\"node\":\"gke-prod-pool-2-9f3c1b2d-x4jw\"}",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "klog",
+    "line": "E0808 14:22:31.337261    1847 reflector.go:147] k8s.io/client-go/informers/factory.go:150: Failed to watch *v1.Secret: secrets is forbidden: User \"system:serviceaccount:payments:default\" cannot watch resource \"secrets\" in API group \"\" at the cluster scope",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "cisco-nxos-ethport",
+    "line": "%ETHPORT-5-IF_DOWN_LINK_FAILURE: Interface Ethernet1/12 is down (Link failure)",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "cisco-nxos-vshd",
+    "line": "%VSHD-5-VSHD_SYSLOG_CONFIG_I: Configured from vty by admin on 10.44.2.9@pts/0",
+    "wantSourceIp": "10.44.2.9",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "nagios-service",
+    "line": "[1786198951] SERVICE ALERT: db-ora-03;Oracle TNS Listener;CRITICAL;HARD;3;TCP CONNECT CRITICAL - 10.20.8.44 port 1521: Connection refused",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "kafka-confluent",
+    "line": "[2026-08-08 14:22:31,847] ERROR [ReplicaManager broker=2] Error processing append operation on partition payments-events-4 (kafka.server.ReplicaManager)",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "macos-asl",
+    "line": "2026-08-08 14:22:31.337 +0000 com.apple.securityd: SecTrustEvaluate failed for user amcguire: certificate has expired (errSecCertificateExpired -67818)",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "consul-hclog",
+    "line": "2026-08-08T14:22:31.847Z [WARN]  agent.server.raft: heartbeat timeout reached, starting election: leader=10.44.6.12:8300 term=847",
+    "wantSourceIp": "10.44.6.12",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "gitleaks",
+    "line": "gitleaks: rule=aws-access-key-id file=deploy/terraform/prod.tfvars commit=9f3c1b2d secret=REDACTED author=jmalik repo=acme/payments-infra",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "grafana-loki",
+    "line": "{job=\"payments-api\", instance=\"pay-worker-14:3100\", namespace=\"payments\"} 2026-08-08T14:22:31.847Z level=error msg=\"upstream connect error: connection refused\" upstream=10.244.3.17:8080",
+    "wantFields": {
+      "parserUsed": "grafana-loki",
+      "category": "*"
+    }
+  },
+  {
+    "label": "microsoft-dhcp",
+    "line": "10,08/08/26,14:22:31,Assign,10.44.2.117,FIN-WS-2214.corp.example,38F9D34BA211,,847291056,0,,,,",
+    "wantFields": {
+      "parserUsed": "microsoft-dhcp",
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "mongodb-atlas",
+    "line": "{\"atype\":\"authenticate\",\"ts\":{\"$date\":\"2026-08-08T14:22:31.847Z\"},\"local\":{\"ip\":\"192.168.248.2\",\"port\":27017},\"remote\":{\"ip\":\"198.51.100.24\",\"port\":51844},\"users\":[{\"user\":\"svc_payments\",\"db\":\"admin\"}],\"roles\":[],\"param\":{\"user\":\"svc_payments\",\"db\":\"admin\",\"mechanism\":\"SCRAM-SHA-256\"},\"result\":18}",
+    "wantSourceIp": "198.51.100.24",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "gcp-scc-finding",
+    "line": "{\"name\":\"organizations/482915/sources/5721444/findings/9f3c1b2d8e7a\",\"category\":\"PERSISTENCE_IAM_ANOMALOUS_GRANT\",\"severity\":\"HIGH\",\"resourceName\":\"//cloudresourcemanager.googleapis.com/projects/acme-prod-payments\",\"state\":\"ACTIVE\",\"createTime\":\"2026-08-08T14:22:31.847Z\",\"eventTime\":\"2026-08-08T14:20:12Z\",\"sourceProperties\":{\"principalEmail\":\"deploy-svc@acme-prod-payments.iam.gserviceaccount.com\"}}",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "ms-teams",
+    "line": "{\"CreationTime\":\"2026-08-08T14:22:31\",\"Id\":\"5f1c8a92-3b44-4c0e-9a2d-5f81c6b0d213\",\"Operation\":\"MemberAdded\",\"OrganizationId\":\"d5b2a84d-4e2a-4f2d-8a90-1c3b11ee9df2\",\"RecordType\":25,\"UserKey\":\"amcguire@acme.example\",\"UserType\":0,\"Workload\":\"MicrosoftTeams\",\"ClientIP\":\"198.51.100.24\",\"UserId\":\"amcguire@acme.example\",\"TeamName\":\"Payments Engineering\",\"Members\":[{\"UPN\":\"contractor-x@vendor.example\",\"Role\":3}]}",
+    "wantSourceIp": "198.51.100.24",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "github-advanced-security",
+    "line": "{\"action\":\"created\",\"alert\":{\"number\":42,\"created_at\":\"2026-08-08T14:22:31Z\",\"url\":\"https://api.github.com/repos/acme/payments-api/code-scanning/alerts/42\",\"html_url\":\"https://github.com/acme/payments-api/security/code-scanning/42\",\"state\":\"open\",\"rule\":{\"id\":\"js/sql-injection\",\"severity\":\"error\",\"security_severity_level\":\"high\",\"description\":\"Database query built from user-controlled sources\"},\"tool\":{\"name\":\"CodeQL\",\"version\":\"2.17.4\"}},\"repository\":{\"name\":\"payments-api\",\"full_name\":\"acme/payments-api\"}}",
+    "wantFields": {
+      "parserUsed": "github-advanced-security-json",
+      "category": "*"
+    }
+  }
+]

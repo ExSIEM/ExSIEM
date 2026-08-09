@@ -40,7 +40,8 @@ async function main(): Promise<void> {
     return;
   }
   if (!process.env.SESSION_SECRET) {
-    process.env.SESSION_SECRET = require("crypto").randomBytes(48).toString("hex");
+    const { randomBytes } = await import("crypto");
+    process.env.SESSION_SECRET = randomBytes(48).toString("hex");
   }
 
   // Point ClickHouse at a closed port BEFORE the modules load: the client reads

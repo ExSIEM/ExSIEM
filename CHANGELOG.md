@@ -3,6 +3,299 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.881.0] - 2026-08-09
+
+The gate-rule write API wrote two phantom columns — `PUT` could never change a rule's `source`/`category`, and the ReDoS write-guard validated the wrong fields. Found by API round-trip testing against a live server.
+
+### Fixed — `PUT /api/gate-rules/:id` silently dropped every `source`/`category` change
+
+The handler destructured `sourceFilter`/`categoryFilter` from the body and wrote them straight into `.set()` — but the columns are `source` and `category` (`shared/schema.ts`). Drizzle ignores keys that aren't columns, so those two body fields hit nothing:
+
+- A rule's source or category restriction **could not be changed through `PUT` at all** — you'd send `{"source": "web02"}`, get `200` with the rule unchanged, and never know the edit was dropped. A gate rule ("drop this noise, but only from this source") was effectively frozen on those fields after creation.
+- `PUT` also did **no validation** — no zod, no enum check on `type`, no ReDoS guard — where `POST` did.
+
+`PUT` now validates with `insertGateRuleSchema.partial()` (writing only real columns), applies the same ReDoS guard as `POST`, updates only the fields supplied, and refuses to let a caller reassign `tenantId`/`createdBy`.
+
+### Fixed — the gate-rule ReDoS write-guard checked field names that don't exist
+
+`POST /api/gate-rules` validated `["pattern", "sourceFilter", "categoryFilter"]`, but the columns are `pattern`/`source`/`category`, and **all three are compiled to regexes on the ingest hot path** (`server/logGate.ts` `safeGateRegex` → `.test()` on every event). So an unsafe (catastrophic-backtracking) regex in `source` or `category` passed write-time validation. The runtime guard (`safeGateRegex`) then returned `undefined` for the bad pattern and **silently voided that filter** — turning a source-scoped drop rule into an unscoped one that discarded more traffic than intended. The guard now checks the real columns, so an unsafe `source`/`category` regex is rejected with `400` at write time on both `POST` and `PUT`.
+
+### Verified
+
+- Live round-trip against a running server (7/7): create persists `source`/`category`; `PUT` changes them and preserves omitted fields; ReDoS in `source` (POST) and `category` (PUT) each rejected `400`; a rejected `PUT` leaves the stored value intact.
+- Security-regression invariants added (gate **2627/0**): the ReDoS guard must name `pattern`/`source`/`category`, and no gate-rule handler may reference the phantom `sourceFilter`. Both fail by name when the fix is reverted.
+- API doc-verification harness 158/158; `tsc` clean; `docs/API.md` corrected (the `PUT` description had documented the dropped-field behavior as an intended "full replace").
+
+## [2.880.0] - 2026-08-09
+
+Parser sweep round two: ten more zero-coverage identities got realistic vendor records — kubernetes, klog, kafka, consul (hclog), nagios, macos-asl, gitleaks, grafana-loki, microsoft-dhcp, github-advanced-security-json — and three of them turned out to be unreachable for the only shapes their vendors emit.
+
+### Fixed
+
+- **Every subsystem-qualified HashiCorp hclog line fell to the kv-generic fallback** (dispatch gate for `parseConsul`).
+  The structural gate demanded an UNdotted subsystem token (`\w[\w-]*:`), but real hclog subsystems are dotted — `agent.server.raft:`, `core.cluster-listener:` — so a Consul raft election warning parsed as generic key=value with no source attribution. The token now admits dots.
+- **Grafana Loki's parser declined its own documented format** (`parseGrafanaLoki`).
+  A LogQL line STARTS with `{` — the label set (`{job="…"}`) is brace-delimited but is not JSON — and the blanket `_isJsonDoc` guard (added across 1,936 text parsers precisely to stop JSON theft) made this parser reject every label-set line. The guard is refined, not removed: a JSON document quotes its first key (`{"`), a label set never does (`{job=`), so only the quoted-first-key shape is declined. The entry's own timestamp (the token after the label set) is now honored too.
+- **Windows DHCP server logs could not reach their parser at all** (`parseMicrosoftDHCP` + its dispatch gate).
+  `DhcpSrvLog-*.log` rows are bare CSV — `10,08/08/26,14:22:31,Assign,10.44.2.117,host,MAC,…` — with no "DHCP" text anywhere on the line, and the gate demanded a DHCP marker; prefixing a marker in turn breaks the numeric-id check on column 0. No line can satisfy both, so every real row went to `raw`. The bare shape is now accepted structurally (numeric id, `MM/DD/YY(YY)` date column, `HH:MM:SS` time column) at both the parser and the literal-prefiltered dispatch gate, and the row's own date/time columns become the timestamp.
+
+### Added
+
+- **15 realistic vendor records** (`tests/fixtures/parser-corpus/coverage_realistic_5.json`): the ten identities above plus pins for already-covered neighbours (NX-OS `%ETHPORT`/`%VSHD` through the generic Cisco parser, MongoDB Atlas auth-failure audit, GCP SCC finding, Teams `MemberAdded` through the Office 365 parser).
+- Coverage ratchets raised: any-line 2513 → **2523**/3840, realistic 1195 → **1205**/3840; corpus 2948 lines.
+
+### Verified
+
+- parser-universe 212/0 — including both directions of the JSON-guard structural invariant on the refined Loki gate; parser-corpus routing/fields green; ReDoS gate green; parser-completeness, parser-affinity green; security gate green; `tsc` clean.
+
+
+## [2.879.0] - 2026-08-09
+
+Parser coverage sweep, next round: nine identities that had NO corpus line — crowdstrike, cisco-ftd, cisco-amp, fail2ban, falco, k8s-event, netflow, datadog, nessus — got realistic vendor records, and writing them surfaced five parser defects of the same classes previous rounds found. Each was reproduced against the live dispatch chain before any change.
+
+### Fixed
+
+- **fail2ban's parser could not match the daemon's own log** (`server/logParsers.ts` `parseFail2ban`).
+  fail2ban writes `fail2ban.actions        [812]: NOTICE  [sshd] Ban 203.0.113.99` — logger name padded, pid bracket space-separated. The gate only matched a bracket glued to the name (`fail2ban.actions[812]:`), a shape the daemon does not emit, so every real Ban line fell through to `raw`. The pattern now tolerates the padding, and the line's own `2026-08-08 14:22:31,481` stamp is honored instead of ingest time.
+- **FTD intrusion/malware events were claimed by the generic Cisco parser and filed under "network"** (`parseCiscoSyslog`, `parseCiscoFTD`).
+  The generic facility parser ran first, so an IPS detection (`%FTD-1-430002`) landed in category `network` where no intrusion dashboard or category-scoped rule looks, and the dedicated parser — which distinguishes `ids` from `malware` — was dead code. The generic parser now declines 430001–430006 (same pattern as its existing ASA-connection defer). Made reachable, the dedicated parser was then weaker than what it replaced: it read only `Key=Value` pairs while FMC's connection events emit `SrcIP: …, DstPort: 445` — so it now reads both styles, takes the destination port only (the ephemeral SrcPort is never the pivot), and honors `FirstPacketSecond`/`EventSecond` flow timestamps.
+- **A Cisco Secure Endpoint "Threat Detected" rendered as a OneLogin authentication event** (`parseCiscoAMP`, `parseOneLogin`).
+  AMP's v1 stream nests addresses as `computer.network_addresses[{ip,mac}]`; the gate demanded `ip_addresses[]` (an export-tool shape), so the vendor's own webhook fell through — to the OneLogin parser, whose gate fired on any numeric `event_type_id` (AMP's is 1090519054). Computer, file and detection all dropped; the malware verdict became `category=authentication`. AMP now accepts both address shapes, names the verdict from `detection` when `threat_name` is absent, and surfaces `file.identity.sha256` as an IOC. OneLogin now demands a field the Events API actually populates alongside the id (`actor_user_*`, `user_*`, `account_id`, `ipaddr`, `notes`, `app_name`).
+- **CrowdStrike audit events parsed to an empty template; Streaming-metadata timestamps landed in year ~58000** (`parseCrowdStrikeFalconJson`, `parseEDRJson`).
+  The Falcon parser deliberately claims `AuthActivityAuditEvent`/`UserActivityAuditEvent` but read none of their fields — a two-factor denial rendered as `host= user= file=""` with every field empty. It now reads `UserId`/`UserIp`/`OperationName`/`ServiceName`/`Success` and the audit events' `UTCTimestamp` (seconds or ms, by magnitude). The generic branch multiplied `metadata.eventCreationTime` — epoch **milliseconds** in the Streaming API — by 1000; scaled by magnitude now.
+- **A Nessus scan export lost its host to the Tenable.sc parser** (`parseTenableSCJson`).
+  Same company, third product split (the OT defer already existed): a Nessus export names the finding's host (`host.ip`/`host.hostname`) with a numeric 0–4 severity, and the SC parser claimed it first and dropped both — a vulnerability with no asset. It now defers that shape to `parseNessusScan`, which reads them.
+
+### Added
+
+- **19 realistic vendor records** (`tests/fixtures/parser-corpus/coverage_realistic_4.json`): the nine gap identities above plus quality pins for already-covered neighbours (azure-ad sign-in with errorCode 50126, Entra ID Protection risk detection, GCP audit setIamPolicy, Defender XDR alert with evidence, Cortex XDR WildFire block, CyberArk password retrieval, FMC intrusion, OneLogin-adjacent shapes). Each asserts extracted source IPs and populated fields, so the extraction is pinned, not just the routing.
+- Both coverage ratchets raised to their measured values: any-line 2501 → **2513**/3840, realistic 1186 → **1195**/3840; gap list 1349 → 1340; corpus 2914 → 2933 lines.
+
+### Verified
+
+- parser-universe 212/0; parser-corpus routing/fields all green (one fixture updated — it PINNED the old generic-parser routing for `%FTD-1-430003` and now pins the dedicated parser with the same DstPort discipline); parser-corpus ReDoS gate green on both changed regexes; parser-completeness, parser-affinity, parser-count-consistency, microsoft-parsers green; security gate green; `tsc` clean.
+
+
+## [2.878.0] - 2026-08-09
+
+One suppression condition could silence a tenant's entire alert stream, with no error anywhere.
+
+### Fixed
+
+- **`notExists` on a field outside the alert shape suppressed every alert** (`server/suppressionEngine.ts`).
+  `notExists` is the only suppression operator that returns **true** for a field that is not there — every other one fails toward alerting, which is the safety rule the rest of this file is built around (empty needles never match, unsafe regexes are disabled, zero-condition rules are skipped). But the matcher is only ever handed a fixed eleven-field projection of the trigger log, so a condition naming anything else is *unconditionally* true. `{field: "severity", operator: "notExists"}` is a single condition that matches every alert and suppresses all of them, silently.
+
+  This is not only a typo scenario. `severity` and `title` are real alert attributes that simply are not in the projection, and the rule builder's field control is a free-text combobox, so an operator can reasonably type one. Nothing rejected it: the create route validated names and empty values but never field names.
+
+  Proven against the real engine before fixing — `severity`, `title` and a plain typo all returned suppressed, while `exists`, `equals` and `notEquals` on the same unknown field all correctly failed toward alerting, confirming `notExists` was the single hole. It now fails closed for a field outside `SUPPRESSION_ALERT_FIELDS`, while the legitimate case is untouched: `user notExists` still matches an alert with no user, and does not match one with a user.
+
+- **The alert projection was hand-duplicated in production and in the test harness** (`server/realtimePipeline.ts`, `server/detectionCoverage.ts`).
+  Both call sites built the same eleven-key literal by hand, kept in step by a comment — and the harness had already drifted once, missing `port` and `protocol` and therefore reporting a fire that production would have silenced. Both now build from one exported `buildSuppressionAlert()`, so a test result cannot diverge from what production matches. The projection also assigns every key explicitly, which is what lets the matcher distinguish "field is empty" from "field is not part of this shape".
+
+- **`endsWith` was missing from the empty-value rejection** (`server/routes/productionSiem.ts`).
+  The create route rejects an empty value for `contains`, `startsWith` and `regex` so the operator gets a clear error rather than an inert rule. `endsWith` was the one string operator left out, so an empty-valued `endsWith` passed the door and stored a rule that can never fire. The route now also rejects unknown field names, naming the valid set in the error.
+
+### Changed
+
+- **An existing test asserted this defect as correct behaviour.** `tests/suppression-operators.test.ts` pinned `hostname notExists → true`, which reads like the plain meaning of the operator but is a blanket suppression in production: `hostname` is not offered by the suppression rule builder and is in no alert, so the rule silences everything. The assertion is corrected in place with that reasoning recorded, and re-pointed at `destinationIp` — a field the matcher *is* handed and that is genuinely absent from the test alert, so it still exercises the operator.
+
+### Added
+
+- Seven behavioural cases in `tests/suppression-operators.test.ts` covering `notExists` on five out-of-shape fields plus both in-shape directions. **Five fail on revert** of the engine guard.
+- Invariant **766** pins the field set, the fail-closed guard, the shared projection at both call sites, the API rejections — and derives the engine's `SUPPRESSION_ALERT_FIELDS` and the builder's `SUPPRESSION_FIELDS` **from source** and compares them, so a builder-only field (unreachable) or an engine-only field (undiscoverable) fails the build. Verified non-vacuous by injecting a UI-only field: the check fires.
+
+### Verified
+
+- Gate **2625/0**; `tsc` clean; 13,630 smoke assertions; the four other suppression suites green.
+- Noted, not fixed here: `tests/detection-efficacy.test.ts` fails at **150/159** against its floor of 159 on a clean checkout of `main` — nine ATT&CK scenarios whose rules are present and enabled in the database but which no rule matches. Confirmed pre-existing and unrelated to this change by re-running on a stashed tree.
+
+## [2.877.0] - 2026-08-09
+
+### Added — a behavioral gate on the clipboard helper, and a sweep so an eighth page cannot appear
+
+2.876.0 fixed the seven pages that claimed a clipboard copy without checking
+the result. Both remediation passes pinned those fixes with source checks
+only; nothing exercised `copyText` itself, and nothing stops the ignored-result
+pattern from being reintroduced on a page no test names.
+`tests/token-rotation-clipboard.test.ts` (24 assertions, wired into CI)
+closes both gaps:
+
+- **The helper's boolean contract, executed** — the real
+  `client/src/lib/copyText.ts` is imported and driven through every
+  environment EX27-003 involved, via stubbed `navigator`/`document` globals:
+  secure context (resolves true, exact token reaches the API), clipboard
+  denied (falls back to `execCommand`, textarea cleaned up), insecure origin
+  (no `navigator.clipboard` at all — the plain-HTTP on-prem posture the
+  fallback exists for), `execCommand` refusing or throwing (false), and no
+  DOM whatsoever (false, without throwing into the click handler).
+- **The rotation flow's shape, pinned** — `rotateTokenMutation` is lifted
+  from `log-sources.tsx` and must await the copy, keep the success toast
+  inside the `copied === true` branch, and retain the plaintext for the
+  recovery dialog — which must render the token, offer retry and download,
+  and expose no accidental-dismissal path (`onOpenChange` absent).
+- **A client-wide call-site sweep** — every `copyText(` call in
+  `client/src` is classified; a site that discards the result and then
+  claims "copied" within the following lines fails the gate. Run against
+  the pre-2.876.0 tree, this sweep is what caught `deception.tsx`,
+  `mfa-setup.tsx` and `support.tsx`. Silent fire-and-forget stays legal;
+  claiming success you did not have does not.
+
+### Verified
+
+- token-rotation-clipboard 24/0 against the merged tree; release-hygiene,
+  deb-postinst 7/7, support-bundle, issue-report, ui-integration 8/8,
+  a11y 34/34 all green; `tsc` clean.
+
+
+## [2.876.0] - 2026-08-09
+
+Hardening on top of the 2.869.0 EX27 remediation: the fixes for the 2.856.0 review findings shipped in 2.869.0; this release closes the residual gaps a second, independent pass found around the same four findings.
+
+### Fixed
+
+- **The issue report still printed the raw hostname** (`tools/exsiem-issue-report.mjs`).
+  2.869.0's allowlist stopped `HOSTNAME` leaking through the environment table, but the report's own "Build and platform" table printed `os.hostname()` directly — and a hostname carries no credential shape, so `redact()` cannot catch it. It is now hashed (sha256/12), matching the support bundle's inventory: still stable enough to correlate reports from one deployment, no longer naming the machine.
+- **Seven more pages claimed a clipboard copy without checking the result** (`correlation-rules`, `executive-dashboard`, `offense-detail`, `data-fields`, `deception`, `mfa-setup`, `support`).
+  The same ignored-`copyText` pattern as the rotation flow (EX27-003), at lower stakes: a "Copied" toast or check-mark appeared whether or not the write succeeded. Every success claim is now gated on the helper returning `true`, with a destructive toast on failure where a toast is in scope. The MFA backup-codes copy is the one that mattered: a false "copied" there costs an account lockout.
+
+### Added
+
+- **Planted-identifier regression cases across the whole serialised inventory** (`tests/support-bundle.test.ts` 4b, `tests/exsiem-issue-report.test.ts` 2b): one marker per identifier class — hostname, username, `$HOME`, proxy endpoint, unknown vendor label, path under an allowlisted name — planted into the environment and grepped out of the full bundle inventory JSON and the rendered env tables, plus an assertion that allowlisted platform config still shows (redaction must stay diagnostic).
+- **Release-hygiene gate** (`tests/release-hygiene.test.ts`, wired into CI): walks the working tree — not `git ls-files`, because release archives are built from the working directory — and fails on `__pycache__`, `*.py[cod]`, editor swap files and `.DS_Store`; verifies the `.gitignore` exclusions exist; and separately fails if any banned artifact is git-tracked. This is the enforcement half of the 2.869.0 `.gitignore` fix (EX27-004), which an ignore rule alone cannot provide.
+- **CI wiring for the deb postinst failure-semantics suite** (`.github/workflows/ci.yml`): `tests/deb-postinst-failure-semantics.test.ts` existed but no CI step ran it; the EX27-002 regression it pins (activation failure must exit non-zero) is now release-blocking.
+
+### Verified
+
+- Gate green; `tsc` clean; support-bundle, issue-report redaction, deb-postinst 7/7, agent-installer suites, release-hygiene, a11y and smoke all green after the merge of both remediation lineages.
+
+
+## [2.875.0] - 2026-08-09
+
+### Fixed — four gates written for shapes their vendors do not emit
+
+All four were confirmed by the coverage fan-out against vendor documentation,
+and each was reproduced here before anything changed.
+
+| Parser | Demanded | The vendor actually emits | Consequence |
+| --- | --- | --- | --- |
+| `parseCiscoMerakiJson` | `network.name`, `type` | flat `networkName`, `alertType: "IDS alert"` | unreachable; the webhook was claimed by `parseLaceworkJson` |
+| `parseLaceworkJson` | accepted a bare `alertType` | — | claimed Meraki's IDS webhook |
+| `parseArmisJson` | `device.name` / `device.ipAddress` | `deviceIds: [165722, 532]` — the device is a **reference** | unreachable; the alert was claimed by `parseSiemplifyJson` |
+| `parseSiemplifyJson` | `alertId` + severity + status + title | — | universal alerting vocabulary; claimed Armis |
+
+The Meraki case is the sharpest: a network intrusion was rendered as
+`Lacework alert=0 policy= severity=medium`, with source `lacework`, category
+`vulnerability`, and **both IP addresses dropped**.
+
+### A gate widened without reading the body it unlocks is not a fix
+
+Recorded because it nearly shipped. Widening the Meraki gate made the parser
+reachable — and its body still dereferenced `obj.network.name` unconditionally.
+The flat webhook shape therefore **threw**, and the line fell through to `raw`:
+strictly worse than the mis-attribution it replaced.
+
+The body now uses the resolved values, and strips the `:port` suffix Meraki puts
+on both `srcIp` and `destIp` before handing them to `safeIp`.
+
+### Coverage
+
+Realistic coverage rises **1,184 → 1,186** of 3,840. Corpus 2,912 → 2,914 lines.
+Floor raised. Invariant 768 pins all four gates, the body fix and the port
+stripping.
+
+## [2.874.0] - 2026-08-08
+
+### Fixed — GELF severity was inverted
+
+`normalizeLevel` reads bare numbers as **CEF/ArcSight** severity, where 10 is the
+worst. GELF `level` is the **syslog** number, where 0 is the worst. Feeding one
+through the other inverted every GELF record:
+
+| GELF / syslog | meaning | was reported as | now |
+| ---: | --- | --- | --- |
+| 0 | Emergency | `debug` | `error` |
+| 1 | Alert | `debug` | `error` |
+| 2 | Critical | `info` | `error` |
+| 3 | Error | `info` | `error` |
+| 4 | Warning | `warn` | `warn` |
+| 5 | Notice | `warn` | `info` |
+| 6 | Informational | `warn` | `info` |
+| 7 | Debug | `warn` | `debug` |
+
+The most urgent records in the format were filed at the **lowest** severity, and
+the least urgent at the highest. GELF is Graylog's native format, and what
+Docker's `gelf` log driver and the logback/log4j appenders emit — so an
+application emergency arrived as a debug line, beneath every severity threshold
+an alert or dashboard applies.
+
+Fixed **at the parser**, deliberately not in `normalizeLevel`: that function's
+numeric convention is correct for CEF/ArcSight, and changing it would invert
+those instead.
+
+### Fixed — a parser that claimed a record and then dropped everything in it
+
+SentinelOne Deep Visibility emits camelCase: `srcIp`, `dstIp`, `srcPort`,
+`dstPort`, `trueUser`, `endpointName`. `parseSentinelOneDeepVizJson` read only
+the snake_case and fully-spelled forms.
+
+So a record with **every field present, under SentinelOne's own names**, parsed
+with `sourceIp`, `destinationIp`, `user` and `hostname` all empty — the
+connection had no endpoints and the event no actor. `user` and `hostname` were
+never emitted by that parser at all; both are added now.
+
+This is the failure mode that routing-based checks cannot see. The parser claimed
+the record, so every coverage and self-routing metric counted it as handled.
+
+### On how both were found
+
+Both came from the coverage fan-out, and both were reproduced independently
+before anything changed. The GELF verification — an A/B pair differing only in
+`version`, plus a full level 0–7 sweep — showed the inversion was **worse** than
+the original report described: the report noted one record reading `info` instead
+of `error`; the sweep showed the entire scale reversed.
+
+## [2.873.0] - 2026-08-08
+
+Triage of an external "Full API Sweep" of v2.868 (232 endpoints, 83 reported failures) whose headline finding — a "Phantom API defect" — does not exist.
+
+### Not a defect — the "Phantom API" claim is a wrong-path sweep, refuted against the real route table
+
+The report concluded that "dozens of routes are registered in the routing table but their underlying handler functions or database tables do not exist," returning 404, and recommended deleting routes from `routes.ts` or making them return 501. That is a falsifiable claim, and the report supplied the means to falsify it: its own extraction of the **647 registered routes**. Cross-referencing every one of the 83 failures against that table:
+
+| Category | Count | What it actually is |
+| --- | --- | --- |
+| Registered route returning 404 (**the claimed defect**) | **0** | — there is not one phantom route |
+| Path never registered (Express 404) | 77 | a guessed collection-root (`/api/zero-trust`, `/api/deception`, `/api/data-export`) or a wrong sibling (`/api/metrics/overview`, `/api/soar/stats`) — the product serves the sub-paths, not the bare index a generic checklist assumes |
+| Guess that hit a `:id` route | 2 | `/api/offenses/stats` and `/api/cases/stats` routed to `…/:id` and got a truthful "no offense/case with id `stats`" |
+| Correct 400 validation | 3 | `gate-rules` enum, `hunts` requires an ExQL query, `cases` rejected an invalid status |
+| 401 auth | 1 | `/api/agents/me` needs an agent token, as the report itself noted |
+
+So the failure the report is built on — *registered but unhandled* — occurs zero times. Every 404 is the API truthfully declining a path this product never claimed to serve. This is the **same class** as the v2.821 sweep (18 of 31 "missing endpoints" were wrong paths), which is why `tests/api-surface.test.ts` exists: it asserts nothing the UI calls is unrouted, and pins the canonical path for every domain a checklist guesses at. The recommendation to return 501 is inapplicable — 501 means "registered but not implemented," and nothing here is registered-but-unimplemented; a 404 for an unregistered path is correct HTTP.
+
+The report's genuinely useful half stands and is worth repeating: **0 × 500 across 232 endpoints** — the server did not throw once.
+
+### Added
+
+- **20 canonical-path pins** in `tests/api-surface.test.ts` (now 91 assertions), one per domain this sweep guessed wrong — `/api/soar/stats → /api/soar/metrics`, `/api/mitre-coverage/summary → /api/mitre-coverage`, `/api/user/profile → /api/auth/user`, `/api/data-export → /api/data-export/webhooks`, and so on — each asserting the real sibling is a registered handler. Two more headline "phantom" paths (`/api/blade/status`, `/api/ori/risks`) are added to the negative control, which proves the checker can still answer *no*: both are correctly unrouted, so their 404 is the truth. The next sweep's 404s now self-diagnose against this file instead of costing a day to disprove.
+
+## [2.872.0] - 2026-08-08
+
+Exercising the readiness report's backup/restore gate surfaced a real defect: the app's encrypted backup could be created but **never restored** — every restore silently recovered zero rows.
+
+### Fixed
+
+- **`restoreSecureBackup` recovered ZERO rows from every backup** (`server/secureBackupService.ts`). A secure backup is JSON, so every timestamp column (`createdAt`, `updatedAt`, `lastTriggered`, …) round-trips as an ISO **string**. Restore fed each decrypted row straight into Drizzle's `insert`, whose timestamp mapper calls `value.toISOString()` — which throws `value.toISOString is not a function` on a string. The per-row `try/catch` (there so one bad row can't fail the batch) swallowed the throw, so **every row of every table was skipped** and the restore reported `ok` having written nothing. This is the disaster-recovery path, so the failure mode is the worst kind: a backup you can create, list, download, and decrypt, that silently restores nothing — discovered only when you actually need it. Measured against the live database: a backup of 1,910 records restored **0** rows before, **1,910** after. Restore now enumerates each table's real columns via `getTableColumns`, and revives every `date`-typed column from its string/number form back to a `Date` before insert — inside the same map that force-stamps the caller's tenant, so the tenant-isolation guarantee is unchanged.
+- Found the honest way: by running the round-trip (seed → encrypted backup → delete the row → restore → assert it's back) against a real PostgreSQL, not by reading the code — the throw was invisible at the source because the `catch` that hid it looks like ordinary per-row resilience.
+
+### Added
+
+- **`tests/secure-backup-restore-roundtrip.test.ts`** — the behavioural guard, wired into `npm run verify:db`. Seeds a marker rule, backs up, deletes it, restores, and asserts the row is actually back with the caller's tenant, plus the passphrase gate (wrong passphrase → no decrypt). Reverting the date-revive fix drops restore to 0 rows and fails "the lost row is restored" — proven both directions. `verify:db` now runs 4 live gates.
+- **Security-regression invariant 766** pinning the `getTableColumns` + date-revive shape at the source and asserting the behavioural test exists and is wired into `verify:db`. Reverting the fix fails two of its assertions by name. Gate **2601/0**.
+
+### Verified — the operator DR path (pg_dump), on real data
+
+Separately, the disaster-recovery mechanism `install.sh` actually schedules — the nightly `pg_dump`, not the in-app export — was exercised end to end via `tests/backup-restore.sh`: the live database (**40,548 security_logs** from the sustained-soak round plus offenses/alerts/agents/users) was dumped and restored into a fresh target, and **all 183 tables matched row-for-row, 63,559 rows recovered**. So both restore paths — the operator's `pg_dump` DR and the app's encrypted backup — now demonstrably reproduce the data, where a moment ago one of them silently didn't.
+
 ## [2.871.0] - 2026-08-08
 
 An audit of the health recorder, run against real services rather than against

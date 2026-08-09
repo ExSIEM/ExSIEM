@@ -25,6 +25,7 @@ import {
   buildInventory, collectDatabaseInventory, BUNDLE_SCHEMA_VERSION, DB_QUERIES,
   pickCompressor, COMPRESSORS,
 } from "../tools/support-bundle.mjs";
+import { SECRET_NAME_PATTERN } from "../tools/exsiem-issue-report.mjs";
 
 let passed = 0;
 const failures: string[] = [];
@@ -345,9 +346,62 @@ console.log("\n═══ support bundle ═══\n");
       check(`4o ${name}'s value is not in the inventory`, !serialised.includes(value));
     }
   }
-  check("4p secret variables appear only as withheld",
-    Object.values(inv.configuration.withheld).every((v: any) => /^set \(\d+ chars\)$/.test(v)),
+  // The property is "a withheld entry never carries a value", not "every
+  // withheld entry is a secret". describeEnv now works from an ALLOWLIST, so
+  // `withheld` also holds ordinary variables nobody has vetted — reported as
+  // bare "set". That is the point of the inversion: an unrecognised variable is
+  // withheld by default instead of printed. Pinning the old "set (N chars)"
+  // format would have forced those values back into the open to satisfy a
+  // regex.
+  const withheldStates = Object.values(inv.configuration.withheld) as string[];
+  check("4p no withheld entry carries a value — only presence, or presence plus length",
+    withheldStates.every((v) => /^set$|^set \(\d+ chars\)$/.test(v)),
     JSON.stringify(Object.entries(inv.configuration.withheld).slice(0, 3)));
+  // Secrets specifically keep the length, which distinguishes "the key is empty"
+  // from "the key is wrong" without disclosing either.
+  const withheldSecrets = Object.entries(inv.configuration.withheld)
+    .filter(([name]) => SECRET_NAME_PATTERN.test(name));
+  check("4q secret variables still report their length",
+    withheldSecrets.every(([, v]: any) => /^set \(\d+ chars\)$/.test(v)),
+    JSON.stringify(withheldSecrets.slice(0, 3)));
+}
+
+// ── 4b. Planted identifiers — the EX27-001 regression ────────────────────────
+// buildInventory hashes os.hostname(), but configuration.shown used to copy
+// describeEnv() wholesale — and describeEnv enumerated process.env, so the raw
+// HOSTNAME value (plus usernames, proxy endpoints and vendor labels) rode into
+// a bundle described as "Safe to upload". Plant one identifier of each class
+// and assert none of them survive anywhere in the serialised inventory.
+{
+  const planted: Record<string, string> = {
+    HOSTNAME: "planted-host-77.corp.example",       // host identity
+    USER: "planted-user-relf",                       // account identity
+    LOGNAME: "planted-user-relf",
+    HOME: "/home/planted-user-relf",                 // filesystem identity
+    HTTPS_PROXY: "http://planted-proxy.dmz.example:3128", // infrastructure endpoint
+    VENDOR_AGENT_LABEL: "planted-vendor-label-x9",   // unknown third-party var
+    EXSIEM_DATA_DIR: "/srv/planted-mount/exsiem",    // path on an allowlisted name
+    EXSIEM_MODE: "planted-mode-ok",                  // allowlisted — must still show
+  };
+  const saved: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(planted)) { saved[k] = process.env[k]; process.env[k] = v; }
+  const inv2 = await buildInventory({ hours: 1 });
+  for (const k of Object.keys(planted)) {
+    if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]!;
+  }
+
+  const serialised = JSON.stringify(inv2);
+  check("4b1 the planted hostname never appears", !serialised.includes("planted-host-77"), "HOSTNAME value survived");
+  check("4b2 the planted username never appears", !serialised.includes("planted-user-relf"), "USER/LOGNAME/HOME value survived");
+  check("4b3 the planted proxy endpoint never appears", !serialised.includes("planted-proxy"), "HTTPS_PROXY value survived");
+  check("4b4 the planted vendor label never appears", !serialised.includes("planted-vendor-label"), "unknown variable's value survived");
+  check("4b5 the planted path never appears, even on an allowlisted name", !serialised.includes("planted-mount"), "EXSIEM_DATA_DIR value survived");
+  check("4b6 identity variables are still recorded as set",
+    (inv2.configuration.withheld as any).HOSTNAME !== undefined && (inv2.configuration.withheld as any).USER !== undefined,
+    JSON.stringify(Object.keys(inv2.configuration.withheld).slice(0, 10)));
+  check("4b7 allowlisted platform config still shows — redaction must stay diagnostic",
+    (inv2.configuration.shown as any).EXSIEM_MODE === "planted-mode-ok",
+    JSON.stringify(inv2.configuration.shown).slice(0, 200));
 }
 
 // ── 5. Database inventory ────────────────────────────────────────────────────
