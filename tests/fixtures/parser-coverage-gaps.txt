@@ -175,7 +175,6 @@ parseAwsXRayJson
 parseAxoniusB213Json
 parseAzureADB201Json
 parseAzureADPIMSyslog
-parseAzureAKSAuditJson
 parseAzureActivityLogsJson
 parseAzureApimJson
 parseAzureAppGatewayWAFJson
@@ -194,7 +193,6 @@ parseAzureDiskEncryptionJson
 parseAzureEntraB234Json
 parseAzureExpressRouteLogsJson
 parseAzureFirewallB295Json
-parseAzureFirewallJson
 parseAzureInfoProtCloudJson
 parseAzureIotEdgeJson
 parseAzureIotEdgeSyslog
