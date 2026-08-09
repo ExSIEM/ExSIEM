@@ -1,5 +1,5 @@
 # Parser identities with NO corpus line exercising them.
-# 1330 of 3840 as of the last run of tests/parser-universe.test.ts.
+# 1328 of 3840 as of the last run of tests/parser-universe.test.ts.
 # Each entry is a parserUsed value from server/logParsers.ts. Adding a
 # realistic line to tests/fixtures/parser-corpus/ that the parser claims
 # removes it from this list and raises the ratchet.
@@ -62,7 +62,6 @@ ms-defender-endpoint
 ms-teams
 nats-server-syslog
 nessus-scan-json
-nginx-ingress
 nozomi
 observeit-syslog
 onelogin-json
@@ -1297,7 +1296,6 @@ syslog3164
 syslog3164_auth
 syslog5424
 syslog5424_auth
-tenable-cloud
 terraform-cloud
 thycotic
 tines

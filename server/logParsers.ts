@@ -8520,8 +8520,29 @@ function parseAnsibleTower(line: string): NormalizedLog | null {
 function parseNginxIngress(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/nginx.ingress|ingress.nginx|kubernetes.io\/ingress/i.test(line)) return null;
-  if (!/\[nginx\]|nginx_ingress|ingress_nginx/i.test(line)) return null;
-  const m = line.match(/^(\S+)\s+-\s+(\S+)\s+\[([^\]]+)\]\s+"(\S+)\s+(\S+)\s+\S+"\s+(\d+)\s+(\d+)/);
+  // `nginx-ingress` (hyphen) is the controller's actual name and the tag it logs
+  // under; only the underscore forms were accepted before, so the real one fell
+  // through.
+  // Both spellings are real products: `ingress-nginx` is the Kubernetes
+  // project (tag `ingress-nginx-controller`), `nginx-ingress` is NGINX Inc.'s.
+  // Only the underscore forms were accepted, so neither real tag matched.
+  if (!/\[nginx\]|nginx_ingress|ingress_nginx|nginx-ingress|ingress-nginx/i.test(line)) return null;
+  // The CLF match is anchored, so it has to run against the BODY, not the raw
+  // line. These two gates and this anchor used to be mutually exclusive and the
+  // parser could never fire:
+  //
+  //   · bare container stdout starts with the client IP and satisfies the
+  //     anchor, but the k8s access-log format contains no "nginx" token at all,
+  //     so the gates above reject it (correctly — a bare CLF line carries
+  //     nothing that identifies it as ingress rather than any other web server)
+  //   · a syslog-forwarded line DOES carry the marker, in the tag — and that
+  //     same prefix then pushed the client IP off the start of the line, so the
+  //     anchor failed
+  //
+  // Stripping the syslog header and the program tag leaves the CLF payload the
+  // anchor was written for, which is the form that actually reaches a SIEM.
+  const body = _extSyslogBody(line).replace(/^[\w.-]+(?:\[\d+\])?:\s+/, "");
+  const m = body.match(/^(\S+)\s+-\s+(\S+)\s+\[([^\]]+)\]\s+"(\S+)\s+(\S+)\s+\S+"\s+(\d+)\s+(\d+)/);
   if (!m) return null;
   const status = parseInt(m[6]);
   return {

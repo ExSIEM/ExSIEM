@@ -1,0 +1,106 @@
+[
+  {
+    "label": "arcsight-cef-agent-started",
+    "line": "CEF:0|ArcSight|ArcSight|7.6.0.8202.0|agent:031|Agent Started|2|art=1754654400000 cat=/Agent/Started deviceSeverity=Warning rt=1754654400000 dvc=10.20.4.11 dvchost=connector01 src=10.20.4.11 dhost=esm.corp.example dpt=8443 proto=TCP act=start outcome=Success cs1Label=AgentType cs1=syslog_file"
+  },
+  {
+    "label": "arcsight-cef-syslog-prefixed",
+    "line": "Aug  8 12:04:11 connector01 CEF:0|Fortinet|FortiGate|7.4.3|00013|traffic:forward close|3|deviceExternalId=FGT60F src=10.20.30.44 spt=51422 dst=93.184.216.34 dpt=443 proto=TCP act=accept cn1Label=SessionID cn1=88213 out=15220 in=88431 duser=jdoe"
+  },
+  {
+    "label": "azure-ad-signin-success",
+    "line": "{\"id\":\"6f1b3a8c-2d44-4c1a-9b0e-77a1b2c3d4e5\",\"createdDateTime\":\"2026-08-08T12:05:33Z\",\"userPrincipalName\":\"jdoe@corp.example\",\"userDisplayName\":\"Jane Doe\",\"appDisplayName\":\"Microsoft Teams\",\"ipAddress\":\"203.0.113.42\",\"clientAppUsed\":\"Browser\",\"conditionalAccessStatus\":\"success\",\"riskDetail\":\"none\",\"riskLevelAggregated\":\"none\",\"status\":{\"errorCode\":0,\"failureReason\":\"Other.\"},\"location\":{\"city\":\"Seattle\",\"countryOrRegion\":\"US\"},\"deviceDetail\":{\"operatingSystem\":\"Windows 10\",\"browser\":\"Edge 127.0\"}}"
+  },
+  {
+    "label": "azure-ad-signin-failure",
+    "line": "{\"id\":\"a2c4e6f8-1111-2222-3333-444455556666\",\"createdDateTime\":\"2026-08-08T12:09:02Z\",\"userPrincipalName\":\"svc-backup@corp.example\",\"appDisplayName\":\"Azure Portal\",\"ipAddress\":\"198.51.100.77\",\"clientAppUsed\":\"Mobile Apps and Desktop clients\",\"conditionalAccessStatus\":\"failure\",\"riskDetail\":\"adminConfirmedSigninCompromised\",\"riskLevelDuringSignIn\":\"high\",\"status\":{\"errorCode\":50126,\"failureReason\":\"Invalid username or password.\"}}"
+  },
+  {
+    "label": "azure-key-vault-secret-get",
+    "line": "{\"time\":\"2026-08-08T12:11:45.1234567Z\",\"category\":\"AuditEvent\",\"operationName\":\"SecretGet\",\"resultType\":\"Success\",\"resultSignature\":\"OK\",\"durationMs\":18,\"callerIpAddress\":\"203.0.113.9\",\"correlationId\":\"77f0c2ab-9a11-4c53-b0d1-1e2f3a4b5c6d\",\"identity\":{\"claim\":{\"appid\":\"c0ffee00-1111-2222-3333-444455556666\"}},\"resourceId\":\"/SUBSCRIPTIONS/AAAA1111-BBBB-2222-CCCC-333344445555/RESOURCEGROUPS/PROD-RG/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/PROD-KV\",\"properties\":{\"id\":\"https://prod-kv.vault.azure.net/secrets/db-password/9f8e7d\"}}"
+  },
+  {
+    "label": "azure-key-vault-access-policy-change",
+    "line": "{\"time\":\"2026-08-08T12:14:02.7654321Z\",\"category\":\"AuditEvent\",\"operationName\":\"VaultAccessPolicyChanged\",\"resultType\":\"Success\",\"callerIpAddress\":\"198.51.100.14\",\"identity\":{\"claim\":{\"upn\":\"admin@corp.example\"}},\"resourceId\":\"/SUBSCRIPTIONS/AAAA1111-BBBB-2222-CCCC-333344445555/RESOURCEGROUPS/PROD-RG/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/PROD-KV\"}"
+  },
+  {
+    "label": "gcp-audit-admin-activity",
+    "line": "{\"logName\":\"projects/corp-prod/logs/cloudaudit.googleapis.com%2Factivity\",\"resource\":{\"type\":\"gce_instance\",\"labels\":{\"project_id\":\"corp-prod\",\"zone\":\"us-central1-a\"}},\"timestamp\":\"2026-08-08T12:16:20.441Z\",\"severity\":\"NOTICE\",\"protoPayload\":{\"@type\":\"type.googleapis.com/google.cloud.audit.AuditLog\",\"authenticationInfo\":{\"principalEmail\":\"deployer@corp-prod.iam.gserviceaccount.com\"},\"requestMetadata\":{\"callerIp\":\"203.0.113.55\"},\"serviceName\":\"compute.googleapis.com\",\"methodName\":\"v1.compute.instances.delete\",\"resourceName\":\"projects/corp-prod/zones/us-central1-a/instances/web-04\"}}"
+  },
+  {
+    "label": "gcp-audit-data-access",
+    "line": "{\"logName\":\"projects/corp-prod/logs/cloudaudit.googleapis.com%2Fdata_access\",\"resource\":{\"type\":\"gcs_bucket\",\"labels\":{\"bucket_name\":\"corp-prod-backups\"}},\"timestamp\":\"2026-08-08T12:18:03.902Z\",\"severity\":\"INFO\",\"protoPayload\":{\"@type\":\"type.googleapis.com/google.cloud.audit.AuditLog\",\"authenticationInfo\":{\"principalEmail\":\"analyst@corp.example\"},\"requestMetadata\":{\"callerIp\":\"198.51.100.201\"},\"serviceName\":\"storage.googleapis.com\",\"methodName\":\"storage.objects.get\",\"resourceName\":\"projects/_/buckets/corp-prod-backups/objects/db-2026-08-08.dump\"}}"
+  },
+  {
+    "label": "gcp-scc-finding-critical",
+    "line": "{\"name\":\"organizations/1234567890/sources/5678901234/findings/f1a2b3c4d5e6\",\"parent\":\"organizations/1234567890/sources/5678901234\",\"resourceName\":\"//compute.googleapis.com/projects/corp-prod/zones/us-central1-a/instances/web-04\",\"state\":\"ACTIVE\",\"category\":\"PUBLIC_IP_ADDRESS\",\"severity\":\"HIGH\",\"createTime\":\"2026-08-08T12:20:00.000Z\",\"eventTime\":\"2026-08-08T12:19:58.000Z\",\"sourceProperties\":{\"Explanation\":\"Instance has a public IP address\",\"Recommendation\":\"Remove the external IP\"},\"findingClass\":\"MISCONFIGURATION\"}"
+  },
+  {
+    "label": "gcp-scc-finding-malware",
+    "line": "{\"name\":\"organizations/1234567890/sources/9012345678/findings/aa11bb22cc33\",\"resourceName\":\"//container.googleapis.com/projects/corp-prod/locations/us-central1/clusters/prod/k8s/namespaces/default/pods/api-7d9f\",\"state\":\"ACTIVE\",\"category\":\"Malware: Bad Domain\",\"severity\":\"CRITICAL\",\"createTime\":\"2026-08-08T12:22:11.000Z\",\"updateTime\":\"2026-08-08T12:22:11.000Z\",\"findingClass\":\"THREAT\",\"sourceProperties\":{\"detectionCategory\":\"malware\"}}"
+  },
+  {
+    "label": "github-advanced-security-code-scanning",
+    "line": "{\"action\":\"created\",\"alert\":{\"number\":42,\"created_at\":\"2026-08-08T12:24:10Z\",\"state\":\"open\",\"rule\":{\"id\":\"js/sql-injection\",\"severity\":\"error\",\"security_severity_level\":\"high\",\"description\":\"Database query built from user-controlled sources\"},\"tool\":{\"name\":\"CodeQL\",\"version\":\"2.18.1\"},\"most_recent_instance\":{\"ref\":\"refs/heads/main\",\"location\":{\"path\":\"server/routes.ts\",\"start_line\":1204}},\"html_url\":\"https://github.com/corp/app/security/code-scanning/42\"},\"repository\":{\"full_name\":\"corp/app\",\"private\":true},\"sender\":{\"login\":\"dependabot[bot]\"}}"
+  },
+  {
+    "label": "github-advanced-security-secret-scanning",
+    "line": "{\"action\":\"created\",\"alert\":{\"number\":7,\"created_at\":\"2026-08-08T12:26:44Z\",\"state\":\"open\",\"rule\":{\"id\":\"aws_access_key_id\",\"severity\":\"error\"},\"tool\":{\"name\":\"secret-scanning\"},\"secret_type\":\"aws_access_key_id\",\"html_url\":\"https://github.com/corp/app/security/secret-scanning/7\"},\"repository\":{\"full_name\":\"corp/app\",\"private\":true}}"
+  },
+  {
+    "label": "sophos-intercept-x-malware",
+    "line": "{\"id\":\"b8e1f2a3-4c5d-6e7f-8091-a2b3c4d5e6f7\",\"type\":\"Event::Endpoint::Threat::Detected\",\"endpoint_id\":\"6f2a1c9d-3e4b-5a6c-7d8e-9f0a1b2c3d4e\",\"endpoint_hostname\":\"WKS-FINANCE-12\",\"endpoint_type\":\"computer\",\"severity\":\"high\",\"name\":\"Malware detected: 'Troj/Agent-BFGH' at 'C:\\\\Users\\\\jdoe\\\\Downloads\\\\invoice.scr'\",\"threat\":\"Troj/Agent-BFGH\",\"created_at\":\"2026-08-08T12:28:19.482Z\",\"user\":\"corp\\\\jdoe\",\"group\":\"MALWARE\"}"
+  },
+  {
+    "label": "sophos-intercept-x-policy-noncompliant",
+    "line": "{\"id\":\"c9f2a3b4-5d6e-7f80-91a2-b3c4d5e6f708\",\"type\":\"Event::Endpoint::NonCompliant\",\"endpoint_id\":\"7a3b2d0e-4f5c-6b7d-8e9f-0a1b2c3d4e5f\",\"endpoint_hostname\":\"SRV-DB-02\",\"endpoint_type\":\"server\",\"severity\":\"medium\",\"name\":\"Real-time protection is disabled\",\"created_at\":\"2026-08-08T12:30:05.117Z\",\"group\":\"POLICY\"}"
+  },
+  {
+    "label": "tenable-cloud-vuln-critical",
+    "line": "{\"asset\":{\"uuid\":\"3f9a1c2b-4d5e-6f70-8192-a3b4c5d6e7f8\",\"hostname\":\"web-04.corp.example\",\"ipv4\":\"10.20.30.44\",\"operating_system\":[\"Ubuntu 24.04\"]},\"plugin\":{\"id\":189102,\"name\":\"OpenSSH < 9.8p1 Remote Code Execution (regreSSHion)\",\"family\":\"Misc.\",\"cve\":[\"CVE-2024-6387\"],\"cvss3_base_score\":8.1},\"severity\":\"critical\",\"severity_id\":4,\"state\":\"OPEN\",\"first_found\":\"2026-08-01T09:00:00Z\",\"last_found\":\"2026-08-08T12:32:00Z\",\"port\":{\"port\":22,\"protocol\":\"TCP\"}}"
+  },
+  {
+    "label": "tenable-cloud-vuln-medium",
+    "line": "{\"asset\":{\"uuid\":\"4a0b2d3c-5e6f-7081-92a3-b4c5d6e7f809\",\"hostname\":\"api-02.corp.example\",\"ipv4\":\"10.20.30.52\"},\"plugin\":{\"id\":51192,\"name\":\"SSL Certificate Cannot Be Trusted\",\"family\":\"General\",\"cvss3_base_score\":6.5},\"severity\":\"medium\",\"severity_id\":2,\"state\":\"REOPENED\",\"first_found\":\"2026-07-14T11:20:00Z\",\"last_found\":\"2026-08-08T12:33:41Z\",\"port\":{\"port\":443,\"protocol\":\"TCP\"}}"
+  },
+  {
+    "label": "trellix-epo-threat",
+    "line": "Aug  8 12:35:02 epo01 TrellixEPO: ThreatEvent: AnalyzerName=\"Trellix Endpoint Security\" AnalyzerVersion=\"10.7.0\" ThreatName=\"EICAR test file\" ThreatType=\"test\" ThreatSeverity=\"2\" ThreatActionTaken=\"deleted\" SourceHostName=\"WKS-HR-07\" SourceIPV4=\"10.20.31.7\" TargetFileName=\"C:\\\\Temp\\\\eicar.com\" TargetUserName=\"corp\\\\ahughes\" DetectedUTC=\"2026-08-08T12:35:01Z\""
+  },
+  {
+    "label": "trellix-epo-agent-noncompliance",
+    "line": "Aug  8 12:36:44 epo01 McAfee ePolicy Orchestrator: ComplianceEvent: SourceHostName=\"SRV-APP-11\" SourceIPV4=\"10.20.32.11\" EventID=\"2412\" ThreatName=\"DAT out of date\" ThreatSeverity=\"3\" ThreatActionTaken=\"none\" DetectedUTC=\"2026-08-08T12:36:43Z\""
+  },
+  {
+    "label": "proofpoint-tap-message-blocked",
+    "line": "Aug  8 12:38:07 tap-relay proofpoint-tap: messagesBlocked threatType=attachment threatStatus=active sender=\"billing@invoice-secure.example\" recipient=\"ap@corp.example\" subject=\"Overdue invoice 88213\" messageID=\"<a1b2c3@invoice-secure.example>\" threatID=\"9f8e7d6c5b4a\" classification=malware senderIP=198.51.100.203 QID=\"w78Ab2c3\" malwareScore=100 phishScore=0"
+  },
+  {
+    "label": "proofpoint-tap-click-permitted",
+    "line": "Aug  8 12:39:51 tap-relay proofpointTAP: clicksPermitted threatType=url threatStatus=active sender=\"noreply@news.example\" recipient=\"jdoe@corp.example\" url=\"http://tracking.example/r?id=88\" classification=phish clickIP=203.0.113.42 userAgent=\"Mozilla/5.0\" threatID=\"1a2b3c4d5e6f\""
+  },
+  {
+    "label": "consul-agent-leader-election",
+    "line": "Aug  8 12:41:12 consul-01 consul[1874]: 2026-08-08T12:41:12.402Z [INFO]  agent.server.raft: entering leader state: leader=\"Node at 10.20.40.11:8300 [Leader]\""
+  },
+  {
+    "label": "consul-agent-health-critical",
+    "line": "Aug  8 12:42:30 consul-02 consul[1902]: 2026-08-08T12:42:30.118Z [WARN]  agent: Check is now critical: check=service:api-02 output=\"HTTP GET http://10.20.30.52:8080/health: 503 Service Unavailable\""
+  },
+  {
+    "label": "nginx-ingress-controller-access",
+    "line": "Aug  8 12:44:03 node-3 nginx-ingress-controller: 203.0.113.42 - - [08/Aug/2026:12:44:03 +0000] \"POST /api/v1/ingest HTTP/2.0\" 200 412 \"-\" \"exsiem-agent/1.29.6\" 883 0.042 [default-exsiem-svc-5000] [] 10.244.2.17:5000 412 0.041 200 5f1c2a3b4d5e6f708192a3b4c5d6e7f8"
+  },
+  {
+    "label": "nginx-ingress-upstream-timeout",
+    "line": "Aug  8 12:45:17 node-1 nginx_ingress: 2026/08/08 12:45:17 [error] 41#41: *8821 upstream timed out (110: Connection timed out) while reading response header from upstream, client: 198.51.100.77, server: siem.corp.example, request: \"GET /api/search?q=failed HTTP/1.1\", upstream: \"http://10.244.1.9:5000/api/search?q=failed\", host: \"siem.corp.example\""
+  },
+  {
+    "label": "crowdstrike-falcon-detection",
+    "line": "{\"metadata\":{\"customerIDString\":\"a1b2c3d4e5f60718\",\"offset\":8821,\"eventType\":\"DetectionSummaryEvent\",\"eventCreationTime\":1754656000000,\"version\":\"1.0\"},\"event\":{\"ProcessStartTime\":1754655990,\"ComputerName\":\"WKS-ENG-21\",\"UserName\":\"corp\\\\mchen\",\"DetectName\":\"Credential Theft via LSASS Access\",\"DetectDescription\":\"A process accessed LSASS memory\",\"Severity\":8,\"SeverityName\":\"High\",\"FileName\":\"rundll32.exe\",\"FilePath\":\"\\\\Device\\\\HarddiskVolume2\\\\Windows\\\\System32\",\"CommandLine\":\"rundll32.exe comsvcs.dll MiniDump 704 C:\\\\temp\\\\out.dmp full\",\"SHA256String\":\"9f2b8c1d4e7a03b56d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e\",\"Tactic\":\"Credential Access\",\"Technique\":\"OS Credential Dumping\",\"LocalIP\":\"10.20.33.21\"}}"
+  },
+  {
+    "label": "crowdstrike-identity-risky-signin",
+    "line": "{\"metadata\":{\"customerIDString\":\"a1b2c3d4e5f60718\",\"eventType\":\"IdentityProtectionEvent\",\"eventCreationTime\":1754656200000},\"event\":{\"DetectName\":\"Anomalous authentication from unfamiliar location\",\"Severity\":6,\"SeverityName\":\"Medium\",\"UserName\":\"svc-sql@corp.example\",\"ComputerName\":\"SRV-DB-02\",\"LocalIP\":\"10.20.34.2\",\"Tactic\":\"Credential Access\",\"Technique\":\"Valid Accounts\",\"SHA256String\":\"1c3e5a70921b4d6f8e0a2c4e60718293a4b5c6d7e8f90a1b2c3d4e5f60718293\"}}"
+  }
+]
