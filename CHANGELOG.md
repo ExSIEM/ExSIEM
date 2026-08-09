@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.875.0] - 2026-08-09
+## [2.876.0] - 2026-08-09
 
 Hardening on top of the 2.869.0 EX27 remediation: the fixes for the 2.856.0 review findings shipped in 2.869.0; this release closes the residual gaps a second, independent pass found around the same four findings.
 
@@ -24,6 +24,40 @@ Hardening on top of the 2.869.0 EX27 remediation: the fixes for the 2.856.0 revi
 
 - Gate green; `tsc` clean; support-bundle, issue-report redaction, deb-postinst 7/7, agent-installer suites, release-hygiene, a11y and smoke all green after the merge of both remediation lineages.
 
+
+## [2.875.0] - 2026-08-09
+
+### Fixed — four gates written for shapes their vendors do not emit
+
+All four were confirmed by the coverage fan-out against vendor documentation,
+and each was reproduced here before anything changed.
+
+| Parser | Demanded | The vendor actually emits | Consequence |
+| --- | --- | --- | --- |
+| `parseCiscoMerakiJson` | `network.name`, `type` | flat `networkName`, `alertType: "IDS alert"` | unreachable; the webhook was claimed by `parseLaceworkJson` |
+| `parseLaceworkJson` | accepted a bare `alertType` | — | claimed Meraki's IDS webhook |
+| `parseArmisJson` | `device.name` / `device.ipAddress` | `deviceIds: [165722, 532]` — the device is a **reference** | unreachable; the alert was claimed by `parseSiemplifyJson` |
+| `parseSiemplifyJson` | `alertId` + severity + status + title | — | universal alerting vocabulary; claimed Armis |
+
+The Meraki case is the sharpest: a network intrusion was rendered as
+`Lacework alert=0 policy= severity=medium`, with source `lacework`, category
+`vulnerability`, and **both IP addresses dropped**.
+
+### A gate widened without reading the body it unlocks is not a fix
+
+Recorded because it nearly shipped. Widening the Meraki gate made the parser
+reachable — and its body still dereferenced `obj.network.name` unconditionally.
+The flat webhook shape therefore **threw**, and the line fell through to `raw`:
+strictly worse than the mis-attribution it replaced.
+
+The body now uses the resolved values, and strips the `:port` suffix Meraki puts
+on both `srcIp` and `destIp` before handing them to `safeIp`.
+
+### Coverage
+
+Realistic coverage rises **1,184 → 1,186** of 3,840. Corpus 2,912 → 2,914 lines.
+Floor raised. Invariant 768 pins all four gates, the body fix and the port
+stripping.
 
 ## [2.874.0] - 2026-08-08
 
