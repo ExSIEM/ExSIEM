@@ -3,6 +3,44 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.883.0] - 2026-08-08
+
+Fourteen parsers extracted a file hash and then put it where nothing could read it.
+
+### Fixed
+
+- **Hash-IOC matching could not fire for container scanners, vuln scanners or SentinelOne Deep Visibility** (`server/logParsers.ts`).
+
+  `extractLogHashes` (realtimePipeline) is the **only** path from a log to a hash-IOC candidate, and it reads exactly two places: `log.iocs`, and bare hex tokens in `log.message`. It does **not** read `rawLine`.
+
+  So a parser that keeps the digest only in `rawLine` contributes nothing — and neither does one that writes a **truncated** digest into the message, which is what `parseSentinelOneDeepVizJson` did: `sha256.slice(0, 16) + "..."`. Sixteen hex characters match none of the `{32}/{40}/{64}` alternatives, so the candidate list came back empty and a record carrying a known-bad SHA-256 produced **zero hits**.
+
+  That is precisely the failure `extractLogHashes` exists to fix. It was fixed at the **matcher** while these parsers still never presented the hash where the matcher looks.
+
+  A new `_hashIocs()` helper emits `sha256:`/`sha1:`/`md5:` entries into the persisted `iocs` column, wired into all fourteen flagged parsers (Trivy, Grype, Anchore ×2, Aqua ×2, Harbor, JFrog Xray, Mend, SonarQube, Chef InSpec, container-scan, Tetragon, Trellix DLP, Cisco IDS, SentinelOne Deep Visibility). The fidelity audit's **HASH category went 12 → 0** — every flagged parser now reaches the matcher. (Total dropped discriminators read 18 → 6 in isolation; after merging main's new Azure corpus the total is 9, all of them DETECTION/VERDICT/STATUS/COMMAND findings in the newly-added lines, none of them HASH.) Measured end-to-end on the real corpus: **39 lines now produce a hash IOC and all 39 are reachable by `extractLogHashes`**, up from 30.
+
+### The rule, and why it is not simpler
+
+Two things had to be true at once, and either extreme gets one of them wrong.
+
+- **A name allowlist alone is too narrow.** Trivy's `ImageID`, Grype's `imageID` and Tetragon's `id` carry real content digests.
+- **Hex shape alone is too broad.** The corpus is full of hex-shaped values that are *identifiers*: `aid`, `SensorId`, `DeviceId`, `machineId`, `container_id`, `sys_id`, `ja3`, `thumbprint`. Filing those as file hashes would be inert for matching (only exact cache hits fire) but `iocs` is a persisted column ExQL search and the attack-chain builder read, so junk in it is a real cost to analysts.
+
+  The distinguishing fact is in the **value**: `id: "9f2c1a4b…"` is an identifier; `id: "sha256:9f2c…"` is a digest. So a self-describing value is accepted on sight whatever the field is called, and bare hex only under an allowlisted name. A 60-hex value is refused under either rule — it cannot equal any real digest.
+
+- **Depth 8, not 4.** Kubernetes-shaped records nest deeply: Tetragon's digest sits at `.process_exec.process.pod.container.image.id`, depth 6, and a limit of 4 walked straight past the only hash in the record.
+
+### Added
+
+- `tests/parser-hash-ioc-reachability.test.ts` (17) — drives real corpus lines through the real parser and the real extractor, so it measures *reachability* rather than asserting a field exists. **9 fail on revert.**
+
+### On the test, corrected mid-flight
+
+The first version asserted only "some lines emit a hash" and "all emitted hashes are reachable". Both hold on the **unfixed** code — 30 lines already emitted hashes from CEF/LEEF parsers, 30/30 reachable — so the suite passed whether or not the fix existed. The fix is the *delta*, so it now pins the nine specific parsers that went from contributing nothing to contributing a reachable digest.
+
+### Also corrected
+
+Mid-investigation I read six audit findings as 60-character malformed fixtures. They were `sha256:<64 hex>` — valid digests whose display the audit had truncated. The fixtures were fine; my allowlist was rejecting them. Recorded because the wrong reading would have led to "fix" the corpus instead of the code.
 ## [2.882.0] - 2026-08-09
 
 ### Fixed — one generic gate shadowed every resource-specific Azure parser

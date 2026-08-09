@@ -678,6 +678,85 @@ function _withPriorityFields(lead: string, obj: any): string {
   return bits.length ? `${lead} ${bits.join(" ")}`.slice(0, 900) : lead;
 }
 
+/**
+ * File hashes from a parsed JSON record, as `sha256:<hex>` / `sha1:` / `md5:`
+ * entries for the persisted `iocs` text[].
+ *
+ * WHY THIS EXISTS. `extractLogHashes` (realtimePipeline) is the only thing that
+ * turns a log into a hash-IOC candidate, and it reads exactly two places:
+ * `log.iocs`, and bare hex tokens in `log.message`. It does NOT read `rawLine`.
+ *
+ * So a parser that keeps the digest only in rawLine — or writes a TRUNCATED one
+ * into the message, as the SentinelOne Deep Visibility parser did with
+ * `sha256.slice(0, 16) + "..."` — contributes nothing. Sixteen hex characters
+ * match none of the {32}/{40}/{64} alternatives, so the candidate list comes
+ * back empty and a record carrying a known-bad SHA-256 produces zero hits.
+ * That is the exact failure `extractLogHashes` was written to fix; it was fixed
+ * at the matcher while these parsers still never presented the hash where the
+ * matcher looks.
+ *
+ * NAME allowlist, deliberately, NOT hex shape. The corpus is full of hex-shaped
+ * values that are identifiers rather than file hashes — `aid`, `SensorId`,
+ * `DeviceId`, `machineId`, `container_id`, `sys_id`, `ja3`, `thumbprint`.
+ * Matching on shape would file every one of them as a file hash. They would be
+ * inert for MATCHING (only exact cache hits fire), but `iocs` is a persisted
+ * column that ExQL search and the attack-chain builder read and analysts see, so
+ * junk in it is a real cost.
+ */
+const _HASH_FIELD_NAMES = new Set([
+  "sha256", "sha256hash", "sha256hashdata", "sha256string", "sha256_after",
+  "filesha256", "tgtfilesha256", "process_sha256", "processsha256",
+  "causality_actor_process_image_sha256", "imagesha256",
+  "sha1", "sha1hash", "sha1string", "filesha1", "process_sha1",
+  "md5", "md5hash", "md5string", "filemd5", "process_md5",
+  "hash", "filehash", "file_hash", "digest", "imagedigest", "image_digest",
+  "artifactdigest", "artifact_digest", "manifestdigest", "manifest_digest",
+]);
+const _HASH_HEX = /^(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
+function _hashIocs(obj: any, extra?: Array<string | undefined | null>): string[] | undefined {
+  const out = new Set<string>();
+  const add = (raw: any) => {
+    if (out.size >= 8 || typeof raw !== "string") return;
+    // Registry digests arrive as "sha256:<hex>" — keep the algorithm, drop the
+    // duplicate prefix rather than emitting "sha256:sha256:<hex>".
+    const v = raw.trim().replace(/^(sha256|sha1|md5)\s*[:=]\s*/i, "").toLowerCase();
+    if (!_HASH_HEX.test(v)) return;
+    const algo = v.length === 64 ? "sha256" : v.length === 40 ? "sha1" : "md5";
+    out.add(`${algo}:${v}`);
+  };
+  for (const e of extra ?? []) add(e);
+  // A value that NAMES its own algorithm is unambiguous whatever the field is
+  // called. Container tooling relies on this: Trivy's `ImageID`, Grype's
+  // `imageID` and Tetragon's `id` all carry "sha256:<64 hex>" — real content
+  // digests, in fields a name allowlist would (correctly, for bare hex) refuse.
+  // `id: "9f2c1a4b…"` is an identifier; `id: "sha256:9f2c…"` is a digest, and
+  // the prefix is what tells them apart. So: self-describing values are accepted
+  // on sight, bare hex only under an allowlisted name.
+  const _SELF_DESCRIBING = /^(sha256|sha1|md5)\s*[:=]\s*[0-9a-f]{32,64}$/i;
+  // Depth 8, not 4: Kubernetes-shaped records nest deeply and the digest is
+  // often at the bottom. Tetragon puts the image digest at
+  // .process_exec.process.pod.container.image.id — depth 6 — so a limit of 4
+  // walked past the only hash in the record. Still bounded, and the 8-value cap
+  // stops a pathological document doing work.
+  const walk = (o: any, key: string, depth: number) => {
+    if (depth > 8 || out.size >= 8) return;
+    if (Array.isArray(o)) { for (const v of o) walk(v, key, depth + 1); return; }
+    if (o && typeof o === "object") {
+      for (const k of Object.keys(o)) walk(o[k], k, depth + 1);
+      return;
+    }
+    if (typeof o !== "string") return;
+    if (_SELF_DESCRIBING.test(o.trim()) || _HASH_FIELD_NAMES.has(key.toLowerCase())) add(o);
+  };
+  walk(obj, "", 0);
+  return out.size ? Array.from(out) : undefined;
+}
+
+/** Exported for tests/parser-hash-ioc-reachability.test.ts — the allowlist's
+ *  identifier-vs-digest distinction is the part worth pinning. */
+export const _testHashIocs = (obj: any) => _hashIocs(obj);
+
 function _msgOrSummary(obj: any): string {
   if (obj == null || typeof obj !== "object") return "";
   for (const k of _MSG_DIRECT) {
@@ -2579,6 +2658,7 @@ function parseMcAfeeJSON(obj: any): NormalizedLog | null {
       source: "trellix-dlp", level: "warn", category: "data_loss_prevention",
       message: `DLP: ${obj.ViolatedRuleName || obj.PolicyName || ""} by ${obj.UserName || "unknown"}`,
       sourceIp: safeIp(obj.SourceIP), user: safeUser(obj.UserName), hostname: obj.MachineName,
+      iocs: _hashIocs(obj),
       rawLine: JSON.stringify(obj), parserUsed: "trellix-dlp-json",
     };
   }
@@ -31712,6 +31792,7 @@ function parseAquaSecurityJsonB146(line: string): NormalizedLog | null {
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
+      iocs: _hashIocs(obj),
       rawLine: line,
       parserUsed: "parseAquaSecurityJsonB146",
     };
@@ -31737,6 +31818,7 @@ function parseAnchoreJsonB146(line: string): NormalizedLog | null {
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
+      iocs: _hashIocs(obj),
       rawLine: line,
       parserUsed: "parseAnchoreJsonB146",
     };
@@ -39491,6 +39573,7 @@ function parseAquaSecurityJson(obj: any): NormalizedLog | null {
     message: `Aqua ${category} container=${String(containerId).slice(0, 12)} image=${image} user=${user} cmd="${cmd}" action=${action} risk=${risk}`,
     user: safeUser(user),
     action: String(action),
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseAquaSecurityJson",
   };
@@ -46135,6 +46218,7 @@ function parseJFrogXrayJson(obj: any): NormalizedLog | null {
     category: "vulnerability",
     message: `[JFrog Xray] ${cve} severity=${issue.severity} artifact=${artifact} summary="${(issue.summary || "").substring(0, 100)}"`,
     action: "deny",
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "jfrog-xray-json",
   };
@@ -49337,6 +49421,10 @@ function parseSentinelOneDeepVizJson(obj: any): NormalizedLog | null {
                    ?? obj?.user ?? obj?.userName),
     hostname: obj?.endpointName ?? obj?.endpoint_name ?? obj?.agentComputerName
               ?? obj?.hostname ?? obj?.computerName,
+    // The message deliberately shows a 16-char prefix for readability. That is
+    // display, not data: extractLogHashes cannot use it (16 chars match none of
+    // {32}/{40}/{64}), so the FULL digest goes to iocs, which is what it reads.
+    iocs: _hashIocs(obj, [sha256]),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseSentinelOneDeepVizJson",
   };
@@ -49537,6 +49625,7 @@ function parseAnchoreJson(obj: any): NormalizedLog | null {
     level: sevMap[severity ?? "Medium"] ?? "warn",
     category: "vulnerability",
     message: `Anchore: ${cve ?? "finding"} in ${pkg ?? "?"} severity=${severity ?? "?"} fix=${fix ?? "none"} — image=${typeof imageDigest === "string" ? imageDigest.slice(0, 20) : "?"}... (${vulns.length} total)`,
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseAnchoreJson",
   };
@@ -49681,6 +49770,7 @@ function parseTetragonJson(obj: any): NormalizedLog | null {
     category: "security",
     message: `Tetragon: ${evtType}${funcName ? " func=" + funcName : ""} binary=${binary ?? "?"} pid=${pid ?? "?"} node=${node}`,
     hostname: node,
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseTetragonJson",
   };
@@ -50455,6 +50545,7 @@ function parseGrype(obj: any): NormalizedLog | null {
     level,
     category: "vulnerability_management",
     message: `Grype: ${image} — ${critCount} critical, ${highCount} high (${matches.length} total)${topMatch?.vulnerability?.id ? `; top: ${topMatch.vulnerability.id} in ${topMatch.artifact?.name ?? "?"}` : ""}`,
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "grype-json",
   };
@@ -50535,6 +50626,7 @@ function parseHarborRegistry(obj: any): NormalizedLog | null {
     category: "container_security",
     message: `Harbor: ${eventType}${repo ? ` on ${repo}` : ""}${tag ? `:${tag}` : ""}${scanSeverity ? ` [scan: ${scanSeverity}]` : ""}${operator ? ` by ${operator}` : ""}`,
     user: safeUser(operator || undefined),
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "harbor-registry-json",
   };
@@ -50855,6 +50947,7 @@ function parseChefInSpecJson(obj: any): NormalizedLog | null {
     level: failedCount > 0 ? "warn" : "info",
     category: "compliance",
     message: `InSpec: profile "${profileName}" — ${failedCount} failed, ${passedCount} passed of ${totalControls}${topFailed ? `; top failure: ${topFailed.id ?? topFailed.title}` : ""}`,
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "chef-inspec-json",
   };
@@ -50986,6 +51079,7 @@ function parseSonarQube(obj: any): NormalizedLog | null {
     level: sevMap[severity] ?? "info",
     category: "application_security",
     message: `SonarQube: [${severity}] ${type} — ${rule}${component ? ` in ${component}` : ""}${project ? ` (${project})` : ""}`,
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "sonarqube-json",
   };
@@ -51112,6 +51206,7 @@ function parseTrivyJson(obj: any): NormalizedLog | null {
     level,
     category: "vulnerability_management",
     message: `Trivy scan: ${artifactName} — ${criticalCount} critical, ${highCount} high (${allVulns.length} total)${topVuln?.VulnerabilityID ? `; top: ${topVuln.VulnerabilityID} in ${topVuln.PkgName ?? "?"}` : ""}`,
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "trivy-json",
   };
@@ -51205,6 +51300,7 @@ function parseMend(obj: any): NormalizedLog | null {
     level,
     category: "vulnerability_management",
     message: `Mend/WhiteSource: [${severity}] ${vulnName}${cvss ? ` (CVSS ${cvss})` : ""}${library ? ` in ${library}` : ""}${product ? ` — ${product}` : ""}${policy ? ` [policy: ${policy}]` : ""}`,
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "mend-json",
   };
@@ -54513,6 +54609,7 @@ function parseContainerScan(obj: any): NormalizedLog | null {
     category: "vulnerability",
     message: `[ContainerScan] ${obj.vulnerability.id} sev=${obj.vulnerability.severity} pkg=${obj.artifact.name}@${obj.artifact.version || "?"} fix=${hasFix ? "available" : "none"}`,
     action: "allow",
+    iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "container-scan",
   };
@@ -70823,6 +70920,7 @@ function parseCiscoIdsB239Json(line: string): NormalizedLog | null {
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
+      iocs: _hashIocs(obj),
       rawLine: line,
       parserUsed: "parseCiscoIdsB239Json",
     };
