@@ -45132,7 +45132,13 @@ function parseMSSQLExtEvents(line: string): NormalizedLog | null {
 // Grafana Loki structured log (LogQL push / query result text line)
 //   {job="nginx", instance="server1"} 2024-01-01T12:00:00Z level=error msg="..."
 function parseGrafanaLoki(line: string): NormalizedLog | null {
-  if (_isJsonDoc(line)) return null;
+  // A Loki line legitimately STARTS with '{': the label set ({job="…"}) is
+  // brace-delimited but is not JSON. The blanket _isJsonDoc guard used by
+  // other text parsers made this one decline its own documented format —
+  // every label-set line fell through to the kv-generic fallback. Refine the
+  // guard: a JSON document quotes its FIRST KEY (`{"…`); a LogQL label set
+  // never does (`{job=`), so only the quoted-first-key shape is declined.
+  if (_isJsonDoc(line) && /^\{\s*"/.test(line)) return null;
   if (!/\{[^}]*job="[^"]*"[^}]*\}|\{[^}]*service_name="[^"]*"[^}]*\}/i.test(line)) return null;
   const labelsM = line.match(/^\{([^}]+)\}/);
   if (!labelsM) return null;
@@ -45141,8 +45147,11 @@ function parseGrafanaLoki(line: string): NormalizedLog | null {
   const message = line.replace(/^\{[^}]+\}\s+\S+\s*/, "").substring(0, 400);
   const level = labels.level || labels.severity || (message.match(/\blevel[=:\s]+(\w+)/i)?.[1] || "info");
   const isError = /error|critical/i.test(level);
+  // The token after the label set is the entry's own timestamp — honor it.
+  const lokiTs = line.match(/^\{[^}]+\}\s+(\d{4}-\d{2}-\d{2}T[\d:.]+Z?)/)?.[1];
+  const lokiTsD = lokiTs ? new Date(lokiTs) : null;
   return {
-    timestamp: new Date(),
+    timestamp: lokiTsD && !isNaN(lokiTsD.getTime()) ? lokiTsD : new Date(),
     source: "loki",
     level: isError ? "error" : /warn/i.test(level) ? "warn" : "info",
     category: "application",
@@ -45690,7 +45699,14 @@ function parseMicrosoftDNS(line: string): NormalizedLog | null {
 //   10,01/01/2024,12:00:00,Assign,192.168.1.100,client-pc,00-11-22-33-44-55
 function parseMicrosoftDHCP(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/dhcp.*\d+,\d{2}\/\d{2}\/\d{4}|DhcpSrv|DHCP.*Assign|DHCP.*Release|DHCP.*Deny/i.test(line)) return null;
+  // The DHCP server writes DhcpSrvLog-*.log rows as BARE CSV —
+  // "10,08/08/26,14:22:31,Assign,10.44.2.117,host,MAC,…" — with no "DHCP"
+  // marker anywhere on the line, so the marker-demanding gate sent every real
+  // row to raw; a marker-prefixed line in turn breaks the numeric-id check on
+  // column 0. Accept the bare shape by structure: numeric id, MM/DD/YY(YY)
+  // date column, HH:MM:SS time column.
+  const bareCsv = /^\d{1,5},\d{2}\/\d{2}\/(?:\d{4}|\d{2}),\d{2}:\d{2}:\d{2},/.test(line);
+  if (!bareCsv && !/dhcp.*\d+,\d{2}\/\d{2}\/\d{4}|DhcpSrv|DHCP.*Assign|DHCP.*Release|DHCP.*Deny/i.test(line)) return null;
   const parts = line.split(",");
   if (parts.length < 5) return null;
   // Columns are ID,Date,Time,Description,IP,Host,MAC — Date and Time are SEPARATE columns,
@@ -45704,8 +45720,18 @@ function parseMicrosoftDHCP(line: string): NormalizedLog | null {
   const mac  = parts[6]?.trim();
   const isDenied = /deny|decline|nack/i.test(eventId || desc || "");
   if (!/^\d+$/.test(eventId)) return null;
+  // Columns 1–2 are the event's own date and time (2- or 4-digit year, local
+  // clock) — honor them rather than the moment of ingest.
+  const dhcpDate = parts[1]?.trim().match(/^(\d{2})\/(\d{2})\/(\d{2}|\d{4})$/);
+  const dhcpTime = /^\d{2}:\d{2}:\d{2}$/.test(parts[2]?.trim() ?? "") ? parts[2].trim() : null;
+  let dhcpTs: Date | null = null;
+  if (dhcpDate && dhcpTime) {
+    const yyyy = dhcpDate[3].length === 2 ? `20${dhcpDate[3]}` : dhcpDate[3];
+    dhcpTs = new Date(`${yyyy}-${dhcpDate[1]}-${dhcpDate[2]}T${dhcpTime}`);
+    if (isNaN(dhcpTs.getTime())) dhcpTs = null;
+  }
   return {
-    timestamp: new Date(),
+    timestamp: dhcpTs ?? new Date(),
     source: "microsoft-dhcp",
     level: isDenied ? "warn" : "info",
     category: "network",
@@ -97637,7 +97663,11 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   // CloudWatch / app logs share the prefix but never use the `word:` tail).
   if (
     /\b(consul|nomad|vault|boundary)\b/i.test(trimmed)
-    || /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+\[(?:ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\]\s+\w[\w-]*:\s/i.test(trimmed)
+    // The subsystem token is DOTTED in real hclog — "agent.server.raft:",
+    // "core.cluster-listener:" — and `\w[\w-]*:` allowed no dot, so every
+    // subsystem-qualified Consul/Vault/Nomad line failed this structural
+    // gate and fell through to the kv-generic fallback.
+    || /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+\[(?:ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\]\s+\w[\w.-]*:\s/i.test(trimmed)
   ) {
     const parsed = parseConsul(trimmed);
     if (parsed) return _memoHit(parseConsul, parsed);
@@ -98428,8 +98458,12 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     if (parsed) return _memoHit(parseMicrosoftDNS, parsed);
   }
 
-  // 233. Microsoft Windows DHCP Server log (CSV)
-  if ((NG.has(6580323)||NG.has(6386547)) && /*lit:dhcp,dhcpsrv,assign*/ /dhcp.*\d+,\d{2}\/\d{2}\/\d{4}|DhcpSrv|DHCP.*Assign|DHCP.*Deny/i.test(trimmed)) {
+  // 233. Microsoft Windows DHCP Server log (CSV). The server's own
+  // DhcpSrvLog-*.log rows are BARE CSV with no "dhcp" text on the line, so the
+  // literal prefilter can never see them — the structural alternative
+  // (numeric id, MM/DD/YY(YY), HH:MM:SS) is checked without it.
+  if (((NG.has(6580323)||NG.has(6386547)) && /*lit:dhcp,dhcpsrv,assign*/ /dhcp.*\d+,\d{2}\/\d{2}\/\d{4}|DhcpSrv|DHCP.*Assign|DHCP.*Deny/i.test(trimmed))
+      || /^\d{1,5},\d{2}\/\d{2}\/(?:\d{4}|\d{2}),\d{2}:\d{2}:\d{2},/.test(trimmed)) {
     const parsed = parseMicrosoftDHCP(trimmed);
     if (parsed) return _memoHit(parseMicrosoftDHCP, parsed);
   }

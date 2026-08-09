@@ -2219,7 +2219,7 @@ const covered = new Set<string>();
 
   // The measured floor. Raising it requires adding corpus lines; lowering it
   // requires deleting this line in review — never silent.
-  const FLOOR = 2513;
+  const FLOOR = 2523;
   ok(exercised.length >= FLOOR,
     `coverage may only grow: ${exercised.length} exercised ≥ floor ${FLOOR} (raise the floor when you add corpus lines)`);
   if (exercised.length >= FLOOR) console.log(`  ✓ ratchet holds (floor ${FLOOR})`);
@@ -2858,7 +2858,7 @@ const covered = new Set<string>();
   console.log(`  exercised ONLY by a guard-derived line      : ${onlyPlaceholder.length}`);
 
   // Realistic coverage may only grow.
-  const REAL_FLOOR = 1195;
+  const REAL_FLOOR = 1205;
   ok(realistic.size >= REAL_FLOOR,
     `3o: realistic coverage may only grow: ${realistic.size} >= floor ${REAL_FLOOR} (raise the floor when you add realistic records)`);
   if (realistic.size > REAL_FLOOR + 10) {

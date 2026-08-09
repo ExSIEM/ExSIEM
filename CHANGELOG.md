@@ -3,6 +3,29 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.880.0] - 2026-08-09
+
+Parser sweep round two: ten more zero-coverage identities got realistic vendor records — kubernetes, klog, kafka, consul (hclog), nagios, macos-asl, gitleaks, grafana-loki, microsoft-dhcp, github-advanced-security-json — and three of them turned out to be unreachable for the only shapes their vendors emit.
+
+### Fixed
+
+- **Every subsystem-qualified HashiCorp hclog line fell to the kv-generic fallback** (dispatch gate for `parseConsul`).
+  The structural gate demanded an UNdotted subsystem token (`\w[\w-]*:`), but real hclog subsystems are dotted — `agent.server.raft:`, `core.cluster-listener:` — so a Consul raft election warning parsed as generic key=value with no source attribution. The token now admits dots.
+- **Grafana Loki's parser declined its own documented format** (`parseGrafanaLoki`).
+  A LogQL line STARTS with `{` — the label set (`{job="…"}`) is brace-delimited but is not JSON — and the blanket `_isJsonDoc` guard (added across 1,936 text parsers precisely to stop JSON theft) made this parser reject every label-set line. The guard is refined, not removed: a JSON document quotes its first key (`{"`), a label set never does (`{job=`), so only the quoted-first-key shape is declined. The entry's own timestamp (the token after the label set) is now honored too.
+- **Windows DHCP server logs could not reach their parser at all** (`parseMicrosoftDHCP` + its dispatch gate).
+  `DhcpSrvLog-*.log` rows are bare CSV — `10,08/08/26,14:22:31,Assign,10.44.2.117,host,MAC,…` — with no "DHCP" text anywhere on the line, and the gate demanded a DHCP marker; prefixing a marker in turn breaks the numeric-id check on column 0. No line can satisfy both, so every real row went to `raw`. The bare shape is now accepted structurally (numeric id, `MM/DD/YY(YY)` date column, `HH:MM:SS` time column) at both the parser and the literal-prefiltered dispatch gate, and the row's own date/time columns become the timestamp.
+
+### Added
+
+- **15 realistic vendor records** (`tests/fixtures/parser-corpus/coverage_realistic_5.json`): the ten identities above plus pins for already-covered neighbours (NX-OS `%ETHPORT`/`%VSHD` through the generic Cisco parser, MongoDB Atlas auth-failure audit, GCP SCC finding, Teams `MemberAdded` through the Office 365 parser).
+- Coverage ratchets raised: any-line 2513 → **2523**/3840, realistic 1195 → **1205**/3840; corpus 2948 lines.
+
+### Verified
+
+- parser-universe 212/0 — including both directions of the JSON-guard structural invariant on the refined Loki gate; parser-corpus routing/fields green; ReDoS gate green; parser-completeness, parser-affinity green; security gate green; `tsc` clean.
+
+
 ## [2.879.0] - 2026-08-09
 
 Parser coverage sweep, next round: nine identities that had NO corpus line — crowdstrike, cisco-ftd, cisco-amp, fail2ban, falco, k8s-event, netflow, datadog, nessus — got realistic vendor records, and writing them surfaced five parser defects of the same classes previous rounds found. Each was reproduced against the live dispatch chain before any change.
