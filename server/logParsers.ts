@@ -105291,6 +105291,64 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
       else if (cleaned !== v) (result as any)[k] = cleaned;
     }
   }
+  // ── Fallback key=value harvest ────────────────────────────────────────────
+  // Measured by tools/parser-verification-ledger.mjs: 482 parsers returned a
+  // tidy `message` and NO field a correlation rule can key on, while the line
+  // they were handed said `user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8` in
+  // plain sight. That is not 482 parser bugs. It is one missing fallback.
+  //
+  // Why it matters more than it looks: `user` and `sourceIp` are the GROUPING
+  // entities. A threshold rule counting "N failures for one account" against a
+  // source whose parser never sets `user` can never fill its window — the rule
+  // is enabled and cannot fire, the same silent-failure shape as an unresolvable
+  // uniqueField. Every field-keyed rule is blind to those 482 sources.
+  //
+  // Deliberately conservative:
+  //   · fills ONLY fields the parser left empty — a vendor parser that extracted
+  //     its own value always wins, so no existing extraction can regress
+  //   · runs only on key=value text, never on JSON (`{`-leading lines have their
+  //     own parsers, and harvesting inside a JSON body would pick up nested keys
+  //     that mean something different)
+  //   · reuses safeIp/safeUser/safePort, so a malformed value is dropped rather
+  //     than written through as a bogus grouping key
+  if (!/^\s*[[{]/.test(line)) {
+    const kv = (keys: string[]): string | undefined => {
+      for (const k of keys) {
+        const m = new RegExp(`(?:^|[\\s,;(\\[])${k}\\s*[=:]\\s*"?([^\\s",;)\\]]+)`, "i").exec(line);
+        if (m?.[1]) return m[1];
+      }
+      return undefined;
+    };
+    if (!result.user) {
+      const u = safeUser(kv(["user", "username", "user_name", "usr", "suser", "account", "accountname", "principal", "upn"]));
+      if (u) result.user = u;
+    }
+    if (!result.sourceIp) {
+      const ip = safeIp(kv(["src_ip", "srcip", "src", "source_ip", "sourceip", "client_ip", "clientip", "remote_addr", "remoteip"]));
+      if (ip) result.sourceIp = ip;
+    }
+    if (!result.destinationIp) {
+      const ip = safeIp(kv(["dst_ip", "dstip", "dst", "dest_ip", "destination_ip", "destip", "target_ip", "server_ip"]));
+      if (ip) result.destinationIp = ip;
+    }
+    if (result.port == null) {
+      const pt = safePort(kv(["dst_port", "dstport", "dport", "dpt", "destination_port", "destport", "server_port"]));
+      if (pt != null) result.port = pt;
+    }
+    if (!result.protocol) {
+      const pr = safeProto(kv(["proto", "protocol", "ip_proto", "transport"]));
+      if (pr) result.protocol = pr;
+    }
+    if (!result.hostname) {
+      const h = kv(["hostname", "host_name", "dvchost", "dvc", "computername", "device_name", "devname"]);
+      if (h && h.length <= 253) result.hostname = h;
+    }
+    if (!result.action) {
+      const a = kv(["action", "act", "disposition", "verdict", "outcome"]);
+      if (a) result.action = normalizeAction(a);
+    }
+  }
+
   // Backfill the event timestamp from the raw line when a vendor parser
   // stamped with new Date() (369 parsers do this today). Only override if
   // the parser-supplied timestamp is within 1s of now (i.e. the parser

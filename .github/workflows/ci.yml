@@ -675,6 +675,8 @@ jobs:
         run: npx tsx tests/rule-verification.test.ts
       - name: 'Vocabulary audit (report-only): rules whose every path to firing needs a word describing a conclusion, not an observation'
         run: npx tsx tools/rule-vocabulary-audit.mjs --limit=15
+      - name: 'Parser ledger (report-only): which parsers extract a field a rule can key on, and which return only text'
+        run: npx tsx tools/parser-verification-ledger.mjs --limit=10
       - name: Correlation regexes are execution-budgeted at compile time (catastrophic patterns rejected; zero vendor-rule regression)
         run: npx tsx tests/correlation-regex-execution-budget.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)
