@@ -1483,10 +1483,47 @@ version_cmp() {  # $1, $2  → is $1 newer/older/same relative to $2
     printf 'same'
 }
 
+# Paths that must never be copied from source, and never deleted from an
+# existing install (runtime state / secrets / local deps). Kept in one place so
+# the rsync path and the tar fallback stay in lockstep.
+SYNC_EXCLUDES=('.git' 'logs' '.env' 'node_modules')
+
 sync_source_tree() {  # $1 = source dir, $2 = destination dir
-    rsync -a --delete \
-        --exclude='.git' --exclude='logs' --exclude='.env' --exclude='node_modules' \
-        "$1/" "$2/"
+    local src="${1%/}" dest="${2%/}"
+    mkdir -p "$dest"
+
+    if command -v rsync &>/dev/null; then
+        local rsync_excludes=()
+        local e; for e in "${SYNC_EXCLUDES[@]}"; do rsync_excludes+=(--exclude="$e"); done
+        rsync -a --delete "${rsync_excludes[@]}" "$src/" "$dest/"
+        return
+    fi
+
+    # Fallback for hosts without rsync (minimal containers/images, or a failed
+    # rsync install): a tar copy honoring the same excludes, then a --delete
+    # equivalent pass. Without this the source copy silently no-op'd and the
+    # install came up with stale or missing code.
+    print_warning "rsync not found; using tar fallback to sync source tree"
+    local tar_excludes=()
+    local e; for e in "${SYNC_EXCLUDES[@]}"; do tar_excludes+=(--exclude="./$e"); done
+    ( cd "$src"  && tar "${tar_excludes[@]}" -cf - . ) \
+        | ( cd "$dest" && tar -xf - ) \
+        || { print_error "tar source sync failed"; return 1; }
+
+    # Emulate rsync --delete: drop files in dest that are no longer in source,
+    # while pruning (never traversing or removing) the excluded roots so an
+    # existing .env / logs / node_modules is preserved exactly as rsync does.
+    local prune=() first=1
+    for e in "${SYNC_EXCLUDES[@]}"; do
+        [[ $first -eq 1 ]] && first=0 || prune+=(-o)
+        prune+=(-path "./$e")
+    done
+    ( cd "$dest" && find . -mindepth 1 \( "${prune[@]}" \) -prune -o -print ) \
+        | while IFS= read -r rel; do
+            rel="${rel#./}"
+            [[ -z "$rel" ]] && continue
+            [[ -e "$src/$rel" ]] || rm -rf "${dest:?}/$rel"
+          done
 }
 
 setup_application() {
@@ -3065,15 +3102,27 @@ if [[ -n "$SRC_DIR" ]]; then
     log "Updating from local source: $SRC_DIR"
     # Sync code over the install dir. --delete removes files dropped upstream but
     # we exclude all customer state (.env, logs, node_modules, .git, uploads).
-    rsync -a --delete \
-        --exclude='.git' \
-        --exclude='.env' \
-        --exclude='logs' \
-        --exclude='node_modules' \
-        --exclude='uploads' \
-        --exclude='backups' \
-        "$SRC_DIR/" "$INSTALL_DIR/" \
-        || die "Failed to copy source from $SRC_DIR"
+    # rsync is the fast path; fall back to tar when it is not installed so an
+    # update on a minimal host doesn't silently no-op (same guard as install.sh's
+    # sync_source_tree).
+    _upd_excludes=('.git' '.env' 'logs' 'node_modules' 'uploads' 'backups')
+    if command -v rsync >/dev/null 2>&1; then
+        _rex=(); for _e in "${_upd_excludes[@]}"; do _rex+=(--exclude="$_e"); done
+        rsync -a --delete "${_rex[@]}" "$SRC_DIR/" "$INSTALL_DIR/" \
+            || die "Failed to copy source from $SRC_DIR"
+    else
+        warn "rsync not found; using tar fallback to update source tree"
+        _tex=(); for _e in "${_upd_excludes[@]}"; do _tex+=(--exclude="./$_e"); done
+        { ( cd "$SRC_DIR" && tar "${_tex[@]}" -cf - . ) | ( cd "$INSTALL_DIR" && tar -xf - ); } \
+            || die "Failed to copy source from $SRC_DIR"
+        _pr=(); _f=1
+        for _e in "${_upd_excludes[@]}"; do [ "$_f" = 1 ] && _f=0 || _pr+=(-o); _pr+=(-path "./$_e"); done
+        ( cd "$INSTALL_DIR" && find . -mindepth 1 \( "${_pr[@]}" \) -prune -o -print ) \
+            | while IFS= read -r _rel; do
+                _rel="${_rel#./}"; [ -z "$_rel" ] && continue
+                [ -e "$SRC_DIR/$_rel" ] || rm -rf "$INSTALL_DIR/$_rel"
+              done
+    fi
 else
     # ---- Git path (public repo) ---------------------------------------------
     log "Fetching latest ExSIEM code from GitHub..."
