@@ -105463,6 +105463,20 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
       const u = safeUser(kv(["user", "username", "user_name", "usr", "suser", "account", "accountname", "principal", "upn"]));
       if (u) result.user = u;
     }
+    // Space-separated principal, e.g. CUPS' `Sent 3 pages … for user alice`.
+    // Kept separate from the `key=value` harvest above and much tighter, because
+    // "user" followed by a space is also ordinary English: "no user found",
+    // "the user was notified". A stopword guard rejects those rather than
+    // writing `found` in as a grouping key — a wrong `user` is worse than an
+    // absent one, since it splits a threshold window instead of leaving it empty.
+    if (!result.user) {
+      const m = /(?:^|[\s,;(\[])(?:for\s+)?user(?:name)?\s+([A-Za-z0-9._\\@-]{2,64})(?=[,;)\]\s]|$)/i.exec(line);
+      const cand = m?.[1];
+      if (cand && !/^(found|none|unknown|name|id|list|account|access|agent|data|input|error|is|was|not|no|the|a|an)$/i.test(cand)) {
+        const u = safeUser(cand);
+        if (u) result.user = u;
+      }
+    }
     if (!result.sourceIp) {
       const ip = safeIp(kv(["src_ip", "srcip", "src", "source_ip", "sourceip", "client_ip", "clientip", "remote_addr", "remoteip"]));
       if (ip) result.sourceIp = ip;

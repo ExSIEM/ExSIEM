@@ -11397,6 +11397,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(oob.includes("[a-z0-9.-]{1,80}:(?!443"),
     "proxy tunnelling alerts on a non-standard port or a raw IP, not on CONNECT itself");
 
+  // ── Benign-corpus template ids must be unique ─────────────────────────────
+  // A batch of sixteen routine templates was added and one reused an existing
+  // id, "printer-job". Nothing failed: the per-template report keys on id, so
+  // one silently masked the other, and the older parameterised version was the
+  // one the report NAMED while the new hardcoded-user version was the one that
+  // filled a threshold window. The bench blamed the rule. The rule was fine.
+  const corpus = read("tests/fixtures/benign-corpus.ts");
+  const ids = [...corpus.matchAll(/\bid:\s*"([^"]+)"/g)].map((m) => m[1]);
+  const dupes = ids.filter((v, i) => ids.indexOf(v) !== i);
+  ok(dupes.length === 0,
+    `benign corpus has duplicate template id(s): ${[...new Set(dupes)].join(", ")} — ` +
+    `the per-template report keys on id, so a duplicate hides one template's result behind another`);
+  ok(ids.length > 100, `expected the benign corpus to be intact, found only ${ids.length} templates`);
+
   // ── The suite must KNOW which rules have been tested ──────────────────────
   // Every other rule gate answers a question about the library as a whole. None
   // of them could say whether a NAMED rule had ever been shown a log line, and

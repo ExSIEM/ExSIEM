@@ -7,9 +7,9 @@
     "policy": 2,
     "dead": 0,
     "untested": 1495,
-    "accumulatesOnBenign": 7,
+    "accumulatesOnBenign": 8,
     "attackLines": 184,
-    "benignEvents": 405
+    "benignEvents": 453
   },
   "byRule": {
     "/etc/passwd or /etc/shadow Modified": "PROVEN",
@@ -1615,7 +1615,7 @@
     "Unquoted Service Path Exploitation": "UNTESTED",
     "Unreleased Content Data Theft": "UNTESTED",
     "Unsigned Binary Executed from Temp Directory": "UNTESTED",
-    "Unusual Print Volume - Insider Threat": "UNTESTED",
+    "Unusual Print Volume - Insider Threat": "UNTESTED+accumulates",
     "Unusual Wire Transfer Approval": "PROVEN",
     "Ursnif/Gozi Banking Malware Detected": "UNTESTED",
     "USB HID Attack (Rubber Ducky)": "UNTESTED",
