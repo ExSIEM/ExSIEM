@@ -32,6 +32,46 @@ export type SuppressionOperator =
   | "exists" | "notExists"
   | "gt" | "lt" | "gte" | "lte";
 
+/**
+ * The ONLY fields a suppression rule can match on, and the canonical alert shape
+ * the matcher is handed.
+ *
+ * This set exists because `notExists` is the one operator that returns TRUE for a
+ * field that is not there — every other operator fails toward alerting. A rule
+ * whose field is outside this set is therefore not merely inert: the field is
+ * *always* absent, so `{field: "severity", operator: "notExists"}` matches every
+ * alert and silences the tenant's alerting completely, with a single condition and
+ * no error anywhere. "severity" is a real alert attribute, just not one the
+ * matcher is given, and the rule-builder's field control accepts free text — so
+ * this is a plausible thing for an operator to type, not only a typo.
+ *
+ * Keep in step with SUPPRESSION_FIELDS in client/src/lib/ruleBuilderOptions.ts.
+ */
+export const SUPPRESSION_ALERT_FIELDS = [
+  "message", "sourceIp", "destinationIp", "category", "source", "level",
+  "user", "port", "protocol", "action", "threatScore",
+] as const;
+
+const SUPPRESSION_FIELD_SET: ReadonlySet<string> = new Set(SUPPRESSION_ALERT_FIELDS);
+
+/** True when a suppression rule may match on this field name. */
+export function isSuppressionField(field: string): boolean {
+  return SUPPRESSION_FIELD_SET.has(field);
+}
+
+/**
+ * Project a trigger log onto the canonical alert shape. Both call sites
+ * (realtimePipeline's createAlertFromRule and detectionCoverage's test harness)
+ * build from this, so the harness cannot drift from what production matches —
+ * they previously hand-duplicated the same eleven-key literal, kept in step only
+ * by a comment.
+ */
+export function buildSuppressionAlert(src: Record<string, any> | null | undefined): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const f of SUPPRESSION_ALERT_FIELDS) out[f] = (src as any)?.[f] ?? undefined;
+  return out;
+}
+
 export interface SuppressionCondition {
   field: string;    // e.g. "sourceIp", "message", "category"
   operator: SuppressionOperator;
@@ -154,7 +194,16 @@ function matchCondition(
   // return true when the field is absent. "" counts as absent (a blank field is
   // effectively unset for alert-shaping purposes).
   if (cond.operator === "exists")    return raw !== undefined && raw !== null && raw !== "";
-  if (cond.operator === "notExists") return raw === undefined || raw === null || raw === "";
+  if (cond.operator === "notExists") {
+    // Fail CLOSED on a field the alert shape cannot carry. `notExists` is the only
+    // operator that returns true for an absent field, so on an unknown field it is
+    // unconditionally true and a one-condition rule blanket-suppresses the tenant.
+    // A field that IS part of the shape and happens to be empty is the legitimate
+    // case and still matches. This is the same "fail toward alerting" rule the
+    // empty-needle and unsafe-regex guards below follow.
+    if (!isSuppressionField(cond.field)) return false;
+    return raw === undefined || raw === null || raw === "";
+  }
   if (raw === undefined || raw === null) return false;
   const val = String(raw);
   // Lazily compute + cache the lowercased needle if a caller bypassed

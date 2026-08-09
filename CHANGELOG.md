@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.877.0] - 2026-08-09
+## [2.879.0] - 2026-08-09
 
 Parser coverage sweep, next round: nine identities that had NO corpus line — crowdstrike, cisco-ftd, cisco-amp, fail2ban, falco, k8s-event, netflow, datadog, nessus — got realistic vendor records, and writing them surfaced five parser defects of the same classes previous rounds found. Each was reproduced against the live dispatch chain before any change.
 
@@ -28,6 +28,77 @@ Parser coverage sweep, next round: nine identities that had NO corpus line — c
 ### Verified
 
 - parser-universe 212/0; parser-corpus routing/fields all green (one fixture updated — it PINNED the old generic-parser routing for `%FTD-1-430003` and now pins the dedicated parser with the same DstPort discipline); parser-corpus ReDoS gate green on both changed regexes; parser-completeness, parser-affinity, parser-count-consistency, microsoft-parsers green; security gate green; `tsc` clean.
+
+
+## [2.878.0] - 2026-08-09
+
+One suppression condition could silence a tenant's entire alert stream, with no error anywhere.
+
+### Fixed
+
+- **`notExists` on a field outside the alert shape suppressed every alert** (`server/suppressionEngine.ts`).
+  `notExists` is the only suppression operator that returns **true** for a field that is not there — every other one fails toward alerting, which is the safety rule the rest of this file is built around (empty needles never match, unsafe regexes are disabled, zero-condition rules are skipped). But the matcher is only ever handed a fixed eleven-field projection of the trigger log, so a condition naming anything else is *unconditionally* true. `{field: "severity", operator: "notExists"}` is a single condition that matches every alert and suppresses all of them, silently.
+
+  This is not only a typo scenario. `severity` and `title` are real alert attributes that simply are not in the projection, and the rule builder's field control is a free-text combobox, so an operator can reasonably type one. Nothing rejected it: the create route validated names and empty values but never field names.
+
+  Proven against the real engine before fixing — `severity`, `title` and a plain typo all returned suppressed, while `exists`, `equals` and `notEquals` on the same unknown field all correctly failed toward alerting, confirming `notExists` was the single hole. It now fails closed for a field outside `SUPPRESSION_ALERT_FIELDS`, while the legitimate case is untouched: `user notExists` still matches an alert with no user, and does not match one with a user.
+
+- **The alert projection was hand-duplicated in production and in the test harness** (`server/realtimePipeline.ts`, `server/detectionCoverage.ts`).
+  Both call sites built the same eleven-key literal by hand, kept in step by a comment — and the harness had already drifted once, missing `port` and `protocol` and therefore reporting a fire that production would have silenced. Both now build from one exported `buildSuppressionAlert()`, so a test result cannot diverge from what production matches. The projection also assigns every key explicitly, which is what lets the matcher distinguish "field is empty" from "field is not part of this shape".
+
+- **`endsWith` was missing from the empty-value rejection** (`server/routes/productionSiem.ts`).
+  The create route rejects an empty value for `contains`, `startsWith` and `regex` so the operator gets a clear error rather than an inert rule. `endsWith` was the one string operator left out, so an empty-valued `endsWith` passed the door and stored a rule that can never fire. The route now also rejects unknown field names, naming the valid set in the error.
+
+### Changed
+
+- **An existing test asserted this defect as correct behaviour.** `tests/suppression-operators.test.ts` pinned `hostname notExists → true`, which reads like the plain meaning of the operator but is a blanket suppression in production: `hostname` is not offered by the suppression rule builder and is in no alert, so the rule silences everything. The assertion is corrected in place with that reasoning recorded, and re-pointed at `destinationIp` — a field the matcher *is* handed and that is genuinely absent from the test alert, so it still exercises the operator.
+
+### Added
+
+- Seven behavioural cases in `tests/suppression-operators.test.ts` covering `notExists` on five out-of-shape fields plus both in-shape directions. **Five fail on revert** of the engine guard.
+- Invariant **766** pins the field set, the fail-closed guard, the shared projection at both call sites, the API rejections — and derives the engine's `SUPPRESSION_ALERT_FIELDS` and the builder's `SUPPRESSION_FIELDS` **from source** and compares them, so a builder-only field (unreachable) or an engine-only field (undiscoverable) fails the build. Verified non-vacuous by injecting a UI-only field: the check fires.
+
+### Verified
+
+- Gate **2625/0**; `tsc` clean; 13,630 smoke assertions; the four other suppression suites green.
+- Noted, not fixed here: `tests/detection-efficacy.test.ts` fails at **150/159** against its floor of 159 on a clean checkout of `main` — nine ATT&CK scenarios whose rules are present and enabled in the database but which no rule matches. Confirmed pre-existing and unrelated to this change by re-running on a stashed tree.
+
+## [2.877.0] - 2026-08-09
+
+### Added — a behavioral gate on the clipboard helper, and a sweep so an eighth page cannot appear
+
+2.876.0 fixed the seven pages that claimed a clipboard copy without checking
+the result. Both remediation passes pinned those fixes with source checks
+only; nothing exercised `copyText` itself, and nothing stops the ignored-result
+pattern from being reintroduced on a page no test names.
+`tests/token-rotation-clipboard.test.ts` (24 assertions, wired into CI)
+closes both gaps:
+
+- **The helper's boolean contract, executed** — the real
+  `client/src/lib/copyText.ts` is imported and driven through every
+  environment EX27-003 involved, via stubbed `navigator`/`document` globals:
+  secure context (resolves true, exact token reaches the API), clipboard
+  denied (falls back to `execCommand`, textarea cleaned up), insecure origin
+  (no `navigator.clipboard` at all — the plain-HTTP on-prem posture the
+  fallback exists for), `execCommand` refusing or throwing (false), and no
+  DOM whatsoever (false, without throwing into the click handler).
+- **The rotation flow's shape, pinned** — `rotateTokenMutation` is lifted
+  from `log-sources.tsx` and must await the copy, keep the success toast
+  inside the `copied === true` branch, and retain the plaintext for the
+  recovery dialog — which must render the token, offer retry and download,
+  and expose no accidental-dismissal path (`onOpenChange` absent).
+- **A client-wide call-site sweep** — every `copyText(` call in
+  `client/src` is classified; a site that discards the result and then
+  claims "copied" within the following lines fails the gate. Run against
+  the pre-2.876.0 tree, this sweep is what caught `deception.tsx`,
+  `mfa-setup.tsx` and `support.tsx`. Silent fire-and-forget stays legal;
+  claiming success you did not have does not.
+
+### Verified
+
+- token-rotation-clipboard 24/0 against the merged tree; release-hygiene,
+  deb-postinst 7/7, support-bundle, issue-report, ui-integration 8/8,
+  a11y 34/34 all green; `tsc` clean.
 
 
 ## [2.876.0] - 2026-08-09

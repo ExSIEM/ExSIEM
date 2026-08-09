@@ -13775,7 +13775,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/T1531 — Windows account deleted \(4726\)/.test(read("tests/detection-efficacy.scenarios.ts")) === false ||
      read("tests/detection-efficacy.scenarios.ts").includes('desc: "Windows account deleted (4726)"'),
     "…and the efficacy corpus pins all four forms so the coverage cannot regress");
-  ok(/EFFICACY_FLOOR \?\? "167"/.test(read("tests/detection-efficacy.test.ts")),
+  ok(/EFFICACY_FLOOR \?\? "175"/.test(read("tests/detection-efficacy.test.ts")),
     "…with the efficacy floor raised to match");
 }
 
@@ -14309,6 +14309,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 }
 
 
+
 // ── 765. FortiOS never emits `timestamp` — every record got ingest time ────
 {
   const raw = read("server/logParsers.ts");
@@ -14410,6 +14411,58 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/universal alerting\s*\n?\s*\/\/ vocabulary, not Siemplify's/.test(raw)
      && /obj\?\.alertId && \(obj\?\.environment \|\| obj\?\.siemplify/.test(lp),
     "siemplify: a bare alertId no longer makes a record a SOAR case");
+}
+
+// ── 766. notExists on a field outside the alert shape blanket-suppressed a tenant ─
+{
+  const se = read("server/suppressionEngine.ts");
+  const rp = read("server/realtimePipeline.ts");
+  const dc = read("server/detectionCoverage.ts");
+  const rbo = read("client/src/lib/ruleBuilderOptions.ts");
+  const psiem = read("server/routes/productionSiem.ts");
+
+  // `notExists` is the ONLY operator that returns true for a field that is not
+  // there; every other one fails toward alerting. The matcher is only ever handed
+  // a fixed field set, so a condition naming anything else is unconditionally true
+  // — one condition, no error, the tenant's whole alert stream silenced. The
+  // rule-builder's field control is free text and "severity"/"title" are real
+  // alert attributes that simply are not in that set, so this is a plausible thing
+  // to type rather than only a typo.
+  ok(/SUPPRESSION_ALERT_FIELDS/.test(se) && /export function isSuppressionField/.test(se),
+    "suppressionEngine defines the one field set a suppression rule may match on");
+  ok(/if \(!isSuppressionField\(cond\.field\)\) return false;/.test(se),
+    "suppressionEngine: notExists on a field outside that set fails toward alerting instead of matching every alert");
+
+  // One projection, used by production AND the test harness. These were two
+  // hand-duplicated eleven-key literals kept in step by a comment, and the harness
+  // had already drifted once (missing port/protocol), reporting a fire that
+  // production would have silenced.
+  ok(/export function buildSuppressionAlert/.test(se),
+    "suppressionEngine exports the canonical alert projection");
+  ok(/buildSuppressionAlert\(triggerLog as any\)/.test(rp),
+    "realtimePipeline builds the suppression alert from that projection, not a hand-written literal");
+  ok(/buildSuppressionAlert\(triggerEntry as any\)/.test(dc),
+    "detectionCoverage's harness uses the SAME projection, so a test result cannot diverge from production");
+
+  // Three-way agreement, derived from source rather than restated here: a field
+  // offered by the builder but absent from the engine set is unreachable, and one
+  // in the engine set but not offered is undiscoverable.
+  const engineFields = (se.match(/export const SUPPRESSION_ALERT_FIELDS = \[([\s\S]*?)\] as const;/)?.[1] ?? "")
+    .match(/"([a-zA-Z]+)"/g)?.map((s) => s.slice(1, -1)) ?? [];
+  const uiFields = (rbo.match(/export const SUPPRESSION_FIELDS: FieldOption\[\] = \[([\s\S]*?)\n\];/)?.[1] ?? "")
+    .match(/\{\s*value:\s*"([a-zA-Z]+)"/g)?.map((s) => s.replace(/.*"([a-zA-Z]+)"$/, "$1")) ?? [];
+  ok(engineFields.length === 11 && uiFields.length === 11,
+    `both suppression field lists parse (engine ${engineFields.length}, ui ${uiFields.length}) — a scan that matches nothing would pass the comparison below vacuously`);
+  ok(engineFields.length > 0 && [...engineFields].sort().join(",") === [...uiFields].sort().join(","),
+    "SUPPRESSION_ALERT_FIELDS and the builder's SUPPRESSION_FIELDS list the same fields — a builder-only field is unreachable, an engine-only field is undiscoverable");
+
+  // And rejected at the door, so the operator gets an error rather than a rule that
+  // cannot do what they meant.
+  ok(/unknown suppression field/.test(psiem),
+    "POST /suppression-rules rejects a field the matcher is never handed");
+  ok(/c\?\.operator === "endsWith" \|\|/.test(psiem),
+    "…and endsWith joins the empty-value rejection: it was the one string operator missing, so an empty endsWith stored an inert rule");
+
 }
 
 console.log("\n═══════════════════════════════════════════════════");

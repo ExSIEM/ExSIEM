@@ -248,4 +248,18 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1548.001", desc: "Linux capability set on a shell binary", line: '<86>Aug  3 12:00:00 lnx01 audispd: type=SYSCALL comm="setcap" exe="/sbin/setcap" success=yes  proctitle=setcap cap_setuid+ep /tmp/.x/rootbash  a0=cap_setuid' },
   { technique: "T1115", desc: "Clipboard harvesting by a background process", line: '<13>Aug  3 12:00:00 WIN01 Sysmon: EventID=24 Clipboard changed: Image: C:\\Users\\Public\\stealer.exe Session: 1 ClientInfo: user CORP\\bob  GetClipboardData in loop' },
   { technique: "T1071.004", desc: "DoH tunnel to a public resolver", line: '<14>Aug  3 12:00:00 fw01 suricata: alert  ET POLICY DNS over HTTPS Request  10.0.0.5:51234 -> 1.1.1.1:443  proto=TCP  sni=cloudflare-dns.com  bytes_toserver=94112 bytes_toclient=812344' },
+
+  // ── Fifth pass, again from the vocabulary audit's lead list ───────────────
+  // Six of eight already worked. The two that did not were both about consumer
+  // cloud — the primary way data leaves a small business — and both waited on a
+  // word: "C2" in a proxy log, and "upload" where a proxy writes a verb and a
+  // byte count.
+  { technique: "T1071.001", desc: "C2 staged through a Dropbox API token", line: '<14>Aug  3 12:00:00 proxy01 squid: 10.0.0.5 TCP_MISS/200 41200 POST https://content.dropboxapi.com/2/files/upload - HIER_DIRECT/162.125.1.15 "Authorization: Bearer sl.B1234" user-agent="python-requests/2.32.3" bytes=8412000' },
+  { technique: "T1090.003", desc: "Rogue wireless access point on the corporate LAN", line: '<134>Aug  3 12:00:00 wlc01 Cisco-WLC: %APF-4-ROGUE_AP_DETECTED: Rogue AP 00:11:22:33:44:55 with SSID "CorpWiFi-Guest" detected on channel 6 by AP-215, classified MALICIOUS, on-wire' },
+  { technique: "T1078.004", desc: "Cloud resource created in a region the estate never uses", line: '{"eventVersion":"1.08","eventSource":"ec2.amazonaws.com","eventName":"RunInstances","awsRegion":"ap-southeast-3","sourceIPAddress":"203.0.113.9","userIdentity":{"userName":"svc-ci"},"requestParameters":{"instanceType":"p4d.24xlarge","maxCount":8}}' },
+  { technique: "T1552.005", desc: "Azure VM Run Command used to execute a script", line: '{"time":"2026-08-03T12:00:00Z","category":"Administrative","operationName":"Microsoft.Compute/virtualMachines/runCommand/action","resultType":"Success","callerIpAddress":"203.0.113.9","identity":{"claims":{"name":"attacker@corp.com"}},"properties":{"message":"Invoke-AzVMRunCommand -ScriptPath payload.ps1"}}' },
+  { technique: "T1567.002", desc: "Exfiltration to a personal cloud drive", line: '<14>Aug  3 12:00:00 proxy01 squid: 10.0.0.5 TCP_MISS/200 2411000000 PUT https://api.onedrive.com/v1.0/me/drive/items/root:/backup.7z:/content - HIER_DIRECT/13.107.42.12 user=jdoe' },
+  { technique: "T1219", desc: "Unapproved remote-access tool installed", line: '<13>Aug  3 12:00:00 WIN01 Sysmon: Process Create: Image: C:\\Users\\bob\\Downloads\\AnyDesk.exe CommandLine: AnyDesk.exe --install --start-with-win --silent ParentImage: C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' },
+  { technique: "T1136.003", desc: "Cloud account created outside the IdP", line: '{"eventVersion":"1.08","eventSource":"iam.amazonaws.com","eventName":"CreateUser","sourceIPAddress":"203.0.113.9","userIdentity":{"userName":"svc-ci"},"requestParameters":{"userName":"backdoor-admin"},"responseElements":{"user":{"arn":"arn:aws:iam::123456789012:user/backdoor-admin"}}}' },
+  { technique: "T1207", desc: "DCShadow — rogue DC registration", line: '<13>Aug  3 12:00:00 DC01 Microsoft-Windows-Security-Auditing: 4742 A computer account was changed. Account Name: EVILDC$ Attributes: servicePrincipalName added GC/evildc.corp.local  DCShadow rogue domain controller registration' },
 ];
