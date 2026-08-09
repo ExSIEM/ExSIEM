@@ -16589,6 +16589,25 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Every retention window the schema exposes. A non-positive value is
+  // nonsensical and, worse, silent: the retention engine's posDays() clamp
+  // (server/retentionEngine.ts) substitutes the column DEFAULT for any value < 1,
+  // so a stored `logRetentionDays: -10` runs as 90 days — the configured policy
+  // and the effective policy diverge with no error. Reject at write time on both
+  // create and update, alongside the existing tier-ordering check.
+  const RETENTION_DAY_FIELDS = [
+    "logRetentionDays", "warmRetentionDays", "coldRetentionDays", "frozenRetentionDays",
+    "hotRetentionDays", "archiveRetentionDays", "alertRetentionDays", "aiInsightRetentionDays",
+    "offenseRetentionDays", "iocRetentionDays", "reportRetentionDays",
+  ] as const;
+  const firstBadRetentionDay = (vd: any): string | null => {
+    for (const k of RETENTION_DAY_FIELDS) {
+      const v = vd[k];
+      if (v != null && (!Number.isInteger(v) || v < 1)) return k;
+    }
+    return null;
+  };
+
   app.post("/api/retention-policies", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
@@ -16619,6 +16638,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       // but rejecting the config avoids a surprising, hard-to-reason-about policy.
       {
         const vd: any = validation.data;
+        const badDay = firstBadRetentionDay(vd);
+        if (badDay)
+          return res.status(400).json({ message: `${badDay} must be a positive integer (>= 1 day).` });
         if (vd.logRetentionDays != null && vd.warmRetentionDays != null && vd.logRetentionDays < vd.warmRetentionDays)
           return res.status(400).json({ message: "logRetentionDays must be >= warmRetentionDays (logs are archived to cold at warmRetentionDays)." });
         if (vd.logRetentionDays != null && vd.coldRetentionDays != null && vd.logRetentionDays < vd.coldRetentionDays)
@@ -16681,6 +16703,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       // update touching only one side is left to the clamp.
       {
         const vd: any = validation.data;
+        const badDay = firstBadRetentionDay(vd);
+        if (badDay)
+          return res.status(400).json({ message: `${badDay} must be a positive integer (>= 1 day).` });
         if (vd.logRetentionDays != null && vd.warmRetentionDays != null && vd.logRetentionDays < vd.warmRetentionDays)
           return res.status(400).json({ message: "logRetentionDays must be >= warmRetentionDays (logs are archived to cold at warmRetentionDays)." });
         if (vd.logRetentionDays != null && vd.coldRetentionDays != null && vd.logRetentionDays < vd.coldRetentionDays)

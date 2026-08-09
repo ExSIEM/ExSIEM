@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.885.0] - 2026-08-09
+
+Continued API hardening: the retention-policy write API stored non-positive day windows that the engine then silently ignored. Found by live validation-boundary testing.
+
+### Fixed — retention-policy writes accepted negative/zero day windows and stored them
+
+`POST` / `PATCH /api/retention-policies` validated tier **ordering** (log ≥ warm ≥ cold) but not the **sign** of any `*RetentionDays` field, so `{"logRetentionDays": -10}` was accepted and stored. The retention engine's `posDays()` clamp (`server/retentionEngine.ts`) then substitutes the column default for any value `< 1` — so the stored policy said `-10` while the engine ran `90`. The configured policy and the effective policy diverged with no error, and an operator reading the policy back saw a number the system never honored. (The clamp means it was never data-destructive — that safety net stays — but the API should not store a value it will silently override.)
+
+Both handlers now screen every retention-day field (`logRetentionDays`, `warm`/`cold`/`frozen`/`hot`/`archive`, plus `alert`/`aiInsight`/`offense`/`ioc`/`report`) for a positive integer and reject with `400 "<field> must be a positive integer (>= 1 day)."` — at the same gate as the existing ordering check, on both create and update.
+
+### Verified
+
+- Live: valid positive windows still create/update `200`; negative and zero rejected `400` on both `POST` and `PATCH`; a rejected `PATCH` leaves the stored value intact. The wider validation sweep (invalid alert status/severity, offense severity, IOC type, case priority, correlation-rule negatives) confirmed those endpoints already reject bad input — retention was the one gap.
+- Security-regression invariant **771** (gate **2630/0**): both handlers must call the positive-integer screen, and the engine-side `posDays` clamp must remain as the authoritative net. `tsc` clean; doc-verification 158/158.
+
 ## [2.884.0] - 2026-08-09
 
 The index audit answered "no redundant indexes" while blind to two whole classes. 28 redundant indexes were hiding behind them.
@@ -42,6 +57,7 @@ The index audit answered "no redundant indexes" while blind to two whole classes
 - `verify:pg-indexes` clean across all seven detectors with `--ignore-known` **off**, so nothing is filtered.
 - Gate **2655/0**; `tsc` clean; smoke suite green.
 
+
 ## [2.883.0] - 2026-08-08
 
 Fourteen parsers extracted a file hash and then put it where nothing could read it.
@@ -80,6 +96,7 @@ The first version asserted only "some lines emit a hash" and "all emitted hashes
 ### Also corrected
 
 Mid-investigation I read six audit findings as 60-character malformed fixtures. They were `sha256:<64 hex>` — valid digests whose display the audit had truncated. The fixtures were fine; my allowlist was rejecting them. Recorded because the wrong reading would have led to "fix" the corpus instead of the code.
+
 ## [2.882.0] - 2026-08-09
 
 ### Fixed — one generic gate shadowed every resource-specific Azure parser
@@ -134,6 +151,7 @@ four, which is what `tools/release-notes.mjs` exists to guarantee.
 ### Coverage
 
 Realistic coverage rises to **1,207** of 3,840. Corpus 2,950 lines. Invariant 770.
+
 
 ## [2.881.0] - 2026-08-09
 

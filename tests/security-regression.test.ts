@@ -14593,6 +14593,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
 }
 
+// ── 771. Retention-policy writes must reject non-positive day windows ──────────
+{
+  const rt = stripLineComments(read("server/routes.ts"));
+  const re = stripComments(read("server/retentionEngine.ts"));
+  // A negative/zero *RetentionDays is silently rewritten by the engine's posDays()
+  // clamp to the column default, so a stored `logRetentionDays:-10` runs as 90 —
+  // the configured policy and the effective policy diverge with no error. The
+  // write API (POST + PATCH /api/retention-policies) must reject it at validation
+  // time so the two never disagree.
+  ok(/RETENTION_DAY_FIELDS\s*=\s*\[/.test(rt) && /firstBadRetentionDay/.test(rt),
+    "routes.ts: retention handlers must screen every *RetentionDays field for a positive integer");
+  const guardCount = (rt.match(/firstBadRetentionDay\(vd\)/g) || []).length;
+  ok(guardCount >= 2,
+    `routes.ts: both POST and PATCH /api/retention-policies must call firstBadRetentionDay (found ${guardCount}, need >=2)`);
+  ok(/must be a positive integer \(>= 1 day\)/.test(rt),
+    "routes.ts: retention day guard must 400 with a positive-integer message");
+  // The engine-side clamp stays as the authoritative non-destructive net — the
+  // API guard is defense-in-depth, not a replacement, so both must exist.
+  ok(/n >= 1 \? n : def/.test(re),
+    "retentionEngine.ts: posDays runtime clamp (>= 1 else default) must remain as the authoritative safety net");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
