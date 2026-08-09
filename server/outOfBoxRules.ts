@@ -777,7 +777,31 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Modification of registry run keys used for persistence",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HKCU\\\\Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run|HKLM.*CurrentVersion.*Run|reg.*add.*\\\\Run|registry.*run.*key)" },
+            // `reg.*add.*Run` matched an AWS CloudTrail record. Not by accident and not
+      // rarely: every record carries `awsRe(g)ion` and `sourceIPA(dd)ress`, and
+      // any AWS action whose name contains "Run" completes the chain — so routine
+      // patching via `AWS-RunPatchBaseline`, and every `RunInstances`, raised
+      // "Registry Run Key Persistence" at HIGH. Measured, not theorised.
+      //
+      // Same `Address`-contains-`add` collision already fixed in "User Added to
+      // Admin Group"; this is the class recurring in a different rule. Now the
+      // registry path needs a WRITE verb in front of it, which also stops
+      // `reg query` of the Run key — reconnaissance, not persistence — firing a
+      // persistence rule.
+            // `reg.*add.*Run` matched an AWS CloudTrail record. Not by accident and not
+      // rarely: every record carries `awsRe(g)ion` and `sourceIPA(dd)ress`, and any
+      // AWS action whose name contains "Run" completes the chain — so routine
+      // patching via `AWS-RunPatchBaseline`, and every `RunInstances`, raised
+      // "Registry Run Key Persistence" at HIGH. Measured, not theorised. Same
+      // `Address`-contains-`add` collision already fixed in "User Added to Admin
+      // Group"; this is that class recurring in a different rule.
+      //
+      // The registry path now needs a WRITE verb in front of it, which also stops
+      // `reg query` of the Run key — reconnaissance, not persistence — firing a
+      // persistence rule. WINLOGON Shell/Userinit hijacking is carried here too:
+      // one of the three same-named copies covered it and nothing else did, so a
+      // first pass at this fix silently dropped it.
+      { field: "message", operator: "regex", value: "(?i)((?:registry value set|reg(?:\\.exe)?\\s+add|set-itemproperty|new-itemproperty|regsetvalue)[^\\n]{0,160}CurrentVersion[^\\n]{0,40}(Run|Winlogon)|HK(CU|LM)[^\\n]{0,80}CurrentVersion\\\\(Run\\\\|Winlogon\\\\(Shell|Userinit))|\\bregistry\\b[^\\n]{0,20}\\brun\\b[^\\n]{0,10}\\bkey\\b[^\\n]{0,30}(creat|add|set|writ))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1568,7 +1592,31 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "New autorun entry added to registry run keys for persistence",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HKLM|HKCU)\\\\(SOFTWARE\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run|SOFTWARE\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\Winlogon).*(Set-ItemProperty|reg.*add|RegSetValueEx)" },
+            // `reg.*add.*Run` matched an AWS CloudTrail record. Not by accident and not
+      // rarely: every record carries `awsRe(g)ion` and `sourceIPA(dd)ress`, and
+      // any AWS action whose name contains "Run" completes the chain — so routine
+      // patching via `AWS-RunPatchBaseline`, and every `RunInstances`, raised
+      // "Registry Run Key Persistence" at HIGH. Measured, not theorised.
+      //
+      // Same `Address`-contains-`add` collision already fixed in "User Added to
+      // Admin Group"; this is the class recurring in a different rule. Now the
+      // registry path needs a WRITE verb in front of it, which also stops
+      // `reg query` of the Run key — reconnaissance, not persistence — firing a
+      // persistence rule.
+            // `reg.*add.*Run` matched an AWS CloudTrail record. Not by accident and not
+      // rarely: every record carries `awsRe(g)ion` and `sourceIPA(dd)ress`, and any
+      // AWS action whose name contains "Run" completes the chain — so routine
+      // patching via `AWS-RunPatchBaseline`, and every `RunInstances`, raised
+      // "Registry Run Key Persistence" at HIGH. Measured, not theorised. Same
+      // `Address`-contains-`add` collision already fixed in "User Added to Admin
+      // Group"; this is that class recurring in a different rule.
+      //
+      // The registry path now needs a WRITE verb in front of it, which also stops
+      // `reg query` of the Run key — reconnaissance, not persistence — firing a
+      // persistence rule. WINLOGON Shell/Userinit hijacking is carried here too:
+      // one of the three same-named copies covered it and nothing else did, so a
+      // first pass at this fix silently dropped it.
+      { field: "message", operator: "regex", value: "(?i)((?:registry value set|reg(?:\\.exe)?\\s+add|set-itemproperty|new-itemproperty|regsetvalue)[^\\n]{0,160}CurrentVersion[^\\n]{0,40}(Run|Winlogon)|HK(CU|LM)[^\\n]{0,80}CurrentVersion\\\\(Run\\\\|Winlogon\\\\(Shell|Userinit))|\\bregistry\\b[^\\n]{0,20}\\brun\\b[^\\n]{0,10}\\bkey\\b[^\\n]{0,30}(creat|add|set|writ))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2476,7 +2524,20 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Detects modification of standard Windows Run/RunOnce registry keys for persistence establishment.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HKCU.*Software.*Microsoft.*Windows.*CurrentVersion.*Run|HKLM.*Software.*Microsoft.*Windows.*CurrentVersion.*Run|reg.*add.*Run|Set-ItemProperty.*Run)" },
+            // `reg.*add.*Run` matched an AWS CloudTrail record. Not by accident and not
+      // rarely: every record carries `awsRe(g)ion` and `sourceIPA(dd)ress`, and any
+      // AWS action whose name contains "Run" completes the chain — so routine
+      // patching via `AWS-RunPatchBaseline`, and every `RunInstances`, raised
+      // "Registry Run Key Persistence" at HIGH. Measured, not theorised. Same
+      // `Address`-contains-`add` collision already fixed in "User Added to Admin
+      // Group"; this is that class recurring in a different rule.
+      //
+      // The registry path now needs a WRITE verb in front of it, which also stops
+      // `reg query` of the Run key — reconnaissance, not persistence — firing a
+      // persistence rule. WINLOGON Shell/Userinit hijacking is carried here too:
+      // one of the three same-named copies covered it and nothing else did, so a
+      // first pass at this fix silently dropped it.
+      { field: "message", operator: "regex", value: "(?i)((?:registry value set|reg(?:\\.exe)?\\s+add|set-itemproperty|new-itemproperty|regsetvalue)[^\\n]{0,160}CurrentVersion[^\\n]{0,40}(Run|Winlogon)|HK(CU|LM)[^\\n]{0,80}CurrentVersion\\\\(Run\\\\|Winlogon\\\\(Shell|Userinit))|\\bregistry\\b[^\\n]{0,20}\\brun\\b[^\\n]{0,10}\\bkey\\b[^\\n]{0,30}(creat|add|set|writ))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -6929,7 +6990,12 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
     description: "Detects C2 beaconing that only occurs during business hours, a technique to blend in with normal traffic and avoid anomaly detection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(c2.*business.*hours.*only|beacon.*8am.*5pm|malicious.*ip.*workday.*only|c2.*traffic.*business.*hours.*pattern)" },
+            // Required the log to say "c2 business hours only" — a sentence no device
+      // emits. The observable is the firewall's own threat-intel verdict:
+      // `threat_intel_match=true`, an IOC hit, a reputation lookup returning
+      // malicious. Measured SILENT on a real ASA line carrying exactly that, which
+      // meant a firewall feeding threat intelligence raised NOTHING.
+      { field: "message", operator: "regex", value: "(?i)(threat[_ -]?intel(ligence)?[_ -]?(match|hit)|\\bIOC[_ -]?(match|hit)\\b|reputation[^\\n]{0,20}(malicious|known[_ -]?bad)|blocklist[^\\n]{0,10}(match|hit)|known[_ -]?(bad|malicious)[^\\n]{0,10}(ip|host|domain)|c2[^\\n]{0,20}business[^\\n]{0,10}hours)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,
@@ -11303,7 +11369,12 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects anomalous patterns of privileged credential checkouts from PAM vaults (CyberArk, Delinea).",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PAM.*vault.*checkout.*anomaly|CyberArk.*credential.*bulk.*checkout|Delinea.*privileged.*checkout.*unusual|BeyondTrust.*mass.*checkout|PAM.*vault.*unusual.*access)" },
+            // `CyberArk.*credential.*bulk.*checkout` — three words in an order CyberArk
+      // does not write. It writes "retrieved 47 passwords". The COUNT is the
+      // detection, and it has to sit between the verb and the noun: a first
+      // attempt allowed 40 characters of slack and matched the 4412 in
+      // `ticket=INC-4412` on a single legitimate checkout.
+      { field: "message", operator: "regex", value: "(?i)((CyberArk|Delinea|Thycotic|BeyondTrust|Secret ?Server|HashiCorp Vault|PAM)[^\\n]{0,160}(retriev|checkout|check-out|fetch)\\w{0,4}[^\\n]{0,4}\\b\\d{2,}\\b[^\\n]{0,4}(password|secret|credential)|\\b\\d{2,}\\b[^\\n]{0,4}(password|secret|credential)s[^\\n]{0,40}(retriev|checkout|check-out)|(PAM|vault)[^\\n]{0,20}(bulk|mass)[^\\n]{0,20}(checkout|retriev))" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user" },
     timeWindowMinutes: 30,
@@ -15171,7 +15242,11 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects attackers abusing legitimate cloud services as C2 to blend with normal traffic.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cloud.*service.*C2.*blend|OneDrive.*C2.*channel|Google.*Docs.*C2.*abuse|Dropbox.*C2.*malware|SharePoint.*C2.*channel.*detect)" },
+            // "Living off the cloud" means using the provider's OWN tooling to execute
+      // on hosts — SSM SendCommand, Azure RunCommand — not a phrase about blending
+      // in. The pattern now requires that tooling AND a payload shape (curl, bash,
+      // -enc), so routine patching through the same API stays quiet.
+      { field: "message", operator: "regex", value: "(?i)((ssm[^\\n]{0,60}SendCommand|AWS-RunShellScript|AWS-RunPowerShellScript|RunCommand|Invoke-AzVMRunCommand|gcloud compute ssh)[^\\n]{0,300}(curl|wget|bash|powershell|IEX|base64|-enc)|(OneDrive|Google Docs|Dropbox|SharePoint)[^\\n]{0,20}C2)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 30,
@@ -20447,7 +20522,12 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects unauthorized creation or export of VM snapshots that may contain sensitive data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(VM.*snapshot.*unauthorized.*export|virtual.*machine.*snapshot.*copy.*anomaly|vSphere.*snapshot.*unauthorized.*create|VMware.*VMDK.*export.*unauthorized|VM.*disk.*image.*export.*unauthorized|snapshot.*clone.*unauthorized.*download)" },
+            // Needed "unauthorized" or "anomaly" in the log. AWS writes CreateSnapshot
+      // and then AttachVolume; VMware writes an export. Neither says the operator
+      // lacked authority — that is the SIEM's job. Reading a production disk by
+      // snapshotting it and mounting the copy elsewhere leaves exactly that trail,
+      // and a nightly backup snapshot with no attach or share stays quiet.
+      { field: "message", operator: "regex", value: "(?i)((CreateSnapshot|CopySnapshot|CreateImage|ModifySnapshotAttribute)[^\\n]{0,300}(AttachVolume|createVolumePermission|\"add\"|shared|restore)|VM[^\\n]{0,20}snapshot[^\\n]{0,30}(export|unauthoriz|copy)|(vSphere|VMware)[^\\n]{0,20}(snapshot|VMDK)[^\\n]{0,30}(export|clone|download)|ModifySnapshotAttribute|snapshot[^\\n]{0,20}(mounted|attached)[^\\n]{0,30}(different|another|foreign))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

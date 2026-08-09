@@ -2246,6 +2246,12 @@ function parseCiscoSyslog(line: string): NormalizedLog | null {
   // the SOURCE ip as the destination (dst=src, port=src-port). Decline just that
   // shape — AAA/WebVPN/%ASA auth lines stay here for their user extraction.
   if (/%ASA-\d-\d{6}/.test(line) && /\bfor\s+\w+:[\d.]+\/\d+.*\bto\s+\w+:[\d.]+\/\d+/i.test(line)) return null;
+  // Same split for FTD intrusion/malware events (430001–430006): they have a
+  // DEDICATED parser (parseCiscoFTD) that reads the SourceIP=/DestinationIP=
+  // pairs and files them under "ids"/"malware". This generic parser claimed
+  // them first and filed an IPS detection under plain "network", where no
+  // intrusion dashboard or category-scoped rule ever looks.
+  if (/%FTD-\d-43000[1-6]\b/i.test(line)) return null;
 
   const severityNum = parseInt(m[2]);
   const facility = m[1].toUpperCase();
@@ -3750,8 +3756,13 @@ function parseEDRJson(obj: any): NormalizedLog | null {
     if (typeof evt.SHA1String === "string" && /^[0-9a-f]{40}$/i.test(evt.SHA1String)) csIocs.push(`sha1:${evt.SHA1String.toLowerCase()}`);
     if (typeof evt.MD5String === "string" && /^[0-9a-f]{32}$/i.test(evt.MD5String)) csIocs.push(`md5:${evt.MD5String.toLowerCase()}`);
     return {
+      // metadata.eventCreationTime is EPOCH MILLISECONDS in the Streaming API
+      // (ProcessStartTime is seconds); multiplying ms by 1000 filed events in
+      // the year ~58000. Scale by magnitude.
       timestamp: evt.ProcessStartTime ? new Date(evt.ProcessStartTime * 1000) :
-                 obj.metadata?.eventCreationTime ? new Date(obj.metadata.eventCreationTime * 1000) : new Date(),
+                 obj.metadata?.eventCreationTime
+                   ? new Date(obj.metadata.eventCreationTime > 1e12 ? obj.metadata.eventCreationTime : obj.metadata.eventCreationTime * 1000)
+                   : new Date(),
       source: "crowdstrike",
       level: evt.Severity >= 4 ? "error" : evt.Severity >= 2 ? "warn" : "info",
       category: "edr",
@@ -6305,6 +6316,13 @@ function parseCyberArk(line: string): NormalizedLog | null {
 
 function parseOneLogin(obj: any): NormalizedLog | null {
   if (!obj.event_type_id && !obj.actor_user_name) return null;
+  // event_type_id alone is not OneLogin-distinctive: Cisco Secure Endpoint
+  // events carry a numeric event_type_id too (e.g. 1090519054), and this gate
+  // used to claim a "Threat Detected" AMP record as an authentication event —
+  // computer, file and detection all dropped. Demand one of the fields the
+  // Events API actually populates alongside the id.
+  if (!obj.actor_user_name && !obj.user_name && obj.actor_user_id == null && obj.user_id == null
+      && obj.account_id == null && obj.ipaddr === undefined && obj.notes === undefined && !obj.app_name) return null;
   // The Events API exposes a NUMERIC event_type_id and puts the human-readable
   // description in `notes`; it does not send an `event_type` string. The message
   // was built from that missing field plus actor_user_name, so a real record
@@ -6445,10 +6463,18 @@ function parseCheckPoint(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 function parseFail2ban(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  const m = line.match(/fail2ban\.\w+\[?\d*\]?:\s+\w+\s+\[(\S+)\]\s+(Ban|Unban|Found|Restore\s+Ban)\s+(\S+)/i);
+  // The daemon's own log pads the logger name and space-separates the pid
+  // bracket — "fail2ban.actions        [812]: NOTICE  [sshd] Ban 1.2.3.4".
+  // The old pattern only matched a bracket glued to the name
+  // (fail2ban.actions[812]:), a shape fail2ban does not emit, so every real
+  // Ban line fell through to `raw`.
+  const m = line.match(/fail2ban\.\w+\s*\[?\d*\]?:\s+\w+\s+\[(\S+)\]\s+(Ban|Unban|Found|Restore\s+Ban)\s+(\S+)/i);
   if (!m) return null;
+  // fail2ban always stamps the line ("2026-08-08 14:22:31,481", local time,
+  // comma millis) — honor it instead of the moment of ingest.
+  const ts = line.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})(?:,(\d{3}))?/);
   return {
-    timestamp: new Date(),
+    timestamp: ts ? new Date(`${ts[1]}T${ts[2]}${ts[3] ? `.${ts[3]}` : ""}`) : new Date(),
     source: `fail2ban/${m[1]}`,
     level: /^ban/i.test(m[2]) ? "warn" : "info",
     category: "intrusion_prevention",
@@ -6556,8 +6582,12 @@ function parseCiscoFTD(line: string): NormalizedLog | null {
   const m = line.match(/%FTD-(\d)-(\d+):\s*(.*)/i);
   if (!m) return null;
   const msg = m[3];
+  // FTD emits BOTH pair styles: "SourceIP=1.2.3.4" on intrusion/malware events
+  // and the structured "SrcIP: 1.2.3.4, DstPort: 445" on connection events
+  // (430002/430003 as exported by FMC). Reading only "=" made this parser
+  // weaker than the generic cisco parser on the vendor's most common shape.
   const kv: Record<string, string> = {};
-  const re = /(\w+)=([^,\s]+)/g;
+  const re = /(\w+)[=:]\s*([^,\s]+)/g;
   let kvm;
   while ((kvm = re.exec(msg)) !== null) kv[kvm[1]] = kvm[2];
   const msgId = parseInt(m[2]);
@@ -6566,15 +6596,21 @@ function parseCiscoFTD(line: string): NormalizedLog | null {
   // malware events were labeled "ids". Narrow intrusion to the non-malware IDs.
   const isMalware  = msgId >= 430004 && msgId <= 430006;
   const isIntrusion = msgId >= 430001 && msgId <= 430003;
+  // Connection events stamp the flow's own FirstPacketSecond/EventSecond —
+  // honor them rather than the moment of ingest.
+  const evtSec = kv.FirstPacketSecond ?? kv.EventSecond ?? kv.LastPacketSecond;
+  const evtTs = evtSec ? new Date(evtSec) : null;
   return {
-    timestamp: new Date(),
+    timestamp: evtTs && !isNaN(evtTs.getTime()) ? evtTs : new Date(),
     source: "cisco-ftd",
     level: parseInt(m[1]) <= 3 ? "error" : parseInt(m[1]) <= 5 ? "warn" : "info",
     category: isIntrusion ? "ids" : isMalware ? "malware" : /deny|drop/i.test(msg) ? "firewall" : "network",
     message: msg,
-    sourceIp: safeIp(kv.SourceIP || kv.src || extractIPs(msg)[0]),
-    destinationIp: safeIp(kv.DestinationIP || kv.dst || extractIPs(msg)[1]),
-    port: safePort(kv.DestinationPort ? parseInt(kv.DestinationPort) : undefined),
+    sourceIp: safeIp(kv.SourceIP || kv.SrcIP || kv.src || extractIPs(msg)[0]),
+    destinationIp: safeIp(kv.DestinationIP || kv.DstIP || kv.dst || extractIPs(msg)[1]),
+    // Destination port only — SrcPort is the ephemeral client port, and the
+    // service port is what every detection rule pivots on.
+    port: safePort(kv.DestinationPort ?? kv.DstPort ? parseInt(kv.DestinationPort ?? kv.DstPort) : undefined),
     protocol: safeProto(kv.Protocol),
     action: /deny|drop|block/i.test(msg) ? "blocked" : /allow|permit/i.test(msg) ? "allowed" : undefined,
     user: safeUser(kv.User),
@@ -32494,6 +32530,12 @@ function parseTenableSCJson(obj: any): NormalizedLog | null {
   if (!obj?.tsc_version && !obj?.repository_id
       && (obj?.purdue_level !== undefined || obj?.controller || obj?.ot_protocol
           || obj?.plc || obj?.scada || obj?.firmware_version)) return null;
+  // Same company a third time: a Nessus scan export names the finding's HOST
+  // (host.ip / host.hostname) with a numeric 0–4 severity, and this parser ran
+  // first and dropped both — a vulnerability with no asset. Defer that shape
+  // to parseNessusScan, which reads them.
+  if (!obj?.tsc_version && !obj?.repository_id && obj?.plugin_name && obj?.host
+      && typeof obj?.severity === "number") return null;
   const level = obj.severity === "Critical" || obj.severity === "High" ? "error" : obj.severity === "Medium" ? "warn" : "info";
   return {
     timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -52684,8 +52726,14 @@ function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
   if (typeof ev.SHA256String === "string" && /^[0-9a-f]{64}$/i.test(ev.SHA256String)) iocs.push(`sha256:${ev.SHA256String.toLowerCase()}`);
   if (typeof ev.SHA1String === "string" && /^[0-9a-f]{40}$/i.test(ev.SHA1String)) iocs.push(`sha1:${ev.SHA1String.toLowerCase()}`);
   if (typeof ev.MD5String === "string" && /^[0-9a-f]{32}$/i.test(ev.MD5String)) iocs.push(`md5:${ev.MD5String.toLowerCase()}`);
+  // Auth/UserActivity audit events carry UTCTimestamp — seconds in most
+  // streams, milliseconds in some — where detections carry ProcessStartTime.
+  const utcTs = Number(ev.UTCTimestamp);
   return {
-    timestamp: ev.ProcessStartTime ? new Date(ev.ProcessStartTime * 1000) : ev.DetectTime ? new Date(ev.DetectTime * 1000) : new Date(),
+    timestamp: ev.ProcessStartTime ? new Date(ev.ProcessStartTime * 1000)
+      : ev.DetectTime ? new Date(ev.DetectTime * 1000)
+      : utcTs ? new Date(utcTs > 1e12 ? utcTs : utcTs * 1000)
+      : new Date(),
     source: "crowdstrike-falcon",
     level: sev >= 3 || /Critical|High/i.test(ev.SeverityName || "") ? "error" : sev >= 2 ? "warn" : "info",
     category: /Detection|Incident/i.test(obj.metadata.eventType) ? "threat" : "endpoint",
@@ -52695,10 +52743,15 @@ function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
     // a Falcon DetectionSummaryEvent for Ransomware fired ZERO of ~1,800 rules.
     // EDR is the highest-signal source in the stack and its verdict was being
     // dropped on the floor between the parser and the rules.
-    message: `[CrowdStrike Falcon] type=${obj.metadata.eventType}${ev.DetectName ? ` detect="${String(ev.DetectName).substring(0, 120)}"` : ""}${ev.DetectDescription ? ` desc="${String(ev.DetectDescription).substring(0, 160)}"` : ""} host=${ev.ComputerName || ""} user=${ev.UserName || ""} file="${ev.FileName || ""}" severity=${ev.SeverityName || sev} disposition="${(ev.PatternDispositionDescription || "").substring(0, 80)}"${ev.SHA256String ? ` sha256=${ev.SHA256String}` : ""}${ev.Tactic ? ` tactic=${ev.Tactic}` : ""}${ev.Technique ? ` technique=${ev.Technique}` : ""}`,
-    sourceIp: safeIp(ev.LocalIP || ev.NetworkAccessIP),
+    // Audit events (AuthActivityAuditEvent / UserActivityAuditEvent) name the
+    // principal UserId, the client UserIp and the operation OperationName —
+    // none of which this message read, so a two-factor denial rendered as
+    // 'type=AuthActivityAuditEvent host= user= file="" …' with every field
+    // empty. Include them when present; detection fields are unaffected.
+    message: `[CrowdStrike Falcon] type=${obj.metadata.eventType}${ev.DetectName ? ` detect="${String(ev.DetectName).substring(0, 120)}"` : ""}${ev.DetectDescription ? ` desc="${String(ev.DetectDescription).substring(0, 160)}"` : ""}${ev.OperationName ? ` op=${ev.OperationName}` : ""}${ev.ServiceName ? ` service="${ev.ServiceName}"` : ""}${ev.Success !== undefined ? ` success=${ev.Success}` : ""} host=${ev.ComputerName || ""} user=${ev.UserName || ev.UserId || ""} file="${ev.FileName || ""}" severity=${ev.SeverityName || sev} disposition="${(ev.PatternDispositionDescription || "").substring(0, 80)}"${ev.SHA256String ? ` sha256=${ev.SHA256String}` : ""}${ev.Tactic ? ` tactic=${ev.Tactic}` : ""}${ev.Technique ? ` technique=${ev.Technique}` : ""}`,
+    sourceIp: safeIp(ev.LocalIP || ev.NetworkAccessIP || ev.UserIp),
     hostname: ev.ComputerName,
-    user: safeUser(ev.UserName),
+    user: safeUser(ev.UserName || ev.UserId),
     // "allow" was the default for ANY event whose disposition text didn't say
     // Blocked/Prevented/Killed — so a detection Falcon merely REPORTED (the common
     // case for a DetectionSummaryEvent, where PatternDispositionDescription is
@@ -55990,19 +56043,28 @@ function parseCiscoUmbrella(obj: any): NormalizedLog | null {
 //    { "date": "...", "event_type": "Threat Detected", "computer": {}, "file": {} }
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCiscoAMP(obj: any): NormalizedLog | null {
-  if (!obj?.event_type || !obj?.computer?.hostname || !obj?.computer?.ip_addresses) return null;
+  // The v1 event stream (webhook and /v1/events) nests addresses as
+  // computer.network_addresses[{ip,mac}] — ip_addresses[] appears only in some
+  // export tools. Demanding ip_addresses made the vendor's own shape
+  // unreachable here: it fell through to the OneLogin parser on its numeric
+  // event_type_id and a "Threat Detected" rendered as an authentication event.
+  const ampIp = obj?.computer?.ip_addresses?.[0] ?? obj?.computer?.network_addresses?.[0]?.ip;
+  if (!obj?.event_type || !obj?.computer?.hostname || !ampIp) return null;
   if (!obj?.file && !obj?.threat_name && !obj?.event_type) return null;
   const isAlert = /threat|malware|quarantine|blocked|exploit|trojan|ransomware/i.test(obj.event_type);
+  // v1 events name the verdict in `detection` ("W32.Ransom…"), not threat_name.
+  const ampSha = obj.file?.identity?.sha256;
   return {
     timestamp: obj.date ? new Date(obj.date) : new Date(),
     source: "cisco-amp",
     level: isAlert ? "error" : "info",
     category: "malware",
-    message: `${obj.event_type}: ${obj.file?.file_name || obj.threat_name || ""} on ${obj.computer.hostname}`,
-    sourceIp: safeIp(obj.computer.ip_addresses?.[0]),
+    message: `${obj.event_type}: ${obj.file?.file_name || obj.threat_name || obj.detection || ""} on ${obj.computer.hostname}`,
+    sourceIp: safeIp(ampIp),
     action: isAlert ? "blocked" : "allowed",
     hostname: obj.computer.hostname,
     user: safeUser(obj.user?.username),
+    iocs: typeof ampSha === "string" && /^[0-9a-f]{64}$/i.test(ampSha) ? [`sha256:${ampSha.toLowerCase()}`] : undefined,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "cisco-amp",
   };

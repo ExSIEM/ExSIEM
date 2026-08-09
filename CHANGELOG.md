@@ -3,6 +3,33 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.879.0] - 2026-08-09
+
+Parser coverage sweep, next round: nine identities that had NO corpus line — crowdstrike, cisco-ftd, cisco-amp, fail2ban, falco, k8s-event, netflow, datadog, nessus — got realistic vendor records, and writing them surfaced five parser defects of the same classes previous rounds found. Each was reproduced against the live dispatch chain before any change.
+
+### Fixed
+
+- **fail2ban's parser could not match the daemon's own log** (`server/logParsers.ts` `parseFail2ban`).
+  fail2ban writes `fail2ban.actions        [812]: NOTICE  [sshd] Ban 203.0.113.99` — logger name padded, pid bracket space-separated. The gate only matched a bracket glued to the name (`fail2ban.actions[812]:`), a shape the daemon does not emit, so every real Ban line fell through to `raw`. The pattern now tolerates the padding, and the line's own `2026-08-08 14:22:31,481` stamp is honored instead of ingest time.
+- **FTD intrusion/malware events were claimed by the generic Cisco parser and filed under "network"** (`parseCiscoSyslog`, `parseCiscoFTD`).
+  The generic facility parser ran first, so an IPS detection (`%FTD-1-430002`) landed in category `network` where no intrusion dashboard or category-scoped rule looks, and the dedicated parser — which distinguishes `ids` from `malware` — was dead code. The generic parser now declines 430001–430006 (same pattern as its existing ASA-connection defer). Made reachable, the dedicated parser was then weaker than what it replaced: it read only `Key=Value` pairs while FMC's connection events emit `SrcIP: …, DstPort: 445` — so it now reads both styles, takes the destination port only (the ephemeral SrcPort is never the pivot), and honors `FirstPacketSecond`/`EventSecond` flow timestamps.
+- **A Cisco Secure Endpoint "Threat Detected" rendered as a OneLogin authentication event** (`parseCiscoAMP`, `parseOneLogin`).
+  AMP's v1 stream nests addresses as `computer.network_addresses[{ip,mac}]`; the gate demanded `ip_addresses[]` (an export-tool shape), so the vendor's own webhook fell through — to the OneLogin parser, whose gate fired on any numeric `event_type_id` (AMP's is 1090519054). Computer, file and detection all dropped; the malware verdict became `category=authentication`. AMP now accepts both address shapes, names the verdict from `detection` when `threat_name` is absent, and surfaces `file.identity.sha256` as an IOC. OneLogin now demands a field the Events API actually populates alongside the id (`actor_user_*`, `user_*`, `account_id`, `ipaddr`, `notes`, `app_name`).
+- **CrowdStrike audit events parsed to an empty template; Streaming-metadata timestamps landed in year ~58000** (`parseCrowdStrikeFalconJson`, `parseEDRJson`).
+  The Falcon parser deliberately claims `AuthActivityAuditEvent`/`UserActivityAuditEvent` but read none of their fields — a two-factor denial rendered as `host= user= file=""` with every field empty. It now reads `UserId`/`UserIp`/`OperationName`/`ServiceName`/`Success` and the audit events' `UTCTimestamp` (seconds or ms, by magnitude). The generic branch multiplied `metadata.eventCreationTime` — epoch **milliseconds** in the Streaming API — by 1000; scaled by magnitude now.
+- **A Nessus scan export lost its host to the Tenable.sc parser** (`parseTenableSCJson`).
+  Same company, third product split (the OT defer already existed): a Nessus export names the finding's host (`host.ip`/`host.hostname`) with a numeric 0–4 severity, and the SC parser claimed it first and dropped both — a vulnerability with no asset. It now defers that shape to `parseNessusScan`, which reads them.
+
+### Added
+
+- **19 realistic vendor records** (`tests/fixtures/parser-corpus/coverage_realistic_4.json`): the nine gap identities above plus quality pins for already-covered neighbours (azure-ad sign-in with errorCode 50126, Entra ID Protection risk detection, GCP audit setIamPolicy, Defender XDR alert with evidence, Cortex XDR WildFire block, CyberArk password retrieval, FMC intrusion, OneLogin-adjacent shapes). Each asserts extracted source IPs and populated fields, so the extraction is pinned, not just the routing.
+- Both coverage ratchets raised to their measured values: any-line 2501 → **2513**/3840, realistic 1186 → **1195**/3840; gap list 1349 → 1340; corpus 2914 → 2933 lines.
+
+### Verified
+
+- parser-universe 212/0; parser-corpus routing/fields all green (one fixture updated — it PINNED the old generic-parser routing for `%FTD-1-430003` and now pins the dedicated parser with the same DstPort discipline); parser-corpus ReDoS gate green on both changed regexes; parser-completeness, parser-affinity, parser-count-consistency, microsoft-parsers green; security gate green; `tsc` clean.
+
+
 ## [2.878.0] - 2026-08-09
 
 One suppression condition could silence a tenant's entire alert stream, with no error anywhere.
