@@ -2247,7 +2247,17 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Detects large file transfers to cloud storage services such as Dropbox, Google Drive, Box, or personal OneDrive accounts.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(upload.*dropbox|google.*drive.*upload|box\\.com.*upload|onedrive.*personal.*upload|mega\\.nz|wetransfer|bytes.*sent.*[0-9]{7,})" },
+            // `upload.*dropbox` needed the word "upload"; a proxy logs the HTTP verb and
+      // a byte count, not a verb in English. Measured SILENT on a 2.4 GB PUT to
+      // api.onedrive.com — the single most common way data leaves a small
+      // business.
+      //
+      // SIZE is the discriminator, and it has to be: OneDrive and SharePoint are
+      // Microsoft 365, so the host alone would alert on every document anyone
+      // saves. The storage-host branch now requires an 8-digit byte count
+      // (>=10 MB) adjacent to it, so a 41 KB .docx save stays quiet and a
+      // multi-gigabyte archive does not.
+      { field: "message", operator: "regex", value: "(?i)((dropbox|onedrive|drive\\.google|googledrive|box\\.com|mega\\.nz|wetransfer|icloud|pcloud|mediafire)[^\\n]{0,120}\\b\\d{8,}\\b|\\b\\d{8,}\\b[^\\n]{0,120}(dropbox|onedrive|drive\\.google|box\\.com|mega\\.nz|wetransfer|icloud)|upload[^\\n]{0,20}(dropbox|mega\\.nz|wetransfer)|bytes[^\\n]{0,10}sent[^\\n]{0,10}\\d{7,})" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 30,
@@ -16714,7 +16724,17 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects malware using cloud storage APIs as covert C2 channels.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(OneDrive.*API.*C2.*malware|Dropbox.*API.*C2.*command|cloud.*storage.*API.*C2.*detect|Google.*Drive.*API.*C2.*beacon|Box.*API.*C2.*channel)" },
+            // Every alternative needed the log to say "C2" — `OneDrive.*API.*C2.*malware`.
+      // A proxy does not classify traffic as command-and-control; it records a
+      // POST to content.dropboxapi.com with a bearer token and a python-requests
+      // user-agent. THAT is the observable, and it is also the discriminator:
+      // consumer cloud is used legitimately all day, but the official sync client
+      // identifies itself (Microsoft SkyDriveSync) and a browser identifies itself
+      // as a browser. Scripted access to the storage API does not.
+      //
+      // Kept at threshold 3 grouped by process, because one API call is a file
+      // and three in a window is a channel.
+      { field: "message", operator: "regex", value: "(?i)((content\\.dropboxapi\\.com|api\\.dropboxapi\\.com|api\\.onedrive\\.com|graph\\.microsoft\\.com[^\\n]{0,30}/drive|www\\.googleapis\\.com[^\\n]{0,20}/drive|api\\.box\\.com|api\\.pcloud\\.com)[^\\n]{0,200}(python-requests|curl/|Go-http-client|powershell|WinHttp|libcurl|okhttp|Bearer\\s)|(OneDrive|Dropbox|Google[ _-]?Drive|Box)[^\\n]{0,20}API[^\\n]{0,20}(C2|beacon|command[ _-]?channel))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "process_name" },
     timeWindowMinutes: 30,

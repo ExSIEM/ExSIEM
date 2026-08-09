@@ -322,6 +322,16 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
   // The rogue-DHCP and DoH rules now read vendor text rather than a verdict, so
   // the routine form of each has to be on the record. Both are HIGH volume: every
   // device on the network gets a DHCP lease, and DNS runs constantly.
+  // Consumer cloud is Microsoft 365 — used legitimately all day — so the two
+  // rewritten cloud rules are measured against the routine forms. These are the
+  // discriminators made explicit: the official sync client identifies itself, a
+  // browser identifies itself as a browser, and a document save is kilobytes.
+  { id: "onedrive-sync-client", bucket: "clean", why: "The official OneDrive sync client doing its job. The C2 rule keys on SCRIPTED access to the storage API, which announces itself as python-requests or PowerShell, not as SkyDriveSync.",
+    line: `<14>Aug  3 12:00:00 proxy01 squid: {ip} TCP_MISS/200 41200 GET https://api.onedrive.com/v1.0/drives/me/root - HIER_DIRECT/13.107.42.12 user-agent="Microsoft SkyDriveSync 23.184.0902.0001" user={user}` },
+  { id: "onedrive-small-doc-save", bucket: "clean", why: "Someone saving a 41 KB Word document to OneDrive. The exfil rule requires an 8-digit byte count next to the storage host, so this stays quiet and a multi-gigabyte archive does not.",
+    line: `<14>Aug  3 12:00:00 proxy01 squid: {ip} TCP_MISS/200 41200 PUT https://api.onedrive.com/v1.0/me/drive/items/root:/notes-{i}.docx:/content - HIER_DIRECT/13.107.42.12 user={user}` },
+  { id: "dropbox-browser-visit", bucket: "clean", why: "A person opening dropbox.com in Chrome — a tunnel to a named host on 443, which is also what the rewritten proxy-tunnelling rule must ignore.",
+    line: `<14>Aug  3 12:00:00 proxy01 squid: {ip} TCP_TUNNEL/200 8200 CONNECT www.dropbox.com:443 - HIER_DIRECT/162.125.1.15 user-agent="Mozilla/5.0 Chrome/126.0" user={user}` },
   { id: "dhcp-normal-lease", bucket: "clean", why: "A laptop getting its address from the real DHCP server. The rule keys on DHCP snooping rejecting an offer from an untrusted port, not on leases as such.",
     line: `<30>Aug  3 12:00:00 dhcp01 dhcpd: DHCPACK on 10.0.5.{i} to 00:1a:2b:3c:4d:5e ({host}) via eth0 lease-time 86400` },
   { id: "dns-internal-resolver", bucket: "clean", why: "Ordinary DNS to the internal resolver. The DoH rule keys on the public DoH endpoints and the dns-query path, neither of which appear here.",
