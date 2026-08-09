@@ -491,6 +491,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const rt = stripLineComments(read("server/routes.ts"));
   ok(/not a safe regex \(ReDoS risk/.test(rt),
     "routes.ts: POST /api/gate-rules must reject unsafe regex fields at write time");
+  // The ReDoS write-guard must check the REAL columns compiled onto the hot path
+  // (pattern/source/category via safeGateRegex in logGate.ts), not the phantom
+  // sourceFilter/categoryFilter names the handlers once used — those keys hit no
+  // column, so an unsafe source/category regex slipped past validation and the
+  // runtime guard then voided the filter, widening what a drop rule matched.
+  ok(/\["pattern",\s*"source",\s*"category"\]/.test(rt),
+    "routes.ts: gate-rule ReDoS guard must check pattern/source/category (the real columns), not *Filter aliases");
+  // `sourceFilter` was unique to the buggy gate-rule handlers (the SSE
+  // /api/logs/live endpoint legitimately uses a local `categoryFilter`, so that
+  // token alone is not a reliable marker). Its absence proves the PUT no longer
+  // writes phantom columns.
+  ok(!/sourceFilter/.test(rt),
+    "routes.ts: gate-rule handlers must not reference the non-column sourceFilter (PUT silently dropped source/category writes)");
 }
 
 // ── 30. Agent predetect/logpipe must reject catastrophic-backtracking regex ───

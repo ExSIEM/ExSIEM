@@ -3,6 +3,29 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.881.0] - 2026-08-09
+
+The gate-rule write API wrote two phantom columns — `PUT` could never change a rule's `source`/`category`, and the ReDoS write-guard validated the wrong fields. Found by API round-trip testing against a live server.
+
+### Fixed — `PUT /api/gate-rules/:id` silently dropped every `source`/`category` change
+
+The handler destructured `sourceFilter`/`categoryFilter` from the body and wrote them straight into `.set()` — but the columns are `source` and `category` (`shared/schema.ts`). Drizzle ignores keys that aren't columns, so those two body fields hit nothing:
+
+- A rule's source or category restriction **could not be changed through `PUT` at all** — you'd send `{"source": "web02"}`, get `200` with the rule unchanged, and never know the edit was dropped. A gate rule ("drop this noise, but only from this source") was effectively frozen on those fields after creation.
+- `PUT` also did **no validation** — no zod, no enum check on `type`, no ReDoS guard — where `POST` did.
+
+`PUT` now validates with `insertGateRuleSchema.partial()` (writing only real columns), applies the same ReDoS guard as `POST`, updates only the fields supplied, and refuses to let a caller reassign `tenantId`/`createdBy`.
+
+### Fixed — the gate-rule ReDoS write-guard checked field names that don't exist
+
+`POST /api/gate-rules` validated `["pattern", "sourceFilter", "categoryFilter"]`, but the columns are `pattern`/`source`/`category`, and **all three are compiled to regexes on the ingest hot path** (`server/logGate.ts` `safeGateRegex` → `.test()` on every event). So an unsafe (catastrophic-backtracking) regex in `source` or `category` passed write-time validation. The runtime guard (`safeGateRegex`) then returned `undefined` for the bad pattern and **silently voided that filter** — turning a source-scoped drop rule into an unscoped one that discarded more traffic than intended. The guard now checks the real columns, so an unsafe `source`/`category` regex is rejected with `400` at write time on both `POST` and `PUT`.
+
+### Verified
+
+- Live round-trip against a running server (7/7): create persists `source`/`category`; `PUT` changes them and preserves omitted fields; ReDoS in `source` (POST) and `category` (PUT) each rejected `400`; a rejected `PUT` leaves the stored value intact.
+- Security-regression invariants added (gate **2627/0**): the ReDoS guard must name `pattern`/`source`/`category`, and no gate-rule handler may reference the phantom `sourceFilter`. Both fail by name when the fix is reverted.
+- API doc-verification harness 158/158; `tsc` clean; `docs/API.md` corrected (the `PUT` description had documented the dropped-field behavior as an intended "full replace").
+
 ## [2.880.0] - 2026-08-09
 
 Parser sweep round two: ten more zero-coverage identities got realistic vendor records — kubernetes, klog, kafka, consul (hclog), nagios, macos-asl, gitleaks, grafana-loki, microsoft-dhcp, github-advanced-security-json — and three of them turned out to be unreachable for the only shapes their vendors emit.

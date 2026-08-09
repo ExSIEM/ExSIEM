@@ -19264,9 +19264,15 @@ Be specific, actionable, and concise. Use security terminology.`;
       const userId = req.user?.claims?.sub || req.user?.id;
       const parsed = insertGateRuleSchema.safeParse({ ...req.body, tenantId, createdBy: userId });
       if (!parsed.success) return res.status(400).json({ error: parsed.error.format() });
-      // Reject ReDoS-prone regex fields at write time — they're compiled onto the
-      // ingest hot path (logGate) and run against unbounded attacker log lines.
-      for (const f of ["pattern", "sourceFilter", "categoryFilter"] as const) {
+      // Reject ReDoS-prone regex fields at write time — all three are compiled
+      // onto the ingest hot path (logGate: pattern.test on the raw line, and
+      // source/category are themselves compiled to regexes via safeGateRegex and
+      // .test'd on every event) and run against unbounded attacker log lines.
+      // The columns are `source`/`category` — the old loop checked non-existent
+      // `sourceFilter`/`categoryFilter` keys, so an unsafe regex in either was
+      // accepted at write time (the runtime guard then silently voided the
+      // filter, so the rule matched a wider set than intended).
+      for (const f of ["pattern", "source", "category"] as const) {
         const v = (parsed.data as any)[f];
         if (v && !isSafeRegex(v)) return res.status(400).json({ error: `Field '${f}' is not a safe regex (ReDoS risk or too long)` });
       }
@@ -19299,9 +19305,23 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
-      const { name, description, type, pattern, sourceFilter, categoryFilter, isEnabled, priority } = req.body;
+      // Validate the body the same way POST does. The previous handler read
+      // `sourceFilter`/`categoryFilter` from the body and wrote them straight
+      // into .set() — but the columns are `source`/`category`, so those keys hit
+      // nothing: a rule's source/category restriction could never be changed
+      // through PUT (the supplied values were silently dropped), and no field was
+      // regex-validated. Use the insert schema (partial) so only real columns are
+      // written and the same enum/type/regex guarantees apply as on create.
+      const parsed = insertGateRuleSchema.partial().safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: parsed.error.format() });
+      for (const f of ["pattern", "source", "category"] as const) {
+        const v = (parsed.data as any)[f];
+        if (v && !isSafeRegex(v)) return res.status(400).json({ error: `Field '${f}' is not a safe regex (ReDoS risk or too long)` });
+      }
+      // tenantId/createdBy are not caller-settable on update.
+      const { tenantId: _t, createdBy: _c, ...changes } = parsed.data as any;
       const [updated] = await db.update(gateRules)
-        .set({ name, description, type, pattern, sourceFilter, categoryFilter, isEnabled, priority, updatedAt: new Date() })
+        .set({ ...changes, updatedAt: new Date() })
         .where(and(eq(gateRules.id, id), eq(gateRules.tenantId, tenantId)))
         .returning();
       if (!updated) return res.status(404).json({ error: 'Rule not found' });
