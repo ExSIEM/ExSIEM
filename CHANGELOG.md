@@ -3,6 +3,45 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.884.0] - 2026-08-09
+
+The index audit answered "no redundant indexes" while blind to two whole classes. 28 redundant indexes were hiding behind them.
+
+### Fixed
+
+- **The duplicate and prefix detectors compared raw parse-tree text** (`tools/pg-index-audit.mjs`).
+  Both compared `pg_index.indpred::text`, which is the raw nodeTree — and it embeds a `:location` field, the character offset of the predicate inside its own `CREATE` statement. Two **identical** predicates written in different statements therefore compared unequal, so every partial-index pair fell out of the join and the audit reported them as absent. `alerts` was carrying two the whole time: `idx_alerts_offense` inside `idx_alerts_offense_tenant`, and `idx_alerts_correlation_rule` inside `idx_alerts_rule_created`, both with the identical predicate that made them invisible. `pg_get_expr(indpred, indrelid)` deparses to canonical SQL, which compares equal.
+
+- **An absolute size floor made the audit answer differently on an empty database** (`tools/pg-index-audit.mjs`).
+  Prefix findings were gated at 1 MB, on the reasoning that a 16 kB index is noise. But size is a property of the **dataset**, not the schema: on a development or freshly-provisioned database every table is under the floor, so the audit printed `none` and put the real answer in a parenthetical — *"34 sub-1 MB prefix overlaps not flagged"* — on `alerts`, `ioc_entries`, `login_events`, `ueba_user_profiles`, `entity_profiles` and `agent_activity`, all of which are large in production. Prefix overlaps are now reported at any size.
+
+- **28 prefix-redundant indexes dropped** (`server/dbOptimize.ts`, `shared/schema.ts`).
+  Measured rather than assumed, on a 500k-row alerts-shaped table comparing `(tenant_id, status)` against `(tenant_id, status, severity, created_at DESC)`: the short index wins **8%** on the narrow count it optimises (7.53 ms vs 8.18 ms — real, not noise; it won 10 of 10 paired rounds) and costs **24.7%** of insert time (1471 ms vs 1108 ms per 120k rows). On `alerts`, written on every detection, that is not a close call. Live result: **503 → 475 indexes**, second pass a no-op, no invalid indexes.
+
+  A first pass measured the read side sequentially and reported 19%. The "wide top-50" query also appeared to improve, which the short index cannot affect — that tell exposed the number as cache warming, and it was redone interleaved. 8% is the honest figure.
+
+- **`DROP_HEAVY_INDEXES` dropped three indexes that `shared/schema.ts` re-declares** (`shared/schema.ts`).
+  `db:push` runs the Drizzle declarations on **every deploy**, so an index that is both declared and dropped-at-boot is rebuilt and destroyed forever. Three were in that state — `idx_security_logs_destination_ip`, `idx_security_logs_ingest_batch`, `idx_security_logs_tenant_category_ts` — all on `security_logs`, where the rebuild is an index on a 568 MB table. Their declarations are gone, as are the declarations for all 28 indexes dropped above.
+
+- **A hand-maintained `KNOWN_DROPPED` list that was already stale** (`tools/pg-index-audit.mjs`).
+  Eleven names typed by hand, three of them missing from the previous change — so a database that had not rebooted since that fix failed CI for a fix that had already shipped. The set is now read out of `DROP_HEAVY_INDEXES`; parsing zero names is itself a finding.
+
+- **A gate invariant anchored on an index that this change removes** (`tests/security-regression.test.ts`).
+  The `idx_alerts_offense_tenant` check sliced `shared/schema.ts` starting at `index("idx_alerts_tenant_status")`. With that index dropped, `indexOf` returned `-1` and the slice inspected the wrong region, failing an invariant whose subject was perfectly intact. Re-anchored on the table declaration.
+
+### Added
+
+- **Two detectors** (`tools/pg-index-audit.mjs`), bringing it to seven:
+  - **Drop/recreate churn** — an index dropped at boot *and* created by a declaration site. It found the three `security_logs` cases above **and three more that this very change was about to introduce**: `idx_ioc_entries_tenant`, `idx_ioc_entries_tenant_type` and `idx_ueba_profiles_tenant` are in `dbOptimize`'s *own* CREATE list, so it would have dropped them at the top of `optimizeDatabase()` and rebuilt them seconds later in the same function, every boot. `migrations/*.sql` is excluded on purpose: those are checksum-ledgered and apply once, so a drop legitimately cleans up after them — and editing one changes its checksum and re-runs it on every existing install.
+  - **Coverage survival** (`--explain-coverage`) — proves a whole batch of drops at once, not pairwise. A pairwise check is not sufficient: `ioc_entries` has a chain where `(tenant_id)` is covered by `(tenant_id, type)`, which is itself being dropped, and only the unique `(tenant_id, type, value)` survives to cover both.
+- Invariant **769** pins the deparsed comparison, the absence of a size floor, both new detectors, the derived known-dropped set, the fail-loud empty scans, and — for a sample across the write-hot tables — that each index is dropped **and** no longer declared.
+
+### Verified
+
+- `optimizeDatabase()` against a live database: 503 → 475 indexes in 413 ms, second pass 90 ms with no change, no invalid indexes, no leftover temporaries.
+- `verify:pg-indexes` clean across all seven detectors with `--ignore-known` **off**, so nothing is filtered.
+- Gate **2655/0**; `tsc` clean; smoke suite green.
+
 ## [2.883.0] - 2026-08-08
 
 Fourteen parsers extracted a file hash and then put it where nothing could read it.

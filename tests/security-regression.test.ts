@@ -3519,7 +3519,11 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // shared/schema.ts), with _journal.json registering only 0000.
   {
     const sch = read("shared/schema.ts");
-    const alertsIdx = sch.slice(sch.indexOf('index("idx_alerts_tenant_status")'), sch.indexOf("export const alertNotes"));
+    // Anchored on the table declaration, not on a particular index. The previous
+    // anchor was index("idx_alerts_tenant_status"), which has since been dropped as
+    // prefix-redundant — indexOf returned -1 and the slice silently inspected the
+    // wrong region, failing an invariant whose subject was perfectly intact.
+    const alertsIdx = sch.slice(sch.indexOf('export const alerts = pgTable("alerts"'), sch.indexOf("export const alertNotes"));
     ok(/index\("idx_alerts_offense_tenant"\)[\s\S]{0,120}\.on\(table\.offenseId, table\.tenantId\)/.test(alertsIdx),
       "shared/schema.ts: alerts must declare idx_alerts_offense_tenant — an unindexed offense_id FK seq-scans alerts for every offense-scoped lookup");
     const dbopt = read("server/dbOptimize.ts");
@@ -14493,6 +14497,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 }
 
 
+
 // ── 769. One generic gate shadowed every resource-specific Azure parser ────
 {
   const raw = read("server/logParsers.ts");
@@ -14520,6 +14525,72 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const pu = read("tests/parser-universe.test.ts");
   ok(/Bound each body at the next function of ANY signature/.test(pu),
     "parser-universe: the dead-code check no longer attributes an obj-parser's JSON.parse to a text parser");
+}
+
+// ── 770. The index audit reported "none" while blind to partial indexes ───────
+{
+  const audit = read("tools/pg-index-audit.mjs");
+  const opt = read("server/dbOptimize.ts");
+  const sch = read("shared/schema.ts");
+
+  // pg_index.indpred::text is the raw nodeTree, and it embeds a :location field —
+  // the character offset of the predicate inside its own CREATE statement. Two
+  // semantically identical predicates written in different statements therefore
+  // compare UNEQUAL, so every partial-index duplicate and prefix silently dropped
+  // out of the report. `alerts` was carrying two such pairs while the audit said
+  // "no redundant indexes". pg_get_expr deparses to canonical SQL.
+  // Matched on the code form, not the bare token: the file explains the trap in a
+  // comment that necessarily names indpred::text.
+  ok(!/COALESCE\(i\.indpred::text/.test(audit) && !/COALESCE\(i\.indexprs::text/.test(audit),
+    "pg-index-audit must not compare raw nodeTree text — :location makes identical predicates differ");
+  ok((audit.match(/pg_get_expr\(i\.indpred, i\.indrelid\)/g) ?? []).length >= 2,
+    "…both the duplicate and prefix detectors deparse the predicate instead");
+
+  // Size is a property of the dataset, not the schema. A 1 MB floor made the audit
+  // print "none" on an empty or development database while 34 real redundancies
+  // sat behind a parenthetical — on alerts, ioc_entries, login_events and other
+  // tables that are large in production.
+  ok(!/sub-1 MB prefix overlaps not flagged/.test(audit),
+    "pg-index-audit flags prefix overlaps at any size — a size floor is a false all-clear on a small database");
+
+  // Dropped at boot AND declared in schema.ts = rebuilt by every db:push and
+  // destroyed by the next boot. This detector caught three cases in the very
+  // change that added it, where dbOptimize dropped an index its own CREATE list
+  // rebuilt seconds later.
+  ok(/drop\/recreate churn/.test(audit) && /DECLARED_IN_SCHEMA/.test(audit) && /CREATED_BY_OPT/.test(audit),
+    "pg-index-audit detects an index that is dropped at boot and re-created by a declaration site");
+  ok(/checksum-ledgered and apply/.test(audit),
+    "…and excludes migrations/*.sql on purpose, recording why (applied once; editing one re-runs it everywhere)");
+  ok(/explain-coverage/.test(audit) && /EVERY covering index is also being dropped/.test(audit),
+    "pg-index-audit can prove that a batch of drops leaves every access path covered");
+
+  // The known-dropped set is READ from DROP_HEAVY_INDEXES. As a hand-maintained
+  // list it was already stale — three names from the previous change were missing,
+  // so a not-yet-rebooted database failed CI for a fix that had shipped.
+  ok(/const DROP_HEAVY = \(\(\) => \{/.test(audit) && /const KNOWN_DROPPED = new Set\(DROP_HEAVY\)/.test(audit),
+    "pg-index-audit derives its known-dropped set from dbOptimize's DROP list rather than restating it");
+  ok(/parsed zero DROP statements/.test(audit),
+    "…and fails loudly if that scan matches nothing instead of reporting a false all-clear");
+
+  // The drops themselves, and the declarations that must NOT come back. A sample
+  // across the write-hot tables; the audit covers the rest mechanically.
+  for (const name of [
+    "idx_alerts_tenant_status", "idx_alerts_offense", "idx_alerts_correlation_rule",
+    "idx_ioc_entries_tenant", "idx_ioc_entries_tenant_type", "idx_ueba_profiles_tenant",
+    "idx_login_events_tenant", "idx_entity_profiles_tenant", "idx_agent_activity_agent",
+  ]) {
+    ok(new RegExp(`DROP INDEX CONCURRENTLY IF EXISTS ${name}\\b`).test(opt),
+      `dbOptimize drops ${name} — a strict prefix of a longer index on the same table`);
+    ok(!new RegExp(`[iI]ndex\\("${name}"\\)`).test(sch),
+      `…and shared/schema.ts does not declare ${name}, or db:push would rebuild it every deploy`);
+  }
+  // Three security_logs indexes were dropped at boot yet still declared, so every
+  // deploy rebuilt them on a 568 MB table for the next boot to destroy.
+  for (const name of ["idx_security_logs_destination_ip", "idx_security_logs_ingest_batch",
+                      "idx_security_logs_tenant_category_ts"]) {
+    ok(!new RegExp(`[iI]ndex\\("${name}"\\)`).test(sch),
+      `shared/schema.ts no longer declares ${name} (dropped at boot; declaring it made every db:push rebuild it)`);
+  }
 }
 
 console.log("\n═══════════════════════════════════════════════════");

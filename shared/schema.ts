@@ -164,7 +164,8 @@ export const customParsers = pgTable("custom_parsers", {
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (table) => [
-  index("idx_custom_parsers_tenant").on(table.tenantId),
+  // idx_custom_parsers_tenant removed: strict prefix of idx_custom_parsers_tenant_enabled. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   index("idx_custom_parsers_enabled").on(table.isEnabled),
   index("idx_custom_parsers_priority").on(table.priority),
 ]);
@@ -431,7 +432,8 @@ export const aiModelUserAccess = pgTable("ai_model_user_access", {
   modelId: varchar("model_id").references(() => aiModels.id, { onDelete: "cascade" }).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (table) => [
-  index("idx_ai_model_user_access_user").on(table.userId),
+  // idx_ai_model_user_access_user removed: strict prefix of idx_ai_model_user_access_uniq. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   uniqueIndex("idx_ai_model_user_access_uniq").on(table.userId, table.modelId),
 ]);
 export const insertAiModelUserAccessSchema = createInsertSchema(aiModelUserAccess).omit({ id: true, createdAt: true });
@@ -448,7 +450,8 @@ export const aiTaskUserAccess = pgTable("ai_task_user_access", {
   taskType: text("task_type").notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (table) => [
-  index("idx_ai_task_user_access_user").on(table.userId),
+  // idx_ai_task_user_access_user removed: strict prefix of idx_ai_task_user_access_uniq. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   uniqueIndex("idx_ai_task_user_access_uniq").on(table.userId, table.taskType),
 ]);
 export const insertAiTaskUserAccessSchema = createInsertSchema(aiTaskUserAccess).omit({ id: true, createdAt: true });
@@ -766,10 +769,12 @@ export const securityLogs = pgTable("security_logs", {
   // category btree and then filters, which gets slow at >10M security_logs.
   index("idx_security_logs_source_ip_category_ts").on(table.sourceIp, table.category, table.timestamp),
   index("idx_security_logs_tenant_level_ts").on(table.tenantId, table.level, table.timestamp),
-  index("idx_security_logs_tenant_category_ts").on(table.tenantId, table.category, table.timestamp),
+  // idx_security_logs_tenant_category_ts removed: strict prefix of idx_security_logs_tenant_cat_ts (tenant_id, category, timestamp DESC). Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   index("idx_security_logs_tenant_source_ts").on(table.tenantId, table.source, table.timestamp),
   // Additional indexes for common ExQL filter fields
-  index("idx_security_logs_destination_ip").on(table.destinationIp),
+  // idx_security_logs_destination_ip removed: strict prefix of idx_security_logs_dest_ip (partial, destination_ip IS NOT NULL). Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   index("idx_security_logs_protocol").on(table.protocol),
   index("idx_security_logs_action").on(table.action),
   index("idx_security_logs_user").on(table.user),
@@ -790,7 +795,8 @@ export const securityLogs = pgTable("security_logs", {
   index("idx_security_logs_tenant_user_ts")
     .on(table.tenantId, table.user, table.timestamp)
     .where(sql`${table.user} IS NOT NULL`),
-  index("idx_security_logs_ingest_batch").on(table.ingestBatchId),
+  // idx_security_logs_ingest_batch removed: strict prefix of idx_security_logs_batch_id (partial, ingest_batch_id IS NOT NULL). Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
 ]);
 
 export const insertSecurityLogSchema = createInsertSchema(securityLogs).omit({
@@ -926,7 +932,8 @@ export const logStorageBuckets = pgTable("log_storage_buckets", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 }, (table) => [
-  index("idx_storage_buckets_tenant").on(table.tenantId),
+  // idx_storage_buckets_tenant removed: strict prefix of idx_storage_buckets_role. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   index("idx_storage_buckets_role").on(table.tenantId, table.role),
 ]);
 
@@ -1379,11 +1386,13 @@ export const iocEntries = pgTable("ioc_entries", {
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (table) => [
-  index("idx_ioc_entries_tenant").on(table.tenantId),
+  // idx_ioc_entries_tenant removed: strict prefix of ioc_entries_tenant_type_value_unique. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   index("idx_ioc_entries_type").on(table.type),
   index("idx_ioc_entries_value").on(table.value),
   index("idx_ioc_entries_last_seen").on(table.lastSeen),
-  index("idx_ioc_entries_tenant_type").on(table.tenantId, table.type),
+  // idx_ioc_entries_tenant_type removed: strict prefix of ioc_entries_tenant_type_value_unique. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   // Prevent duplicate IOC entries for the same (tenant, type, value). Without
   // this, concurrent POST /api/iocs requests for the same indicator race
   // and create N rows; threat-intel polling re-runs would also duplicate.
@@ -1428,7 +1437,8 @@ export const referenceSetEntries = pgTable("reference_set_entries", {
 }, (table) => [
   // One row per (set, value); a re-add is idempotent (ON CONFLICT DO NOTHING).
   uniqueIndex("reference_set_entries_set_value_uidx").on(table.referenceSetId, table.value),
-  index("reference_set_entries_set_idx").on(table.referenceSetId),
+  // reference_set_entries_set_idx removed: strict prefix of reference_set_entries_set_value_uidx. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   index("reference_set_entries_tenant_idx").on(table.tenantId),
 ]);
 
@@ -1546,7 +1556,8 @@ export const offenseArtifacts = pgTable("offense_artifacts", {
   createdAt: timestamp("created_at").defaultNow(),
 }, (table) => [
   index("idx_offense_artifacts_offense").on(table.offenseId),
-  index("idx_offense_artifacts_tenant").on(table.tenantId),
+  // idx_offense_artifacts_tenant removed: strict prefix of idx_offense_artifacts_tenant_value. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   index("idx_offense_artifacts_type").on(table.artifactType),
   index("idx_offense_artifacts_value").on(table.value),
   index("idx_offense_artifacts_tenant_value").on(table.tenantId, table.value),
@@ -1841,7 +1852,8 @@ export const agents = pgTable("agents", {
   revokedAt: timestamp("revoked_at"),
   revokedBy: varchar("revoked_by").references(() => users.id),
 }, (table) => [
-  index("idx_agents_tenant").on(table.tenantId),
+  // idx_agents_tenant removed: strict prefix of agents_tenant_name_unique. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   index("idx_agents_group").on(table.groupId),
   // Prevent duplicate agent names within a tenant. Without this, concurrent
   // POST /api/agents with the same name produced N rows (a misconfigured
@@ -1873,7 +1885,8 @@ export const agentGroups = pgTable("agent_groups", {
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (table) => [
-  index("idx_agent_groups_tenant").on(table.tenantId),
+  // idx_agent_groups_tenant removed: strict prefix of agent_groups_tenant_name_unique. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   uniqueIndex("agent_groups_tenant_name_unique").on(table.tenantId, table.name),
 ]);
 
@@ -1954,7 +1967,8 @@ export const agentActivity = pgTable("agent_activity", {
   errorMessage: text("error_message"),
   metadata: jsonb("metadata").default({}),
 }, (table) => [
-  index("idx_agent_activity_agent").on(table.agentId),
+  // idx_agent_activity_agent removed: strict prefix of idx_agent_activity_agent_ts. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   index("idx_agent_activity_agent_ts").on(table.agentId, table.timestamp),
 ]);
 
@@ -2339,7 +2353,8 @@ export const threatRules = pgTable("threat_rules", {
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (table) => [
-  index("idx_threat_rules_tenant").on(table.tenantId),
+  // idx_threat_rules_tenant removed: strict prefix of idx_threat_rules_tenant_kind. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   index("idx_threat_rules_tenant_kind").on(table.tenantId, table.kind),
 ]);
 
@@ -2374,7 +2389,8 @@ export const logPipelineRules = pgTable("log_pipeline_rules", {
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (table) => [
-  index("idx_log_pipeline_rules_tenant").on(table.tenantId),
+  // idx_log_pipeline_rules_tenant removed: strict prefix of idx_log_pipeline_rules_tenant_priority. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   index("idx_log_pipeline_rules_tenant_priority").on(table.tenantId, table.priority),
 ]);
 
@@ -2414,7 +2430,8 @@ export const agentDetectionRules = pgTable("agent_detection_rules", {
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (table) => [
-  index("idx_agent_detection_rules_tenant").on(table.tenantId),
+  // idx_agent_detection_rules_tenant removed: strict prefix of idx_agent_detection_rules_tenant_target. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   index("idx_agent_detection_rules_tenant_target").on(table.tenantId, table.target),
 ]);
 
@@ -2986,7 +3003,8 @@ export const alerts = pgTable("alerts", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 }, (table) => [
-  index("idx_alerts_tenant_status").on(table.tenantId, table.status),
+  // idx_alerts_tenant_status removed: strict prefix of idx_alerts_tenant_status_sev. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   index("idx_alerts_severity").on(table.severity),
   // Partial UNIQUE index on the dedup fingerprint. The realtime pipeline dedups
   // alerts with `INSERT … ON CONFLICT (fingerprint) WHERE fingerprint IS NOT NULL`
@@ -3757,10 +3775,12 @@ export const uebaUserProfiles = pgTable("ueba_user_profiles", {
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (table) => [
-  index("idx_ueba_profiles_tenant").on(table.tenantId),
+  // idx_ueba_profiles_tenant removed: strict prefix of idx_ueba_profiles_tenant_risk. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   index("idx_ueba_profiles_risk").on(table.riskScore),
   index("idx_ueba_profiles_user").on(table.userId),
-  index("idx_ueba_profiles_risk_level").on(table.tenantId, table.riskLevel),
+  // idx_ueba_profiles_risk_level removed: strict prefix of idx_ueba_profiles_tenant_level_risk. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
 ]);
 
 export const uebaAnomalies = pgTable("ueba_anomalies", {
@@ -3843,7 +3863,8 @@ export const loginEvents = pgTable("login_events", {
   // No bare (user_id) index — idx_login_events_user_created (user_id, created_at
   // DESC) covers it and is what both other declaration sites ask for. See the note
   // on soar_playbook_executions. dbOptimize drops the leftover idx_login_events_user.
-  index("idx_login_events_tenant").on(table.tenantId),
+  // idx_login_events_tenant removed: strict prefix of idx_login_events_tenant_created. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   index("idx_login_events_created").on(table.createdAt),
   index("idx_login_events_ip").on(table.ipAddress),
 ]);
@@ -4109,7 +4130,8 @@ export const entityProfiles = pgTable("entity_profiles", {
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (table) => [
-  index("idx_entity_profiles_tenant").on(table.tenantId),
+  // idx_entity_profiles_tenant removed: strict prefix of idx_entity_profiles_tenant_type_value. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   index("idx_entity_profiles_type").on(table.entityType),
   index("idx_entity_profiles_value").on(table.normalizedValue),
   index("idx_entity_profiles_risk").on(table.tenantId, table.riskLevel),
@@ -4430,7 +4452,8 @@ export const savedSearches = pgTable("saved_searches", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 }, (table) => [
-  index("idx_saved_searches_tenant").on(table.tenantId),
+  // idx_saved_searches_tenant removed: strict prefix of idx_saved_searches_tenant_enabled. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   index("idx_saved_searches_tenant_enabled").on(table.tenantId, table.isEnabled),
 ]);
 
@@ -4464,7 +4487,8 @@ export const savedHunts = pgTable("saved_hunts", {
   lastRunCount: integer("last_run_count").default(0),
   isActive: boolean("is_active").default(true).notNull(),
 }, (table) => [
-  index("idx_saved_hunts_tenant").on(table.tenantId),
+  // idx_saved_hunts_tenant removed: strict prefix of idx_saved_hunts_active. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   index("idx_saved_hunts_active").on(table.tenantId, table.isActive),
   index("idx_saved_hunts_schedule").on(table.schedule),
 ]);
@@ -4489,7 +4513,8 @@ export const huntResults = pgTable("hunt_results", {
   durationMs: integer("duration_ms"),
   sampleResults: text("sample_results"),
 }, (table) => [
-  index("idx_hunt_results_hunt").on(table.huntId),
+  // idx_hunt_results_hunt removed: strict prefix of idx_hunt_results_ran_at. Declaring it here also
+  // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   index("idx_hunt_results_tenant").on(table.tenantId),
   index("idx_hunt_results_ran_at").on(table.huntId, table.ranAt),
 ]);

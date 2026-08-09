@@ -33,22 +33,34 @@
 import pg from "pg";
 import { readFileSync } from "node:fs";
 
-// Indexes we KNOW are redundant and already drop at boot (dbOptimize's
-// DROP_HEAVY_INDEXES). A database that has not rebooted since the fix still
-// reports them, so --ignore-known keeps CI green while the rollout completes.
-const KNOWN_DROPPED = new Set([
-  "idx_security_logs_tenant_timestamp",
-  "idx_security_logs_source_ip",
-  "idx_soar_executions_status",
-  "idx_soar_playbooks_tenant_enabled",
-  "idx_alerts_dashboard",
-  "idx_log_offense_map_offense",
-  "idx_log_offense_map_log",
-  "idx_security_logs_destination_ip",
-  "idx_security_logs_ingest_batch",
-  "idx_security_logs_tenant_category_ts",
-  "idx_security_logs_cover_list",
-]);
+const OPT_SRC = (() => { try { return readFileSync("server/dbOptimize.ts", "utf8"); } catch { return ""; } })();
+const SCHEMA_SRC = (() => { try { return readFileSync("shared/schema.ts", "utf8"); } catch { return ""; } })();
+
+// Indexes dbOptimize already drops at boot. A database that has not rebooted
+// since the fix still reports them, so --ignore-known keeps CI green while the
+// rollout completes.
+//
+// READ FROM THE SOURCE, not restated here. This was a hand-maintained list of
+// eleven names and it was already stale: three indexes dropped in the previous
+// change were missing from it, so a not-yet-rebooted database failed CI for a
+// fix that had already shipped. Deriving it cannot go stale.
+const DROP_HEAVY = (() => {
+  const arr = OPT_SRC.match(/const DROP_HEAVY_INDEXES = \[([\s\S]*?)\n\];/)?.[1] ?? "";
+  return arr.match(/DROP INDEX CONCURRENTLY IF EXISTS ([A-Za-z0-9_]+)/g)?.map((s) => s.split(" ").pop()) ?? [];
+})();
+const KNOWN_DROPPED = new Set(DROP_HEAVY);
+
+// Names dbOptimize CREATEs, and names shared/schema.ts declares. `db:push` runs
+// the Drizzle declarations on EVERY deploy, so an index that is both declared
+// there and dropped at boot is rebuilt and destroyed forever. (Historical
+// migrations/*.sql are excluded on purpose: they are checksum-ledgered and apply
+// once, so a drop legitimately cleans up after them — and editing one changes its
+// checksum and re-runs it on every existing install.)
+const CREATED_BY_OPT = new Set(
+  OPT_SRC.match(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+([A-Za-z0-9_]+)/g)
+    ?.map((s) => s.split(/\s+/).pop()) ?? []);
+const DECLARED_IN_SCHEMA = new Set(
+  [...SCHEMA_SRC.matchAll(/(?:unique)?[iI]ndex\("([A-Za-z0-9_]+)"\)/g)].map((m) => m[1]));
 
 // Prefix-redundant indexes that are deliberately KEPT: a much smaller index that
 // serves a hot, narrow query can beat scanning the wide one it prefixes. Each
@@ -64,8 +76,14 @@ WITH ix AS (
          i.indexrelid::regclass::text AS idx,
          am.amname,
          i.indisunique, i.indisprimary,
-         COALESCE(i.indpred::text, '')   AS pred,
-         COALESCE(i.indexprs::text, '')  AS exprs,
+         -- pg_get_expr, NOT indpred::text. The raw nodeTree embeds a :location
+         -- field: the character offset of the expression inside its own CREATE
+         -- statement. Two semantically identical predicates written in different
+         -- statements therefore compare UNEQUAL, and every partial-index pair drops
+         -- silently out of the report -- this tool answered 'no redundant indexes'
+         -- while blind to the whole partial-index class. Deparsed text is canonical.
+         COALESCE(pg_get_expr(i.indpred, i.indrelid), '')   AS pred,
+         COALESCE(pg_get_expr(i.indexprs, i.indrelid), '')  AS exprs,
          (string_to_array(i.indkey::text, ' '))[1:i.indnkeyatts] AS cols,
          pg_relation_size(i.indexrelid)  AS bytes
   FROM pg_index i
@@ -86,8 +104,9 @@ WITH ix AS (
          i.indexrelid::regclass::text AS idx,
          am.amname,
          i.indisunique, i.indisprimary,
-         COALESCE(i.indpred::text, '')  AS pred,
-         COALESCE(i.indexprs::text, '') AS exprs,
+         -- See DUPLICATES_SQL: raw nodeTree text is location-sensitive.
+         COALESCE(pg_get_expr(i.indpred, i.indrelid), '')  AS pred,
+         COALESCE(pg_get_expr(i.indexprs, i.indrelid), '') AS exprs,
          (string_to_array(i.indkey::text, ' '))[1:i.indnkeyatts] AS cols,
          pg_relation_size(i.indexrelid) AS bytes
   FROM pg_index i
@@ -236,6 +255,11 @@ WHERE n.nspname = ANY (current_schemas(false)) AND am.amname = 'btree'`;
 
 const mb = (b) => `${(Number(b) / 1048576).toFixed(1)} MB`;
 const ignoreKnown = process.argv.includes("--ignore-known");
+// Proof obligation for a batch of drops: after removing ALL of them, does every
+// dropped index's access path still exist? A prefix chain can hide the answer —
+// (a) covered by (a,b) covered by (a,b,c) — where dropping the middle one silently
+// leaves the first uncovered if you only check pairs.
+const explainCoverage = process.argv.includes("--explain-coverage");
 
 if (!process.env.DATABASE_URL) {
   console.error("✗ DATABASE_URL is not set. This audit reads pg_index from a real database — refusing to run without one.");
@@ -259,17 +283,55 @@ try {
     if (ignoreKnown && KNOWN_DROPPED.has(r.redundant)) return false;
     return !KEPT_BY_DESIGN.has(r.redundant);
   });
-  // Only flag prefixes worth acting on — a 16 kB index is noise, not a finding.
-  const MATERIAL = 1024 * 1024;
-  const material = pre.filter((r) => Number(r.bytes) >= MATERIAL);
-  console.log(`\n── Prefix-redundant indexes >= 1 MB ──`);
-  if (!material.length) console.log("  none");
-  for (const r of material) {
+  // Every prefix overlap is a finding, at any size. There used to be a 1 MB floor
+  // here, on the reasoning that a 16 kB index is noise — but size is a property of
+  // the DATASET, not of the schema, and on an empty or development database every
+  // table is under the floor. The audit therefore printed "none" while thirty-four
+  // genuine redundancies sat behind a parenthetical, on tables (alerts, ioc_entries,
+  // login_events, ueba_user_profiles, entity_profiles) that are large in production.
+  // A schema-level check has to answer the same way whatever the row count.
+  console.log(`\n── Prefix-redundant indexes ──`);
+  if (!pre.length) console.log("  none");
+  for (const r of pre) {
     findings++;
     console.log(`  ❌ ${r.tbl}: ${r.redundant} is a prefix of ${r.covered_by}   (${mb(r.bytes)})`);
   }
-  const trivial = pre.length - material.length;
-  if (trivial) console.log(`  (${trivial} sub-1 MB prefix overlaps not flagged)`);
+  for (const [name, why] of KEPT_BY_DESIGN) console.log(`  ·  ${name} — kept: ${why}`);
+
+  if (explainCoverage) {
+    const all = (await client.query(PREFIX_SQL)).rows;
+    const dropping = new Set(DROP_HEAVY);
+    console.log(`\n── Coverage survival for the ${dropping.size} indexes dropped at boot ──`);
+    let lost = 0;
+    for (const name of [...dropping].sort()) {
+      const rows = all.filter((r) => r.redundant === name);
+      if (!rows.length) continue;                       // not a prefix case, or already gone
+      const survivors = rows.map((r) => r.covered_by).filter((n) => !dropping.has(n));
+      if (survivors.length) console.log(`  ✓ ${name} — still covered by ${survivors.join(", ")}`);
+      else { lost++; findings++; console.log(`  ❌ ${name} — EVERY covering index is also being dropped`); }
+    }
+    console.log(lost ? `  ${lost} would lose their access path` : "  every dropped index's access path survives");
+  }
+
+  // An index that is dropped at boot AND declared in shared/schema.ts is rebuilt by
+  // every db:push and destroyed by the next boot, forever. Three entries were in
+  // that state, all on security_logs, where the rebuild is a 568 MB table's index.
+  console.log(`\n── Dropped at boot but still declared (drop/recreate churn) ──`);
+  let churn = 0;
+  for (const name of DROP_HEAVY) {
+    const sites = [
+      DECLARED_IN_SCHEMA.has(name) ? "shared/schema.ts (db:push, every deploy)" : null,
+      CREATED_BY_OPT.has(name) ? "dbOptimize's own CREATE list (every boot)" : null,
+    ].filter(Boolean);
+    if (!sites.length) continue;
+    findings++; churn++;
+    console.log(`  ❌ ${name} — dropped at boot, re-created by ${sites.join(" and ")}`);
+  }
+  if (!churn) console.log(`  none (${DROP_HEAVY.length} drop statements checked)`);
+  if (!DROP_HEAVY.length) {
+    findings++;
+    console.log("  ❌ parsed zero DROP statements — the source scan is broken, not the database");
+  }
 
   // Unindexed foreign keys. Only material child tables are flagged — scanning a
   // 100 kB table to validate an FK is cheaper than maintaining an index on it.
