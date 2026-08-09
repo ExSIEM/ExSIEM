@@ -134,5 +134,20 @@
       "category": "*"
     },
     "line": "{\"alertId\": 3984, \"title\": \"Malicious Domain Communication\", \"description\": \"Device communicated with a known malicious domain\", \"severity\": \"Medium\", \"status\": \"Unhandled\", \"type\": \"Policy Violation\", \"time\": \"2026-08-08T09:14:02.000000+00:00\", \"deviceIds\": [165722, 532], \"activityUUIDs\": [\"e0e1c1f0-3b7e-4d19-9c0a-2e5f6a7b8c9d\"], \"connectionIds\": [88213]}"
+  },
+  {
+    "label": "parseAzureAKSAuditJson",
+    "wantFields": {
+      "category": "*"
+    },
+    "line": "{\"resourceId\": \"/SUBSCRIPTIONS/8F4A2C1D-3B7E-4D19-9C0A-2E5F6A7B8C9D/RESOURCEGROUPS/RG-PROD/PROVIDERS/MICROSOFT.CONTAINERSERVICE/MANAGEDCLUSTERS/AKS-PROD\", \"category\": \"kube-audit\", \"operationName\": \"Microsoft.ContainerService/managedClusters/diagnosticLogs/Read\", \"time\": \"2026-08-08T09:14:02.0000000Z\", \"properties\": {\"log\": \"{\\\"kind\\\": \\\"Event\\\", \\\"apiVersion\\\": \\\"audit.k8s.io/v1\\\", \\\"auditID\\\": \\\"9f2c-11ee\\\", \\\"stage\\\": \\\"ResponseComplete\\\", \\\"requestURI\\\": \\\"/api/v1/namespaces/prod/secrets\\\", \\\"verb\\\": \\\"list\\\", \\\"user\\\": {\\\"username\\\": \\\"system:serviceaccount:prod:deployer\\\"}, \\\"sourceIPs\\\": [\\\"10.244.3.181\\\"], \\\"responseStatus\\\": {\\\"code\\\": 403, \\\"reason\\\": \\\"Forbidden\\\"}, \\\"objectRef\\\": {\\\"resource\\\": \\\"secrets\\\", \\\"namespace\\\": \\\"prod\\\"}, \\\"requestReceivedTimestamp\\\": \\\"2026-08-08T09:14:02.000000Z\\\"}\"}}"
+  },
+  {
+    "label": "parseAzureFirewallJson",
+    "wantSourceIp": "10.4.0.21",
+    "wantFields": {
+      "category": "*"
+    },
+    "line": "{\"resourceId\": \"/SUBSCRIPTIONS/8F4A2C1D-3B7E-4D19-9C0A-2E5F6A7B8C9D/RESOURCEGROUPS/RG-NET/PROVIDERS/MICROSOFT.NETWORK/AZUREFIREWALLS/FW-HUB\", \"category\": \"AzureFirewallNetworkRule\", \"operationName\": \"AzureFirewallNetworkRuleLog\", \"time\": \"2026-08-08T09:14:02.0000000Z\", \"properties\": {\"msg\": \"TCP request from 10.4.0.21:44122 to 203.0.113.90:443. Action: Deny.\"}}"
   }
 ]

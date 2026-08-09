@@ -3453,6 +3453,23 @@ function parseAzureLog(obj: any): NormalizedLog | null {
     return null;
   }
 
+  // EVERY Azure Monitor diagnostic record carries a `/subscriptions/...`
+  // resourceId, so this generic parser's own gate matches all of them — and it
+  // is dispatched roughly 2,000 lines ahead of every resource-specific Azure
+  // parser. The result was that AKS kube-audit, Azure Firewall, Storage/Blob
+  // and Key Vault records were all flattened to a bare operation name by the
+  // generic handler, and the parsers written to read their actual contents were
+  // unreachable. Each of those keys on `category`, which is the correct
+  // discriminator and is narrow, so defer to them here — the same shape as the
+  // batch-stub deferrals. Falls through to the generic handling when none
+  // claims, so nothing that previously parsed stops parsing.
+  {
+    const specific = parseAzureAKSAuditJson(obj)
+      ?? parseAzureFirewallJson(obj)
+      ?? parseAzureBlobJson(obj);
+    if (specific) return specific;
+  }
+
   const initiator = obj.properties?.initiatedBy?.user || obj.properties?.initiatedBy?.app;
   // identity.claims keys are full claim URIs (…/identity/claims/name,
   // …/claims/upn) — look the principal up by URI suffix, not bare key.
@@ -47617,9 +47634,16 @@ function parseAzureFirewallJson(obj: any): NormalizedLog | null {
   const props = obj.properties ?? {};
   const msg = props.msg ?? props.message ?? obj.properties?.msg ?? "";
   const action = /Deny/i.test(msg) ? "Deny" : /Allow/i.test(msg) ? "Allow" : (props.action ?? "");
-  const srcIp = props.sourceIp ?? props.srcIp ?? "";
-  const dstIp = props.destinationIp ?? props.dstIp ?? "";
-  const port = props.destinationPort ?? props.dstPort ?? "";
+  // Azure Firewall's diagnostic record does NOT carry structured address
+  // fields: the whole 5-tuple is inside the free-text `msg`, e.g.
+  // "TCP request from 10.4.0.21:44122 to 203.0.113.90:443. Action: Deny."
+  // Reading only props.sourceIp/destinationIp left every firewall event with no
+  // source, no destination and no port — the three things the event exists to
+  // report.
+  const tuple = /from\s+(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?\s+to\s+(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?/i.exec(String(msg));
+  const srcIp = props.sourceIp ?? props.srcIp ?? tuple?.[1] ?? "";
+  const dstIp = props.destinationIp ?? props.dstIp ?? tuple?.[3] ?? "";
+  const port = props.destinationPort ?? props.dstPort ?? tuple?.[4] ?? "";
   const protocol = props.protocol ?? "";
   const ruleName = props.ruleName ?? props.rule ?? "";
   const lvl = /Deny/i.test(action) ? "warn" : "info";
@@ -48601,7 +48625,17 @@ function parseAzureSQLAuditJson(obj: any): NormalizedLog | null {
 function parseAzureAKSAuditJson(obj: any): NormalizedLog | null {
   const category = obj?.category ?? obj?.Category;
   if (!/kube-audit|aks.*audit/i.test(category ?? "")) return null;
-  const log = obj?.properties?.log ?? obj?.log ?? obj;
+  // Azure Monitor ships kube-audit with `properties.log` as a SERIALIZED JSON
+  // STRING, not an object — so every field read off it (`log.verb`,
+  // `log.user.username`, `log.objectRef`) was undefined, and the record fell
+  // back to the generic Azure handler which reports only the operation name.
+  // The entire Kubernetes audit event was inside the record and none of it was
+  // read.
+  const rawLog = obj?.properties?.log ?? obj?.log ?? obj;
+  const log = (() => {
+    if (typeof rawLog !== "string") return rawLog;
+    try { return JSON.parse(rawLog); } catch { return obj; }
+  })();
   const verb = log?.verb;
   const username = log?.user?.username ?? log?.impersonatedUser?.username;
   const resource = log?.objectRef?.resource;

@@ -14492,6 +14492,36 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 }
 
+
+// ── 769. One generic gate shadowed every resource-specific Azure parser ────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // EVERY Azure Monitor diagnostic record carries a `/subscriptions/...`
+  // resourceId, so parseAzureLog's own gate matches all of them — and it is
+  // dispatched ~2,000 lines ahead of every resource-specific Azure parser. AKS
+  // kube-audit, Azure Firewall and Storage/Blob records were all flattened to a
+  // bare operation name, and the parsers written to read their contents were
+  // unreachable. Each of those keys on `category`, which is narrow and correct.
+  ok(/EVERY Azure Monitor diagnostic record carries a `\/subscriptions\/\.\.\.`/.test(raw)
+     && /const specific = parseAzureAKSAuditJson\(obj\)/.test(lp),
+    "azure: the generic parser defers to the resource-specific ones");
+
+  // Two defects the deferral exposed, both of which made the specific parsers
+  // useless even once reachable.
+  ok(/`properties\.log` as a SERIALIZED JSON\s*\n?\s*\/\/ STRING/.test(raw)
+     && /try \{ return JSON\.parse\(rawLog\); \} catch \{ return obj; \}/.test(lp),
+    "aks-audit: properties.log is parsed as the JSON STRING Azure actually ships");
+  ok(/the whole 5-tuple is inside the free-text `msg`/.test(raw)
+     && /from\\s\+\(\\d\{1,3\}/.test(lp),
+    "azure-firewall: the source, destination and port are read out of the msg text");
+
+  // The instrument that flagged this change was itself wrong.
+  const pu = read("tests/parser-universe.test.ts");
+  ok(/Bound each body at the next function of ANY signature/.test(pu),
+    "parser-universe: the dead-code check no longer attributes an obj-parser's JSON.parse to a text parser");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
