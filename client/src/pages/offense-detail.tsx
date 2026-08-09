@@ -1066,8 +1066,9 @@ function IOCEnrichment({ artifacts }: { artifacts: OffenseArtifact[] }) {
     [artifacts]
   );
 
-  const handleCopy = useCallback((value: string, id: string) => {
-    copyText(value);
+  const handleCopy = useCallback(async (value: string, id: string) => {
+    // The check-mark is a claim — only show it when the write succeeded.
+    if (!(await copyText(value))) return;
     setCopied(id);
     setTimeout(() => setCopied(null), 2000);
   }, []);

@@ -67,10 +67,12 @@ export default function SupportPage() {
     ? `EXSIEM-${status.installId.replace(/-/g, "").slice(0, 8).toUpperCase()}`
     : null;
 
-  const copyId = () => {
-    if (shortId) {
-      copyText(shortId);
+  const copyId = async () => {
+    if (!shortId) return;
+    if (await copyText(shortId)) {
       toast({ title: "Copied", description: "Installation ID copied to clipboard." });
+    } else {
+      toast({ title: "Copy failed", description: "Could not access the clipboard. Copy the ID manually.", variant: "destructive" });
     }
   };
 

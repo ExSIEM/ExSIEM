@@ -3,6 +3,28 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.875.0] - 2026-08-09
+
+Hardening on top of the 2.869.0 EX27 remediation: the fixes for the 2.856.0 review findings shipped in 2.869.0; this release closes the residual gaps a second, independent pass found around the same four findings.
+
+### Fixed
+
+- **The issue report still printed the raw hostname** (`tools/exsiem-issue-report.mjs`).
+  2.869.0's allowlist stopped `HOSTNAME` leaking through the environment table, but the report's own "Build and platform" table printed `os.hostname()` directly — and a hostname carries no credential shape, so `redact()` cannot catch it. It is now hashed (sha256/12), matching the support bundle's inventory: still stable enough to correlate reports from one deployment, no longer naming the machine.
+- **Seven more pages claimed a clipboard copy without checking the result** (`correlation-rules`, `executive-dashboard`, `offense-detail`, `data-fields`, `deception`, `mfa-setup`, `support`).
+  The same ignored-`copyText` pattern as the rotation flow (EX27-003), at lower stakes: a "Copied" toast or check-mark appeared whether or not the write succeeded. Every success claim is now gated on the helper returning `true`, with a destructive toast on failure where a toast is in scope. The MFA backup-codes copy is the one that mattered: a false "copied" there costs an account lockout.
+
+### Added
+
+- **Planted-identifier regression cases across the whole serialised inventory** (`tests/support-bundle.test.ts` 4b, `tests/exsiem-issue-report.test.ts` 2b): one marker per identifier class — hostname, username, `$HOME`, proxy endpoint, unknown vendor label, path under an allowlisted name — planted into the environment and grepped out of the full bundle inventory JSON and the rendered env tables, plus an assertion that allowlisted platform config still shows (redaction must stay diagnostic).
+- **Release-hygiene gate** (`tests/release-hygiene.test.ts`, wired into CI): walks the working tree — not `git ls-files`, because release archives are built from the working directory — and fails on `__pycache__`, `*.py[cod]`, editor swap files and `.DS_Store`; verifies the `.gitignore` exclusions exist; and separately fails if any banned artifact is git-tracked. This is the enforcement half of the 2.869.0 `.gitignore` fix (EX27-004), which an ignore rule alone cannot provide.
+- **CI wiring for the deb postinst failure-semantics suite** (`.github/workflows/ci.yml`): `tests/deb-postinst-failure-semantics.test.ts` existed but no CI step ran it; the EX27-002 regression it pins (activation failure must exit non-zero) is now release-blocking.
+
+### Verified
+
+- Gate green; `tsc` clean; support-bundle, issue-report redaction, deb-postinst 7/7, agent-installer suites, release-hygiene, a11y and smoke all green after the merge of both remediation lineages.
+
+
 ## [2.874.0] - 2026-08-08
 
 ### Fixed — GELF severity was inverted

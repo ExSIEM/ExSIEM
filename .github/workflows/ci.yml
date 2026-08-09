@@ -99,6 +99,10 @@ jobs:
         run: npx tsx tests/support-bundle.test.ts
       - name: Agent support bundle (the agent's duplicated redactor must not drift from the server's)
         run: npx tsx tests/agent-bundle.test.ts
+      - name: Release hygiene (no interpreter caches or build-host artifacts in the tree or tracked)
+        run: npx tsx tests/release-hygiene.test.ts
+      - name: Deb postinst failure semantics (activation failure exits non-zero; no-systemd is stated, not hidden)
+        run: npx tsx tests/deb-postinst-failure-semantics.test.ts
       - name: Crash-time ingest durability (fatal uncaughtException drains lanes to the spool)
         run: npx tsx tests/crash-drain-spool.test.ts
       - name: Single-process supervision advisory (warn when a crash would go un-restarted)
