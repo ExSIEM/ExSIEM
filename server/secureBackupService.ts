@@ -46,7 +46,7 @@ import {
   iocEntries, soarPlaybooks, complianceReports, loginEvents, securityAuditEvents,
   apiKeys, ipAccessRules, integrationConnectors, roles,
 } from '@shared/schema';
-import { eq, sql } from 'drizzle-orm';
+import { eq, sql, getTableColumns } from 'drizzle-orm';
 import { ensureBackupTable, type BackupTruncation } from './backupService';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -593,7 +593,27 @@ export async function restoreSecureBackup(
     // Force every row into the caller's tenant. A row without a tenantId column
     // (none here except tenants, which we don't restore) is inserted as-is.
     const hasTenantCol = (table as any).tenantId !== undefined;
-    const scoped = rows.map((r: any) => hasTenantCol ? { ...r, tenantId } : r);
+    // Revive Date-typed columns. The backup is JSON, so every timestamp column
+    // (createdAt, updatedAt, lastTriggered, …) round-trips as an ISO *string*.
+    // Drizzle's timestamp mapper calls value.toISOString() on insert, which
+    // throws "value.toISOString is not a function" on a string — so WITHOUT this
+    // every row of every table failed to insert and restore silently recovered
+    // ZERO rows (the encrypted backup could be created but never restored). Coerce
+    // each date column's string back to a Date before insert.
+    const dateCols = Object.entries(getTableColumns(table))
+      .filter(([, col]) => (col as any).dataType === "date")
+      .map(([key]) => key);
+    const scoped = rows.map((r: any) => {
+      const row = hasTenantCol ? { ...r, tenantId } : { ...r };
+      for (const dc of dateCols) {
+        const v = (row as any)[dc];
+        if (typeof v === "string" || typeof v === "number") {
+          const d = new Date(v);
+          if (!isNaN(d.getTime())) (row as any)[dc] = d;
+        }
+      }
+      return row;
+    });
 
     let restored = 0;
     // Insert one row at a time so a single malformed row can't fail the batch;

@@ -48,6 +48,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
+import crypto from "crypto";
 import { execFileSync } from "child_process";
 import { fileURLToPath } from "url";
 import {
@@ -500,7 +501,11 @@ export async function buildReport(opts = {}) {
     ["last commit", git.lastCommit ? redact(git.lastCommit) : "unknown"],
     ["node", process.version],
     ["platform", `${os.platform()} ${os.release()} ${os.arch()}`],
-    ["hostname", redact(os.hostname())],
+    // Hashed, matching the support bundle's inventory: the raw hostname
+    // identifies the machine and must not travel, but a stable hash still
+    // correlates reports from the same deployment. redact() cannot catch it —
+    // a hostname carries no credential shape.
+    ["hostname (sha256/12)", crypto.createHash("sha256").update(os.hostname()).digest("hex").slice(0, 12)],
     ["EXSIEM_MODE", process.env.EXSIEM_MODE ?? "(unset — standalone)"],
     ["NODE_ENV", process.env.NODE_ENV ?? "(unset)"],
     ["process uptime", `${Math.round(process.uptime())}s (this report tool)`],

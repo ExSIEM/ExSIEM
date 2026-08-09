@@ -97,6 +97,40 @@ console.log("\n═══ issue report · redaction ═══\n");
   eq("2e all 8 operational vars survive", shown.length, 8);
 }
 
+// ── 2b. Identity and unknown variables are withheld (EX27-001) ───────────────
+// HOSTNAME carries no credential shape, so both redaction layers passed it
+// through and the raw hostname rode into a "Safe to upload" bundle. Values now
+// travel only for allowlisted names; identity, path-like and unknown variables
+// are recorded as set-with-length only.
+{
+  const { shown, setButHidden } = describeEnv({
+    HOSTNAME: "siem-prod-04.corp.example",
+    USER: "svc_exsiem_prod",
+    LOGNAME: "svc_exsiem_prod",
+    HOME: "/home/svc_exsiem_prod",
+    PWD: "/home/svc_exsiem_prod/deploy",
+    HTTPS_PROXY: "http://proxy4.dmz.corp.example:3128",
+    VENDOR_AGENT_LABEL: "rack4-siem-prod-04",
+    EXSIEM_DATA_DIR: "/srv/exsiem/data",
+    EXSIEM_MODE: "ingest",
+  });
+  const rendered = JSON.stringify(shown);
+  noLeak("2f HOSTNAME's value never printed", rendered, "siem-prod-04");
+  noLeak("2g USER/LOGNAME's value never printed", rendered, "svc_exsiem_prod");
+  noLeak("2h an unknown variable's value never printed", rendered, "rack4");
+  noLeak("2i a proxy endpoint never printed", rendered, "proxy4.dmz");
+  noLeak("2j a path-like value never printed, even on an allowlisted name", rendered, "/srv/exsiem/data");
+  const hidden = new Map(setButHidden as [string, string][]);
+  check("2k HOSTNAME is still recorded as set", hidden.has("HOSTNAME"), JSON.stringify([...hidden.keys()]));
+  check("2l an unknown variable is still recorded as set", hidden.has("VENDOR_AGENT_LABEL"));
+  // Secrets keep their diagnostic length; identity/unknown variables are
+  // recorded as bare "set" — either way, never the value.
+  check("2m withheld entries never carry a value",
+    [...hidden.values()].every((v) => /^set( \(\d+ chars\))?$/.test(v)), JSON.stringify([...hidden.entries()].slice(0, 3)));
+  eq("2n the allowlisted config value still shows — redaction must stay diagnostic",
+    new Map(shown as [string, string][]).get("EXSIEM_MODE"), "ingest");
+}
+
 // ── 3. Connection strings: host kept, password gone ──────────────────────────
 // The most useful line in the whole report and the most dangerous. Both halves
 // are asserted: the credential must go AND the topology must stay.

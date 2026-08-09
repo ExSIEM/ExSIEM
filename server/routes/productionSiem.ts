@@ -6036,6 +6036,8 @@ import {
   deleteSuppressionRule,
   suggestSuppressionRule,
   suggestSuppressionRulesFromHistory,
+  isSuppressionField,
+  SUPPRESSION_ALERT_FIELDS,
 } from "../suppressionEngine";
 
 // GET /api/siem/suppression-rules — list rules
@@ -6065,11 +6067,26 @@ router.post("/suppression-rules", isAuthenticated, requireContentDev, enforceTen
     // are all such would silently suppress the whole tenant's alerting. The engine
     // now fails such conditions closed, but reject at the door so the operator gets
     // a clear error instead of an inert rule.
+    // endsWith belongs in this list too — it was the one string operator missing,
+    // so an empty-valued endsWith passed the door and became an inert rule instead
+    // of a clear error, which is exactly what this check exists to prevent.
     const emptyMatch = conditions.find((c: any) =>
-      (c?.operator === "contains" || c?.operator === "startsWith" || c?.operator === "regex") &&
+      (c?.operator === "contains" || c?.operator === "startsWith" ||
+       c?.operator === "endsWith" || c?.operator === "regex") &&
       (c?.value === undefined || c?.value === null || String(c.value).trim() === ""));
     if (emptyMatch) {
       return res.status(400).json({ error: `condition operator "${emptyMatch.operator}" requires a non-empty value (an empty value matches every alert)` });
+    }
+    // Reject a field the matcher is never handed. The rule-builder's field control
+    // is free text, and a field outside the alert shape is worse than inert: with
+    // `notExists` it is unconditionally true, so one condition silences the whole
+    // tenant's alerting. The engine now fails such conditions closed, but say so at
+    // the door rather than storing a rule that cannot do what its author intended.
+    const unknownField = conditions.find((c: any) => !isSuppressionField(String(c?.field ?? "")));
+    if (unknownField) {
+      return res.status(400).json({
+        error: `unknown suppression field "${unknownField.field}" — must be one of: ${SUPPRESSION_ALERT_FIELDS.join(", ")}`,
+      });
     }
 
     const rule = await createSuppressionRule({

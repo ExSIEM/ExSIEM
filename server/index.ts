@@ -410,8 +410,24 @@ async function startServer(): Promise<void> {
   // HEC path prefixes only; body-parser marks the body handled so the parsers
   // below skip these requests and every other route is unaffected.
   app.use(HEC_PATH_PREFIXES, hecRawBody);
-  app.use(express.json({ limit: "10mb" }));
-  app.use(express.urlencoded({ extended: false, limit: "10mb" }));
+  // Body-size limits. Log/telemetry ingestion legitimately posts large JSON
+  // batches (OCSF import accepts up to 10k events, agent log batches, OTLP,
+  // playbook/IOC-batch imports), so those path prefixes keep the generous 10mb
+  // limit. Every OTHER endpoint (offense/case/webhook/user creates, etc.) has
+  // no reason to accept megabytes, so it defaults to a much tighter 1mb — a
+  // single request can no longer buffer 10mb of JSON on a trivial create, which
+  // was a cheap memory-exhaustion DoS vector (v2.868 security audit). A prefix-
+  // scoped parser runs first and marks the body handled, so the tight default
+  // parser below skips those requests and applies everywhere else.
+  const LARGE_BODY_PREFIXES = [
+    "/api/logs", "/api/siem/logs", "/api/agents", "/api/otlp",
+    "/api/ingest", "/services/collector", "/api/hec",
+    "/api/soar", "/api/ioc/enrich",
+  ];
+  app.use(LARGE_BODY_PREFIXES, express.json({ limit: "10mb" }));
+  app.use(LARGE_BODY_PREFIXES, express.urlencoded({ extended: false, limit: "10mb" }));
+  app.use(express.json({ limit: "1mb" }));
+  app.use(express.urlencoded({ extended: false, limit: "1mb" }));
   // Strip NUL (0x00) bytes from structured request bodies. PostgreSQL cannot
   // store NUL in text/varchar, so an input containing one throws at insert time
   // and surfaces as a 500 (found by input fuzzing). NUL is never legitimate in

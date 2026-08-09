@@ -462,8 +462,13 @@ export default function CorrelationRules() {
     setShowSyntaxHelp(false);
   };
 
-  const copyToClipboard = (text: string, id: string) => {
-    copyText(text);
+  const copyToClipboard = async (text: string, id: string) => {
+    // Only claim "copied" when the clipboard write actually succeeded —
+    // copyText resolves false on denied permission / insecure origin.
+    if (!(await copyText(text))) {
+      toast({ title: "Copy failed", description: "Could not access the clipboard. Select the text and copy it manually.", variant: "destructive" });
+      return;
+    }
     setCopiedExample(id);
     setTimeout(() => setCopiedExample(null), 2000);
   };

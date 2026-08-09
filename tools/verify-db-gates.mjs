@@ -39,6 +39,7 @@ const STEPS = [
   ["audit trail tamper-evidence",        "audit-tamper-evidence.test.ts"],
   ["audit sealer live wiring",           "audit-seal-live-wiring.test.ts"],
   ["ingest node acceptance (multi-worker)", "ingest-node-live-acceptance.test.ts"],
+  ["secure backup restore round-trip",   "secure-backup-restore-roundtrip.test.ts"],
 ];
 
 function run(script) {

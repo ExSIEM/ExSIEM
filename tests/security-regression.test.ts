@@ -13775,7 +13775,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/T1531 — Windows account deleted \(4726\)/.test(read("tests/detection-efficacy.scenarios.ts")) === false ||
      read("tests/detection-efficacy.scenarios.ts").includes('desc: "Windows account deleted (4726)"'),
     "…and the efficacy corpus pins all four forms so the coverage cannot regress");
-  ok(/EFFICACY_FLOOR \?\? "167"/.test(read("tests/detection-efficacy.test.ts")),
+  ok(/EFFICACY_FLOOR \?\? "175"/.test(read("tests/detection-efficacy.test.ts")),
     "…with the efficacy floor raised to match");
 }
 
@@ -14309,6 +14309,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 }
 
 
+
 // ── 765. FortiOS never emits `timestamp` — every record got ingest time ────
 {
   const raw = read("server/logParsers.ts");
@@ -14326,6 +14327,142 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with the epoch unit chosen by magnitude, so 6.2+ nanoseconds and older seconds both work");
   ok(/if \(obj\.date && obj\.time\)/.test(lp) && /\$\{tz\.slice\(0, 3\)\}:\$\{tz\.slice\(3\)\}/.test(lp),
     "…falling back to the date/time/tz triple, honouring the offset rather than assuming UTC");
+}
+
+// ── 766. The encrypted backup could be created but never restored ──────────
+{
+  const raw = read("server/secureBackupService.ts");
+  const sb = stripComments(raw);
+  // The backup is JSON, so every timestamp column round-trips as an ISO STRING.
+  // restoreSecureBackup fed those strings straight into Drizzle's insert, whose
+  // timestamp mapper calls value.toISOString() — which throws on a string. The
+  // per-row try/catch swallowed it, so EVERY row of EVERY table was skipped and
+  // restore silently recovered ZERO rows: the disaster-recovery path was dead
+  // and looked like it worked.
+  ok(/getTableColumns/.test(sb) && /import\s*\{[^}]*getTableColumns[^}]*\}\s*from\s*['"]drizzle-orm['"]/.test(sb),
+    "restore: enumerates the table's real columns to find the date-typed ones");
+  ok(/dataType\s*===\s*"date"/.test(sb) && /new Date\(v\)/.test(sb),
+    "restore: revives each date column from its JSON string/number back to a Date before insert");
+  ok(/\.map\(\(r: any\) => \{[\s\S]*?dateCols[\s\S]*?return row;\s*\}\)/.test(sb),
+    "restore: the tenant-forcing map also rehydrates dates (a bare {...r, tenantId} spread would re-break it)");
+  // The permanent behavioural guard lives in the verify:db suite.
+  ok(existsSync(join(ROOT, "tests/secure-backup-restore-roundtrip.test.ts")),
+    "a live backup→restore round-trip test exists (seed→backup→delete→restore→verify)");
+  ok(/secure-backup-restore-roundtrip\.test\.ts/.test(read("tools/verify-db-gates.mjs")),
+    "…and it is wired into npm run verify:db so a real DB exercises it");
+}
+
+
+// ── 767. GELF severity was INVERTED: Emergency read as debug ───────────────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // normalizeLevel's numeric arms are CEF/ArcSight severity, where 10 is the
+  // worst. GELF `level` is the SYSLOG number, where 0 is the worst. Feeding one
+  // through the other inverted every GELF record: Emergency(0) and Alert(1)
+  // came out "debug", Critical(2) and Error(3) came out "info", and Debug(7)
+  // came out "warn". GELF is Graylog's native format and what Docker's gelf log
+  // driver and the logback/log4j appenders emit, so this was not a corner.
+  ok(/GELF `level` is the SYSLOG severity number, where LOWER IS MORE SEVERE/.test(raw),
+    "gelf: the two opposing numeric conventions are named at the parser");
+  ok(/n <= 3 \? "error" : n === 4 \? "warn" : n <= 6 \? "info" : "debug"/.test(lp),
+    "gelf: syslog severity is mapped explicitly rather than run through the CEF scale");
+  // normalizeLevel must NOT be changed to suit GELF — it is right for CEF.
+  ok(/normalizeLevel is right for CEF and must not change; map syslog here/.test(raw),
+    "…and the fix is at the parser, because normalizeLevel's convention is correct for CEF");
+
+  // A parser that claims a record and then drops everything in it.
+  ok(/SentinelOne Deep Visibility emits camelCase/.test(raw)
+     && /obj\?\.src_ip \?\? obj\?\.srcIp/.test(lp),
+    "sentinelone-deepviz: the vendor's own camelCase field names are read");
+  ok(/obj\?\.trueUser \?\? obj\?\.true_user/.test(lp) && /obj\?\.endpointName \?\? obj\?\.endpoint_name/.test(lp),
+    "…and the record names an actor and a machine, which it previously never did");
+}
+
+
+// ── 768. Gates written for a shape the vendor does not POST ────────────────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // Meraki's webhook v0.1 — the shape Meraki actually POSTs — names the network
+  // FLAT (`networkName`) and the event `alertType` ("IDS alert"), not
+  // `network.name` and `type`. The parser demanded the nested form, so the
+  // documented webhook could not reach it and parseLaceworkJson claimed it: a
+  // network intrusion filed as a cloud posture finding with both IPs dropped.
+  ok(/the shape Meraki actually POSTs/.test(raw)
+     && /const merakiNet = obj\?\.network\?\.name \?\? obj\?\.networkName/.test(lp),
+    "cisco-meraki: the flat webhook shape reaches its own parser");
+  // Making it reachable exposed that the BODY still dereferenced obj.network.name.
+  ok(/it THREW and the line fell through to\s*\n?\s*\/\/ `raw` — worse than the mis-attribution it replaced/.test(raw)
+     && !/net=\$\{obj\.network\.name\}/.test(lp),
+    "…and the body uses the resolved value, so widening the gate cannot throw");
+  ok(/const bare = \(v: any\) => \(typeof v === "string" \? v\.split\(":"\)\[0\] : v\);/.test(lp),
+    "…stripping the :port suffix the webhook puts on both addresses");
+
+  // Lacework's `alertType` alternative is what claimed it.
+  ok(/Cisco Meraki's webhook\s*\n?\s*\/\/ carries `alertType: "IDS alert"`/.test(raw)
+     && /obj\.alertType != null && \(obj\.lacework != null \|\| obj\.policyId != null/.test(lp),
+    "lacework: `alertType` alone no longer qualifies a record");
+
+  // Armis references its device rather than embedding it.
+  ok(/the device is a REFERENCE, resolved separately/.test(raw)
+     && /Array\.isArray\(obj\?\.deviceIds\) && obj\.deviceIds\.length/.test(lp),
+    "armis: the Alerts API deviceIds form reaches the parser");
+  ok(/universal alerting\s*\n?\s*\/\/ vocabulary, not Siemplify's/.test(raw)
+     && /obj\?\.alertId && \(obj\?\.environment \|\| obj\?\.siemplify/.test(lp),
+    "siemplify: a bare alertId no longer makes a record a SOAR case");
+}
+
+// ── 766. notExists on a field outside the alert shape blanket-suppressed a tenant ─
+{
+  const se = read("server/suppressionEngine.ts");
+  const rp = read("server/realtimePipeline.ts");
+  const dc = read("server/detectionCoverage.ts");
+  const rbo = read("client/src/lib/ruleBuilderOptions.ts");
+  const psiem = read("server/routes/productionSiem.ts");
+
+  // `notExists` is the ONLY operator that returns true for a field that is not
+  // there; every other one fails toward alerting. The matcher is only ever handed
+  // a fixed field set, so a condition naming anything else is unconditionally true
+  // — one condition, no error, the tenant's whole alert stream silenced. The
+  // rule-builder's field control is free text and "severity"/"title" are real
+  // alert attributes that simply are not in that set, so this is a plausible thing
+  // to type rather than only a typo.
+  ok(/SUPPRESSION_ALERT_FIELDS/.test(se) && /export function isSuppressionField/.test(se),
+    "suppressionEngine defines the one field set a suppression rule may match on");
+  ok(/if \(!isSuppressionField\(cond\.field\)\) return false;/.test(se),
+    "suppressionEngine: notExists on a field outside that set fails toward alerting instead of matching every alert");
+
+  // One projection, used by production AND the test harness. These were two
+  // hand-duplicated eleven-key literals kept in step by a comment, and the harness
+  // had already drifted once (missing port/protocol), reporting a fire that
+  // production would have silenced.
+  ok(/export function buildSuppressionAlert/.test(se),
+    "suppressionEngine exports the canonical alert projection");
+  ok(/buildSuppressionAlert\(triggerLog as any\)/.test(rp),
+    "realtimePipeline builds the suppression alert from that projection, not a hand-written literal");
+  ok(/buildSuppressionAlert\(triggerEntry as any\)/.test(dc),
+    "detectionCoverage's harness uses the SAME projection, so a test result cannot diverge from production");
+
+  // Three-way agreement, derived from source rather than restated here: a field
+  // offered by the builder but absent from the engine set is unreachable, and one
+  // in the engine set but not offered is undiscoverable.
+  const engineFields = (se.match(/export const SUPPRESSION_ALERT_FIELDS = \[([\s\S]*?)\] as const;/)?.[1] ?? "")
+    .match(/"([a-zA-Z]+)"/g)?.map((s) => s.slice(1, -1)) ?? [];
+  const uiFields = (rbo.match(/export const SUPPRESSION_FIELDS: FieldOption\[\] = \[([\s\S]*?)\n\];/)?.[1] ?? "")
+    .match(/\{\s*value:\s*"([a-zA-Z]+)"/g)?.map((s) => s.replace(/.*"([a-zA-Z]+)"$/, "$1")) ?? [];
+  ok(engineFields.length === 11 && uiFields.length === 11,
+    `both suppression field lists parse (engine ${engineFields.length}, ui ${uiFields.length}) — a scan that matches nothing would pass the comparison below vacuously`);
+  ok(engineFields.length > 0 && [...engineFields].sort().join(",") === [...uiFields].sort().join(","),
+    "SUPPRESSION_ALERT_FIELDS and the builder's SUPPRESSION_FIELDS list the same fields — a builder-only field is unreachable, an engine-only field is undiscoverable");
+
+  // And rejected at the door, so the operator gets an error rather than a rule that
+  // cannot do what they meant.
+  ok(/unknown suppression field/.test(psiem),
+    "POST /suppression-rules rejects a field the matcher is never handed");
+  ok(/c\?\.operator === "endsWith" \|\|/.test(psiem),
+    "…and endsWith joins the empty-value rejection: it was the one string operator missing, so an empty endsWith stored an inert rule");
+
 }
 
 console.log("\n═══════════════════════════════════════════════════");

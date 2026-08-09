@@ -304,8 +304,12 @@ export default function DataFields() {
     });
   };
 
-  const copyFieldName = (fieldName: string) => {
-    copyText(fieldName);
+  const copyFieldName = async (fieldName: string) => {
+    // Only claim "copied" when the clipboard write actually succeeded.
+    if (!(await copyText(fieldName))) {
+      toast({ title: "Copy failed", description: "Could not access the clipboard.", variant: "destructive" });
+      return;
+    }
     setCopiedField(fieldName);
     setTimeout(() => setCopiedField(null), 2000);
   };
