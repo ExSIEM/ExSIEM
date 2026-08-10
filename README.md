@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.904.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.905.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -110,6 +110,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 
 > **v2.904.0 — Parser field keying.** 46 parsers printed a field into the message and set no typed column, so every threshold, groupBy and uniqueField rule keyed on it was blind. Worked from the ledger's THIN list against each vendor's own schema; 1993 → 2039 RICH.
+
+> **v2.905.0 — RICH is a floor, not a clean bill of health.** The ledger only ever inspected THIN parsers for dropped fields, so a parser that set one field and dropped four was graded RICH and never looked at again. Extending the check to every parser surfaced 80 previously invisible findings; 9 of the worst are fixed.
 
 > **Latest (2.903.0) — jsonb key order made "is this built-in rule current?" always answer *no*, so ~70,000 rows were re-UPDATEd on every startup — and a correction to a claim shipped in 2.878.0.** `correlation_rules.conditions` is jsonb, and Postgres returns jsonb in **its own** canonical key order (shortest key first, then bytewise): a rule round-trips as `{field, value, operator}` while the literal in `outOfBoxRules.ts` is `{field, operator, value}`. The refresh-on-upgrade pass compared them with a plain `JSON.stringify`, so **identical regexes with different key order** read as different, it could never conclude "already current", and it rewrote every built-in rule on every boot with the same bytes. Now canonicalised. **The correction:** 2.878.0 recorded that `detection-efficacy` was failing with *"nine ATT&CK scenarios whose rules are present and enabled in the database but which no rule matches"*. The failure was real and the rules were present — but the cause was **not** broken detections: the development database was one seed behind, holding older copies of rules already fixed in source. After seeding, **184/184, 100%**. I verified the failure pre-existed my change and did not verify its cause, and stated it in a way that reads as a product defect. It was not one. The gate that let that happen is now fixed too: on failure the test reports whether the database's built-in rules are stale relative to source, so the next reader is told which failure it is instead of investigating. That check itself first reported **all 70,317 rows stale when exactly one was** — the same key-order trap, caught before shipping. Gate **2702/0**; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 

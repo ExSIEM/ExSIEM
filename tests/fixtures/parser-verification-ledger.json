@@ -5,9 +5,10 @@
     "corpusLines": 3011,
     "unparsed": 0,
     "exercised": 2550,
-    "rich": 2039,
-    "thin": 511,
-    "thinWithDroppedFields": 11,
+    "rich": 2040,
+    "thin": 510,
+    "thinWithDroppedFields": 10,
+    "richWithDroppedFields": 71,
     "unexercised": 1290
   },
   "byParser": {
@@ -379,7 +380,7 @@
     "cisco-stealthwatch-json": "RICH",
     "cisco-stealthwatch-syslog": "RICH",
     "cisco-talos": "RICH",
-    "cisco-threat-grid-json": "THIN",
+    "cisco-threat-grid-json": "RICH",
     "cisco-umbrella-dns": "RICH",
     "cisco-webex": "RICH",
     "cisco-wlc-json": "RICH",

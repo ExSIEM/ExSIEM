@@ -80,7 +80,7 @@ export function buildParserLedger(parseLogLine) {
     const p = parseLogLine(l);
     if (!p) { unparsed++; continue; }
     const name = p.parserUsed || "(unlabelled)";
-    if (!stat.has(name)) stat.set(name, { lines: 0, richLines: 0, fields: new Set(), sample: l.slice(0, 90), sampleFull: l });
+    if (!stat.has(name)) stat.set(name, { lines: 0, richLines: 0, fields: new Set(), softFields: new Set(), sample: l.slice(0, 90), sampleFull: l });
     const s = stat.get(name);
     s.lines++;
     let rich = false;
@@ -89,6 +89,15 @@ export function buildParserLedger(parseLogLine) {
       if (v !== undefined && v !== null && v !== "") { s.fields.add(f); rich = true; }
     }
     if (rich) s.richLines++;
+    // The `fields` bag is queryable but is NOT a typed column, so it must not
+    // move a parser to RICH — that would inflate the headline number with
+    // values no threshold or groupBy rule can key on. It does discharge a
+    // "dropped" marker though: `process` has no column at all, so without this
+    // every parser that correctly surfaces a process name through `fields`
+    // would be reported as dropping it, forever, with no possible fix.
+    for (const k of Object.keys(p.fields ?? {})) {
+      if (p.fields[k] !== undefined && p.fields[k] !== null && p.fields[k] !== "") s.softFields.add(k);
+    }
   }
 
   // THIN on its own does not distinguish "the line carried no field" from "the
@@ -103,9 +112,31 @@ export function buildParserLedger(parseLogLine) {
     { field: "port", re: /"(?:port|dport|dst_port|destinationPort)"\s*:|(?:^|\s)(?:dpt|dport|spt)=/i },
   ];
 
+  // RICH is a floor, not a clean bill of health: a parser that sets ONE field
+  // and drops five is graded RICH and, until now, was never inspected again.
+  // That is the same defect as a THIN parser dropping its only field, just
+  // less total. So the drop check runs on EVERY parser.
+  //
+  // The difference is what counts as "already covered". A raw IPv4 in the line
+  // is satisfied by sourceIp OR destinationIp — a parser that correctly filed
+  // the only address as a destination has dropped nothing, and reporting it
+  // would bury the real findings. Same for user/targetUser and process (which
+  // most parsers surface through `fields`, not a column). Each marker therefore
+  // names the SET of fields that discharge it.
+  const SATISFIED_BY = {
+    sourceIp: ["sourceIp", "destinationIp"],
+    hostname: ["hostname"],
+    user: ["user", "targetUser"],
+    action: ["action"],
+    process: ["process"],
+    port: ["port"],
+  };
   for (const [, s] of stat) {
-    if (s.richLines > 0) continue;
-    s.dropped = DROPPED.filter((d) => d.re.test(s.sampleFull ?? s.sample)).map((d) => d.field);
+    const present = DROPPED.filter((d) => d.re.test(s.sampleFull ?? s.sample)).map((d) => d.field);
+    // THIN parsers set nothing, so every marker present is a drop — unchanged.
+    s.dropped = s.richLines > 0
+      ? present.filter((f) => !(SATISFIED_BY[f] ?? [f]).some((k) => s.fields.has(k) || s.softFields.has(k)))
+      : present;
   }
 
   const rows = [...stat.entries()].map(([name, s]) => ({
@@ -127,6 +158,7 @@ export function buildParserLedger(parseLogLine) {
       exercised: rows.length,
       rich, thin,
       thinWithDroppedFields: rows0DroppedCount,
+      richWithDroppedFields: rows.filter((r) => r.status === "RICH" && r.dropped.length).length,
       unexercised: declared.size - rows.length,
     },
     rows,
@@ -170,6 +202,21 @@ async function main() {
   }
   if (droppers.length > LIMIT) console.log(`    … +${droppers.length - LIMIT} more with dropped fields (--limit=N)`);
   if (thinRows.length > LIMIT) console.log(`    … +${thinRows.length - LIMIT} more (--limit=N)`);
+  console.log("───────────────────────────────────────────────────────────────");
+  // RICH ends the grading, not the work. A parser that sets one field and
+  // drops four is graded RICH and used to fall off this report entirely —
+  // the same defect as a THIN parser dropping its only field, just quieter.
+  const partial = rows.filter((r) => r.status === "RICH" && r.dropped.length)
+    .sort((a, b) => b.dropped.length - a.dropped.length || b.lines - a.lines);
+  console.log(`  RICH but PARTIALLY blind — extracts something, and still drops a`);
+  console.log(`  field that was in the line (${partial.length} total). RICH is a floor, not a`);
+  console.log(`  clean bill of health:`);
+  if (!partial.length) console.log("    none");
+  for (const r of partial.slice(0, LIMIT)) {
+    console.log(`    ${String(r.lines).padStart(4)} line(s)  ${r.name}   sets: ${r.fields.join(",") || "-"}   dropped: ${r.dropped.join(", ")}`);
+    console.log(`               ${r.sample}`);
+  }
+  if (partial.length > LIMIT) console.log(`    … +${partial.length - LIMIT} more (--limit=N)`);
   console.log("───────────────────────────────────────────────────────────────");
   console.log("  Read before quoting: THIN is a lead, not a verdict. Some lines");
   console.log("  really do carry only text, and inventing a field that is not");
