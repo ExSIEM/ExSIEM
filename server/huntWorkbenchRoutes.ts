@@ -334,9 +334,16 @@ export function registerHuntWorkbenchRoutes(app: any) {
       const tenantId: string = req.tenantId;
       const { id } = req.params;
 
-      await db
+      // Return 404 when the id isn't in the caller's tenant (or doesn't exist),
+      // matching GET/PUT /api/hunts/:id and every sibling DELETE in the codebase.
+      // The delete is already tenant-scoped, so cross-tenant deletion is
+      // impossible — but the old unconditional 204 falsely reported "deleted" for
+      // a hunt the caller can't see, unlike the 404 the read/update paths return.
+      const deleted = await db
         .delete(savedHunts)
-        .where(and(eq(savedHunts.id, id), eq(savedHunts.tenantId, tenantId)));
+        .where(and(eq(savedHunts.id, id), eq(savedHunts.tenantId, tenantId)))
+        .returning({ id: savedHunts.id });
+      if (!deleted.length) return res.status(404).json({ error: "Hunt not found" });
 
       return res.status(204).send();
     } catch (err) {
