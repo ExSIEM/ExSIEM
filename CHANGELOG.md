@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.920.0] - 2026-08-10
+## [2.921.0] - 2026-08-10
 
 One template, 1,125 parsers, one lost verdict.
 
@@ -20,6 +20,41 @@ One template, 1,125 parsers, one lost verdict.
 
 - parser-universe 214/0; parser-corpus routing/fields green; ReDoS gate green; completeness, detection-subject, field-keying green; security gate green; `tsc` clean. Verified live: ObserveIT risk-90, Oracle AVDF alert, in-toto FAIL, DataDome block, Fastly 406, DTEX HIGH, XSOAR high, BeyondTrust denied and McAfee DAM all now parse at warn with their owning parsers.
 
+
+## [2.920.0] - 2026-08-09
+
+`statement_timeout` cannot end a session that is idle *inside* a transaction, and every pool relied on it alone.
+
+### Fixed
+
+- **Idle-in-transaction sessions were unbounded, so one could block VACUUM indefinitely** (`server/db.ts`, `scripts/pg-tune.sh`).
+  Every pool sets `statement_timeout`, and that genuinely works — verified live, a 5-second query is cancelled with SQLSTATE 57014. But it does nothing for a session that has opened a transaction and then stopped issuing statements: nothing is running, so there is nothing to cancel. That session keeps its snapshot, and a held snapshot blocks `VACUUM` from reclaiming **any** dead tuple newer than it — across every table, not only the one it touched.
+
+  Measured on a 50,000-row probe:
+
+  | | dead tuples |
+  | --- | --- |
+  | after `UPDATE` of all rows | 50,000 |
+  | after `VACUUM`, one session idle in a transaction | **50,000 — none reclaimed** |
+  | after `VACUUM`, snapshot released | **0** |
+
+  On `security_logs` — 500k EPS against a 568 MB heap — that is unbounded bloat that autovacuum cannot catch up with while any such session exists.
+
+  The condition was already **monitored** (`service-health-recorder` raises `postgres_idle_in_transaction`) and **reported** (`support-bundle` collects the setting), but never **bounded**: the server default is `0` and no pool set it. All eight pool sites now set `idle_in_transaction_session_timeout`, scaled to each pool's role — 60s main, 120s COPY, 30s interactive — behind a single `DB_IDLE_TX_TIMEOUT_MS`. Values are roughly twice each pool's `statement_timeout`: long enough that no legitimate multi-statement transaction is at risk, short enough that a forgotten one cannot hold a snapshot for the life of the process.
+
+  `pg-tune.sh` adds a deliberately looser **5 minute** server-side floor. That covers every client the application's pool settings cannot reach — a `psql` session an operator forgot, a BI tool, a migration script — while never pre-empting a legitimate maintenance transaction.
+
+  Verified live in both directions: without the bound an idle-in-transaction session survives indefinitely; with it, Postgres terminates the backend with SQLSTATE **25P03**.
+
+### Added
+
+- Invariant **786** pins the bound, requires it on every pool that sets `statement_timeout`, pins the server-side floor and its deliberate looseness — and pins **every pool's `error` handler**. The 25P03 termination arrives as an `error` event on the pooled client; that is not incidental, it is what stops this fix converting bloat into an uncaught exception. It was found the direct way: the verification probe crashed on exactly that unhandled event.
+
+### Verified
+
+- `statement_timeout` as a pool option cancels a 5s query (57014); `idle_in_transaction_session_timeout` as a pool option terminates a stalled transaction (25P03). Both confirmed against a live database rather than assumed from the driver's documentation.
+- All four pools already carried error handlers, so the new bound is safe to enable.
+- Gate **2733/0**; `tsc` clean.
 
 ## [2.919.0] - 2026-08-10
 

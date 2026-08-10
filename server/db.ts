@@ -171,6 +171,32 @@ const IDLE_TIMEOUT    = parseInt(process.env.DB_IDLE_TIMEOUT ?? "30000", 10);
 // protection for alerts, audit and lockout writes, with nothing to indicate it.
 // A durability guarantee that any postgresql.conf can quietly revoke is not a
 // guarantee, so these pools assert it per-connection.
+// ── Idle-in-transaction bound ────────────────────────────────────────────────
+// statement_timeout does NOT cover a session that has opened a transaction and
+// then stopped issuing statements: nothing is running, so there is nothing to
+// cancel. That session keeps its snapshot, and a held snapshot blocks VACUUM from
+// reclaiming ANY dead tuple newer than it — across every table, not just the one
+// it touched.
+//
+// On a SIEM that is the expensive failure. Measured on a 50,000-row probe: an
+// UPDATE produced 50,000 dead tuples, VACUUM reclaimed ZERO of them while one
+// session sat idle in a transaction, and all 50,000 the moment the snapshot was
+// released. security_logs takes 500k EPS against a 568 MB heap, so the bloat is
+// unbounded and autovacuum cannot catch up while any such session exists.
+//
+// The condition was already MONITORED (service-health-recorder raises
+// postgres_idle_in_transaction) and REPORTED (support-bundle collects the
+// setting) — but never BOUNDED, and the server default is 0 (disabled).
+//
+// Set per pool at roughly twice its statement_timeout: long enough that no
+// legitimate multi-statement transaction is at risk, short enough that a
+// forgotten one cannot hold a snapshot for the life of the process. Postgres
+// terminates the backend (SQLSTATE 25P03) and node-postgres surfaces that as an
+// 'error' event on the pooled client — which is why every pool below already
+// carries an error handler; without one this bound would turn bloat into a
+// process crash.
+const IDLE_TX_TIMEOUT_MS = Math.max(5_000, parseInt(process.env.DB_IDLE_TX_TIMEOUT_MS ?? "60000", 10) || 60_000);
+
 const DURABLE_POOL_OPTIONS = '-c synchronous_commit=on';
 const INGEST_FAST_COMMIT = process.env.INGEST_FAST_COMMIT === "true";
 const COPY_POOL_OPTIONS = INGEST_FAST_COMMIT ? '-c synchronous_commit=off' : DURABLE_POOL_OPTIONS;
@@ -284,6 +310,7 @@ if (isNeon) {
     idleTimeoutMillis: IDLE_TIMEOUT,
     connectionTimeoutMillis: 5_000,
     statement_timeout: 30_000, // bound runaway analytics queries on Neon too (parity with the pg branch)
+    idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS,
   });
   db = drizzle({ client: pool, schema });
   dbConnLog.info(`[DB] Neon driver (pool ${POOL_PER_WORKER}/worker, ${RESOLVED_WORKER_COUNT} workers)`);
@@ -300,6 +327,7 @@ if (isNeon) {
     idleTimeoutMillis: IDLE_TIMEOUT,
     connectionTimeoutMillis: 5_000,
     statement_timeout: 30_000,
+    idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS,
   });
   db = drizzle({ client: pool, schema });
   dbConnLog.info(`[DB] Standard pg (pool ${POOL_PER_WORKER}/worker × ${RESOLVED_WORKER_COUNT} workers = ${POOL_PER_WORKER * RESOLVED_WORKER_COUNT} total)`);
@@ -315,6 +343,7 @@ if (isNeon) {
     min: 1,
     connectionTimeoutMillis: 5_000,
     statement_timeout: 60_000, // parity with the pg copy branch — bound a stuck COPY
+    idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS * 2,
   });
 } else {
   const { Pool: PgPool } = await import('pg');
@@ -326,6 +355,7 @@ if (isNeon) {
     min: 1,
     connectionTimeoutMillis: 5_000,
     statement_timeout: 60_000,
+    idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS * 2,
   });
 }
 
@@ -346,6 +376,7 @@ if (isNeon) {
     idleTimeoutMillis: IDLE_TIMEOUT,
     connectionTimeoutMillis: 5_000,
     statement_timeout: 10_000,
+    idle_in_transaction_session_timeout: Math.max(5_000, Math.round(IDLE_TX_TIMEOUT_MS / 2)),
   });
   interactiveDb = drizzle({ client: interactivePool, schema });
 } else {
@@ -361,6 +392,7 @@ if (isNeon) {
     idleTimeoutMillis: IDLE_TIMEOUT,
     connectionTimeoutMillis: 5_000,
     statement_timeout: 10_000,
+    idle_in_transaction_session_timeout: Math.max(5_000, Math.round(IDLE_TX_TIMEOUT_MS / 2)),
   });
   interactiveDb = drizzle({ client: interactivePool, schema });
 }
@@ -433,12 +465,12 @@ if (REPLICA_URL) {
   if (replicaIsNeon) {
     const { Pool: NeonPool } = await import('@neondatabase/serverless');
     const { drizzle: neonDrizzle } = await import('drizzle-orm/neon-serverless');
-    replicaPool = new NeonPool({ connectionString: REPLICA_URL, max: REPLICA_POOL_MAX, min: POOL_MIN, idleTimeoutMillis: IDLE_TIMEOUT, connectionTimeoutMillis: 5_000, statement_timeout: 30_000 });
+    replicaPool = new NeonPool({ connectionString: REPLICA_URL, max: REPLICA_POOL_MAX, min: POOL_MIN, idleTimeoutMillis: IDLE_TIMEOUT, connectionTimeoutMillis: 5_000, statement_timeout: 30_000, idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS });
     replicaDb = neonDrizzle({ client: replicaPool, schema });
   } else {
     const { Pool: PgPool } = await import('pg');
     const { drizzle: pgDrizzle } = await import('drizzle-orm/node-postgres');
-    replicaPool = new PgPool({ connectionString: REPLICA_URL, max: REPLICA_POOL_MAX, min: POOL_MIN, idleTimeoutMillis: IDLE_TIMEOUT, connectionTimeoutMillis: 5_000, statement_timeout: 30_000 });
+    replicaPool = new PgPool({ connectionString: REPLICA_URL, max: REPLICA_POOL_MAX, min: POOL_MIN, idleTimeoutMillis: IDLE_TIMEOUT, connectionTimeoutMillis: 5_000, statement_timeout: 30_000, idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS });
     replicaDb = pgDrizzle({ client: replicaPool, schema });
   }
   replicaPool.on?.("error", (err: any) => {
