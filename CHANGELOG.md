@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.945.0] - 2026-08-10
+## [2.947.0] - 2026-08-10
 
 Eleventh parser sweep: ten authentication/identity/VPN formats probed — the credential-attack surface. OpenVPN, WireGuard, strongSwan, Keycloak, Duo, FreeRADIUS, MIT Kerberos KDC, Google Workspace login, OpenLDAP, ADFS. Four routed cleanly; six needed work, and the theme is consistent: the failed-login line arrived, but WITHOUT the account it named.
 
@@ -24,6 +24,57 @@ Eleventh parser sweep: ten authentication/identity/VPN formats probed — the cr
 ### Added — 10 realistic auth/identity/VPN records
 
 `coverage_realistic_13.json` pins all ten probes, every failure line carrying its account: OpenVPN AUTH_FAILED, WireGuard invalid handshake, strongSwan EAP-MSCHAPV2 failure, Keycloak LOGIN_ERROR, Duo deny_unenrolled_user, FreeRADIUS mschap failure, krb5kdc PREAUTH_FAILED, Google Workspace login_failure, slapd err=49, ADFS event 411. Corpus 3,049 → **3,059**; coverage ratchets **2,557 → 2,559** any-line and **1,251 → 1,253** realistic over a 3,831-identity universe (keycloak-json is new). Universe **292/0**, ReDoS clean, security gate green, smoke **13,532/0**, tsc clean.
+
+## [2.946.0] - 2026-08-10
+
+IOC API: the `severity` field is documented as an alias for the `threatLevel` column, but three code paths silently didn't honor it, and the `type` filter never matched what create actually stores. Found by a live filter-correctness probe.
+
+### Fixed — IOC `severity` alias dropped on create and on the list filter
+
+- **`POST /api/iocs` ignored `severity`.** The schema column is `threatLevel`; `severity` is its documented request alias (PATCH already folded the two). Create spread `req.body` straight into the row, where zod stripped `severity` as a non-column — so `POST {severity:"critical"}` stored the `"medium"` default and the indicator was **under-triaged**. Create now folds `severity` into `threatLevel` exactly as PATCH does.
+- **`GET /api/iocs?severity=` was silently ignored.** The list handler read only `?threatLevel=`, so `?severity=critical` returned every IOC instead of filtering. It now accepts `severity` as the alias.
+- **`GET /api/iocs?type=ip` matched zero rows.** Create canonicalizes the type (`ip → IP`, `domain → Domain`), but the list handler compared the raw lowercase query value against the stored canonical form — so the documented lowercase filter never string-equaled anything. The type filter is now run through the same canonicalizer create uses.
+
+Verified live: `POST {severity:"critical"}` stores `threatLevel:"critical"`; `?type=ip` returns the IP IOC and excludes domains; `?severity=critical` excludes low IOCs. Regression invariant 796 pins all three (source-scan, proven to fail on revert). Security gate **2782/0**, tsc clean, API docs **158/158**.
+
+## [2.945.0] - 2026-08-10
+
+The ATT&CK coverage CSV — the artifact that goes into the audit binder — shipped its verdicts stripped of every caveat saying they might be wrong.
+
+### Fixed
+
+- **The coverage export dropped the whole confidence apparatus** (`server/detectionCoverage.ts`).
+
+  `computeDataSourceCoverage` returns a telemetry-posture object (`reliable`, `degraded`, `truncated`, `stale`) and up to ten caveat strings. The JSON endpoints return them. The CSV export emitted `report.techniques` and nothing else.
+
+  Several of the dropped caveats qualify that table's own columns:
+
+  | Caveat | Column it qualifies |
+  |---|---|
+  | "Every BLIND verdict below is therefore 'probable' rather than 'confirmed'" | Confidence |
+  | "A rule pinned to one of those sources will be shown BLIND even though its telemetry may be arriving" | Status |
+  | "N rule(s) carry no MITRE technique mapping and are invisible to this report" | rows are MISSING, not merely uncertain |
+  | "Per-source event counts are unavailable on this path and are reported as -1" | the counts themselves |
+
+  So a matrix the report itself calls unreliable exported as a finding of fact. `reliable` in particular gates this module's one claim stated as PROOF rather than inference — "this rule is pinned to a source that sent nothing, so it CANNOT fire" — and that is exactly the Status column the CSV presents unqualified.
+
+  A CSV is also the artifact that LEAVES the system: into a compliance packet, a board deck, a customer report. Nobody goes back to the JSON to check whether the number they pasted was qualified. That makes it the worst surface in the product to drop a caveat on, not the most forgiving.
+
+  The caveats now ride **in the file** as `#`-prefixed lines above the header row — `pandas` (`comment="#"`), `csvkit` and R's `read.csv` skip them, Excel shows them as text above the table, and a human opening the attachment cannot miss them. An unreliable report additionally carries an explicit `# WARNING: … Treat every BLIND verdict below as unproven.` in words, rather than a boolean the reader has to interpret. A report with nothing to qualify says *that* explicitly too, so a silent preamble reads as a bug rather than as good news.
+
+  `X-Coverage-Reliable/-Degraded/-Truncated/-Stale/-Caveat-Count` response headers carry the machine-readable twin, matching the `X-Export-*` convention the log and backup exports already use. Both channels deliberately: a header does not survive the file being saved and emailed, which is this artifact's entire failure mode.
+
+- **`buildCoverageCsv` extracted as a pure exported function.**
+  Same reason `logExportResponse.ts` was extracted — a truncation/caveat signal reachable only through an authenticated HTTP round-trip is one nobody writes a test for, which is how this one stayed absent. The tests now assert on the emitted bytes.
+
+- **A caveat carrying a newline can no longer forge a data row.**
+  Caveats interpolate ingesting source *names*, which come from log data. An embedded newline would have ended the comment line and let the remainder parse as a CSV record — injected content in an exported audit artifact. Newlines are flattened; the text is still shown in full.
+
+### Verification
+
+`tests/coverage-export-caveats.test.ts` — 30 assertions, all passing; negative control (fix reverted) 2 passed / 28 failed, with no crash. It checks that all ten caveats survive rather than a sample, that the data table is byte-identical once `#` lines are stripped (including a comma-and-quote technique name that must stay escaped), and that the route actually calls the builder — a builder the route ignores would make every other assertion vacuous. `npm run test:gate` 2769 passed, 0 failed; `tsc --noEmit` clean.
+
+Found with the repo's own `tools/audit-unread-flags.ts`, which flags qualifiers nothing downstream reads. Three of its five candidates were true negatives — API-only endpoints with no UI, exactly as the tool warns — and this was the one that mattered.
 
 ## [2.944.0] - 2026-08-10
 
