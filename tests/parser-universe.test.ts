@@ -2241,7 +2241,7 @@ const covered = new Set<string>();
   // pass left behind. Universe 3832 → 3829; two of the three were headline-
   // covered, so 2557 → 2555 is exactly the deletion. The ratio rose either way
   // (66.73% → 66.73%), so nothing regressed.
-  const FLOOR = 2555;
+  const FLOOR = 2556;
   ok(exercised.length >= FLOOR,
     `coverage may only grow: ${exercised.length} exercised ≥ floor ${FLOOR} (raise the floor when you add corpus lines)`);
   if (exercised.length >= FLOOR) console.log(`  ✓ ratchet holds (floor ${FLOOR})`);
@@ -2883,7 +2883,7 @@ const covered = new Set<string>();
   // 2026-08-10: -2, the Wazuh parsers that had realistic fixtures (see FLOOR above).
   // 2026-08-10, second pass: -1, the one OSSEC parser of the remaining three that
   // had a realistic fixture. 1250 → 1249 is that deletion and nothing else.
-  const REAL_FLOOR = 1249;
+  const REAL_FLOOR = 1250;
   ok(realistic.size >= REAL_FLOOR,
     `3o: realistic coverage may only grow: ${realistic.size} >= floor ${REAL_FLOOR} (raise the floor when you add realistic records)`);
   if (realistic.size > REAL_FLOOR + 10) {
@@ -2891,7 +2891,7 @@ const covered = new Set<string>();
   }
   // Guard-derived-only coverage may only SHRINK — every realistic record written
   // for one of these converts it, and none may be added back.
-  const PLACEHOLDER_ONLY_CEILING = 1307;
+  const PLACEHOLDER_ONLY_CEILING = 1306;
   ok(onlyPlaceholder.length <= PLACEHOLDER_ONLY_CEILING,
     `3o: identities backed ONLY by a guard-derived line may only shrink: ${onlyPlaceholder.length} <= ceiling ${PLACEHOLDER_ONLY_CEILING}`);
   if (onlyPlaceholder.length < PLACEHOLDER_ONLY_CEILING - 10) {

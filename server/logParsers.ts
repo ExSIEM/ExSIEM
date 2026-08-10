@@ -3730,6 +3730,27 @@ const REQ_MARKER_EVENTS = new Set([
   "AuthorizeSecurityGroupIngress", "RevokeSecurityGroupIngress",
   "ModifyDBSnapshotAttribute", "ModifyDBClusterSnapshotAttribute",
 ]);
+
+// WHICH resource was touched. "GetSecretValue by jmalik" without the secret's
+// name is the Azure Key Vault defect on the AWS side: the one fact an
+// investigation needs — prod/payments/db-password vs a test secret, which
+// instance an SSM session opened, which trail StopLogging silenced — sat in
+// requestParameters and never surfaced. A fixed key list, never a broad dump,
+// so nothing secret-VALUED can ride along (these keys all name resources).
+function cloudTrailResourceMarker(obj: any): string {
+  const rp = obj?.requestParameters;
+  if (!rp || typeof rp !== "object") return "";
+  const v = rp.secretId ?? rp.parameterName ?? rp.keyId ?? rp.target ?? rp.trailName
+    ?? rp.functionName ?? rp.tableName ?? rp.queueUrl ?? rp.roleArn ?? rp.instanceId
+    ?? (rp.bucketName && rp.key ? `${rp.bucketName}/${rp.key}` : rp.bucketName) ?? rp.name;
+  return typeof v === "string" && v ? ` resource=${v.slice(0, 120)}` : "";
+}
+
+// Defense-evasion and audit-tampering verbs — the CloudTrail events an
+// attacker performs precisely so that LATER events are not seen. They carry no
+// errorCode (they succeed), so the isError path filed them at "info": a
+// StopLogging or LeaveOrganization sat below every alerting threshold.
+const CT_EVASION = /^(StopLogging|DeleteTrail|UpdateTrail|PutEventSelectors|DeleteFlowLogs|LeaveOrganization|DeactivateMFADevice|DeleteAlarms|DisableAlarmActions|DeleteDetector|DisassociateFromMasterAccount|DisassociateFromAdministratorAccount|StopMonitoringMembers|DeleteMembers|DisableEbsEncryptionByDefault)$/;
 function cloudTrailReqMarkers(obj: any): string {
   if (!obj?.requestParameters || !REQ_MARKER_EVENTS.has(obj.eventName)) return "";
   const vals: string[] = [];
@@ -3855,11 +3876,11 @@ function parseCloudTrail(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.eventTime ? new Date(obj.eventTime) : new Date(),
     source: obj.eventSource || "cloudtrail",
-    level: isError ? "warn" : "info",
+    level: isError ? "warn" : CT_EVASION.test(String(obj.eventName)) ? "warn" : "info",
     category: isSecurity ? "authentication" : "cloud",
     // FAILED marker is decoupled from errorCode (a ConsoleLogin failure has none, and
     // this avoids "FAILED: undefined"); ` MFA:No` appended only on a successful no-MFA login.
-    message: `${obj.eventName} by ${obj.userIdentity?.arn || obj.userIdentity?.userName || "unknown"} ${isError ? `FAILED${obj.errorCode ? `: ${obj.errorCode}` : ""}` : ""}${noMfa && !consoleLoginFailed ? " MFA:No" : ""}${cloudTrailReqMarkers(obj)}${cloudTrailSemanticMarkers(obj)}${cloudTrailTargetMarkers(obj)}`,
+    message: `${obj.eventName} by ${obj.userIdentity?.arn || obj.userIdentity?.userName || "unknown"} ${isError ? `FAILED${obj.errorCode ? `: ${obj.errorCode}` : ""}` : ""}${noMfa && !consoleLoginFailed ? " MFA:No" : ""}${cloudTrailResourceMarker(obj)}${cloudTrailReqMarkers(obj)}${cloudTrailSemanticMarkers(obj)}${cloudTrailTargetMarkers(obj)}`,
     // Alibaba ActionTrail is CloudTrail-shaped and lands here, but it spells the
     // field `sourceIpAddress` (lowercase p). Reading only AWS's casing dropped the
     // caller IP from the entire Alibaba stream — including RAM CreateAccessKey
@@ -3926,6 +3947,36 @@ function parseVPCFlowLog(line: string): NormalizedLog | null {
     action: action === "REJECT" ? "blocked" : "allowed",
     rawLine: line,
     parserUsed: "vpcflow",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 21b. AWS Route 53 public DNS query logs (CloudWatch Logs export)
+//    log-format-version query-timestamp hosted-zone-id query-name query-type
+//    response-code protocol edge-location resolver-ip edns-client-subnet
+//    e.g. 1.0 2026-08-08T14:22:31Z Z9F3C1B2D8E7A4 c2.example. A NOERROR UDP fra53-c2 203.0.113.99 -
+// DNS query telemetry is prime detection material (C2 domains, DGA bursts,
+// NXDOMAIN floods) and had NO parser — every line fell to raw.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseRoute53QueryLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const m = line.match(
+    /^(1\.\d)\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\s+(Z[A-Z0-9]{4,})\s+(\S+)\s+(A|AAAA|CNAME|MX|TXT|NS|PTR|SRV|SOA|CAA|DS|DNSKEY|ANY|HTTPS|SVCB)\s+(NOERROR|NXDOMAIN|SERVFAIL|REFUSED|FORMERR|NOTIMP)\s+(UDP|TCP)\s+(\S+)\s+(\S+)/i,
+  );
+  if (!m) return null;
+  const [, , ts, zone, qname, qtype, rcode, proto, edge, resolverIp] = m;
+  return {
+    timestamp: new Date(ts),
+    source: "route53",
+    // SERVFAIL is an infrastructure fault; NXDOMAIN is only interesting in
+    // aggregate (DGA detection is a rule's job, not a per-line verdict).
+    level: rcode.toUpperCase() === "SERVFAIL" ? "warn" : "info",
+    category: "dns",
+    message: `${qtype.toUpperCase()} ${qname.replace(/\.$/, "")} ${rcode.toUpperCase()} zone=${zone} edge=${edge}`,
+    sourceIp: safeIp(resolverIp),
+    protocol: safeProto(proto.toLowerCase()),
+    rawLine: line,
+    parserUsed: "route53-query",
   };
 }
 
@@ -98311,6 +98362,12 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if (/^\d+\s+\d+\s+eni-/.test(trimmed)) {
     const parsed = parseVPCFlowLog(trimmed);
     if (parsed) return _memoHit(parseVPCFlowLog, parsed);
+  }
+
+  // 11b. AWS Route 53 query log — '1.0 <ISO-ts> Z<zone-id> <qname> <qtype> …'
+  if (/^1\.\d\s+\d{4}-\d{2}-\d{2}T/.test(trimmed)) {
+    const parsed = parseRoute53QueryLog(trimmed);
+    if (parsed) return _memoHit(parseRoute53QueryLog, parsed);
   }
 
   // 12. iptables/UFW/nftables

@@ -3,6 +3,28 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.930.0] - 2026-08-10
+
+AWS format sweep: DNS telemetry had no parser, and CloudTrail never said which resource.
+
+### Fixed
+
+- **Route 53 query logs had no parser** (`parseRoute53QueryLog`, new).
+  DNS query telemetry — C2 domains, DGA bursts, NXDOMAIN floods — fell to `raw` on every line. The new parser reads the 1.0 space format (version, timestamp, zone, qname, qtype, rcode, protocol, edge, resolver IP), files it under `dns` with the resolver IP as source, and marks SERVFAIL as warn.
+- **CloudTrail never named the touched resource** (`cloudTrailResourceMarker`, new).
+  `GetSecretValue by jmalik` without which secret is the Azure Key Vault defect on the AWS side. A fixed-key marker now surfaces `requestParameters.secretId`/`parameterName`/`keyId`/`target`/`trailName`/`bucketName+key`/`roleArn`/`instanceId` — a fixed list, never a broad dump, so nothing secret-valued can ride along.
+- **Defense-evasion CloudTrail verbs were filed at info** (`CT_EVASION`).
+  StopLogging, DeleteTrail, UpdateTrail, PutEventSelectors, DeleteFlowLogs, LeaveOrganization, DeactivateMFADevice, GuardDuty detector/member teardown — these succeed (no errorCode), so the isError path never escalated the exact events an attacker performs to blind later detection. Now warn.
+
+### Added
+
+- **9 realistic AWS records** (`tests/fixtures/parser-corpus/coverage_realistic_10.json`): VPC Flow ACCEPT and REJECT, S3 server-access (payroll export read with actor+verb), ALB 502, CloudTrail GetSecretValue / SSM StartSession / LeaveOrganization / StopLogging (each pinning the resource marker or the evasion escalation), Route 53 query.
+
+### Verified
+
+- parser-universe 275/0 (assertion count grew with main's new checks); parser-corpus routing green; ReDoS gate green; detection-field-extraction green; security gate green; `tsc` clean.
+
+
 ## [2.929.0] - 2026-08-10
 
 - **GHAS reports the security rating, not the linter level.** A CRITICAL SQL-injection alert was scored `warn` because `rule.severity` ("error") was read ahead of `rule.security_severity_level` ("critical") and "ERROR" was not a key in the severity map. The finding's file:line and CWE tags are now captured — an alert you cannot locate is not actionable.
