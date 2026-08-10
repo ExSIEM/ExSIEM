@@ -3,6 +3,36 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.919.0] - 2026-08-10
+
+Ninth pass over the untested rule library: twelve techniques probed, six fired nothing, and one rule that had never been measured turned out to alert on every new starter.
+
+### Fixed — six rules that waited for a word no device writes
+
+- **`Device Registration for MFA Bypass`** read `MFA.*device.*add.*attacker`. Entra writes an `activityDisplayName`, Okta an `eventType`. But matching the registration event is not enough either: a user enrolling their own MFA is a **new starter**, and a rule that fires on that is noise every Monday. It now matches what is *not* routine — an **admin** registering a method on somebody else's account, or **every factor reset at once** (the help-desk social-engineering path). Self-registration by an attacker who already holds the session stays uncovered on purpose: telling it from a new starter needs the sign-in that preceded it, which is correlation state, not a pattern.
+- **`Bulk Email Sent by Internal User`** read "email sent count". Exchange writes `Operation:Send` with a `RecipientCount` — that number **is** the volume, so one blast is one alert instead of needing 200 separate events, and the smaller, nastier case (an `.iso`/`.htm`/`.lnk` sent to colleagues) is caught regardless of how few people it went to.
+- **`Connection to Newly Registered Domain`** contained `domain.*age.*<30.*days` — a literal `<30`, so it wanted those characters in the log line. Umbrella and Zscaler write a **category** ("Newly Registered Domains"); DNS enrichment writes an **age in days**. The age is now bounded by the number itself.
+- **`OS Exhaustion via Kernel Flooding`** waited for "fork bomb detected". nginx says `worker_connections are not enough`, Apache says it reached `MaxRequestWorkers`, the shell says `fork: Resource temporarily unavailable`, conntrack says its table is full.
+- **`Malicious Browser Extension Installed`** waited to be told an extension was malicious. A side-loaded one is a Chrome/Edge `Extensions\<id>\update_url` pointing at an IP or a throwaway TLD, a force-install list entry doing the same, or `--load-extension` on a command line. The web-store `update_url` every normal extension carries stays quiet.
+- **`USB Mass Storage Device Connected`** wanted the words "mass storage". Windows names the **device**: Kernel-PnP EventID 400 logs `SCSI\Disk&Ven_SanDisk&Prod_Ultra`. Linux says it in the `usb-storage` line but says "removable disk" on the SCSI attach that follows; both spellings are read now, and a USB keyboard enumerating is not a storage device.
+
+### Added — two techniques with no rule at all
+
+- **`MFA Requirement Removed from a User Account`** (T1556.006). The two rules carrying that technique cover conditional-access policy edits and SIM swaps; neither reads the most direct version — Entra's "Disable Strong Authentication", Okta's `user.mfa.factor.deactivate`, or `perUserMfaState: disabled`.
+- **`Package Signature or Integrity Verification Failed`** (T1195.002). The three existing rules all wait for someone to say "supply chain compromise". apt reports the signature it could not verify, npm reports `EINTEGRITY`, Windows reports an Authenticode failure — a package that installs *anyway* is the moment to look, and no rule was watching it.
+
+### Retired
+
+- **`Okta MFA Factor Enrolled`** fired a **HIGH** alert on `user.mfa.factor.activate` — that is every new starter enrolling MFA. It had been in the library unmeasured; adding a benign template for a routine Okta enrollment put it at **100/100 on clean traffic** immediately. An audit record is not a detection, and both attacker paths it reached for are now covered properly, so the rule is **withdrawn** (`RETIRED_RULE_NAMES` → `null`) rather than renamed.
+
+### Measured
+
+- efficacy 207 → **219** scenarios, **219/219** detected; floor raised
+- rule ledger PROVEN 267 → **275**, UNTESTED 1482 → **1475**, DEAD **0**, NOISY **0**
+- false positives **0.00%** held while the benign corpus grew 166 → **174**
+- alert multiplicity mean **1.75** held; detected coverage 181 → **191**
+- shipped-rule compile gate 3572/0; security-regression **2726** invariants pass; tsc clean
+
 ## [2.918.0] - 2026-08-10
 
 Round four of the list surfaced in 2.906.0. This one has a theme: **the vendor names the field something no generic reader would ever try.** **59 → 54.**
