@@ -3,6 +3,13 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.928.0] - 2026-08-10
+
+- **MDM records reach the vendor that produced them.** `parseIvantiEPMMJson` no longer claims on `id`+`operatingSystem`+`complianceState`, and `parseJamfJson` no longer accepts a bare `serialNumber` — both are universal across every MDM, EDR and asset tool. A Windows Intune device was being reported as Ivanti EPMM, then as Jamf, with the device name replaced by a GUID and no user.
+- **Microsoft Intune parses the two shapes Graph actually returns.** `deviceManagement/auditEvents` (`activity` / `activityResult` / `actor.userPrincipalName` / `resources[]`) and `deviceManagement/managedDevices`. A remote device Wipe previously fell through to the generic JSON reader with no user, host or verdict, and scored `info` because the severity test looked for the past tense Graph never writes.
+- **CrowdStrike RTR records say what was typed.** `CommandString` is captured and two different commands no longer produce identical records; `action` is populated from `Status` and a failed command now outranks a successful one.
+- **Cisco ThousandEyes matches its own vendor's field names** (`testName`/`testId`/`agentName`/`metricsType`/`accountGroupName`), and a reachability error is scored as an error regardless of the loss percentage — a refused connection reports loss=0 on some test types.
+
 ## [2.927.0] - 2026-08-10
 
 Tenth pass over the untested rule library, picked off the ledger's UNTESTED-critical list rather than by guessing what to look at: DCSync, NTDS.dit, SAM, LSASS, Kerberos, pass-the-hash, and the Linux and cloud equivalents. Eighteen probed, fifteen already worked — and then the alert-multiplicity bench found something worth more than the three fixes.
