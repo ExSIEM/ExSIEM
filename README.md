@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.923.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.924.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -116,6 +116,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 > **v2.908.0 — the RICH-but-partial list, round two.** Six more parsers that extracted something and still dropped a field that was in the line, including the one that made every Windows brute-force rule shipper-dependent. 72 → 67.
 
 > **v2.918.0 — the RICH-but-partial list, round four.** Five more parsers where a vendor names a field something no generic reader would try: Check Point calls the destination port `service`, FortiNAC calls the isolated endpoint `hostName`, CyberArk PTA calls the stolen account `account`. 59 → 54.
+
+> **v2.924.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
 > **Latest (2.923.0) — `object-src` and `frame-src` were absent from the CSP, so both fell back to `'self'`.** For these two directives `'self'` is weaker than it looks: any same-origin path that can be made to echo attacker-controlled bytes becomes an `<object>` or `<iframe>` payload — the plugin/embedding vector CSP guidance always calls out, and the one an external report's CSP section missed while focused on `style-src`. This client uses **no** `<object>`/`<embed>`/`<applet>`/`<iframe>`, so `'none'` costs nothing. **Validated on the wire and in a browser, not from source**: the document header now carries `object-src 'none'; frame-src 'none'` alongside `script-src 'self'`, and all **93 routes were driven through headless Chromium with it enforcing — 382/0, zero CSP violations**. The report's other CSP ask — nonce out `style-src 'unsafe-inline'` — is **declined with the reason now precise**: three runtime `<style>` injectors need it (tenant white-label CSS, framer-motion, react-remove-scroll-bar), a CSP2 nonce would also kill React's `style={{…}}` attributes, and the correct CSP3 `style-src-elem`/`style-src-attr` split additionally forces per-request `index.html` rendering — an architectural trade, not a tweak. All three injectors are now named at the directive. Invariant **787**, revert-proven; gate **2739/0**. See [CHANGELOG.md](CHANGELOG.md).
 >

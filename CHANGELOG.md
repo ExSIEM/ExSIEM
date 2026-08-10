@@ -3,6 +3,35 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.924.0] - 2026-08-10
+
+`_extractDetectionFields` gives every one of ~3,800 parsers a uniform `fields` bag — processName, commandLine, filePath, userAgent, httpMethod, requestUrl, eventId — without each vendor parser having to plumb them through. That leverage cuts both ways. A defect there is a defect on **every source at once**, and it does not surface as a parse failure or an empty field. It surfaces as a field that is present, plausible, and wrong.
+
+All four below were found the same way: feeding real vendor payloads through `parseLogLine` and comparing each extracted value against the value that was actually in the record.
+
+### Fixed
+
+- **A nested object became the literal character `{`.** Callers pass permissive value patterns (`userAgent` uses `[^"]{1,300}`) and the extractor matches against the RAW record, so when a vendor nests the key as an object the capture began at the brace and stopped at the next quote. Okta (`client.userAgent: {rawUserAgent, os, browser}`) and Azure AD sign-in logs both do exactly that — two of the highest-volume identity sources any SIEM ingests. A field that holds the same wrong character on every record is worse than an absent one: it silently groups the entire source into a single bucket. Okta's real agent string is now recovered by name (`rawUserAgent`); Azure's nested spelling is unknown to the extractor, so the field is left **absent** rather than invented.
+
+- **Every Windows path taken out of JSON was doubled.** The regex reads raw text, so a JSON value still carries JSON's escaping — the text holds `C:\\Users` for the value `C:\Users`, and nothing undid it. `fields.processName` on a **4688 Process Create** — the most rule-carrying process telemetry there is — came back as `C:\\Windows\\System32\\cmd.exe`, and every Sigma-style rule written against the real path matched none of it. Same on SentinelOne, CrowdStrike, and anything else shipping paths as JSON. Unescaping is gated on the record actually being a JSON document: in a KV syslog line a lone backslash is literal, and `C:\Temp\new\bad.exe` would otherwise be rewritten to contain a **tab and a newline**.
+
+- **A bare KV value ran to end of line.** With no closing delimiter, the permissive patterns swallowed everything after the value: `filePath` on a CEF malware alert came back as `C:\Temp\dropper.exe fname=dropper.exe act=blocked` — three fields welded into one, matching no rule and reading as nonsense to an analyst. The value is now cut at the next `key=` pair, **not** at the first space, because Windows paths legitimately contain spaces (`C:\Program Files\…`) and cutting there would truncate more records than it fixed. Quoted values keep their own delimiter and are not second-guessed.
+
+- **The trigger gate was narrower than the extractor it guards.** The cheap pre-check listed `FileName`, `FilePath` and `LogonType` in camelCase only, which do not match the snake_case spellings `file_name`, `file_path`, `full_path` and `logon_type` that the extractor itself looks for three hundred lines below. A syslog line reading `alert=malware file_path=C:\Temp\dropper.exe` returned from the gate before a single field was extracted — losing not just `filePath` but `eventId`, `processName` and `commandLine` too, since one missing spelling skips the whole pass. `target_filename=` worked only by coincidence, because the string "FileName" happens to appear inside it. That is exactly the kind of accident that lets a gap like this survive a green suite.
+
+### Verification
+
+`tests/detection-field-extraction.test.ts` — 17 assertions comparing extracted values against the values the records actually carried, not against the extractor's own idea of them. **Eight mutations attempted, eight caught**, including four that a weaker test missed on the first pass:
+
+- unescaping unconditionally (which corrupts KV paths through `\t` and `\n`),
+- collapsing `\\` → `\` blindly (which destroys the leading pair of a UNC path),
+- cutting a bare value at the first space (which truncates `C:\Program Files\…`),
+- reverting the trigger gate to camelCase.
+
+One of those failures was in my own test rather than the code: the first version of the KV case landed on a branch that asserted nothing, so mutation M3 passed against it. The case was rewritten around `C:\Temp\new\bad.exe` — a path whose `\t` and `\n` make the corruption unmissable — before the fix was considered pinned.
+
+Gate 2739/0, smoke 13658/0, parser-universe 214/0, parser-field-keying 75/0, `test:health` 7/7 suites, `tsc` clean.
+
 ## [2.923.0] - 2026-08-10
 
 Closes the CSP item the external list raised — but not the way it asked, and the useful part is what the audit found instead.
