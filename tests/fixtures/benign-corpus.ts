@@ -494,4 +494,18 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: '<14>Aug  3 12:00:00 san01 netapp: volume vol_prod_data at 62% capacity, snapshot schedule hourly completed, 0 failed disks' },
   { id: "jira-ticket-created", bucket: "clean", why: "An IT ticket raised for a new starter's laptop.",
     line: '{"webhookEvent":"jira:issue_created","issue":{"key":"IT-4412","fields":{"summary":"New laptop for starter","reporter":{"emailAddress":"hr@corp.com"},"priority":{"name":"Medium"}}}}' },
+
+  // The routine counterparts of the three rewritten endpoint rules. Signed driver
+  // loads in particular are near-continuous on a real machine, so a generic
+  // "Signed: false" branch has to be measured against them, not assumed safe.
+  { id: "sethc-normal-launch", bucket: "clean", why: "Someone pressed shift five times at the lock screen. Launching sethc.exe is not replacing it.",
+    line: `<13>Aug  3 12:00:00 {host} Sysmon: Process Create: Image: C:\\Windows\\System32\\sethc.exe CommandLine: sethc.exe ParentImage: C:\\Windows\\System32\\winlogon.exe User: NT AUTHORITY\\SYSTEM` },
+  { id: "trustedinstaller-servicing", bucket: "clean", why: "Windows Update replacing a System32 binary through TrustedInstaller — the legitimate version of 'a file appeared in System32'.",
+    line: `<13>Aug  3 12:00:00 {host} Sysmon: File created: TargetFilename: C:\\Windows\\System32\\notepad.exe Image: C:\\Windows\\servicing\\TrustedInstaller.exe Hashes: SHA256=9b74c98{i}` },
+  { id: "driver-load-signed-ms", bucket: "clean", why: "A signed Microsoft storage driver loading at boot. Every Windows machine does dozens of these.",
+    line: `<13>Aug  3 12:00:00 {host} Sysmon: Driver loaded: ImageLoaded: C:\\Windows\\System32\\drivers\\storport.sys Signed: true SignatureStatus: Valid Signature: Microsoft Windows` },
+  { id: "driver-load-signed-vendor", bucket: "clean", why: "A signed NVIDIA display driver loading.",
+    line: `<13>Aug  3 12:00:00 {host} Sysmon: Driver loaded: ImageLoaded: C:\\Windows\\System32\\drivers\\nvlddmkm.sys Signed: true SignatureStatus: Valid Signature: NVIDIA Corporation` },
+  { id: "exchange-mailbox-move", bucket: "clean", why: "A mailbox migration between databases — an admin operation that is not an export.",
+    line: `{"CreationTime":"2026-08-03T12:00:00","Operation":"MailboxMoveRequest","Workload":"Exchange","UserId":"admin@corp.com","Parameters":[{"Name":"Identity","Value":"{user}@corp.com"}]}` },
 ];

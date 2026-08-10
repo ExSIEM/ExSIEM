@@ -100,6 +100,26 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTechniqueIds: ["T1556"],
   },
   {
+    name: "Mailbox Exported to PST or eDiscovery Export",
+    description: "A whole mailbox was exported server-side — New-MailboxExportRequest, Export-Mailbox or an eDiscovery export action. The standard way an attacker with Exchange admin, or a departing insider, takes an entire inbox.",
+    ruleType: "pattern_match",
+    conditions: [
+      // The library covered LOCAL .pst file access and nothing at all for the
+      // SERVER-side export, which is the one that does not require touching the
+      // victim's machine: an Exchange admin can export the CEO's mailbox to a
+      // share and read it offline. Legitimate uses exist — legal hold, migration —
+      // which is why this is a detection to triage rather than to suppress.
+      { field: "message", operator: "regex", value: "(?i)(New-MailboxExportRequest|MailboxExportRequest|Export-Mailbox\\b|New-ComplianceSearchAction[^\\n]{0,60}Export|eDiscovery[^\\n]{0,30}export[^\\n]{0,30}mailbox|\\.pst\\b[^\\n]{0,60}(export|created|written)|(export|dump)[^\\n]{0,40}mailbox[^\\n]{0,40}\\.pst)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Collection",
+    alertTitle: "Mailbox Exported - Possible Mail Theft",
+    mitreTactics: ["TA0009"],
+    mitreTechniqueIds: ["T1114.001"],
+  },
+  {
     name: "Directory Services Restore Mode Password Set",
     description: "The DSRM administrator password was set, or DSRM logon was enabled — a domain-controller backdoor that survives a password reset of every normal account.",
     ruleType: "pattern_match",
@@ -6174,7 +6194,12 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects loading of known-vulnerable signed drivers (BYOVD) used to disable security software or escalate privileges.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BYOVD|vulnerable.*driver.*loaded|gdrv\\.sys|rtcore64\\.sys|mhyprot2\\.sys|AsrDrv|iqvw64e\\.sys|cpuz\\.sys.*exploit|signed.*driver.*kernel.*exploit)" },
+            // The known-driver list is necessary and not sufficient: BYOVD works with
+      // whatever vulnerable driver is signed this month, and a name list is always
+      // behind. `Driver loaded … Signed: false` is the generic observable and it
+      // is what Sysmon actually writes. Signed Microsoft and NVIDIA drivers — which
+      // is nearly every driver load on a real machine — stay quiet.
+      { field: "message", operator: "regex", value: "(?i)(BYOVD|vulnerable[^\\n]{0,20}driver[^\\n]{0,20}load|gdrv\\.sys|rtcore64\\.sys|mhyprot2\\.sys|AsrDrv|iqvw64e\\.sys|dbutil_2_3\\.sys|Driver loaded[^\\n]{0,200}Signed:\\s*false|(loaded|install)[^\\n]{0,40}unsigned[^\\n]{0,20}driver)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -6921,7 +6946,14 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
     description: "Detects replacement of accessibility executables (sethc.exe, utilman.exe) with cmd.exe for backdoor access at the logon screen.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sethc\\.exe.*replaced|utilman\\.exe.*replaced|osk\\.exe.*backdoor|magnify\\.exe.*hijack|narrator\\.exe.*replaced|sticky.*keys.*backdoor)" },
+            // Needed the word "replaced". Sysmon logs the replacement as a FileCreate on
+      // C:\\Windows\\System32\\sethc.exe with an Image of cmd.exe — no adjective
+      // anywhere. This is the backdoor that gives a SYSTEM shell from the LOCK
+      // SCREEN of an un-logged-in machine, so it mattering and being unmatchable
+      // is the worst combination. The IFEO-debugger variant is folded in here too,
+      // and an ordinary sethc.exe LAUNCH (someone pressed shift five times) stays
+      // quiet, as does TrustedInstaller servicing System32.
+      { field: "message", operator: "regex", value: "(?i)((sethc|utilman|osk|magnify|narrator|displayswitch|atbroker)\\.exe[^\\n]{0,80}(replac|backdoor|hijack|overwrit)|(File created|FileCreate|Registry value set)[^\\n]{0,140}(System32|SysWOW64|Execution Options)\\\\(sethc|utilman|osk|magnify|narrator|displayswitch|atbroker)\\.exe|copy[^\\n]{0,40}cmd\\.exe[^\\n]{0,40}(sethc|utilman)\\.exe)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
