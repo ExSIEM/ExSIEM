@@ -13853,7 +13853,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/T1531 — Windows account deleted \(4726\)/.test(read("tests/detection-efficacy.scenarios.ts")) === false ||
      read("tests/detection-efficacy.scenarios.ts").includes('desc: "Windows account deleted (4726)"'),
     "…and the efficacy corpus pins all four forms so the coverage cannot regress");
-  ok(/EFFICACY_FLOOR \?\? "242"/.test(read("tests/detection-efficacy.test.ts")),
+  ok(/EFFICACY_FLOOR \?\? "258"/.test(read("tests/detection-efficacy.test.ts")),
     "…with the efficacy floor raised to match");
 }
 

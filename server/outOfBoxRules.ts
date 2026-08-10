@@ -237,7 +237,18 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       { field: "message", operator: "regex", value: "(?i)lsass" },
-      { field: "message", operator: "regex", value: "(?i)(process\\s*access|processaccess|granted\\s*access|grantedaccess|createremotethread|open\\s*process|minidump|comsvcs|procdump|task\\s*manager\\s*dump)" },
+      // Absorbs "LSASS Memory Dump", "LSASS Memory Dump via ProcDump" and
+      // "Mimikatz LSASS Memory Dump". SIX rules shipped for T1003.001, all
+      // critical, all firing on the same line — procdump against lsass raised
+      // five alerts and a mimikatz dump raised four. They collapse to two with a
+      // real distinction: THIS rule is behavioural (something touched the
+      // process), and "Credential Dumping Tool Detected" is a named-tool
+      // signature. Both firing on one event is legitimate — a tool verdict and a
+      // behaviour are different evidence. Five copies of one sentence are not.
+      //
+      // The first condition above pins this to lsass, which is what makes a bare
+      // \bdump\b safe here: it can only match alongside the process name.
+      { field: "message", operator: "regex", value: "(?i)(process\\s*access|processaccess|granted\\s*access|grantedaccess|0x1010|0x1410|createremotethread|open\\s*process|mini\\s?dump|comsvcs|procdump|nanodump|dumpert|\\bdump\\b|\\bhandle\\b|sekurlsa|\\bwce\\b|task\\s*manager)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -507,7 +518,11 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Mimikatz, hashdump, or other credential dumping tool signatures in logs",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mimikatz|sekurlsa|lsadump|hashdump|pwdump|gsecdump|fgdump|wce|rubeus|kerberoast)" },
+      // Absorbs "Mimikatz Credential Dumping Activity" — the same tool list under
+      // a narrower name. Also fixes a substring hazard that was already here:
+      // bare `wce` matched inside ordinary words like "showcase", so it is now
+      // word-bounded.
+      { field: "message", operator: "regex", value: "(?i)(mimikatz|sekurlsa|lsadump|hashdump|pwdump|gsecdump|fgdump|\\bwce\\b|rubeus|kerberoast|privilege::debug|secretsdump|lazagne|safetykatz|pypykatz|dumpert|nanodump)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -759,21 +774,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
   },
 
   // ── Credential Access ──────────────────────────────────────────────────
-  {
-    name: "LSASS Memory Dump",
-    description: "Detected attempt to dump credentials from LSASS process memory",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(lsass.*dump|procdump.*lsass|sekurlsa|wce.*lsass|nanodump|comsvcs.*minidump|task.*manager.*lsass|handle.*lsass)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "LSASS Credential Dump Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1003.001"],
-  },
   {
     name: "SAM / NTDS Database Access",
     description: "Unauthorized access to SAM or NTDS.dit credential stores",
@@ -3259,21 +3259,6 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     alertTitle: "Emotet/TrickBot Loader Behavior Detected",
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1059.005"],
-  },
-  {
-    name: "Mimikatz Credential Dumping Activity",
-    description: "Detects Mimikatz usage including direct execution, obfuscated variants, and common credential dumping sequences against LSASS.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mimikatz|sekurlsa|lsadump|privilege::debug|sekurlsa::logonpasswords|lsass.*minidump|procdump.*lsass|comsvcs.*MiniDump.*lsass)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Mimikatz Credential Dumping Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1003.001"],
   },
   {
     name: "BloodHound Active Directory Enumeration",
@@ -5801,7 +5786,16 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects tools and commands used to encrypt or wipe entire disk volumes as part of destructive attacks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(disk.*wipe|diskpart.*clean|dd.*if=/dev/zero|shred.*entire.*disk|cipher.*wipe.*drive|format.*entire.*disk|diskcryptor.*ransom|notpetya|shamoon)" },
+      // `dd.*if=/dev/zero` fired CRITICAL on any use of dd with a zero source,
+      // which includes making a swapfile, zeroing a scratch file and benchmarking
+      // a disk. The false-positive bench caught it at 100/100 the moment a benign
+      // swapfile line existed to catch it with.
+      //
+      // The destructive part is never the INPUT. It is the OUTPUT being a whole
+      // device — /dev/sda, an nvme namespace, an LVM mapper node — which is the
+      // same discriminator the MBR rule uses. `dd if=/dev/sda of=backup.img` reads
+      // a disk and writes a file, and stays quiet as it should.
+      { field: "message", operator: "regex", value: "(?i)(disk[^\\n]{0,20}wipe|diskpart[^\\n]{0,20}clean\\b|\\bdd\\b[^\\n]{0,60}of=/dev/(sd[a-z]|nvme\\d+n\\d+|vd[a-z]|hd[a-z]|mapper/)|shred[^\\n]{0,40}/dev/(sd[a-z]|nvme|vd[a-z]|hd[a-z])|cipher[^\\n]{0,20}/w[^\\n]{0,20}(drive|[a-z]:)|format[^\\n]{0,20}(entire|whole)[^\\n]{0,10}disk|diskcryptor[^\\n]{0,20}ransom|notpetya|shamoon|\\bkillDisk\\b|wiper[^\\n]{0,20}(payload|malware|executed))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -5816,7 +5810,13 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects direct writes to the Master Boot Record (MBR) or GUID Partition Table (GPT) which destroys bootability and is used by wiper malware.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(MBR.*overwrite|write.*sector.*0|dd.*of=/dev/sda.*bs=512|bootrec.*fixmbr.*malicious|mbr.*modified.*unexpected|bootkit.*mbr)" },
+      // A wiper writes to the raw device; it does not narrate. Sysmon calls that
+      // EventID 9 RawAccessRead against \\.\PhysicalDrive0, and on Linux it is dd
+      // pointed at a whole DISK rather than a partition or a file — which is the
+      // discriminator, because `dd of=/var/swapfile` and `dd of=backup.iso` are
+      // ordinary. The old `dd.*of=/dev/sda.*bs=512` additionally insisted on one
+      // specific device name and one specific block size.
+      { field: "message", operator: "regex", value: "(?i)(MBR[^\\n]{0,20}(overwrit|wipe|destroy|corrupt)|\\\\\\\\\\.\\\\PhysicalDrive\\d|RawAccessRead[^\\n]{0,200}(HarddiskVolume|PhysicalDrive)|\\\\Device\\\\Harddisk\\w{0,10}\\d[^\\n]{0,120}(write|wiper|overwrit)|\\bdd\\b[^\\n]{0,60}of=/dev/(sd[a-z]|nvme\\d+n\\d+|vd[a-z]|hd[a-z])\\b|write[^\\n]{0,20}sector\\s*0\\b|(GPT|partition\\s?table)[^\\n]{0,20}(overwrit|destroy|corrupt|wipe)|bootkit[^\\n]{0,10}mbr)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -7447,7 +7447,16 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
     description: "Detects when core system binaries (cmd.exe, powershell.exe, notepad.exe) are replaced or overwritten by non-Microsoft signed files.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((cmd\\.exe|powershell\\.exe|notepad\\.exe|calc\\.exe|regedit\\.exe).*overwritten|system.*binary.*replaced.*unsigned|system32.*\\.exe.*not.*microsoft.*signed)" },
+      // On Linux the host's own integrity monitor says this first and says WHICH
+      // file — aide, tripwire, wazuh and osquery all report a path and a hash that
+      // no longer matches. The rule read none of them; it covered Windows only,
+      // and only if something wrote the word "overwritten".
+      //
+      // Scoped deliberately to the binaries an attacker backdoors — the shells,
+      // sshd, sudo, su, login, passwd — and NOT to every file the monitor watches.
+      // A package update rewrites libraries constantly; alerting on those would
+      // bury the one case that matters under every patch Tuesday.
+      { field: "message", operator: "regex", value: "(?i)((aide|tripwire|ossec|wazuh|osquery|samhain|integrity[^\\n]{0,16}check)[^\\n]{0,200}/[a-z/]{0,5}bin/(sshd?|sudo|su|login|passwd|bash|dash|zsh)\\b|/[a-z/]{0,5}bin/(sshd?|sudo|su|login|passwd|bash)\\b[^\\n]{0,120}(SHA256|sha1|md5|checksum|hash)[^\\n]{0,40}(was|changed|mismatch|differs)|(cmd|powershell|notepad|calc|regedit|sethc|utilman)\\.exe[^\\n]{0,60}(overwritten|replaced)|system32[^\\n]{0,40}\\.exe[^\\n]{0,60}not[^\\n]{0,20}(microsoft|trusted)[^\\n]{0,20}signed)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -9358,21 +9367,6 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
     mitreTechniqueIds: ["T1087.002"],
   },
   {
-    name: "Mimikatz LSASS Memory Dump",
-    description: "Detects Mimikatz or similar tools accessing LSASS process memory to extract credentials.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mimikatz|sekurlsa|procdump.{0,20}lsass|comsvcs.{0,24}minidump|lsass.{0,24}(dump|minidump)|dump.{0,16}lsass|0x1010|0x1410|nanodump|dumpert)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Mimikatz LSASS Credential Dump Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1003.001"],
-  },
-  {
     name: "SAM Database Offline Dumping",
     description: "Detects attempts to copy or dump the SAM database for offline password cracking.",
     ruleType: "pattern_match",
@@ -10767,9 +10761,21 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects mass deletion of VM snapshots indicating ransomware or destructive attack.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(VM.*snapshot.*delete.*mass|vSphere.*RemoveSnapshot.*bulk|ESXi.*snapshot.*wipe|hypervisor.*snapshot.*destroy|VM.*backup.*delete.*ransomware)" },
+      // No hypervisor logs the word "mass", and none logs "ransomware" — that is
+      // the conclusion this rule exists to reach. It now reads the API names AWS,
+      // vSphere, Azure and Veeam actually emit, and the "mass" part is left where
+      // it belongs: in the threshold.
+      //
+      // Snapshot rotation is the benign source of these events and it is not rare,
+      // so the threshold is where the judgement lives — ten deletions by one
+      // principal inside ten minutes. Automated lifecycle deletion is excluded
+      // outright by the second condition below: AWS DLM and Azure backup policy
+      // name themselves in the caller, so the rule can tell a policy from a person
+      // instead of guessing from volume alone.
+      { field: "message", operator: "regex", value: "(?i)(DeleteSnapshot|RemoveSnapshot(_Task)?|RemoveAllSnapshots|SNAPSHOTS/DELETE|snapshots?[^\\n]{0,20}(deleted|removed|destroyed)|(ESXi|vSphere|Veeam)[^\\n]{0,40}(snapshot|restore\\s?point|backup)[^\\n]{0,20}(delete|remove|wipe|destroy)|restore\\s?point[^\\n]{0,20}(deleted|removed))" },
+      { field: "message", operator: "not_contains", value: "DataLifecycleManager" },
     ],
-    ruleLogic: { threshold: 5, groupBy: "user" },
+    ruleLogic: { threshold: 10, groupBy: "user" },
     timeWindowMinutes: 10,
     outputSeverity: "critical",
     outputCategory: "Impact",
@@ -12324,7 +12330,15 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects deletion of GCP audit log sinks preventing security team from receiving logs.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GCP.*audit.*sink.*deleted|logging.*sink.*delete.*GCP|Google.*Cloud.*log.*sink.*remove|GCP.*BigQuery.*export.*sink.*delete|cloud.*logging.*export.*sink.*disable)" },
+      // GCP writes a methodName, not a sentence: the audit record for this says
+      // `google.logging.v2.ConfigServiceV2.DeleteSink` and nothing else. Every
+      // branch here wanted the words "GCP" and "sink" and "deleted" in one line,
+      // which no Google audit log has ever contained.
+      //
+      // A log EXCLUSION being created is the quieter half of the same technique
+      // and had no coverage at all: the sink survives, so nothing looks deleted,
+      // and it simply stops carrying whatever the attacker excluded.
+      { field: "message", operator: "regex", value: "(?i)(ConfigServiceV2\\.(DeleteSink|UpdateSink|CreateExclusion|UpdateExclusion|DeleteBucket)|logging\\.googleapis\\.com[^\\n]{0,200}(DeleteSink|CreateExclusion|DeleteBucket)|(logging|audit)[^\\n]{0,20}sink[^\\n]{0,20}(delete|remove|disable)|log[^\\n]{0,10}(export|sink)[^\\n]{0,20}(deleted|removed|disabled)|logging[^\\n]{0,20}exclusion[^\\n]{0,20}(created|added))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -23070,21 +23084,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTechniqueIds: ["T1003.001"],
   },
   {
-    name: "LSASS Memory Dump via ProcDump",
-    description: "Detects use of Sysinternals ProcDump to create an LSASS memory dump for credential extraction.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(procdump.*lsass|procdump.*ma.*lsass|procdump64.*lsass.*dump|SysInternals.*procdump.*credential|procdump.*accepteula.*lsass)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "LSASS Memory Dump via ProcDump Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1003.001"],
-  },
-  {
     name: "Active Directory Recycle Bin Credential Recovery",
     description: "Detects unauthorized use of AD Recycle Bin to recover deleted privileged accounts or credentials.",
     ruleType: "pattern_match",
@@ -28617,6 +28616,13 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   // the library previously matched stops matching.
   "Pass-the-Hash Authentication Detected": "Pass-the-Hash Detected",
   "Pass-the-Hash Attack Detected": "Pass-the-Hash Detected",
+  // Six rules for T1003.001, all critical. One procdump against lsass raised
+  // five alerts; one mimikatz dump raised four. Folded into two that mean
+  // different things — a behaviour and a named tool.
+  "LSASS Memory Dump": "LSASS Process Memory Accessed",
+  "LSASS Memory Dump via ProcDump": "LSASS Process Memory Accessed",
+  "Mimikatz LSASS Memory Dump": "LSASS Process Memory Accessed",
+  "Mimikatz Credential Dumping Activity": "Credential Dumping Tool Detected",
   // Two of the three same-named conditional-access definitions. The seeder had
   // renamed them apart, so these are the names actually sitting in customer
   // databases — retiring the source definitions alone would orphan those rows.
