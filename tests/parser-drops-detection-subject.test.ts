@@ -426,6 +426,51 @@ async function main(): Promise<void> {
   ok(!/secret=|key=|certificate=/.test(String(kvNoId?.message ?? "")),
     "…and does not invent an object name it does not have");
 
+  // ── CrowdStrike Spotlight: what to patch, and a token that lied ───────────
+  //
+  // Two defects in one message. The parser read host_info.platform_name, but the
+  // Spotlight API returns host_info.platform — so every finding printed a bare
+  // `platform=` with nothing after it. An empty key= token is worse than no
+  // token: it reads as "the platform is unknown" when the record states it.
+  //
+  // And apps[].product_name_version — "OpenSSL 1.1.1n", the vulnerable software
+  // — was dropped entirely. That is the single most actionable field on a
+  // vulnerability finding: the alert said a CVE exists on a host without saying
+  // what to patch, so acting on any finding meant a round-trip to the console.
+  //
+  // No shipped rule is unblocked here. The two audit candidates pointing at this
+  // record are noise: "Container Image with Critical CVE Deployed" (this is a
+  // host finding, not a container image) and "SIEM Alert - High Priority".
+  const csFinding = (hostInfo: any, apps?: any) => JSON.stringify({
+    id: "x", status: "open", created_timestamp: "2024-04-28T03:11:52Z",
+    cve: { id: "CVE-2023-0286", base_score: 7.4, severity: "HIGH" },
+    host_info: hostInfo, ...(apps ? { apps } : {}),
+  });
+
+  const cs: any = parseLogLine(csFinding(
+    { hostname: "WIN-APP-PRD-04", local_ip: "10.20.14.87", platform: "Windows" },
+    [{ product_name_version: "OpenSSL 1.1.1n" }]));
+  const csMsg = String(cs?.message ?? "");
+  console.log(`\n  spotlight: ${csMsg}\n`);
+  ok(/platform=Windows/.test(csMsg),
+    "host_info.platform is read — the API's actual field name, which printed empty before");
+  ok(/product=OpenSSL 1\.1\.1n/.test(csMsg),
+    "the vulnerable software is named — the one field that says what to patch");
+  ok(/^\[CrowdStrike Spotlight\] CVE-2023-0286 cvss=7\.4 severity=HIGH host=WIN-APP-PRD-04/.test(csMsg),
+    "the existing CVE/score/severity/host prefix is unchanged");
+
+  // The legacy field name must keep working — this is an addition, not a swap.
+  const csLegacy: any = parseLogLine(csFinding({ hostname: "H2", platform_name: "Linux" }));
+  ok(/platform=Linux/.test(String(csLegacy?.message ?? "")),
+    "host_info.platform_name still works (the legacy name is not dropped)");
+
+  // Absent values must produce NO token, rather than the empty one that started this.
+  const csBare: any = parseLogLine(csFinding({ hostname: "H3" }));
+  const bareMsg = String(csBare?.message ?? "");
+  ok(!/platform=/.test(bareMsg), "a finding with no platform emits no empty platform= token");
+  ok(!/product=/.test(bareMsg), "a finding with no apps emits no empty product= token");
+  ok(/status=open/.test(bareMsg), "…and the rest of the message is intact");
+
   report();
 }
 

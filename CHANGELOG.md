@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.909.0] - 2026-08-10
+## [2.912.0] - 2026-08-10
 
 Parser sweep round six: six more zero-coverage identities, and two fixes — a bug-bounty report was rendering as a Wiz issue, and Google Chronicle's documented-but-unfixed repeated-field trap is now pinned by a real-shape record.
 
@@ -23,6 +23,104 @@ Parser sweep round six: six more zero-coverage identities, and two fixes — a b
 - parser-universe 214/0; parser-corpus routing green; security gate green; `tsc` clean.
 
 
+## [2.911.0] - 2026-08-10
+
+A permanent guard for the class of defect 2.900.0 uncovered, and one stale docstring that pointed the wrong way.
+
+### Added
+
+- **`tests/comment-references-exist.test.ts` (9) — a comment that says work is HANDLED somewhere must name somewhere real.**
+
+  2.900.0's detection outage had one disguise: a comment. `// Skipped checks are handled by the batch correlation path in processLogBatch()` sat above a `continue` that silently dropped single-event detections, and `processLogBatch` had never been written. A comment cannot be type-checked, so nothing else could have caught it.
+
+  The check now scans `server/`, `shared/`, `agent/`, `client/src/` and `tools/` for comments claiming a **handoff** — "handled by/in/via", "delegated to", "deferred to", "falls back to", "recovered by", "retried by" — to a named function that is defined nowhere in the repository.
+
+  **Verified against the real defect, not just in principle:** reintroducing the original comment into `realtimePipeline.ts` makes the suite fail and name `processLogBatch`. It also self-checks — six probes assert it still flags the original phrasing plus three variants, so a green result cannot come from a matcher that quietly stopped working.
+
+### On the version of this check that was NOT shipped
+
+The obvious design — flag any `someName()` in a comment that is defined nowhere — was written first and measured: **59 findings against 1 real one.** Nearly all of it was legitimate comment content: the ExQL query language being documented (`isnull()`, `tonumber()`, `tostring()`, `isnum()`), Node built-ins, third-party methods.
+
+A gate at that signal-to-noise does not survive. It gets silenced — and the way it gets silenced is somebody adding a *project* name to the allowlist, at which point it guards nothing while still looking green. Matching the actual signature of the failure instead costs some recall and buys a check that will still be trusted in a year.
+
+### Fixed
+
+- **A docstring warned of a hazard the code already handles, in the direction that invites building one** (`server/firewallConnectors.ts`). `applyFirewallAction` was documented as requiring its caller to have pre-validated the IP — *"callers that skip that get no guardrails"* — when the very next line calls `checkBlockTarget` itself. A reader trusting that wording could reasonably conclude a separate pre-validated fast path was needed, which is exactly how an unguarded door to a firewall gets built.
+
+  The guarantee is now stated as verified: `applyToConnector` is private with exactly two callers — this one and the dispatcher — and **both** resolve the target through `checkBlockTarget` first. No path reaches a device with an unchecked IP.
+
+### Checked and found sound — no change made
+
+Recorded because a negative result is worth as much as a fix when the question is "can containment take the site down":
+
+- **Every other handoff claim in the repository is real.** The sweep that found `processLogBatch` surfaced two other project-specific candidates; both check out. `checkGuardrails()` genuinely exists in `agent/exsiem-actions.js` (the comment cites cross-tree code correctly), and `seedDemoAnalysts()` is a historical note explaining code that was deliberately removed.
+- **The firewall guardrails hold.** No path reaches a device with an unchecked IP, as above. `applyFirewallAction` is exported for operator/test use and currently has no callers.
+- **The module-scope notification-suppression timer is fine.** It only logs and clears an in-memory map, touches no database, and `.unref()`s — so per-worker is correct and it cannot hold a process open.
+
+## [2.910.0] - 2026-08-10
+
+### Fixed — a mandatory Sentinel column treated as a Trend Micro marker
+
+`parseTrendMicro` short-circuited on the bare presence of `ProductName`. That is
+a **mandatory column of the Microsoft Sentinel `SecurityAlert` table**, and
+`parseTrendMicro` is dispatched roughly 2,100 lines ahead of
+`parseMSSentinelJson`.
+
+So every Microsoft Sentinel alert was claimed as a Trend Micro event, and the
+Sentinel parser was unreachable.
+
+`ProductName` now counts only when it actually names Trend — Deep Security,
+Apex One, Vision One, TippingPoint. A genuine Deep Security record was used as a
+control throughout and still routes to `trendmicro`.
+
+Both directions are now in the corpus — a full `SecurityAlert` row and a Deep
+Security `AntiMalwareEvent` — so a regression names the vendor rather than a
+count.
+
+### Two reported claims were deliberately not acted on
+
+**`digitalocean` does not reproduce.** It was reported as falling through to
+`raw` despite the record satisfying every guard. A realistic DigitalOcean action
+record — `actor.name`/`email`, `action.type`/`started_at`/`resource_type` —
+parses correctly to `digitalocean`, with the actor, the action and the resource
+all populated. Without the reporter's exact record there is nothing to fix, and
+changing a parser to chase an unreproducible report is how defects get
+introduced rather than removed.
+
+**`parseMSSentinelJson` was right to decline my first record.** Its gate rejected
+the Sentinel alert I wrote, and the omission was mine: no `Type`, no
+`WorkspaceResourceId`, both of which every Log Analytics export carries. Adding
+them made it parse.
+
+That is the same false positive that has already cleared **Ivanti Neurons**,
+**Sophos Central** and **Trellix ENS** during this audit — the synthetic record
+is incomplete, not the parser wrong. It remains the single most common way a
+parser gets wrongly accused here, which is why every fix in this programme is
+reproduced against a complete vendor record first.
+
+### Coverage
+
+Realistic coverage rises **1,245 → 1,247** of 3,840. Corpus 3,021 lines.
+Invariant 782.
+
+## [2.909.0] - 2026-08-10
+
+Closes the external open-defects list. The remaining items were checked against source and the running server; two are refuted with evidence and pinned, one is confirmed but deliberately not shipped blind.
+
+### Added
+
+- **Pins for the two refuted items** (`tests/api-surface.test.ts`, now 94 assertions). The list filed *"agent registration rejects the `version` field; the schema calls it `agentVersion`"* as a breaking inconsistency between the agent binary and the API. Two endpoints with two different callers were being conflated: an **agent** self-registers at `POST /api/agents/register`, which destructures `version` straight off the body — exactly what `exsiem-agent.js` sends — while `POST /api/agents` is the admin create-agent form with its own strict schema. Rather than assert this from one side, the suite now checks **both**: that the binary reports `version: AGENT_VERSION`, and that the endpoint it posts to reads `version`. A future rename on either side fails the build.
+
+### Not defects — checked, with the evidence
+
+- **"AI XDR agent policy update returns 400 with undocumented required fields, and no error message describes them."** The handler returns `{"error": "rules must be an array"}` for the reported payload, and a structured `{"error": "Policy refused — no rule was applied", "problems": [...]}` when rules are present but unusable. The error names the missing field precisely; the report's payload (`autonomyLevel`, `maxActionsPerHour`) invents fields this endpoint does not take. The requested remediation — "return structured Zod errors instead of a generic 400" — is already the behaviour.
+- **"Soft-deleted offence not found in the recycle bin."** `deleteOffense` archives a full `to_jsonb` snapshot of the row (plus its alert/anomaly/case links and evidence mappings) into `offense_deletions` inside one transaction before the hard delete, and `listDeletedOffenses` reads it back tenant-scoped. The endpoint returns **archive rows** — `{ id, offenseId, snapshot, deletedAt }` — where `id` is the archive record's own id and the offence id is under `offenseId`, so a harness matching on `id === <deleted offence id>` reports "not found" against a working recycle bin. Restore is exercised by the existing suite.
+
+### Confirmed but not shipped — `style-src 'unsafe-inline'`
+
+The CSP really does carry `'unsafe-inline'` in `styleSrc`. Recording the scope honestly: `scriptSrc` is `'self'` with no unsafe directive, and `frameAncestors 'none'` / `baseUri 'self'` / `formAction 'self'` are all set, so this is a CSS-injection surface (overlay, selector-based exfiltration), not script execution. The report's proposed fix — a per-request nonce on `styleSrc` — would break the application: React sets `style={{…}}` props throughout, and in CSP Level 2 a nonce on `style-src` disables inline style **attributes** as well as `<style>` elements. The correct shape is the CSP3 split — `styleSrcElem` nonced, `styleSrcAttr` left permissive — which removes the injected-`<style>`-element vector while keeping React working. That change cannot be validated without loading every page in a browser and watching for violations, and shipping an unverified CSP is how a styling outage happens. Left open with the specific safe path recorded rather than guessed at.
+
+**List status: 11 items — 3 fixed with tests and live proof (ExQL rate limiter, normalize-auto path divergence, detection-rule operator contract), 1 already fixed before the report, 5 refuted on evidence, 2 open and specified (CSP split, SOAR step-schema docs).**
 
 ## [2.908.0] - 2026-08-10
 

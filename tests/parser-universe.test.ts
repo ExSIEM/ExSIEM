@@ -2231,7 +2231,7 @@ const covered = new Set<string>();
   // the coverage with it. Coverage bought by a mis-attribution is not coverage,
   // so the honest number is one lower — and parseSentinelOneJson now appears
   // shadowed by `sentinelone` for realistic records, which is tracked separately.
-  const FLOOR = 2554;;
+  const FLOOR = 2560;
   ok(exercised.length >= FLOOR,
     `coverage may only grow: ${exercised.length} exercised ≥ floor ${FLOOR} (raise the floor when you add corpus lines)`);
   if (exercised.length >= FLOOR) console.log(`  ✓ ratchet holds (floor ${FLOOR})`);
@@ -2870,7 +2870,7 @@ const covered = new Set<string>();
   console.log(`  exercised ONLY by a guard-derived line      : ${onlyPlaceholder.length}`);
 
   // Realistic coverage may only grow.
-  const REAL_FLOOR = 1250;
+  const REAL_FLOOR = 1252;
   ok(realistic.size >= REAL_FLOOR,
     `3o: realistic coverage may only grow: ${realistic.size} >= floor ${REAL_FLOOR} (raise the floor when you add realistic records)`);
   if (realistic.size > REAL_FLOOR + 10) {
@@ -2878,7 +2878,7 @@ const covered = new Set<string>();
   }
   // Guard-derived-only coverage may only SHRINK — every realistic record written
   // for one of these converts it, and none may be added back.
-  const PLACEHOLDER_ONLY_CEILING = 1309;
+  const PLACEHOLDER_ONLY_CEILING = 1308;
   ok(onlyPlaceholder.length <= PLACEHOLDER_ONLY_CEILING,
     `3o: identities backed ONLY by a guard-derived line may only shrink: ${onlyPlaceholder.length} <= ceiling ${PLACEHOLDER_ONLY_CEILING}`);
   if (onlyPlaceholder.length < PLACEHOLDER_ONLY_CEILING - 10) {
