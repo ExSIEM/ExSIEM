@@ -224,6 +224,63 @@ async function main() {
     ok(wrong.length === 0,
       `${c.parser}: ${c.why}` + (wrong.length ? `  [got ${wrong.map(([k]) => `${k}=${JSON.stringify(p[k])}`).join(", ")}]` : ""));
   }
+  const PARTIAL_CASES_2: Array<{ label: string; parser: string; expect: Expect; why: string }> = [
+    { label: "elastic-agent-winlog", parser: "parseWindowsLogonJson",
+      expect: { action: "fail", user: "CORP\\amcguire", sourceIp: "10.44.2.117" },   // normalised downstream from "failure"
+      why: "4624-vs-4625 is the most rule-carrying distinction in Windows, and the outcome was set as no field — every brute-force and spray rule keyed on `action` was blind to parsed Windows security logs" },
+    { label: "mvision-casb-share", parser: "parseMcAfeeMvisionCasbJson",
+      expect: { action: "block", application: "Box" },
+      why: "on a CASB the one question that matters is whether the external share was actually stopped; `action` was built into the message and keyed nowhere" },
+    { label: "gen-asimily-json", parser: "parseRSANetWitnessJson",
+      expect: { hostname: "BD-Alaris-8015" },
+      why: "an infusion pump contacting an unapproved endpoint is only actionable if you can say WHICH pump — the device was message-only" },
+    { label: "tenable-cloud-vuln-critical", parser: "tenable-cloud",
+      expect: { port: 22, protocol: "tcp", hostname: "web-04.corp.example" },
+      why: "Tenable nests the affected service under `port: {port, protocol}`, so \"regreSSHion on 22/tcp\" arrived without the port — the field that says which listener to patch" },
+    { label: "cisco-wlc", parser: "cisco-wlc-json",
+      expect: { action: "deauthenticated", hostname: "AP-FL4-NW-07" },
+      why: "repeated deauth is the signature of an evil twin or a jamming attack, and `result` — the whole event on a wireless controller — could not be counted per AP" },
+  ];
+  for (const c of PARTIAL_CASES_2) {
+    const line = pick(c.label);
+    if (!line) { ok(false, `corpus line "${c.label}" is present`); continue; }
+    let p: any = null;
+    try { p = (parseLogLine as any)(line); } catch { /* fall through */ }
+    if (!p) { ok(false, `${c.label} still parses`); continue; }
+    if (p.parserUsed !== c.parser) { ok(false, `${c.label} still routes to ${c.parser} (got ${p.parserUsed})`); continue; }
+    const wrong = Object.entries(c.expect).filter(([k, v]) =>
+      typeof v === "number" ? p[k] !== v : String(p[k] ?? "").toLowerCase() !== String(v).toLowerCase());
+    ok(wrong.length === 0,
+      `${c.parser}: ${c.why}` + (wrong.length ? `  [got ${wrong.map(([k]) => `${k}=${JSON.stringify(p[k])}`).join(", ")}]` : ""));
+  }
+  {
+    // The point of deriving the action from the EventID: three shippers, one
+    // event, one answer.
+    const winLine = pick("elastic-agent-winlog") ?? "{}";
+    const withShipper: any = (parseLogLine as any)(winLine);
+    const noShipper: any = (parseLogLine as any)(
+      JSON.stringify({ EventID: 4625, Computer: "fin-dc-01.corp.example",
+        TargetUserName: "amcguire", TargetDomainName: "CORP", IpAddress: "10.44.2.117",
+        LogonType: "3", Status: "0xc000006d" }));
+    ok(withShipper?.action && noShipper?.action && withShipper.action === noShipper.action,
+      "the same 4625 gets the same action whether or not the shipper normalised it — winlogbeat sends \"logon-failed\", NXLog sends nothing, and passing each through would have made a failure rule match only the shipper it was written against");
+
+    // Suricata: an ALERT that also carries an http sub-object.
+    const sur: any = (parseLogLine as any)(pick("suricata-eve-alert") ?? "{}");
+    ok(sur?.parserUsed === "suricata" && String(JSON.stringify(sur?.fields ?? {})).includes("www.example.com"),
+      "suricata: on an alert `application` is the signature identity, so the observed Host header was dropped — \"which internal host talked to which external name\" is the question a network feed exists to answer");
+    ok(sur && sur.hostname === undefined,
+      "…and it is deliberately NOT written to `hostname`: that column means the device that REPORTED the event, and filing a requested website there would poison asset correlation for every rule that joins on it");
+
+    // Hillstone declines a placeholder principal and keeps a real one.
+    const hsPlaceholder: any = (parseLogLine as any)(pick("hillstone-sga-traffic-deny") ?? "");
+    ok(hsPlaceholder?.parserUsed === "hillstone" && !hsPlaceholder.user,
+      "hillstone: `user=\"unknown\"` is a placeholder and is correctly declined — the ledger reports it as a dropped user, and that report is a false positive left standing rather than papered over");
+    const hsReal: any = (parseLogLine as any)(
+      (pick("hillstone-sga-traffic-deny") ?? "").replace('user="unknown"', 'user="jdoe"'));
+    ok(hsReal?.user === "jdoe", "…and a real principal on the same line shape still comes through");
+  }
+
   {
     // Aqua's runtime BLOCK: node, address and binary were all dropped at once.
     const aqua: any = (parseLogLine as any)(pick("aqua-runtime-block") ?? pick("parseAquaSecurityJson") ?? "{}");

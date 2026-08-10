@@ -3,6 +3,31 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.908.0] - 2026-08-10
+
+Round two of the list the previous release made visible: parsers graded RICH that still drop a field the raw line carries. **72 → 67.**
+
+### Fixed
+
+- **Windows logon events set no outcome at all, and the fix had to be shipper-independent.** 4624-vs-4625 is the most rule-carrying distinction in Windows, and `action` was never set — so every brute-force and password-spray rule keyed on it was blind to parsed Windows security logs. The obvious fix is to pass through the shipper's own string, and that would have been wrong: winlogbeat sends `event.action: "logon-failed"`, NXLog sends nothing, and a raw channel export sends nothing either, so the same 4625 would have produced three different values and a failure rule would match only the shipper it happened to be written against. The action is derived from the **EventID**, which is authoritative and identical on all three. Pinned by a test that parses both shapes and asserts they agree.
+
+- **Tenable findings named no port.** Tenable nests the affected service under `port: {port, protocol}` and neither was read, so "regreSSHion on 22/tcp" arrived without the port — the field that says which listener to patch, and the only way to join a finding to the traffic actually reaching it.
+
+- **McAfee MVISION CASB dropped the verdict.** `action` ("blocked" / "allowed") was built into the message and set as no field, so the one question a CASB feed exists to answer — was the external share actually stopped? — could not be asked. The cloud app is now the application dimension.
+
+- **Medical/OT device alerts named no device.** An infusion pump contacting an unapproved external endpoint is only actionable if you can say *which* pump; `device_name` was message-only.
+
+- **Cisco WLC dropped the result and the AP.** `result` ("associated" / "deauthenticated" / "auth-failed") is the whole event on a wireless controller. Repeated deauth is the signature of an evil twin or a jamming attack, and it could not be counted per AP.
+
+- **Suricata alerts dropped the observed host.** On an alert `application` is taken by the signature identity (`sid-1:2100498:7`), which is correct — that is what the detection *is* — but an alert commonly carries an `http`/`dns`/`tls` sub-object as well, and its host was discarded. The corpus alert names `http.hostname: "www.example.com"` and nothing downstream could see it. It is surfaced as `fields.observedHost`, alongside the request URL, method and sensor interface.
+
+### Deliberately left unset
+
+- The Suricata observed host is **not** written to `hostname`. On a NormalizedLog that column means the device that *reported* the event; filing a requested website there would poison asset correlation for every rule that joins on it. The ledger still reports it as a dropped hostname, and that report is left standing.
+- Hillstone's `user="unknown"` is a placeholder and is correctly declined. Also pinned: a real principal on the identical line shape still comes through, so the rejection is of the value, not of the parse.
+
+Verified: gate 2713/0, smoke 13637/0, parser-universe 214/0, parser-field-keying 60/0 (was 50), `test:health` 7/7 suites, `tsc` clean.
+
 ## [2.907.0] - 2026-08-10
 
 ### Fixed — a SAST finding reported as an EDR threat detection
