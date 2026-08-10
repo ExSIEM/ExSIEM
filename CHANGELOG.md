@@ -3,6 +3,27 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.909.0] - 2026-08-10
+
+Parser sweep round six: six more zero-coverage identities, and two fixes — a bug-bounty report was rendering as a Wiz issue, and Google Chronicle's documented-but-unfixed repeated-field trap is now pinned by a real-shape record.
+
+### Fixed
+
+- **A HackerOne report rendered as a Wiz issue with `severity=[object Object]`** (`parseWizJson`).
+  Wiz severities are strings; a bug-bounty report carries `severity:{rating:"high"}`, and the Wiz gate accepted any truthy severity — so the report was claimed under the wrong vendor with an unreadable severity and level info. The gate now declines non-scalar severities; the report routes to `parseBugBounty` (level error, program-scoped source).
+- **Google Chronicle detections carried no source IP, user or hostname** — the parser's own comment documents the UDM repeated-field trap; the new corpus record uses Google's real Detection shape (`detection` as an array, entities under `collectionElements[].references[].event.principal`) and pins that `principal.ip[0]`, `user.userid` and `hostname` all survive extraction.
+
+### Added
+
+- **6 realistic vendor records** (`tests/fixtures/parser-corpus/coverage_realistic_9.json`): freshservice-json (urgent offboarding ticket), asimily-json (medical-IoT CVE), crowdstrike-identity-json (Kerberoasting, risk 90), lookout (sideloaded iOS app), bug-bounty (IDOR report), google-chronicle (DCSync detection with full principal).
+- Ratchets: any-line 2555 → **2559**/3840, realistic 1245 → **1250**/3840, placeholder-only ceiling 1310 → **1309**; corpus 2990 lines.
+
+### Verified
+
+- parser-universe 214/0; parser-corpus routing green; security gate green; `tsc` clean.
+
+
+
 ## [2.908.0] - 2026-08-10
 
 Round two of the list the previous release made visible: parsers graded RICH that still drop a field the raw line carries. **72 → 67.**
@@ -125,6 +146,7 @@ The check now runs on **every** parser, with a marker discharged by the *set* of
 - The security-regression invariant pinning `parseCortexXDR`'s `sourceIp` fallback had the same defect as the one fixed last release for `parseCortexXDREnrichedJson`: it was anchored on one exact source expression, so extending the chain with a **correct** IP-typed field read as a regression while a wrong one written beside it would still pass. It now resolves the chain and requires every field in it to be IP-typed, and separately requires the `host_ip` array unwrap. Both mutations — reintroducing the username fallback, and deleting the unwrap — are caught.
 
 Verified: gate 2710/0, smoke 13637/0, parser-universe 214/0, parser-field-keying 50/0, `test:health` 7/7 suites, `tsc` clean.
+
 
 ## [2.905.0] - 2026-08-10
 

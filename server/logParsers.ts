@@ -48182,13 +48182,18 @@ function parseWizJson(obj: any): NormalizedLog | null {
   const id = obj.id ?? "";
   const severity = obj.severity ?? "";
   if (!id || !severity) return null;
+  // Wiz severities are strings ("CRITICAL"/"HIGH"). A HackerOne report carries
+  // severity as an OBJECT ({rating:"high"}) and this parser claimed it,
+  // rendering "severity=[object Object]" — decline non-scalar severities so
+  // bug-bounty reports reach their own parser.
+  if (typeof severity !== "string" && typeof severity !== "number") return null;
   if (!obj.type && !obj.sourceRules && !obj.resource?.type) return null;
   const issueType = obj.type ?? "";
   const resourceType = obj.resource?.type ?? "";
   const resourceId = obj.resource?.id ?? "";
   const status = obj.status ?? "OPEN";
   const cloud = obj.subscriptionId ?? obj.project?.id ?? "";
-  const lvl = /CRITICAL/i.test(severity) ? "error" : /HIGH/i.test(severity) ? "warn" : "info";
+  const lvl = /CRITICAL/i.test(String(severity)) ? "error" : /HIGH/i.test(String(severity)) ? "warn" : "info";
   return {
     timestamp: obj.createdAt ? new Date(obj.createdAt) : new Date(),
     source: "wiz-cloud",

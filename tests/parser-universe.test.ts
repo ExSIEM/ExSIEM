@@ -2870,7 +2870,7 @@ const covered = new Set<string>();
   console.log(`  exercised ONLY by a guard-derived line      : ${onlyPlaceholder.length}`);
 
   // Realistic coverage may only grow.
-  const REAL_FLOOR = 1245;
+  const REAL_FLOOR = 1250;
   ok(realistic.size >= REAL_FLOOR,
     `3o: realistic coverage may only grow: ${realistic.size} >= floor ${REAL_FLOOR} (raise the floor when you add realistic records)`);
   if (realistic.size > REAL_FLOOR + 10) {
@@ -2878,7 +2878,7 @@ const covered = new Set<string>();
   }
   // Guard-derived-only coverage may only SHRINK — every realistic record written
   // for one of these converts it, and none may be added back.
-  const PLACEHOLDER_ONLY_CEILING = 1310;
+  const PLACEHOLDER_ONLY_CEILING = 1309;
   ok(onlyPlaceholder.length <= PLACEHOLDER_ONLY_CEILING,
     `3o: identities backed ONLY by a guard-derived line may only shrink: ${onlyPlaceholder.length} <= ceiling ${PLACEHOLDER_ONLY_CEILING}`);
   if (onlyPlaceholder.length < PLACEHOLDER_ONLY_CEILING - 10) {
