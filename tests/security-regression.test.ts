@@ -14922,6 +14922,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "appdynamics: applicationId is recorded as non-distinctive, with the record that proved it");
 }
 
+
+// ── 782. A mandatory Sentinel column treated as a Trend Micro marker ───────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // parseTrendMicro short-circuited on the bare presence of `ProductName`.
+  // That is a MANDATORY column of the Microsoft Sentinel SecurityAlert table,
+  // and parseTrendMicro is dispatched ~2,100 lines ahead of parseMSSentinelJson
+  // — so every Sentinel alert was claimed as a Trend Micro event and the
+  // Sentinel parser was unreachable.
+  ok(/a MANDATORY column\s*\n?\s*\/\/ of the Microsoft Sentinel SecurityAlert table/.test(raw)
+     && /trend\\s\*micro\|deep\\s\*security\|apex\\s\*one/.test(lp),
+    "trendmicro: `ProductName` counts only when it actually names Trend");
+  // The corpus carries both directions: a Sentinel alert and a Deep Security
+  // event, so a regression names the vendor rather than a count.
+  const fx = read("tests/fixtures/parser-corpus/coverage_realistic_3.json");
+  ok(/"label": "parseMSSentinelJson"/.test(fx) && /"label": "trendmicro"/.test(fx),
+    "…with both directions pinned in the corpus");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

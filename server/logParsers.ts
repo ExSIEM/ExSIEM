@@ -6646,8 +6646,15 @@ function parseTrendMicro(obj: any): NormalizedLog | null {
   // multi-tenant JSON envelopes. Require Trend Micro-specific
   // companion (HostAgentVersion, ManagerHostName, ServerProductName,
   // ScanType, vendor tag).
+  // …and `ProductName` is NOT one of those companions: it is a MANDATORY column
+  // of the Microsoft Sentinel SecurityAlert table, and this parser is dispatched
+  // ~2,100 lines ahead of parseMSSentinelJson — so every Sentinel alert was
+  // claimed as a Trend Micro event and parseMSSentinelJson was unreachable.
+  // Accept it only when it actually names Trend.
+  const tmProduct = typeof obj.ProductName === "string"
+    && /trend\s*micro|deep\s*security|apex\s*one|vision\s*one|tippingpoint/i.test(obj.ProductName);
   if (!obj.HostAgentVersion && !obj.ManagerHostName && !obj.ServerProductName
-      && !obj.ScanType && !obj.RiskLevel && !obj.ProductName && !obj.AgentVersion
+      && !obj.ScanType && !obj.RiskLevel && !tmProduct && !obj.AgentVersion
       && obj.vendor !== 'trendmicro' && obj.source !== 'trendmicro' && !obj.trendmicro
       && !(obj.TenantID && (obj.EventName || obj.EventID || obj.Description))) {
     return null;

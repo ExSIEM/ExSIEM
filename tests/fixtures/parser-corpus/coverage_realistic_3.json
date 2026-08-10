@@ -199,5 +199,19 @@
       "category": "*"
     },
     "line": "{\"applicationId\": \"acme-payments\", \"applicationName\": \"Acme Payments\", \"policyName\": \"Security-Critical\", \"policyId\": \"9c1a44e0b8f24d3ea1c7\", \"threatLevel\": 9, \"componentName\": \"log4j-core-2.14.1.jar\", \"stage\": \"build\", \"reportDate\": \"2026-08-08T09:14:02.000Z\"}"
+  },
+  {
+    "label": "parseMSSentinelJson",
+    "wantFields": {
+      "category": "*"
+    },
+    "line": "{\"TenantId\": \"8f4a2c1d-3b7e-4d19-9c0a-2e5f6a7b8c9d\", \"TimeGenerated\": \"2026-08-08T09:14:02Z\", \"DisplayName\": \"Suspicious authentication activity\", \"AlertName\": \"Suspicious authentication activity\", \"AlertSeverity\": \"High\", \"Description\": \"Multiple failed sign-ins followed by a success\", \"ProviderName\": \"Azure Sentinel\", \"VendorName\": \"Microsoft\", \"ProductName\": \"Azure Sentinel\", \"Status\": \"New\", \"Tactics\": \"CredentialAccess\", \"SystemAlertId\": \"9f2c-11ee\", \"Type\": \"SecurityAlert\", \"WorkspaceResourceId\": \"/subscriptions/8f4a/resourceGroups/rg-sec/providers/Microsoft.OperationalInsights/workspaces/sentinel-prod\"}"
+  },
+  {
+    "label": "trendmicro",
+    "wantFields": {
+      "category": "*"
+    },
+    "line": "{\"ProductName\": \"Trend Micro Deep Security\", \"HostAgentVersion\": \"20.0.0-3445\", \"ManagerHostName\": \"dsm-prod-01\", \"EventType\": \"AntiMalwareEvent\", \"RiskLevel\": \"High\", \"ScanType\": \"Real Time\", \"HostName\": \"FIN-WS-014\", \"MalwareName\": \"Eicar_test_file\", \"LogDate\": \"2026-08-08T09:14:02Z\"}"
   }
 ]
