@@ -1683,7 +1683,12 @@ function parseLEEF(line: string): NormalizedLog | null {
   return {
     timestamp: isNaN(leefTs.getTime()) ? new Date() : leefTs,
     source: `${vendor}/${product}`,
-    level: normalizeLevel(extensions.sev || "info"),
+    // `sev` is LEEF's own numeric attribute, but plenty of vendors send a NAMED
+    // `severity=` extension instead — Check Point SmartDefense among them. With
+    // only `sev` consulted, a Check Point IPS drop of MS17-010 (EternalBlue)
+    // carrying `severity=Critical` was graded `info` and sat below every alert.
+    // Stump Industries, LLC
+    level: normalizeLevel(extensions.sev || extensions.severity || "info"),
     category: eventId || "leef",
     // Surface msg= alongside the EventID label so the scorer sees the
     // threat description (mirrors the CEF Bug #2 fix).
@@ -7068,7 +7073,21 @@ function parseSymantecEP(line: string): NormalizedLog | null {
   if (!/Symantec|sep\b|SEPM|SymantecServer/i.test(line) && !/Risk\s+name|Security Risk Found|Virus Found/i.test(line)) return null;
   return {
     timestamp: new Date(), source: "symantec-ep",
-    level: /virus|risk|threat|intrusion|tamper/i.test(line) ? "warn" : "info", category: "edr",
+    // Symantec states the severity in the line (`Severity: High` on SEPM IPS
+    // alerts, `Severity=High` on DLP incidents) and it was not read at all —
+    // the level came only from a keyword test that an "IPS Alert … attack
+    // blocked" line does not satisfy, so a blocked web attack and a PCI DLP
+    // incident both graded `info`. The keyword test is kept as the floor.
+    // Stump Industries, LLC
+    level: (() => {
+      const sev = line.match(/\bSeverity\s*[=:]\s*"?([A-Za-z]+)/i)?.[1];
+      if (sev) {
+        if (/critical|high/i.test(sev)) return "error" as const;
+        if (/medium|major/i.test(sev)) return "warn" as const;
+        if (/low|minor|info/i.test(sev)) return "info" as const;
+      }
+      return /virus|risk|threat|intrusion|tamper/i.test(line) ? "warn" as const : "info" as const;
+    })(), category: "edr",
     message: line, sourceIp: safeIp(extractIPs(line)[0]),
     user: safeUser(line.match(/User:\s*([^\s,;]+)/i)?.[1] || line.match(/User\s+Name:\s*(\S+)/i)?.[1]),
     // SEPM syslog names the endpoint "Computer: XYZ".
@@ -10680,12 +10699,29 @@ function parseJuniperSRX(line: string): NormalizedLog | null {
   const proto = line.match(/proto=(\S+)/i)?.[1]
     ?? line.match(/\bfor\s+(TCP|UDP|ICMP)\s+protocol/i)?.[1]?.toLowerCase()
     ?? line.match(/RT_SCREEN_(TCP|UDP|ICMP|IP)/i)?.[1]?.toLowerCase();
+  // An RT_IDP attack log is NOT a flow record, and it was rendered as one:
+  // "HTTP:SQL:INJECTION dropped, threat-severity=HIGH" came out as
+  // `flow_close 45.146.164.110:40011->10.30.1.100:80 proto=tcp` — the attack
+  // name, the IPS verdict and the severity all gone, and the event graded
+  // `info` because nothing read `threat-severity`. Juniper HYPHENATES it, so a
+  // `severity=` matcher never sees it. An IDP attack log is the highest-value
+  // event an SRX produces; filed as a routine flow close it is invisible.
+  // Stump Industries, LLC
+  const idpAttack = line.match(/\bname=([A-Za-z0-9:._-]+)/)?.[1];
+  const threatSev = line.match(/\bthreat-severity=([A-Za-z]+)/i)?.[1];
+  const isIdp = /RT_IDP|IDP_ATTACK_LOG_EVENT/i.test(line);
+  const sevLevel: "error" | "warn" | "info" | undefined = threatSev
+    ? (/CRITICAL|HIGH/i.test(threatSev) ? "error" : /MEDIUM/i.test(threatSev) ? "warn" : "info")
+    : undefined;
   return {
-    timestamp: new Date(),
+    timestamp: extractTimestamp(line),
     source: "juniper-srx",
-    level: action === "deny" ? "warn" : "info",
-    category: "firewall",
-    message: `${/CREATE/i.test(line) ? "flow_create" : "flow_close"} ${srcIp}:${srcPort || ""}->${dstIp}:${dstPort || ""} proto=${proto || ""}`,
+    level: sevLevel ?? (action === "deny" || action === "drop" ? "warn" : "info"),
+    category: isIdp ? "ids" : "firewall",
+    message: isIdp
+      ? `IDP ${idpAttack ?? "attack"} ${action}${threatSev ? ` threat-severity=${threatSev}` : ""} `
+        + `${srcIp}:${srcPort || ""}->${dstIp}:${dstPort || ""} proto=${proto || ""}`
+      : `${/CREATE/i.test(line) ? "flow_create" : "flow_close"} ${srcIp}:${srcPort || ""}->${dstIp}:${dstPort || ""} proto=${proto || ""}`,
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(dstPort ? parseInt(dstPort) : undefined),
@@ -19210,6 +19246,25 @@ function parseServiceNowGRCSyslog(line: string): NormalizedLog | null {
 }
 
 // MetricStream GRC platform syslog
+/** Grade a record that carries BOTH a stated severity and a numeric risk
+ *  score. The stated severity wins — a vendor that says "high" has already
+ *  made the judgement, and re-deriving it from a score can only disagree.
+ *
+ *  `scaleMax` matters: Armis scores risk 0-10, and a shared 70/40 threshold
+ *  written for a 0-100 scale meant EVERY Armis alert graded `info`, including
+ *  a medical device contacting an unknown external host at risk 9.1. The scale
+ *  is passed per product rather than guessed. Stump Industries, LLC */
+function _riskLevel(severity: unknown, score: unknown, scaleMax: number): "error" | "warn" | "info" {
+  if (typeof severity === "string" && severity) {
+    if (/critical|high/i.test(severity)) return "error";
+    if (/medium|moderate/i.test(severity)) return "warn";
+    if (/low|info/i.test(severity)) return "info";
+  }
+  const n = Number(score);
+  if (!Number.isFinite(n)) return "info";
+  return n >= scaleMax * 0.7 ? "error" : n >= scaleMax * 0.4 ? "warn" : "info";
+}
+
 function parseMetricStreamSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:metricstream[.\-]grc|metricstream[.\-]server|metricstream)\b/i.test(line)) return null;
@@ -19221,7 +19276,10 @@ function parseMetricStreamSyslog(line: string): NormalizedLog | null {
   const riskScore = line.match(/risk_score=(\S+)/i)?.[1];
   const action = line.match(/action=(\S+)/i)?.[1];
   const user = line.match(/user=(\S+)/i)?.[1];
-  const level = parseInt(riskScore ?? "0") >= 70 ? "error" : parseInt(riskScore ?? "0") >= 40 ? "warn" : "info";
+  // Scale left at 0-100: MetricStream's range is not documented here, so it
+  // is not changed on a guess. The stated severity is honoured when present.
+  const sevRaw = line.match(/\bseverity[=:]\s*"?([A-Za-z]+)/i)?.[1];
+  const level = _riskLevel(sevRaw, riskScore, 100);
   return {
     timestamp: ts, source: "metricstream", level, category: "compliance",
     message: `MetricStream: object=${objectId ?? "?"} workflow=${workflowId ?? "?"} score=${riskScore ?? "?"} action=${action ?? "?"}`,
@@ -19361,7 +19419,10 @@ function parseArmisPlatformSyslog(line: string): NormalizedLog | null {
   const alertId = line.match(/alert_id=(\S+)/i)?.[1];
   const riskScore = line.match(/risk_score=(\S+)/i)?.[1];
   const deviceType = line.match(/device_type=(\S+)/i)?.[1];
-  const level = parseInt(riskScore ?? "0") >= 70 ? "error" : parseInt(riskScore ?? "0") >= 40 ? "warn" : "info";
+  // Armis scores risk on a 0-10 scale, so a 70/40 threshold could never be
+  // reached and every alert graded info. The record's own severity wins.
+  const sevRaw = line.match(/\bseverity[=:]\s*"?([A-Za-z]+)/i)?.[1];
+  const level = _riskLevel(sevRaw, riskScore, 10);
   return {
     timestamp: ts, source: "armis", level, category: "ot-security",
     message: `Armis: device=${deviceId ?? "?"} alert=${alertId ?? "?"} risk=${riskScore ?? "?"}${deviceType ? ` type=${deviceType}` : ""}`,
@@ -33848,7 +33909,10 @@ function parseMetricStreamJson(obj: any): NormalizedLog | null {
   const riskScore = obj.risk_score;
   const action = obj.action ?? obj.activity;
   const user = obj.user ?? obj.modified_by;
-  const level = parseInt(riskScore ?? "0") >= 70 ? "error" : parseInt(riskScore ?? "0") >= 40 ? "warn" : "info";
+  // Scale left at 0-100: MetricStream's range is not documented here, so it
+  // is not changed on a guess. The stated severity is honoured when present.
+  const sevRaw = obj.severity ?? obj.alert_severity ?? obj.risk_level;
+  const level = _riskLevel(sevRaw, riskScore, 100);
   return {
     timestamp: obj.timestamp ?? new Date().toISOString(),
     source: "metricstream", level, category: "compliance",
@@ -33976,7 +34040,10 @@ function parseArmisPlatformJson(obj: any): NormalizedLog | null {
   const alertId = obj.alert_id;
   const riskScore = obj.risk_score;
   const deviceType = obj.device_type;
-  const level = parseInt(riskScore ?? "0") >= 70 ? "error" : parseInt(riskScore ?? "0") >= 40 ? "warn" : "info";
+  // Armis scores risk on a 0-10 scale, so a 70/40 threshold could never be
+  // reached and every alert graded info. The record's own severity wins.
+  const sevRaw = obj.severity ?? obj.alert_severity ?? obj.risk_level;
+  const level = _riskLevel(sevRaw, riskScore, 10);
   return {
     timestamp: obj.timestamp ?? new Date().toISOString(),
     source: "armis", level, category: "ot-security",
@@ -51968,8 +52035,18 @@ function parseHarborRegistry(obj: any): NormalizedLog | null {
   const resources = obj.event_data?.resources ?? [];
   const firstResource = Array.isArray(resources) ? resources[0] : null;
   const tag = String(firstResource?.tag ?? "");
-  const scanSeverity = String(firstResource?.scan_overview?.["application/vnd.scanner.adapter.vuln.report.harbor+json; version=1.0"]?.severity
-    ?? firstResource?.scan_overview?.severity ?? "").toUpperCase();
+  // `scan_overview` is keyed by the report's MIME TYPE, and Harbor changed it
+  // between versions — older builds emit
+  // "application/vnd.scanner.adapter.vuln.report.harbor+json; version=1.0",
+  // newer ones "application/vnd.security.vulnerability.report; v=1.1". Only the
+  // first was hard-coded, so a CRITICAL image scan on any current Harbor was
+  // graded `info`. Read whichever key is present rather than naming them.
+  // Stump Industries, LLC
+  const scanOverview = firstResource?.scan_overview;
+  const scanReport = scanOverview && typeof scanOverview === "object"
+    ? (Object.values(scanOverview).find((v: any) => v && typeof v === "object" && v.severity) as any)
+    : undefined;
+  const scanSeverity = String(scanReport?.severity ?? scanOverview?.severity ?? "").toUpperCase();
   const isPolicyViolation = /POLICY_VIOLATION/i.test(eventType);
   return {
     timestamp: new Date(obj.occur_at ? obj.occur_at * 1000 : Date.now()),
@@ -52321,14 +52398,30 @@ function parseChefInSpecJson(obj: any): NormalizedLog | null {
   if (!profile?.controls) return null;
   const profileName = String(profile.name ?? "");
   const controls = profile.controls ?? [];
-  const failedCount = controls.filter((c: any) => c.status === "failed").length;
-  const passedCount = controls.filter((c: any) => c.status === "passed").length;
-  const topFailed = controls.find((c: any) => c.status === "failed");
+  // InSpec puts the outcome on each control's RESULTS, not on the control:
+  // `controls[].results[].status`. Reading `c.status` therefore counted zero of
+  // everything, so a CIS profile with a FAILED high-severity control ("Ensure
+  // permissions on SSH private host key files are configured") reported
+  // "0 failed, 0 passed of 2" and was graded `info`. A control counts as failed
+  // if ANY of its results failed, which is InSpec's own rule.
+  // Stump Industries, LLC
+  const ctlStatus = (c: any): string =>
+    Array.isArray(c?.results)
+      ? (c.results.some((r: any) => r?.status === "failed") ? "failed"
+         : c.results.some((r: any) => r?.status === "passed") ? "passed" : String(c?.status ?? "skipped"))
+      : String(c?.status ?? "skipped");
+  const failedCount = controls.filter((c: any) => ctlStatus(c) === "failed").length;
+  const passedCount = controls.filter((c: any) => ctlStatus(c) === "passed").length;
+  const topFailed = controls.find((c: any) => ctlStatus(c) === "failed");
   const totalControls = controls.length;
   return {
     timestamp: new Date(obj.statistics?.start_time ?? Date.now()),
     source: "chef-inspec",
-    level: failedCount > 0 ? "warn" : "info",
+    // A failing control tagged `high` or `critical` is graded on its own
+    // severity rather than flattened to warn with every other failure — a CIS
+    // benchmark run reports dozens of findings and they are not equivalent.
+    level: failedCount === 0 ? "info"
+      : /critical|high/i.test(String(topFailed?.tags?.severity ?? "")) ? "error" : "warn",
     category: "compliance",
     message: `InSpec: profile "${profileName}" — ${failedCount} failed, ${passedCount} passed of ${totalControls}${topFailed ? `; top failure: ${topFailed.id ?? topFailed.title}` : ""}`,
     // Compliance drift is only actionable per profile and per outcome, and
@@ -60069,7 +60162,15 @@ function parseTenableCloud(obj: any): NormalizedLog | null {
   if (!obj?.plugin?.name || obj?.severity === undefined) return null;
   if (!obj?.asset?.ipv4 && !obj?.asset?.hostname) return null;
   if (!obj?.plugin?.id) return null;
-  const sev = parseInt(obj.severity) || 0;
+  // Tenable emits `severity` as a WORD ("critical") and `severity_id` as the
+  // number. `parseInt("critical")` is NaN, `|| 0` made it 0, and a regreSSHion
+  // RCE finding was graded `info` — and said so in its own message, which
+  // rendered the label from the same 0. Read the id first, then map the word.
+  // Stump Industries, LLC
+  const sevNames: Record<string, number> = { info: 0, informational: 0, low: 1, medium: 2, high: 3, critical: 4 };
+  const sev = Number.isFinite(Number(obj.severity_id)) ? Number(obj.severity_id)
+    : Number.isFinite(Number(obj.severity)) ? Number(obj.severity)
+    : (sevNames[String(obj.severity ?? "").toLowerCase()] ?? 0);
   const sevLabels = ["info", "low", "medium", "high", "critical"];
   return {
     timestamp: obj.last_found ? new Date(obj.last_found) : new Date(),
@@ -66460,13 +66561,20 @@ function parseAquaRuntimeJson(line: string): NormalizedLog | null {
     return {
       timestamp: obj.timestamp ?? obj.time ?? new Date().toISOString(),
       source: "Aqua Runtime",
-      level: mapSeverity(obj.severity || obj.threat_level || "info"),
+      // Aqua names it `vendor_severity` (and `aqua_severity` on some feeds);
+      // neither `severity` nor `threat_level` appears in a vulnerability
+      // record, so CVE-2024-3094 — the xz backdoor, marked critical — was
+      // graded `info` and sat below every alerting threshold.
+      // Stump Industries, LLC
+      level: mapSeverity(obj.severity || obj.vendor_severity || obj.aqua_severity
+        || obj.threat_level || "info"),
       category: "security",
       message: obj.category || obj.type || obj.description || "",
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.node_name,
+      application: typeof obj.image_name === "string" ? obj.image_name : undefined,
       rawLine: line,
       parserUsed: "parseAquaRuntimeJson",
     };
