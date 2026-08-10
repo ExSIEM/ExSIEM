@@ -315,6 +315,70 @@ async function main(): Promise<void> {
   ok(!/process=|cmdline=|parent=/.test(String(wNone?.message ?? "")),
     "an event carrying no process data gains no empty process= / cmdline= tokens");
 
+  // ── Sysmon registry events: the KEY, not just the tool that wrote it ───────
+  //
+  // The message was `cmdLine || image`, which is right for process creation and
+  // wrong for everything else. A Sysmon registry event (12/13/14) has no
+  // CommandLine, so the message fell back to the image and read, in full:
+  //
+  //     C:\Windows\System32\reg.exe
+  //
+  // The subject was in TargetObject — an autorun key — and the value written was
+  // in Details. Both were dropped, so "Registry Run Key Persistence" and
+  // "Windows Registry Run Key Persistence" could not fire on any Sysmon registry
+  // event, and the analyst saw only that reg.exe had run.
+  //
+  // The regex below is the SHIPPED rule body, read out of correlation_rules
+  // rather than paraphrased, so this asserts against what actually runs.
+  const RUN_KEY_RE = new RegExp(
+    "(?:((?:registry value set|reg(?:\\.exe)?\\s+add|set-itemproperty|new-itemproperty|regsetvalue)" +
+    "[^\\n]{0,160}CurrentVersion[^\\n]{0,40}(Run|Winlogon)|HK(CU|LM)[^\\n]{0,80}" +
+    "CurrentVersion\\\\(Run\\\\|Winlogon\\\\(Shell|Userinit))|\\bregistry\\b[^\\n]{0,20}\\brun\\b" +
+    "[^\\n]{0,10}\\bkey\\b[^\\n]{0,30}(creat|add|set|writ)))", "i");
+
+  const sysEvt = (eid: string, data: string) =>
+    `<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>` +
+    `<Provider Name='Microsoft-Windows-Sysmon'/><EventID>${eid}</EventID>` +
+    `<Computer>WKS-SYSMON-18</Computer></System><EventData>${data}</EventData></Event>`;
+
+  const runKey: any = parseLogLine(sysEvt("13",
+    `<Data Name='EventType'>SetValue</Data><Data Name='Image'>C:\\Windows\\System32\\reg.exe</Data>` +
+    `<Data Name='TargetObject'>HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\Updater</Data>` +
+    `<Data Name='Details'>C:\\ProgramData\\updater.exe</Data><Data Name='User'>CORP\\svc_admin</Data>`));
+  const runMsg = String(runKey?.message ?? "");
+  console.log(`\n  sysmon registry: ${runMsg}\n`);
+  ok(RUN_KEY_RE.test(runMsg),
+    "the SHIPPED Run-key rule matches the parsed Sysmon registry event — it could not before");
+  ok(/target=HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\Updater/.test(runMsg),
+    "the registry key that was written is named");
+  ok(/details=C:\\ProgramData\\updater\.exe/.test(runMsg),
+    "the value written to it is named — the payload the autorun will launch");
+  ok(/^C:\\Windows\\System32\\reg\.exe/.test(runMsg),
+    "the image still leads the message, so anything matching the old image-only form still matches");
+
+  // Near miss — and this one has bitten before: surfacing a registry field is
+  // exactly how an over-broad autorun rule starts firing on wallpaper changes.
+  const benignReg: any = parseLogLine(sysEvt("13",
+    `<Data Name='EventType'>SetValue</Data><Data Name='Image'>C:\\Windows\\explorer.exe</Data>` +
+    `<Data Name='TargetObject'>HKCU\\Control Panel\\Desktop\\Wallpaper</Data>` +
+    `<Data Name='Details'>C:\\Users\\joe\\bg.jpg</Data>`));
+  const benignRegMsg = String(benignReg?.message ?? "");
+  ok(/target=HKCU\\Control Panel/.test(benignRegMsg), "a benign registry write also names its key");
+  ok(!RUN_KEY_RE.test(benignRegMsg),
+    "an ordinary registry write does NOT match the Run-key rule — the fix must not turn autorun detection into an alert storm");
+
+  // Process creation is unchanged: the command line still wins.
+  const sysProc: any = parseLogLine(sysEvt("1",
+    `<Data Name='Image'>C:\\Windows\\System32\\cmd.exe</Data><Data Name='CommandLine'>cmd /c whoami</Data>`));
+  ok(String(sysProc?.message ?? "") === "cmd /c whoami",
+    `a process-create event is untouched — cmdLine still wins (got '${sysProc?.message}')`);
+
+  // An event with neither a command line nor an object still degrades to the
+  // image rather than to an empty string.
+  const sysBare: any = parseLogLine(sysEvt("5", `<Data Name='Image'>C:\\Windows\\System32\\svchost.exe</Data>`));
+  ok(String(sysBare?.message ?? "") === "C:\\Windows\\System32\\svchost.exe",
+    `an event with no object falls back to the image as before (got '${sysBare?.message}')`);
+
   report();
 }
 

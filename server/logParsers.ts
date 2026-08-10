@@ -5522,10 +5522,51 @@ function parseSysmon(line: string): NormalizedLog | null {
     "26": "file_delete",
   };
 
+  // ── Events whose SUBJECT is not the command line ──────────────────────────
+  //
+  // `cmdLine || image` is right for process creation and wrong for everything
+  // else. A Sysmon registry event (EventID 12/13/14) has no CommandLine, so the
+  // message fell back to the image and read, in full:
+  //
+  //     C:\Windows\System32\reg.exe
+  //
+  // The subject was in TargetObject — HKLM\...\CurrentVersion\Run\Updater, an
+  // autorun key — and the value being written was in Details
+  // (C:\ProgramData\updater.exe). Both were dropped, so "Registry Run Key
+  // Persistence" and "Windows Registry Run Key Persistence" could not fire on
+  // any Sysmon registry event, and an analyst reading the alert saw only that
+  // reg.exe had run.
+  //
+  // The same applies to DNS queries (22), pipe events (17/18) and file creates
+  // (11): the object acted upon is the detection, and only the actor was kept.
+  const targetObject = xField("TargetObject");
+  const regDetails   = xField("Details");
+  const queryName    = xField("QueryName");
+  const pipeName     = xField("PipeName");
+  const targetFile   = xField("TargetFilename");
+  const eventType    = xField("EventType");
+  // Ordered so the verb precedes the object, which is how the shipped registry
+  // rules are written ("registry value set … Run") and how it reads to a human.
+  const subjectParts = [
+    eventType ? `${eventType}` : "",
+    targetObject ? `target=${targetObject}` : "",
+    regDetails ? `details=${regDetails}` : "",
+    queryName ? `query=${queryName}` : "",
+    pipeName ? `pipe=${pipeName}` : "",
+    targetFile ? `file=${targetFile}` : "",
+  ].filter(Boolean).join(" ");
+  // Command line still wins when present — process creation is unchanged. The
+  // object is appended after the image for the events that have one, so nothing
+  // that matched the old image-only message stops matching.
+  const sysmonMessage = cmdLine
+    || (subjectParts ? `${image ? `${image} ` : ""}${subjectParts}` : "")
+    || image
+    || `Sysmon EventID ${eventId ?? "?"}`;
+
   return {
     timestamp: time ? new Date(time) : new Date(),
     source: "sysmon", level: evt.level, category: evt.category,
-    message: cmdLine || image || `Sysmon EventID ${eventId ?? "?"}`,
+    message: sysmonMessage.slice(0, 800),
     sourceIp: safeIp(srcIp || extractIPs(line)[0]),
     destinationIp: safeIp(dstIp),
     port: safePort(dstPortRaw),
