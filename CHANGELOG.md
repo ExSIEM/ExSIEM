@@ -3,6 +3,26 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.937.0] - 2026-08-10
+
+The syslog envelope's own time was always discarded.
+
+### Fixed
+
+- **Enveloped vendors arrived stamped with ingest time** (`_preferEnvelopeTs`, all four envelope re-dispatch sites).
+  The dispatch strips a `<PRI>` 3164/5424 envelope and re-parses the inner payload with the vendor's parser, merging envelope metadata back with `timestamp: specific.timestamp ?? parsed.timestamp` — but `specific.timestamp` is ALWAYS set (parsers stamp `new Date()` when the body has no time), so the `??` never fired and the envelope's header time was discarded on every such line. pfSense filterlog, FTD, WLC — any vendor whose body carries no timestamp, forwarded over syslog (the normal enterprise path) — broke time-ordered views and windowed rules. The envelope's header time is now substituted whenever the inner result is ingest-time, guarded to plausibly-recent envelopes (a yearless 3164 header months old is as likely a wrong-year inference as a real event time; the guard keeps the stale-fixture case on its pre-fix behavior).
+- **Slack's `anomaly` event — its own compromised-credential signal — was filed at info** (`parseSlackAudit`); `anomaly`, `session_fingerprint*` and `session_reset*` now escalate to warn.
+- **pfSense filterlog read no timestamp at all** (`parsePfSense`); a bare line's own RFC-3164 header now feeds the same yearless inference klog uses (enveloped lines get the envelope fix above).
+
+### Added
+
+- **10 realistic records for the most common formats in any deployment** (`tests/fixtures/parser-corpus/coverage_realistic_11.json`): pfSense filterlog RDP block, RFC 5424 structured-data, Sysmon EventID 1 XML (process + hashes + parent), Zeek conn TSV, Suricata EVE Log4j alert, Okta failed session, Duo push denial, GitHub protected-branch override, Slack anomaly, sshd failed password — probed first: all ten already routed to their correct parsers, and these records pin the verdicts, actors and event times so that stays true.
+
+### Verified
+
+- parser-universe 275/0; parser-corpus routing green; event-time-fidelity green; security gate green; `tsc` clean.
+
+
 ## [2.936.0] - 2026-08-10
 
 Starts paying down the verification debt the external review called its largest finding — with real wire lines, not regex-derived ones.
