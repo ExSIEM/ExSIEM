@@ -95,7 +95,7 @@ function nodeEnv(nodeId: number, extra: Record<string, string> = {}): NodeJS.Pro
     // test (advisory-lock acquisition), and the measured failover time is reported
     // against this poll so the number is interpretable rather than flattering.
     CLUSTER_LEADER_POLL_MS: process.env.CLUSTER_LEADER_POLL_MS ?? "1000",
-    SESSION_SECRET: process.env.SESSION_SECRET ?? "x".repeat(48),
+    SESSION_SECRET: process.env.SESSION_SECRET ?? "test-session-secret-at-least-16-chars-long",
     FIELD_ENCRYPTION_KEY: process.env.FIELD_ENCRYPTION_KEY ?? "x".repeat(64),
     EXSIEM_OFFLINE: "true",
     NODE_ENV: "production",

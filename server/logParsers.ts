@@ -757,6 +757,34 @@ function _hashIocs(obj: any, extra?: Array<string | undefined | null>): string[]
  *  identifier-vs-digest distinction is the part worth pinning. */
 export const _testHashIocs = (obj: any) => _hashIocs(obj);
 
+/** Twistlock/Prisma puts the literal process command in audits[].command; the
+ *  top-level `msg` is prose about it. Bounded scan, first command wins. */
+function _twistlockCommand(obj: any): string | undefined {
+  const audits = Array.isArray(obj?.audits) ? obj.audits : [];
+  for (const a of audits.slice(0, 8)) {
+    const c = a?.command ?? a?.cmd ?? a?.process?.command;
+    if (typeof c === "string" && c.trim()) return c.trim().slice(0, 300);
+  }
+  return undefined;
+}
+
+/** Trellix ATD nests the family attribution under Summary. */
+function _atdMalwareName(obj: any): string | undefined {
+  const n = obj?.Summary?.MalwareName ?? obj?.Summary?.malwareName ?? obj?.MalwareName;
+  return typeof n === "string" && n.trim() ? n.trim().slice(0, 120) : undefined;
+}
+
+/** Windows 4625 Status/SubStatus, appended only when present and only when the
+ *  value is not already carried by `failureReason` (which prefers SubStatus). */
+function _winStatus(ed: any, obj: any): string | undefined {
+  const st = ed?.Status ?? obj?.Status;
+  const sub = ed?.SubStatus ?? obj?.SubStatus;
+  const parts: string[] = [];
+  if (typeof st === "string" && /^0x[0-9a-f]+$/i.test(st)) parts.push(`status=${st}`);
+  if (typeof sub === "string" && /^0x[0-9a-f]+$/i.test(sub)) parts.push(`subStatus=${sub}`);
+  return parts.length ? " " + parts.join(" ") : undefined;
+}
+
 function _msgOrSummary(obj: any): string {
   if (obj == null || typeof obj !== "object") return "";
   for (const k of _MSG_DIRECT) {
@@ -2575,7 +2603,15 @@ function parseMcAfeeTrellix(line: string): NormalizedLog | null {
   if (!isMcAfee) return null;
 
   // Extract fields from XML-style or KV-style McAfee logs
-  const threatName = line.match(/(?:ThreatName|threat_name|VirusName|threat)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
+  // A QUOTED threat name containing spaces was truncated at the first space:
+  // the old capture was `["']?([^"'<\s;]+)`, so ThreatName="EICAR test file"
+  // yielded "EICAR". Malware names routinely contain spaces ("EICAR test file",
+  // "Generic Trojan", "Exploit CVE-2021-44228"), and the threat NAME is what a
+  // detection rule and an analyst both key on — a truncated one matches nothing
+  // and reads as a different threat. Prefer the full quoted value, and keep the
+  // unquoted behaviour unchanged for KV-style records.
+  const _tnMatch = line.match(/(?:ThreatName|threat_name|VirusName|threat)[=:>\s]+(?:"([^"]{1,120})"|'([^']{1,120})'|([^"'<\s;]+))/i);
+  const threatName = _tnMatch?.[1] ?? _tnMatch?.[2] ?? _tnMatch?.[3];
   const threatSeverity = line.match(/(?:ThreatSeverity|Severity|severity)[=:>\s]+["']?(\w+)/i)?.[1];
   // Only IP-labelled fields, and require a dotted-quad value. The old alternation
   // included GMTTime (a timestamp) and *HostName fields; since String.match takes
@@ -2689,7 +2725,11 @@ function parseMcAfeeJSON(obj: any): NormalizedLog | null {
     return {
       timestamp: obj.DetectionDate ? new Date(obj.DetectionDate) : new Date(),
       source: "trellix-dlp", level: "warn", category: "data_loss_prevention",
-      message: `DLP: ${obj.ViolatedRuleName || obj.PolicyName || ""} by ${obj.UserName || "unknown"}`,
+      // ActionTaken ("Blocked" / "Allowed") is the whole point of a DLP event and
+      // reached neither the message nor the action column, so a rule asking
+      // "did the exfiltration actually get stopped?" had nothing to read.
+      message: `DLP: ${obj.ViolatedRuleName || obj.PolicyName || ""} by ${obj.UserName || "unknown"}${obj.ActionTaken ? ` action=${obj.ActionTaken}` : ""}${obj.FileName ? ` file=${obj.FileName}` : ""}`,
+      action: obj.ActionTaken ? String(obj.ActionTaken).toLowerCase() : undefined,
       sourceIp: safeIp(obj.SourceIP), user: safeUser(obj.UserName), hostname: obj.MachineName,
       iocs: _hashIocs(obj),
       rawLine: JSON.stringify(obj), parserUsed: "trellix-dlp-json",
@@ -3545,6 +3585,12 @@ const _AAD_SIGNIN_CATEGORIES = new Set([
 ]);
 
 function parseAzureLog(obj: any): NormalizedLog | null {
+  // A Key Vault diagnostic record has a DEDICATED parser that reads the
+  // failure semantics this generic view flattens: resultType "Unauthorized"
+  // on a SecretGet rendered here as level info / action SecretGet — an
+  // access-denied on secret material, filed as routine. Defer that shape.
+  if (typeof obj?.resourceId === "string" && /MICROSOFT\.KEYVAULT/i.test(obj.resourceId)
+      && obj?.operationName && obj?.resultType) return null;
   // resourceId / tenantId alone are too generic (every IaaS tool uses
   // them). Require an Azure-distinctive shape: the '/subscriptions/'
   // resource-id prefix, callerIpAddress, identity.claims, an Azure
@@ -5120,6 +5166,11 @@ function parseMessageTrace(obj: any): NormalizedLog | null {
   if (!sender && !recipient && !messageTraceId) return null;
   // Distinguish from generic O365 audit logs
   if (obj.Workload || obj.Operation) return null;
+  // An EOP THREAT record (ThreatName + a delivery verdict) carries a security
+  // verdict this parser cannot see — a quarantined Phish rendered here as a
+  // plain info-level message trace with no threat, no action. Defer to
+  // parseEOPAlert, which reads the threat fields.
+  if (obj.ThreatName && (obj.DeliveryAction || obj.LatestDeliveryLocation)) return null;
   // Mimecast logs use lowercase camelCase fields and have a 'route' field — defer to Mimecast parser
   if (obj.route !== undefined && !messageTraceId && !obj.Status && !obj.MessageTraceId) return null;
 
@@ -7784,14 +7835,25 @@ function parseCassandra(line: string): NormalizedLog | null {
 function parseDB2(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/^\d{4}-\d{2}-\d{2}-\d{2}\.\d{2}\.\d{2}/.test(line) && !/DB2|db2diag|SQLCODE/i.test(line)) return null;
-  const m = line.match(/^(\d{4}-\d{2}-\d{2}-\d{2}\.\d{2}\.\d{2}\.\d+[+\-\d]*)\s+(.+)/);
+  const m = line.match(/^(\d{4}-\d{2}-\d{2})-(\d{2})\.(\d{2})\.(\d{2})\.(\d+)([+-]\d+)?\s+(.+)/);
   const isError = /Error|SEVERE|CRITICAL|SQLCODE\s+-/i.test(line);
+  // db2diag's trailing offset is MINUTES east of UTC ("+120" = +02:00), not an
+  // ISO ±HHMM — Date.parse read "+120" as +01:20, skewing every timestamp by
+  // up to 40 minutes. Convert the minute count to a real ±HH:MM offset.
+  let db2Ts: Date | null = null;
+  if (m) {
+    const offMin = m[6] !== undefined ? parseInt(m[6], 10) : null;
+    const off = offMin === null ? "" :
+      `${offMin < 0 ? "-" : "+"}${String(Math.floor(Math.abs(offMin) / 60)).padStart(2, "0")}:${String(Math.abs(offMin) % 60).padStart(2, "0")}`;
+    const d = new Date(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5].slice(0, 3)}${off}`);
+    if (!isNaN(d.getTime())) db2Ts = d;
+  }
   return {
-    timestamp: m ? new Date(m[1].replace(/-(\d{2})\.(\d{2})\.(\d{2})\./, " $1:$2:$3.")) : new Date(),
+    timestamp: db2Ts ?? new Date(),
     source: "db2",
     level: isError ? "error" : /Warning/i.test(line) ? "warn" : "info",
     category: "database",
-    message: (m ? m[2] : line).substring(0, 400),
+    message: (m ? m[7] : line).substring(0, 400),
     rawLine: line,
     parserUsed: "db2",
   };
@@ -25116,7 +25178,11 @@ function parseServiceNowSyslog(line: string): NormalizedLog | null {
   const category = /\bcategory=([\w_\-]+)/i.exec(line)?.[1] ?? "";
   const user = /\buser=([\w_.\-@]+)/i.exec(line)?.[1] ?? "";
   const assignmentGroup = /\bassignment_group=([\w_\-]+)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { "1": "critical", "2": "error", "3": "warn", "4": "info", "5": "info" };
+  // "critical" is NOT a legal level — the schema is error|warn|info|debug, and
+  // anything else sails straight through to storage, where every severity
+  // filter and threshold comparison silently fails to match it. ServiceNow
+  // priority 1 is the most severe, which is `error`.
+  const sevMap: Record<string, string> = { "1": "error", "2": "error", "3": "warn", "4": "info", "5": "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "servicenow",
@@ -25332,7 +25398,11 @@ function parseCiscoIOSSyslog(line: string): NormalizedLog | null {
   const user = /\[user:\s*([\w.\-@]+)\]/i.exec(description)?.[1] ?? "";
   const srcIp = /\[Source:\s*([\d.]+)\]/i.exec(description)?.[1] ?? "";
   const iface = /Interface\s+([\w./]+)/i.exec(description)?.[1] ?? "";
-  const numMap: Record<string, string> = { "0": "critical", "1": "critical", "2": "critical", "3": "error", "4": "warn", "5": "info", "6": "info", "7": "info" };
+  // `critical` is NOT a legal level. The schema is error|warn|info|debug, and
+  // anything outside it sails through to storage where every severity filter
+  // and threshold comparison silently fails to match — the record is stored
+  // but is invisible to the alerting that should have seen it first.
+  const numMap: Record<string, string> = { "0": "error", "1": "error", "2": "error", "3": "error", "4": "warn", "5": "info", "6": "info", "7": "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "cisco-ios",
@@ -34296,14 +34366,20 @@ function parseIcingaJson(obj: any): NormalizedLog | null {
                || typeof obj.check_result.state === "number"))) {
     return null;
   }
-  if (!obj?.host?.name || obj.check_result === undefined) return null;
+  // Icinga 2's event stream sends `host` and `service` as PLAIN STRINGS
+  // ({"host":"example.localdomain","service":"ping4",...}), never as
+  // {name: ...} objects — so requiring `host.name` made this parser unreachable
+  // for the shape Icinga actually emits.
+  const icHost = typeof obj?.host === "string" ? obj.host : obj?.host?.name;
+  const icService = typeof obj?.service === "string" ? obj.service : obj?.service?.name;
+  if (!icHost || obj.check_result === undefined) return null;
   const exitStatus = obj.check_result?.exit_status ?? obj.check_result?.state;
   const level = exitStatus === 2 || String(obj.check_result?.output ?? "").includes("CRITICAL") ? "error" : exitStatus === 1 ? "warn" : "info";
   return {
     timestamp: obj.timestamp ?? new Date().toISOString(),
     source: "icinga2", level, category: "monitoring",
-    message: `Icinga2: host=${obj.host.name}${obj.service?.name ? ` service=${obj.service.name}` : ""} exit=${exitStatus ?? "?"}${obj.check_result?.output ? ` output=${obj.check_result.output}` : ""}`,
-    hostname: obj.host.name, rawLine: JSON.stringify(obj), parserUsed: "parseIcingaJson",
+    message: `Icinga2: host=${icHost}${icService ? ` service=${icService}` : ""} exit=${exitStatus ?? "?"}${obj.check_result?.output ? ` output=${obj.check_result.output}` : ""}`,
+    hostname: icHost, rawLine: JSON.stringify(obj), parserUsed: "parseIcingaJson",
   };
 }
 
@@ -38037,7 +38113,12 @@ function parseEgnyteJson(obj: any): NormalizedLog | null {
 //   { "user": "jdoe", "group": "CORP", "client_ip": "203.0.113.5",
 //     "action": "VPN_session_started", "duration": 3600, "bytes_in": 524288, "bytes_out": 1048576 }
 function parseCiscoAnyConnectJson(obj: any): NormalizedLog | null {
-  if (!obj?.action?.includes("VPN") && !obj?.anyconnect_action) return null;
+  // `action` is not always a string: DigitalOcean audit events (and any other
+  // vendor that nests a verb object there) carry action:{type,…}, and calling
+  // .includes on it THREW — which didn't just decline this parser, it killed
+  // the entire JSON lane's try/catch, sending every object-actioned record
+  // from every vendor to `raw`. Type-guard before the string method.
+  if (!(typeof obj?.action === "string" && obj.action.includes("VPN")) && !obj?.anyconnect_action) return null;
   if (!obj?.client_ip && !obj?.ClientAddress) return null;
   const ip = obj.client_ip || obj.ClientAddress;
   const isStart = /start|login|connect/i.test(obj.action || "");
@@ -39005,8 +39086,18 @@ function parseServiceNowJson(obj: any): NormalizedLog | null {
   const user = obj.user ?? obj.opened_by ?? obj.caller_id ?? "";
   const assignmentGroup = obj.assignment_group ?? obj.assigned_to ?? "";
   if (!event || (!incidentId && !assignmentGroup)) return null;
-  if (!/\b(?:IncidentCreated|IncidentResolved|ChangeRequest|Problem|ServiceNow|SNOW|INC|CHG)\b/i.test(String(event) + String(incidentId) + String(obj.source ?? ""))) return null;
-  const sevMap: Record<string, string> = { "1": "critical", "2": "error", "3": "warn", "4": "info", "5": "info" };
+  // The three values were CONCATENATED with no separator, so the junction
+  // destroyed the word boundaries the pattern depends on: an event of
+  // "IncidentCreated" followed by an id of "INC0012345" produced
+  // "IncidentCreatedINC0012345…", where neither \bINC\b nor
+  // \bIncidentCreated\b can match. Join on a delimiter.
+  if (!/\b(?:IncidentCreated|IncidentResolved|ChangeRequest|Problem|ServiceNow|SNOW|INC|CHG)\b/i
+        .test([event, incidentId, obj.source ?? ""].map(String).join(" "))) return null;
+  // `critical` is NOT a legal level. The schema is error|warn|info|debug, and
+  // anything outside it sails through to storage where every severity filter
+  // and threshold comparison silently fails to match — the record is stored
+  // but is invisible to the alerting that should have seen it first.
+  const sevMap: Record<string, string> = { "1": "error", "2": "error", "3": "warn", "4": "info", "5": "info" };
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "servicenow",
@@ -39086,7 +39177,10 @@ function parseCiscoIOSJson(obj: any): NormalizedLog | null {
   const srcIp = obj.source_ip ?? obj.src_ip ?? obj.sourceIp ?? "";
   if (!facility || !mnemonic) return null;
   if (!/\b(?:ios|SEC_LOGIN|LINEPROTO|BGP|OSPF|EIGRP|AAA|LINK|SYS)\b/i.test(String(facility))) return null;
-  const numMap: Record<number, string> = { 0: "critical", 1: "critical", 2: "critical", 3: "error", 4: "warn", 5: "info", 6: "info", 7: "info" };
+  // `critical` is not a legal level — see the syslog sibling. Cisco IOS
+  // severities 0-2 (emergency/alert/critical) are the most severe records the
+  // device emits, and they were the ones no severity filter could match.
+  const numMap: Record<number, string> = { 0: "error", 1: "error", 2: "error", 3: "error", 4: "warn", 5: "info", 6: "info", 7: "info" };
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "cisco-ios",
@@ -48370,7 +48464,7 @@ function parseGCPCloudBuildJson(obj: any): NormalizedLog | null {
   if (!/cloudbuild|cloud\.build/i.test(methodName ?? "")) return null;
   const principal = proto?.authenticationInfo?.principalEmail;
   const buildId = obj?.resource?.labels?.build_id ?? proto?.resourceName?.split("/").pop();
-  const status = obj?.textPayload?.match(/status=(\w+)/)?.[1] ?? proto?.response?.status;
+  const status = (typeof obj?.textPayload === "string" ? obj.textPayload.match(/status=(\w+)/)?.[1] : undefined) ?? proto?.response?.status;
   const srcIp = proto?.requestMetadata?.callerIp;
   if (!methodName || !principal) return null;
   return {
@@ -49076,7 +49170,14 @@ function parseWindowsLogonJson(obj: any): NormalizedLog | null {
     source: computer ?? "windows-security",
     level: eidStr === "4625" || eidStr === "4649" ? "warn" : evt.level,
     category: evt.category,
-    message: `[EID ${eidStr}] ${evt.desc}: user=${fullUser} logonType=${ltStr} from=${srcIp ?? "?"} auth=${authPkg ?? "?"}${failureReason ? " reason=" + failureReason : ""}`,
+    // Status / SubStatus are the codes that say WHY a 4625 failed, and they are
+    // the difference between three completely different investigations:
+    // 0xC000006A bad password (spray), 0xC0000064 no such user (enumeration),
+    // 0xC0000072 account disabled, 0xC0000234 locked out. `failureReason` prefers
+    // the human string and falls back to SubStatus, so on a record carrying both
+    // the codes never appeared anywhere — and a rule keyed on the sub-status,
+    // which is how password-spray detection is normally written, could not fire.
+    message: `[EID ${eidStr}] ${evt.desc}: user=${fullUser} logonType=${ltStr} from=${srcIp ?? "?"} auth=${authPkg ?? "?"}${failureReason ? " reason=" + failureReason : ""}${_winStatus(ed, obj) ?? ""}`,
     user: safeUser(fullUser),
     sourceIp: safeIp(srcIp),
     hostname: computer,
@@ -49419,7 +49520,11 @@ function parseTrellixATDJson(obj: any): NormalizedLog | null {
     source: "trellix-atd",
     level: severity >= 4 ? "error" : severity >= 2 ? "warn" : "info",
     category: "endpoint",
-    message: `Trellix ATD: "${name ?? "sample"}" verdict=${desc ?? severity} md5=${md5 ?? "?"} sha256=${sha256 ? sha256.slice(0, 16) + "..." : "?"}`,
+    // MalwareName is the family attribution — what the sandbox actually decided
+    // this is — and it was dropped entirely. The sha256 is deliberately shown as
+    // a 16-char prefix for readability, which is display, not data: the full
+    // digest goes to iocs, which is what extractLogHashes reads.
+    message: `Trellix ATD: "${name ?? "sample"}" verdict=${desc ?? severity}${_atdMalwareName(obj) ? ` malware=${_atdMalwareName(obj)}` : ""} md5=${md5 ?? "?"} sha256=${sha256 ? sha256.slice(0, 16) + "..." : "?"}`,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseTrellixATDJson",
   };
@@ -49550,7 +49655,7 @@ function parseCortexXDREnrichedJson(obj: any): NormalizedLog | null {
   const name = obj?.name ?? obj?.alert_name;
   const severity = obj?.severity;
   const category = obj?.category;
-  const actor = obj?.actor_process_image_name ?? obj?.actor_process_image_path?.split("/")?.pop()?.split("\\")?.pop();
+  const actor = obj?.actor_process_image_name ?? (typeof obj?.actor_process_image_path === "string" ? obj.actor_process_image_path.split("/").pop()?.split("\\").pop() : undefined);
   const user = obj?.actor_primary_username ?? obj?.actor_effective_username;
   // sourceIp is IP-typed — do NOT fall back to actor_process_image_md5 (a process HASH).
   // Cortex XDR file/process detections carry the image MD5 but no local_ip, and this
@@ -50747,8 +50852,16 @@ function parseHarborRegistry(obj: any): NormalizedLog | null {
 // kube-bench CIS Kubernetes benchmark JSON
 //   { "Tests": [{ "section": "1", "desc": "Control Plane", "results": [{ "test_number": "1.1.1", "status": "FAIL", "scored": true }] }] }
 function parseKubeBench(obj: any): NormalizedLog | null {
-  if (!obj?.Tests || !Array.isArray(obj.Tests)) return null;
-  if (!obj?.Totals && !obj?.totals) return null;
+  // Real `kube-bench --json` output nests the sections under `Controls[]`
+  // (each with its own `tests[]`), and only the older/embedded shape puts
+  // `Tests` at the top level. Requiring the top-level form made this parser
+  // unreachable for the tool's actual output, which carries `Totals` happily
+  // but never a top-level `Tests`.
+  const kbTests = Array.isArray(obj?.Tests) ? obj.Tests
+    : Array.isArray(obj?.Controls) ? obj.Controls.flatMap((c: any) => c?.tests ?? c?.Tests ?? [])
+    : null;
+  if (!kbTests || !Array.isArray(kbTests)) return null;
+  if (!obj?.Totals && !obj?.totals && !Array.isArray(obj?.Controls)) return null;
   const totals = obj.Totals ?? obj.totals ?? {};
   const failCount = Number(totals.total_fail ?? 0);
   const passCount = Number(totals.total_pass ?? 0);
@@ -54087,7 +54200,12 @@ function parseVirusTotal(obj: any): NormalizedLog | null {
 //     "indicator": "...", "type": "IPv4|domain|URL|FileHash-SHA256", "reputation": N }
 function parseAlienVaultOTX(obj: any): NormalizedLog | null {
   if (!obj?.indicator || !obj?.type) return null;
-  if (!obj?.pulse_info?.count === undefined && !obj?.reputation) return null;
+  // Operator precedence made this guard dead code: `!obj?.pulse_info?.count
+  // === undefined` compares a BOOLEAN to undefined (always false), so any
+  // indicator+type record passed — a Cisco Talos indicator (confidence 90,
+  // Malware) rendered as "[OTX] pulses=0 reputation=0", level info, action
+  // ALLOW. Demand actual OTX evidence: a pulse count or a reputation score.
+  if (obj?.pulse_info?.count === undefined && obj?.reputation === undefined) return null;
   if (!/IPv4|IPv6|domain|hostname|URL|FileHash/i.test(obj.type)) return null;
   const pulseCount = obj.pulse_info?.count || 0;
   const reputation = Number(obj.reputation || 0);
@@ -56409,7 +56527,12 @@ function parseCortexXDR(obj: any): NormalizedLog | null {
     sourceIp: safeIp(obj.action_remote_ip),
     hostname: obj.endpoint_name || obj.host_name,
     user: safeUser(obj.actor_effective_username || obj.user_name),
-    action: /alert|block|prevent/i.test(obj.alert_category || obj.action || "") ? "blocked" : undefined,
+    // `alert_category || action` SHORT-CIRCUITS: alert_category is "Malware" on a
+    // blocked malware alert, which is truthy, so obj.action ("BLOCKED") was never
+    // consulted and the event was not marked blocked. Test BOTH — the verdict is
+    // the field a "was it stopped?" rule keys on, and reading it as undefined
+    // turns a prevented attack into one that looks like it succeeded.
+    action: /alert|block|prevent|denied/i.test(`${obj.action ?? ""} ${obj.alert_category ?? ""}`) ? "blocked" : undefined,
     iocs: extractHashIocs(JSON.stringify(obj)),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "cortex-xdr",
@@ -56882,7 +57005,7 @@ function parseAzureFirewall(obj: any): NormalizedLog | null {
 //    { "name": "organizations/.../findings/...", "category": "MALWARE", "severity": "HIGH" }
 // ══════════════════════════════════════════════════════════════════════════════
 function parseGCPSCC(obj: any): NormalizedLog | null {
-  if (!obj?.category || !obj?.state || !obj?.name?.includes("findings")) return null;
+  if (!obj?.category || !obj?.state || !(typeof obj?.name === "string" && obj.name.includes("findings"))) return null;
   const sev = obj.severity || "LOW";
   return {
     timestamp: obj.createTime ? new Date(obj.createTime) : new Date(),
@@ -57552,7 +57675,11 @@ function parseTwistlock(obj: any): NormalizedLog | null {
     source: "twistlock",
     level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
     category: "container_security",
-    message: `[${sev}] ${obj.category}: ${obj.type || ""} ${obj.msg || ""} techniques=${obj.attackTechniques.join(",")}`,
+    // obj.msg is PROSE ("nc spawned a shell with a socket attached to…"); the
+    // literal command line lives in audits[].command. For a reverseShell
+    // incident that command is the single most actionable field in the record,
+    // and a rule matching on process arguments had nothing to match.
+    message: `[${sev}] ${obj.category}: ${obj.type || ""} ${obj.msg || ""}${_twistlockCommand(obj) ? ` command=${_twistlockCommand(obj)}` : ""} techniques=${obj.attackTechniques.join(",")}`,
     hostname: obj.hostname,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "twistlock",
@@ -58043,7 +58170,7 @@ function parseBoxEvents(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 function parseK8sAudit(obj: any): NormalizedLog | null {
   if (obj?.kind !== "Event") return null;
-  if (!obj?.apiVersion?.includes("audit.k8s.io")) return null;
+  if (!(typeof obj?.apiVersion === "string" && obj.apiVersion.includes("audit.k8s.io"))) return null;
   if (!obj?.verb || !obj?.user?.username) return null;
   const isFailure = obj.responseStatus?.code >= 400;
   const resource = obj.objectRef?.resource || "";
@@ -58539,16 +58666,21 @@ function parseNutanixJson(obj: any): NormalizedLog | null {
 //    { "id": "...", "type": "RULE_DETECTION|IOC_MATCHES|...", "detection": { "ruleName": "...", "severity": "..." } }
 // ══════════════════════════════════════════════════════════════════════════════
 function parseChronicle(obj: any): NormalizedLog | null {
-  if (!obj?.detection?.ruleName || !obj?.type) return null;
+  // In the Chronicle / Google SecOps Detection resource, `detection` is a
+  // REPEATED field — a JSON ARRAY — so `obj.detection.ruleName` is undefined for
+  // every real record and this parser was unreachable for actual vendor data.
+  // Google's own api-samples-python list_detections sample shows the array form.
+  const det = Array.isArray(obj?.detection) ? obj.detection[0] : obj?.detection;
+  if (!det?.ruleName || !obj?.type) return null;
   if (!["RULE_DETECTION", "IOC_MATCHES", "GCTI_FINDING"].includes(obj.type)) return null;
-  const sev = String(obj.detection.severity || "medium").toLowerCase();
+  const sev = String(det.severity || "medium").toLowerCase();
   const srcIp = obj.collectionElements?.find((e: any) => e.label === "src")?.references?.[0]?.event?.principal?.ip;
   return {
     timestamp: obj.detectionTimestamp ? new Date(obj.detectionTimestamp) : new Date(),
     source: "google-chronicle",
     level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
     category: "threat_detection",
-    message: `[${sev}] ${obj.detection.ruleName}: ${(obj.detection.alertState || "").toLowerCase()} type=${obj.type}`,
+    message: `[${sev}] ${det.ruleName}: ${(det.alertState || "").toLowerCase()} type=${obj.type}`,
     sourceIp: safeIp(srcIp),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "google-chronicle",
@@ -58613,6 +58745,13 @@ function parseElasticECS(obj: any): NormalizedLog | null {
   if (!obj["@timestamp"]) return null;
   const ev = obj.event;
   if (!ev || typeof ev !== "object") return null;
+  // A winlogbeat / Elastic Agent WINDOWS event (event.code + winlog.*) has a
+  // dedicated parser that maps the event id (4625 → failed logon, warn) and
+  // reads TargetUserName/IpAddress from winlog.event_data — namespaces this
+  // generic ECS view never looks in. Claiming it here rendered a failed
+  // domain logon as info with no user and no source IP. Defer.
+  if (ev.code != null && obj.winlog?.channel
+      && (obj.winlog?.event_data || obj.winlog?.provider_name)) return null;
   // event.category or event.action is the ECS-mandatory routing field.
   if (!ev.category && !ev.action && !ev.kind && !ev.dataset) return null;
   const src = obj.source && typeof obj.source === "object" ? obj.source : null;
@@ -71050,11 +71189,15 @@ function parseCiscoIdsB239Json(line: string): NormalizedLog | null {
       source: "Cisco IDS",
       level: mapSeverity(obj.severity || obj.level || "info"),
       category: "security",
-      message: _msgOrSummary(obj),
+      // _msgOrSummary flattens the record but drops inline_result — the IPS
+      // verdict (Blocked / Would Block / Allowed). Without it an intrusion event
+      // that was PREVENTED is indistinguishable from one that got through.
+      message: `${_msgOrSummary(obj)}${obj.inline_result ? ` inline_result=${obj.inline_result}` : ""}`,
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
+      action: obj.inline_result ? String(obj.inline_result).toLowerCase().replace(/\s+/g, "_") : undefined,
       iocs: _hashIocs(obj),
       rawLine: line,
       parserUsed: "parseCiscoIdsB239Json",

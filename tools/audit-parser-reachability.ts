@@ -48,12 +48,12 @@ const CORPUS_DIR = join(ROOT, "tests", "fixtures", "parser-corpus");
 const SHOW_ALL = process.argv.includes("--all");
 const KIND_FILTER = (process.argv.find((a) => a.startsWith("--kind=")) ?? "").split("=")[1];
 
-type Kind = "invented-prefix" | "corpus-only" | "alert-flag";
+type Kind = "invented-prefix" | "corpus-only" | "alert-flag" | "mutually-exclusive";
 
 interface Finding {
   kind: Kind;
   parser: string;
-  token: string;
+  token?: string;
   line: number;
   detail: string;
 }
@@ -170,6 +170,8 @@ function main(): void {
     }
   }
 
+  findings.push(...auditMutuallyExclusiveGates(lines));
+
   const byKind = new Map<Kind, Finding[]>();
   for (const f of findings) {
     if (KIND_FILTER && f.kind !== KIND_FILTER) continue;
@@ -188,6 +190,8 @@ function main(): void {
   const hard = (byKind.get("invented-prefix") ?? []).length;
   console.log(`  PROVABLY GATED OUT     : ${hard}   (invented prefix is REQUIRED)`);
   console.log(`  review candidates      : ${total - hard}   (synthetic token among alternatives)`);
+  const mutex = (byKind.get("mutually-exclusive") ?? []).length;
+  console.log(`  MUTUALLY EXCLUSIVE     : ${mutex}   (marker gate + hard anchor on the RAW line)`);
   console.log(`  parsers affected       : ${parsersAffected}`);
   console.log("───────────────────────────────────────────────────────────────");
 
@@ -210,6 +214,59 @@ function main(): void {
   console.log("  that the question gets asked at all: a synthetic fixture built");
   console.log("  FROM a gate can never disprove the gate, so no amount of green");
   console.log("  corpus tests will surface these.");
+}
+
+// ── Check 2: gates that cannot all be satisfied at once ─────────────────────
+//
+// Check 1 looks for INVENTED PREFIXES — a gate demanding `nxos_version=` when
+// no device emits such a field. It cannot see a different shape, which is how
+// parseNginxIngress came to be dead code that looked alive:
+//
+//   · a gate requires a vendor MARKER, which on a forwarded line lives in the
+//     syslog program tag
+//   · and an anchored `line.match(/^…/)` is then a HARD gate — `if (!m) return
+//     null` — so that same prefix pushes the payload off the start and the
+//     anchor fails
+//
+// Neither transport form can satisfy both: a bare line has no marker, a
+// forwarded one has no payload at position 0. Every ingress access log fell
+// through to generic BSD syslog for exactly this reason.
+//
+// A soft anchor is fine and common — most parsers fall back to another
+// timestamp source — so only a HARD one counts. Of 3,867 parser functions this
+// found 9 candidates and exactly 1 hard gate, which is the honest scale: the
+// shape is rare, and it is worth asking about precisely because a corpus
+// fixture built FROM a gate can never expose it.
+function auditMutuallyExclusiveGates(lines: string[]): Finding[] {
+  const out: Finding[] = [];
+  const fns: { name: string; start: number; end: number }[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^function (parse\w+)\s*\(/);
+    if (!m) continue;
+    if (fns.length) fns[fns.length - 1].end = i - 1;
+    fns.push({ name: m[1], start: i, end: lines.length - 1 });
+  }
+  for (const fn of fns) {
+    const body = lines.slice(fn.start, Math.min(fn.end, fn.start + 60));
+    const gate = body.find((l) => /if \(!\/.*\/i?\.test\(line\)\) return null;/.test(l));
+    const ai = body.findIndex((l) => /line\.match\(\/\^/.test(l));
+    if (!gate || ai < 0) continue;
+    const varName = (body[ai].match(/const (\w+)\s*=/) ?? [])[1];
+    if (!varName) continue;
+    // Only a HARD anchor is a reachability hazard.
+    const after = body.slice(ai + 1, ai + 6).join(" ");
+    if (!new RegExp(`if \\s*\\(\\s*!${varName}\\s*\\)\\s*return null`).test(after)) continue;
+    out.push({
+      parser: fn.name,
+      line: fn.start + 1,
+      kind: "mutually-exclusive",
+      detail:
+        `gates on a vendor marker AND hard-fails an anchored match against the RAW line ` +
+        `— a syslog-forwarded line satisfies the marker (it is in the program tag) but ` +
+        `breaks the anchor. Match against _extSyslogBody(line) if this format is ever forwarded.`,
+    });
+  }
+  return out;
 }
 
 main();

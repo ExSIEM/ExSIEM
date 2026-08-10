@@ -455,4 +455,43 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: '{"time":"2026-08-03T12:00:00Z","category":"DeviceComplianceOrg","operationName":"Device check-in","properties":{"deviceName":"LAPTOP-42","userPrincipalName":"alice@corp.com","complianceState":"compliant","osVersion":"10.0.22631.3880"}}' },
   { id: "zoom-meeting-join", bucket: "clean", why: "Joining the weekly standup.",
     line: '{"event":"meeting.participant_joined","payload":{"object":{"id":"891234","topic":"Weekly standup","participant":{"user_name":"Alice","email":"alice@corp.com","join_time":"2026-08-03T12:00:00Z"}}}}' },
+
+  // ── Second routine sweep: sources the first one did not touch ─────────────
+  // macOS, network gear, databases, mail delivery, VPN teardown, EDR heartbeat,
+  // Kubernetes, the container registry, NTP, LDAP, storage and the ticket queue.
+  // Zero single-event alerts again — but the sweep found a threshold rule reading
+  // a VPN DISCONNECT as a connect, which is why the traffic is kept and not just
+  // the verdict.
+  { id: "macos-softwareupdate", bucket: "clean", why: "macOS installing a security update.",
+    line: '<13>Aug  3 12:00:00 mac01 softwareupdate[412]: Installed macOS Sonoma 14.6.1 security update; restart required' },
+  { id: "macos-login-window", bucket: "clean", why: "Someone logging in at a Mac console.",
+    line: '<13>Aug  3 12:00:00 mac01 loginwindow[91]: USER_PROCESS: user alice logged in at console session 257' },
+  { id: "switch-port-up", bucket: "clean", why: "A network port coming up when a laptop is plugged in.",
+    line: '<134>Aug  3 12:00:00 sw-core-01 %LINK-3-UPDOWN: Interface GigabitEthernet1/0/14, changed state to up' },
+  { id: "switch-config-saved", bucket: "clean", why: "The network admin saving a switch config from the console.",
+    line: '<134>Aug  3 12:00:00 sw-core-01 %SYS-5-CONFIG_I: Configured from console by netadmin on vty0 (10.0.0.9)' },
+  { id: "postgres-checkpoint", bucket: "clean", why: "PostgreSQL completing a checkpoint \u2014 continuous background activity.",
+    line: '<14>Aug  3 12:00:00 db01 postgres[1234]: LOG:  checkpoint complete: wrote 8412 buffers (2.1%); 0 WAL file(s) added; sync=0.412 s, total=1.204 s' },
+  { id: "mysql-slow-query", bucket: "clean", why: "A slow-query log entry for an ordinary reporting query.",
+    line: '<14>Aug  3 12:00:00 db01 mysqld: # Query_time: 2.412  Lock_time: 0.000 Rows_sent: 412  Rows_examined: 84120  SELECT id,total FROM orders WHERE created_at > ?' },
+  { id: "exchange-mail-delivered", bucket: "clean", why: "An invoice email delivered from a known supplier.",
+    line: '{"CreationTime":"2026-08-03T12:00:00","Operation":"MessageTrace","Workload":"Exchange","SenderAddress":"supplier@partner.com","RecipientAddress":"ap@corp.com","Subject":"Invoice 2026-08","Status":"Delivered","Size":84213}' },
+  { id: "proofpoint-clean", bucket: "clean", why: "The mail gateway scoring a message clean and delivering it.",
+    line: '<14>Aug  3 12:00:00 mx01 proofpoint: msgid=<abc@partner.com> from=supplier@partner.com to=ap@corp.com verdict=clean spam_score=0.1 action=delivered' },
+  { id: "anyconnect-session-end", bucket: "clean", why: "A VPN session ENDING. The rule about simultaneous sessions read 'dis(connected)' as a connect.",
+    line: '<134>Aug  3 12:00:00 asa01 %ASA-4-113019: Group = SSL-VPN-Users, Username = alice, IP = 10.0.0.5, Session disconnected. Session Type: SSL, Duration: 8h:12m:04s, Bytes xmt: 84213000, Bytes rcv: 41200000, Reason: User Requested' },
+  { id: "crowdstrike-healthy", bucket: "clean", why: "An EDR sensor heartbeat reporting healthy.",
+    line: '{"event_simpleName":"SensorHeartbeat","ComputerName":"WIN01","AgentVersion":"7.14.18605.0","SensorState":"healthy","aid":"abc123"}' },
+  { id: "k8s-pod-scheduled-by-controller", bucket: "clean", why: "The deployment controller scheduling a pod \u2014 the most common Kubernetes audit event.",
+    line: '{"kind":"Event","apiVersion":"audit.k8s.io/v1","verb":"create","user":{"username":"system:serviceaccount:kube-system:deployment-controller"},"objectRef":{"resource":"pods","namespace":"prod","name":"api-7d9f-xk2"},"responseStatus":{"code":201}}' },
+  { id: "registry-image-pull", bucket: "clean", why: "A node pulling an image from the company's own registry.",
+    line: '<14>Aug  3 12:00:00 node01 containerd: pulled image corp.azurecr.io/api:1.42.0 digest sha256:9b74c98 size 84213000 in 4.2s' },
+  { id: "ntp-chrony-sync", bucket: "clean", why: "Clock synchronisation against the internal time source.",
+    line: '<14>Aug  3 12:00:00 lnx01 chronyd[812]: Selected source 10.0.0.53 (time.corp.local) offset -0.000412 seconds' },
+  { id: "ldap-bind-success", bucket: "clean", why: "A service account binding to LDAP successfully.",
+    line: '<14>Aug  3 12:00:00 dc01 slapd[912]: conn=4412 op=0 BIND dn="cn=svc-app,ou=Services,dc=corp,dc=local" method=128 mech=SIMPLE ssf=128 result=0' },
+  { id: "san-storage-ok", bucket: "clean", why: "Storage reporting healthy capacity and a completed snapshot schedule.",
+    line: '<14>Aug  3 12:00:00 san01 netapp: volume vol_prod_data at 62% capacity, snapshot schedule hourly completed, 0 failed disks' },
+  { id: "jira-ticket-created", bucket: "clean", why: "An IT ticket raised for a new starter's laptop.",
+    line: '{"webhookEvent":"jira:issue_created","issue":{"key":"IT-4412","fields":{"summary":"New laptop for starter","reporter":{"emailAddress":"hr@corp.com"},"priority":{"name":"Medium"}}}}' },
 ];

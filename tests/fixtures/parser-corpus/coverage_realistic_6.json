@@ -1,0 +1,130 @@
+[
+  {
+    "label": "k8s-pod",
+    "line": "2026-08-08T14:22:31.847512Z stderr F panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation] goroutine 1 [running]: main.processOrder(0x0)",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "db2diag",
+    "line": "2026-08-08-14.22.31.847291+120 I2416E522           LEVEL: Error PID: 1847 TID: 140218 PROC: db2sysc 0 INSTANCE: db2inst1 NODE: 000 DB: PAYMENTS APPHDL: 0-127 MESSAGE: ADM5530E The COMMIT processing of table PAYMENTS.ORDERS failed. SQLCODE -964",
+    "wantFields": {
+      "parserUsed": "db2",
+      "category": "*"
+    }
+  },
+  {
+    "label": "hadoop-hdfs",
+    "line": "2026-08-08 14:22:31,847 WARN org.apache.hadoop.hdfs.server.blockmanagement.BlockPlacementPolicy: Not able to place enough replicas, still in need of 2 to reach 3 (unavailableStorages=[DISK], storagePolicy=BlockStoragePolicy{HOT:7, storageTypes=[DISK]})",
+    "wantFields": {
+      "parserUsed": "hadoop",
+      "category": "*"
+    }
+  },
+  {
+    "label": "logstash-pipeline",
+    "line": "logstash-pipeline: pipeline.id=main plugin.id=elasticsearch-output plugin.type=output level=error message=\"Attempted to send a bulk request but Elasticsearch appeared unreachable\" retrying_in=2",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "kyverno-admission",
+    "line": "{\"policy\":\"restrict-privileged-containers\",\"rule\":\"deny-privileged\",\"action\":\"Blocked\",\"message\":\"Privileged containers are not allowed\",\"resource\":{\"kind\":\"Pod\",\"name\":\"payments-api-6f9d8c7b44-hx2lq\",\"namespace\":\"payments\"},\"timestamp\":\"2026-08-08T14:22:31Z\",\"kind\":\"AdmissionReview\"}",
+    "wantFields": {
+      "parserUsed": "kyverno-json",
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "dynatrace-problem",
+    "line": "dynatrace: problem_id=P-2608081412 severity=availability title=Response time degradation on payments-api, status=OPEN entity=payments-api-prod impact=SERVICE",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "ibm-guardium",
+    "line": "guardium: PolicyViolation: policy_name=Block-DDL-Prod category_name=Unauthorized-DDL db_user=svc_reporting server_hostname=db-ora-03 client_ip=10.44.2.117 severity=HIGH sql_verb=DROP object=PAYMENTS.ORDERS",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "google-cloud-ids",
+    "line": "{\"finding\":{\"category\":\"COMMAND_AND_CONTROL\",\"severity\":\"CRITICAL\",\"threatId\":\"280647421\",\"name\":\"projects/acme-prod/zones/us-central1-a/endpoints/pay-ids/findings/9f3c1b2d\",\"networkInfo\":{\"clientIp\":\"10.44.2.117\",\"serverIp\":\"203.0.113.45\",\"protocol\":\"TCP\",\"destinationPort\":443},\"createTime\":\"2026-08-08T14:22:31.847Z\"},\"resource\":{\"labels\":{\"project_id\":\"acme-prod-payments\"}}}",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "google-cloud-ids-json",
+      "category": "*"
+    }
+  },
+  {
+    "label": "kube-bench",
+    "line": "{\"Totals\":{\"total_pass\":68,\"total_fail\":7,\"total_warn\":11,\"total_info\":0},\"Tests\":[{\"section\":\"1\",\"type\":\"master\",\"desc\":\"Control Plane Security Configuration\",\"results\":[{\"test_number\":\"1.2.16\",\"test_desc\":\"Ensure that the --audit-log-path argument is set\",\"status\":\"FAIL\",\"scored\":true}]}],\"timestamp\":\"2026-08-08T14:22:31Z\"}",
+    "wantFields": {
+      "parserUsed": "kube-bench-json",
+      "category": "*"
+    }
+  },
+  {
+    "label": "exchange-eop",
+    "line": "{\"MessageId\":\"<20260808142231.88213@mail.vendor-invoices.example>\",\"NetworkMessageId\":\"5f1c8a92-3b44-4c0e-9a2d-5f81c6b0d213\",\"SenderAddress\":\"billing@vendor-invoices.example\",\"RecipientAddress\":[\"ap-clerk@acme.example\"],\"ThreatName\":\"Phish\",\"ThreatType\":\"Phish\",\"DeliveryAction\":\"Quarantine\",\"LatestDeliveryLocation\":\"Quarantine\",\"Subject\":\"Overdue invoice INV-88213 \u2014 immediate payment required\",\"DeliveryTime\":\"2026-08-08T14:22:31Z\"}",
+    "wantFields": {
+      "parserUsed": "exchange-eop",
+      "category": "*",
+      "user": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "elastic-agent-winlog",
+    "line": "{\"@timestamp\":\"2026-08-08T14:22:31.847Z\",\"event\":{\"code\":\"4625\",\"action\":\"logon-failed\",\"provider\":\"Microsoft-Windows-Security-Auditing\"},\"winlog\":{\"channel\":\"Security\",\"computer_name\":\"fin-dc-01.corp.example\",\"event_data\":{\"TargetUserName\":\"amcguire\",\"TargetDomainName\":\"CORP\",\"IpAddress\":\"10.44.2.117\",\"LogonType\":\"3\",\"Status\":\"0xc000006d\",\"FailureReason\":\"%%2313\"}},\"host\":{\"name\":\"fin-dc-01.corp.example\"}}",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "azure-key-vault",
+    "line": "{\"time\":\"2026-08-08T14:22:31.847Z\",\"resourceId\":\"/SUBSCRIPTIONS/D5B2A84D/RESOURCEGROUPS/PAY-PROD/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/PAY-VAULT\",\"operationName\":\"SecretGet\",\"operationVersion\":\"7.4\",\"resultType\":\"Unauthorized\",\"resultSignature\":\"Unauthorized\",\"callerIpAddress\":\"198.51.100.24\",\"identity\":{\"claim\":{\"oid\":\"d5b2a84d-4e2a-4f2d-8a90-1c3b11ee9df2\",\"unique_name\":\"deploy-svc@acme.example\"}},\"properties\":{\"clientInfo\":\"azsdk-js-keyvault-secrets/4.8.0\",\"id\":\"https://pay-vault.vault.azure.net/secrets/db-password\",\"httpStatusCode\":401}}",
+    "wantSourceIp": "198.51.100.24",
+    "wantFields": {
+      "parserUsed": "azure-key-vault-json",
+      "category": "*",
+      "user": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "digitalocean-audit",
+    "line": "{\"type\":\"action\",\"actor\":{\"name\":\"jmalik\",\"email\":\"jmalik@acme.example\"},\"action\":{\"id\":2384712847,\"type\":\"destroy\",\"status\":\"completed\",\"started_at\":\"2026-08-08T14:22:31Z\",\"completed_at\":\"2026-08-08T14:22:44Z\",\"resource_type\":\"droplet\",\"resource_id\":401293847,\"region\":{\"name\":\"New York 3\",\"slug\":\"nyc3\"}}}",
+    "wantFields": {
+      "parserUsed": "digitalocean",
+      "category": "*",
+      "user": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "google-drive",
+    "line": "{\"kind\":\"admin#reports#activity\",\"id\":{\"time\":\"2026-08-08T14:22:31.847Z\",\"uniqueQualifier\":\"-8847291056\",\"applicationName\":\"drive\",\"customerId\":\"C03az79cb\"},\"actor\":{\"callerType\":\"USER\",\"email\":\"amcguire@acme.example\",\"profileId\":\"114511147312345678901\"},\"ipAddress\":\"198.51.100.24\",\"events\":[{\"type\":\"acl_change\",\"name\":\"change_document_visibility\",\"parameters\":[{\"name\":\"doc_title\",\"value\":\"Q3 payroll forecast.xlsx\"},{\"name\":\"visibility\",\"value\":\"people_with_link\"},{\"name\":\"doc_type\",\"value\":\"spreadsheet\"}]}]}",
+    "wantSourceIp": "198.51.100.24",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "humio-alert",
+    "line": "{\"@type\":\"Alert\",\"@timestamp\":\"2026-08-08T14:22:31.847Z\",\"rule\":\"Multiple failed sudo attempts followed by success\",\"severity\":\"high\",\"description\":\"5 failed sudo attempts by amcguire on pay-worker-14 within 90s followed by a successful escalation\",\"query\":\"#type=syslog sudo | groupBy(user)\",\"repository\":\"prod-linux\"}",
+    "wantFields": {
+      "parserUsed": "humio",
+      "category": "*"
+    }
+  }
+]

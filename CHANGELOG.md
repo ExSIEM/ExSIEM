@@ -3,6 +3,240 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.897.0] - 2026-08-10
+
+Parser sweep round four: eight more zero-coverage identities got realistic vendor records, and the round's defect was a dead gate — killed by operator precedence.
+
+### Fixed
+
+- **The AlienVault OTX parser's evidence gate was dead code, so it claimed any threat-intel indicator — including Cisco Talos's** (`parseAlienVaultOTX`).
+  The guard read `!obj?.pulse_info?.count === undefined` — the `!` binds first, so a BOOLEAN was compared to `undefined`, which is always false, and the "must carry OTX evidence" check never declined anything. A Cisco Talos indicator (confidence 90, threat_type Malware) rendered as `[OTX] pulses=0 reputation=0`, level **info**, action **allow** — a high-confidence malware domain filed as benign, with invented OTX fields. The gate now demands a real pulse count or reputation score; the Talos record routes to `parseCiscoTalos` (level error, action block). Same operator-precedence class as the `ev.Severity` and `obj.level` bugs pinned in earlier releases.
+
+### Added
+
+- **14 realistic vendor records** (`tests/fixtures/parser-corpus/coverage_realistic_7.json`): eight previously-uncovered identities (cisco-talos, cisco-threat-grid-json, cisco-wlc-json, clickhouse-json, defender-iot-json, dragos, gosec-json, harfanglab-json) plus pins for the generic CEF parser (PAN-OS THREAT via CEF), DataDome, DTEX, ExtraHop, Fastly NGWAF and Checkov through their owning parsers.
+- Ratchets: any-line 2541 → **2549**/3840, realistic 1227 → **1237**/3840, placeholder-only ceiling 1314 → **1312**; corpus 2977 lines.
+
+### Verified
+
+- parser-universe 214/0; parser-corpus routing/fields green; ReDoS gate green; security gate green; `tsc` clean.
+
+
+## [2.896.0] - 2026-08-10
+
+Parser sweep round three: ten more zero-coverage identities got realistic vendor records, and one of the bugs it surfaced was not a parser bug at all — it was a lane-killer.
+
+### Fixed
+
+- **One unguarded string method could discard every JSON record whose `action` is an object — from any vendor** (`parseCiscoAnyConnectJson`).
+  The gate called `obj?.action?.includes("VPN")`. Optional chaining guards null, not type: a DigitalOcean audit event carries `action:{type:"destroy",…}`, `.includes` is not a function on it, and the TypeError did not merely decline this parser — it unwound the entire JSON dispatch lane's try/catch, so **every parser after it was skipped and the record fell to `raw`**. Found because `parseDigitalOcean`'s gate provably matched a record that still parsed as raw. Type-guarded, and the same latent pattern fixed at the three other sites a sweep found (`textPayload.match`, `actor_process_image_path.split`, `name.includes`, `apiVersion.includes`). Fixing the lane converted more records than this round added: any-line coverage rose 12 and realistic 19 on ten new records.
+- **db2diag timestamps were skewed up to 40 minutes** (`parseDB2`).
+  db2's trailing offset is MINUTES east of UTC (`+120` = +02:00), not an ISO ±HHMM — `Date.parse` read `+120` as +01:20. The minute count is now converted to a real ±HH:MM offset.
+- **A quarantined Phish rendered as an info-level message trace** (`parseMessageTrace`).
+  The message-trace parser claimed EOP threat records (SenderAddress + ThreatName + DeliveryAction) and could not see the verdict: level info, no action, threat name dropped. It now defers that shape to `parseEOPAlert` (level error, action quarantine).
+- **A failed domain logon (4625) lost its user, source IP and severity to the generic ECS parser** (`parseElasticECS`).
+  Winlogbeat/Elastic Agent events carry the details in `winlog.event_data` — a namespace the generic ECS view never reads — so event.code 4625 rendered as `info` with no principal. The ECS parser now defers `event.code + winlog.*` shapes to the dedicated Windows-event parsers (the routed record lands in `parseWindowsLogonJson`: warn, `CORP\user`, source IP).
+- **An access-denied on secret material was filed as routine** (`parseAzureLog`).
+  The generic Azure parser claimed Key Vault diagnostics and flattened `resultType: "Unauthorized"` on a `SecretGet` to level info / action SecretGet. It now defers `MICROSOFT.KEYVAULT` resource records to `parseAzureKeyVaultJson` (warn, deny, caller identity).
+
+### Added
+
+- **15 realistic vendor records** (`tests/fixtures/parser-corpus/coverage_realistic_6.json`): ten previously-uncovered identities (k8s-pod, db2, hadoop, kyverno-json, google-cloud-ids-json, kube-bench-json, humio, exchange-eop, azure-key-vault-json, digitalocean) plus pins for logstash/dynatrace/guardium/google-drive through their owning parsers and the rerouted 4625.
+- Ratchets: any-line 2526 → **2538**/3840, realistic 1205 → **1224**/3840, placeholder-only ceiling 1318 → **1314**; corpus 2963 lines.
+- This release also heals a version-marker split on main: VERSION said 2.893.0 while package.json said 2.892.0 — the security gate's stale-banner guard caught it; all markers now agree at 2.894.0.
+
+### Verified
+
+- parser-universe 212/0; parser-corpus routing/fields green; ReDoS gate green; completeness/affinity/count-consistency/microsoft/hash-IOC-reachability/detection-subject all green; security gate green; `tsc` clean.
+
+
+## [2.895.0] - 2026-08-09
+
+Seven parsers dropped the field that decides the event. Each was a different failure.
+
+### Fixed
+
+A correlation rule matches on `message` and the typed columns. A parser that claims a record and drops its **deciding** field produces a log that looks fine, reads fine, and cannot be detected on. The fidelity audit's dropped-discriminator count went **9 → 1**, and the one remaining is a confirmed false positive (below).
+
+- **cortex-xdr marked a BLOCKED attack as not blocked — a logic bug** (`server/logParsers.ts`). The verdict test was `/alert|block|prevent/i.test(obj.alert_category || obj.action || "")`. On a blocked malware alert `alert_category` is `"Malware"` — truthy — so the `||` short-circuited and `obj.action` (`"BLOCKED"`) was **never read**. The `action` column came back `undefined`, and a prevented attack was indistinguishable from one that succeeded. Both fields are now tested.
+
+- **Trellix ePO truncated every threat name containing a space — a regex bug.** The capture was `["']?([^"'<\s;]+)`, which stops at the first whitespace, so `ThreatName="EICAR test file"` yielded **`EICAR`**. Malware names routinely contain spaces ("Generic Trojan", "Exploit CVE-2021-44228"), and a truncated name matches no rule while reading as a *different* threat. Quoted values are now taken whole; unquoted KV behaviour is unchanged.
+
+- **Windows 4625 never emitted Status or SubStatus.** `failureReason` prefers the human string and falls back to `SubStatus`, so on a record carrying both, the codes appeared nowhere. Those codes are the difference between three separate investigations: `0xC000006A` bad password (spray), `0xC0000064` no such user (enumeration), `0xC0000072` disabled, `0xC0000234` locked out. Password-spray detection is normally written against the sub-status, and it had nothing to read.
+
+- **Cisco IDS dropped `inline_result`** — the IPS verdict. A *prevented* intrusion was indistinguishable from one that got through. Now in the message and the `action` column.
+
+- **Trellix DLP dropped `ActionTaken`.** Blocked-vs-allowed is the whole point of a DLP event; a rule asking whether the exfiltration was actually stopped had nothing to read.
+
+- **Twistlock dropped the command line.** `obj.msg` is *prose* ("nc spawned a shell with a socket attached to…"); the literal command sits in `audits[].command`. For a `reverseShell` incident that command is the most actionable field in the record.
+
+- **Trellix ATD dropped `MalwareName`** — the sandbox's family attribution, i.e. what the verdict actually identified.
+
+- **`VERSION` and `package.json` disagreed on main** (2.893.0 vs 2.892.0), so the security gate was failing on a pristine checkout — verified by running it on main alone. `updateService` reports `currentVersion` from `VERSION`, so a deployment announced a version it was not. Another session repaired this independently before this branch merged; both files are consistent at 2.895.0 here.
+
+### Not fixed, deliberately
+
+The one remaining audit finding — `parseMSDefenderXDRJson` "dropping" the value `null` — is a **false positive**. The source record carries `"threatName":null`; there is no name to preserve, and the audit's regex captured the literal JSON token. Writing the word "null" into the message to clear the finding would be strictly worse than the finding. It is left standing, and a test asserts the message does **not** contain it.
+
+### Added
+
+- `tests/parser-discriminator-fidelity.test.ts` (9) — drives the **real corpus lines** through the real parser and checks the deciding field reaches something a rule can match. **7 fail on revert.**
+## [2.894.0] - 2026-08-10
+
+### Fixed — five parsers unreachable for the shape their vendor actually emits
+
+All confirmed by the coverage fan-out against vendor documentation, each
+reproduced before any change.
+
+| Parser | Required | The vendor emits |
+| --- | --- | --- |
+| `parseChronicle` | `obj.detection.ruleName` | `detection` is a **repeated field** — a JSON array |
+| `parseKubeBench` | top-level `Tests[]` | sections nested under `Controls[]`, each with its own `tests[]` |
+| `parseServiceNowJson` | `\bINC\b` etc. against a **concatenation** | the junction destroys the word boundaries |
+| `parseIcingaJson` | `host.name` | `host` and `service` as **plain strings** |
+
+The ServiceNow case is the subtlest. The discriminator was tested against
+`String(event) + String(incidentId) + String(source)` with no separator, so
+event `IncidentCreated` plus id `INC0012345` becomes
+`IncidentCreatedINC0012345` — a string in which neither `\bINC\b` nor
+`\bIncidentCreated\b` can match. The values are now joined on a delimiter.
+
+### Fixed — three level maps emitted `critical`, which is not a legal level
+
+`level` is `error|warn|info|debug`. Anything else sails through to storage, where
+every severity filter and threshold comparison silently fails to match it: the
+record is stored, but invisible to the alerting that should have seen it first.
+
+| Parser | Emitted `critical` for |
+| --- | --- |
+| `parseServiceNowJson` | priority 1 |
+| `parseCiscoIOSSyslog` | severities 0–2 (emergency, alert, critical) |
+| `parseCiscoIOSJson` | severities 0–2 |
+
+In every case that is **exactly the most severe record the parser can produce** —
+the one guaranteed to be missed.
+
+### Added — block 3s, a ratchet on the level schema
+
+Asserts that no map feeding a `level:` field emits a value outside
+`error|warn|info|debug`.
+
+It earned its place immediately: after a manual sweep had already found and fixed
+two offenders and declared the class clean, the ratchet caught a third —
+`parseCiscoIOSJson`, the JSON sibling of one already fixed. A hand sweep finds
+the instances it thought to look for; a ratchet finds the ones it did not.
+
+### Coverage
+
+Realistic coverage rises **1,207 → 1,216** of 3,840. Corpus 2,980 lines.
+Invariant 776.
+
+## [2.893.0] - 2026-08-10
+
+### Verified — a bounded ingest soak closes its balance sheet to zero
+
+Gate 4's harness (`tools/soak-ingest-accounting.ts`) run against the live
+PostgreSQL stack: **1,351,000 events** offered at a sustained ~1,494 EPS over
+15 minutes.
+
+```
+generated 1,351,000 = accepted 1,351,000 + refused 0
+accepted  1,351,000 = persisted 1,351,000 + inFlight 0
+                      + writerDropped 0 + UNEXPLAINED 0
+distinct ids: 1,351,000  (no duplicates)
+DB outages: 0 · flush errors: 0 · account skew: 0
+```
+
+Every offered event is persisted exactly once, and the two independent
+accounts (harness-side offered, writer-side taken) agree. This is the
+accounting the review's 72-hour soak gate demands, demonstrated at 15
+minutes — duration, not methodology, is what remains between this and the
+full gate. ClickHouse was not attached (PG-only tiers); the cross-store
+divergence checks stay on the runbook.
+
+## [2.892.0] - 2026-08-10
+
+MISP was the one URL-bearing config route that didn't SSRF-guard its URL at write time. Found by a live SSRF sweep of every config route.
+
+### Fixed — `POST` / `PATCH /api/misp-configs` stored a URL no sync could ever use
+
+A MISP server's `url` is fetched server-side by the sync, test, browse-events, and search paths. `MispService` already refuses a private/loopback/metadata host at fetch time (`isPublicFetchUrlSafe`, which resolves DNS to defeat rebinding), so it was **not an exploitable SSRF** — but the create/update handlers stored the URL with no validation, so a config pointing at `http://169.254.169.254/…`, `http://127.0.0.1:…`, a `10.x` host, `http://2130706433/` (decimal 127.0.0.1) or `localhost` saved cleanly and then failed **every** sync with an opaque error. Every sibling config route — webhooks, OTLP, EDR, HEC, storage endpoints — rejects the bad URL at write time; MISP was the lone exception.
+
+Both handlers now screen the URL with the same **lexical** guard the EDR route uses (`isAllowedFetchUrl` → `isPrivateHost`), returning `400` at config time. It's deliberately the non-DNS-resolving check: write-time validation must not reject a legitimate MISP host that simply isn't resolvable from the ExSIEM box at the moment of saving. The authoritative DNS-resolving guard stays exactly where it was — at fetch time — as defense against rebinding.
+
+### Verified
+
+- Live: all 5 SSRF targets (metadata, loopback, RFC1918, decimal-IP, `localhost`) rejected `400` on create; a valid public URL accepted `201`; `PATCH` to a metadata URL rejected `400`, `PATCH` to a valid URL and a name-only `PATCH` both `200`. The full config-route SSRF sweep (webhooks, OTLP, EDR, HEC, storage, notification webhooks) is now clean — MISP was the only gap.
+- Security-regression invariant **775** (gate **2681/0**): both handlers must screen the URL with `isAllowedFetchUrl`, and the fetch-time `isPublicFetchUrlSafe` guard must remain — fails by name when either the write-time or fetch-time guard is removed. `tsc` clean; doc-verification 158/158.
+- The rest of round 3 (secret non-echo + mask-back round-trip on webhook/EDR secrets, negative `rateLimitPerMin` not stored, extreme correlation-rule numerics rejected, 2 MB non-ingest body → `413`) confirmed those paths already behave correctly.
+
+## [2.891.0] - 2026-08-10
+
+Two ingest paths disagreed about the same log line, and the smaller one was the documented onboarding endpoint.
+
+### Fixed
+
+- **`normalize-auto` knew ~16 formats while the product knows thousands** (`server/autoLogNormalizer.ts`). `detectAndNormalize` ran its own rule-based shape detectors, then an LLM, then `bestEffortParse` — and never consulted `server/logParsers`, the product's own named vendor parsers, to decide the **format**. `buildNormalizedLog` did call the chain, but only to backfill a blank `source`/`category`, so the format label, level and message still came from best effort. The result: a Palo Alto TRAFFIC line and an sshd auth line — both claimed cleanly by a purpose-written parser (`paloalto`, `authlog`) — came back as `detectedFormat: "unknown"`. An external live sweep flagged exactly those two of its sixteen formats. That mattered twice: this endpoint is aliased as **`/api/siem/logs/ingest`**, so the two ingest paths described the same line differently, and an operator onboarding a Palo Alto source — one of the most common firewalls there is — was told the product did not recognise its logs. The chain is now a detection step between the rule-based pass and the LLM, keyed on the chain's own `parserUsed === "raw"` marker for "nothing claimed this", so an unrecognised line still falls through to the LLM and best-effort paths exactly as before. Consulting it also skips an LLM call for every format the product already parses. Verified: `paloalto` and `authlog` are recognised with their real category, level and source IP; CEF and JSON are still claimed by their own rules (the step adds coverage, it cannot steal it); garbage still falls through.
+
+### Added
+
+- **`tests/normalizer-parser-chain-fallback.test.ts`** (10 assertions) — drives `detectAndNormalize` end to end for both reported formats, both pre-existing detectors, and an unrecognised line. Revert-proven: removing the step returns both formats to `unknown` and drops the sshd level back to a best-effort `info`, reproducing the sweep's finding exactly. Runs with no database.
+
+### Triaged — the remaining external items, checked not assumed
+
+- **The two `format=unknown` warnings were the only real signal in that group.** Both lines parse correctly through the main chain (`authlog` with `action=login_failed`; `paloalto` with `action=allow` and the right source IP) — the defect was the *label and the path*, not the parsers, which is why this fix is in the normalizer rather than in `logParsers`.
+- **"Detection rule accepts invalid operators" is left open, deliberately.** The engine's condition evaluator does fail closed on an unknown operator (`default: return false`, with a comment explaining that a positive alias would over-count a threshold window) — so a rule carrying a typo'd operator is inert while looking active, which is a concern this codebase already takes seriously. But the reported endpoint writes the `detection_rules` table, whereas the realtime pipeline compiles `correlation_rules`; the report's payload also uses `match`/`target` fields that are not in either schema. Which consumer is actually affected needs a live run to settle, and guessing would repeat the mistake these sweeps keep making. Recorded rather than patched on an unverified premise.
+
+## [2.890.0] - 2026-08-10
+
+Another API-consistency gap found by live boundary testing: tenant **create** validated less than tenant **update**, so a typo'd `alertThreshold` was accepted at creation and silently changed a tenant's notification behavior. Also corrects a documentation error in the tenant API.
+
+### Fixed — `POST /api/tenants` accepted an out-of-enum `alertThreshold`
+
+`alertThreshold` is a plain `text` column, so `insertTenantSchema` (derived from the table) puts no enum on it. The create handler validated `apiQuotaPerMinute` inline but not `alertThreshold`, so `{"alertThreshold": "hihg"}` was stored. `checkAndSendThreatAlerts` (`server/routes.ts`) then reads it as `severityOrder[value] || 1` — an unrecognized value falls through to `1`, the **"low"** threshold, so the tenant silently starts alerting on *everything*. It fails toward more alerts rather than fewer (safe for a SIEM), but the stored config still diverges from any valid setting with no error, and the operator's intended threshold is lost.
+
+`PATCH /api/tenants/:id` already rejected an out-of-enum `alertThreshold`; the create path now mirrors it exactly (`400 "alertThreshold must be one of critical|high|medium|low"`), so create and update agree.
+
+### Fixed — the tenant API docs listed fields that don't exist
+
+`docs/API.md` documented `POST /api/tenants` as taking `{ "name", "slug", "plan"?, "contactEmail"? }`. The `tenants` table has **no `slug` or `plan` column** — zod strips both silently, so a client sending them got a tenant without them and no error. The docs now list the real fields (`name`, `contactEmail` required; `alertThreshold`, `emailEnabled`, `mfaRequired`, `allowBackupCodes`, `apiQuotaPerMinute`, `bindplaneAgentId`, `fluentbitAgentId`), note that create is superadmin-only and auto-seeds roles, and drop the phantom `?tenant=<slug>` phrasing on the SSO discovery route.
+
+### Verified
+
+- Live: bogus `alertThreshold` rejected `400`, valid `"high"` accepted, default (`high`) preserved when omitted; `apiQuotaPerMinute` negative/float still rejected on both paths.
+- Security-regression invariant **774** (gate **2678/0**): both `POST` and `PATCH /api/tenants` must screen `alertThreshold` — fails by name (2 assertions) when the create-path check is reverted. `tsc` clean; doc-verification 158/158.
+- The broader round-2 sweep (cross-tenant read isolation, PATCH field preservation on IOCs/saved-searches, duplicate-name `409`, unknown-id `404` across seven resources, list-`limit` clamping) surfaced no server defects — the two IOC/tenant "anomalies" were a field-name alias (`severity`→`threatLevel`, working) and this doc error.
+
+## [2.889.0] - 2026-08-10
+
+### Verified — the live browser sweep the 2.856.0 review could not run
+
+Every page in that review's audit matrix was stamped "STATIC PASS / LIVE
+RUNTIME BLOCKED — production app could not start in sandbox". This session's
+environment could start it, so the blocked half was executed: production
+build (`vite build` + esbuild), served by `node dist/index.js` against a real
+PostgreSQL 16 with the seeded pack, driven by a real headless Chromium.
+
+- **93 routes live-loaded, 0 crashes, 0 console errors**
+  (`tools/page-crash-scan.mjs`, route list derived from `App.tsx` so nothing
+  drifts out of scan).
+- **Detail-view interaction scan: 13 data-heavy pages clicked into their
+  cards/rows/modals, 0 crashes** (`tools/detail-click-scan.mjs`).
+- **The analyst value path, end to end against the running server** — mint a
+  `write:logs` key → POST a Windows 4625 brute-force burst → correlation
+  raises the T1110 alert → alert-stitching promotes it to an offense →
+  cleanup: **7/7** (`tools/e2e-ingest-to-detection.mjs`). Search/investigation
+  round-trip on a marked event: **6/6**.
+- Page perf on this constrained sandbox: slowest content render 4.4s
+  (`/security-audit-logs`), slowest API 977ms (`/api/auth/user`) — no
+  pathological outliers.
+
+What this does NOT claim: a clean Ubuntu 24.04 install from an empty host,
+every button on every page, role-based flows, or Windows/macOS/Docker agent
+live runs. Those stay on the review's runbook. But "the production app boots,
+serves all routes, and the ingest→detect→offense chain works live" is no
+longer an open question — it is demonstrated.
+
 ## [2.888.0] - 2026-08-10
 
 Triage of an external 11-item open-defects list (v2.344 → v2.885). One is real and high-severity — log search was being metered out of the AI token budget — and it is fixed. Of the rest, one is already fixed, two rest on a mistaken premise, and the analysis behind the other headline P1 is wrong about what the query language is.

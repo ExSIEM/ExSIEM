@@ -14671,6 +14671,71 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…while natural-language search still reaches aiSearchLimiter (the fix is a split, not a removal)");
 }
 
+// ── 774. Tenant create must validate alertThreshold, matching the PATCH path ───
+{
+  const rt = stripLineComments(read("server/routes.ts"));
+  // alertThreshold is a plain text column (no schema enum), and
+  // checkAndSendThreatAlerts reads it as `severityOrder[x] || 1` — so a typo'd
+  // value silently degrades to the "low" threshold (alert on everything). PATCH
+  // /api/tenants/:id already rejects an out-of-enum value; the create path must
+  // too, or the two disagree and a create-time typo is stored unnoticed.
+  const guardCount = (rt.match(/alertThreshold must be one of critical\|high\|medium\|low/g) || []).length;
+  ok(guardCount >= 2,
+    `routes.ts: both POST and PATCH /api/tenants must reject an out-of-enum alertThreshold (found ${guardCount}, need >=2)`);
+  ok(/tenantData\.alertThreshold != null && !\["critical", "high", "medium", "low"\]\.includes/.test(rt),
+    "routes.ts: POST /api/tenants screens alertThreshold against the critical|high|medium|low enum");
+}
+
+// ── 775. MISP config writes must SSRF-guard the URL at config time ─────────────
+{
+  const rt = stripLineComments(read("server/routes.ts"));
+  const ms = stripComments(read("server/mispService.ts"));
+  // MISP's `url` is fetched server-side by sync/test/search. MispService already
+  // refuses a private/loopback/metadata host at fetch time, so an unguarded write
+  // stored a config whose every sync failed opaquely — and MISP was the only
+  // URL-config route (vs webhooks/OTLP/EDR/HEC/storage) that skipped the write-
+  // time check. Both POST and PATCH /api/misp-configs must screen the URL, using
+  // the lexical isAllowedFetchUrl (no DNS) so a not-currently-resolvable but
+  // legitimate MISP host isn't rejected at save.
+  const guardCount = (rt.match(/isAllowedFetchUrl\(String\((?:result\.data\.url|url)\)\)/g) || []).length;
+  ok(guardCount >= 2,
+    `routes.ts: both POST and PATCH /api/misp-configs must screen the URL with isAllowedFetchUrl (found ${guardCount}, need >=2)`);
+  ok(/MISP url must be a public HTTP\(S\) endpoint/.test(rt),
+    "routes.ts: MISP URL guard returns a clear 400 message");
+  // The authoritative DNS-resolving guard must remain at fetch time (defense in
+  // depth; the write-time lexical check is not a substitute for it).
+  ok(/isPublicFetchUrlSafe\(this\.config\.url\)/.test(ms),
+    "mispService.ts: the fetch-time isPublicFetchUrlSafe guard must remain as the authoritative SSRF check");
+}
+
+
+// ── 776. Five parsers unreachable for their vendor's real shape ────────────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  ok(/`detection` is a\s*\n?\s*\/\/ REPEATED field — a JSON ARRAY/.test(raw)
+     && /const det = Array\.isArray\(obj\?\.detection\) \? obj\.detection\[0\]/.test(lp),
+    "chronicle: `detection` is read as the repeated field Google actually returns");
+  ok(/nests the sections under `Controls\[\]`/.test(raw)
+     && /obj\.Controls\.flatMap/.test(lp),
+    "kube-bench: the tool's actual --json shape reaches the parser");
+  ok(/the junction\s*\n?\s*\/\/ destroyed the word boundaries/.test(raw)
+     && /\.join\(" "\)\)\) return null;/.test(lp),
+    "servicenow: the discriminator is joined on a delimiter, so \\b can still match");
+  ok(/sends `host` and `service` as PLAIN STRINGS/.test(raw)
+     && /typeof obj\?\.host === "string" \? obj\.host : obj\?\.host\?\.name/.test(lp),
+    "icinga: the event-stream shape (plain strings) reaches the parser");
+
+  // Illegal levels — found while fixing the above, then swept for.
+  ok(/`critical` is NOT a legal level/.test(raw),
+    "levels: the schema violation is documented where it occurred");
+  ok(!/const (?:sevMap|numMap): Record<(?:string|number), string> = \{ ?(?:"1"|0): "critical"/.test(lp),
+    "levels: no level map still emits `critical`");
+  const pu = read("tests/parser-universe.test.ts");
+  ok(/every level map emits only error\|warn\|info\|debug/.test(pu),
+    "…and a ratchet keeps it that way — it found a third offender the manual sweep missed");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

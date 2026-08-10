@@ -5288,7 +5288,17 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects a single user account with concurrent VPN sessions from geographically different locations.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vpn.*connected|vpn.*session.*established|tunnel.*up)" },
+            // `vpn.*connected` matched "dis(connected)". Every VPN session END counted
+      // toward a rule about SIMULTANEOUS sessions — two disconnects are not two
+      // concurrent logins, and an ASA logs one of these for every user, every day.
+      // `\bconnected\b` excludes it, because the character before "connected" in
+      // "disconnected" is a word character.
+      //
+      // Widened at the same time to the connect forms this pattern never had:
+      // Cisco's "assigned to session" (how AnyConnect actually logs a successful
+      // connect), Fortinet's `action="tunnel-up"`, and NetScaler's SSLVPN LOGIN.
+      // Fortinet's tunnel-DOWN stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(vpn[^\\n]{0,60}\\bconnected\\b|vpn[^\\n]{0,60}session[^\\n]{0,20}(establish|start|creat)|vpn[^\\n]{0,60}\\blogin\\b|tunnel[^\\n]{0,20}\\bup\\b|assigned to session|SSLVPN[^\\n]{0,30}LOGIN)" },
     ],
     ruleLogic: { threshold: 2, groupBy: "user", uniqueField: "source_ip" },
     timeWindowMinutes: 15,

@@ -977,10 +977,29 @@ remove_dependencies() {
         fi
     fi
     
-    # Remove Node.js (apt-managed and manually installed)
-    print_info "Removing Node.js..."
-    apt remove -y nodejs npm 2>/dev/null || true
+    # Remove the apt-managed system Node.js — gated exactly like PostgreSQL /
+    # Docker / Nginx below, since `apt remove nodejs npm` is system-wide and can
+    # break other Node apps on a shared host. Previously this ran unconditionally,
+    # so `--remove-deps --no-interactive` (without --force) nuked system Node even
+    # though it deliberately spared the other shared services in that same run.
+    local _do_remove_node=false
+    if [[ "$INTERACTIVE" == true ]]; then
+        read -p "Remove system Node.js? This may affect other Node apps (y/N): " -n 1 -r
+        echo
+        [[ $REPLY =~ ^[Yy]$ ]] && _do_remove_node=true
+    elif [[ "$FORCE_REMOVE" == true ]]; then
+        _do_remove_node=true
+    fi
+    if [[ "$_do_remove_node" == true ]]; then
+        print_info "Removing Node.js..."
+        apt remove -y nodejs npm 2>/dev/null || true
+    else
+        print_info "System Node.js removal skipped (not forced/confirmed)"
+    fi
 
+    # ExSIEM-specific footprint below is always cleaned up: these paths were
+    # placed by install.sh for ExSIEM's own use, so removing them can't affect
+    # an unrelated system Node.
     # Remove the manually-installed Node.js directories (all versions the
     # installer may have placed in /opt/)
     for _node_dir in /opt/node22 /opt/node20 /opt/node18 /opt/nodejs; do

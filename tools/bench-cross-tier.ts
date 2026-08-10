@@ -30,7 +30,7 @@
  *     path-style + SigV4 client code): object-store latency is LAN-free, so
  *     cold-query numbers exclude WAN round-trips to real S3.
  */
-if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "x".repeat(48);
+if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "test-session-secret-at-least-16-chars-long";
 if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "x".repeat(64);
 if (!process.env.EXSIEM_COLD_MASTER_KEY) process.env.EXSIEM_COLD_MASTER_KEY = "a".repeat(64);
 process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
