@@ -3,6 +3,27 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.899.0] - 2026-08-10
+
+### Verified — dual-write soak with the divergence check that can finally fire
+
+With the previous release's `chCounts()` fix in place, the soak harness ran
+against a live ClickHouse engine (`tools/ch-dev-server.py`, chdb — the real
+engine as a library) alongside PostgreSQL: **144,000 events** at ~796 EPS
+over 3 minutes.
+
+```
+PostgreSQL : persisted 144,000 · distinct 144,000 · unexplained 0
+ClickHouse : persisted 144,000 · distinct 144,000 · gap 0 · duplicates 0
+```
+
+Both stores agree exactly, event for event — the first run in this
+codebase's history where the PG/ClickHouse divergence columns contain
+numbers rather than "n/a". The ExQL degraded-tier gate also ran against the
+live engine for the first time here: **8/8** — a search that loses its
+ClickHouse leg reports the loss instead of presenting one week of Postgres
+as three months of answer.
+
 ## [2.898.0] - 2026-08-10
 
 ### Fixed — Tines was unreachable for the only feed a SIEM receives
