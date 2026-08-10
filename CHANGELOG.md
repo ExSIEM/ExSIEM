@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.933.0] - 2026-08-10
+
+A privilege-escalation / mass-assignment audit — a live 10-check probe (analyst and non-super admin actors attempting to elevate role, mint superadmins, create tenants, self-raise quota, exceed key scopes) plus a systematic static sweep of every privilege-relevant write handler — confirmed **no exploitable escalation exists**. Every write that touches `role`/`roleId`/`isActive`/`isSystemRole`/`tenantId`/`permissions`/`scopes` strips it, caps it against the caller's privilege, or resolves it server-side. The sweep surfaced one latent (non-exploitable) footgun, now closed defensively.
+
+### Hardened — custom roles can no longer carry the global grant-all wildcard permission
+
+Effective permissions resolve by role **name** (`rbac.resolvePermissions` → `permissionSetGrants`, which honors `"*"` / `"*:*"` as all-access, superadmin-equivalent and cross-tenant). A tenant admin could author a custom role with `permissions: ["*"]`. This is **not exploitable today** — no API path assigns a custom role name (or `roleId`) to a user: `POST`/`PATCH /api/users` cap `role` to the built-in ladder via `roleAtLeast` (an unknown/custom name fails the check) and strip `roleId`, so a custom role's permissions are inert. But the code already documented that it "becomes a real escalation the moment any roleId-assignment path is added."
+
+`POST` and `PATCH /api/roles` now reject the **global** wildcards `"*"` / `"*:*"` on a custom role (`400`), making that footgun structurally impossible regardless of future assignment paths. The guard is surgical: granular grants (`"cases:read"`) and resource-scoped wildcards (`"cases:*"`) remain allowed — only the grant-everything primitive is refused.
+
+### Verified
+
+- Live: the 10-check escalation probe found **0** escalations — analyst self-PATCH to superadmin `403`, analyst/admin promoting anyone to superadmin `403`, non-super admin creating a tenant / setting `apiQuotaPerMinute` / a platform-default retention policy `403`, an analyst-owned key with `admin` scope capped at the owner's role (`403` on `/api/users`), analyst creating a reserved-name role `401`. Wildcard guard: `["*"]`/`["*:*"]`/`["cases:read","*"]` → `400` on create and PATCH; `["cases:read"]`/`["cases:*"]` → `201` (still allowed).
+- Security-regression invariant **792** (gate **2752/0**): both handlers must call the wildcard guard and reject only the global forms — fails by name when reverted. `tsc` clean; doc-verification 158/158.
+
 ## [2.932.0] - 2026-08-10
 
 A correlation rule can stop firing forever, and nothing anywhere says so.
@@ -28,6 +43,7 @@ A correlation rule can stop firing forever, and nothing anywhere says so.
 ### Not touched
 
 `tests/rule-verification.test.ts` fails identically on pristine `main` (UNTESTED 1472 -> 1607, and the numbers are still moving between fetches). That is a parallel workstream's in-flight rule-coverage programme, deliberately left alone.
+
 
 ## [2.931.0] - 2026-08-10
 

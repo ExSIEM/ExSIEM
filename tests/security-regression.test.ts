@@ -15107,6 +15107,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts: maskAgent masks apiKeyHash");
 }
 
+// ── 792. Custom roles must not carry the global grant-all wildcard permission ──
+{
+  const mr = stripComments(read("server/routes/missingRoutes.ts"));
+  // Effective permissions resolve by role NAME (rbac.resolvePermissions →
+  // permissionSetGrants honors "*"/"*:*" as all-access/superadmin-equivalent),
+  // so a tenant-authored custom role holding ["*"] would confer that authority
+  // the instant any path assigns it to a user. Assignment is blocked today, so
+  // this is defense-in-depth making the documented footgun structurally
+  // impossible. Both POST and PATCH /roles must reject the global wildcard.
+  ok(/function rejectGlobalWildcardPermissions/.test(mr) &&
+     /p === "\*" \|\| p === "\*:\*"/.test(mr),
+    "missingRoutes: a helper rejects the global '*'/'*:*' grant-all permission on custom roles");
+  const callCount = (mr.match(/rejectGlobalWildcardPermissions\(parsed\.data\.permissions\)/g) || []).length;
+  ok(callCount >= 2,
+    `missingRoutes: both POST and PATCH /roles must call the wildcard guard (found ${callCount}, need >=2)`);
+  // The guard must be surgical: granular ("cases:read") and resource-scoped
+  // ("cases:*") grants stay allowed — only the two global forms are rejected.
+  ok(!/p === "[a-z]+:\\?\*"/.test(mr),
+    "missingRoutes: the wildcard guard rejects only global '*'/'*:*', not resource-scoped grants");
+}
+
 
 // ── 791. Every server pool was anonymous in pg_stat_activity ─────────────────
 {

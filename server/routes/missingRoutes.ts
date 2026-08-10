@@ -69,6 +69,22 @@ const aiAnalysisSchema = z.object({
   query: z.string().min(1).max(5000),
 });
 
+// A tenant-authored custom role must not carry the GLOBAL grant-all wildcard.
+// Effective permissions resolve by role NAME (rbac.resolvePermissions →
+// permissionSetGrants, which honors "*"/"*:*" as all-access, superadmin-
+// equivalent and cross-tenant), so a custom role holding ["*"] would confer that
+// authority the instant any path assigns it to a user. Such assignment is blocked
+// today (user.role is capped to the built-in ladder and roleId is stripped), so
+// this is defense-in-depth that makes the documented "becomes a real escalation
+// the moment any roleId-assignment path is added" footgun structurally
+// impossible. Granular grants ("cases:read") and resource-scoped wildcards
+// ("cases:*") stay allowed — only the global "*"/"*:*" primitive is rejected.
+function rejectGlobalWildcardPermissions(permissions: unknown): string | null {
+  if (!Array.isArray(permissions)) return null;
+  const bad = permissions.find((p) => p === "*" || p === "*:*");
+  return bad ? `permission '${bad}' (grant-all) is not allowed on a custom role — grant specific permissions instead` : null;
+}
+
 router.post("/roles", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     // Role from the DB-backed session only — never the raw IdP claim (a
@@ -89,6 +105,8 @@ router.post("/roles", isAuthenticated, enforceTenantIsolation, async (req: Reque
     if (RESERVED_ROLE_NAMES.has(parsed.data.name.trim().toLowerCase())) {
       return res.status(400).json({ message: `Role name '${parsed.data.name}' is reserved` });
     }
+    const permErr = rejectGlobalWildcardPermissions(parsed.data.permissions);
+    if (permErr) return res.status(400).json({ message: permErr });
     const role = await storage.createRole({ permissions: [], ...parsed.data, displayName: parsed.data.displayName ?? parsed.data.name, tenantId });
     res.status(201).json(role);
   } catch (error: any) {
@@ -160,6 +178,10 @@ router.patch("/roles/:id", isAuthenticated, requireAdmin, enforceTenantIsolation
     if (parsed.data.name && new Set(["superadmin", "admin"]).has(parsed.data.name.trim().toLowerCase())) {
       return res.status(400).json({ message: `Role name '${parsed.data.name}' is reserved` });
     }
+    // Same grant-all wildcard guard as create: a PATCH must not slip ["*"] into a
+    // custom role's permissions any more than POST can.
+    const permErr = rejectGlobalWildcardPermissions(parsed.data.permissions);
+    if (permErr) return res.status(400).json({ message: permErr });
     // Strip isSystemRole so a client can never set/clear the system flag via PATCH.
     const { isSystemRole: _ignoredSystemFlag, ...updateData } = parsed.data;
     const role = await storage.updateRole(req.params.id, updateData, tenantId);
