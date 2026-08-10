@@ -1672,10 +1672,6 @@
   "line": "2026-08-01T10:00:00 host1 nuance: dragon user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
  },
  {
-  "label": "gen-parseOSSECSyslog",
-  "line": "2026-08-01T10:00:00 host1 ossec: user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
- },
- {
   "label": "gen-parseOWASPZAPSyslog",
   "line": "2026-08-01T10:00:00 host1 zap: alert=v1 user=jdoe src_ip=203.0.113.5 dst_ip=10.0.0.8 status=200 state=success severity=high action=blocked"
  },

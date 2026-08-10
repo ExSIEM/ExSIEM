@@ -5079,7 +5079,7 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 > loaded kernel modules — and get rows back within a poll interval. Signed and
 > TTL-bounded like active response, admin-gated, and **read-only by design**
 > (a fixed allowlist of collectors, no arbitrary shell). An osquery-style IR
-> capability Wazuh lacks natively. See [CHANGELOG.md](CHANGELOG.md#2140---2026-07-03).
+> capability most agent-based HIDS lack natively. See [CHANGELOG.md](CHANGELOG.md#2140---2026-07-03).
 
 > **2.13.0 — Agent self-protection (agent 1.10.0):** the agent now
 > detects tampering with itself — hashing its own runtime modules and reporting
@@ -5113,7 +5113,7 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 > log lines against JSON rules (single-shot and thresholded, e.g. brute-force),
 > MITRE-tagged — so it flags threats **even when the server is unreachable**,
 > buffering detections in the durable spool to deliver on reconnect. The former
-> hardcoded patterns become preserved defaults. **Wazuh agents are dumb
+> hardcoded patterns become preserved defaults. **Log-shipper agents are dumb
 > shippers — all detection runs on the manager.** See
 > [CHANGELOG.md](CHANGELOG.md#2100---2026-07-03).
 
@@ -5122,14 +5122,14 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 > known-bad hashes and a built-in **YARA-subset engine** (pure JS — no external
 > `yara` binary, no plugin). Rules are managed centrally and pulled over the
 > authenticated channel; matches raise a malware event with who-data
-> attribution. Verified live on-box (hash + YARA both fired). **Wazuh needs a
+> attribution. Verified live on-box (hash + YARA both fired). **A log-shipper agent needs a
 > third-party integration for this.** See [CHANGELOG.md](CHANGELOG.md#290---2026-07-03).
 
 > **2.8.0 — Application-dependency CVE scanning (agent 1.5.0):** the
 > agent now walks dependency **lockfiles** (npm, PyPI, Go, RubyGems, Packagist,
 > crates.io, NuGet, Maven) — no code execution — and the server matches them
 > against OSV per ecosystem, so you see CVEs in the *code* deployed on a host,
-> not just its OS packages. **Wazuh does not do endpoint SCA of code
+> not just its OS packages. **Log-shipper agents do not do endpoint SCA of code
 > dependencies.** Windows hosts get an honest missing-security-updates
 > inventory (installed KBs + pending updates), labeled distinctly from OSV CVE
 > findings. Verified live: 1,117 deps parsed from 3 lockfiles in 14 ms. See

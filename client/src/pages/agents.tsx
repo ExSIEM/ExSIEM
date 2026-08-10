@@ -136,7 +136,7 @@ const relTime = (t: number) => {
 };
 
 // Live connection state derived from the last heartbeat (agent checks in every
-// ~60s), the way Wazuh shows Active / Disconnected / Never connected. This is
+// ~60s), showing Active / Disconnected / Never connected. This is
 // distinct from the lifecycle `status` (active/revoked): an enrolled agent
 // stays "active" but goes Offline the moment it stops checking in.
 // Presentation for each level; the level/label decision lives in the shared,
@@ -318,7 +318,7 @@ export default function AgentsPage() {
       };
     },
     // Poll so the live connection state (Online/Stale/Offline) stays current
-    // without a manual refresh, the way Wazuh's agent list does.
+    // without a manual refresh.
     refetchInterval: 30_000,
     placeholderData: (prev) => prev,
   });

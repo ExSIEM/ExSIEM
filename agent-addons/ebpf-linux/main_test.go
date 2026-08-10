@@ -127,8 +127,8 @@ func TestDecodeSetuid(t *testing.T) {
 }
 
 func TestDecodeSignal(t *testing.T) {
-	// pid 100 (bash) sending SIGKILL(9) to target pid 200 (wazuh-agentd)
-	target := mkComm("wazuh-agentd")
+	// pid 100 (bash) sending SIGKILL(9) to target pid 200 (falcon-sensor)
+	target := mkComm("falcon-sensor")
 	l, ok := decode(ktelEvent{
 		Kind: ktelSignal, Pid: 100, Rport: 200, Family: 9,
 		Comm: mkComm("bash"), Arg: mkArg(target[:]),
@@ -139,7 +139,7 @@ func TestDecodeSignal(t *testing.T) {
 	if l.Target != 200 || l.Signal != 9 {
 		t.Fatalf("signal target/sig: target=%d sig=%d", l.Target, l.Signal)
 	}
-	if l.TargetComm != "wazuh-agentd" {
+	if l.TargetComm != "falcon-sensor" {
 		t.Fatalf("signal targetcomm: got %q", l.TargetComm)
 	}
 	if l.Process != "bash" {

@@ -45,7 +45,6 @@ const inputs = [
   { label: "k8s-audit",            line: '{"kind":"Event","apiVersion":"audit.k8s.io/v1","level":"Metadata","verb":"create","user":{"username":"system:serviceaccount:default:test"},"objectRef":{"resource":"pods"},"sourceIPs":["10.0.0.1"]}' },
   { label: "gelf",                 line: '{"version":"1.1","host":"web01","short_message":"login","timestamp":1717459200,"level":1}' },
   { label: "mongodb",              line: '{"t":{"$date":"2026-06-06T12:00:00Z"},"s":"I","c":"NETWORK","msg":"connection","attr":{"client":"1.2.3.4:54321"}}' },
-  { label: "wazuh",                line: '{"rule":{"id":"5710","level":5,"description":"Failed login"},"agent":{"name":"web01","ip":"1.2.3.4"},"data":{"srcip":"1.2.3.4"}}' },
   { label: "tanium",               line: '{"intelId":"intel-42","threatName":"Mimikatz","computerName":"WIN-01","severity":"high"}' },
 
   // === Syslog / text shapes ===

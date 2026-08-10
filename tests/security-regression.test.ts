@@ -12741,7 +12741,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // tools/rule-substring-audit.mjs finds rule literals that match ONLY inside a
   // longer word, by scanning 2,876 real vendor and benign lines. It is a TRIAGE
   // tool, not a gate: of 33 candidates, 24 were another condition saving the rule
-  // and 7 of the remaining 9 were stemming doing its job (a Wazuh FIM alert on
+  // and 7 of the remaining 9 were stemming doing its job (a FIM alert on
   // /etc/passwd, an EDR "Webshell_Dropper", "Volatility3"). Two were real, and
   // both are pinned here.
   const ob = stripComments(read("server/outOfBoxRules.ts"));

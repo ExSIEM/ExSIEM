@@ -1,5 +1,5 @@
 /**
- * CVE / OSV vulnerability matcher (Wazuh-style, agent-inventory-based).
+ * CVE / OSV vulnerability matcher (agent-inventory-based).
  *
  * Agents already POST their installed-package inventory to
  * /api/agents/inventory. This module correlates those package lists against

@@ -2231,7 +2231,13 @@ const covered = new Set<string>();
   // the coverage with it. Coverage bought by a mis-attribution is not coverage,
   // so the honest number is one lower — and parseSentinelOneJson now appears
   // shadowed by `sentinelone` for realistic records, which is tracked separately.
-  const FLOOR = 2560;
+  // LOWERED BY FIVE, deliberately: the eleven Wazuh/OSSEC parsers were deleted —
+  // ExSIEM cannot collect from Wazuh agents, so those identities described an
+  // ingest that does not exist. Six of the eleven were already in the gap list;
+  // the other five carried corpus coverage, so the universe fell 3840 → 3829 and
+  // exercised fell 2560 → 2555 by exactly that amount. Coverage did not regress:
+  // the ratio rose, 66.67% → 66.73%.
+  const FLOOR = 2555;
   ok(exercised.length >= FLOOR,
     `coverage may only grow: ${exercised.length} exercised ≥ floor ${FLOOR} (raise the floor when you add corpus lines)`);
   if (exercised.length >= FLOOR) console.log(`  ✓ ratchet holds (floor ${FLOOR})`);
@@ -2870,7 +2876,11 @@ const covered = new Set<string>();
   console.log(`  exercised ONLY by a guard-derived line      : ${onlyPlaceholder.length}`);
 
   // Realistic coverage may only grow.
-  const REAL_FLOOR = 1252;
+  // LOWERED BY THREE, deliberately: same Wazuh/OSSEC deletion. Of the eleven
+  // removed identities, two were placeholder-only and three were exercised by a
+  // realistic record, so 1252 → 1249 is the deletion and nothing else. Ratio:
+  // 32.60% → 32.62%.
+  const REAL_FLOOR = 1249;
   ok(realistic.size >= REAL_FLOOR,
     `3o: realistic coverage may only grow: ${realistic.size} >= floor ${REAL_FLOOR} (raise the floor when you add realistic records)`);
   if (realistic.size > REAL_FLOOR + 10) {

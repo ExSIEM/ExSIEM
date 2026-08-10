@@ -1231,7 +1231,7 @@ export const onboardingProgress = pgTable("onboarding_progress", {
 // CVE / OSV vulnerability findings correlated from agent inventory snapshots.
 // One row per (vuln, package) per host. Findings flip to "resolved" when a
 // later inventory scan of the same host no longer matches them (package
-// upgraded/removed), Wazuh-style.
+// upgraded/removed).
 export const vulnerabilityFindings = pgTable("vulnerability_findings", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),

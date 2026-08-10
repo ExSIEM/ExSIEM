@@ -43043,33 +43043,6 @@ function parseSentinelOneDeepVizSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 40 — HIDS, Runtime Security, Cloud WAF, Compliance Scanning ─────────
 
-// OSSEC / OSSEC+ host-based IDS syslog
-//   OSSEC: Rule: 5712 fired (level 7) -> "SSHD authentication failed." Src IP: 192.168.1.5, User: root
-function parseOSSEC(line: string): NormalizedLog | null {
-  if (_isJsonDoc(line)) return null;
-  if (!/\bossec\b/i.test(line)) return null;
-  const rule = line.match(/Rule:\s*(\d+)/i)?.[1];
-  const level = line.match(/level\s+(\d+)/i)?.[1];
-  const ruleDesc = line.match(/->?\s*"([^"]+)"/)?.[1];
-  const srcIp = line.match(/Src(?:[\s_]*IP|IP):\s*([^\s,;]+)/i)?.[1]
-              ?? line.match(/source_ip:\s*([^\s,;]+)/i)?.[1];
-  const user = line.match(/User:\s*([^\s,;]+)/i)?.[1]
-             ?? line.match(/Src(?:[\s_]+)?User:\s*([^\s,;]+)/i)?.[1];
-  if (!rule && !ruleDesc) return null;
-  const lvl = parseInt(level ?? "0");
-  return {
-    timestamp: new Date(),
-    source: "ossec",
-    level: lvl >= 10 ? "error" : lvl >= 7 ? "warn" : "info",
-    category: "security",
-    message: `OSSEC Rule ${rule ?? "?"} (level ${level ?? "?"}): ${ruleDesc ?? "alert"} src=${srcIp ?? "?"}${user ? " user=" + user : ""}`,
-    sourceIp: safeIp(srcIp),
-    user: safeUser(user),
-    rawLine: line,
-    parserUsed: "parseOSSEC",
-  };
-}
-
 // AIDE (Advanced Intrusion Detection Environment) syslog
 //   AIDE: Entry /etc/passwd in database inode differs from filesystem
 function parseAIDE(line: string): NormalizedLog | null {
@@ -80802,47 +80775,6 @@ function parseTripwireJson(line: string): NormalizedLog | null {
   } catch { return null; }
 }
 
-function parseOSSECSyslog(line: string): NormalizedLog | null {
-  if (_isJsonDoc(line)) return null;
-  if (!/ossec|OSSEC|ossec-hids/i.test(line)) return null;
-  const ts = extractTimestamp(line);
-  const host = extractHostname(line);
-  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
-  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
-  return {
-    timestamp: ts || new Date().toISOString(),
-    source: "OSSEC",
-    level: mapSeverity(sevMatch?.[1] || "info"),
-    category: "security",
-    message: msgMatch?.[1] || _extSyslogBody(line),
-    hostname: host,
-    sourceIp: safeIp(srcMatch?.[1]),
-    rawLine: line,
-    parserUsed: "parseOSSECSyslog",
-  };
-}
-
-function parseOSSECJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.ossec_event && obj.product !== "ossec" && !obj.rule?.id) return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "OSSEC",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: obj.message || obj.msg || obj.description || obj.full_log || "",
-      sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.srcip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username || obj.dstuser),
-      hostname: obj.hostname || obj.host || obj.agent?.name,
-      rawLine: line,
-      parserUsed: "parseOSSECJson",
-    };
-  } catch { return null; }
-}
-
 function parseQualysFimSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/qualys|QUALYS|qfim|qualys-fim/i.test(line)) return null;
@@ -98227,13 +98159,6 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     if (parsed) return _memoHit(parseMacosASL, parsed);
   }
 
-  // 25h. OSSEC / Wazuh flattened alert — '** Alert NNN:' form, plus the
-  //      Wazuh archives/syslog form:
-  //      '<YYYY Mon DD HH:MM:SS> (agent) ip->location Rule: N (level N) -> ...'
-  if (/^\*\*\s*Alert\s+\d+(?:\.\d+)?:/i.test(trimmed)
-      || /^\d{4}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\(\S+\)\s+\S+->\S+\s+Rule:\s+\d+\s+\(level\s+\d+\)/.test(trimmed)) {
-  }
-
   // 26. Squid proxy
   if (/^\d+\.\d+\s+\d+\s+\S+\s+TCP_/.test(trimmed)) {
     const parsed = parseSquidLog(trimmed);
@@ -104159,12 +104084,6 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
 
   // ── Batch 40 — HIDS, Runtime Security, Cloud WAF, Compliance Scanning ──────────
 
-  // 357. OSSEC host-based IDS
-  if ((NG.has(7304051)) && /*lit:ossec*/ /\bossec\b/i.test(trimmed) && /\bRule:\s*\d+/i.test(trimmed)) {
-    const parsed = parseOSSEC(trimmed);
-    if (parsed) return _memoHit(parseOSSEC, parsed);
-  }
-
   // 358. AIDE file integrity monitor
   if ((NG.has(6383972)) && /*lit:aide*/ /\baide\b/i.test(trimmed) && /\b(?:Entry|differs|added|removed|changed)\b/i.test(trimmed)) {
     const parsed = parseAIDE(trimmed);
@@ -105587,8 +105506,6 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7628146))) { /*lit:tern_event,tern*/ const parsed = parseTernJson(trimmed); if (parsed) return _memoHit(parseTernJson, parsed); }
   if ((NG.has(7631465)||NG.has(7632741))) { /*lit:tripwire,twe*/ const parsed = parseTripwireB281Syslog(trimmed); if (parsed) return _memoHit(parseTripwireB281Syslog, parsed); }
   if ((NG.has(7631465)||NG.has(7632735))) { /*lit:tripwire_event,tripwire,tw_change_id*/ const parsed = parseTripwireJson(trimmed); if (parsed) return _memoHit(parseTripwireJson, parsed); }
-  if ((NG.has(7304051))) { /*lit:ossec*/ const parsed = parseOSSECSyslog(trimmed); if (parsed) return _memoHit(parseOSSECSyslog, parsed); }
-  if ((NG.has(7304051)||NG.has(7501164))) { /*lit:ossec_event,ossec,rule*/ const parsed = parseOSSECJson(trimmed); if (parsed) return _memoHit(parseOSSECJson, parsed); }
   if ((NG.has(7435617)||NG.has(7431785))) { /*lit:qualys,qfim*/ const parsed = parseQualysFimSyslog(trimmed); if (parsed) return _memoHit(parseQualysFimSyslog, parsed); }
   if ((NG.has(7435617)||NG.has(7369327)||NG.has(6711661))) { /*lit:qualys_fim_event,product,fim_event_id*/ const parsed = parseQualysFimJson(trimmed); if (parsed) return _memoHit(parseQualysFimJson, parsed); }
   if ((NG.has(6448505)||NG.has(6711661)||NG.has(6452326))) { /*lit:beyondtrust,fim,btfim*/ const parsed = parseBeyondTrustFimSyslog(trimmed); if (parsed) return _memoHit(parseBeyondTrustFimSyslog, parsed); }
@@ -108806,7 +108723,6 @@ export const PARSER_REGISTRY = [
   { name: "Kubeaudit Kubernetes Security Scan (JSON)", format: "JSON", vendors: "Shopify Kubeaudit Kubernetes security scanner", detector: "AuditResultName + ResourceKind + ResourceName/Namespace in JSON" },
 
   // ── Batch 40: HIDS, Runtime Security, Cloud WAF, Compliance Scanning ────────────
-  { name: "OSSEC Host-Based IDS (syslog)", format: "Syslog/Text", vendors: "OSSEC / OSSEC+ host-based intrusion detection system", detector: "ossec keyword with Rule: <number> fired (level <n>) pattern" },
   { name: "AIDE File Integrity Monitor (syslog)", format: "Syslog/Text", vendors: "AIDE (Advanced Intrusion Detection Environment) file integrity monitor", detector: "aide keyword with Entry/differs/added/removed/changed pattern" },
   { name: "Lynis Security Auditing (syslog)", format: "Syslog/Text", vendors: "Lynis security auditing and compliance tool", detector: "lynis keyword with Result:|Warning:|Suggestion: or test ID pattern" },
   { name: "rkhunter Rootkit Scanner (syslog)", format: "Syslog/Text", vendors: "rkhunter (Rootkit Hunter) scanner output", detector: "rkhunter keyword with Warning:|Checking...|[WARNING/FOUND/INFECTED] pattern" },

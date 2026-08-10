@@ -1,5 +1,5 @@
 /**
- * ExSIEM rootkit & anomaly checks (Wazuh "rootcheck" equivalent).
+ * ExSIEM rootkit & anomaly checks.
  *
  * Cross-view detection with native OS interfaces only — no kernel modules,
  * no bundled binaries, no npm dependencies — so this ships alongside
