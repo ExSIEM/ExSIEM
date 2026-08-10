@@ -3,6 +3,13 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.937.0] - 2026-08-10
+
+- **A decimal `TicketEncryptionType` no longer discards the record.** `.toLowerCase()` on a number threw, sending every Kerberos 4768/4769/4771 from such an exporter to `raw`. Encryption type and status are coerced first and a decimal 23 renders as `0x17`; Kerberos records also now carry an `action`, so a granted service ticket differs from a refused pre-auth.
+- **CyberArk EPM reads the verdict from the verdict fields.** A blocked elevation scored `info` with no `action`; the reason and the binary's hash are now captured.
+- **Claroty OT alerts name both ends** — target asset and destination IP, plus protocol in its own field and the site.
+- **Gate repair (self-inflicted):** invariants 789-792 sat past the summary print, so they ran uncounted and could not fail the build. New invariant 793 forbids anything after the summary and is verified to fire. Gate 2,769.
+
 ## [2.936.0] - 2026-08-10
 
 Starts paying down the verification debt the external review called its largest finding — with real wire lines, not regex-derived ones.
