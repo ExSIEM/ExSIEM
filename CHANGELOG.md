@@ -3,6 +3,14 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.926.0] - 2026-08-10
+
+- **GCP service parsers no longer eaten by the generic audit reader.** `parseGCPAuditLog` now defers to `parseGoogleCloudIDSJson`, `parseGCPArtifactRegistryJson` and `parseGCPBeyondCorpJson`. Worst case: a CRITICAL Cobalt Strike C2 finding carrying both endpoints, destination port and protocol reached storage as `source=gcp category=cloud message="ids.googleapis.com%2Fthreat"` with no addresses — indistinguishable from any other GCP log line. Cloud IDS also only read a bare `finding`, never the `jsonPayload` envelope GCP actually delivers, so it could not have claimed the record even running first.
+- **Artifact Registry / BeyondCorp fidelity.** A package deletion scored `info` and dropped `resourceName`, so two deletions read identically; BeyondCorp lost which zero-trust connection was torn down.
+- **IBM QRadar offences carry a verdict and a disposition.** The winning twin emitted no `action` at all and dropped `status`, so a CLOSED offence arrived byte-identical to a live one. Now carries action (matching the sibling parser's convention), `offenseStatus`, severity/credibility/relevance, event count and assignee.
+- **`docs/PARSER_DEFECT_LEDGER.json` + block 3t:** confirmed-defect counts are derived on every run with a one-way `OPEN_CEILING` ratchet, replacing a hand-kept tally that had drifted from 20 to a reported 26.
+- **Parser count corrected** 3,864 → 3,859 across README, `docs/SUPPORTED_LOG_SOURCES.md` and `server/puntConsumer.ts`, with the two coverage ratchets lowered to match the deleted Wazuh parsers.
+
 ## [2.925.0] - 2026-08-10
 
 A response-body secret-leakage audit — a live probe that plants a sentinel secret in ~15 resource types and greps every read path for it, plus a systematic static sweep of every secret-bearing table in `shared/schema.ts` — confirmed the codebase masks/strips every secret (API keys, passwords, MFA secrets, encrypted credentials, private keys, webhook/OAuth secrets) on every list/get/create/update path. No plaintext-secret or encrypted-blob leak exists. The sweep surfaced one contract-consistency deviation.
