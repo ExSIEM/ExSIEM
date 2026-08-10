@@ -126,6 +126,21 @@ export const aiSearchLimiter = createRateLimiter(
   "Too many AI search requests, please wait before trying again"
 );
 
+// Structured ExQL is NOT an AI search. performAiLogSearch only calls the LLM
+// generator when looksLikeExQL(query) is false; a typed/structured query runs
+// straight against the ExQL engine and costs no model tokens at all. Metering it
+// out of the AI budget above (10 per 5 minutes) throttled the single most-used
+// operation in a SOC: /api/logs/search 307s into /api/logs/ai-search, so the
+// ExQL Explorer, saved searches, threat hunting, scheduled reports and any
+// auto-refreshing dashboard panel shared one 10-query allowance — an analyst hit
+// 429 within a couple of minutes of ordinary work. This ceiling is sized for
+// interactive human searching plus dashboard refresh, and still bounds abuse.
+export const exqlSearchLimiter = createRateLimiter(
+  60 * 1000, // 1 minute
+  300, // structured ExQL queries per minute per IP/user
+  "Too many search requests, please wait before trying again"
+);
+
 export const uploadLimiter = createRateLimiter(
   60 * 60 * 1000, // 1 hour
   20, // 20 uploads per hour per IP/user
