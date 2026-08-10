@@ -3,6 +3,49 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.906.0] - 2026-08-10
+
+Last release worked the ledger's THIN list. This one fixes the reason that list was incomplete.
+
+`npm run parsers:ledger` checked for dropped fields **only on parsers it had already graded THIN** (`if (s.richLines > 0) continue`). A parser that sets one field and drops four is graded RICH — and then never looked at again. That is the same defect as a THIN parser dropping its only field, just quieter and, until now, unmeasured.
+
+The check now runs on **every** parser, with a marker discharged by the *set* of fields that could satisfy it: a raw IPv4 is answered by `sourceIp` **or** `destinationIp`, so a parser that correctly filed the only address as a destination is not reported. `process` has no typed column at all, so a value surfaced through the queryable `fields` bag discharges it too — without that, every parser doing the right thing would have been reported as dropping it forever, with no possible fix. The `fields` bag deliberately does **not** move a parser to RICH; that would inflate the headline with values no threshold or groupBy rule can key on.
+
+**80 findings surfaced on the first run. 10 fixed here, taking it to 72** (re-measured after merging main, which landed its own parser sweep in parallel).
+
+### Fixed
+
+- **Sysmon event 22 (DnsQuery) discarded the resolved address.** Event 22 has no `DestinationIp` — the answer is in `QueryResults`, a semicolon-separated list. It was never read, so a Sysmon DNS query to a C2 domain reached the database with the resolved IP gone: the one field that lets a DNS event join a firewall or NetFlow record.
+
+- **Cortex XDR's alert export had no IP at all.** It emits `host_ip` as a **repeated** field (`["10.44.2.117"]`) and carries no `action_remote_ip`, and `host_ip` was not read — so a `BLOCKED` WildFire alert arrived with no address. The same array trap as Chronicle, in a second parser. Unwrapping happens before `safeIp()`, not after.
+
+- **Juniper SRX flow events were stamped with the ingest time and named no device.** The SRX writes its clock to `event-time`; only `timestamp` was read. On a firewall feed that silently destroys ordering and any rule with a time window. The deciding device sat in the line under the literal key `hostname` and was dropped. `username: "N/A"` is now recognised as the placeholder it is rather than filed as an account called "N/A".
+
+- **Envoy access logs named neither caller nor callee.** Only the request line and status were parsed; the downstream client, the upstream host:port and the authority all sit in the quoted tail and were ignored. An access log with no client IP cannot rate-limit, geo-locate or attribute a single request.
+
+- **Aqua Security runtime blocks dropped the node, its address and the binary.** `host_name`, `host_ip` and `process_name` were all present and all discarded, so "which node blocked netcat, and how often" could not be asked of the one event class Aqua exists to produce.
+
+- **Twingate ZTNA denials dropped the client IP and the device.** Twingate names them `client_ip` and `device_name` — the two fields a denial is investigated by.
+
+- **Nuclei findings could not be joined to any network record.** `host` is the name; `ip` and `port` are the address it resolved to, and only the name was read — so a critical Log4Shell finding had no address.
+
+- **Twistlock incidents dropped the account and the reverse-shell peer.** The triggering audit entry names the account (`root`) and the effect; the peer address the shell connected out to is the only network indicator the record carries.
+
+- **Azure App Service dropped the request outcome.** A 403 on `POST /api/v2/account/login` is a failed authentication, and the `Result` App Service reports was set as no field — a credential-stuffing rule counting failures per IP had nothing to count. `CsHost` is the stable site; `ComputerName` is a rotating instance name and goes to `fields`.
+
+- **Cisco Threat Grid sandbox verdicts carried no hash.** `iocs` is populated post-parse from the *message*, and the message shows the filename whenever one is present — so a named sample reached the database with `score 95/100 [malicious]` and no hash at all. It is now populated directly from `sha256`/`sha1`/`md5`, which `parseLogLine()` honours over re-deriving from text. This closes the last real finding in `tools/audit-parser-fidelity.ts`; the one remaining is the known Defender XDR `threatName: null` false positive.
+
+### Deliberately left unset
+
+- An nmap scan reports **many** ports (22 open, 443 open, 3306 filtered on one host). Picking one to occupy the single `NormalizedLog.port` would assert something about the host that is not true, so the open set goes to `fields` and the port column stays empty. The PTR name **is** now set — asset correlation is most of what a discovery scan is for.
+- The IPv4s inside an MCP tool argument, a Docker `Actor` envelope, and a Carbon Black process record are reported by the new check and are **not** fixed: they are heuristic false positives, and inventing fields to silence them would be worse than the report.
+
+### Hardened
+
+- The security-regression invariant pinning `parseCortexXDR`'s `sourceIp` fallback had the same defect as the one fixed last release for `parseCortexXDREnrichedJson`: it was anchored on one exact source expression, so extending the chain with a **correct** IP-typed field read as a regression while a wrong one written beside it would still pass. It now resolves the chain and requires every field in it to be IP-typed, and separately requires the `host_ip` array unwrap. Both mutations — reintroducing the username fallback, and deleting the unwrap — are caught.
+
+Verified: gate 2710/0, smoke 13637/0, parser-universe 214/0, parser-field-keying 50/0, `test:health` 7/7 suites, `tsc` clean.
+
 ## [2.905.0] - 2026-08-10
 
 ### Fixed — Tines was unreachable for the only feed a SIEM receives
