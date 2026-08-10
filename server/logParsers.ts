@@ -25075,7 +25075,11 @@ function parseServiceNowSyslog(line: string): NormalizedLog | null {
   const category = /\bcategory=([\w_\-]+)/i.exec(line)?.[1] ?? "";
   const user = /\buser=([\w_.\-@]+)/i.exec(line)?.[1] ?? "";
   const assignmentGroup = /\bassignment_group=([\w_\-]+)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { "1": "critical", "2": "error", "3": "warn", "4": "info", "5": "info" };
+  // "critical" is NOT a legal level — the schema is error|warn|info|debug, and
+  // anything else sails straight through to storage, where every severity
+  // filter and threshold comparison silently fails to match it. ServiceNow
+  // priority 1 is the most severe, which is `error`.
+  const sevMap: Record<string, string> = { "1": "error", "2": "error", "3": "warn", "4": "info", "5": "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "servicenow",
@@ -25291,7 +25295,11 @@ function parseCiscoIOSSyslog(line: string): NormalizedLog | null {
   const user = /\[user:\s*([\w.\-@]+)\]/i.exec(description)?.[1] ?? "";
   const srcIp = /\[Source:\s*([\d.]+)\]/i.exec(description)?.[1] ?? "";
   const iface = /Interface\s+([\w./]+)/i.exec(description)?.[1] ?? "";
-  const numMap: Record<string, string> = { "0": "critical", "1": "critical", "2": "critical", "3": "error", "4": "warn", "5": "info", "6": "info", "7": "info" };
+  // `critical` is NOT a legal level. The schema is error|warn|info|debug, and
+  // anything outside it sails through to storage where every severity filter
+  // and threshold comparison silently fails to match — the record is stored
+  // but is invisible to the alerting that should have seen it first.
+  const numMap: Record<string, string> = { "0": "error", "1": "error", "2": "error", "3": "error", "4": "warn", "5": "info", "6": "info", "7": "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "cisco-ios",
@@ -34255,14 +34263,20 @@ function parseIcingaJson(obj: any): NormalizedLog | null {
                || typeof obj.check_result.state === "number"))) {
     return null;
   }
-  if (!obj?.host?.name || obj.check_result === undefined) return null;
+  // Icinga 2's event stream sends `host` and `service` as PLAIN STRINGS
+  // ({"host":"example.localdomain","service":"ping4",...}), never as
+  // {name: ...} objects — so requiring `host.name` made this parser unreachable
+  // for the shape Icinga actually emits.
+  const icHost = typeof obj?.host === "string" ? obj.host : obj?.host?.name;
+  const icService = typeof obj?.service === "string" ? obj.service : obj?.service?.name;
+  if (!icHost || obj.check_result === undefined) return null;
   const exitStatus = obj.check_result?.exit_status ?? obj.check_result?.state;
   const level = exitStatus === 2 || String(obj.check_result?.output ?? "").includes("CRITICAL") ? "error" : exitStatus === 1 ? "warn" : "info";
   return {
     timestamp: obj.timestamp ?? new Date().toISOString(),
     source: "icinga2", level, category: "monitoring",
-    message: `Icinga2: host=${obj.host.name}${obj.service?.name ? ` service=${obj.service.name}` : ""} exit=${exitStatus ?? "?"}${obj.check_result?.output ? ` output=${obj.check_result.output}` : ""}`,
-    hostname: obj.host.name, rawLine: JSON.stringify(obj), parserUsed: "parseIcingaJson",
+    message: `Icinga2: host=${icHost}${icService ? ` service=${icService}` : ""} exit=${exitStatus ?? "?"}${obj.check_result?.output ? ` output=${obj.check_result.output}` : ""}`,
+    hostname: icHost, rawLine: JSON.stringify(obj), parserUsed: "parseIcingaJson",
   };
 }
 
@@ -38964,8 +38978,18 @@ function parseServiceNowJson(obj: any): NormalizedLog | null {
   const user = obj.user ?? obj.opened_by ?? obj.caller_id ?? "";
   const assignmentGroup = obj.assignment_group ?? obj.assigned_to ?? "";
   if (!event || (!incidentId && !assignmentGroup)) return null;
-  if (!/\b(?:IncidentCreated|IncidentResolved|ChangeRequest|Problem|ServiceNow|SNOW|INC|CHG)\b/i.test(String(event) + String(incidentId) + String(obj.source ?? ""))) return null;
-  const sevMap: Record<string, string> = { "1": "critical", "2": "error", "3": "warn", "4": "info", "5": "info" };
+  // The three values were CONCATENATED with no separator, so the junction
+  // destroyed the word boundaries the pattern depends on: an event of
+  // "IncidentCreated" followed by an id of "INC0012345" produced
+  // "IncidentCreatedINC0012345…", where neither \bINC\b nor
+  // \bIncidentCreated\b can match. Join on a delimiter.
+  if (!/\b(?:IncidentCreated|IncidentResolved|ChangeRequest|Problem|ServiceNow|SNOW|INC|CHG)\b/i
+        .test([event, incidentId, obj.source ?? ""].map(String).join(" "))) return null;
+  // `critical` is NOT a legal level. The schema is error|warn|info|debug, and
+  // anything outside it sails through to storage where every severity filter
+  // and threshold comparison silently fails to match — the record is stored
+  // but is invisible to the alerting that should have seen it first.
+  const sevMap: Record<string, string> = { "1": "error", "2": "error", "3": "warn", "4": "info", "5": "info" };
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "servicenow",
@@ -39045,7 +39069,10 @@ function parseCiscoIOSJson(obj: any): NormalizedLog | null {
   const srcIp = obj.source_ip ?? obj.src_ip ?? obj.sourceIp ?? "";
   if (!facility || !mnemonic) return null;
   if (!/\b(?:ios|SEC_LOGIN|LINEPROTO|BGP|OSPF|EIGRP|AAA|LINK|SYS)\b/i.test(String(facility))) return null;
-  const numMap: Record<number, string> = { 0: "critical", 1: "critical", 2: "critical", 3: "error", 4: "warn", 5: "info", 6: "info", 7: "info" };
+  // `critical` is not a legal level — see the syslog sibling. Cisco IOS
+  // severities 0-2 (emergency/alert/critical) are the most severe records the
+  // device emits, and they were the ones no severity filter could match.
+  const numMap: Record<number, string> = { 0: "error", 1: "error", 2: "error", 3: "error", 4: "warn", 5: "info", 6: "info", 7: "info" };
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "cisco-ios",
@@ -50706,8 +50733,16 @@ function parseHarborRegistry(obj: any): NormalizedLog | null {
 // kube-bench CIS Kubernetes benchmark JSON
 //   { "Tests": [{ "section": "1", "desc": "Control Plane", "results": [{ "test_number": "1.1.1", "status": "FAIL", "scored": true }] }] }
 function parseKubeBench(obj: any): NormalizedLog | null {
-  if (!obj?.Tests || !Array.isArray(obj.Tests)) return null;
-  if (!obj?.Totals && !obj?.totals) return null;
+  // Real `kube-bench --json` output nests the sections under `Controls[]`
+  // (each with its own `tests[]`), and only the older/embedded shape puts
+  // `Tests` at the top level. Requiring the top-level form made this parser
+  // unreachable for the tool's actual output, which carries `Totals` happily
+  // but never a top-level `Tests`.
+  const kbTests = Array.isArray(obj?.Tests) ? obj.Tests
+    : Array.isArray(obj?.Controls) ? obj.Controls.flatMap((c: any) => c?.tests ?? c?.Tests ?? [])
+    : null;
+  if (!kbTests || !Array.isArray(kbTests)) return null;
+  if (!obj?.Totals && !obj?.totals && !Array.isArray(obj?.Controls)) return null;
   const totals = obj.Totals ?? obj.totals ?? {};
   const failCount = Number(totals.total_fail ?? 0);
   const passCount = Number(totals.total_pass ?? 0);
@@ -58498,16 +58533,21 @@ function parseNutanixJson(obj: any): NormalizedLog | null {
 //    { "id": "...", "type": "RULE_DETECTION|IOC_MATCHES|...", "detection": { "ruleName": "...", "severity": "..." } }
 // ══════════════════════════════════════════════════════════════════════════════
 function parseChronicle(obj: any): NormalizedLog | null {
-  if (!obj?.detection?.ruleName || !obj?.type) return null;
+  // In the Chronicle / Google SecOps Detection resource, `detection` is a
+  // REPEATED field — a JSON ARRAY — so `obj.detection.ruleName` is undefined for
+  // every real record and this parser was unreachable for actual vendor data.
+  // Google's own api-samples-python list_detections sample shows the array form.
+  const det = Array.isArray(obj?.detection) ? obj.detection[0] : obj?.detection;
+  if (!det?.ruleName || !obj?.type) return null;
   if (!["RULE_DETECTION", "IOC_MATCHES", "GCTI_FINDING"].includes(obj.type)) return null;
-  const sev = String(obj.detection.severity || "medium").toLowerCase();
+  const sev = String(det.severity || "medium").toLowerCase();
   const srcIp = obj.collectionElements?.find((e: any) => e.label === "src")?.references?.[0]?.event?.principal?.ip;
   return {
     timestamp: obj.detectionTimestamp ? new Date(obj.detectionTimestamp) : new Date(),
     source: "google-chronicle",
     level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
     category: "threat_detection",
-    message: `[${sev}] ${obj.detection.ruleName}: ${(obj.detection.alertState || "").toLowerCase()} type=${obj.type}`,
+    message: `[${sev}] ${det.ruleName}: ${(det.alertState || "").toLowerCase()} type=${obj.type}`,
     sourceIp: safeIp(srcIp),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "google-chronicle",

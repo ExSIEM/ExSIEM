@@ -149,5 +149,33 @@
       "category": "*"
     },
     "line": "{\"resourceId\": \"/SUBSCRIPTIONS/8F4A2C1D-3B7E-4D19-9C0A-2E5F6A7B8C9D/RESOURCEGROUPS/RG-NET/PROVIDERS/MICROSOFT.NETWORK/AZUREFIREWALLS/FW-HUB\", \"category\": \"AzureFirewallNetworkRule\", \"operationName\": \"AzureFirewallNetworkRuleLog\", \"time\": \"2026-08-08T09:14:02.0000000Z\", \"properties\": {\"msg\": \"TCP request from 10.4.0.21:44122 to 203.0.113.90:443. Action: Deny.\"}}"
+  },
+  {
+    "label": "google-chronicle",
+    "wantFields": {
+      "category": "*"
+    },
+    "line": "{\"type\": \"RULE_DETECTION\", \"id\": \"de_9f2c11ee\", \"createdTime\": \"2026-08-08T09:14:02Z\", \"detection\": [{\"ruleName\": \"Suspicious LSASS Access\", \"ruleId\": \"ru_88213\", \"severity\": \"HIGH\", \"ruleType\": \"SINGLE_EVENT\", \"alertState\": \"ALERTING\"}], \"collectionElements\": [{\"label\": \"src\", \"references\": [{\"event\": {\"principal\": {\"ip\": [\"10.4.0.21\"], \"hostname\": \"FIN-WS-014\"}}}]}], \"detectionTime\": \"2026-08-08T09:14:02Z\"}"
+  },
+  {
+    "label": "kube-bench-json",
+    "wantFields": {
+      "category": "*"
+    },
+    "line": "{\"Controls\": [{\"id\": \"1\", \"version\": \"1.23\", \"text\": \"Control Plane Security Configuration\", \"node_type\": \"master\", \"tests\": [{\"section\": \"1.2\", \"desc\": \"API Server\", \"results\": [{\"test_number\": \"1.2.1\", \"test_desc\": \"Ensure that the --anonymous-auth argument is set to false\", \"status\": \"FAIL\", \"scored\": true, \"remediation\": \"Edit the API server pod specification file\"}]}]}], \"Totals\": {\"total_pass\": 41, \"total_fail\": 7, \"total_warn\": 12, \"total_info\": 0}}"
+  },
+  {
+    "label": "parseServiceNowJson",
+    "wantFields": {
+      "category": "*"
+    },
+    "line": "{\"event\": \"IncidentCreated\", \"number\": \"INC0012345\", \"priority\": \"1\", \"category\": \"Security\", \"opened_by\": \"jrivera\", \"assignment_group\": \"SOC\", \"short_description\": \"Malware detected on FIN-WS-014\", \"sys_created_on\": \"2026-08-08 09:14:02\"}"
+  },
+  {
+    "label": "parseIcingaJson",
+    "wantFields": {
+      "category": "*"
+    },
+    "line": "{\"type\": \"CheckResult\", \"host\": \"web-prod-01.corp.example.com\", \"service\": \"http\", \"timestamp\": 1786180442.317, \"check_result\": {\"exit_status\": 2, \"state\": 2, \"output\": \"HTTP CRITICAL - 503 Service Unavailable\", \"execution_start\": 1786180441.1, \"execution_end\": 1786180442.3}}"
   }
 ]
