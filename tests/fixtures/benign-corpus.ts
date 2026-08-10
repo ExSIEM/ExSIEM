@@ -582,4 +582,28 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<86>Aug  3 12:00:00 {host} smartd: Device: /dev/sda [SAT], SMART Usage Attribute: 194 Temperature_Celsius changed from 30 to 3{i}` },
   { id: "ec2-create-snapshot", bucket: "clean", why: "A snapshot being taken before a maintenance window.",
     line: `{"eventVersion":"1.08","eventSource":"ec2.amazonaws.com","eventName":"CreateSnapshot","userIdentity":{"userName":"{user}"},"requestParameters":{"volumeId":"vol-0dc{i}"}}` },
+
+  // The routine counterparts of the twelfth pass. The two Fortinet lines matter
+  // most: a failed VPN login is the single most common line a small business's
+  // firewall emits, and the CVE rule sits right next to it.
+  { id: "forti-vpn-login-ok", bucket: "clean", why: "A successful SSL VPN login. Same subtype and device as the exploit line, none of the overflow evidence.",
+    line: `<190>date=2026-08-03 time=12:00:00 devname="fg-100f" devid="FG100F" type="event" subtype="vpn" level="notice" action="ssl-login-success" user="{user}" remip=10.0.0.{i} tunneltype="ssl-tunnel" msg="SSL VPN tunnel up"` },
+  { id: "forti-vpn-login-fail", bucket: "clean", why: "Somebody mistyped their VPN password. Same action= as the exploit line.",
+    line: `<190>date=2026-08-03 time=12:00:00 devname="fg-100f" devid="FG100F" type="event" subtype="vpn" level="alert" action="ssl-login-fail" user="{user}" remip=10.0.0.{i} reason="wrong password"` },
+  { id: "ivanti-vpn-login-ok", bucket: "clean", why: "An ordinary Ivanti Connect Secure authentication.",
+    line: `<14>Aug  3 12:00:00 ics01 ive: pri=5 user={user} realm="Users" roles="Staff" op=login result="Primary authentication successful" src=10.0.0.{i}` },
+  { id: "sshd-single-timeout", bucket: "clean", why: "One pre-auth timeout — a laptop that closed its lid. regreSSHion is hundreds of these from one source.",
+    line: `<86>Aug  3 12:00:00 {host} sshd[912]: Timeout before authentication for 10.0.0.{i} port 51234` },
+  { id: "screenconnect-normal", bucket: "clean", why: "A normal ScreenConnect remote-support session.",
+    line: `<14>Aug  3 12:00:00 sc01 nginx: 10.0.0.{i} - - "GET /Script.ashx HTTP/1.1" 200 812 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0"` },
+  { id: "elastic-internal-query", bucket: "clean", why: "An application querying its own index with a sane page size.",
+    line: `<14>Aug  3 12:00:00 es01 elasticsearch: [o.e.r.RestController] 10.0.0.{i} GET /logs-2026.08.03/_search?size=50 200` },
+  { id: "bmc-sensor-poll", bucket: "clean", why: "A BMC reporting sensor readings. Management processors talk constantly.",
+    line: `<14>Aug  3 12:00:00 {host} ipmi: sensor reading: Inlet Temp 2{i}C, PSU1 OK, Fan1 4200 RPM` },
+  { id: "web-inbound-443", bucket: "clean", why: "The internet reaching a web server on 443 — the whole point of a web server. The exposure rule keys on management ports.",
+    line: `<14>Aug  3 12:00:00 fw01 %ASA-6-302013: Built inbound TCP connection 99{i} for outside:203.0.113.9/51234 to inside:10.0.0.9/443` },
+  { id: "sysmon-pipe-normal", bucket: "clean", why: "An ordinary Windows named pipe. Every workstation creates dozens.",
+    line: `<13>Aug  3 12:00:00 {host} Sysmon: EventID=17 Pipe Created: PipeName: \\Winsock2\\CatalogChangeListener-2f4-{i} Image: C:\\Windows\\System32\\svchost.exe` },
+  { id: "gcp-compute-insert", bucket: "clean", why: "A GCP instance being created — 'compute' contains the letters p-u-t, which is how a file-upload rule used to fire on it.",
+    line: `{"protoPayload":{"serviceName":"compute.googleapis.com","methodName":"v1.compute.instances.insert","authenticationInfo":{"principalEmail":"platform@corp.com"},"resourceName":"projects/corp-prod/zones/us-east1-b/instances/web-{i}"}}` },
 ];

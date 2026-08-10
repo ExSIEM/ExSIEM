@@ -411,7 +411,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
       // (measured: tools/bench-false-positives.ts). Word-bounded, and the
       // generic PHP primitives now require the `(` that makes them a call rather
       // than the word appearing in prose.
-      { field: "message", operator: "regex", value: "(?i)(webshell|web\\s+shell|\\bc99\\b|\\br57\\b|\\bb374k\\b|[?&](cmd|exec)=|passthru\\s*\\(|shell_exec\\s*\\(|eval\\s*\\()" },
+      // `eval\s*\(` on its own is a JavaScript idiom, and it fired CRITICAL on a
+      // rundll32 command line that happened to contain one — a living-off-the-land
+      // execution reported as a web shell. The PHP/ASP callables now need a web
+      // context beside them: request superglobals, base64_decode, php://input, or
+      // a server-side script extension.
+      { field: "message", operator: "regex", value: "(?i)(webshell|web\\s+shell|\\bc99\\b|\\br57\\b|\\bb374k\\b|china\\s?chopper|[?&](cmd|exec|shell)=|(passthru|shell_exec|proc_open|popen)\\s*\\(|eval\\s*\\([^\\n]{0,80}(\\$_(GET|POST|REQUEST|COOKIE)|base64_decode|gzinflate|php://input)|(\\$_(GET|POST|REQUEST))[^\\n]{0,60}(eval|system|assert|exec)\\s*\\(|\\.(php|asp|aspx|jsp)[^\\n]{0,80}(eval|system|cmd)\\s*\\()" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -842,7 +847,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Attempt to bypass Antimalware Scan Interface or Event Tracing for Windows",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(amsi.*bypass|amsiInitFailed|AmsiScanBuffer.*patch|etw.*disable|EtwEventWrite.*patch|SetThreadContext.*amsi)" },
+      // A substring bug with a nasty outcome. `etw.*disable` matched "N-etw-ork
+      // Address … not disabled", so a TERMINATED EMPLOYEE'S LOGON was reported
+      // as an AMSI bypass — critical severity, entirely the wrong incident, and
+      // the real finding (a leaver whose account was never disabled) went to
+      // nobody. `etw` is only ever a token, never a fragment.
+      { field: "message", operator: "regex", value: "(?i)(amsi[^\\n]{0,20}bypass|amsiInitFailed|AmsiScanBuffer[^\\n]{0,20}patch|\\bETW\\b[^\\n]{0,20}(disabl|patch|unhook|bypass)|EtwEventWrite[^\\n]{0,20}patch|SetThreadContext[^\\n]{0,20}amsi|amsi\\.dll[^\\n]{0,20}(patch|unhook)|System\\.Management\\.Automation\\.AmsiUtils)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1207,7 +1217,20 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Suspicious file extensions uploaded to web servers or file shares",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(upload|post|put|write).{0,80}\\.(exe|bat|cmd|ps1|vbs|js|hta|msi|dll|scr|pif|com|lnk|wsf|jar|php|asp|aspx|jsp)(\\s|$|\")" },
+      // The same class of bug, three times over: bare `post` matched inside
+      // "postex_ssh" (a Cobalt Strike pipe name), `put` inside "compute", and
+      // `write` inside a raw-disk write. Any of those within 80 characters of a
+      // ".exe" — which is most Windows telemetry — raised a file-upload alert.
+      // The verb has to be a verb. Dropped `.js` and `.com` from the extension
+      // list too: they match every JavaScript asset and every hostname.
+      //
+      // The first fix over-corrected: adding `file created|written` as a verb
+      // made the rule fire on EVERY Sysmon file-creation event naming a .exe or
+      // .dll — a user saving an installer to Downloads, Windows Update servicing
+      // System32, a printer driver landing under spool\drivers. The bench caught
+      // all three at 100/100. This rule is about UPLOADS, which is a network
+      // verb; local file creation belongs to the rules that own it.
+      { field: "message", operator: "regex", value: "(?i)(\\b(upload(ed|ing|s)?|POST|PUT|multipart/form-data)\\b[^\\n]{0,80}\\.(exe|bat|cmd|ps1|vbs|hta|msi|dll|scr|pif|lnk|wsf|jar|php|asp|aspx|jsp|jspx|war)(\\s|$|\"|\\?))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1403,26 +1426,16 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
 
   // ── Living Off the Land (LOLBins) ────────────────────────────────────
   {
-    name: "LOLBin - MSHTA Used for Code Execution",
-    description: "MSHTA used to execute code from remote or unusual locations",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)mshta\\.exe.{0,200}(http|https|ftp|\\\\\\\\|vbscript:|javascript:)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "LOLBin: MSHTA Code Execution",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1218.005"],
-  },
-  {
     name: "LOLBin - RunDLL32 Suspicious Execution",
     description: "RunDLL32 executing from unusual paths or with suspicious arguments",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)rundll32\\.exe.{0,200}(javascript:|advpack\\.dll.*LaunchINFSection|shell32\\.dll.*ShellExec_RunDLL|ieadvpack|syssetup\\.dll)" },
+      // Survivor of the rundll32 pair — two rules, same sub-technique, same
+      // severity, both firing on one command line. The union also adds the
+      // masquerade case (a DLL delivered as .png/.tmp/.dat), and narrows the UNC
+      // branch to a UNC path ending in .dll: `printui.dll,PrintUIEntry /n
+      // \\prn01\HP` is a printer being installed, not an attack.
+      { field: "message", operator: "regex", value: "(?i)(rundll32(\\.exe)?[^\\n]{0,200}(javascript:|vbscript:|https?:|\\\\\\\\[^\\n]{0,80}\\.dll|advpack\\.dll[^\\n]{0,40}LaunchINFSection|ieadvpack|syssetup\\.dll|shell32\\.dll[^\\n]{0,40}ShellExec_RunDLL|url\\.dll[^\\n]{0,20}OpenURL|pcwutl\\.dll|zipfldr\\.dll[^\\n]{0,20}RouteTheCall)|rundll32[^\\n]{0,120}\\.(tmp|dat|png|jpg|txt|log|bin),\\s*\\w)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1660,7 +1673,10 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Regsvr32 executing remote SCT/COM scriptlet to bypass application whitelisting",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)regsvr32.*(scrobj\\.dll|http:|ftp:|/s.*\\.sct|/u.*\\.sct)" },
+      // Survivor of THREE regsvr32 rules, all T1218.010, at two different
+      // severities — one squiblydoo raised three alerts and the analyst had to
+      // decide which severity to believe.
+      { field: "message", operator: "regex", value: "(?i)(squiblydoo|regsvr32(\\.exe)?[^\\n]{0,200}(scrobj\\.dll|\\.sct\\b|/i:https?:|/i:ftp:|/i:\\\\\\\\|scriptlet)|scrobj\\.dll[^\\n]{0,80}regsvr32)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2379,7 +2395,16 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Detects any authentication or resource access from accounts belonging to recently terminated employees.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(terminated.*user.*login|disabled.*account.*active|offboarded.*account.*access|former.*employee.*authenticated)" },
+      // A leaver whose account still authenticates is one of the few findings a
+      // thirty-person company will actually act on the same day, and this rule
+      // could not produce it: every branch pinned one word order ("terminated"
+      // BEFORE "login"), so an HR-enriched 4624 with the status appended at the
+      // end matched nothing. Both orders now, plus the IAM-review phrasings.
+      //
+      // Until this pass the case was not merely uncovered — it was MIS-covered:
+      // the only rule that fired on it was "AMSI / ETW Bypass Attempt", because
+      // `etw` matched inside "N-etw-ork Address". See that rule.
+      { field: "message", operator: "regex", value: "(?i)((terminated|offboarded|deprovisioned|former\\s+employee|ex.employee|leaver|separated)[^\\n]{0,120}(logon|log[\\s-]?in|logged\\s?on|authenticat|access|4624|sign.?in)|(logon|log[\\s-]?in|logged\\s?on|authenticat|4624|sign.?in)[^\\n]{0,200}(terminated|offboarded|deprovisioned|former\\s+employee|leaver)|disabled\\s+account[^\\n]{0,40}(active|authenticat|logon))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -5621,7 +5646,11 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects usage of the Impacket framework for network protocol attacks including wmiexec, smbexec, and secretsdump.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(impacket|wmiexec\\.py|smbexec\\.py|psexec\\.py|secretsdump\\.py|GetNPUsers\\.py|GetUserSPNs\\.py|atexec\\.py|dcomexec\\.py)" },
+      // The script names only ever appear on the ATTACKER'S box. On the victim —
+      // which is where our agent is — Impacket leaves output redirected to
+      // \\127.0.0.1\ADMIN$ under an epoch-stamped temp name, and a randomly named
+      // service. Those artefacts are the detection.
+      { field: "message", operator: "regex", value: "(?i)(impacket|(wmiexec|smbexec|psexec|secretsdump|GetNPUsers|GetUserSPNs|atexec|dcomexec|ntlmrelayx|ticketer|raiseChild)\\.py|\\\\{1,2}127\\.0\\.0\\.1\\\\{1,2}ADMIN\\$|ADMIN\\$\\\\{1,2}__\\d{10}|cmd\\.exe\\s+/Q\\s+/c[^\\n]{0,120}1>[^\\n]{0,60}ADMIN\\$|service\\s+BTOBTO)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -6080,21 +6109,6 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     alertTitle: "DCOM Lateral Movement Detected",
     mitreTactics: ["TA0008"],
     mitreTechniqueIds: ["T1021.003"],
-  },
-  {
-    name: "COM Scriptlet (SCT) Execution via Regsvr32",
-    description: "Detects regsvr32 /s /n /u /i executing remote scriptlets, a common UAC bypass and application whitelisting bypass technique.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(regsvr32.*\\.sct|regsvr32.*/i:http|regsvr32.*scrobj\\.dll|squiblydoo|regsvr32.*appdata.*\\.sct)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Regsvr32 Scriptlet Execution (Squiblydoo)",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1218.010"],
   },
 
   // ── Windows UAC Bypass ─────────────────────────────────────────────────────
@@ -7979,21 +7993,6 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
     mitreTechniqueIds: ["T1059.007"],
   },
   {
-    name: "HTA (HTML Application) Execution",
-    description: "Detects execution of HTA files via mshta.exe, commonly used for malicious payload delivery.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mshta.*http|mshta.*\\.hta.*AppData|mshta.*vbscript|mshta.*javascript|mshta.*Temp.*\\.hta|hta.*malicious.*spawn)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Execution",
-    alertTitle: "HTA Application Executed from Suspicious Location",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1218.005"],
-  },
-  {
     name: "Python / Perl Used as Attack Tool on Windows",
     description: "Detects Python or Perl interpreters executing network operations, downloads, or privilege escalation on Windows endpoints.",
     ruleType: "pattern_match",
@@ -8361,7 +8360,12 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
     description: "Detects unauthorized access to IPMI or BMC (Baseboard Management Controller) interfaces which provide out-of-band control over servers.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IPMI.*unauthorized|BMC.*access.*anomaly|iDRAC.*unexpected.*login|iLO.*unauthorized|IPMI.*cipher.*suite.*zero|ipmi.*anonymous.*auth)" },
+      // BMCs are the forgotten attack surface of a small business: a management
+      // processor with its own network stack, often on the flat LAN, frequently
+      // still on the vendor default password. Cipher suite 0 is the one that
+      // matters — it accepts ANY password — and the BMC logs it as `cipher=0`,
+      // not as "unauthorized".
+      { field: "message", operator: "regex", value: "(?i)(IPMI[^\\n]{0,60}(unauthorized|anonymous|cipher[^\\n]{0,12}0\\b|null\\s?auth)|cipher=0\\b[^\\n]{0,60}(privilege|ADMINISTRATOR|admin)|(iDRAC|iLO|BMC|IMM|XClarity)[^\\n]{0,80}(unauthorized|unexpected[^\\n]{0,10}login|session opened[^\\n]{0,60}(admin|root))|ipmitool[^\\n]{0,60}(-C\\s*0|user list|user set password))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -17862,7 +17866,12 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects administrative interfaces (Kubernetes, Elasticsearch, Redis) exposed to internet.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Elasticsearch.*internet.*exposed|Redis.*public.*access|Kubernetes.*API.*internet.*access|MongoDB.*public.*expose|admin.*panel.*internet.*facing)" },
+      // Nothing writes "admin panel internet facing" as a sentence. What DOES
+      // exist is a config auditor (Prowler, AWS Config, Nessus) reporting an
+      // ingress rule of 0.0.0.0/0 against a management port, and a firewall
+      // review saying the same. Port 443 open to the world is a web server and
+      // stays out; 22, 3389, 5985, 9200, 6379 and friends do not.
+      { field: "message", operator: "regex", value: "(?i)((management|admin|mgmt)[^\\n]{0,24}(interface|console|panel|port|endpoint)[^\\n]{0,60}(exposed|reachable|open|accessible)[^\\n]{0,40}(internet|0\\.0\\.0\\.0/0|::/0|public|any)|0\\.0\\.0\\.0/0[^\\n]{0,60}(:|port\\s*)(22|23|3389|5985|8443|9200|6379|27017|2375|5601|10000|161)\\b|(security\\s?group|firewall rule)[^\\n]{0,60}0\\.0\\.0\\.0/0[^\\n]{0,60}(ssh|rdp|winrm|admin|mgmt))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "src_ip" },
     timeWindowMinutes: 10,
@@ -18142,7 +18151,11 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects exploitation of CVE-2024-3400, a critical command injection vulnerability in Palo Alto Networks PAN-OS GlobalProtect.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PAN-OS.*CVE-2024-3400|GlobalProtect.*command.*injection.*CVE|paloalto.*globalprotect.*exploit.*2024|pan-os.*rce.*globalprotect|/var/appweb/sslvpndocs.*shell|PAN-OS.*unauthenticated.*rce.*exploit)" },
+      // Same defect as the other CVE rules: it wanted the number. The injection
+      // actually rides in the SESSID cookie, lands under /var/appweb/sslvpndocs,
+      // and is reached through /ssl-vpn/hipreport.esp — all of which the firewall
+      // logs verbatim.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2024-3400|/ssl-vpn/hipreport\\.esp|/var/appweb/sslvpndocs|SESSID=[^\\n]{0,120}(\\.\\./|`|\\$\\(|%60)|GlobalProtect[^\\n]{0,60}(command[^\\n]{0,10}injection|unauthenticated[^\\n]{0,10}rce)|pan-os[^\\n]{0,40}(rce|command injection|arbitrary file))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -18157,7 +18170,16 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects exploitation of CVE-2024-21762, a critical out-of-bounds write vulnerability in Fortinet FortiOS.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CVE-2024-21762.*fortigate|fortios.*out-of-bounds.*exploit.*2024|fortinet.*sslvpn.*cve-2024-21762|forti.*rce.*unauthenticated.*2024|fortigate.*unauthorized.*rce.*exploit)" },
+      // An appliance does not name its own CVE. A FortiGate writes a logid and a
+      // msg; an Ivanti writes an op and an arg; sshd writes "Timeout before
+      // authentication". This rule asked for the CVE number in the log line, so
+      // it could only ever fire on a threat-intel feed quoting itself — never on
+      // the appliance being exploited. What the exploit DOES leave is a request
+      // signature, and that is matchable.
+      // FortiOS leaves the request path (/remote/hostcheck_validate,
+      // /remote/logincheck) and, when the overflow lands, an sslvpnd crash. An
+      // ordinary failed VPN login carries neither.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2024-21762|CVE-2022-4247[45]|CVE-2023-2701[3]|/remote/(hostcheck_validate|logincheck|fgt_lang)|fortios?[^\\n]{0,60}(out.of.bounds|buffer overflow|chunked encoding)|sslvpnd?[^\\n]{0,40}(crash|overflow|segfault)|forti[^\\n]{0,40}(unauthenticated[^\\n]{0,20}rce|pre.auth[^\\n]{0,20}rce))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -18187,7 +18209,17 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects exploitation of CVE-2024-1709, a path traversal and authentication bypass in ConnectWise ScreenConnect.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CVE-2024-1709.*screenconnect|connectwise.*auth.*bypass.*2024|screenconnect.*path.*traversal.*exploit|connectwise.*setup.*wizard.*unauthorized|screenconnect.*unauthenticated.*admin)" },
+      // An appliance does not name its own CVE. A FortiGate writes a logid and a
+      // msg; an Ivanti writes an op and an arg; sshd writes "Timeout before
+      // authentication". This rule asked for the CVE number in the log line, so
+      // it could only ever fire on a threat-intel feed quoting itself — never on
+      // the appliance being exploited. What the exploit DOES leave is a request
+      // signature, and that is matchable.
+      //
+      // ScreenConnect's bypass is a trailing path segment on SetupWizard.aspx —
+      // the wizard itself on a fresh install has none, so the two are
+      // distinguishable, and the follow-up CreateUser call is the confirmation.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2024-1709|SetupWizard\\.aspx/[^\\s\"]|/Services/PageService\\.ashx[^\\n]{0,80}(CreateUser|AddUser)|screenconnect[^\\n]{0,40}(auth[^\\n]{0,10}bypass|unauthenticated[^\\n]{0,20}admin)|connectwise[^\\n]{0,40}setup[^\\n]{0,10}wizard[^\\n]{0,30}(unauth|bypass))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -18202,7 +18234,17 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects exploitation of CVE-2024-6387 (RegreSSHion), a race condition in OpenSSH sshd enabling unauthenticated RCE.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CVE-2024-6387|regresshion.*exploit|openssh.*race.*condition.*rce|sshd.*signal.*handler.*exploit|openssh.*unauthenticated.*rce.*2024|ssh.*CVE-2024-6387)" },
+      // An appliance does not name its own CVE. A FortiGate writes a logid and a
+      // msg; an Ivanti writes an op and an arg; sshd writes "Timeout before
+      // authentication". This rule asked for the CVE number in the log line, so
+      // it could only ever fire on a threat-intel feed quoting itself — never on
+      // the appliance being exploited. What the exploit DOES leave is a request
+      // signature, and that is matchable.
+      // regreSSHion is a race in sshd's SIGALRM handler, and the tell is VOLUME:
+      // hundreds of pre-auth grace-time expiries from one source. One "Timeout
+      // before authentication" is a laptop that closed its lid, so the count has
+      // to be part of the match.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2024-6387|regresshion|Timeout before authentication[^\\n]{0,200}(\\b[1-9]\\d{1,}\\b[^\\n]{0,40}(timeout|attempt)|SIGALRM|LoginGraceTime)|sshd[^\\n]{0,40}(signal handler|SIGALRM)[^\\n]{0,40}(race|exploit|unsafe)|openssh[^\\n]{0,40}race[^\\n]{0,20}condition[^\\n]{0,20}rce)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -18247,7 +18289,16 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects exploitation of CVE-2025-0282, a critical stack-based buffer overflow in Ivanti Connect Secure enabling unauthenticated RCE.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CVE-2025-0282|ivanti.*connect.*secure.*rce.*2025|pulse.*secure.*stack.*overflow.*exploit|ivanti.*VPN.*unauthenticated.*rce.*2025|ivanti.*cve-2025-0282)" },
+      // An appliance does not name its own CVE. A FortiGate writes a logid and a
+      // msg; an Ivanti writes an op and an arg; sshd writes "Timeout before
+      // authentication". This rule asked for the CVE number in the log line, so
+      // it could only ever fire on a threat-intel feed quoting itself — never on
+      // the appliance being exploited. What the exploit DOES leave is a request
+      // signature, and that is matchable.
+      // Ivanti's is an overflow in the IF-T/TLS clientCapabilities field, reached
+      // through /dana-na/auth/url_default/welcome.cgi. An ordinary VPN login
+      // touches neither.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2025-0282|CVE-2023-4696[6]|/dana-na/auth/url_default/welcome\\.cgi|IF-T/TLS[^\\n]{0,80}(clientCapabilities|overflow)|clientCapabilities[^\\n]{0,60}(overflow|buffer)|/dana-na/[^\\n]{0,60}(traversal|\\.\\./)|ivanti[^\\n]{0,40}(connect[^\\n]{0,10}secure|pulse)[^\\n]{0,40}(overflow|rce|unauthenticated))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -21129,7 +21180,12 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects Cobalt Strike beacon communication via named pipes used for SMB lateral movement.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cobalt.*strike.*named.*pipe|cs.*beacon.*smb.*pipe|\\\\pipe\\\\msagent_.*cobalt|named.*pipe.*MSSE.*cobalt|cobalt.*strike.*smb.*C2|beacon.*named.*pipe.*lateral)" },
+      // The pipe names ARE the signature — that is the whole point of naming
+      // them — but every branch demanded the words "cobalt strike" beside them,
+      // which only a threat-intel report ever writes. Sysmon writes
+      // `PipeName: \postex_ssh_a4f2` and nothing else. Matched now with one or
+      // two backslashes, because collectors disagree about escaping.
+      { field: "message", operator: "regex", value: "(?i)(cobalt[^\\n]{0,20}strike[^\\n]{0,40}(named\\s?)?pipe|\\\\{1,2}(pipe\\\\{1,2})?(msagent_|postex_|status_|MSSE-|mojo_7\\d{3})|PipeName:?\\s*\\\\{1,2}(msagent_|postex_|status_|MSSE-)|beacon[^\\n]{0,20}named[^\\n]{0,10}pipe|\\bsmb[^\\n]{0,10}beacon\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -21677,21 +21733,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "Regsvcs/Regasm Application Control Bypass",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1218.009"],
-  },
-  {
-    name: "T1218.011 Rundll32 Unusual Execution",
-    description: "Detects unusual rundll32.exe executions used to load malicious DLLs or bypass application control.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rundll32.*javascript:|rundll32.*vbscript:|rundll32.*http.*dll|rundll32.*shell32.*ShellExec|rundll32.*url\.dll.*OpenURL|rundll32.*pcwutl.*dll)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Rundll32 Unusual Execution Pattern",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1218.011"],
   },
   {
     name: "T1134.002 Create Process with Token",
@@ -24396,7 +24437,11 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects unauthorized access to sensitive Elasticsearch indices exposing data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(elasticsearch.*unauth.*index|elastic.*open.*port.*9200.*public|kibana.*unauth.*dashboard|elasticsearch.*no.*auth.*access|elastic.*index.*password.*dump|Kibana.*exposed.*internet)" },
+      // Elasticsearch does not log the word "unauthorised" — an unauthenticated
+      // cluster logs a plain 200. The evidence is the shape of the request: a
+      // _all/_search with a four-digit size, or an auditor naming the port and
+      // the missing authentication.
+      { field: "message", operator: "regex", value: "(?i)((elasticsearch|kibana|opensearch)[^\\n]{0,80}(no auth|without auth|unauth|anonymous|no authentication)|(:9200|:5601|:9300)[^\\n]{0,60}(public|internet|0\\.0\\.0\\.0)|GET\\s+/(_all|_cat/indices|_search)[^\\n]{0,80}\\bsize=\\d{4,}|_all/_search[^\\n]{0,60}\\b\\d{4,}\\b[^\\n]{0,20}document|elasticsearch[^\\n]{0,40}index[^\\n]{0,40}(dump|exfil))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -27300,21 +27345,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1547.001"],
   },
-  {
-    name: "Regsvr32 Scriptlet Execution (LOLBAS)",
-    description: "Detects regsvr32.exe used to execute remote scriptlets, bypassing AppLocker.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(regsvr32.*\\/i:http|regsvr32.*scrobj|regsvr32.*\\.sct|scrobj\\.dll.*regsvr32|regsvr32.*scriptlet)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Regsvr32 Scriptlet Bypass (LOLBAS)",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1218.010"],
-  },
 
   // ── Batch 118 – PowerShell Attack Techniques ──────────────────────────────
   {
@@ -27354,7 +27384,11 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects mshta.exe executing remote VBScript or JScript scriptlets (LOLBAS).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mshta.*vbscript|mshta.*javascript|mshta.*jscript|mshta.*Execute|mshta.*script|Image.*mshta\\.exe.*CommandLine)" },
+      // Survivor of THREE mshta rules, all T1218.005. Also fixes an ordering bug
+      // they shared: an .hta staged under AppData was only matched when the path
+      // came AFTER the extension, which is the opposite of how a file-creation
+      // event is written.
+      { field: "message", operator: "regex", value: "(?i)(mshta(\\.exe)?[^\\n]{0,200}(https?:|ftp:|\\\\\\\\|vbscript:|javascript:|jscript|\\.hta\\b|Execute\\s*\\()|\\.hta\\b[^\\n]{0,80}(AppData|\\\\Temp\\\\|Public|Downloads)|(AppData|\\\\Temp\\\\|Public|Downloads)[^\\n]{0,80}\\.hta\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -28546,6 +28580,15 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   // the library previously matched stops matching.
   "Pass-the-Hash Authentication Detected": "Pass-the-Hash Detected",
   "Pass-the-Hash Attack Detected": "Pass-the-Hash Detected",
+  // LOLBin duplicates: two rules for rundll32, three for regsvr32, three for
+  // mshta — each set carrying the SAME sub-technique at different severities,
+  // so one squiblydoo raised three alerts and the analyst had to pick which
+  // severity to believe.
+  "T1218.011 Rundll32 Unusual Execution": "LOLBin - RunDLL32 Suspicious Execution",
+  "COM Scriptlet (SCT) Execution via Regsvr32": "LOLBin - Regsvr32 COM Scriptlet",
+  "Regsvr32 Scriptlet Execution (LOLBAS)": "LOLBin - Regsvr32 COM Scriptlet",
+  "HTA (HTML Application) Execution": "MSHTA Scriptlet Execution",
+  "LOLBin - MSHTA Used for Code Execution": "MSHTA Scriptlet Execution",
   // Three more one-event-many-alerts clusters: four rules on a SharpHound run,
   // five on a single mailbox forwarding rule, three on one schtasks line.
   "LDAP Reconnaissance - BloodHound / SharpHound": "Active Directory Enumeration",
