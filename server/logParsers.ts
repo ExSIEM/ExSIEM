@@ -3850,7 +3850,12 @@ function cloudTrailResourceMarker(obj: any): string {
 // attacker performs precisely so that LATER events are not seen. They carry no
 // errorCode (they succeed), so the isError path filed them at "info": a
 // StopLogging or LeaveOrganization sat below every alerting threshold.
-const CT_EVASION = /^(StopLogging|DeleteTrail|UpdateTrail|PutEventSelectors|DeleteFlowLogs|LeaveOrganization|DeactivateMFADevice|DeleteAlarms|DisableAlarmActions|DeleteDetector|DisassociateFromMasterAccount|DisassociateFromAdministratorAccount|StopMonitoringMembers|DeleteMembers|DisableEbsEncryptionByDefault)$/;
+// …and the guardrail removals belong to the same class. Deleting a permissions
+// boundary takes the cap off what a role may do; stopping Config or deleting a
+// log group removes the record of what it then does. All succeed, all carry no
+// errorCode, and all sat at "info" — the quietest possible entry for the step
+// that makes the next step invisible.
+const CT_EVASION = /^(StopLogging|DeleteTrail|UpdateTrail|PutEventSelectors|DeleteFlowLogs|LeaveOrganization|DeactivateMFADevice|DeleteAlarms|DisableAlarmActions|DeleteDetector|DisassociateFromMasterAccount|DisassociateFromAdministratorAccount|StopMonitoringMembers|DeleteMembers|DisableEbsEncryptionByDefault|DeleteRolePermissionsBoundary|DeleteUserPermissionsBoundary|DeleteAccountPublicAccessBlock|StopConfigurationRecorder|DeleteConfigurationRecorder|DeleteDeliveryChannel|DeleteConfigRule|DisableSecurityHub|DeleteLogGroup|DeleteLogStream|ScheduleKeyDeletion|DisableKey)$/;
 function cloudTrailReqMarkers(obj: any): string {
   if (!obj?.requestParameters || !REQ_MARKER_EVENTS.has(obj.eventName)) return "";
   const vals: string[] = [];
@@ -5046,13 +5051,23 @@ function parseF5BigIP(line: string): NormalizedLog | null {
     const destIp = line.match(/\bdest_ip="?([0-9a-fA-F.:]+)/i)?.[1];
     const destPort = line.match(/\bdest_port="?(\d+)/i)?.[1];
     const requestStatus = line.match(/\brequest_status="?(\w+)/i)?.[1];
+    // ASM request logs carry the event time in date_time= — policy_apply_date=
+    // is when the POLICY was deployed (often weeks earlier) and must not win.
+    const eventTime = line.match(/\bdate_time="(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})"/)?.[1];
+    const unitHost = line.match(/\bunit_hostname="?([^",\s]+)"?/)?.[1];
+    const asmUser = line.match(/\busername="([^"]+)"/)?.[1];
+    const asmSev = line.match(/\bseverity="(\w+)"/i)?.[1];
     return {
-      timestamp: new Date(), source: "f5-bigip",
-      level: /attack|violation|reject|error/i.test(line) ? "warn" : "info",
+      timestamp: eventTime ? new Date(eventTime.replace(" ", "T") + "Z") : new Date(),
+      source: "f5-bigip",
+      level: /^(critical|emergency|alert|error)$/i.test(asmSev || "") ? "error"
+        : /attack|violation|reject|error/i.test(line) ? "warn" : "info",
       category: /ASM|violation|attack/i.test(line) ? "waf" : "loadbalancer",
       message: line, sourceIp: safeIp(clientIp ?? extractIPs(line)[0]),
       destinationIp: safeIp(destIp ?? (clientIp ? undefined : extractIPs(line)[1])),
       port: safePort(destPort),
+      user: asmUser && asmUser !== "N/A" ? safeUser(asmUser) : undefined,
+      hostname: unitHost,
       action: requestStatus?.toLowerCase(),
       rawLine: line, parserUsed: "f5",
     };
@@ -35986,6 +36001,36 @@ function parseClickHouseJson(obj: any): NormalizedLog | null {
   return { timestamp: ts, source: "clickhouse", level: lvl, category: "analytics-database", message: msg, sourceIp: safeIp(obj.client_address), user: safeUser(obj.user), hostname: obj.host ?? obj.node, rawLine: JSON.stringify(obj), parserUsed: "clickhouse-json" };
 }
 
+// Percona audit_log / MySQL old-style audit JSON record (audit_record envelope)
+//   { "audit_record": { "name": "Query", "timestamp": "2026-08-08T14:22:31 UTC",
+//     "command_class": "select", "status": 0, "sqltext": "SELECT ...",
+//     "user": "app[app] @ host [10.0.0.1]", "ip": "10.0.0.1", "db": "appdb" } }
+function parsePerconaAuditJson(obj: any): NormalizedLog | null {
+  const rec = obj?.audit_record;
+  if (!rec || typeof rec !== "object" || typeof rec.name !== "string") return null;
+  // Percona writes the ts as "YYYY-MM-DDTHH:MM:SS UTC" — not Date-parseable as-is.
+  const tsRaw = typeof rec.timestamp === "string" ? rec.timestamp.replace(/ UTC$/, "Z") : undefined;
+  const ts = tsRaw ? new Date(tsRaw) : new Date();
+  // "user" is the full account clause: 'svc_reporting[svc_reporting] @ host [ip]'
+  const acct = typeof rec.user === "string" ? rec.user.match(/^([^[\s@]+)/)?.[1] : undefined;
+  const failed = rec.status !== undefined && rec.status !== 0;
+  const evt = rec.name.toLowerCase();
+  const detail = rec.sqltext ?? rec.db ?? "";
+  return {
+    timestamp: isNaN(ts.getTime()) ? new Date() : ts,
+    source: "mysql-audit",
+    level: failed ? "warn" : "info",
+    category: "database",
+    message: `MySQL audit ${rec.name}${rec.command_class ? ` (${rec.command_class})` : ""}${rec.db ? ` db=${rec.db}` : ""}${failed ? ` status=${rec.status}` : ""}${detail ? `: ${detail}` : ""}`,
+    sourceIp: safeIp(rec.ip),
+    user: safeUser(acct ?? (rec.os_user || undefined)),
+    hostname: typeof rec.host === "string" && rec.host ? rec.host : undefined,
+    action: evt === "connect" ? (failed ? "fail" : "login") : failed ? "fail" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "mysql-audit-json",
+  };
+}
+
 // Apache Druid JSON event
 //   { "datasource": "DRD-events", "query_type": "groupBy", "rows": 2000, "query_time_ms": 300, "druid_version": "28.0.0" }
 function parseApacheDruidJson(obj: any): NormalizedLog | null {
@@ -39973,20 +40018,47 @@ function parseVMwarevSphereJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
   const event = obj.event ?? obj.eventType ?? obj.type ?? "";
   const user = obj.user ?? obj.userName ?? "";
-  const vm = obj.vm ?? obj.vmName ?? "";
-  const host = obj.host ?? obj.hostname ?? obj.hostName ?? "";
-  const dc = obj.dc ?? obj.datacenter ?? "";
-  if (!event || (!vm && !host)) return null;
+  // vCenter's event API nests every managed object as `{ name, <moref> }` — it
+  // does NOT hand you a string. Reading them raw rendered "host=[object Object]
+  // dc=[object Object]" in the message and put an OBJECT in `hostname`, so the
+  // ESXi host a failed login was aimed at could not be read or grouped on.
+  const _name = (v: unknown): string =>
+    typeof v === "string" ? v
+    : (v && typeof v === "object" && typeof (v as any).name === "string") ? (v as any).name
+    : "";
+  const vm = _name(obj.vm) || _name(obj.vmName);
+  const host = _name(obj.host) || _name(obj.hostname) || _name(obj.hostName);
+  const dc = _name(obj.dc) || _name(obj.datacenter);
+  const srcIp = obj.ipAddress ?? obj.ip ?? obj.sourceIp;
+  if (!event || (!vm && !host && !srcIp)) return null;
   if (!/\b(?:vim\.|Vsphere|vCenter|vpxd|UserLogged|LoginFail|VmReconfigured|DvsPort|Snapshot)\b/i.test(String(event) + String(obj.source ?? "") + String(obj.product ?? ""))) return null;
-  const isFailure = /\b(LoginFail|Error|Failed|Fault)\b/i.test(event);
+  // vCenter does not spell failure "LoginFail". A refused logon is
+  // BadUsernameSessionEvent or NoAccessUserEvent, and neither matched, so a
+  // failed root login from an external address was filed as `info` — a
+  // brute-force against vCenter looked exactly like routine activity.
+  const sev = String(obj.severity ?? "").toLowerCase();
+  const isFailure = /\b(LoginFail|BadUsername|NoAccess|NoPermission|InvalidLogin|AccountLocked|Error|Failed|Fault|Denied)\b/i.test(event)
+    || sev === "error";
+  const isWarn = !isFailure && (sev === "warning" || /\b(Alarm|Warning)\b/i.test(event));
+  const formatted = typeof obj.fullFormattedMessage === "string" ? obj.fullFormattedMessage : "";
+  const extras: Record<string, string> = {};
+  if (dc) extras.vsphereDatacenter = dc;
+  if (vm) extras.vsphereVm = vm;
+  if (obj.key !== undefined) extras.vsphereEventKey = String(obj.key);
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.timestamp ? new Date(obj.timestamp)
+      : obj.createdTime ? new Date(obj.createdTime) : new Date(),
     source: "vsphere",
-    level: isFailure ? "error" : "info",
+    level: isFailure ? "error" : isWarn ? "warn" : "info",
     category: "virtualization",
-    message: `vSphere: ${event}${vm ? ` vm=${vm}` : ""}${host ? ` host=${host}` : ""}${dc ? ` dc=${dc}` : ""}${user ? ` user=${user}` : ""}`,
+    message: `vSphere: ${event}${vm ? ` vm=${vm}` : ""}${host ? ` host=${host}` : ""}${dc ? ` dc=${dc}` : ""}${user ? ` user=${user}` : ""}${srcIp ? ` from=${srcIp}` : ""}${formatted ? ` — ${formatted}` : ""}`,
     user: safeUser(user || undefined),
     hostname: host || undefined,
+    // A failed logon with no source address cannot be counted per-origin, so the
+    // brute-force threshold rule had no group key to accumulate against.
+    sourceIp: safeIp(typeof srcIp === "string" ? srcIp : undefined),
+    action: isFailure ? "deny" : /UserLoginSessionEvent|SessionEvent/i.test(event) ? "allow" : undefined,
+    fields: Object.keys(extras).length ? extras : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseVMwarevSphereJson",
   };
@@ -62030,6 +62102,7 @@ function parseJSON(line: string): NormalizedLog | null {
     const milvusJ = parseMilvusJson(obj); if (milvusJ) return milvusJ;
     const meilisearchJ = parseMeilisearchJson(obj); if (meilisearchJ) return meilisearchJ;
     const typesenseJ = parseTypesenseJson(obj); if (typesenseJ) return typesenseJ;
+    const perconaAuditJ = parsePerconaAuditJson(obj); if (perconaAuditJ) return perconaAuditJ;
     const clickhouseJ = parseClickHouseJson(obj); if (clickhouseJ) return clickhouseJ;
     const druidJ = parseApacheDruidJson(obj); if (druidJ) return druidJ;
 
@@ -92861,17 +92934,51 @@ function parseAWSVPCLatticeSyslog(line: string): NormalizedLog | null {
 function parseAWSVPCLatticeJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.vpc_lattice_event && obj.product !== "VPCLattice") return null;
+    // The gate wanted `vpc_lattice_event` / `product: "VPCLattice"` — names AWS
+    // does not emit, so the parser was dead for every real access log. A VPC
+    // Lattice record is identified by its service-network ARN, and the ARN is
+    // checked for the service name so this cannot claim any other AWS log.
+    const latticeArn = /^arn:aws[\w-]*:vpc-lattice:/.test(String(obj.serviceNetworkArn ?? ""))
+      || /^arn:aws[\w-]*:vpc-lattice:/.test(String(obj.serviceArn ?? ""));
+    if (!obj.vpc_lattice_event && obj.product !== "VPCLattice" && !latticeArn) return null;
+    // Lattice writes endpoints as "ip:port" pairs, not separate fields.
+    const split = (v: unknown): { ip?: string; port?: number } => {
+      const m = /^(.+):(\d+)$/.exec(String(v ?? ""));
+      return m ? { ip: m[1], port: Number(m[2]) } : {};
+    };
+    const src = split(obj.sourceIpPort);
+    const dst = split(obj.destinationIpPort);
+    const code = typeof obj.responseCode === "number" ? obj.responseCode : undefined;
+    // `authDeniedReason` is the whole point of the log: it is the service mesh
+    // refusing one service's call to another. Falling through to the generic
+    // JSON reader filed that as `info` with the raw record as the message.
+    const denied = typeof obj.authDeniedReason === "string" && obj.authDeniedReason.length > 0;
+    const level = denied || (code !== undefined && code >= 500) ? "error"
+      : (code !== undefined && code >= 400) ? "warn"
+      : mapSeverity(obj.severity || obj.level || "info");
+    const extras: Record<string, string> = {};
+    if (denied) extras.authDeniedReason = String(obj.authDeniedReason);
+    if (code !== undefined) extras.responseCode = String(code);
+    if (obj.serviceArn) extras.latticeServiceArn = String(obj.serviceArn);
+    if (obj.targetGroupArn) extras.latticeTargetGroup = String(obj.targetGroupArn);
+    const summary = obj.requestMethod || obj.requestPath || obj.hostHeader
+      ? `VPC Lattice: ${obj.requestMethod ?? ""} ${obj.hostHeader ?? ""}${obj.requestPath ?? ""}`
+        + `${code !== undefined ? ` -> ${code}` : ""}${denied ? ` denied=${obj.authDeniedReason}` : ""}`
+      : _msgOrSummary(obj);
     return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
+      timestamp: obj.timestamp ?? obj.startTime ?? new Date().toISOString(),
       source: "AWSVPCLattice",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      level,
       category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
+      message: summary.replace(/\s+/g, " ").trim(),
+      sourceIp: safeIp(obj.src_ip || obj.source_ip || src.ip),
+      destinationIp: safeIp(obj.dst_ip || obj.dest_ip || dst.ip),
+      port: safePort(dst.port),
+      protocol: typeof obj.protocol === "string" ? obj.protocol.split("/")[0].toLowerCase() : undefined,
+      action: denied ? "deny" : code !== undefined ? (code >= 400 ? "deny" : "allow") : undefined,
       user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
+      hostname: obj.hostname || obj.host || (typeof obj.hostHeader === "string" ? obj.hostHeader : undefined),
+      fields: Object.keys(extras).length ? extras : undefined,
       rawLine: line,
       parserUsed: "parseAWSVPCLatticeJson",
     } as any;
@@ -96595,13 +96702,31 @@ function parseAwsNitroEnclavesSyslog(line: string): NormalizedLog | null {
 function parseAwsNitroEnclavesJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.aws_nitro_enclaves && obj.product !== "AwsNitroEnclaves" && obj.enclave_cid === undefined && obj.nitro_attestation === undefined) return null;
+    // nitro-cli describes enclaves in PascalCase (`EnclaveID`, `EnclaveCID`,
+    // `EnclaveName`, `State`); the gate only knew the snake_case spellings, so
+    // it matched nothing the tooling actually writes.
+    const enclaveId = obj.EnclaveID ?? obj.EnclaveId ?? obj.enclave_id;
+    const cid = obj.EnclaveCID ?? obj.enclave_cid;
+    if (!obj.aws_nitro_enclaves && obj.product !== "AwsNitroEnclaves"
+        && cid === undefined && enclaveId === undefined
+        && obj.nitro_attestation === undefined) return null;
+    const state = String(obj.State ?? obj.state ?? "");
+    const reason = String(obj.reason ?? obj.Reason ?? "");
+    // An enclave exists to attest. An attestation failure, or a termination that
+    // nobody asked for, is the entire security signal — and both used to arrive
+    // as `info` with the raw record as the message.
+    const bad = /fail|denied|invalid|error/i.test(reason)
+      || (/TERMINATED/i.test(state) && reason.length > 0);
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "AwsNitroEnclaves",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      level: bad ? "error" : mapSeverity(obj.severity || obj.level || "info"),
       category: "security",
-      message: _msgOrSummary(obj),
+      message: enclaveId || cid !== undefined
+        ? `Nitro Enclave: ${obj.EnclaveName ?? obj.enclave_name ?? enclaveId ?? `cid=${cid}`}`
+          + `${state ? ` state=${state}` : ""}${reason ? ` reason=${reason}` : ""}`
+          + `${enclaveId ? ` id=${enclaveId}` : ""}`
+        : _msgOrSummary(obj),
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username),

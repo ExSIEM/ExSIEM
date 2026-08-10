@@ -411,7 +411,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
       // (measured: tools/bench-false-positives.ts). Word-bounded, and the
       // generic PHP primitives now require the `(` that makes them a call rather
       // than the word appearing in prose.
-      { field: "message", operator: "regex", value: "(?i)(webshell|web\\s+shell|\\bc99\\b|\\br57\\b|\\bb374k\\b|[?&](cmd|exec)=|passthru\\s*\\(|shell_exec\\s*\\(|eval\\s*\\()" },
+      // `eval\s*\(` on its own is a JavaScript idiom, and it fired CRITICAL on a
+      // rundll32 command line that happened to contain one — a living-off-the-land
+      // execution reported as a web shell. The PHP/ASP callables now need a web
+      // context beside them: request superglobals, base64_decode, php://input, or
+      // a server-side script extension.
+      { field: "message", operator: "regex", value: "(?i)(webshell|web\\s+shell|\\bc99\\b|\\br57\\b|\\bb374k\\b|china\\s?chopper|[?&](cmd|exec|shell)=|(passthru|shell_exec|proc_open|popen)\\s*\\(|eval\\s*\\([^\\n]{0,80}(\\$_(GET|POST|REQUEST|COOKIE)|base64_decode|gzinflate|php://input)|(\\$_(GET|POST|REQUEST))[^\\n]{0,60}(eval|system|assert|exec)\\s*\\(|\\.(php|asp|aspx|jsp)[^\\n]{0,80}(eval|system|cmd)\\s*\\()" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -1421,26 +1426,16 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
 
   // ── Living Off the Land (LOLBins) ────────────────────────────────────
   {
-    name: "LOLBin - MSHTA Used for Code Execution",
-    description: "MSHTA used to execute code from remote or unusual locations",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)mshta\\.exe.{0,200}(http|https|ftp|\\\\\\\\|vbscript:|javascript:)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "LOLBin: MSHTA Code Execution",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1218.005"],
-  },
-  {
     name: "LOLBin - RunDLL32 Suspicious Execution",
     description: "RunDLL32 executing from unusual paths or with suspicious arguments",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)rundll32\\.exe.{0,200}(javascript:|advpack\\.dll.*LaunchINFSection|shell32\\.dll.*ShellExec_RunDLL|ieadvpack|syssetup\\.dll)" },
+      // Survivor of the rundll32 pair — two rules, same sub-technique, same
+      // severity, both firing on one command line. The union also adds the
+      // masquerade case (a DLL delivered as .png/.tmp/.dat), and narrows the UNC
+      // branch to a UNC path ending in .dll: `printui.dll,PrintUIEntry /n
+      // \\prn01\HP` is a printer being installed, not an attack.
+      { field: "message", operator: "regex", value: "(?i)(rundll32(\\.exe)?[^\\n]{0,200}(javascript:|vbscript:|https?:|\\\\\\\\[^\\n]{0,80}\\.dll|advpack\\.dll[^\\n]{0,40}LaunchINFSection|ieadvpack|syssetup\\.dll|shell32\\.dll[^\\n]{0,40}ShellExec_RunDLL|url\\.dll[^\\n]{0,20}OpenURL|pcwutl\\.dll|zipfldr\\.dll[^\\n]{0,20}RouteTheCall)|rundll32[^\\n]{0,120}\\.(tmp|dat|png|jpg|txt|log|bin),\\s*\\w)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1678,7 +1673,10 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Regsvr32 executing remote SCT/COM scriptlet to bypass application whitelisting",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)regsvr32.*(scrobj\\.dll|http:|ftp:|/s.*\\.sct|/u.*\\.sct)" },
+      // Survivor of THREE regsvr32 rules, all T1218.010, at two different
+      // severities — one squiblydoo raised three alerts and the analyst had to
+      // decide which severity to believe.
+      { field: "message", operator: "regex", value: "(?i)(squiblydoo|regsvr32(\\.exe)?[^\\n]{0,200}(scrobj\\.dll|\\.sct\\b|/i:https?:|/i:ftp:|/i:\\\\\\\\|scriptlet)|scrobj\\.dll[^\\n]{0,80}regsvr32)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -6112,21 +6110,6 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     mitreTactics: ["TA0008"],
     mitreTechniqueIds: ["T1021.003"],
   },
-  {
-    name: "COM Scriptlet (SCT) Execution via Regsvr32",
-    description: "Detects regsvr32 /s /n /u /i executing remote scriptlets, a common UAC bypass and application whitelisting bypass technique.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(regsvr32.*\\.sct|regsvr32.*/i:http|regsvr32.*scrobj\\.dll|squiblydoo|regsvr32.*appdata.*\\.sct)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Regsvr32 Scriptlet Execution (Squiblydoo)",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1218.010"],
-  },
 
   // ── Windows UAC Bypass ─────────────────────────────────────────────────────
   {
@@ -8008,21 +7991,6 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
     alertTitle: "Malicious JScript/VBScript Execution",
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1059.007"],
-  },
-  {
-    name: "HTA (HTML Application) Execution",
-    description: "Detects execution of HTA files via mshta.exe, commonly used for malicious payload delivery.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mshta.*http|mshta.*\\.hta.*AppData|mshta.*vbscript|mshta.*javascript|mshta.*Temp.*\\.hta|hta.*malicious.*spawn)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Execution",
-    alertTitle: "HTA Application Executed from Suspicious Location",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1218.005"],
   },
   {
     name: "Python / Perl Used as Attack Tool on Windows",
@@ -21767,21 +21735,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTechniqueIds: ["T1218.009"],
   },
   {
-    name: "T1218.011 Rundll32 Unusual Execution",
-    description: "Detects unusual rundll32.exe executions used to load malicious DLLs or bypass application control.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rundll32.*javascript:|rundll32.*vbscript:|rundll32.*http.*dll|rundll32.*shell32.*ShellExec|rundll32.*url\.dll.*OpenURL|rundll32.*pcwutl.*dll)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Rundll32 Unusual Execution Pattern",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1218.011"],
-  },
-  {
     name: "T1134.002 Create Process with Token",
     description: "Detects CreateProcessWithToken API calls used for privilege escalation via token manipulation.",
     ruleType: "pattern_match",
@@ -27392,21 +27345,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1547.001"],
   },
-  {
-    name: "Regsvr32 Scriptlet Execution (LOLBAS)",
-    description: "Detects regsvr32.exe used to execute remote scriptlets, bypassing AppLocker.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(regsvr32.*\\/i:http|regsvr32.*scrobj|regsvr32.*\\.sct|scrobj\\.dll.*regsvr32|regsvr32.*scriptlet)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Regsvr32 Scriptlet Bypass (LOLBAS)",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1218.010"],
-  },
 
   // ── Batch 118 – PowerShell Attack Techniques ──────────────────────────────
   {
@@ -27446,7 +27384,11 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects mshta.exe executing remote VBScript or JScript scriptlets (LOLBAS).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mshta.*vbscript|mshta.*javascript|mshta.*jscript|mshta.*Execute|mshta.*script|Image.*mshta\\.exe.*CommandLine)" },
+      // Survivor of THREE mshta rules, all T1218.005. Also fixes an ordering bug
+      // they shared: an .hta staged under AppData was only matched when the path
+      // came AFTER the extension, which is the opposite of how a file-creation
+      // event is written.
+      { field: "message", operator: "regex", value: "(?i)(mshta(\\.exe)?[^\\n]{0,200}(https?:|ftp:|\\\\\\\\|vbscript:|javascript:|jscript|\\.hta\\b|Execute\\s*\\()|\\.hta\\b[^\\n]{0,80}(AppData|\\\\Temp\\\\|Public|Downloads)|(AppData|\\\\Temp\\\\|Public|Downloads)[^\\n]{0,80}\\.hta\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -28671,6 +28613,15 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   // the library previously matched stops matching.
   "Pass-the-Hash Authentication Detected": "Pass-the-Hash Detected",
   "Pass-the-Hash Attack Detected": "Pass-the-Hash Detected",
+  // LOLBin duplicates: two rules for rundll32, three for regsvr32, three for
+  // mshta — each set carrying the SAME sub-technique at different severities,
+  // so one squiblydoo raised three alerts and the analyst had to pick which
+  // severity to believe.
+  "T1218.011 Rundll32 Unusual Execution": "LOLBin - RunDLL32 Suspicious Execution",
+  "COM Scriptlet (SCT) Execution via Regsvr32": "LOLBin - Regsvr32 COM Scriptlet",
+  "Regsvr32 Scriptlet Execution (LOLBAS)": "LOLBin - Regsvr32 COM Scriptlet",
+  "HTA (HTML Application) Execution": "MSHTA Scriptlet Execution",
+  "LOLBin - MSHTA Used for Code Execution": "MSHTA Scriptlet Execution",
   // Three more one-event-many-alerts clusters: four rules on a SharpHound run,
   // five on a single mailbox forwarding rule, three on one schtasks line.
   "LDAP Reconnaissance - BloodHound / SharpHound": "Active Directory Enumeration",

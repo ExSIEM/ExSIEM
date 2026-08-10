@@ -69,4 +69,10 @@ async function main() {
   console.log(`\n=== normalizer-parser-chain-fallback: ${passed} passed, ${failed} failed ===`);
   if (failed) { console.log("FAILURES:\n - " + fails.join("\n - ")); process.exit(1); }
 }
-main().catch((e) => { console.error(e); process.exit(1); });
+// Force exit on success. detectAndNormalize pulls in server/db (a pg Pool with
+// idle keep-alive connections) and the aiModelProvider singleton, both of which
+// keep the event loop alive, so without this the process hangs indefinitely
+// AFTER every assertion has passed — a 7-minute wait for the harness timeout on
+// a green run, and a wedged CI step if this is ever wired into a workflow. The
+// other 300+ standalone tests already end this way.
+main().then(() => process.exit(0)).catch((e) => { console.error(e); process.exit(1); });

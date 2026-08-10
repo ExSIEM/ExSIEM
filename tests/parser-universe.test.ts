@@ -3477,6 +3477,112 @@ const covered = new Set<string>();
 }
 
 
+// ── 3af. vCenter nests its managed objects; reading them raw loses the host ─
+// vCenter's event API hands you `{ name, <moref> }`, never a bare string. Read
+// raw, the message rendered "host=[object Object] dc=[object Object]" and an
+// OBJECT landed in `hostname`, so the ESXi host a login was aimed at could not
+// be read or grouped on. Worse, vCenter does not spell failure "LoginFail" — a
+// refused logon is BadUsernameSessionEvent — so a failed root login from an
+// external address was filed as `info` with no source IP at all, leaving the
+// brute-force threshold rule with no group key to accumulate against.
+{
+  const evt = (over: any) => JSON.stringify({
+    eventType: "vim.event.BadUsernameSessionEvent", key: 88211,
+    createdTime: "2026-08-09T19:22:04Z", userName: "root", ipAddress: "203.0.113.77",
+    host: { name: "esxi-04.acme.local" }, datacenter: { name: "DC-East" },
+    fullFormattedMessage: "Cannot login root@203.0.113.77", severity: "error", ...over,
+  });
+  const fail: any = parseLogLine(evt({}));
+  ok(fail?.source === "vsphere", `3af: a vCenter event routes to vSphere (got ${fail?.source})`);
+  ok(fail?.hostname === "esxi-04.acme.local",
+    `3af: the ESXi host is a name, not an object (got ${JSON.stringify(fail?.hostname)})`);
+  ok(!/\[object Object\]/.test(String(fail?.message)),
+    `3af: no managed object stringifies into the message (got ${String(fail?.message).slice(0, 90)})`);
+  ok(fail?.sourceIp === "203.0.113.77",
+    `3af: the origin of the failed login survives (got ${fail?.sourceIp})`);
+  ok(fail?.level === "error",
+    `3af: a refused root login is not routine info (got ${fail?.level})`);
+  ok(fail?.action != null && /deny|block/i.test(String(fail.action)),
+    `3af: the refusal carries a verdict (got ${fail?.action})`);
+
+  const okLogin: any = parseLogLine(evt({
+    eventType: "vim.event.UserLoginSessionEvent", severity: "info",
+    fullFormattedMessage: "User root@203.0.113.77 logged in",
+  }));
+  ok(okLogin?.level !== "error",
+    `3af: a successful login is not an error (got ${okLogin?.level})`);
+  ok(String(okLogin?.action) !== String(fail?.action),
+    `3af: success and failure do not present the same verdict (ok=${okLogin?.action} fail=${fail?.action})`);
+}
+
+// ── 3ag. AWS stubs gated on names AWS never emits ─────────────────────────
+// Two parsers demanded `vpc_lattice_event` / `product: "VPCLattice"` and the
+// snake_case `enclave_cid`. AWS writes neither, so both were dead for every real
+// record and their traffic fell to the generic JSON reader at `info` with the
+// whole record as the message. The Lattice case is a service mesh REFUSING one
+// service's call to another — `authDeniedReason` is the entire point of the log.
+{
+  const lattice: any = parseLogLine(JSON.stringify({
+    startTime: "2026-08-09T16:04:11Z", hostHeader: "orders.acme.internal",
+    serviceNetworkArn: "arn:aws:vpc-lattice:us-east-1:111122223333:servicenetwork/sn-0a1b2c",
+    serviceArn: "arn:aws:vpc-lattice:us-east-1:111122223333:service/svc-9f8e7d",
+    targetGroupArn: "arn:aws:vpc-lattice:us-east-1:111122223333:targetgroup/tg-4c5d",
+    sourceIpPort: "10.0.1.5:52344", destinationIpPort: "10.0.2.9:443",
+    requestMethod: "POST", requestPath: "/api/v1/orders", protocol: "HTTP/1.1",
+    responseCode: 403, userAgent: "python-requests/2.31.0",
+    authDeniedReason: "AUTH_POLICY_DENIED", bytesReceived: 812, bytesSent: 142,
+  }));
+  ok(lattice?.source === "AWSVPCLattice",
+    `3ag: a VPC Lattice access log routes to Lattice (got ${lattice?.source})`);
+  ok(lattice?.sourceIp === "10.0.1.5" && lattice?.destinationIp === "10.0.2.9",
+    `3ag: the ip:port pairs are split into endpoints (src=${lattice?.sourceIp} dst=${lattice?.destinationIp})`);
+  ok(lattice?.port === 443, `3ag: the destination port survives (got ${lattice?.port})`);
+  ok(lattice?.action != null && /deny|block/i.test(String(lattice.action)),
+    `3ag: a policy-denied mesh call reads as a denial (got ${lattice?.action})`);
+  ok(/AUTH_POLICY_DENIED/.test(String(lattice?.message)) || lattice?.fields?.authDeniedReason === "AUTH_POLICY_DENIED",
+    "3ag: WHY the mesh refused the call survives");
+  ok(lattice?.level === "error", `3ag: a refused service-to-service call is an error (got ${lattice?.level})`);
+
+  const enclave: any = parseLogLine(JSON.stringify({
+    EnclaveID: "i-0abc123-enc18f9c2d3e4f5a6b", EnclaveCID: 16, EnclaveName: "kms-proxy",
+    State: "TERMINATED", Flags: "NONE", ProcessID: 4471, MemoryMiB: 2048, CPUCount: 2,
+    timestamp: "2026-08-09T18:00:00Z", reason: "AttestationFailed",
+  }));
+  ok(enclave?.source === "AwsNitroEnclaves",
+    `3ag: nitro-cli's PascalCase enclave record is claimed (got ${enclave?.source})`);
+  ok(/AttestationFailed/.test(String(enclave?.message)),
+    `3ag: the attestation failure is the message, not the raw record (got ${String(enclave?.message).slice(0, 80)})`);
+  ok(enclave?.level === "error",
+    `3ag: a failed enclave attestation is an error (got ${enclave?.level})`);
+}
+
+// ── 3ah. Removing a guardrail is not an `info` event ──────────────────────
+// CT_EVASION exists because audit-tampering verbs SUCCEED — they carry no
+// errorCode, so the isError path filed them at "info". Deleting a permissions
+// boundary is the same shape: it takes the cap off what a role may do, succeeds
+// quietly, and was the quietest possible entry for the step that makes the next
+// step invisible.
+{
+  const ct = (eventName: string) => JSON.stringify({
+    eventVersion: "1.09",
+    userIdentity: { type: "IAMUser", principalId: "AIDA123",
+      arn: "arn:aws:iam::111122223333:user/kwong", accountId: "111122223333", userName: "kwong" },
+    eventTime: "2026-08-09T17:12:03Z", eventSource: "iam.amazonaws.com", eventName,
+    awsRegion: "us-east-1", sourceIPAddress: "203.0.113.44", userAgent: "aws-cli/2.15.0",
+    requestParameters: { roleName: "prod-deploy-role" }, responseElements: null,
+    requestID: "7d1e", eventID: "a1b2", eventType: "AwsApiCall", recipientAccountId: "111122223333",
+  });
+  const removed: any = parseLogLine(ct("DeleteRolePermissionsBoundary"));
+  ok(removed?.level === "warn",
+    `3af/3ah: removing a permissions boundary outranks routine info (got ${removed?.level})`);
+  ok(/prod-deploy-role/.test(String(removed?.message)),
+    "3ah: WHICH role lost its cap survives");
+  const benign: any = parseLogLine(ct("GetRole"));
+  ok(benign?.level === "info",
+    `3ah: an ordinary read-only IAM call stays info (got ${benign?.level})`);
+}
+
+
 // ── 3t. The parser defect ledger is a live count, not a remembered one ─────
 // Every confirmed defect is a record in docs/PARSER_DEFECT_LEDGER.json. The
 // counts are DERIVED here rather than written down anywhere, because a hand-
@@ -3510,8 +3616,8 @@ const covered = new Set<string>();
   ok(fixed + open + dismissed === defects.length,
     "3t: every defect carries exactly one of the three statuses");
 
-  const OPEN_CEILING = 16;   // may only shrink
-  const FIXED_FLOOR = 32;    // may only grow
+  const OPEN_CEILING = 12;   // may only shrink
+  const FIXED_FLOOR = 36;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
