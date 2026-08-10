@@ -5,37 +5,37 @@ All notable changes to ExSIEM will be documented in this file.
 
 ## [2.911.0] - 2026-08-10
 
-Round three of the list surfaced in 2.906.0: parsers graded RICH that still drop a field the raw line carries. **67 → 59.**
+A permanent guard for the class of defect 2.900.0 uncovered, and one stale docstring that pointed the wrong way.
+
+### Added
+
+- **`tests/comment-references-exist.test.ts` (9) — a comment that says work is HANDLED somewhere must name somewhere real.**
+
+  2.900.0's detection outage had one disguise: a comment. `// Skipped checks are handled by the batch correlation path in processLogBatch()` sat above a `continue` that silently dropped single-event detections, and `processLogBatch` had never been written. A comment cannot be type-checked, so nothing else could have caught it.
+
+  The check now scans `server/`, `shared/`, `agent/`, `client/src/` and `tools/` for comments claiming a **handoff** — "handled by/in/via", "delegated to", "deferred to", "falls back to", "recovered by", "retried by" — to a named function that is defined nowhere in the repository.
+
+  **Verified against the real defect, not just in principle:** reintroducing the original comment into `realtimePipeline.ts` makes the suite fail and name `processLogBatch`. It also self-checks — six probes assert it still flags the original phrasing plus three variants, so a green result cannot come from a matcher that quietly stopped working.
+
+### On the version of this check that was NOT shipped
+
+The obvious design — flag any `someName()` in a comment that is defined nowhere — was written first and measured: **59 findings against 1 real one.** Nearly all of it was legitimate comment content: the ExQL query language being documented (`isnull()`, `tonumber()`, `tostring()`, `isnum()`), Node built-ins, third-party methods.
+
+A gate at that signal-to-noise does not survive. It gets silenced — and the way it gets silenced is somebody adding a *project* name to the allowlist, at which point it guards nothing while still looking green. Matching the actual signature of the failure instead costs some recall and buys a check that will still be trusted in a year.
 
 ### Fixed
 
-- **Loki produced records with no client and no upstream.** Loki stream labels describe the *shipper* (`job`, `instance`, `filename`); the request being logged lives inside the entry text, and that is where an nginx error line names the actual client (`client=203.0.113.77`) and the upstream it failed to reach. Only the labels were read — so the single most common real use of Loki, shipping web server logs, yielded records a network rule could not touch. Both the push-API form and the stream form now read the embedded peers, and both the `upstream=10.4.2.19:8080` and `upstream="http://10.4.2.19:8080/path"` spellings are handled.
+- **A docstring warned of a hazard the code already handles, in the direction that invites building one** (`server/firewallConnectors.ts`). `applyFirewallAction` was documented as requiring its caller to have pre-validated the IP — *"callers that skip that get no guardrails"* — when the very next line calls `checkBlockTarget` itself. A reader trusting that wording could reasonably conclude a separate pre-validated fast path was needed, which is exactly how an unguarded door to a firewall gets built.
 
-- **ManageEngine ADAudit Plus lockouts named nothing.** ADAudit Plus — the ManageEngine product that actually emits the security events this parser exists for — writes `Status=`, `From=` and `On=`. Only `action=`, `src_ip=` and `computer=` were matched, so an **account lockout** arrived with no outcome, no origin address and no domain controller. An account-lockout feed that cannot say where the lockout came from is the one thing it must not be. The original patterns are kept, so PAM360 and EventLog Analyzer lines in the older shape still parse.
+  The guarantee is now stated as verified: `applyToConnector` is private with exactly two callers — this one and the dispatcher — and **both** resolve the target through `checkBlockTarget` first. No path reaches a device with an unchecked IP.
 
-- **Google Cloud IDS dropped the port and the transport.** `protocol` was read into a local for the message and set as no field; `destinationPort` was not read at all. A CRITICAL command-and-control finding named both endpoints and neither of the two things needed to pivot to the firewall record for the same flow.
+### Checked and found sound — no change made
 
-- **Nessus findings named no port.** The affected service was in the line and dropped — the same gap already fixed in `parseTenableCloud`, here in the other Nessus shape. `state` (ACTIVE / FIXED / REOPENED), which separates a live finding from a closed one, is now surfaced too.
+Recorded because a negative result is worth as much as a fix when the question is "can containment take the site down":
 
-- **AWS KMS audit records identified nobody.** KMS names the caller in `principal` (an IAM ARN); none of `user` / `username` / `userIdentity.userName` appears in that shape, so a `Decrypt` against a restricted CMK — the event this parser exists for — had no principal.
-
-- **AWS Security Lake could not answer "who did this".** OCSF names the principal `actor.user.name`; only `actor.user.uid` was consulted, and only as an *IP* fallback.
-
-- **Cisco SecureX dropped the disposition.** "Malicious" vs "clean" is the entire content of a SecureX verdict, and an intel feed could not be filtered to the malicious half.
-
-- **Censys host records made the exposed surface unqueryable.** `ports` and `services` are computed for the message and were then set as no field — on a record whose whole purpose is the exposed surface.
-
-- **Carbon Black watchlist hits hid the command line.** `NormalizedLog` has no `process` column, so the binary and its arguments have to reach the queryable `fields` bag or a hunt is left substring-matching the message.
-
-- **Nessus scan summaries could not be trended.** `scan_id` changes every run, so keying on it makes every weekly scan look like a new thing; the scan *name* is what a trend groups by.
-
-### Deliberately left unset
-
-- **Censys and nmap both leave `NormalizedLog.port` empty.** The Censys corpus host exposes 22, 443 and 3306; electing one to occupy the single port column would assert something untrue about the other two. The full set is queryable as `fields.openPorts`. Pinned as a negative control — a mutation that elects `ports[0]` fails the suite.
-- **A Nessus scan summary sets no `hostname`.** It summarises 24 hosts; naming one would misrepresent the other 23.
-- Several remaining ledger reports are heuristic false positives and are left standing rather than papered over: the IPv4 inside an MCP tool argument, the `Actor` envelope key in a Docker event, `user="unknown"` on a Hillstone session, and a Chronicle principal that genuinely carries no user.
-
-Verified: gate 2715/0, smoke 13637/0, parser-universe 214/0, parser-field-keying 69/0 (was 60), `test:health` 7/7 suites, `tsc` clean. Four mutations attempted against the new assertions, four caught.
+- **Every other handoff claim in the repository is real.** The sweep that found `processLogBatch` surfaced two other project-specific candidates; both check out. `checkGuardrails()` genuinely exists in `agent/exsiem-actions.js` (the comment cites cross-tree code correctly), and `seedDemoAnalysts()` is a historical note explaining code that was deliberately removed.
+- **The firewall guardrails hold.** No path reaches a device with an unchecked IP, as above. `applyFirewallAction` is exported for operator/test use and currently has no callers.
+- **The module-scope notification-suppression timer is fine.** It only logs and clears an in-memory map, touches no database, and `.unref()`s — so per-worker is correct and it cannot hold a process open.
 
 ## [2.910.0] - 2026-08-10
 
