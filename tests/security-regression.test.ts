@@ -3674,9 +3674,38 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // actor_process_image_md5 (a process HASH) when a file/process detection had no
   // local_ip, stuffing a 32-char MD5 into the IP-typed field. Fall back only to
   // IP-typed Cortex fields (sibling to the parseCortexXDRJson username fix).
-  ok(/const localIp = obj\?\.local_ip \?\? obj\?\.action_local_ip;/.test(lp) &&
-     !/const localIp = obj\?\.local_ip \?\? obj\?\.actor_process_image_md5/.test(lp),
-    "logParsers.ts parseCortexXDREnrichedJson: sourceIp (localIp) must not fall back to actor_process_image_md5 (a hash in an IP-typed field corrupts correlation/GeoIP)");
+  // Pinned by INTENT, not by literal text: the chain may legitimately grow
+  // (host_ip was added later, and it is IP-typed), but every link in it must
+  // name an IP-typed Cortex field. Anchoring on one exact expression made a
+  // correct extension look like a regression while still permitting a wrong
+  // one to be written on the next line.
+  const IP_TYPED = new Set(["local_ip", "action_local_ip", "host_ip", "action_remote_ip", "remote_ip"]);
+  // Scope to THIS parser: `const localIp` appears in three unrelated functions,
+  // and matching the first one graded a different parser entirely.
+  const cortexBody = lp.slice(lp.indexOf("function parseCortexXDREnrichedJson"))
+    .split("\nfunction ")[0];
+  const chain = cortexBody.match(/const localIp = ([^;]+);/)?.[1] ?? "";
+  // A link may be a local (rawHostIp) rather than obj?.X — resolve it back to
+  // the object field it was built from, so indirection cannot launder a hash in.
+  const resolve = (expr: string): string[] => [
+    ...[...expr.matchAll(/obj\?\.([A-Za-z0-9_]+)/g)].map((m) => m[1]),
+    ...[...expr.matchAll(/(?<!\.)\b([a-z][A-Za-z0-9]*)\b/g)]
+      .map((m) => m[1])
+      .filter((id) => new RegExp(`const ${id} = `).test(cortexBody) && id !== "localIp")
+      .flatMap((id) => resolve(cortexBody.match(new RegExp(`const ${id} = ([^;]+);`))?.[1] ?? "")),
+  ];
+  const referenced = [...new Set(resolve(chain))];
+  ok(chain.length > 0 && referenced.length > 0 && referenced.every((f) => IP_TYPED.has(f)),
+    "logParsers.ts parseCortexXDREnrichedJson: every field sourceIp (localIp) falls back to must be IP-typed — a hash or hostname in an IP-typed field corrupts correlation/GeoIP"
+    + (referenced.length ? ` [chain: ${referenced.join(" ?? ")}]` : ""));
+  // host_ip is an ARRAY in parts of the Cortex API; taking element 0 must
+  // happen BEFORE safeIp, or safeIp rejects the array and the alert loses its
+  // IP exactly as it did before host_ip was read at all.
+  // Checked against the RESOLVED field set, not the chain text: host_ip usually
+  // reaches localIp through a local, so testing the literal expression let the
+  // unwrap be deleted without the gate noticing.
+  ok(!referenced.includes("host_ip") || /Array\.isArray\(obj\?\.host_ip\)\s*\?\s*obj\.host_ip\[0\]/.test(cortexBody),
+    "logParsers.ts parseCortexXDREnrichedJson: host_ip is repeated in the Cortex API, so it must be unwrapped before it reaches safeIp");
 }
 
 // ── 259. Scheduled compliance reports must actually be dispatched ─

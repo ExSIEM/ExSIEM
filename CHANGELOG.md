@@ -3,6 +3,44 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.904.0] - 2026-08-10
+
+A parser that renders a field into `message` and sets no typed column is invisible to every threshold, groupBy and uniqueField rule keyed on it. The record reads fine in the UI and detects on nothing. `npm run parsers:ledger` grades those THIN and reports which fields were present in the raw line and dropped; this release works that list, checking each candidate against the vendor's own documented schema rather than against the parser.
+
+**46 parsers moved THIN → RICH** (1993 → 2039 RICH, 557 → 511 THIN, measured on the same corpus before and after). Every one is pinned by `tests/parser-field-keying.test.ts` (42 assertions) against the real corpus line.
+
+These were not one bug repeated. Four distinct shapes:
+
+### Fixed
+
+- **The parser read a field name the vendor never emits.** Shodan Monitor calls the exposed address `ip_str`, Censys `censys_ip`, GreyNoise `ip`, Signal Sciences `remoteIP`, Fastly `client_ip`, Doppler `ip`, Dragos `src_ip` (the parser read `ip`), and Varonis camelCases everything (`userName` / `deviceName` / `alertName`). All of them reached for a generic `src_ip`. A WAF feed with no attacker IP is the one thing a WAF feed must not be; the Varonis case was worse still — an insider-threat alert ("Abnormal admin behavior", 4,102 files read) arrived with an **empty message**, no user and no device.
+
+- **The value was read, used, and then discarded.** OpsGenie's `action` ("Create" / "Acknowledge" / "Close" — the entire alert lifecycle, and the only way to measure time-to-acknowledge), Checkov's `result`, Avast/AVG's `action`, Prisma Access's `action`, GitHub Advanced Security's `alertType`, Azure ACR's `action`, and Menlo's `action` are each computed into a local, used to pick `level` or built into the message, and set as no field. Several parsers *gate* on the field they then drop. Area1 and Vade Secure go further: both compute `sender` into a local that is never referenced at all — the giveaway that the field plumbing was never finished.
+
+- **The parser read the wrong nesting level.** AWS Macie arrives inside an EventBridge envelope; reading the top level made `message` the **empty string on every finding** and pinned severity at info regardless of score. Censys ASM hides the port under `data` and the address under `entity`. Google Chronicle's `principal.ip` is a *repeated* UDM field (`["10.4.0.21"]`), so `safeIp()` received an array and returned undefined — the same repeated-field trap the function's own comment already documents for `detection`, one level deeper — and it read `detectionTimestamp`, which is not a UDM field name, so every record silently fell back to ingest time.
+
+- **Threat-intel indicators were printed and keyed nowhere.** MISP, Anomali ThreatStream and IBM X-Force each render the indicator into the message and set no column, so an imported feed could not be joined against a single observed connection. MISP's own attribute types now decide direction (`ip-src` vs `ip-dst`), and the `ip-src|port` composite is split rather than handed whole to `safeIp()`, which would reject it and lose the address too.
+
+- **Cortex XDR alerts with `host_ip` but no `local_ip` carried no IP and no hostname.** `host_ip` and `endpoint_name` — Cortex's other canonical IP/host fields, and the common shape for XDR Agent detections — were not read at all. `host_ip` is repeated in parts of the Cortex API, so it is unwrapped before `safeIp()`.
+
+- **NXLog-shipped PowerShell 4104 events named no user and collapsed the whole fleet into one bucket.** `im_msvistalog` emits `AccountName` / `Hostname`; the parser read only `UserName` / `Computer`, so `source` fell back to the literal string `"powershell"` for every host in the estate. A hard-coded IP literal in an `http(s)://` URL inside the script block now becomes `destinationIp` — the stage-2 callback is most of the reason to catch a 4104.
+
+- **Checkly logged failing synthetic monitors as info.** Checkly reports the outcome as `result` ("passing" / "failing"); only `status` was read, so every result was `"unknown"` and the `/FAILED/` test that picks `level` never once matched.
+
+### Deliberately left unset
+
+Inventing a field that is not there is worse than leaving it empty, and four of these are now pinned as negative controls:
+
+- GreyNoise's `actor` ("Mirai") names a **threat actor**, not an account — it goes to `fields.threat_actor`, not `user`.
+- An Extreme EXOS `port` is a **switch interface**, not a transport port — filing it in `NormalizedLog.port` would silently match interface 443 against HTTPS rules. It goes to `fields.switch_interface`.
+- Actimize's `account` is a **bank account number** — unlike ARCON PAM's `account`, which genuinely is the privileged principal and is often the only one a vault-mediated session names.
+- Terrascan, Brakeman and Chef InSpec findings quote CIDRs, source code and CIS control text. None of those dotted quads is an observed address, and none becomes a `sourceIp`.
+
+### Hardened
+
+- The security-regression gate pinning Cortex XDR's `sourceIp` fallback was anchored on one exact source expression, so a **correct** extension of the chain read as a regression while a wrong one written on the next line would still have passed. It now resolves the fallback chain — through intermediate locals — and requires every field in it to be IP-typed. Both the direct and the laundered-through-a-local reintroduction of the process MD5 are caught, as is deleting the `host_ip` array unwrap.
+- `tests/parser-discriminator-fidelity.test.ts` was never wired into CI. It is now, alongside the new field-keying test.
+
 ## [2.903.0] - 2026-08-09
 
 jsonb key order made "is this built-in rule current?" always answer no. Plus a correction to a claim shipped in 2.878.0.
