@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.944.0] - 2026-08-10
+
+### Fixed — a passing test hung for 7 minutes instead of exiting
+
+`tests/normalizer-parser-chain-fallback.test.ts` ran all 10 assertions,
+printed `10 passed, 0 failed`, and then **never exited** — the harness killed
+it at the 7-minute timeout. Its `main()` called `process.exit(1)` on failure
+but had no exit on success, and `detectAndNormalize` pulls in `server/db`
+(a pg `Pool` with idle keep-alive connections) and the `aiModelProvider`
+singleton, both of which keep the event loop alive forever. So a green run
+looked like a hang. Surfaced by the full standalone sweep, where this was one
+of two apparent timeouts — the other (`audit-seal-live-wiring`) is a
+genuinely slow live-server test that exits correctly. Now ends
+`main().then(() => process.exit(0))` like the other 300+ standalone tests:
+7 minutes (killed) → **3.6 seconds** clean exit, 10/0.
+
 ## [2.943.0] - 2026-08-10
 
 - **vSphere: a failed vCenter login is now an error with an origin.** Managed objects (`{name, moref}`) are unwrapped instead of stringifying to `[object Object]`, `ipAddress` is captured, and the failure test knows vCenter's own refusal vocabulary (`BadUsernameSessionEvent`, `NoAccessUserEvent`) rather than a spelling vCenter never writes.
