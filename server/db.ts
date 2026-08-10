@@ -197,6 +197,24 @@ const IDLE_TIMEOUT    = parseInt(process.env.DB_IDLE_TIMEOUT ?? "30000", 10);
 // process crash.
 const IDLE_TX_TIMEOUT_MS = Math.max(5_000, parseInt(process.env.DB_IDLE_TX_TIMEOUT_MS ?? "60000", 10) || 60_000);
 
+// ── Connection identity ──────────────────────────────────────────────────────
+// Every pool names itself in pg_stat_activity. Without this, application_name is
+// EMPTY for every connection the server holds, so the four pools — analytics,
+// bulk COPY, interactive/session, replica — are indistinguishable in the one view
+// an operator reaches for during an incident.
+//
+// That gap bites precisely when it matters. The health recorder raises
+// postgres_idle_in_transaction and the connection-budget check above warns about
+// exhaustion; both leave you asking WHICH pool, and an empty application_name
+// cannot answer. tools/service-health-recorder.mjs and tools/support-bundle.mjs
+// already set their own application_name, so the convention existed — the server's
+// own pools were the ones not following it.
+//
+// The pid alone is not enough under CLUSTER_WORKERS: worker processes are
+// interchangeable and restart, so the name carries the ROLE, which is stable and
+// is what a diagnosis actually turns on.
+const APP_NAME = (role: string) => `exsiem-${role}`;
+
 const DURABLE_POOL_OPTIONS = '-c synchronous_commit=on';
 const INGEST_FAST_COMMIT = process.env.INGEST_FAST_COMMIT === "true";
 const COPY_POOL_OPTIONS = INGEST_FAST_COMMIT ? '-c synchronous_commit=off' : DURABLE_POOL_OPTIONS;
@@ -311,6 +329,7 @@ if (isNeon) {
     connectionTimeoutMillis: 5_000,
     statement_timeout: 30_000, // bound runaway analytics queries on Neon too (parity with the pg branch)
     idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS,
+    application_name: APP_NAME("main"),
   });
   db = drizzle({ client: pool, schema });
   dbConnLog.info(`[DB] Neon driver (pool ${POOL_PER_WORKER}/worker, ${RESOLVED_WORKER_COUNT} workers)`);
@@ -328,6 +347,7 @@ if (isNeon) {
     connectionTimeoutMillis: 5_000,
     statement_timeout: 30_000,
     idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS,
+    application_name: APP_NAME("main"),
   });
   db = drizzle({ client: pool, schema });
   dbConnLog.info(`[DB] Standard pg (pool ${POOL_PER_WORKER}/worker × ${RESOLVED_WORKER_COUNT} workers = ${POOL_PER_WORKER * RESOLVED_WORKER_COUNT} total)`);
@@ -344,6 +364,7 @@ if (isNeon) {
     connectionTimeoutMillis: 5_000,
     statement_timeout: 60_000, // parity with the pg copy branch — bound a stuck COPY
     idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS * 2,
+    application_name: APP_NAME("copy"),
   });
 } else {
   const { Pool: PgPool } = await import('pg');
@@ -356,6 +377,7 @@ if (isNeon) {
     connectionTimeoutMillis: 5_000,
     statement_timeout: 60_000,
     idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS * 2,
+    application_name: APP_NAME("copy"),
   });
 }
 
@@ -377,6 +399,7 @@ if (isNeon) {
     connectionTimeoutMillis: 5_000,
     statement_timeout: 10_000,
     idle_in_transaction_session_timeout: Math.max(5_000, Math.round(IDLE_TX_TIMEOUT_MS / 2)),
+    application_name: APP_NAME("interactive"),
   });
   interactiveDb = drizzle({ client: interactivePool, schema });
 } else {
@@ -393,6 +416,7 @@ if (isNeon) {
     connectionTimeoutMillis: 5_000,
     statement_timeout: 10_000,
     idle_in_transaction_session_timeout: Math.max(5_000, Math.round(IDLE_TX_TIMEOUT_MS / 2)),
+    application_name: APP_NAME("interactive"),
   });
   interactiveDb = drizzle({ client: interactivePool, schema });
 }
@@ -465,12 +489,12 @@ if (REPLICA_URL) {
   if (replicaIsNeon) {
     const { Pool: NeonPool } = await import('@neondatabase/serverless');
     const { drizzle: neonDrizzle } = await import('drizzle-orm/neon-serverless');
-    replicaPool = new NeonPool({ connectionString: REPLICA_URL, max: REPLICA_POOL_MAX, min: POOL_MIN, idleTimeoutMillis: IDLE_TIMEOUT, connectionTimeoutMillis: 5_000, statement_timeout: 30_000, idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS });
+    replicaPool = new NeonPool({ connectionString: REPLICA_URL, max: REPLICA_POOL_MAX, min: POOL_MIN, idleTimeoutMillis: IDLE_TIMEOUT, connectionTimeoutMillis: 5_000, statement_timeout: 30_000, idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS, application_name: APP_NAME("replica") });
     replicaDb = neonDrizzle({ client: replicaPool, schema });
   } else {
     const { Pool: PgPool } = await import('pg');
     const { drizzle: pgDrizzle } = await import('drizzle-orm/node-postgres');
-    replicaPool = new PgPool({ connectionString: REPLICA_URL, max: REPLICA_POOL_MAX, min: POOL_MIN, idleTimeoutMillis: IDLE_TIMEOUT, connectionTimeoutMillis: 5_000, statement_timeout: 30_000, idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS });
+    replicaPool = new PgPool({ connectionString: REPLICA_URL, max: REPLICA_POOL_MAX, min: POOL_MIN, idleTimeoutMillis: IDLE_TIMEOUT, connectionTimeoutMillis: 5_000, statement_timeout: 30_000, idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS, application_name: APP_NAME("replica") });
     replicaDb = pgDrizzle({ client: replicaPool, schema });
   }
   replicaPool.on?.("error", (err: any) => {
