@@ -10,6 +10,7 @@ import { db } from "./db";
 import { securityLogs, networkAssets } from "@shared/schema";
 import { and, eq, gte, isNotNull, ne, sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
+import { probe, takeCapped } from "./sweepCoverage";
 
 const log = createChildLogger("asset-discovery");
 
@@ -120,11 +121,12 @@ const MAX_TENANTS_PER_SWEEP = 2000;
 // tenants' new assets permanently undiscovered while the flood continued.
 export async function discoverAllTenants(lookbackMs: number = 5 * 60 * 1000) {
   const since = new Date(Date.now() - lookbackMs);
-  const tenants = await db
+  const tenants = takeCapped(await db
     .selectDistinct({ tenantId: securityLogs.tenantId })
     .from(securityLogs)
     .where(and(gte(securityLogs.timestamp, since), isNotNull(securityLogs.tenantId)))
-    .limit(MAX_TENANTS_PER_SWEEP);
+    .limit(probe(MAX_TENANTS_PER_SWEEP)),
+    MAX_TENANTS_PER_SWEEP, "asset-discovery:tenants", "tenant");
   for (const { tenantId } of tenants) {
     if (!tenantId) continue;
     try {

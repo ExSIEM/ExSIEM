@@ -9,6 +9,7 @@
  */
 
 import { soarPlaybooks, soarPlaybookSteps, tenants } from "@shared/schema";
+import { probe, takeCapped } from "./sweepCoverage";
 import { eq, sql, inArray } from "drizzle-orm";
 
 interface SeedStep {
@@ -5394,7 +5395,10 @@ export async function seedOutOfBoxPlaybooks(): Promise<{ seeded: number; skipped
     }
 
     try {
-      const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(5000);
+      const allTenants = takeCapped(
+        await db.select({ id: tenants.id }).from(tenants).limit(probe(5000)),
+        5000, "out-of-box-playbooks:tenants", "tenant",
+      );
 
       if (allTenants.length === 0) {
         pbLog.info("[Seed] No tenants found — playbooks will be seeded when first tenant is created");

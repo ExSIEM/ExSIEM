@@ -27,6 +27,12 @@ import { eq, and, sql, lte, inArray } from "drizzle-orm";
 // returned last meant the engine could enforce a policy the admin's console
 // never showed, including purging a tenant the UI reported as under legal hold.
 import { POLICY_PRECEDENCE_SQL, pickPolicyPerTenant } from "./retentionPolicyResolution";
+import { probe, takeCapped } from "./sweepCoverage";
+
+// Backstop against an unbounded fan-out inside a setInterval, not an expected
+// limit. Crossing it means tenants go unenforced, so it is env-tunable and — via
+// takeCapped — loud when it is reached, rather than silently dropping them.
+const TENANT_SWEEP_CAP = Math.max(100, parseInt(process.env.RETENTION_TENANT_CAP ?? "5000", 10) || 5000);
 
 const BATCH_SIZE = 5000; // Delete in batches to avoid long locks
 
@@ -202,7 +208,10 @@ export function purgeAllowedForPolicy(policy: any): boolean {
  * Shared so a purge in another engine cannot drift out of agreement with this one.
  */
 export async function purgeableTenantIds(): Promise<string[]> {
-  const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(5000);
+  const allTenants = takeCapped(
+    await db.select({ id: tenants.id }).from(tenants).limit(probe(TENANT_SWEEP_CAP)),
+    TENANT_SWEEP_CAP, "retention:purgeable-tenants", "tenant",
+  );
   const ids = allTenants.map((t: { id: string }) => t.id).filter(Boolean) as string[];
   if (ids.length === 0) return [];
 
@@ -452,7 +461,10 @@ async function runRetentionEnforcement(): Promise<void> {
     await pruneHarnessTelemetry();
 
     // Get all tenants
-    const allTenants = await db.select({ id: tenants.id, name: tenants.name }).from(tenants).limit(5000);
+    const allTenants = takeCapped(
+      await db.select({ id: tenants.id, name: tenants.name }).from(tenants).limit(probe(TENANT_SWEEP_CAP)),
+      TENANT_SWEEP_CAP, "retention:enforcement-tenants", "tenant",
+    );
 
     // Pre-fetch default policy once (avoid redundant query per tenant)
     const [defaultPolicy] = await db.select().from(retentionPolicies)

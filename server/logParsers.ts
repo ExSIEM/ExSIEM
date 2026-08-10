@@ -39844,15 +39844,35 @@ function parseCyberArkEPMJson(obj: any): NormalizedLog | null {
   const agentId = obj.agent_id ?? obj.agentId ?? "";
   if (!event || !user) return null;
   if (!/^EPM-/i.test(String(agentId)) && !/\b(Elevation|EPM|Privilege|Endpoint)\b/i.test(String(event) + String(policy))) return null;
-  const isDenied = /\b(Denied|Blocked|Rejected)\b/i.test(event);
+  // The verdict is not in `event`. `event` names the request ("Elevation
+  // Request"); whether EPM allowed or refused it lives in `action` / `result` /
+  // `status`. Testing only `event` meant a BLOCKED elevation of an executable
+  // from a Downloads folder was scored `info` and carried no `action` at all —
+  // invisible to every outcome filter, which is the one question anyone asks of
+  // a privilege-management product.
+  const verdict = String(obj.action ?? obj.result ?? obj.status ?? obj.decision ?? "");
+  const isDenied = /\b(Denied|Blocked|Rejected|Deny|Block)\b/i.test(event + " " + verdict);
+  const isAllowed = !isDenied && /\b(Allowed|Elevated|Permitted|Granted|Success)\b/i.test(event + " " + verdict);
+  const extras: Record<string, string> = {};
+  if (verdict) extras.epmVerdict = verdict;
+  if (policy) extras.epmPolicy = String(policy);
+  if (obj.reason) extras.epmReason = String(obj.reason);
+  // The hash is a direct IOC and was dropped, so a blocked binary could not be
+  // pivoted against threat intel or matched to the same file seen elsewhere.
+  if (typeof obj.hash === "string") extras.fileHash = obj.hash;
+  else if (typeof obj.sha256 === "string") extras.fileHash = obj.sha256;
+  if (obj.publisher) extras.publisher = String(obj.publisher);
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "cyberark-epm",
     level: isDenied ? "warn" : "info",
     category: "privilege_management",
-    message: `CyberArk EPM: ${event}${app ? ` app=${app}` : ""}${user ? ` user=${user}` : ""}${policy ? ` policy=${policy}` : ""}${machine ? ` host=${machine}` : ""}`,
+    message: `CyberArk EPM: ${event}${verdict ? ` verdict=${verdict}` : ""}${app ? ` app=${app}` : ""}${user ? ` user=${user}` : ""}${policy ? ` policy=${policy}` : ""}${machine ? ` host=${machine}` : ""}${obj.reason ? ` reason=${obj.reason}` : ""}`,
     user: safeUser(user || undefined),
     hostname: machine || undefined,
+    application: (typeof obj.application === "string" && obj.application) || undefined,
+    action: isDenied ? "deny" : isAllowed ? "allow" : (verdict || undefined),
+    fields: Object.keys(extras).length ? extras : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseCyberArkEPMJson",
   };
@@ -39990,13 +40010,33 @@ function parseClarotyJson(obj: any): NormalizedLog | null {
   if (!alertType || !asset) return null;
   if (!zone && !protocol && !/\b(?:OT|ICS|SCADA|PLC)\b/i.test(String(zone) + String(obj.network ?? "") + String(obj.segment ?? ""))) return null;
   const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
+  // An OT alert is about one asset reaching another — an engineering workstation
+  // writing to a PLC, an HMI issuing a stop. Only the SOURCE side was kept, so
+  // "Unauthorized PLC Write" named who did it and never what they did it to: the
+  // controller that actually moves the plant. Both halves, or the record cannot
+  // be acted on.
+  const dstAsset = obj.destination_asset ?? obj.dst_asset ?? obj.target_asset ?? "";
+  const dstIp = obj.dst_ip ?? obj.destination_ip ?? obj.dest_ip ?? "";
+  const extras: Record<string, string> = {};
+  if (asset) extras.otSourceAsset = String(asset);
+  if (dstAsset) extras.otTargetAsset = String(dstAsset);
+  if (zone) extras.otZone = String(zone);
+  if (obj.site) extras.otSite = String(obj.site);
+  if (sessionId) extras.otSessionId = String(sessionId);
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "claroty",
     level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
     category: "ot_security",
-    message: `Claroty: ${alertType}${asset ? ` asset=${asset}` : ""}${zone ? ` zone=${zone}` : ""}${protocol ? ` proto=${protocol}` : ""}${sessionId ? ` session=${sessionId}` : ""}`,
+    message: `Claroty: ${alertType}${asset ? ` asset=${asset}` : ""}${dstAsset ? ` target=${dstAsset}` : ""}${zone ? ` zone=${zone}` : ""}${protocol ? ` proto=${protocol}` : ""}${obj.site ? ` site=${obj.site}` : ""}${sessionId ? ` session=${sessionId}` : ""}`,
     sourceIp: safeIp(ip || undefined),
+    destinationIp: safeIp(String(dstIp) || undefined),
+    protocol: typeof protocol === "string" && protocol ? protocol.toLowerCase() : undefined,
+    // An unauthorized write that Claroty saw is an observation, not a block —
+    // it detects, it does not enforce. Say what it says rather than inventing a
+    // verdict the product never rendered.
+    action: /unauthorized|denied|blocked|refused/i.test(String(alertType)) ? "deny" : undefined,
+    fields: Object.keys(extras).length ? extras : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseClarotyJson",
   };
@@ -50106,8 +50146,18 @@ function parseWindowsKerberosJson(obj: any): NormalizedLog | null {
     ?? ed?.SubjectUserName ?? obj?.SubjectUserName;
   const serviceName = ed?.ServiceName ?? obj?.ServiceName;
   const srcIp = ed?.IpAddress ?? obj?.IpAddress;
-  const encType = ed?.TicketEncryptionType ?? obj?.TicketEncryptionType;
-  const status = ed?.Status ?? obj?.Status;
+  // Shippers emit these three ways: hex string ("0x17"), decimal number (23) or
+  // decimal string ("23"). `.toLowerCase()` on the NUMBER threw, and the throw
+  // did not merely lose a field — it discarded the entire record to `raw`. A
+  // 4769 TGS request is exactly what Kerberoasting looks like, so any estate
+  // whose exporter writes decimals lost the evidence for the detection outright.
+  const _hex = (v: unknown): string | undefined =>
+    v === undefined || v === null ? undefined
+    : typeof v === "number" ? `0x${v.toString(16)}`
+    : /^\d+$/.test(String(v)) ? `0x${parseInt(String(v), 10).toString(16)}`
+    : String(v);
+  const encType = _hex(ed?.TicketEncryptionType ?? obj?.TicketEncryptionType);
+  const status = _hex(ed?.Status ?? obj?.Status);
   const ticketOptions = ed?.TicketOptions ?? obj?.TicketOptions;
   const computer = obj?.Computer ?? obj?.host?.name;
   if (!targetUser && !serviceName) return null;
@@ -50134,6 +50184,10 @@ function parseWindowsKerberosJson(obj: any): NormalizedLog | null {
     user: safeUser(targetUser),
     sourceIp: safeIp(srcIp),
     hostname: computer,
+    // `action` is the verdict field. A Kerberos ticket request either succeeded
+    // or was refused, and carrying no verdict left every outcome filter blind to
+    // the difference between a granted TGS and a rejected pre-auth.
+    action: status !== undefined ? (isFail ? "deny" : "allow") : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseWindowsKerberosJson",
   };

@@ -32,6 +32,7 @@ import { alerts, tenants, detectionCoverageSnapshots } from "@shared/schema";
 import { eq, and, ne, sql, desc } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
+import { probe, takeCapped } from "./sweepCoverage";
 import { getAllScenarios, runSimulation, isSimulationRunning } from "./purpleTeamEngine";
 
 const log = createChildLogger("detection-validation");
@@ -315,7 +316,10 @@ async function runCycle(): Promise<void> {
   try {
     let tenantIds = TENANT_ALLOWLIST;
     if (!tenantIds.length) {
-      const rows = await db.select({ id: tenants.id }).from(tenants).limit(1000);
+      const rows = takeCapped(
+        await db.select({ id: tenants.id }).from(tenants).limit(probe(1000)),
+        1000, "detection-validation:tenants", "tenant",
+      );
       tenantIds = rows.map((r: { id: string }) => r.id);
     }
     for (const tid of tenantIds) {
