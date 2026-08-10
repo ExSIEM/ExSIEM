@@ -9,7 +9,7 @@
     "untested": 1520,
     "accumulatesOnBenign": 9,
     "attackLines": 184,
-    "benignEvents": 453
+    "benignEvents": 501
   },
   "byRule": {
     "/etc/passwd or /etc/shadow Modified": "PROVEN",
