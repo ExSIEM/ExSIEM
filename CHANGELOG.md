@@ -3,6 +3,13 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.929.0] - 2026-08-10
+
+- **GHAS reports the security rating, not the linter level.** A CRITICAL SQL-injection alert was scored `warn` because `rule.severity` ("error") was read ahead of `rule.security_severity_level` ("critical") and "ERROR" was not a key in the severity map. The finding's file:line and CWE tags are now captured — an alert you cannot locate is not actionable.
+- **`stripEdges` keeps balanced brackets** (choke point, all parsers). `dependabot[bot]` no longer becomes `dependabot[bot`, a grouping key no other system uses; unbalanced trailing junk like `svc_backup)` is still stripped.
+- **Windows 7045 distinguishes persistence from a one-off.** The service start type (param4) is captured, and `ServiceType` no longer stands in for the service binary path.
+- Two new gate invariants (789, 790) pin both fixes at the source level. Gate 2,715 → 2,742.
+
 ## [2.928.0] - 2026-08-10
 
 - **MDM records reach the vendor that produced them.** `parseIvantiEPMMJson` no longer claims on `id`+`operatingSystem`+`complianceState`, and `parseJamfJson` no longer accepts a bare `serialNumber` — both are universal across every MDM, EDR and asset tool. A Windows Intune device was being reported as Ivanti EPMM, then as Jamf, with the device name replaced by a GUID and no user.
