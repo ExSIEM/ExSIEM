@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.911.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.912.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -114,6 +114,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 > **v2.906.0 — RICH is a floor, not a clean bill of health.** The ledger only ever inspected THIN parsers for dropped fields, so a parser that set one field and dropped four was graded RICH and never looked at again. Extending the check to every parser surfaced 80 previously invisible findings; 10 of the worst are fixed, taking it to 72.
 
 > **v2.908.0 — the RICH-but-partial list, round two.** Six more parsers that extracted something and still dropped a field that was in the line, including the one that made every Windows brute-force rule shipper-dependent. 72 → 67.
+
+> **v2.912.0 — the RICH-but-partial list, round three.** Eleven more parsers that extracted something and still dropped a field the raw line carried, including the one that made Loki — where most people ship their nginx logs — produce records with no client IP. 67 → 59.
 
 > **Latest (2.911.0) — a permanent guard for the class of defect 2.900.0 uncovered.** That detection outage had exactly one disguise: a comment. `// Skipped checks are handled by the batch correlation path in processLogBatch()` sat above a `continue` that silently dropped single-event detections, and `processLogBatch` had never been written. A comment cannot be type-checked, so nothing else could catch it. The new check scans five trees for comments claiming a **handoff** — "handled by/in/via", "delegated to", "falls back to", "recovered by" — to a function defined nowhere in the repository. **Verified against the real defect**: reintroducing the original comment makes the suite fail and name `processLogBatch`, and six self-probes assert the matcher still flags that phrasing plus three variants, so green cannot mean a matcher that quietly broke. **The version NOT shipped is the point**: flagging any undefined `someName()` in a comment was written first and measured at **59 findings to 1 real** — mostly the ExQL language being documented (`isnull()`, `tonumber()`) — and a gate at that ratio gets silenced by adding a *project* name to its allowlist, after which it guards nothing while looking green. Also fixed: a `firewallConnectors` docstring warned callers they "get no guardrails" when the next line calls `checkBlockTarget` itself — wrong in the direction that invites building an unguarded door. Verified instead: `applyToConnector` is private, both its callers validate first, no path reaches a device with an unchecked IP. Gate **2715/0**. See [CHANGELOG.md](CHANGELOG.md).
 
