@@ -5,31 +5,22 @@ All notable changes to ExSIEM will be documented in this file.
 
 ## [2.915.0] - 2026-08-10
 
-Round four of the list surfaced in 2.906.0. This one has a theme: **the vendor names the field something no generic reader would ever try.** **59 → 53** (re-measured after merging main, which landed its own parser work in parallel).
+A cross-tenant IDOR sweep against two live tenants confirmed tenant isolation holds across ~20 core and secondary resources (offenses, IOCs, cases, saved-searches, correlation rules, dashboards, gate-rules, retention, MISP, storage buckets, notification channels, webhooks, reference-sets, detection rules, AI models, API keys) — a tenant-B admin gets 404/403 on every one of tenant A's rows. The sweep surfaced one consistency defect on the hunt DELETEs.
 
-### Fixed
+### Fixed — `DELETE /api/hunts/:id` and `DELETE /api/threat-hunts/:id` returned 204 for a cross-tenant/missing id
 
-- **Check Point SmartEvent dropped the verdict and both ports.** Check Point names the *destination* port `service` and the source port `s_port`. Neither is a name a generic reader would attempt, so both were dropped from every SmartEvent record — and `action` ("Prevent" / "Detect" / "Accept" / "Drop") was set as no field either, so an Anti-Bot record could not say whether the Emotet callback was actually stopped.
+Both deletes are correctly tenant-scoped (`WHERE id = :id AND tenant_id = :tenant`), so **no cross-tenant deletion was ever possible** — a tenant-B admin deleting tenant-A's hunt left A's data fully intact (verified live). But both returned `204 No Content` unconditionally, without checking whether a row actually matched. So deleting a hunt that isn't in your tenant (or doesn't exist) reported **success**, where the `GET`/`PATCH` on the same resource — and every sibling DELETE in the codebase (gate-rules, IOCs, retention, …) — return `404`. The `huntWorkbenchRoutes` handler's own comment even promised "the same boundary as the PUT/DELETE below" (404), which the DELETE didn't honor.
 
-- **CyberArk PTA named neither the stolen account nor where it was used.** "Suspected credential theft" is an alert *about* an account, and PTA names it `account` — the same shape as ARCON PAM, and a principal for the same reason. The machine it was used against is `target_machine`. Neither was read, so the highest-severity event a PAM deployment can raise identified nobody and nothing.
+Both now check the delete result (`.returning({id})`) and return `404` when no tenant-scoped row was deleted; an actual own-tenant delete still returns `204`, and a double-delete now returns `404`. The tenant-scoped WHERE is unchanged (cross-tenant deletion remains impossible regardless of status code).
 
-- **FortiNAC "Host Isolated" named no host.** It is an event *about* a host, and FortiNAC names it `hostName` — dropped, so a quarantine action could not be joined to the endpoint's own telemetry. `deviceName` is the controller that enforced it, which is a different thing and stays in the message.
+### Fixed — `PATCH`/`DELETE /api/roles/:id` used a looser tenant boundary than the hardened `GET`
 
-- **Cisco IDS dropped the port a Log4Shell attempt was aimed at.** Blocked on 10.0.4.21:443, and the intrusion event could not be joined to the web server's own logs for the same request.
+`GET /roles/:id` was previously hardened so a role with a NULL/empty `tenantId` (a non-system role that "lost its stamp") is **not** treated as cross-tenant readable. But `PATCH`/`DELETE` still used `if (existing.tenantId && existing.tenantId !== tenantId)`, which short-circuits to "allowed" for an untenanted row. This was **not exploitable** — both delegate to tenant-scoped `storage.updateRole(id, data, tenantId)` / `deleteRole(id, tenantId)` and block `isSystemRole` rows, so the mutation itself was always scoped — but the guard disagreed with the `GET`. Both now use the same `isBuiltIn`-based check, so all three role handlers share one tenant boundary. (Found by the same cross-tenant audit.)
 
-- **Nagios threw away the endpoint that actually failed.** Plugin output states it plainly — `TCP CONNECT CRITICAL - 10.20.8.44 port 1521: Connection refused` — and it was dropped, so a monitoring alert could not be correlated with the firewall or NetFlow record for the same refused connection. That correlation is the main reason to ship Nagios into a SIEM at all.
+### Verified
 
-### Deliberately left narrow
-
-Only the literal `<ip> port <n>` form is read from Nagios output. A plugin that merely prints a dotted quad in prose — `HTTP WARNING: redirect to 10.0.0.1/setup returned 302` — does **not** manufacture a refused connection. Pinned as a negative control: loosening the pattern to any nearby number fails the suite.
-
-Most of what remains on the partial list is now heuristic false positives — synthetic gate-probe fixtures whose placeholder values happen to match a marker, an IPv4 inside an MCP tool argument, Docker's `Actor` envelope key, a Chronicle principal that genuinely carries no user. Those are left standing rather than papered over.
-
-Verified: gate 2720/0, smoke 13637/0, parser-universe 214/0, parser-field-keying 75/0 (was 69), `test:health` 7/7 suites, `tsc` clean. Three mutations attempted against the new assertions, three caught.
-
-This release was itself renumbered twice by the guard added in 2.912.0: `release-notes.mjs` refreshed `origin/main`, found the number already taken, and refused. Before that guard the same race had cost three renumbers, each discovered only when the pull request failed to merge.
-
-This release was itself renumbered by the guard added in 2.912.0 —  refreshed , found 2.913.0 already taken, and refused. That is the fourth collision of this kind and the first one caught before it reached a branch.
+- Live, two real tenants: tenant-B admin `DELETE` of tenant-A's hunt/threat-hunt → `404` (was `204`); A's rows survive (`GET` → `200`); A's own delete → `204`; double-delete → `404`. Roles create/edit/delete/double-delete flow intact (`201`/`200`/`200`/`404`). Full IDOR sweep across ~20 resources → 0 cross-tenant access, and a systematic static audit of every `:id` handler confirmed no missing-tenant-scope gaps exist.
+- Security-regression invariants **784** (hunt DELETEs 404 on no-match + stay tenant-scoped) and **785** (roles PATCH/DELETE share the GET's boundary), gate **2721/0** — both fail by name when reverted. `tsc` clean; doc-verification 158/158; `docs/API.md` updated.
 
 ## [2.914.0] - 2026-08-10
 
@@ -151,6 +142,7 @@ Recorded because a negative result is worth as much as a fix when the question i
 - **Every other handoff claim in the repository is real.** The sweep that found `processLogBatch` surfaced two other project-specific candidates; both check out. `checkGuardrails()` genuinely exists in `agent/exsiem-actions.js` (the comment cites cross-tree code correctly), and `seedDemoAnalysts()` is a historical note explaining code that was deliberately removed.
 - **The firewall guardrails hold.** No path reaches a device with an unchecked IP, as above. `applyFirewallAction` is exported for operator/test use and currently has no callers.
 - **The module-scope notification-suppression timer is fine.** It only logs and clears an in-memory map, touches no database, and `.unref()`s — so per-worker is correct and it cannot hold a process open.
+
 
 ## [2.910.0] - 2026-08-10
 
