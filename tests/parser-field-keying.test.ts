@@ -185,6 +185,116 @@ async function main() {
       `${c.parser}: ${c.why}` + (wrong.length ? `  [got ${wrong.map(([k]) => `${k}=${JSON.stringify(p[k])}`).join(", ")}]` : ""));
   }
 
+  // ── RICH is a floor, not a clean bill of health ──────────────────────────
+  // The ledger only ever inspected THIN parsers for dropped fields, so a parser
+  // that set ONE field and dropped four was graded RICH and never looked at
+  // again. These were invisible until the drop check was extended to every
+  // parser; each is the same defect as a THIN parser dropping its only field,
+  // just quieter.
+  const PARTIAL_CASES: Array<{ label: string; contains?: string; parser: string; expect: Expect; why: string }> = [
+    { label: "sysmon-dns-query-eid22-json", parser: "parseSysmonJson",
+      expect: { destinationIp: "91.240.118.168", hostname: "WKS-SYSMON-09", user: "CORP\\dwhite" },
+      why: "Sysmon event 22 (DnsQuery) has no DestinationIp — the answer is in `QueryResults` (\"91.240.118.168;\"), which was never read, so a DNS query to a C2 domain reached the database with the resolved address discarded" },
+    { label: "parseJuniperSRXJson", parser: "parseJuniperSRXJson",
+      expect: { hostname: "srx-edge-01", sourceIp: "203.0.113.45", port: 445 },
+      why: "the SRX that made the decision was in the line under the literal key `hostname` and was dropped, so a multi-firewall estate could not tell which device denied the flow" },
+    { label: "parseTwingateJson", parser: "parseTwingateJson",
+      expect: { sourceIp: "203.0.113.77", hostname: "areyes-mbp", application: "postgres-prod-01" },
+      why: "a ZTNA denial is investigated by where it came from and which device — Twingate names them `client_ip` and `device_name`, and neither was read" },
+    { label: "parseNucleiJson", parser: "parseNucleiJson",
+      expect: { destinationIp: "10.30.4.11", port: 443, hostname: "intranet.corp.example.com" },
+      why: "`host` is the NAME and `ip`/`port` the address it resolved to; only the name was read, so a critical Log4Shell finding could not be joined against any network record" },
+    { label: "envoy-access-200", parser: "envoy",
+      expect: { sourceIp: "10.0.0.1", destinationIp: "10.0.0.5", port: 8080, hostname: "api.example.com" },
+      why: "only the request line and status were parsed, so a service-mesh access log named neither who called nor which service answered" },
+    { label: "cortex-xdr", parser: "cortex-xdr",
+      expect: { sourceIp: "10.44.2.117", hostname: "FIN-WS-2214" },
+      why: "the Cortex alert export emits `host_ip` as a REPEATED field and carries no action_remote_ip, so a BLOCKED WildFire alert had no address at all — the same array trap as Chronicle, in a second parser" },
+  ];
+  console.log("\n=== RICH parsers that were still dropping a field in the line ===");
+  for (const c of PARTIAL_CASES) {
+    const line = pick(c.label, c.contains);
+    if (!line) { ok(false, `corpus line "${c.label}" is present`); continue; }
+    let p: any = null;
+    try { p = (parseLogLine as any)(line); } catch { /* fall through */ }
+    if (!p) { ok(false, `${c.label} still parses`); continue; }
+    if (p.parserUsed !== c.parser) { ok(false, `${c.label} still routes to ${c.parser} (got ${p.parserUsed})`); continue; }
+    const wrong = Object.entries(c.expect).filter(([k, v]) =>
+      typeof v === "number" ? p[k] !== v : String(p[k] ?? "").toLowerCase() !== String(v).toLowerCase());
+    ok(wrong.length === 0,
+      `${c.parser}: ${c.why}` + (wrong.length ? `  [got ${wrong.map(([k]) => `${k}=${JSON.stringify(p[k])}`).join(", ")}]` : ""));
+  }
+  const PARTIAL_CASES_2: Array<{ label: string; parser: string; expect: Expect; why: string }> = [
+    { label: "elastic-agent-winlog", parser: "parseWindowsLogonJson",
+      expect: { action: "fail", user: "CORP\\amcguire", sourceIp: "10.44.2.117" },   // normalised downstream from "failure"
+      why: "4624-vs-4625 is the most rule-carrying distinction in Windows, and the outcome was set as no field — every brute-force and spray rule keyed on `action` was blind to parsed Windows security logs" },
+    { label: "mvision-casb-share", parser: "parseMcAfeeMvisionCasbJson",
+      expect: { action: "block", application: "Box" },
+      why: "on a CASB the one question that matters is whether the external share was actually stopped; `action` was built into the message and keyed nowhere" },
+    { label: "gen-asimily-json", parser: "parseRSANetWitnessJson",
+      expect: { hostname: "BD-Alaris-8015" },
+      why: "an infusion pump contacting an unapproved endpoint is only actionable if you can say WHICH pump — the device was message-only" },
+    { label: "tenable-cloud-vuln-critical", parser: "tenable-cloud",
+      expect: { port: 22, protocol: "tcp", hostname: "web-04.corp.example" },
+      why: "Tenable nests the affected service under `port: {port, protocol}`, so \"regreSSHion on 22/tcp\" arrived without the port — the field that says which listener to patch" },
+    { label: "cisco-wlc", parser: "cisco-wlc-json",
+      expect: { action: "deauthenticated", hostname: "AP-FL4-NW-07" },
+      why: "repeated deauth is the signature of an evil twin or a jamming attack, and `result` — the whole event on a wireless controller — could not be counted per AP" },
+  ];
+  for (const c of PARTIAL_CASES_2) {
+    const line = pick(c.label);
+    if (!line) { ok(false, `corpus line "${c.label}" is present`); continue; }
+    let p: any = null;
+    try { p = (parseLogLine as any)(line); } catch { /* fall through */ }
+    if (!p) { ok(false, `${c.label} still parses`); continue; }
+    if (p.parserUsed !== c.parser) { ok(false, `${c.label} still routes to ${c.parser} (got ${p.parserUsed})`); continue; }
+    const wrong = Object.entries(c.expect).filter(([k, v]) =>
+      typeof v === "number" ? p[k] !== v : String(p[k] ?? "").toLowerCase() !== String(v).toLowerCase());
+    ok(wrong.length === 0,
+      `${c.parser}: ${c.why}` + (wrong.length ? `  [got ${wrong.map(([k]) => `${k}=${JSON.stringify(p[k])}`).join(", ")}]` : ""));
+  }
+  {
+    // The point of deriving the action from the EventID: three shippers, one
+    // event, one answer.
+    const winLine = pick("elastic-agent-winlog") ?? "{}";
+    const withShipper: any = (parseLogLine as any)(winLine);
+    const noShipper: any = (parseLogLine as any)(
+      JSON.stringify({ EventID: 4625, Computer: "fin-dc-01.corp.example",
+        TargetUserName: "amcguire", TargetDomainName: "CORP", IpAddress: "10.44.2.117",
+        LogonType: "3", Status: "0xc000006d" }));
+    ok(withShipper?.action && noShipper?.action && withShipper.action === noShipper.action,
+      "the same 4625 gets the same action whether or not the shipper normalised it — winlogbeat sends \"logon-failed\", NXLog sends nothing, and passing each through would have made a failure rule match only the shipper it was written against");
+
+    // Suricata: an ALERT that also carries an http sub-object.
+    const sur: any = (parseLogLine as any)(pick("suricata-eve-alert") ?? "{}");
+    ok(sur?.parserUsed === "suricata" && String(JSON.stringify(sur?.fields ?? {})).includes("www.example.com"),
+      "suricata: on an alert `application` is the signature identity, so the observed Host header was dropped — \"which internal host talked to which external name\" is the question a network feed exists to answer");
+    ok(sur && sur.hostname === undefined,
+      "…and it is deliberately NOT written to `hostname`: that column means the device that REPORTED the event, and filing a requested website there would poison asset correlation for every rule that joins on it");
+
+    // Hillstone declines a placeholder principal and keeps a real one.
+    const hsPlaceholder: any = (parseLogLine as any)(pick("hillstone-sga-traffic-deny") ?? "");
+    ok(hsPlaceholder?.parserUsed === "hillstone" && !hsPlaceholder.user,
+      "hillstone: `user=\"unknown\"` is a placeholder and is correctly declined — the ledger reports it as a dropped user, and that report is a false positive left standing rather than papered over");
+    const hsReal: any = (parseLogLine as any)(
+      (pick("hillstone-sga-traffic-deny") ?? "").replace('user="unknown"', 'user="jdoe"'));
+    ok(hsReal?.user === "jdoe", "…and a real principal on the same line shape still comes through");
+  }
+
+  {
+    // Aqua's runtime BLOCK: node, address and binary were all dropped at once.
+    const aqua: any = (parseLogLine as any)(pick("aqua-runtime-block") ?? pick("parseAquaSecurityJson") ?? "{}");
+    const aquaLine = [...allByLabel.values()].flat().find((l) => l.includes('"category":"runtime_policy"'));
+    const a: any = aquaLine ? (parseLogLine as any)(aquaLine) : aqua;
+    ok(a?.hostname === "aqua-node-04.acmecorp.com" && a?.sourceIp === "10.42.8.19"
+       && String(JSON.stringify(a?.fields ?? {})).includes('"process":"nc"'),
+      "parseAquaSecurityJson: a runtime-policy BLOCK named the node in `host_name`, its address in `host_ip` and the offending binary in `process_name`, and all three were dropped — so \"which node blocked netcat\" could not be asked of the one event class Aqua exists to produce");
+    // `username: "N/A"` is a literal, not a name.
+    const srx: any = (parseLogLine as any)(pick("parseJuniperSRXJson") ?? "{}");
+    ok(srx && !srx.user,
+      "…and Juniper's `username: \"N/A\"` is a placeholder, not an account — filing it would let a groupBy-user rule count unrelated flows as one principal");
+  }
+
   // ── Chronicle: the repeated-field trap, one level deeper than documented ──
   console.log("\n=== Chronicle's principal is a UDM noun, and `ip` inside it is REPEATED ===");
   {

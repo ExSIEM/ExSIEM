@@ -188,6 +188,10 @@ parse_uninstall_args() {
                 shift
                 ;;
             --dir)
+                if [[ -z "${2:-}" ]]; then
+                    print_error "--dir requires a non-empty directory path"
+                    exit 1
+                fi
                 INSTALL_DIR="$2"
                 shift 2
                 ;;
@@ -349,15 +353,24 @@ kill_exsiem_processes() {
     local timeout_secs=15
     local waited=0
 
-    local _patterns=(
-        "node[[:space:]].*${INSTALL_DIR}/dist"
-        "node[[:space:]].*${INSTALL_DIR}/server"
-        "tsx[[:space:]].*${INSTALL_DIR}"
-        "pm2.*${INSTALL_DIR}"
-        # Broader patterns for old versions that used different paths or entry points
-        "node[[:space:]].*${INSTALL_DIR}"
-        "node[[:space:]].*exsiem"
-    )
+    # INSTALL_DIR-anchored patterns are only safe when INSTALL_DIR is a real,
+    # non-empty install path. An empty/unsafe INSTALL_DIR (e.g. `--dir ''`) would
+    # turn "node .*${INSTALL_DIR}" into "node .*", which — running as root —
+    # SIGTERMs every node process on the host. Gate on the same safety check used
+    # before rm -rf, and never use a bare "node.*exsiem" match: it would kill an
+    # unrelated user's node process whose command line merely contains "exsiem".
+    local _patterns=()
+    if [[ -n "$INSTALL_DIR" ]] && is_safe_install_dir "$INSTALL_DIR"; then
+        _patterns+=(
+            "node[[:space:]].*${INSTALL_DIR}/dist"
+            "node[[:space:]].*${INSTALL_DIR}/server"
+            "tsx[[:space:]].*${INSTALL_DIR}"
+            "pm2.*${INSTALL_DIR}"
+            "node[[:space:]].*${INSTALL_DIR}"
+        )
+    else
+        print_warning "INSTALL_DIR ('${INSTALL_DIR}') is empty or unsafe — matching ExSIEM processes by service user and exact name only"
+    fi
     for _pat in "${_patterns[@]}"; do
         pkill -TERM -f "$_pat" 2>/dev/null || true
     done

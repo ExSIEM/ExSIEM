@@ -192,5 +192,12 @@
       "category": "*"
     },
     "line": "{\"event_type\": \"resource_access\", \"user_email\": \"areyes@corp.example.com\", \"resource_name\": \"postgres-prod-01\", \"connector_id\": \"cn_9f2c11ee\", \"network_name\": \"acme\", \"result\": \"denied\", \"timestamp\": \"2026-08-08T09:14:02.000Z\", \"client_ip\": \"203.0.113.77\", \"device_id\": \"dv_88213\", \"device_name\": \"areyes-mbp\"}"
+  },
+  {
+    "label": "parseSonatypeLifecycleJson",
+    "wantFields": {
+      "category": "*"
+    },
+    "line": "{\"applicationId\": \"acme-payments\", \"applicationName\": \"Acme Payments\", \"policyName\": \"Security-Critical\", \"policyId\": \"9c1a44e0b8f24d3ea1c7\", \"threatLevel\": 9, \"componentName\": \"log4j-core-2.14.1.jar\", \"stage\": \"build\", \"reportDate\": \"2026-08-08T09:14:02.000Z\"}"
   }
 ]

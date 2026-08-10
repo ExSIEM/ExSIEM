@@ -774,6 +774,137 @@ function _atdMalwareName(obj: any): string | undefined {
   return typeof n === "string" && n.trim() ? n.trim().slice(0, 120) : undefined;
 }
 
+/** The host a Suricata EVE record actually observed — the HTTP Host header,
+ *  the DNS question, or the TLS SNI — plus the sensor interface. Surfaced as
+ *  fields because `application` already carries the signature identity on
+ *  alerts. Stump Industries, LLC */
+function _suricataObserved(obj: any): Record<string, string | number> | undefined {
+  const out: Record<string, string | number> = {};
+  const observed = obj?.http?.hostname ?? obj?.tls?.sni ?? obj?.dns?.rrname;
+  if (typeof observed === "string" && observed) out.observedHost = observed;
+  if (typeof obj?.http?.url === "string") out.requestUrl = obj.http.url;
+  if (typeof obj?.http?.http_method === "string") out.httpMethod = obj.http.http_method;
+  if (typeof obj?.in_iface === "string") out.sensorInterface = obj.in_iface;
+  if (obj?.alert?.signature_id !== undefined && Number.isFinite(Number(obj.alert.signature_id))) {
+    out.signatureId = Number(obj.alert.signature_id);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Envoy access-log peers. The default format is
+ *    [ts] "METHOD PATH PROTO" STATUS FLAGS BYTES… "DOWNSTREAM" "UA" "REQ-ID" "AUTHORITY" "UPSTREAM-HOST"
+ *  The quoted tail is positional, and only the entries that actually look like
+ *  an address or a host are used — a user agent string is never mistaken for
+ *  one. Stump Industries, LLC */
+function _envoyPeers(line: string): { sourceIp?: string; destinationIp?: string; port?: number; hostname?: string } {
+  const quoted = [...line.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+  const out: { sourceIp?: string; destinationIp?: string; port?: number; hostname?: string } = {};
+  for (const q of quoted) {
+    if (!q || q === "-") continue;
+    const hostPort = q.match(/^((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})$/);
+    if (hostPort) {
+      // "IP:PORT" is the UPSTREAM host — the service that answered.
+      if (!out.destinationIp) { out.destinationIp = safeIp(hostPort[1]); out.port = safePort(hostPort[2]); }
+      continue;
+    }
+    const bare = safeIp(q);
+    // A bare address is the DOWNSTREAM client.
+    if (bare) { out.sourceIp ??= bare; continue; }
+    // The authority: a dotted name, no spaces, no slashes — excludes "curl/7.68.0".
+    if (!out.hostname && /^[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,}$/.test(q)) out.hostname = q;
+  }
+  return out;
+}
+
+/** The PTR name nmap resolved for a scanned host, if it resolved one.
+ *  Stump Industries, LLC */
+function _nmapPtrName(host: any): string | undefined {
+  const hn = host?.hostnames?.hostname;
+  const first = Array.isArray(hn) ? hn[0] : hn;
+  const name = first?.["@name"];
+  return typeof name === "string" && name ? name : undefined;
+}
+
+/** Open/filtered port inventory from an nmap host. Deliberately NOT folded into
+ *  NormalizedLog.port — see the call site. Stump Industries, LLC */
+function _nmapPortFields(portList: any[]): Record<string, string | number> | undefined {
+  if (!Array.isArray(portList) || !portList.length) return undefined;
+  const open = portList.filter((p: any) => p?.state?.["@state"] === "open")
+    .map((p: any) => `${p?.["@portid"]}/${p?.["@protocol"] ?? "tcp"}`).slice(0, 32);
+  const out: Record<string, string | number> = { portsScanned: portList.length };
+  if (open.length) out.openPorts = open.join(",");
+  return out;
+}
+
+/** The audit entry behind a Twistlock incident — the process record that
+ *  actually fired the rule, carrying the account and the effect.
+ *  Stump Industries, LLC */
+function _twistlockAudit(obj: any): any {
+  const a = obj?.audits;
+  return Array.isArray(a) ? a.find((e: any) => e && typeof e === "object") : undefined;
+}
+
+/** The peer address a Twistlock reverse-shell incident connected OUT to. Read
+ *  from the audit command first (structured), falling back to the prose msg.
+ *  Only a bare IPv4 followed by a port or word boundary counts, so a version
+ *  string in an image tag is not promoted to a network indicator.
+ *  Stump Industries, LLC */
+function _twistlockPeerIp(obj: any): string | undefined {
+  const text = [_twistlockAudit(obj)?.command, obj?.msg].find((t) => typeof t === "string" && t) as string | undefined;
+  if (!text) return undefined;
+  const m = text.match(/\b((?:\d{1,3}\.){3}\d{1,3})(?::\d{1,5}|\s+\d{1,5}\b|\b)/);
+  return m ? safeIp(m[1]) : undefined;
+}
+
+/** Azure App Service request detail. The instance name rotates, so it is a
+ *  field rather than the hostname. Stump Industries, LLC */
+function _azureAppServiceFields(props: any): Record<string, string | number> | undefined {
+  const out: Record<string, string | number> = {};
+  if (typeof props?.CsMethod === "string") out.httpMethod = props.CsMethod;
+  if (typeof props?.CsUriStem === "string") out.requestUrl = props.CsUriStem;
+  if (props?.ScStatus !== undefined && Number.isFinite(Number(props.ScStatus))) out.httpStatus = Number(props.ScStatus);
+  if (typeof props?.UserAgent === "string") out.userAgent = props.UserAgent;
+  if (typeof props?.ComputerName === "string") out.instance = props.ComputerName;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Tetragon process identity plus the pod it ran in. Stump Industries, LLC */
+function _tetragonFields(proc: any, binary: unknown, pid: unknown): Record<string, string | number> | undefined {
+  const out: Record<string, string | number> = {};
+  if (typeof binary === "string") out.process = binary;
+  if (typeof pid === "number") out.pid = pid;
+  if (typeof proc?.arguments === "string") out.commandLine = proc.arguments;
+  if (typeof proc?.pod?.name === "string") out.pod = proc.pod.name;
+  if (typeof proc?.pod?.namespace === "string") out.namespace = proc.pod.namespace;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Sysmon event 22 (DnsQuery) returns its answers in `QueryResults` as a
+ *  semicolon-separated list, often with an IPv6 "type: " prefix per entry.
+ *  Returns the first entry that is a real address; safeIp rejects the rest.
+ *  Stump Industries, LLC */
+function _sysmonFirstAnswer(raw: unknown): string | undefined {
+  if (typeof raw !== "string" || !raw) return undefined;
+  for (const part of raw.split(";")) {
+    const v = part.trim().replace(/^type:\s*\d+\s+/i, "");
+    const ip = safeIp(v);
+    if (ip) return ip;
+  }
+  return undefined;
+}
+
+/** Aqua runtime-policy detail: which control fired, and on what.
+ *  Stump Industries, LLC */
+function _aquaFields(obj: any): Record<string, string | number> | undefined {
+  const out: Record<string, string | number> = {};
+  if (typeof obj?.process_name === "string") out.process = obj.process_name;
+  if (typeof obj?.cmd === "string") out.commandLine = obj.cmd;
+  if (typeof obj?.container_name === "string") out.container = obj.container_name;
+  if (typeof obj?.rule === "string") out.rule = obj.rule;
+  if (typeof obj?.policy_name === "string") out.policy = obj.policy_name;
+  return Object.keys(out).length ? out : undefined;
+}
+
 /** Extreme EXOS switch topology: the interface and VLAN an event concerns.
  *  Kept out of NormalizedLog.port on purpose — see the call site.
  *  Stump Industries, LLC */
@@ -2914,6 +3045,20 @@ function parseSuricataEVE(obj: any): NormalizedLog | null {
     action: obj.alert?.action || (obj.event_type === "alert" ? "alert" : obj.event_type),
     application,
     user: safeUser(user),
+    // On an ALERT record `application` is taken by the signature identity
+    // (sid-1:2100498:7), which is correct — that is what the detection IS. But
+    // an alert commonly carries an http/dns/tls sub-object too, and its
+    // observed host was then dropped: the corpus alert names
+    // http.hostname="www.example.com" and nothing downstream could see it.
+    // "Which internal host talked to which external name" is the question a
+    // network feed exists to answer, so the observed host is surfaced as a
+    // field rather than fighting the signature for `application`.
+    //
+    // It is NOT written to `hostname`: on a NormalizedLog that column means the
+    // device that reported the event, and filing a requested website there
+    // would poison asset correlation for every rule that joins on it.
+    // Stump Industries, LLC
+    fields: _suricataObserved(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "suricata",
   };
@@ -8033,6 +8178,13 @@ function parseEnvoy(line: string): NormalizedLog | null {
     message: `${m[2]} ${m[3]} ${status}`,
     protocol: "http",
     action: status >= 400 ? "deny" : "allow",
+    // Envoy's default access-log format ends with the quoted fields
+    // …"REQ-ID" "AUTHORITY" "UPSTREAM-HOST" — the downstream client sits in the
+    // quoted field before the user agent. Only the request line and status were
+    // parsed, so a service-mesh feed named neither WHO called nor WHICH service
+    // answered: an access log with no client IP cannot rate-limit, geo-locate,
+    // or attribute a single request. Stump Industries, LLC
+    ..._envoyPeers(line),
     rawLine: line,
     parserUsed: "envoy",
   };
@@ -31307,7 +31459,12 @@ function parseAppDynamicsJson(line: string): NormalizedLog | null {
     // and re-sourced to AppDynamics. AppDynamics models an app as
     // application/tier/node, so require one of those alongside.
     if (!obj.appdynamics && obj.vendor !== 'appdynamics'
-        && !(obj.applicationName && (obj.applicationId || obj.tierName || obj.nodeName
+        // `applicationId` was listed here as a companion and is NOT distinctive
+        // either — Sonatype Nexus IQ names its application with exactly
+        // {applicationId, applicationName}, so an IQ policy violation was
+        // re-sourced to AppDynamics the moment an earlier claimant was fixed.
+        // Only the tier/node/transaction vocabulary is actually AppDynamics'.
+        && !(obj.applicationName && (obj.tierName || obj.nodeName
                                      || obj.businessTransactionName || obj.healthRuleName
                                      || obj.controllerUrl || obj.agentType))) return null;
     return {
@@ -34899,7 +35056,16 @@ function parseCiscoWLCJson(obj: any): NormalizedLog | null {
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
   const msg = obj.message ?? `CiscoWLC ap=${obj.ap} client=${obj.client_mac ?? "?"} ssid=${obj.ssid ?? "?"} result=${obj.result ?? "?"}`;
-  return { timestamp: ts, source: "cisco-wlc", level: lvl, category: "wireless", message: msg, sourceIp: safeIp(obj.src_ip), rawLine: JSON.stringify(obj), parserUsed: "cisco-wlc-json" };
+  // `result` ("associated" | "deauthenticated" | "auth-failed") is the whole
+  // event on a wireless controller and was set as no field, so repeated
+  // deauth — the signature of an evil-twin or a jamming attack — could not be
+  // counted per AP. The AP is the location dimension. Stump Industries, LLC
+  return { timestamp: ts, source: "cisco-wlc", level: lvl, category: "wireless", message: msg,
+    sourceIp: safeIp(obj.src_ip),
+    action: typeof obj.result === "string" ? obj.result : undefined,
+    hostname: typeof obj.ap === "string" ? obj.ap : undefined,
+    user: safeUser(obj.user ?? obj.username),
+    rawLine: JSON.stringify(obj), parserUsed: "cisco-wlc-json" };
 }
 
 // Microsoft NPS JSON event
@@ -39181,7 +39347,17 @@ function parseSentinelOneJson(obj: any): NormalizedLog | null {
   const mitigation = threatInfo.mitigationStatus ?? obj.mitigation_status ?? "";
   const deviceName = obj.agentDetectionInfo?.computerName ?? obj.computerName ?? obj.device ?? "";
   if (!threatId || !threatName) return null;
-  if (!/^S1-THREAT-/i.test(String(threatId)) && !confidence && !mitigation) return null;
+  // `id` + `name` + `confidence` is universal VULNERABILITY vocabulary, not
+  // SentinelOne's: a GitLab SAST report-schema vulnerability object carries all
+  // three (GitLab's `confidence` is "High"/"Medium"), so a static-analysis
+  // finding was reported as an EDR threat detection — wrong product, wrong
+  // category, and the file, line and CWE all dropped. Require SentinelOne's own
+  // envelope: the nested threatInfo/agentDetectionInfo objects, its threat-id
+  // prefix, or a mitigation status.
+  const s1Shape = obj.threatInfo != null || obj.agentDetectionInfo != null
+    || obj.sentinelone != null || obj.agentRealtimeInfo != null
+    || /^S1-THREAT-/i.test(String(threatId)) || !!mitigation;
+  if (!s1Shape) return null;
   const isMalicious = /\b(malicious|suspicious)\b/i.test(String(confidence));
   return {
     timestamp: obj.createdAt ? new Date(obj.createdAt) : new Date(),
@@ -39758,6 +39934,13 @@ function parseRSANetWitnessJson(obj: any): NormalizedLog | null {
     destinationIp: safeIp(String(dstIp)),
     port: safePort(Number(dstPort) || undefined),
     action: String(action),
+    // On a medical/OT device feed the DEVICE is the subject of the alert — an
+    // infusion pump contacting an unapproved endpoint is only actionable if you
+    // can say which pump. It was rendered into the message and keyed nowhere.
+    // Stump Industries, LLC
+    hostname: typeof obj.device_name === "string" ? obj.device_name
+      : typeof obj.device === "string" ? obj.device
+      : typeof obj.hostname === "string" ? obj.hostname : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseRSANetWitnessJson",
   };
@@ -39990,6 +40173,17 @@ function parseAquaSecurityJson(obj: any): NormalizedLog | null {
     message: `Aqua ${category} container=${String(containerId).slice(0, 12)} image=${image} user=${user} cmd="${cmd}" action=${action} risk=${risk}`,
     user: safeUser(user),
     action: String(action),
+    // A runtime-policy BLOCK named the node in `host_name`, its address in
+    // `host_ip` and the offending binary in `process_name`, and all three were
+    // dropped — so "which node blocked netcat, and how often" could not be
+    // asked of the one event class Aqua exists to produce. The image is the
+    // application dimension a container fleet is grouped by.
+    // Stump Industries, LLC
+    hostname: typeof obj.host_name === "string" ? obj.host_name
+      : typeof obj.hostname === "string" ? obj.hostname : undefined,
+    sourceIp: safeIp(obj.host_ip ?? obj.hostIp ?? obj.src_ip),
+    application: image ? String(image) : undefined,
+    fields: _aquaFields(obj),
     iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseAquaSecurityJson",
@@ -46716,6 +46910,16 @@ function parseCiscoThreatGridJson(obj: any): NormalizedLog | null {
     level: isMalicious ? "error" : score >= 50 ? "warn" : "info",
     category: "malware_analysis",
     message: `Cisco Threat Grid: score ${score}/100 [${verdict}] ${filename || sha256.slice(0, 16) + "..."}${indicators ? ` — ${indicators} threat indicator(s)` : ""}`,
+    // The sample hash is the whole reason a sandbox verdict exists — it is what
+    // the record pivots on against every other source. `iocs` is populated
+    // post-parse from the MESSAGE, and the message shows the filename whenever
+    // one is present, so a named sample ("invoice_scan.exe") reached the
+    // database with score 95/100 [malicious] and NO hash at all. Populating
+    // iocs directly is authoritative: parseLogLine() honours what a parser
+    // pre-sets rather than re-deriving it from text.
+    // Stump Industries, LLC
+    iocs: _hashIocs(obj, [obj?.sha256, obj?.sha1, obj?.md5]),
+    action: verdict || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "cisco-threat-grid-json",
   };
@@ -47676,12 +47880,27 @@ function parseJuniperSRXJson(obj: any): NormalizedLog | null {
   const zone = obj["source-zone-name"] ?? obj.sourceZone ?? "";
   const action = /DENY|BLOCK|DROP/i.test(eventTag) ? "Deny" : "Allow";
   const lvl = /DENY|BLOCK|DROP/i.test(eventTag) ? "warn" : "info";
+  // `username` is "N/A" on flow events that carry no identity — a literal, not
+  // a name — so it is filtered rather than filed as a user called "N/A", which
+  // would let a groupBy-user rule count unrelated flows as one principal.
+  const rawUser = obj.username ?? obj.user ?? "";
+  const srxUser = /^(n\/a|unknown|-|)$/i.test(String(rawUser).trim()) ? undefined : String(rawUser);
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    // The SRX names its clock field `event-time`; only `timestamp` was read, so
+    // every flow event was stamped with the INGEST time. On a firewall feed
+    // that silently destroys ordering, and any rule with a time window on it.
+    // Stump Industries, LLC
+    timestamp: obj.timestamp ? new Date(obj.timestamp)
+      : obj["event-time"] ? new Date(obj["event-time"]) : new Date(),
     source: "juniper-srx",
     level: lvl,
     category: "network",
     message: `Juniper ${eventTag} ${proto} ${srcIp}→${dstIp}:${dstPort} zone=${zone}`,
+    // The device that made the decision was in the line under the literal key
+    // `hostname` and was dropped, so a multi-firewall estate could not tell
+    // which SRX denied the flow.
+    hostname: typeof obj.hostname === "string" ? obj.hostname : undefined,
+    user: safeUser(srxUser),
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(dstPort ? parseInt(String(dstPort), 10) : undefined),
@@ -49235,6 +49454,18 @@ function parseAzureAppServiceJson(obj: any): NormalizedLog | null {
     message: `Azure App Service: ${method ?? "?"} ${uri ?? "?"} status=${status ?? "?"} from=${clientIp ?? "?"}${timeTaken ? " ms=" + timeTaken : ""}`,
     user: safeUser(user),
     sourceIp: safeIp(clientIp),
+    // A 403 on POST /api/v2/account/login is a failed authentication, and the
+    // outcome App Service reports in `Result` was set as no field — so a
+    // credential-stuffing rule counting failures per IP had nothing to count.
+    // `CsHost` is the site the request hit; `ComputerName` is the App Service
+    // INSTANCE ("pl0sdlwk0000M9"), which rotates, so the site is the stable
+    // host dimension and the instance goes to fields.
+    // Stump Industries, LLC
+    action: typeof props?.Result === "string" ? props.Result
+      : Number(status) >= 400 ? "failure" : Number(status) ? "success" : undefined,
+    hostname: typeof props?.CsHost === "string" ? props.CsHost : undefined,
+    port: safePort(props?.SPort),
+    fields: _azureAppServiceFields(props),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseAzureAppServiceJson",
   };
@@ -49330,7 +49561,13 @@ function parseSysmonJson(obj: any): NormalizedLog | null {
     message: `Sysmon [${eidStr}] ${evtInfo.desc}: ${subject} user=${user ?? "?"}${parent ? " parent=" + parent.split("\\").pop() : ""}${grantedAccess ? " access=" + grantedAccess : ""}${destIp ? " dst=" + destIp + ":" + (destPort ?? "?") : ""}${hashes ? " " + hashes.slice(0, 32) + "..." : ""}`,
     user: safeUser(user),
     hostname: computer,
-    destinationIp: safeIp(destIp),
+    // Event 22 (DnsQuery) has no DestinationIp — the answer is in QueryResults,
+    // a semicolon-separated list ("91.240.118.168;"). It was never read, so a
+    // Sysmon DNS query to a C2 domain reached the database with the RESOLVED
+    // ADDRESS discarded: the one field that lets a DNS event join a firewall
+    // or NetFlow record. It is a destination (the host the process is about to
+    // reach), never a source. Stump Industries, LLC
+    destinationIp: safeIp(destIp) ?? _sysmonFirstAnswer(ed?.QueryResults ?? obj?.QueryResults),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseSysmonJson",
   };
@@ -49416,6 +49653,20 @@ function parseWindowsLogonJson(obj: any): NormalizedLog | null {
     user: safeUser(fullUser),
     sourceIp: safeIp(srcIp),
     hostname: computer,
+    // The outcome was set as no field, so on the single most rule-carrying
+    // event class in Windows — 4624 vs 4625 — nothing could be filtered to
+    // failures. Every brute-force and spray rule keyed on `action` was blind to
+    // parsed Windows security logs. Elastic's winlogbeat already normalises it
+    // ("logon-failed"); the EventID decides it when the shipper does not.
+    // Stump Industries, LLC
+    // Derived from the EventID, not from the shipper string: winlogbeat sends
+    // "logon-failed", NXLog sends nothing, and a raw channel export sends
+    // nothing either — passing each through would give the SAME 4625 three
+    // different action values, so a rule filtering on failures would match
+    // whichever shipper it happened to be written against. The EventID is
+    // authoritative and identical on all three.
+    action: eidStr === "4625" || eidStr === "4649" ? "failure"
+      : eidStr === "4634" || eidStr === "4647" ? "logoff" : "success",
     rawLine: JSON.stringify(obj),
     parserUsed: "parseWindowsLogonJson",
   };
@@ -50002,6 +50253,13 @@ function parseTwingateJson(obj: any): NormalizedLog | null {
     message: `Twingate: ${evtType ?? "access"} user=${user ?? "?"} resource=${resource ?? "?"} result=${result ?? "?"}`,
     user: safeUser(user),
     action: result,
+    // A ZTNA denial is investigated by WHERE it came from and WHICH device —
+    // Twingate names them `client_ip` and `device_name`, and neither was read.
+    // The protected resource is the application dimension.
+    // Stump Industries, LLC
+    sourceIp: safeIp(obj?.client_ip ?? obj?.clientIp),
+    hostname: typeof obj?.device_name === "string" ? obj.device_name : undefined,
+    application: typeof resource === "string" ? resource : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseTwingateJson",
   };
@@ -50252,6 +50510,16 @@ function parseTetragonJson(obj: any): NormalizedLog | null {
     category: "security",
     message: `Tetragon: ${evtType}${funcName ? " func=" + funcName : ""} binary=${binary ?? "?"} pid=${pid ?? "?"} node=${node}`,
     hostname: node,
+    // The executed binary, its arguments and the pod were rendered into the
+    // message and set as no field. `arguments` is where a stage-2 fetch shows
+    // up ("http://203.0.113.200:8080/stage2.sh"); the address in it is a
+    // DESTINATION — the workload reached out to it — so it is filed as one
+    // rather than inverted into sourceIp. Stump Industries, LLC
+    destinationIp: _psScriptCallbackIp(typeof proc?.arguments === "string" ? proc.arguments : undefined),
+    user: safeUser(proc?.pod?.workload),
+    application: typeof proc?.pod?.container?.image?.name === "string"
+      ? proc.pod.container.image.name : undefined,
+    fields: _tetragonFields(proc, binary, pid),
     iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseTetragonJson",
@@ -50479,7 +50747,13 @@ function parseNucleiJson(obj: any): NormalizedLog | null {
     level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
     category: "vulnerability",
     message: `Nuclei: ${obj?.info?.name ?? templateId} [${severity ?? "?"}] matched ${matched ?? host ?? "target"}`,
+    // `host` is the NAME and `ip`/`port` are the address it resolved to —
+    // separate fields in Nuclei's JSONL, and only the name was read. A critical
+    // Log4Shell finding therefore could not be joined against any network
+    // record. Nuclei emits `port` as a string. Stump Industries, LLC
     hostname: host,
+    destinationIp: safeIp(obj?.ip),
+    port: safePort(obj?.port),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseNucleiJson",
   };
@@ -51273,6 +51547,17 @@ function parseNmapJson(obj: any): NormalizedLog | null {
     category: "network_discovery",
     message: `Nmap: ${ip || "host"} — ${openPorts} open port(s) of ${portList.length} scanned${hosts.length > 1 ? ` (${hosts.length} hosts total)` : ""}`,
     sourceIp: safeIp(ip || undefined),
+    // The PTR name nmap resolved was dropped, so a scan result could not be
+    // joined to any host-named source (EDR, Windows events, agent inventory) —
+    // asset correlation is most of what a discovery scan is FOR.
+    //
+    // `port` is deliberately left unset: a scan reports MANY ports (22 open,
+    // 443 open, 3306 filtered here) and picking one to occupy the single
+    // NormalizedLog.port would assert a fact about the host that is not true.
+    // The open set goes to fields, where it can be read as what it is.
+    // Stump Industries, LLC
+    hostname: _nmapPtrName(host),
+    fields: _nmapPortFields(portList),
     rawLine: JSON.stringify(obj),
     parserUsed: "nmap-json",
   };
@@ -54308,7 +54593,10 @@ function parseCohesityJson(obj: any): NormalizedLog | null {
 //   { "scan_id": "...", "scan_end": timestamp, "hosts": [{"hostname":"...","critical":N,"high":N}],
 //     "hosts_total": N, "critical": N, "high": N }
 function parseNessusScanJson(obj: any): NormalizedLog | null {
-  if (!obj?.scan_id || !obj?.hosts_total === undefined) return null;
+  // `!obj?.hosts_total === undefined` compared a boolean to undefined — always
+  // false, dead clause (same precedence class as the OTX gate). scan_id is the
+  // real requirement; hosts_total is optional (hosts.length covers it below).
+  if (!obj?.scan_id) return null;
   if (!obj?.hosts || !Array.isArray(obj.hosts)) return null;
   if (obj?.critical === undefined && obj?.high === undefined) return null;
   const crit = Number(obj.critical || 0);
@@ -56894,7 +57182,15 @@ function parseCortexXDR(obj: any): NormalizedLog | null {
     // action_remote_ip) that fallback stuffed a username like "CORP\\jdoe" into
     // sourceIp, corrupting IP-based correlation / GeoIP / threat-intel enrichment. The
     // identity is already captured on `user` below; leave sourceIp undefined when no IP.
-    sourceIp: safeIp(obj.action_remote_ip),
+    // host_ip is IP-typed and REPEATED — the Cortex alert export emits
+    // `"host_ip":["10.44.2.117"]`. It was not read at all, so a BLOCKED
+    // WildFire alert (the alert-export shape carries no action_remote_ip)
+    // reached the database with no address, and safeIp would have rejected the
+    // array anyway. Unwrapping happens before safeIp, not after. This keeps the
+    // constraint above: every fallback here names an IP-typed field, never a
+    // username and never a hash. Stump Industries, LLC
+    sourceIp: safeIp(obj.action_remote_ip)
+      ?? safeIp(Array.isArray(obj.host_ip) ? obj.host_ip[0] : obj.host_ip),
     hostname: obj.endpoint_name || obj.host_name,
     user: safeUser(obj.actor_effective_username || obj.user_name),
     // `alert_category || action` SHORT-CIRCUITS: alert_category is "Malware" on a
@@ -58057,6 +58353,16 @@ function parseTwistlock(obj: any): NormalizedLog | null {
     // and a rule matching on process arguments had nothing to match.
     message: `[${sev}] ${obj.category}: ${obj.type || ""} ${obj.msg || ""}${_twistlockCommand(obj) ? ` command=${_twistlockCommand(obj)}` : ""} techniques=${obj.attackTechniques.join(",")}`,
     hostname: obj.hostname,
+    // The audit entry that triggered the incident names the account (`root`)
+    // and the binary; both were dropped, so "which container ran a reverse
+    // shell as root" needed a substring search of the message. The peer address
+    // in the command is where the shell CONNECTED OUT to — a destination, and
+    // the only network indicator this record carries.
+    // Stump Industries, LLC
+    user: safeUser(_twistlockAudit(obj)?.user),
+    destinationIp: _twistlockPeerIp(obj),
+    application: typeof obj.imageName === "string" ? obj.imageName : undefined,
+    action: typeof _twistlockAudit(obj)?.effect === "string" ? _twistlockAudit(obj).effect : undefined,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "twistlock",
   };
@@ -59113,6 +59419,13 @@ function parseTenableCloud(obj: any): NormalizedLog | null {
     message: `[${sevLabels[sev] || "unknown"}] Plugin ${obj.plugin.id}: ${obj.plugin.name} on ${obj.asset?.ipv4 || obj.asset?.hostname}`,
     sourceIp: safeIp(obj.asset?.ipv4),
     hostname: obj.asset?.hostname,
+    // Tenable nests the affected service under `port: {port, protocol}` and it
+    // was not read, so "regreSSHion on 22/tcp" arrived without the port — the
+    // field that says WHICH listener to patch, and the only way to join a
+    // finding to the traffic actually reaching it. Stump Industries, LLC
+    port: safePort(obj.port?.port ?? obj.port),
+    protocol: typeof obj.port?.protocol === "string" ? obj.port.protocol.toLowerCase() : undefined,
+    action: typeof obj.state === "string" ? obj.state : undefined,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "tenable-cloud",
   };
@@ -64657,6 +64970,15 @@ function parseMcAfeeMvisionCasbJson(line: string): NormalizedLog | null {
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username || obj.actor),
       hostname: obj.hostname || obj.device,
+      // `action` ("blocked" | "allowed") is built into the message above and
+      // was set as no field — so on a CASB feed the one question that matters,
+      // "was the external share actually stopped?", could not be asked. The
+      // cloud app is the application dimension a CASB is grouped by.
+      // Stump Industries, LLC
+      action: typeof obj.action === "string" ? obj.action
+        : typeof obj.mvision_casb_event === "string" ? obj.mvision_casb_event : undefined,
+      application: typeof obj.cloud_app === "string" ? obj.cloud_app
+        : typeof obj.service === "string" ? obj.service : undefined,
       rawLine: line,
       parserUsed: "parseMcAfeeMvisionCasbJson",
     };
@@ -81381,7 +81703,14 @@ function parseStackroxSyslog(line: string): NormalizedLog | null {
 function parseStackroxJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.stackrox_event && obj.product !== "stackrox" && obj.product !== "rhacs" && !obj.policyId) return null;
+    // A bare `policyId` is not a StackRox marker — every policy engine emits
+    // one. It claimed a Sonatype Nexus IQ policy-violation record and rendered
+    // it as a bare key=value dump under "StackRox / RHACS", which also made
+    // parseSonatypeNexusJson unreachable for its own documented shape.
+    if (!obj.stackrox_event && obj.product !== "stackrox" && obj.product !== "rhacs"
+        && !obj.stackrox
+        && !(obj.policyId && (obj.deployment || obj.deployment_id || obj.cluster
+                              || obj.namespace || obj.lifecycleStage || obj.image))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "StackRox / RHACS",

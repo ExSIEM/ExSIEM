@@ -3617,9 +3617,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // The expression is now funnelled through safeIp(), which additionally rejects any
   // non-IP-shaped value — the no-fallback guarantee below is a floor, not the whole
   // protection.
-  ok(/sourceIp: (?:safeIp\()?obj\.action_remote_ip[,)],?\s*\n\s*hostname: obj\.endpoint_name/.test(lp) &&
-     !/obj\.action_remote_ip \|\| obj\.actor_primary_username/.test(lp),
-    "logParsers.ts parseCortexXDR: sourceIp must not fall back to actor_primary_username (a username in an IP-typed field corrupts correlation/GeoIP)");
+  // Pinned by INTENT, not by literal text, for the same reason as check 258:
+  // the fallback chain may legitimately grow (host_ip was added later, and it
+  // IS IP-typed), and anchoring on one expression made a correct extension read
+  // as a regression while permitting a wrong one written beside it.
+  const XDR_IP_TYPED = new Set(["action_remote_ip", "action_local_ip", "local_ip", "host_ip", "remote_ip"]);
+  const xdrBody = lp.slice(lp.indexOf("function parseCortexXDR(obj: any)")).split("\nfunction ")[0];
+  const xdrChain = xdrBody.match(/sourceIp: ([\s\S]*?),\n\s{4}hostname:/)?.[1] ?? "";
+  const xdrFields = [...new Set([...xdrChain.matchAll(/obj\.([A-Za-z0-9_]+)/g)].map((m) => m[1]))];
+  ok(xdrChain.length > 0 && xdrFields.length > 0 && xdrFields.every((f) => XDR_IP_TYPED.has(f)),
+    "logParsers.ts parseCortexXDR: every field sourceIp falls back to must be IP-typed — a username or hash there corrupts correlation/GeoIP"
+    + (xdrFields.length ? ` [chain: ${xdrFields.join(" / ")}]` : ""));
+  // Cortex's alert export emits host_ip as a REPEATED field (["10.44.2.117"]),
+  // so it must be unwrapped before safeIp or the alert loses its IP anyway.
+  ok(!xdrFields.includes("host_ip") || /Array\.isArray\(obj\.host_ip\) \? obj\.host_ip\[0\]/.test(xdrBody),
+    "logParsers.ts parseCortexXDR: host_ip is repeated in the Cortex alert export, so it must be unwrapped before it reaches safeIp");
 }
 
 // ── 255. /storage/tiers must source cold/frozen from object refs, not deleted logs ─
@@ -13083,8 +13095,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/\/\^CKV\\d\?_\/\.test\(obj\.check_id\)/.test(lp),
     "checkov: a Pingdom uptime result is no longer an infrastructure-as-code finding");
   ok(/`applicationName` names an application, not a vendor/.test(raw)
-     && /obj\.applicationId \|\| obj\.tierName \|\| obj\.nodeName/.test(lp),
-    "appdynamics: application/tier/node is required, not merely the word applicationName");
+     && /obj\.tierName \|\| obj\.nodeName/.test(lp)
+     && !/obj\.applicationName && \(obj\.applicationId/.test(lp),
+    "appdynamics: the tier/node/transaction vocabulary is required — applicationId is not distinctive either, Sonatype IQ names its app the same way");
   ok(/most universal word in security telemetry/.test(raw)
      && /obj\.deployment_namespace \|\| obj\.policy_severity \|\| obj\.lifecycle_stage/.test(lp),
     "stackrox: a managed Mac and an encryption appliance stay out of the Kubernetes inventory");
@@ -14880,6 +14893,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // resolving without it compares against a different library entirely.
   ok(/resolveRuleLibrary\(OUT_OF_BOX_RULES as any, isSafeRegexShape\)/.test(eff),
     "…and resolves the library with isSafeRegexShape, the same predicate the seeder uses");
+}
+
+
+// ── 781. A SAST finding reported as an EDR threat detection ────────────────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // parseSentinelOneJson accepted id + name + confidence. That is universal
+  // VULNERABILITY vocabulary: a GitLab SAST report-schema object carries all
+  // three (GitLab's `confidence` is "High"/"Medium"), so a static-analysis
+  // finding was reported as an EDR threat detection — wrong product, wrong
+  // category, and the file, line and CWE all dropped.
+  ok(/universal VULNERABILITY vocabulary, not\s*\n?\s*\/\/ SentinelOne's/.test(raw)
+     && /const s1Shape = obj\.threatInfo != null \|\| obj\.agentDetectionInfo != null/.test(lp),
+    "sentinelone: SentinelOne's own envelope is required, not a bare id+name+confidence");
+
+  // A bare policyId is every policy engine's.
+  ok(/A bare `policyId` is not a StackRox marker/.test(raw)
+     && /obj\.policyId && \(obj\.deployment \|\| obj\.deployment_id/.test(lp),
+    "stackrox: a Sonatype Nexus IQ violation is no longer a Kubernetes policy event");
+
+  // Fixing one claimant exposes the next. Recorded because it happened twice
+  // in this batch alone: the IQ record moved from StackRox to AppDynamics,
+  // whose companion list still included `applicationId` — which is exactly how
+  // Sonatype IQ names its application.
+  ok(/Sonatype Nexus IQ names its application with exactly/.test(raw),
+    "appdynamics: applicationId is recorded as non-distinctive, with the record that proved it");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
