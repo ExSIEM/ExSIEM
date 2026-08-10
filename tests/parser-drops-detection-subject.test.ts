@@ -379,6 +379,53 @@ async function main(): Promise<void> {
   ok(String(sysBare?.message ?? "") === "C:\\Windows\\System32\\svchost.exe",
     `an event with no object falls back to the image as before (got '${sysBare?.message}')`);
 
+  // ── Azure Key Vault: WHICH secret, from WHICH vault ───────────────────────
+  //
+  // The message named the operation and the caller but never the object, so a
+  // secret read was "operation=SecretGet result=Success". Ten reads of a
+  // monitoring probe's token and one read of the production database password
+  // were indistinguishable in the alert, the console and search. For a store
+  // whose whole purpose is holding credentials, the name of the credential is
+  // the event.
+  //
+  // No shipped rule is unblocked by this — the two audit candidates that pointed
+  // here ("Kubernetes Secret Enumeration", "Ransomware File Extension Mass
+  // Rename") are noise: this is Key Vault, not Kubernetes, and nothing is being
+  // renamed. They matched the RAW text only because the URL contains the word
+  // "secrets". This is a data-correctness fix, not a rule-count fix.
+  const kvLine = (id?: string, resourceId = "/SUBSCRIPTIONS/A/RESOURCEGROUPS/PROD-RG/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/PROD-KV") =>
+    JSON.stringify({
+      time: "2026-06-30T21:15:00.000Z", resourceId, operationName: "SecretGet", category: "AuditEvent",
+      resultType: "Success", callerIpAddress: "52.168.4.5",
+      identity: { claim: { oid: "9f9f9f9f-1111-2222-3333-444455556666" } },
+      ...(id ? { properties: { id } } : {}),
+    });
+
+  const kvSecret: any = parseLogLine(kvLine("https://prod-kv.vault.azure.net/secrets/db-password/abc123"));
+  const kvMsg = String(kvSecret?.message ?? "");
+  console.log(`\n  key vault: ${kvMsg}\n`);
+  ok(String(kvSecret?.parserUsed) === "azure-key-vault-json",
+    `the record is claimed by the Key Vault parser (got '${kvSecret?.parserUsed}')`);
+  ok(/secret=db-password/.test(kvMsg), "the secret that was read is named");
+  ok(/vault=prod-kv/.test(kvMsg), "the vault it was read from is named");
+  ok(!/abc123/.test(kvMsg),
+    "the object VERSION is dropped — it changes on every rotation and would fragment search by secret name");
+  ok(/^\[Azure Key Vault\] operation=SecretGet result=Success/.test(kvMsg),
+    "the original prefix is preserved — the object is appended, not substituted");
+
+  // keys/ and certificates/ are labelled for what they are, not all called secrets.
+  const kvKey: any = parseLogLine(kvLine("https://prod-kv.vault.azure.net/keys/signing-key/abc"));
+  ok(/key=signing-key/.test(String(kvKey?.message ?? "")),
+    `a key read is labelled key=, not secret= (got '${/(?:key|secret)=[^ ]*/.exec(String(kvKey?.message ?? ""))?.[0]}')`);
+
+  // Operations with no object URL (VaultGet, AccessPolicy) still name the vault,
+  // taken from the ARM resource id, rather than reporting nothing.
+  const kvNoId: any = parseLogLine(kvLine(undefined));
+  ok(/vault=PROD-KV/.test(String(kvNoId?.message ?? "")),
+    "an operation with no object URL still names the vault from the ARM id");
+  ok(!/secret=|key=|certificate=/.test(String(kvNoId?.message ?? "")),
+    "…and does not invent an object name it does not have");
+
   report();
 }
 
