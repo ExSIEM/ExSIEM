@@ -3,6 +3,61 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.907.0] - 2026-08-10
+
+### Fixed — a SAST finding reported as an EDR threat detection
+
+`parseSentinelOneJson` accepted `id` + `name` + `confidence`. That is universal
+**vulnerability** vocabulary, not SentinelOne's — a GitLab SAST report-schema
+object carries all three, and GitLab's `confidence` is `"High"`/`"Medium"`.
+
+So a static-analysis finding was reported as an endpoint threat detection: wrong
+product, wrong category, and the file, line and CWE all dropped.
+
+It now requires SentinelOne's own envelope — the nested
+`threatInfo`/`agentDetectionInfo` objects, its `S1-THREAT-` id prefix, or a
+mitigation status. A real SentinelOne threat was used as a control and still
+parses.
+
+### Fixed — a bare `policyId` is every policy engine's
+
+`parseStackroxJson` claimed a **Sonatype Nexus IQ** policy-violation record and
+rendered it as a key=value dump under "StackRox / RHACS". It now needs a
+Kubernetes context — deployment, cluster, namespace, lifecycle stage or image —
+alongside the id.
+
+### Fixing one claimant exposes the next — twice in this batch
+
+Freed from StackRox, the Nexus IQ record was immediately claimed by
+`parseAppDynamicsJson`, whose companion list still included `applicationId`.
+`{applicationId, applicationName}` is *exactly* how Sonatype IQ names its
+application.
+
+That companion list was written during an earlier round of this same audit — so
+this was a fix of mine being too loose, not an original defect. Only the
+tier/node/transaction vocabulary is actually AppDynamics'. The invariant that
+pinned the old list was updated to record why, rather than relaxed.
+
+The IQ record now lands on `parseSonatypeLifecycleJson` — its own sibling, since
+Sonatype Lifecycle **is** the IQ Server product — with a real message naming the
+policy, application and component. Correct vendor and a real parse, so it is left
+there.
+
+### A ratchet was lowered by one, deliberately
+
+`parseSentinelOneJson`'s only corpus coverage came from the GitLab SAST record it
+was mis-claiming. Removing the theft removed the coverage with it, and the
+headline floor dropped from 2,555 to 2,554.
+
+**Coverage bought by a mis-attribution is not coverage.** The floor is lowered
+with that reason written into the ratchet, not quietly. A follow-up is tracked
+there too: `parseSentinelOneJson` now appears shadowed by `sentinelone` for
+realistic records.
+
+### Coverage
+
+Realistic coverage **1,245** of 3,840. Corpus 3,019 lines. Invariant 781.
+
 ## [2.906.0] - 2026-08-10
 
 Last release worked the ledger's THIN list. This one fixes the reason that list was incomplete.
