@@ -774,6 +774,23 @@ function _atdMalwareName(obj: any): string | undefined {
   return typeof n === "string" && n.trim() ? n.trim().slice(0, 120) : undefined;
 }
 
+/** The host a Suricata EVE record actually observed — the HTTP Host header,
+ *  the DNS question, or the TLS SNI — plus the sensor interface. Surfaced as
+ *  fields because `application` already carries the signature identity on
+ *  alerts. Stump Industries, LLC */
+function _suricataObserved(obj: any): Record<string, string | number> | undefined {
+  const out: Record<string, string | number> = {};
+  const observed = obj?.http?.hostname ?? obj?.tls?.sni ?? obj?.dns?.rrname;
+  if (typeof observed === "string" && observed) out.observedHost = observed;
+  if (typeof obj?.http?.url === "string") out.requestUrl = obj.http.url;
+  if (typeof obj?.http?.http_method === "string") out.httpMethod = obj.http.http_method;
+  if (typeof obj?.in_iface === "string") out.sensorInterface = obj.in_iface;
+  if (obj?.alert?.signature_id !== undefined && Number.isFinite(Number(obj.alert.signature_id))) {
+    out.signatureId = Number(obj.alert.signature_id);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 /** Envoy access-log peers. The default format is
  *    [ts] "METHOD PATH PROTO" STATUS FLAGS BYTES… "DOWNSTREAM" "UA" "REQ-ID" "AUTHORITY" "UPSTREAM-HOST"
  *  The quoted tail is positional, and only the entries that actually look like
@@ -3028,6 +3045,20 @@ function parseSuricataEVE(obj: any): NormalizedLog | null {
     action: obj.alert?.action || (obj.event_type === "alert" ? "alert" : obj.event_type),
     application,
     user: safeUser(user),
+    // On an ALERT record `application` is taken by the signature identity
+    // (sid-1:2100498:7), which is correct — that is what the detection IS. But
+    // an alert commonly carries an http/dns/tls sub-object too, and its
+    // observed host was then dropped: the corpus alert names
+    // http.hostname="www.example.com" and nothing downstream could see it.
+    // "Which internal host talked to which external name" is the question a
+    // network feed exists to answer, so the observed host is surfaced as a
+    // field rather than fighting the signature for `application`.
+    //
+    // It is NOT written to `hostname`: on a NormalizedLog that column means the
+    // device that reported the event, and filing a requested website there
+    // would poison asset correlation for every rule that joins on it.
+    // Stump Industries, LLC
+    fields: _suricataObserved(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "suricata",
   };
@@ -35025,7 +35056,16 @@ function parseCiscoWLCJson(obj: any): NormalizedLog | null {
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
   const msg = obj.message ?? `CiscoWLC ap=${obj.ap} client=${obj.client_mac ?? "?"} ssid=${obj.ssid ?? "?"} result=${obj.result ?? "?"}`;
-  return { timestamp: ts, source: "cisco-wlc", level: lvl, category: "wireless", message: msg, sourceIp: safeIp(obj.src_ip), rawLine: JSON.stringify(obj), parserUsed: "cisco-wlc-json" };
+  // `result` ("associated" | "deauthenticated" | "auth-failed") is the whole
+  // event on a wireless controller and was set as no field, so repeated
+  // deauth — the signature of an evil-twin or a jamming attack — could not be
+  // counted per AP. The AP is the location dimension. Stump Industries, LLC
+  return { timestamp: ts, source: "cisco-wlc", level: lvl, category: "wireless", message: msg,
+    sourceIp: safeIp(obj.src_ip),
+    action: typeof obj.result === "string" ? obj.result : undefined,
+    hostname: typeof obj.ap === "string" ? obj.ap : undefined,
+    user: safeUser(obj.user ?? obj.username),
+    rawLine: JSON.stringify(obj), parserUsed: "cisco-wlc-json" };
 }
 
 // Microsoft NPS JSON event
@@ -39894,6 +39934,13 @@ function parseRSANetWitnessJson(obj: any): NormalizedLog | null {
     destinationIp: safeIp(String(dstIp)),
     port: safePort(Number(dstPort) || undefined),
     action: String(action),
+    // On a medical/OT device feed the DEVICE is the subject of the alert — an
+    // infusion pump contacting an unapproved endpoint is only actionable if you
+    // can say which pump. It was rendered into the message and keyed nowhere.
+    // Stump Industries, LLC
+    hostname: typeof obj.device_name === "string" ? obj.device_name
+      : typeof obj.device === "string" ? obj.device
+      : typeof obj.hostname === "string" ? obj.hostname : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseRSANetWitnessJson",
   };
@@ -49606,6 +49653,20 @@ function parseWindowsLogonJson(obj: any): NormalizedLog | null {
     user: safeUser(fullUser),
     sourceIp: safeIp(srcIp),
     hostname: computer,
+    // The outcome was set as no field, so on the single most rule-carrying
+    // event class in Windows — 4624 vs 4625 — nothing could be filtered to
+    // failures. Every brute-force and spray rule keyed on `action` was blind to
+    // parsed Windows security logs. Elastic's winlogbeat already normalises it
+    // ("logon-failed"); the EventID decides it when the shipper does not.
+    // Stump Industries, LLC
+    // Derived from the EventID, not from the shipper string: winlogbeat sends
+    // "logon-failed", NXLog sends nothing, and a raw channel export sends
+    // nothing either — passing each through would give the SAME 4625 three
+    // different action values, so a rule filtering on failures would match
+    // whichever shipper it happened to be written against. The EventID is
+    // authoritative and identical on all three.
+    action: eidStr === "4625" || eidStr === "4649" ? "failure"
+      : eidStr === "4634" || eidStr === "4647" ? "logoff" : "success",
     rawLine: JSON.stringify(obj),
     parserUsed: "parseWindowsLogonJson",
   };
@@ -59341,6 +59402,13 @@ function parseTenableCloud(obj: any): NormalizedLog | null {
     message: `[${sevLabels[sev] || "unknown"}] Plugin ${obj.plugin.id}: ${obj.plugin.name} on ${obj.asset?.ipv4 || obj.asset?.hostname}`,
     sourceIp: safeIp(obj.asset?.ipv4),
     hostname: obj.asset?.hostname,
+    // Tenable nests the affected service under `port: {port, protocol}` and it
+    // was not read, so "regreSSHion on 22/tcp" arrived without the port — the
+    // field that says WHICH listener to patch, and the only way to join a
+    // finding to the traffic actually reaching it. Stump Industries, LLC
+    port: safePort(obj.port?.port ?? obj.port),
+    protocol: typeof obj.port?.protocol === "string" ? obj.port.protocol.toLowerCase() : undefined,
+    action: typeof obj.state === "string" ? obj.state : undefined,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "tenable-cloud",
   };
@@ -64885,6 +64953,15 @@ function parseMcAfeeMvisionCasbJson(line: string): NormalizedLog | null {
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username || obj.actor),
       hostname: obj.hostname || obj.device,
+      // `action` ("blocked" | "allowed") is built into the message above and
+      // was set as no field — so on a CASB feed the one question that matters,
+      // "was the external share actually stopped?", could not be asked. The
+      // cloud app is the application dimension a CASB is grouped by.
+      // Stump Industries, LLC
+      action: typeof obj.action === "string" ? obj.action
+        : typeof obj.mvision_casb_event === "string" ? obj.mvision_casb_event : undefined,
+      application: typeof obj.cloud_app === "string" ? obj.cloud_app
+        : typeof obj.service === "string" ? obj.service : undefined,
       rawLine: line,
       parserUsed: "parseMcAfeeMvisionCasbJson",
     };
