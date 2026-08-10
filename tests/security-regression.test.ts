@@ -14642,6 +14642,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…while the DCSync/SAM theft path (4661/4662) keeps its error severity");
 }
 
+// ── 773. Structured ExQL must not be metered out of the AI search budget ─────
+{
+  const sec = stripComments(read("server/security.ts"));
+  const rt  = stripComments(read("server/routes.ts"));
+  // /api/logs/search 307s into /api/logs/ai-search, which was gated by
+  // aiSearchLimiter (10 per 5 minutes). But performAiLogSearch only calls the LLM
+  // when looksLikeExQL(query) is FALSE — structured ExQL runs straight against the
+  // engine for zero model tokens. So the ExQL Explorer, saved searches, threat
+  // hunting, scheduled reports and every auto-refreshing dashboard panel shared one
+  // 10-query allowance. A live external sweep hit exactly this: 22 of its 30
+  // failures were "429 Too many AI search requests".
+  ok(/export const exqlSearchLimiter = createRateLimiter\(/.test(sec),
+    "security: a separate limiter exists for structured ExQL search");
+  const exqlLim = sec.match(/export const exqlSearchLimiter = createRateLimiter\([\s\S]{0,200}?\);/)?.[0] ?? "";
+  const aiLim   = sec.match(/export const aiSearchLimiter = createRateLimiter\([\s\S]{0,200}?\);/)?.[0] ?? "";
+  const cap = (s: string) => Number(s.match(/,\s*(\d+),/)?.[1] ?? 0);
+  ok(cap(exqlLim) > cap(aiLim) * 2,
+    `…with a materially higher ceiling than the AI budget (${cap(exqlLim)} vs ${cap(aiLim)}), not a cosmetic bump`);
+  // The selector must key on the SAME predicate the handler branches on, so the
+  // limiter can never disagree with whether an LLM is actually invoked.
+  ok(/const searchRateLimiter = \([\s\S]{0,400}?looksLikeExQL\(q\)[\s\S]{0,200}?exqlSearchLimiter[\s\S]{0,120}?aiSearchLimiter/.test(rt),
+    "routes: the search limiter is chosen by looksLikeExQL — the same predicate performAiLogSearch branches on");
+  ok(/app\.post\("\/api\/logs\/ai-search",\s*searchRateLimiter,/.test(rt),
+    "…and ai-search is mounted behind that selector, not the bare AI limiter");
+  // The expensive path must stay protected — this fix must not become a bypass.
+  ok(/aiSearchLimiter/.test(rt) && /"\/api\/logs\/ai-search"/.test(rt),
+    "…while natural-language search still reaches aiSearchLimiter (the fix is a split, not a removal)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

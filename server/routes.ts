@@ -39,7 +39,7 @@ import { healthCheck, readinessCheck, livenessCheck, detailedHealthCheck } from 
 import { prometheusMetrics } from "./routes/metrics";
 import productionSiemRoutes from "./routes/productionSiem";
 import agentIdentityRoutes from "./routes/agentIdentity";
-import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId } from "./security";
+import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId } from "./security";
 import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs, systemSettings } from "@shared/schema";
 import { z } from "zod";
 import { db, readQuery } from "./db";
@@ -8855,7 +8855,22 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // AI Log Search endpoint (rate limited and tenant isolated)
-  app.post("/api/logs/ai-search", aiSearchLimiter, isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req, res) => {
+  // Pick the limiter that matches the work the request will actually do. This
+  // endpoint serves BOTH natural-language search (which calls the LLM generator,
+  // and must stay on the tight AI budget) and structured ExQL (which performAiLogSearch
+  // runs directly against the engine, spending no model tokens). The decision here
+  // uses looksLikeExQL — the SAME predicate the handler itself branches on — so the
+  // limiter can never disagree with whether an LLM is invoked. /api/logs/search
+  // 307s here, so before this split every dashboard refresh and saved search was
+  // spending the tenant's AI allowance.
+  const searchRateLimiter = (req: any, res: any, next: any) => {
+    const q = typeof req.body?.query === "string" ? req.body.query : "";
+    return looksLikeExQL(q)
+      ? exqlSearchLimiter(req, res, next)
+      : aiSearchLimiter(req, res, next);
+  };
+
+  app.post("/api/logs/ai-search", searchRateLimiter, isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req, res) => {
     try {
       const { query, timeRange, startDate, endDate, logLevel, category, source, tenantId } = req.body;
 

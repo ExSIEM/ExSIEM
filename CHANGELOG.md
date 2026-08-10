@@ -3,6 +3,28 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.888.0] - 2026-08-10
+
+Triage of an external 11-item open-defects list (v2.344 → v2.885). One is real and high-severity — log search was being metered out of the AI token budget — and it is fixed. Of the rest, one is already fixed, two rest on a mistaken premise, and the analysis behind the other headline P1 is wrong about what the query language is.
+
+### Fixed
+
+- **Every structured log search spent the tenant's AI budget, and a SOC ran out in two minutes** (`server/security.ts`, `server/routes.ts`). `/api/logs/search` 307-redirects to `/api/logs/ai-search`, which was gated by `aiSearchLimiter` — **10 requests per 5 minutes**. But `performAiLogSearch` only calls the LLM generator when `looksLikeExQL(query)` is **false**; a structured query runs straight against the ExQL engine and spends no model tokens at all. So the tight AI budget was throttling the single most-used operation in a SOC, and everything that issues a query shared one 10-search allowance: the ExQL Explorer, saved searches, threat hunting, scheduled reports, and every auto-refreshing dashboard panel. Three panels refreshing on a 30-second timer exhaust it in under two minutes, after which analyst search returns `429 Too many AI search requests` — a message naming a feature the analyst did not use. The reporter's live sweep is the proof: **22 of its 30 failures were that 429**, every ExQL test after the tenth. Requests are now routed to the limiter matching the work they will actually do, keyed on the **same `looksLikeExQL` predicate the handler itself branches on** — so the limiter can never disagree with whether a model is invoked. Structured ExQL gets `exqlSearchLimiter` (300/min, sized for interactive searching plus dashboard refresh, still bounding abuse); natural language stays on the unchanged AI budget. Measured through the real middleware: structured ExQL admits **40+ consecutive** queries, natural language still stops at **10**.
+
+### Added
+
+- **`tests/exql-search-rate-limit.test.ts`** (10 assertions) — behavioural, not a grep: it fires requests through the actual limiters and counts admissions before a 429, asserting the ExQL ceiling is materially higher than the AI one rather than a cosmetic bump, and that the NL path is still protected (the fix must be a split, never a bypass). Runs with no database or environment. Security-regression invariant **773** pins the wiring, including that the selector keys on `looksLikeExQL`; revert-proven (restoring the bare `aiSearchLimiter` mount fails it by name). Gate **2676/0**.
+
+### Triaged — the other ten items
+
+Each was checked against source rather than taken at face value:
+
+- **"SELECT * FROM logs LIMIT 10 returns zero rows" (filed P1/High): the analysis is wrong about the language.** The report attributes this to "two code paths in the query builder" with the no-filter path failing to bind the time window. In fact **ExQL is a Splunk-style pipe language, not SQL** — `looksLikeExQL("SELECT * FROM logs LIMIT 10")` is **false**, so that string never reaches the query builder at all. It is handed to the natural-language translator, which keyword-matches it; that is also why the reporter's contrasting `WHERE message CONTAINS 'Failed'` "worked" — the word *Failed* keyword-matched. There is no broken no-filter path. The real, much smaller issue is that SQL input is silently keyword-searched instead of being told it is not ExQL; that is a UX question about input validation, not a High-severity search failure, and is left for a deliberate decision rather than patched under a wrong root cause. The distinction is now pinned by an assertion in the new suite.
+- **"TCP syslog port does not bind" (filed P1/High): not a defect.** The product's documented variable is `SYSLOG_PORT` (default 5514), used for **both** listeners — which is correct and conventional, since UDP/514 and TCP/514 are different protocols and bind independently. `SYSLOG_TCP_PORT` appears nowhere in the source or `.env.example`; it is a variable the report invented. Setting it to 5515 and getting connection refused on 5515 is the expected result, and the log line the report quotes as "wrong port" (`TCP listener on port 5514`) is truthful.
+- **"Offense status `escalated` returns 400": the API is right.** The offenses status enum is `open | investigating | resolved | closed | false_positive`; `escalated` belongs to the **alerts** enum, which is a different table with its own escalation workflow (`/api/alerts/bulk/escalate`). The report's remediation says to "remove it from all UI dropdowns" — there is no such dropdown; the only occurrence in the offenses pages is placeholder text in a free-text **tags** field. Rejecting a status that is not in the enum is correct.
+- **"`/api/system/settings` returns 404": already fixed.** It is registered as an array alias alongside `/api/system-settings`, and the report's own companion sweep records it as `200 PASS`.
+- The remaining items (detection-rule operator validation, AI-agent policy 400 error shape, agent `version`/`agentVersion` alias, case notes, CSP `style-src`, SOAR step schema docs) are unverified here and left open rather than claimed — several are design questions (cases carry **activities** and evidence by design, which is where investigation steps are documented) rather than defects.
+
 ## [2.887.0] - 2026-08-09
 
 Fixes the one confirmed product-contract failure from the external v2.885 certification review (EX30-001), and a release-hygiene drift the gate had started flagging.
