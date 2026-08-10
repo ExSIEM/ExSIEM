@@ -115,7 +115,22 @@ async function main() {
   await waitHttp(`http://127.0.0.1:${S3_PORT}/healthcheck-bucket/nonexistent`, 30_000).catch(() => { /* 404 is fine — server is up */ });
 
   // Import server modules ONLY after env is final (module-level init reads env).
-  const { db } = await import("../server/db");
+  const { db, pool } = await import("../server/db");
+
+  // VACUUM FULL rewrites the whole table — on a bench-sized corpus that
+  // legitimately outlives the app pool's 30s statement_timeout, which exists to
+  // bound runaway ANALYTICS queries, not maintenance DDL. Run it on a dedicated
+  // client with the timeout lifted for that session only; through db.execute()
+  // the bench died mid-run on "canceling statement due to statement timeout".
+  const vacuumFull = async () => {
+    const c = await pool.connect();
+    try {
+      await c.query("SET statement_timeout = 0");
+      await c.query("VACUUM FULL ANALYZE security_logs");
+    } finally {
+      c.release(true); // discard: don't return a timeout-less session to the pool
+    }
+  };
   const { sql } = await import("drizzle-orm");
   const { encryptField } = await import("../server/security");
   const { clickhouse: chEarly } = await import("../server/clickhouseClient");
@@ -161,7 +176,7 @@ async function main() {
 
   // VACUUM FULL before measuring: prior deletes leave dead tuples that would
   // wildly inflate bytes-per-event on a bench-sized table.
-  await db.execute(sql`VACUUM FULL ANALYZE security_logs`);
+  await vacuumFull();
   const pgSizeBefore: any = await db.execute(sql`SELECT pg_total_relation_size('security_logs') AS b`);
   report.pgBytesBeforeTiering = Number((pgSizeBefore.rows ?? pgSizeBefore)[0]?.b ?? 0);
 
@@ -178,7 +193,7 @@ async function main() {
     FROM log_object_references WHERE tenant_id = ${TENANT}`);
   const r0 = (refs.rows ?? refs)[0];
   const pgRowsLeft: any = await db.execute(sql`SELECT count(*) AS n FROM security_logs WHERE tenant_id = ${TENANT}`);
-  await db.execute(sql`VACUUM FULL ANALYZE security_logs`); // reclaim the tiered-away rows before measuring
+  await vacuumFull(); // reclaim the tiered-away rows before measuring
   const pgSizeAfterQ: any = await db.execute(sql`SELECT pg_total_relation_size('security_logs') AS b`);
   report.tiering = {
     coldFiles: Number(r0.files), coldRows: Number(r0.rows),

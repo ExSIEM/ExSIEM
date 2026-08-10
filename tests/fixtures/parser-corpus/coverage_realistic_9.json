@@ -1,0 +1,56 @@
+[
+  {
+    "label": "freshservice",
+    "line": "{\"freshservice_webhook\":{\"ticket_id\":88213,\"ticket_subject\":\"Disable AD account - contractor offboarding\",\"ticket_priority_name\":\"Urgent\",\"ticket_status_name\":\"Open\",\"ticket_type\":\"Service Request\",\"requester_name\":\"HR Ops\",\"ticket_created_at\":\"2026-08-08T14:22:31Z\"}}",
+    "wantFields": {
+      "parserUsed": "freshservice-json",
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "asimily",
+    "line": "{\"alert_type\":\"Vulnerability\",\"device_type\":\"Ultrasound\",\"device\":\"GE Vivid E95\",\"department\":\"Radiology\",\"ip_address\":\"10.90.3.44\",\"cve_id\":\"CVE-2025-27113\",\"severity\":\"HIGH\",\"risk_score\":8.5,\"timestamp\":\"2026-08-08T14:22:31Z\"}",
+    "wantSourceIp": "10.90.3.44",
+    "wantFields": {
+      "parserUsed": "asimily-json",
+      "category": "*"
+    }
+  },
+  {
+    "label": "crowdstrike-identity",
+    "line": "{\"id\":\"9f3c1b2d\",\"alertType\":\"Kerberoasting\",\"severity\":\"HIGH\",\"riskScore\":90,\"identity\":{\"primaryDisplayName\":\"svc_backup\",\"samAccountName\":\"svc_backup\"},\"endpoint\":{\"hostname\":\"FIN-DC-01\"},\"timestamp\":\"2026-08-08T14:22:31Z\"}",
+    "wantFields": {
+      "parserUsed": "crowdstrike-identity-json",
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "lookout",
+    "line": "{\"deviceId\":\"8f0e39cc-5a12\",\"deviceFriendlyName\":\"amcguire-iphone15\",\"platform\":\"iOS\",\"userEmail\":\"amcguire@acme.example\",\"threat\":{\"name\":\"Sideloaded application with private API usage\",\"severity\":\"High\",\"type\":\"APPLICATION\"},\"detectedAt\":\"2026-08-08T14:22:31Z\"}",
+    "wantFields": {
+      "parserUsed": "lookout",
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "bug-bounty",
+    "line": "{\"type\":\"report\",\"id\":88213,\"title\":\"IDOR exposes other tenants' invoice PDFs via /api/v1/invoices/{id}\",\"severity\":{\"rating\":\"high\"},\"state\":\"triaged\",\"created_at\":\"2026-08-08T14:22:31Z\",\"program\":{\"name\":\"acme\"},\"vulnerability_information\":\"Sequential IDs accepted without tenant check\"}",
+    "wantFields": {
+      "parserUsed": "bug-bounty",
+      "category": "*"
+    }
+  },
+  {
+    "label": "google-chronicle",
+    "line": "{\"type\":\"RULE_DETECTION\",\"detection\":[{\"ruleName\":\"Possible DCSync from non-DC host\",\"severity\":\"HIGH\",\"alertState\":\"ALERTING\",\"ruleId\":\"ru_9f3c1b2d\"}],\"detectionTime\":\"2026-08-08T14:22:31Z\",\"id\":\"de_5f1c8a92-3b44-4c0e\",\"collectionElements\":[{\"label\":\"src\",\"references\":[{\"event\":{\"principal\":{\"ip\":[\"10.44.2.117\"],\"hostname\":\"FIN-WS-2214\",\"user\":{\"userid\":\"svc_backup\"}}}}]}]}",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "google-chronicle",
+      "category": "*",
+      "user": "*"
+    }
+  }
+]

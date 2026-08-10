@@ -13848,7 +13848,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/T1531 — Windows account deleted \(4726\)/.test(read("tests/detection-efficacy.scenarios.ts")) === false ||
      read("tests/detection-efficacy.scenarios.ts").includes('desc: "Windows account deleted (4726)"'),
     "…and the efficacy corpus pins all four forms so the coverage cannot regress");
-  ok(/EFFICACY_FLOOR \?\? "196"/.test(read("tests/detection-efficacy.test.ts")),
+  ok(/EFFICACY_FLOOR \?\? "219"/.test(read("tests/detection-efficacy.test.ts")),
     "…with the efficacy floor raised to match");
 }
 
@@ -14920,6 +14920,94 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Sonatype IQ names its application.
   ok(/Sonatype Nexus IQ names its application with exactly/.test(raw),
     "appdynamics: applicationId is recorded as non-distinctive, with the record that proved it");
+}
+
+
+// ── 782. A mandatory Sentinel column treated as a Trend Micro marker ───────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // parseTrendMicro short-circuited on the bare presence of `ProductName`.
+  // That is a MANDATORY column of the Microsoft Sentinel SecurityAlert table,
+  // and parseTrendMicro is dispatched ~2,100 lines ahead of parseMSSentinelJson
+  // — so every Sentinel alert was claimed as a Trend Micro event and the
+  // Sentinel parser was unreachable.
+  ok(/a MANDATORY column\s*\n?\s*\/\/ of the Microsoft Sentinel SecurityAlert table/.test(raw)
+     && /trend\\s\*micro\|deep\\s\*security\|apex\\s\*one/.test(lp),
+    "trendmicro: `ProductName` counts only when it actually names Trend");
+  // The corpus carries both directions: a Sentinel alert and a Deep Security
+  // event, so a regression names the vendor rather than a count.
+  const fx = read("tests/fixtures/parser-corpus/coverage_realistic_3.json");
+  ok(/"label": "parseMSSentinelJson"/.test(fx) && /"label": "trendmicro"/.test(fx),
+    "…with both directions pinned in the corpus");
+}
+
+// ── 783. "The rollup table exists" is not "the rollup is populated" ──────────
+{
+  const v = read("tools/verify-clickhouse.ts");
+
+  // The live ClickHouse verification proved the rollup tables exist and carry the
+  // right TTL. A materialized view that silently never fires passes every one of
+  // those checks: the table is there, the TTL is right, and it is empty forever.
+  // That is the failure worth catching — the per-insert cost of the views is paid
+  // either way, and a dashboard served from an empty rollup reports zero rather
+  // than erroring. Verified by running with the views dropped: the two new checks
+  // report 0 buckets and the suite exits non-zero.
+  ok(/is POPULATED by the insert \(its MV fires\)/.test(v),
+    "verify-clickhouse asserts the rollups actually populate, not merely that the tables exist");
+  ok(/rollup probe rows landed in security_logs/.test(v),
+    "…anchored on the raw insert landing first, so an empty rollup cannot be blamed on a failed insert");
+
+  // CH_ROLLUP_MVS=off is a supported configuration. A check that fails on a valid
+  // deployment is a false positive, so each mode asserts what it actually promises.
+  ok(/CH_ROLLUP_MVS=off \(the view is dropped\)/.test(v) && /const mvsOn = /.test(v),
+    "…and asserts the OPPOSITE under CH_ROLLUP_MVS=off (empty rollups, views dropped) instead of failing a valid config");
+
+  // threat_hourly's view is deliberately not created — ALTER…UPDATE reparse
+  // mutations do not fire materialized views, so every row would enter it
+  // unenriched. Pin the absence so the exception stays a decision.
+  ok(/threat_hourly_mv is deliberately absent/.test(v),
+    "…and pins threat_hourly_mv's deliberate absence so it cannot drift back in by accident");
+
+  // Bucket counts depend on where the run lands relative to a minute/hour
+  // boundary, so the assertion is on shape, not an exact number.
+  ok(/n > 0 && n <= burst\.length/.test(v),
+    "…asserting bucket COUNT by shape (at least one, never more than the raw rows), not a boundary-dependent exact value");
+}
+
+// ── 784. Hunt DELETEs must 404 on a cross-tenant/missing id, not a blind 204 ──
+{
+  // A cross-tenant IDOR probe verified the deletes ARE tenant-scoped (no
+  // cross-tenant deletion is possible), but both returned 204 unconditionally —
+  // falsely reporting "deleted" for a hunt the caller can't see, where the GET
+  // and every sibling DELETE return 404. Both now check the delete result.
+  const hw = stripComments(read("server/huntWorkbenchRoutes.ts"));
+  const th = stripComments(read("server/threatHuntingRoutes.ts"));
+  ok(/\.delete\(savedHunts\)[\s\S]{0,200}\.returning\(\{ id: savedHunts\.id \}\);[\s\S]{0,120}if \(!deleted\.length\) return res\.status\(404\)/.test(hw),
+    "huntWorkbenchRoutes: DELETE /api/hunts/:id returns 404 when no tenant-scoped row was deleted");
+  ok(/\.delete\(threatHunts\)[\s\S]{0,200}\.returning\(\{ id: threatHunts\.id \}\);[\s\S]{0,120}if \(!deleted\.length\) return res\.status\(404\)/.test(th),
+    "threatHuntingRoutes: DELETE /api/threat-hunts/:id returns 404 when no tenant-scoped row was deleted");
+  // Both deletes must stay tenant-scoped (the WHERE keeps cross-tenant deletion
+  // impossible regardless of the status code).
+  ok(/\.delete\(savedHunts\)\s*\n?\s*\.where\(and\(eq\(savedHunts\.id, id\), eq\(savedHunts\.tenantId, tenantId\)\)\)/.test(hw),
+    "huntWorkbenchRoutes: DELETE stays tenant-scoped (id + tenantId in the WHERE)");
+  ok(/\.delete\(threatHunts\)\s*\n?\s*\.where\(and\(eq\(threatHunts\.id, id\), eq\(threatHunts\.tenantId, tenantId\)\)\)/.test(th),
+    "threatHuntingRoutes: DELETE stays tenant-scoped (id + tenantId in the WHERE)");
+}
+
+// ── 785. roles PATCH/DELETE tenant boundary must match the hardened GET ────────
+{
+  const mr = stripComments(read("server/routes/missingRoutes.ts"));
+  // GET /roles/:id was hardened so a NULL/empty-tenant NON-system role is not
+  // cross-tenant accessible. PATCH/DELETE used the looser `existing.tenantId &&`
+  // guard, which short-circuited to "allowed" for an untenanted row (the
+  // tenant-scoped storage methods still blocked the write, so not exploitable —
+  // but inconsistent). Both now use the same isBuiltIn-based check as the GET.
+  const guardCount = (mr.match(/if \(!existing \|\| \(!isBuiltIn && existing\.tenantId !== tenantId\)\)/g) || []).length;
+  ok(guardCount >= 2,
+    `missingRoutes: roles PATCH and DELETE must use the GET's isBuiltIn tenant boundary (found ${guardCount}, need >=2)`);
+  ok(!/if \(!existing \|\| \(existing\.tenantId && existing\.tenantId !== tenantId\)\)/.test(mr),
+    "missingRoutes: the looser `existing.tenantId &&` role guard is gone from PATCH/DELETE");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

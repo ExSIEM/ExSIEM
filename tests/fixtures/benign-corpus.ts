@@ -508,4 +508,45 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<13>Aug  3 12:00:00 {host} Sysmon: Driver loaded: ImageLoaded: C:\\Windows\\System32\\drivers\\nvlddmkm.sys Signed: true SignatureStatus: Valid Signature: NVIDIA Corporation` },
   { id: "exchange-mailbox-move", bucket: "clean", why: "A mailbox migration between databases — an admin operation that is not an export.",
     line: `{"CreationTime":"2026-08-03T12:00:00","Operation":"MailboxMoveRequest","Workload":"Exchange","UserId":"admin@corp.com","Parameters":[{"Name":"Identity","Value":"{user}@corp.com"}]}` },
+
+  // The routine counterparts of the eighth pass. Each of these is the thing the
+  // new pattern must NOT confuse itself with: the admin ADDING a firewall rule,
+  // the browser talking to a webhook host, one file downloaded, one sign-in, one
+  // ping, one post-deploy restart.
+  { id: "fw-rule-added", bucket: "clean", why: "An admin adding a firewall exception. EventID 2004 is routine; 2003 (EnableFirewall=No) is not.",
+    line: `<13>Aug  3 12:00:00 {host} Microsoft-Windows-Windows Firewall With Advanced Security: EventID=2004 A rule has been added to the Windows Defender Firewall exception list. Rule Name: Corp VPN Profile: Domain` },
+  { id: "fw-profile-enabled", bucket: "clean", why: "Group Policy turning the firewall back ON — the same event ID family, the opposite value.",
+    line: `<13>Aug  3 12:00:00 {host} Microsoft-Windows-Windows Firewall With Advanced Security: EventID=2003 A Windows Defender Firewall setting in the Domain profile has changed. New Setting: EnableFirewall Value: Yes` },
+  { id: "teams-webhook-browser", bucket: "clean", why: "A browser tab talking to a Teams webhook host over CONNECT. Same host, no automation UA, no bulk body.",
+    line: `<14>Aug  3 12:00:00 proxy01 squid: 10.0.0.{i} TCP_TUNNEL/200 8200 CONNECT corp.webhook.office.com:443 - HIER_DIRECT/52.113.194.132 user-agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0"` },
+  { id: "slack-desktop-traffic", bucket: "clean", why: "The Slack desktop app doing what it does all day.",
+    line: `<14>Aug  3 12:00:00 proxy01 squid: 10.0.0.{i} TCP_TUNNEL/200 41200 CONNECT app.slack.com:443 - HIER_DIRECT/52.113.194.132 user-agent="Slack/4.38.125"` },
+  { id: "sharepoint-single-download", bucket: "clean", why: "One person opening one document. The bulk rule keys on an ItemCount in the hundreds.",
+    line: `{"CreationTime":"2026-08-03T12:00:00","Operation":"FileDownloaded","Workload":"SharePoint","UserId":"{user}@corp.com","SourceFileName":"Q3-plan.pptx","SiteUrl":"https://corp.sharepoint.com/sites/Sales","ItemCount":1}` },
+  { id: "entra-interactive-signin", bucket: "clean", why: "An ordinary interactive sign-in with no risk detail — the negative case for the OAuth token rule.",
+    line: `{"time":"2026-08-03T12:00:00Z","category":"SignInLogs","properties":{"userPrincipalName":"{user}@corp.com","ipAddress":"10.0.0.{i}","authenticationProtocol":"none","riskDetail":"none","conditionalAccessStatus":"success","isInteractive":true}}` },
+  { id: "helpdesk-single-ping", bucket: "clean", why: "Someone pinging one server. A sweep is a counted loop; this is a keystroke.",
+    line: `<13>Aug  3 12:00:00 {host} Sysmon: Process Create: Image: C:\\Windows\\System32\\PING.EXE CommandLine: ping -n 4 fileserver01 User: CORP\\{user}` },
+  { id: "systemd-restart-once", bucket: "clean", why: "A service restarted once after a deploy. The crash-loop rule needs the counter in double figures.",
+    line: `<14>Aug  3 12:00:00 {host} systemd[1]: nginx.service: Scheduled restart job, restart counter is at 1.` },
+
+  // The routine counterparts of the ninth pass. The MFA one matters most: a user
+  // enrolling their own authenticator is a new starter, and the rule that used to
+  // be aimed at T1098.005 would have alerted on every one of them.
+  { id: "entra-self-mfa-enrol", bucket: "clean", why: "A new starter registering their own authenticator app. Routine every Monday — the rule only wants an ADMIN registering on someone else's account.",
+    line: `{"time":"2026-08-03T12:00:00Z","category":"AuditLogs","properties":{"activityDisplayName":"User registered security info","targetResources":[{"userPrincipalName":"{user}@corp.com"}],"additionalDetails":[{"key":"Method","value":"Authenticator App"}],"result":"success"}}` },
+  { id: "okta-factor-activate", bucket: "clean", why: "Okta MFA enrollment completing for a user — the opposite of factor deactivation.",
+    line: `{"eventType":"user.mfa.factor.activate","actor":{"alternateId":"{user}@corp.com"},"outcome":{"result":"SUCCESS"},"client":{"ipAddress":"10.0.0.{i}"}}` },
+  { id: "chrome-webstore-extension", bucket: "clean", why: "An ordinary extension whose update_url is the Chrome Web Store. Every managed machine has several.",
+    line: `<13>Aug  3 12:00:00 {host} Sysmon: Registry value set: TargetObject: HKLM\\SOFTWARE\\Wow6432Node\\Google\\Chrome\\Extensions\\aapbdbdomjkkjkaonfhkkikfgjllcleb\\update_url Details: https://clients2.google.com/service/update2/crx` },
+  { id: "usb-keyboard-enumerated", bucket: "clean", why: "A USB keyboard enumerating at boot. USB is not storage.",
+    line: `<13>Aug  3 12:00:00 {host} kernel: input: Dell Dell USB Keyboard as /devices/pci0000:00/usb1/1-1/input/input{i}` },
+  { id: "exchange-team-email-pdf", bucket: "clean", why: "An internal mail with a PDF to a dozen colleagues — the negative case for internal spearphishing.",
+    line: `{"CreationTime":"2026-08-03T12:00:00","Operation":"Send","Workload":"Exchange","UserId":"{user}@corp.com","AttachmentName":"Q3-report.pdf","RecipientCount":12}` },
+  { id: "apt-install-ok", bucket: "clean", why: "A package installing normally, signature checks passing silently.",
+    line: `<14>Aug  3 12:00:00 {host} apt: Setting up corp-agent (3.2.{i}) ...` },
+  { id: "dns-established-domain", bucket: "clean", why: "A query for a domain that has existed for years — the negative case for the newly-registered-domain rule.",
+    line: `<14>Aug  3 12:00:00 dns01 named[912]: client 10.0.0.{i}#51234: query: www.microsoft.com IN A + (10.0.0.53)` },
+  { id: "nginx-health-200", bucket: "clean", why: "An ordinary health check. The exhaustion rule needs nginx to say it ran out of something.",
+    line: `<14>Aug  3 12:00:00 {host} nginx: 10.0.0.{i} - - "GET /health HTTP/1.1" 200 2 "-" "kube-probe/1.29"` },
 ];

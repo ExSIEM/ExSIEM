@@ -62,6 +62,25 @@ if (topEntry && cmp(next, topEntry) <= 0 && !force) {
 try {
   const { execFileSync } = await import("child_process");
   const git = (a) => execFileSync("git", a, { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+  // Refresh the ref FIRST. The check below is only as good as the last fetch,
+  // and the gap that matters is exactly the one this tool sits in: you fetch,
+  // you run the suites for several minutes, you cut — and main moved during the
+  // suites. Three releases in a row were renumbered for that, each time with a
+  // fetch that had been current when it ran. Fetching here makes the check use
+  // the state at CUT time instead of at start-of-work time. It is a network
+  // call in a build tool, so it is bounded, quiet, and non-fatal: an offline or
+  // slow remote falls through to the stale ref, which is still better than no
+  // check at all. --force skips it, since the answer will be ignored anyway.
+  if (!force) {
+    try {
+      execFileSync("git", ["fetch", "--quiet", "origin", "main", "master"],
+        { timeout: 20000, stdio: "ignore" });
+    } catch {
+      try {
+        execFileSync("git", ["fetch", "--quiet", "origin", "main"], { timeout: 20000, stdio: "ignore" });
+      } catch { /* offline, or neither branch exists — fall through to the cached ref */ }
+    }
+  }
   for (const ref of ["origin/main", "origin/master"]) {
     let remoteVersion;
     try { remoteVersion = git(["show", `${ref}:VERSION`]).trim(); } catch { continue; }
@@ -70,7 +89,7 @@ try {
       const [ma, mi] = remoteVersion.split(".");
       console.error(`refusing to cut ${next}: ${ref} is already on ${remoteVersion}.`);
       console.error(`  Someone released while you were working. Merge ${ref}, re-measure, then cut ${ma}.${Number(mi) + 1}.0.`);
-      console.error(`  (This ref is only as fresh as your last fetch. Use --force to override.)`);
+      console.error(`  (This ref was refreshed just now, so it reflects the remote at cut time. Use --force to override.)`);
       process.exit(1);
     }
     break;

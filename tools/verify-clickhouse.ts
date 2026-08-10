@@ -122,8 +122,64 @@ ok("countTotal matches", await clickhouse.countTotal({ tenantId: TENANT, search:
 const by = await clickhouse.countBy({ tenantId: TENANT, search: MARKER, groupColumn: "level" });
 ok("countBy groups correctly", by.length === 1 && by[0].grp === "warn" && by[0].cnt === 1, JSON.stringify(by));
 
+// ── Rollups must actually POPULATE, not merely exist ────────────────────────
+// The checks above prove the rollup tables exist and carry the right TTL. A
+// materialized view that silently never fires passes every one of them: the
+// table is there, the TTL is right, and it is empty forever. That is the failure
+// worth catching, because the per-insert cost of the views is paid either way
+// and a dashboard served from an empty rollup reports zero rather than erroring.
+//
+// Insert a small burst and read the rollups back. Bucketing is asserted by SHAPE,
+// not by an exact count — eps_counters buckets per minute and source_hourly per
+// (source, hour), so the numbers depend on when the run lands relative to a
+// boundary. What must hold is: raw rows arrived, and each maintained rollup has
+// at least one bucket and no more buckets than raw rows.
+const RTENANT = `chroll-${Date.now().toString(36)}`;
+const burst = Array.from({ length: 12 }, (_, i) => ({
+  id: undefined as any,
+  tenant_id: RTENANT,
+  timestamp: new Date(Date.now() - i * 1000),
+  source: i % 2 ? "sshd" : "nginx",
+  level: (i % 4 === 0 ? "error" : "info") as "error" | "info",
+  category: "authentication",
+  message: `rollup probe ${i}`,
+  source_ip: "10.0.0.5",
+}));
+await clickhouse.insertLogs(burst as any);
+// Materialized views fire on the insert block, but the read can still race the
+// part becoming visible; a short settle beats a flaky assertion.
+await new Promise((r) => setTimeout(r, 1200));
+const rollupRows = async (t: string) =>
+  Number(await raw(`SELECT count() FROM ${t} WHERE tenant_id = '${RTENANT}'`)) || 0;
+const rawCount = await rollupRows("security_logs");
+ok("rollup probe rows landed in security_logs", rawCount === burst.length, `${rawCount} row(s)`);
+// CH_ROLLUP_MVS=off is a supported configuration — it sheds the per-insert cost
+// and drops the views. Assert what that mode actually promises rather than
+// failing on it: the rollups must then be EMPTY, and the views gone. Asserting
+// "populated" unconditionally would make a valid deployment fail this gate.
+const mvsOn = !/^(0|off|false)$/i.test(process.env.CH_ROLLUP_MVS ?? "on");
+for (const t of ["eps_counters", "source_hourly"]) {
+  const n = await rollupRows(t);
+  if (mvsOn) ok(`${t} is POPULATED by the insert (its MV fires)`, n > 0 && n <= burst.length, `${n} bucket(s)`);
+  else       ok(`${t} stays empty with CH_ROLLUP_MVS=off (the view is dropped)`, n === 0, `${n} bucket(s)`);
+}
+for (const mv of ["eps_counters_mv", "source_hourly_mv"]) {
+  const present = (await raw(`SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = '${mv}'`)) === "1";
+  ok(`${mv} ${mvsOn ? "exists" : "is dropped"} for CH_ROLLUP_MVS=${mvsOn ? "on" : "off"}`, present === mvsOn);
+}
+// threat_hourly is the deliberate exception: its MV is not created and is dropped
+// where found, because ALTER…UPDATE reparse mutations do not fire materialized
+// views and every row would have entered it unenriched. Assert the absence so the
+// exception stays a decision rather than drifting into an accident.
+ok("threat_hourly_mv is deliberately absent",
+  (await raw(`SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'threat_hourly_mv'`)) === "0");
+
 // ── Cleanup (leave zero residue, like every other verify tool) ──────────────
 await clickhouse.deleteLogsOlderThan(TENANT, new Date(Date.now() + 86_400_000));
+await clickhouse.deleteLogsOlderThan(RTENANT, new Date(Date.now() + 86_400_000));
+for (const t of ["eps_counters", "source_hourly"]) {
+  try { await raw(`ALTER TABLE ${t} DELETE WHERE tenant_id = '${RTENANT}'`); } catch { /* best effort */ }
+}
 ok("probe rows cleaned up", true);
 
 console.log("\n═══════════════════════════════════════════════");

@@ -1053,6 +1053,30 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTactics: ["TA0007"],
     mitreTechniqueIds: ["T1049"],
   },
+  {
+    // Nothing in the library saw a host sweep. Port-scan rules key on the
+    // FIREWALL's view (many denies from one source), which never sees a sweep
+    // run from a machine we already own, and the nmap rule wants the word
+    // "scan" next to the tool name. So `for /L %i in (1,1,254) do @ping` — the
+    // first thing a foothold does — was silent on the endpoint that ran it.
+    //
+    // The discriminator is ITERATION, not ICMP. A ping is a help-desk keystroke;
+    // a ping in a counted loop, an fping -g range, nmap -sn, or 1..254 piped
+    // into Test-Connection is a sweep. Every branch requires the loop.
+    name: "Host Discovery Sweep from an Endpoint",
+    description: "Detects subnet-wide host discovery run from a managed endpoint — a counted ping loop, fping -g, nmap -sn, netdiscover or a PowerShell Test-Connection range.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(for\\s+/L\\s+%+\\w+\\s+in\\s*\\([^)]{0,30}\\)[^\\n]{0,80}ping|ping[^\\n]{0,40}(10|172|192)\\.[0-9.]{1,12}%+\\w|fping\\s+(-g|-f)|nmap[^\\n]{0,20}-sn|netdiscover|(Test-Connection[^\\n]{0,60}(1\\.\\.[0-9]{2,}|ForEach)|1\\.\\.[0-9]{2,}[^\\n]{0,80}Test-Connection)|arp\\s+-a[^\\n]{0,40}(\\||>)[^\\n]{0,40}(findstr|grep|Out-File)|(nbtstat|nbtscan)\\s+-[Aa]\\b[^\\n]{0,60}(for|\\bfor\\b|%%|\\$i)|\\b(ping|icmp)\\s+sweep\\b|sweep[^\\n]{0,10}(scan|of[^\\n]{0,6}subnet))" },
+    ],
+    ruleLogic: { threshold: 1, groupBy: "hostname" },
+    timeWindowMinutes: 10,
+    outputSeverity: "medium",
+    outputCategory: "Reconnaissance",
+    alertTitle: "Subnet Host Discovery Sweep",
+    mitreTactics: ["TA0007"],
+    mitreTechniqueIds: ["T1018"],
+  },
 
   // ── Insider Threat / Behavioral ────────────────────────────────────────
   {
@@ -1782,9 +1806,14 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "OAuth refresh token reused from multiple IPs or geographic locations",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(refresh.token.*reuse|token.*replay|oauth.*invalid_grant|token.*revoked.*reuse|access.token.*multiple.ip)" },
+      // Every branch here is already the IdP's own conclusion that a token was
+      // abused, so three of them in half an hour was the wrong bar — one is the
+      // finding. The added branches are what Entra actually writes: risk lives in
+      // `riskDetail`/`riskEventType` as tokenIssuerAnomaly or anomalousToken, and
+      // the old pattern read neither, so a replayed token logged us nothing.
+      { field: "message", operator: "regex", value: "(?i)(refresh.token[^\\n]{0,20}reuse|token[^\\n]{0,10}replay|oauth[^\\n]{0,20}invalid_grant|token[^\\n]{0,20}revoked[^\\n]{0,20}reuse|access.token[^\\n]{0,20}multiple.ip|tokenIssuerAnomaly|riskEventType[^\\n]{0,30}(anomalousToken|tokenIssuerAnomaly)|anomalous[^\\n]{0,10}token)" },
     ],
-    ruleLogic: { threshold: 3, groupBy: "userId" },
+    ruleLogic: { threshold: 1, groupBy: "userId" },
     timeWindowMinutes: 30,
     outputSeverity: "high",
     outputCategory: "Credential Access",
@@ -1946,7 +1975,12 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Host-based firewall disabled or all rules removed",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(netsh.{0,30}firewall.{0,40}(state\\s*off|opmode.{0,10}disable|/disable)|Set-NetFirewallProfile.{0,40}(false|disabled)|ufw\\s+disable|iptables\\s+(-F|--flush)|nft\\s+flush\\s+ruleset|(stop|disabl|mask)\\w*\\s+firewalld|firewalld?\\.service.{0,30}(stop|deactivat)|Windows Firewall.{0,20}off)" },
+      // Turning the firewall off from the GUI or by Group Policy never runs netsh:
+      // Windows logs EventID 2003/2009 with "New Setting: EnableFirewall Value: No".
+      // The rule read only the command lines, so the quietest way to disable a
+      // host firewall was the one way we could not see. EventID 2004 (a rule was
+      // ADDED) stays out — that is routine admin, not evasion.
+      { field: "message", operator: "regex", value: "(?i)(netsh.{0,30}firewall.{0,40}(state\\s*off|opmode.{0,10}disable|/disable)|Set-NetFirewallProfile.{0,40}(false|disabled)|ufw\\s+disable|iptables\\s+(-F|--flush)|nft\\s+flush\\s+ruleset|(stop|disabl|mask)\\w*\\s+firewalld|firewalld?\\.service.{0,30}(stop|deactivat)|Windows Firewall.{0,20}off|EventID=200[39][^\\n]{0,200}EnableFirewall[^\\n]{0,20}(No|0)|Firewall[^\\n]{0,60}setting[^\\n]{0,40}changed[^\\n]{0,80}EnableFirewall[^\\n]{0,20}(No|0))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2356,7 +2390,12 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Detects connection of USB mass storage devices which could be used to exfiltrate data or introduce malware.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(USB.*mass.*storage|removable.*drive.*connected|usbstor|USB.*device.*plugged|DriveLetter.*assigned.*removable)" },
+      // Windows names the DEVICE, not the category: Kernel-PnP EventID 400 logs
+      // `SCSI\Disk&Ven_SanDisk&Prod_Ultra`, and the words "mass storage" never
+      // appear. Linux does say it, but only in the usb-storage line — the SCSI
+      // attach that follows says "removable disk". Both spellings are now read,
+      // and a USB keyboard enumerating is not a storage device.
+      { field: "message", operator: "regex", value: "(?i)(USB[^\\n]{0,20}mass[^\\n]{0,10}storage|usbstor|USBSTOR|removable[^\\n]{0,20}(drive|media|storage)[^\\n]{0,20}(connect|mount|insert|attach)|Kernel-PnP[^\\n]{0,200}(SCSI\\\\Disk&Ven_|USB\\\\VID_)|EventID=(400|410|1006)[^\\n]{0,200}(USB|removable)|Attached SCSI removable disk|new (high-speed |full-speed )?USB device number|DriveLetter[^\\n]{0,20}assigned[^\\n]{0,20}removable)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -7792,7 +7831,13 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
     description: "Detects use of collaboration platform webhooks (Slack, Teams) to exfiltrate data out of the organization.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(slack.*webhook.*data.*exfil|teams.*webhook.*bulk.*post|hooks\\.slack\\.com.*large.*payload|outlook\\.office\\.com.*webhook.*sensitive)" },
+      // A proxy log records a URL, a byte count and a user-agent. It does not
+      // record the word "exfil" — that was the analyst's conclusion, and waiting
+      // for the device to write it meant this rule could not fire on any real
+      // proxy line. Now it keys on the webhook host plus evidence of scale (a
+      // six-digit body) or of automation (requests/curl/Go/PowerShell), so the
+      // browser tab talking to Teams stays quiet and the scripted dump does not.
+      { field: "message", operator: "regex", value: "(?i)((hooks\\.slack\\.com|discord(app)?\\.com/api/webhooks|outlook\\.office\\.com/webhook|[a-z0-9-]+\\.webhook\\.office\\.com|api\\.telegram\\.org/bot|hooks\\.zapier\\.com)[^\\n]{0,200}\\b\\d{6,}\\b|(hooks\\.slack\\.com|discord(app)?\\.com/api/webhooks|api\\.telegram\\.org/bot)[^\\n]{0,200}(python-requests|curl/|Go-http-client|powershell|WinHttp)|webhook[^\\n]{0,20}(exfil|bulk[^\\n]{0,10}post))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -8320,9 +8365,15 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
     description: "Detects internal user accounts sending an abnormally high volume of outbound emails, indicating account compromise for spam distribution.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(email.*sent.*count|outbound.*email.*volume|messages.*sent.*user)" },
+      // "email sent count" is a phrase from a report, not from a mail system.
+      // Exchange writes Operation:Send with a RecipientCount; that number IS the
+      // volume, so the rule no longer needs 200 separate events to notice one
+      // blast — and it can now also catch the smaller, nastier case: a mailbox
+      // sending colleagues an .iso/.htm/.lnk, which is internal spearphishing
+      // regardless of how few people it went to.
+      { field: "message", operator: "regex", value: "(?i)((Operation\"?\\s*:?\\s*\"?(Send|MailItemsSent)|SendAs|SendOnBehalf)[^\\n]{0,400}RecipientCount\"?[^\\n]{0,5}\\b([1-9]\\d{2,})\\b|RecipientCount\"?[^\\n]{0,5}\\b([1-9]\\d{2,})\\b[^\\n]{0,400}(Operation\"?\\s*:?\\s*\"?(Send|MailItemsSent))|AttachmentName\"?[^\\n]{0,10}[^\\n\"]{0,60}\\.(htm|hta|iso|img|lnk|js|vbs|scr|jse|wsf|one)\\b|internal[^\\n]{0,20}(spear)?phish)" },
     ],
-    ruleLogic: { threshold: 200, groupBy: "user" },
+    ruleLogic: { threshold: 1, groupBy: "user" },
     timeWindowMinutes: 30,
     outputSeverity: "high",
     outputCategory: "Intrusion",
@@ -12339,7 +12390,12 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects installation of browser extensions from unofficial stores on corporate devices.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(browser.*extension.*malicious.*install|Chrome.*extension.*unofficial.*store|Firefox.*addon.*policy.*violation|Edge.*extension.*unmanaged.*install|browser.*plugin.*suspicious.*corp)" },
+      // A side-loaded extension does not announce itself as malicious. It shows
+      // up as a Chrome/Edge Extensions registry key whose `update_url` points at
+      // an IP or a throwaway TLD instead of the web store, as a force-install
+      // list entry doing the same, or as `--load-extension` on a command line.
+      // The web-store update_url every normal extension carries stays quiet.
+      { field: "message", operator: "regex", value: "(?i)((Chrome|Edge|Chromium)[^\\n]{0,60}Extensions\\\\[a-p]{32}[^\\n]{0,40}update_url[^\\n]{0,40}(\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|\\.(top|xyz|ru|tk|cc|su|pw|gq)\\b)|ExtensionInstallForcelist[^\\n]{0,120}(\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|\\.(top|xyz|ru|tk|cc|su)\\b)|--load-extension=|(browser|Chrome|Firefox|Edge)[^\\n]{0,20}(extension|addon|add-on)[^\\n]{0,30}(sideload|side-load|unpacked|developer\\s?mode))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -13667,7 +13723,12 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects connections to domains registered within the last 30 days, common for phishing/C2.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(newly.*registered.*domain.*connect|domain.*age.*<30.*days.*connection|recent.*domain.*registration.*access|whois.*domain.*new.*registration.*hit|NRD.*newly.*registered.*domain)" },
+      // `domain.*age.*<30.*days` is a literal "<30" — it wanted the characters
+      // "<30" in the log line. Umbrella and Zscaler write a CATEGORY ("Newly
+      // Registered Domains"), and DNS enrichment writes an age in days; the rule
+      // now reads the vendor's own field, with the age bounded to under 30 by the
+      // number itself rather than by hoping for a "<" character.
+      { field: "message", operator: "regex", value: "(?i)(Newly[\\s_-]?Registered[\\s_-]?Domains?|\\bNRD\\b[^\\n]{0,30}(categor|block|match)|domain[\\s_-]?age[^\\n]{0,12}\\b([0-9]|[1-2][0-9])\\s*(d\\b|day)|registrar[\\s_-]?created[^\\n]{0,40}levenshtein|levenshtein\\s*=\\s*[1-3]\\b|typosquat|homoglyph|homograph[^\\n]{0,20}domain|lookalike[^\\n]{0,20}domain)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -13676,6 +13737,27 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     alertTitle: "Connection to Newly Registered Domain",
     mitreTactics: ["TA0011"],
     mitreTechniqueIds: ["T1583.001"],
+  },
+  {
+    // Nothing in the library saw MFA being switched OFF for a user. The two rules
+    // carrying T1556.006 cover conditional-access policy edits and SIM swaps —
+    // neither reads the single most direct version of the technique, which Entra
+    // logs as "Disable Strong Authentication" and Okta as
+    // user.mfa.factor.deactivate. There is no legitimate reason for MFA to come
+    // off an account quietly, so this is threshold 1.
+    name: "MFA Requirement Removed from a User Account",
+    description: "Detects multi-factor authentication being disabled, deactivated or reset to none for a user — Entra 'Disable Strong Authentication', Okta factor deactivation, or perUserMfaState set to disabled.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)((Disable|Remove|Delete)\\s+Strong\\s?Authentication|StrongAuthenticationRequirement[^\\n]{0,60}(Disabled|\\[\\]|null)|user\\.mfa\\.factor\\.(deactivate|reset_all)|(disable|remove|revoke)[^\\n]{0,20}(MFA|two.factor|2FA|multi.factor)[^\\n]{0,30}(for|user|account|require)|perUserMfaState[^\\n]{0,20}disabled|MFA[^\\n]{0,20}(requirement|enforcement)[^\\n]{0,20}(removed|disabled|turned off))" },
+    ],
+    ruleLogic: { threshold: 1, groupBy: "user" },
+    timeWindowMinutes: 10,
+    outputSeverity: "critical",
+    outputCategory: "Credential Access",
+    alertTitle: "MFA Disabled for a User Account",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1556.006"],
   },
   {
     name: "Connection to Bulletproof Hosting Provider",
@@ -15425,6 +15507,28 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTechniqueIds: ["T1499.003"],
   },
   {
+    // T1499.004 had no rule at all, and the surrounding DoS rules all wait for a
+    // security device to say "DDoS" or "flood". The host says it first and says
+    // it plainly: systemd counts the restarts itself. One SEGV is a bug; a
+    // restart counter in double figures, or start-limit-hit, is a service being
+    // driven into the ground — which is what an exploit that half-works looks
+    // like from the outside. The counter is the detection, so the threshold sits
+    // in the pattern (>= 5) and a single post-deploy restart stays quiet.
+    name: "Service Crash Loop Under systemd Start Limit",
+    description: "Detects a service repeatedly crashing and being restarted — systemd's own restart counter in double figures, start-limit-hit, or 'Start request repeated too quickly'.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(restart\\s+counter\\s+is\\s+at\\s+([5-9]|[1-9][0-9]+)\\b|start-limit-hit|Start\\s+request\\s+repeated\\s+too\\s+quickly|(signal=(SEGV|ABRT|BUS|ILL)|code=dumped)[^\\n]{0,120}restart\\s+counter|Faulting\\s+application\\s+name[^\\n]{0,200}(crash|fault)[^\\n]{0,60}(repeat|loop)|EventID=100[01][^\\n]{0,200}Faulting[^\\n]{0,200}(repeated|loop|[5-9]\\d*\\s*times))" },
+    ],
+    ruleLogic: { threshold: 1, groupBy: "hostname" },
+    timeWindowMinutes: 15,
+    outputSeverity: "medium",
+    outputCategory: "Impact",
+    alertTitle: "Service Crash Loop Detected",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1499.004"],
+  },
+  {
     name: "Slowloris/Slow HTTP Attack",
     description: "Detects slow HTTP denial-of-service attacks keeping connections open with partial requests.",
     ruleType: "pattern_match",
@@ -16794,9 +16898,24 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects systematic bulk access to SharePoint or Confluence document repositories.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SharePoint.*bulk.*access.*docs|Confluence.*mass.*page.*read|SharePoint.*crawl.*documents|Confluence.*space.*bulk.*download|SharePoint.*API.*mass.*doc.*access)" },
+      // Two defects, both fatal. The pattern waited for prose ("bulk access docs")
+      // that Office 365 audit never emits; the real event is
+      // FileSyncDownloadedFull carrying ItemCount. And the distinct-count keyed on
+      // `document_id`, a field no parser and no vendor sets, so the unique set
+      // stayed empty and the threshold could never be reached however many
+      // documents were taken. The bulk marker is now IN the pattern — an ItemCount
+      // in the hundreds, or "1240 files downloaded" — which makes one event the
+      // finding, so the rule no longer depends on a count it cannot take.
+      //
+      // The first attempt at that count was itself too loose — "a 3-digit number,
+      // then a word like file, then a word like sync" also describes a Postgres
+      // checkpoint line and an auditd PATH record, and the false-positive bench
+      // caught all three (including this rule's own decoy) before it shipped. The
+      // count is now BOUND to the noun it counts: "1240 files", not a number
+      // somewhere upstream of the word "file".
+      { field: "message", operator: "regex", value: "(?i)((FileSyncDownloadedFull|FileDownloaded|GetObject|BlobDownload)[^\\n]{0,300}(ItemCount|object_count|file_count)[^\\n]{0,10}\\b\\d{3,}\\b|\\b\\d{3,}\\s{0,3}(files?|objects?|items?|documents?|records?)\\b[^\\n]{0,40}(download|sync|export|copied|retriev)|(download|export|sync)\\w{0,4}\\s{0,3}\\b\\d{3,}\\s{0,3}(files?|objects?|items?|documents?)\\b|(S3|GCS|SharePoint|Confluence|Azure[^\\n]{0,10}Blob|cloud[^\\n]{0,10}storage|object[^\\n]{0,10}storage)[^\\n]{0,40}(bulk|mass)[^\\n]{0,20}(download|export))" },
     ],
-    ruleLogic: { threshold: 50, groupBy: "user", uniqueField: "document_id" },
+    ruleLogic: { threshold: 1, groupBy: "user" },
     timeWindowMinutes: 30,
     outputSeverity: "high",
     outputCategory: "Collection",
@@ -17381,11 +17500,26 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects attacker registering new MFA device to bypass authentication.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(new.*MFA.*device.*register.*suspicious|authenticator.*app.*new.*device.*unauth|FIDO.*key.*new.*register.*suspicious|MFA.*device.*add.*attacker|new.*authenticator.*device.*unusual)" },
+      // Nobody logs "suspicious". Entra writes an activityDisplayName, Okta an
+      // eventType, and this rule read neither — so an attacker planting their own
+      // authenticator on a stolen account produced no alert at all.
+      //
+      // It is also NOT enough to match the registration event: a user enrolling
+      // their own MFA is a new starter, and a rule that fires on that is noise
+      // every Monday. What is not routine is an ADMIN registering a method on
+      // somebody else's account, or every existing factor being reset at once —
+      // the help-desk-social-engineering path into an account. Those are what
+      // this now matches, and "User registered security info" stays quiet.
+      //
+      // The self-registration case is a real technique this rule does NOT cover:
+      // telling it from a new starter needs the sign-in that preceded it, which
+      // is correlation state, not a pattern. Severity drops to high accordingly —
+      // an admin resetting MFA is usually the help desk doing its job.
+      { field: "message", operator: "regex", value: "(?i)(Admin\\s+(registered|updated)\\s+security\\s+info|Admin[^\\n]{0,20}(registered|reset)[^\\n]{0,20}(security\\s?info|MFA|authentication\\s?method)|user\\.mfa\\.factor\\.reset_all|(reset|clear)[^\\n]{0,15}all[^\\n]{0,15}(MFA|factors?|authentication\\s?methods?)|StrongAuthenticationMethod[^\\n]{0,80}(admin|initiatedBy)[^\\n]{0,120}(?:targetResources|targetUser))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
-    outputSeverity: "critical",
+    outputSeverity: "high",
     outputCategory: "Persistence",
     alertTitle: "Suspicious MFA Device Registration",
     mitreTactics: ["TA0003"],
@@ -18704,7 +18838,11 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects attempts to exhaust OS kernel resources through excessive system calls or memory pressure.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(kernel.*resource.*exhausted|syscall.*flood.*detected|memory.*pressure.*critical.*fork|os.*kernel.*oom.*attack|fork.*bomb.*detected|kernel.*panic.*resource.*exhaustion|memory.*allocat.*exhausted.*kernel)" },
+      // Every branch here was an analyst's summary ("fork bomb detected"). The
+      // machine says it first and says it precisely: nginx runs out of worker
+      // connections, Apache reaches MaxRequestWorkers, the shell cannot fork,
+      // conntrack fills. Those fixed strings are the detection.
+      { field: "message", operator: "regex", value: "(?i)(worker_connections are not enough|Too many open files|accept4?\\(\\) failed \\(24|\\bEMFILE\\b|server reached Max(RequestWorkers|Clients)|MaxRequestWorkers[^\\n]{0,40}reached|cannot fork|fork: Resource temporarily unavailable|nf_conntrack: table full|TCP: out of memory|too many processes|pthread_create failed)" },
     ],
     ruleLogic: { threshold: 3 },
     timeWindowMinutes: 5,
@@ -18713,6 +18851,27 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "OS Kernel Resource Exhaustion Attack",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1499.001"],
+  },
+  {
+    // The three rules carrying T1195.002 all wait for someone to say "supply
+    // chain compromise". The package manager says the useful thing first, and
+    // says it in a fixed string: apt reports the signature it could not verify,
+    // npm reports EINTEGRITY, Windows reports an Authenticode failure. A package
+    // that installs despite a failed signature check is the moment to look, and
+    // it is the moment no rule was watching.
+    name: "Package Signature or Integrity Verification Failed",
+    description: "Detects a software package installing despite a failed signature, checksum or publisher-certificate check — apt/GPG NO_PUBKEY, npm EINTEGRITY, or an Authenticode failure.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(signature\\s+verification\\s+fail|The following signatures couldn'?t be verified|NO_PUBKEY|GPG error[^\\n]{0,80}(NO_PUBKEY|invalid|expired)|integrity check(sum)? fail|EINTEGRITY|sha512 integrity[^\\n]{0,40}fail|package[^\\n]{0,40}(hash|checksum|digest)[^\\n]{0,20}mismatch|publisher\\s+certificate\\s+(changed|mismatch|untrusted)|Authenticode[^\\n]{0,30}(fail|invalid|untrusted))" },
+    ],
+    ruleLogic: { threshold: 1, groupBy: "hostname" },
+    timeWindowMinutes: 15,
+    outputSeverity: "high",
+    outputCategory: "Initial Access",
+    alertTitle: "Package Signature Verification Failed",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1195.002"],
   },
   {
     name: "Application Layer Denial of Service - Slowloris",
@@ -26429,21 +26588,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTechniqueIds: ["T1078"],
   },
   {
-    name: "Okta MFA Factor Enrolled",
-    description: "Detects MFA factor enrollment events in Okta which may indicate account takeover.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(user\\.mfa\\.factor\\.activate|mfa.*factor.*activat|mfa.*factor.*enroll|okta.*mfa.*factor.*activat|okta.*totp.*factor)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Account Manipulation",
-    alertTitle: "Okta MFA Factor Enrolled",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1098.005"],
-  },
-  {
     name: "Duo MFA Bypass or Fraud Detected",
     description: "Detects Duo MFA fraud events where users have marked authentication as fraudulent.",
     ruleType: "pattern_match",
@@ -28521,6 +28665,17 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // Fired a HIGH alert on `user.mfa.factor.activate` — which is every new
+  // starter enrolling MFA. The false-positive bench put it at 100/100 on a
+  // routine Okta enrollment the moment a benign template for one existed. An
+  // audit record is not a detection, and the attacker paths it was reaching for
+  // are covered properly now: "MFA Requirement Removed from a User Account"
+  // catches deactivation, and "Device Registration for MFA Bypass" catches an
+  // admin registering a method on somebody else's account or resetting every
+  // factor at once. Withdrawn rather than renamed — there is nothing left to
+  // point the row at.
+  "Okta MFA Factor Enrolled": null,
+
   // Fired a HIGH alert named "Brute Force" on ONE mistyped password (threshold 1),
   // while "Brute Force - 5 Failed Logins in 5 Minutes" already counted sshd
   // failures per source IP. Retargeted to the thing those do not distinguish:

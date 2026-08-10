@@ -1734,8 +1734,18 @@ async function webhookBlock(cfg: FirewallConnector, ip: string, unblock: boolean
  * Run the block/unblock against ONE connector. Exported so an operator can drive
  * a single device deliberately (the dispatcher below is first-wins across all of
  * them) and so the effector logic is testable against a mock device without a
- * database. `ip` MUST already have passed checkBlockTarget — callers that skip
- * that get no guardrails, which is why dispatchFirewallBlock is the normal door.
+ * database.
+ *
+ * This used to warn that `ip` MUST already have passed checkBlockTarget and that
+ * "callers that skip that get no guardrails". That was wrong in the direction
+ * that invites a real mistake: the very next line calls checkBlockTarget itself,
+ * so this entry point is guarded. A reader trusting the old wording could
+ * reasonably have concluded a separate pre-validated fast path was needed —
+ * which is how an unguarded door actually gets built.
+ *
+ * The guarantee, verified: applyToConnector is private with exactly two callers,
+ * this one and the dispatcher, and BOTH resolve the target through
+ * checkBlockTarget first. No path reaches a device with an unchecked IP.
  */
 export async function applyFirewallAction(
   cfg: FirewallConnector,
