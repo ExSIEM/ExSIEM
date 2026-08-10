@@ -2959,6 +2959,11 @@ setup_backup() {
     cat > "$_backup_dir/backup.sh" <<EOF
 #!/bin/bash
 set -e
+# Owner-only for every file/dir this creates. The snapshot holds a full DB dump,
+# a copy of .env, and uploads; without this the redirect-created database.sql and
+# the resulting tarball land at 0644 (world-readable) under cron's default umask,
+# relying solely on the parent dir's mode to protect the secrets inside.
+umask 077
 DIR="${_backup_dir}"
 NAME="exsiem_\$(date +%Y%m%d_%H%M%S)"
 DB_NAME="${DB_NAME}"

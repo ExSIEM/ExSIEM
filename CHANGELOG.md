@@ -3,6 +3,84 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.942.0] - 2026-08-10
+
+Tenth parser sweep: ten common proxy/mail/load-balancer/WAF formats probed as an attacker-relevant slice — Squid, Postfix, HAProxy, F5 ASM, Imperva SecureSphere CEF, WatchGuard, Sophos XG, UniFi/iptables, MySQL audit, Envoy. Eight of ten routed correctly with sound verdicts. Two did not.
+
+### Fixed — MySQL audit records fell to the generic JSON parser
+
+- **Percona audit_log / MySQL old-style audit JSON** (`{"audit_record":{...}}` envelope) had no handler — a query reading `card_number, cvv FROM payments.cards` landed in the catch-all `json` parser with **user, source IP, database and SQL text all unread** (`user=undefined src=undefined`). The existing `mysql-audit-json` parser only understood the new-style `class`/`event` shape. A dedicated `audit_record` parser now extracts the account from the full clause (`svc_reporting[svc_reporting] @ host [ip]`), client IP, host, db, command class and SQL text, parses the `"...T... UTC"` timestamp Percona writes, flags nonzero `status` as warn/fail, and maps `Connect` records to login/fail actions.
+
+### Fixed — F5 ASM events dated by the POLICY, not the attack
+
+- **F5 BIG-IP ASM request logs** took their timestamp from the first date on the line — `policy_apply_date`, which is when the WAF **policy was deployed**, often weeks before the event. A blocked SQL-injection on Aug 8 filed under Jul 30. The parser now reads `date_time=` (the event time), plus three fields it was dropping: `unit_hostname` (which WAF fired), `username` (skipping `N/A`), and `severity` — a `Critical` ASM violation previously capped at warn, now error.
+
+### Added — 10 realistic proxy/mail/LB/WAF records
+
+`coverage_realistic_12.json` pins all ten probes: Squid `TCP_DENIED/403` CONNECT to a phishing domain, Postfix RBL 554 reject with sender identity, HAProxy 502, the F5 ASM SQL-injection block, Imperva SecureSphere CEF, WatchGuard ProxyDeny, Sophos XG device2 Firewall Deny, UniFi USG kernel iptables drop, the Percona audit record, and an Envoy 502. Corpus 3,039 → **3,049** lines; parser-universe **292/0**, corpus **3049/0**, ReDoS gate clean, security gate **2769/0**, smoke **13,532/0**, tsc clean.
+
+## [2.941.0] - 2026-08-10
+
+Second batch against the verification backlog — cloud, Kubernetes and federation this time.
+
+### Added — 12 attack lines for high/critical UNTESTED rules the first batch did not reach
+
+Continuing EX30-002. The first pass covered endpoint and Windows techniques; this one goes at the areas the review named and that batch missed: cloud IAM and storage exposure, Kubernetes control-plane abuse, federation forgery, and WMI persistence. Real provider audit records and vendor log lines throughout — S3 bucket policy opened to `Principal: "*"` (T1567.002), EC2 snapshot shared to an external account (T1537), GCP IAM binding granting `roles/owner` (T1098.003), GCP firewall opened to `0.0.0.0/0` on ingress (T1562.007), GCP storage bucket IAM opened to `allUsers` (T1530), GCP service-account impersonation via `GenerateAccessToken` (T1548.005), MOVEit CVE-2023-34362 Cl0p webshell drop (T1190), Golden SAML via an `ADFSDump` token-signing export (T1606.002), WMI `__EventFilter`/`__FilterToConsumerBinding` persistence (T1546.003), a Kubernetes service-account token read from inside a pod (T1552.007), unauthenticated kubelet API exec on port 10250 (T1610), and NoSQL injection through the `$where` operator (T1190).
+
+**Attribution measured, not inferred.** Another session added scenarios to the same corpus while this was in flight, so the batch was measured with and without itself rather than claiming the whole delta: these 12 lines move **PROVEN 341 → 357 (+16)** and **UNTESTED 1,418 → 1,402 (−16)**. All **293** corpus lines are detected and the efficacy floor rises **281 → 293**; the ledger is rewritten so the ratchet baseline moves with it (`rule-verification` 7/7).
+
+Still honest about the shape of it: **1,402 rules remain untested.** Two batches in, PROVEN has gone 299 → 357 across the session — real progress, and nowhere near done.
+
+## [2.940.0] - 2026-08-10
+
+Eleventh pass over the untested rule library — the Defense Evasion and Impact halves, which is what happens either side of a ransomware detonation. Eighteen techniques probed, fourteen already worked. Then the alert-multiplicity bench found something worse than duplication.
+
+### Fixed — four rules waiting for a cloud provider to write English
+
+- **`GCP Audit Log Sink Deleted`** wanted the words "GCP" and "sink" and "deleted" in one line. Google writes a methodName — `google.logging.v2.ConfigServiceV2.DeleteSink` — and nothing else. The quieter half of the technique had no coverage at all: a log **exclusion** being created leaves the sink in place, so nothing looks deleted, and it simply stops carrying whatever the attacker excluded.
+- **`Virtual Machine Mass Snapshot Deletion`** waited for a hypervisor to write "mass" and "ransomware". It now reads the API names AWS, vSphere, Azure and Veeam emit, and the "mass" part lives where it belongs — in the threshold. Snapshot **rotation** is the benign source of exactly these events, so the rule excludes AWS Data Lifecycle Manager *by name* rather than guessing intent from volume; a real DLM rotation is now in the benign corpus.
+- **`System Binary Replaced by Malicious Copy`** covered Windows only, and only if something wrote "overwritten". On Linux the host's own integrity monitor says it first and says which file. Scoped deliberately to the binaries an attacker backdoors — the shells, `sshd`, `sudo`, `su`, `login`, `passwd` — and not to every file `aide` watches: a package update rewrites libraries constantly, and alerting on those would bury the one case that matters under every patch Tuesday.
+- **`Master Boot Record Overwrite`** had `dd.*of=/dev/sda.*bs=512` — one specific device name and one specific block size. A wiper writes to the raw device; Sysmon calls that EventID 9 `RawAccessRead`.
+
+### Fixed — a false positive the new decoy exposed
+
+**`Disk Encryption or Wiper Activity`** contained `dd.*if=/dev/zero` and fired **critical** on any use of `dd` with a zero source: making a swapfile, zeroing a scratch file, benchmarking a disk. It had been in the library unmeasured; the bench put it at **100/100 on clean traffic** the moment a benign swapfile line existed to catch it with. The destructive part is never the *input* — it is the output being a whole device. `dd if=/dev/sda of=backup.img` reads a disk and writes a file, and is now quiet.
+
+### Fixed — six alerts, three of them naming the wrong attack
+
+The multiplicity bench failed twice, and the second failure was not duplication but **mislabelling**.
+
+**Six rules for one LSASS dump.** procdump against `lsass` raised five alerts; a mimikatz dump raised four. All six carried T1003.001, all critical. They collapse to two that mean different things — a **behaviour** (something touched the process) and a **signature** (a tool we know by name). Both firing on one event is legitimate evidence; five copies of one sentence are not.
+
+**One kerberoasting request raised six alerts, three naming a different attack.** `a 4769 with RC4` had been written into the silver-ticket, golden-ticket *and* pass-the-ticket patterns — so an ordinary RC4 service ticket was reported as a forged service ticket, a forged TGT, *and* a stolen ticket, all critical, all at once. An analyst reading six alerts cannot tell which is true; that is worse than one alert with the right name on it. Nine rules across four Kerberos techniques are now four, each owning its own evidence:
+
+| technique | what it now claims |
+|---|---|
+| silver ticket | explicit forgery, `kerberos::golden /service:`, a TGS with no preceding TGT |
+| golden ticket | event 4768, `krbtgt` itself, a ticket lifetime measured in years |
+| kerberoasting | the RC4 service-ticket request — it owns 4769 now |
+| pass-the-ticket | a ticket artefact on disk (`.kirbi`, `.ccache`), a klist export, Rubeus `/ticket:` |
+
+Three more one-event clusters folded: **four** rules on a SharpHound run, **five** on one mailbox forwarding rule (two of them pure analyst vocabulary, one a mislabel — a forwarding rule is not a mailbox export), **three** on one `schtasks` line.
+
+### Fixed — two substring bugs found while merging
+
+- `sc.*create` matched "s-c-htasks.exe /create", so **every** suspicious scheduled task also raised `Service Installed - Suspicious Binary`, with the wrong persistence mechanism named on it. The service verbs are now word-bounded.
+- The email rule carried `@(?!corp\.|company\.)` — a hardcoded guess at the customer's own domain, wrong for every customer not called *corp* or *company*.
+
+### Fixed — one coverage gap in passing
+
+`crontab -e` adding `/tmp/.x.sh` matched **none** of the three scheduled-task rules, because their path lists said "temp" and Linux says "tmp".
+
+### Measured
+
+- efficacy 258 → **281** scenarios, **281/281** detected; floor raised
+- rule ledger PROVEN 314 → **342**, UNTESTED 1453 → **1419**, DEAD **0**, NOISY **0**
+- library 1741 → **1727** shipped rules (fourteen more duplicates folded in)
+- false positives **0.00%** held; benign corpus 180 → **186** templates
+- alert multiplicity **1.78 → 1.68**, worst single event **6 → 4** alerts, while detected coverage rose 227 → **248**
+- security-regression **2769** invariants pass; shipped-rule compile gate 0 failures; tsc clean
+
 ## [2.939.0] - 2026-08-10
 
 The syslog envelope's own time was always discarded.

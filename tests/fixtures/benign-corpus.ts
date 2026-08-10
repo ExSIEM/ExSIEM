@@ -565,4 +565,21 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<86>Aug  3 12:00:00 {host} sshd[912]: Accepted publickey for {user} from 10.0.0.{i} port 51234 ssh2: RSA SHA256:9b74c98` },
   { id: "auditd-known-hosts", bucket: "clean", why: "auditd naming a file in .ssh that is not authorized_keys.",
     line: `<86>Aug  3 12:00:00 {host} audispd: type=PATH msg=audit(1754220000.{i}:991): item=0 name="/home/{user}/.ssh/known_hosts" nametype=NORMAL` },
+
+  // The routine counterparts of the eleventh pass. Snapshot rotation is the one
+  // that matters: it is the benign source of exactly the API call the mass-
+  // deletion rule keys on, which is why that rule excludes the lifecycle
+  // manager by name rather than trying to infer intent from volume.
+  { id: "aws-dlm-snapshot-rotation", bucket: "clean", why: "AWS Data Lifecycle Manager expiring an old snapshot on schedule. Same API call as a destructive wipe, different caller.",
+    line: `{"eventVersion":"1.08","eventSource":"ec2.amazonaws.com","eventName":"DeleteSnapshot","awsRegion":"us-east-1","userIdentity":{"type":"AWSService","invokedBy":"dlm.amazonaws.com","arn":"arn:aws:sts::111122223333:assumed-role/AWSDataLifecycleManagerDefaultRole/DataLifecycleManager"},"requestParameters":{"snapshotId":"snap-0a{i}"}}` },
+  { id: "gcp-log-sink-created", bucket: "clean", why: "A platform engineer wiring up a new log sink — the opposite of deleting one.",
+    line: `{"protoPayload":{"serviceName":"logging.googleapis.com","methodName":"google.logging.v2.ConfigServiceV2.CreateSink","authenticationInfo":{"principalEmail":"platform@corp.com"},"resourceName":"projects/corp-prod/sinks/analytics-{i}"}}` },
+  { id: "aide-library-update", bucket: "clean", why: "An integrity monitor reporting a library changed by a package update. Every patch Tuesday produces hundreds of these.",
+    line: `<86>Aug  3 12:00:00 {host} aide: changed file /usr/lib/x86_64-linux-gnu/libssl.so.3  SHA256 was 3f2c81 now 9b74c9{i}` },
+  { id: "dd-write-to-file", bucket: "clean", why: "dd writing to a FILE, not a raw disk — making a swapfile. The wiper rule keys on the whole-device target.",
+    line: `<86>Aug  3 12:00:00 {host} bash: dd if=/dev/zero of=/var/swapfile bs=1M count=2048` },
+  { id: "smartd-temperature", bucket: "clean", why: "SMART reporting a disk temperature change. Names /dev/sda without touching it.",
+    line: `<86>Aug  3 12:00:00 {host} smartd: Device: /dev/sda [SAT], SMART Usage Attribute: 194 Temperature_Celsius changed from 30 to 3{i}` },
+  { id: "ec2-create-snapshot", bucket: "clean", why: "A snapshot being taken before a maintenance window.",
+    line: `{"eventVersion":"1.08","eventSource":"ec2.amazonaws.com","eventName":"CreateSnapshot","userIdentity":{"userName":"{user}"},"requestParameters":{"volumeId":"vol-0dc{i}"}}` },
 ];
