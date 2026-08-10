@@ -9476,7 +9476,15 @@ function parseConsul(line: string): NormalizedLog | null {
   // hclog is what Consul, Nomad, Vault, and Boundary all ship today.
   const isoM = line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s+\[(ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\]\s+(.*)/i);
   const oldM = line.match(/(\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2})\s+\[(ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\]\s+(.*)/i);
-  const m = isoM || oldM;
+  // Real deployments forward hclog THROUGH syslog, so the hclog stamp sits
+  // mid-line after the BSD header ("Aug 8 .. nomad[1201]: 2026-..Z [WARN]
+  // nomad.heartbeat: ..."). The anchored form missed all of those and the
+  // [WARN] was thrown away by the generic syslog catch. Require the dotted
+  // subsystem tail here so free text mentioning a level can't match.
+  const embM = !isoM && !oldM
+    ? line.match(/\b(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s+\[(ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\]\s+(\w[\w.-]*:\s.*)/i)
+    : null;
+  const m = isoM || oldM || embM;
   if (!m) return null;
   // Bucketed source name. If the line clearly identifies the subsystem
   // (consul, vault, nomad, boundary) use that; otherwise tag as hclog so
@@ -9488,7 +9496,7 @@ function parseConsul(line: string): NormalizedLog | null {
     lower.includes("nomad") ? "nomad" :
     lower.includes("boundary") ? "boundary" :
     "hclog";
-  const ts = isoM ? isoM[1] : oldM![1].replace(/\//g, "-");
+  const ts = isoM ? isoM[1] : embM ? embM[1] : oldM![1].replace(/\//g, "-");
   return {
     timestamp: new Date(ts),
     source,
@@ -9498,6 +9506,36 @@ function parseConsul(line: string): NormalizedLog | null {
     sourceIp: safeIp(extractIPs(m[3])[0]),
     rawLine: line,
     parserUsed: "consul",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// containerd / dockerd daemon logfmt
+//   time="2026-08-08T14:22:31.847Z" level=error msg="Failed to pull image" image=... error=...
+//   Shared logrus shape; gated on container-runtime evidence so it does not
+//   claim every product that logs time=/level=/msg= (traefik et al.).
+// ══════════════════════════════════════════════════════════════════════════════
+function parseContainerRuntimeLogfmt(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const head = line.match(/^time="(\d{4}-\d{2}-\d{2}T[0-9:.]+Z?[^"]*)"\s+level=(\w+)\s+msg="([^"]*)"/);
+  if (!head) return null;
+  if (!/\bcontainer(?:_?id)?=|\bimage=|\bcontainerd\b|\bdockerd\b|\bsnapshotter\b|\bcri\b|\bshim\b|\bmoby\b/i.test(line)) return null;
+  const image = line.match(/\bimage="([^"]+)"/)?.[1];
+  const container = line.match(/\bcontainer(?:_?id)?=([0-9a-f]{12,64})\b/i)?.[1];
+  const errDetail = line.match(/\berror="([^"]+)"/)?.[1];
+  const host = line.match(/\bhost=([^\s"]+)/)?.[1];
+  const lvl = normalizeLevel(head[2]);
+  return {
+    timestamp: new Date(head[1]),
+    source: "container-runtime",
+    level: lvl,
+    category: "container",
+    message: `${head[3]}${image ? ` image=${image}` : ""}${container ? ` container=${container.slice(0, 12)}` : ""}${errDetail ? `: ${errDetail}` : ""}`.substring(0, 400),
+    hostname: host,
+    // A 401/403 pulling from a registry is an auth event worth acting on
+    action: /unauthorized|401|403|forbidden/i.test(errDetail ?? "") ? "fail" : undefined,
+    rawLine: line,
+    parserUsed: "container-runtime",
   };
 }
 
@@ -36079,6 +36117,61 @@ function parseClickHouseJson(obj: any): NormalizedLog | null {
   return { timestamp: ts, source: "clickhouse", level: lvl, category: "analytics-database", message: msg, sourceIp: safeIp(obj.client_address), user: safeUser(obj.user), hostname: obj.host ?? obj.node, rawLine: JSON.stringify(obj), parserUsed: "clickhouse-json" };
 }
 
+// Uber zap JSON logger — etcd, cert-manager, controller-runtime operators
+//   { "level": "warn", "ts": "...", "caller": "etcdserver/util.go:170", "msg": "..." }
+//   { "level": "error", "ts": "...", "logger": "cert-manager.controller", "msg": "...", "error": "..." }
+// The structural signature is the short "ts" key next to level+msg, plus
+// either a Go caller ("pkg/file.go:NN") or a dotted logger name.
+function parseZapJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.level !== "string" || obj?.ts === undefined || typeof obj?.msg !== "string") return null;
+  const goCaller = typeof obj.caller === "string" && /^[\w./-]+\.go:\d+$/.test(obj.caller);
+  if (!goCaller && typeof obj.logger !== "string") return null;
+  // Caddy access logs are zap too ({"logger":"http.log.access","request":{...}})
+  // and carry client IP / status the dedicated parser must read — decline them.
+  if (obj.request && typeof obj.request === "object") return null;
+  if (/^http\.log/.test(obj.logger ?? "")) return null;
+  const source =
+    (goCaller && /^(etcdserver|mvcc|raft|wal|embed|auth\/|lease)/.test(obj.caller)) || /\betcd\b/i.test(String(obj.logger ?? "")) ? "etcd" :
+    /^cert-manager/.test(obj.logger ?? "") ? "cert-manager" :
+    "zap";
+  const ts = typeof obj.ts === "number"
+    ? new Date(obj.ts > 1e12 ? obj.ts : obj.ts * 1000)
+    : new Date(obj.ts);
+  const err = typeof obj.error === "string" ? obj.error : undefined;
+  const key = typeof obj.key === "string" ? obj.key : undefined;
+  return {
+    timestamp: isNaN(ts.getTime()) ? new Date() : ts,
+    source,
+    level: err && !/error|fatal|panic/i.test(obj.level) ? "warn" : normalizeLevel(obj.level),
+    category: "infrastructure",
+    message: `${obj.msg}${key ? ` key=${key}` : ""}${err ? `: ${err}` : ""}`.substring(0, 400),
+    hostname: typeof obj.hostname === "string" ? obj.hostname : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "zap-json",
+  };
+}
+
+// ArgoCD API-server logrus JSON (grpc access records)
+//   { "level": "info", "msg": "received unary call ...", "grpc.service": "...",
+//     "grpc.method": "Sync", "user": "...", "application": "...", "time": "..." }
+function parseArgoCDJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.["grpc.service"] !== "string" || typeof obj?.msg !== "string") return null;
+  if (obj?.application === undefined && obj?.user === undefined) return null;
+  const method = obj["grpc.method"];
+  const isMutation = /^(Sync|Create|Update|Delete|Patch|Rollback|TerminateOperation|RunResourceAction)/i.test(String(method ?? ""));
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "argocd",
+    level: /error|fatal/i.test(String(obj.level ?? "")) ? "error" : isMutation ? "warn" : "info",
+    category: "cicd",
+    message: `ArgoCD ${method ?? "call"}${obj.application ? ` app=${obj.application}` : ""}${obj.user ? ` by ${obj.user}` : ""}`,
+    user: safeUser(typeof obj.user === "string" ? obj.user : undefined),
+    action: isMutation ? "modify" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "argocd-json",
+  };
+}
+
 // Keycloak event-listener JSON (jboss / keycloak-event-listener exports)
 //   { "type": "LOGIN_ERROR", "realmId": "corp", "clientId": "portal",
 //     "ipAddress": "1.2.3.4", "error": "invalid_user_credentials",
@@ -62246,6 +62339,8 @@ function parseJSON(line: string): NormalizedLog | null {
     const milvusJ = parseMilvusJson(obj); if (milvusJ) return milvusJ;
     const meilisearchJ = parseMeilisearchJson(obj); if (meilisearchJ) return meilisearchJ;
     const typesenseJ = parseTypesenseJson(obj); if (typesenseJ) return typesenseJ;
+    const argocdJ = parseArgoCDJson(obj); if (argocdJ) return argocdJ;
+    const zapJ = parseZapJson(obj); if (zapJ) return zapJ;
     const keycloakEvJ = parseKeycloakEventJson(obj); if (keycloakEvJ) return keycloakEvJ;
     const perconaAuditJ = parsePerconaAuditJson(obj); if (perconaAuditJ) return perconaAuditJ;
     const clickhouseJ = parseClickHouseJson(obj); if (clickhouseJ) return clickhouseJ;
@@ -81464,7 +81559,9 @@ function parseSyftB280Json(line: string): NormalizedLog | null {
 
 function parseTernSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/\btern\b|TERN|tern-tools/i.test(line)) return null;
+  // The old /TERN/i alternative had no word boundary, so it matched the
+  // "tern" inside "registry.internal" and stole container-runtime logfmt.
+  if (!/\btern\b|\btern-tools\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
   const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
@@ -107178,6 +107275,13 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
         };
       }
     }
+  }
+
+  // 29b. containerd/dockerd logrus-logfmt — must run before the kv-generic
+  // fallback, which reads the same keys but drops image/container semantics.
+  if (trimmed.startsWith('time="')) {
+    const parsed = parseContainerRuntimeLogfmt(trimmed);
+    if (parsed) return _memoHit(parseContainerRuntimeLogfmt, parsed);
   }
 
   // 30. Generic key=value fallback (extracted to _parseKvGenericFallback so the

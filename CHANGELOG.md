@@ -3,6 +3,28 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.950.0] - 2026-08-10
+
+Twelfth parser sweep: ten container/orchestration/secrets formats — Kubernetes audit, Falco, Vault audit, containerd, etcd, ingress-nginx, ArgoCD, dockerd, cert-manager, Nomad. Four routed cleanly (k8s-audit, Falco, Vault, ingress access). The rest exposed a theft, a thrown-away severity, and three shapes with no parser.
+
+### Fixed — a scanner parser that claimed container-runtime logs on a substring
+
+- **Tern** (container inspection): its gate had a boundary-less `/TERN/i` alternative, so it matched the "tern" inside **`registry.internal`** and stole containerd's image-pull failure — filing a **401 Unauthorized registry pull at level info** under source "Tern". The gate now requires the whole word.
+
+### Fixed — syslog-framed hclog lost its [WARN]
+
+- **Consul/Nomad/Vault hclog through syslog** (`Aug 8 .. nomad[1201]: 2026-..Z [WARN] nomad.heartbeat: ...`): `parseConsul`'s stamp regexes were line-anchored, so the syslog-framed form — which is how these daemons actually reach a SIEM — fell to the generic BSD catch and the `[WARN]` was discarded (filed info). The hclog stamp is now matched mid-line (still requiring the dotted `subsystem:` tail so free text can't false-positive). A side effect surfaced an old misattribution: Consul **agent** lines had been credited to the Consul **Connect** parser; a genuine Connect intention-denial record now covers that parser instead.
+
+### Added — three parsers for shapes that fell to generics
+
+- **containerd / dockerd logrus-logfmt** (`time="..." level=error msg="Failed to pull image" image=...`): new `container-runtime` parser reads level, image, container id, error detail and host; a 401/403 registry pull maps to action `fail`.
+- **Uber zap JSON** (etcd, cert-manager, controller-runtime operators — `{"level","ts","caller":"etcdserver/util.go:170","msg"}`): new `zap-json` parser with source attribution (etcd via Go caller path, cert-manager via logger name); declines Caddy's zap access-log shape, which has its own parser.
+- **ArgoCD API-server gRPC records**: new `argocd-json` parser; mutating verbs (Sync, Delete, Rollback...) file at warn with action `modify`, and the calling user is read.
+
+### Added — 11 realistic container/orchestration records
+
+`coverage_realistic_14.json`: kube-apiserver 403 on a kube-system secret read, Falco /etc/shadow read in a container, Vault prod-secret read, the containerd 401 pull, etcd slow range over /registry/secrets, ingress-nginx 403, ArgoCD Sync, dockerd SIGKILL escalation, cert-manager ACME rate-limit, Nomad node TTL expiry, Consul Connect intention denial. Corpus 3,059 → **3,070**; ratchets **2,559 → 2,562** any / **1,253 → 1,256** realistic (universe 3,834; container-runtime, zap-json, argocd-json are new identities). Universe **312/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
+
 ## [2.949.0] - 2026-08-10
 
 IOC `confidence` (a 0–100 score) had no range validation on either write path — a live probe stored `9999`, `-42`, and PATCH `250`.
