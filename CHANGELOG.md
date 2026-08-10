@@ -3,6 +3,32 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.922.0] - 2026-08-10
+
+### Added — detection scenarios for the AI/agent control-plane rules
+
+The AI-security rule pack (`server/aiSecurityRules.ts`) shipped without a
+single attack line proving any of it fires. Eight real wire-format scenarios
+now exercise it end to end through the same parser+engine path production
+uses — MCP JSON-RPC transport frames and cloud-provider AI audit records,
+each verified to parse to `category=ai-platform` and raise its rule before
+being added:
+
+- **MCP agent read a credential store** — `resources/read file:///etc/shadow`.
+- **MCP agent ran a download-and-execute command** — `tools/call` with
+  `curl … | sh` (also fires the high-authority-tool rule).
+- **MCP server requested inference from the client's model** —
+  `sampling/createMessage`, the indirect-prompt-injection channel built into
+  the protocol.
+- **MCP tool-call failure** — capability probing (also the failure-burst rule).
+- **AI tenant API key created** / **membership changed** — OpenAI org audit.
+- **AI denial-of-wallet** — a 480k-token Bedrock invocation.
+- **AI guardrail intervened** — Bedrock (also the repeated-intervention rule).
+
+Detection efficacy rises to **227/227** (floor 219); every added line is
+confirmed to raise a detection, and each is the attack itself — an MCP frame
+or audit record on the wire — not a summary of one.
+
 ## [2.921.0] - 2026-08-10
 
 One template, 1,125 parsers, one lost verdict.
