@@ -3,6 +3,52 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.910.0] - 2026-08-10
+
+### Fixed — a mandatory Sentinel column treated as a Trend Micro marker
+
+`parseTrendMicro` short-circuited on the bare presence of `ProductName`. That is
+a **mandatory column of the Microsoft Sentinel `SecurityAlert` table**, and
+`parseTrendMicro` is dispatched roughly 2,100 lines ahead of
+`parseMSSentinelJson`.
+
+So every Microsoft Sentinel alert was claimed as a Trend Micro event, and the
+Sentinel parser was unreachable.
+
+`ProductName` now counts only when it actually names Trend — Deep Security,
+Apex One, Vision One, TippingPoint. A genuine Deep Security record was used as a
+control throughout and still routes to `trendmicro`.
+
+Both directions are now in the corpus — a full `SecurityAlert` row and a Deep
+Security `AntiMalwareEvent` — so a regression names the vendor rather than a
+count.
+
+### Two reported claims were deliberately not acted on
+
+**`digitalocean` does not reproduce.** It was reported as falling through to
+`raw` despite the record satisfying every guard. A realistic DigitalOcean action
+record — `actor.name`/`email`, `action.type`/`started_at`/`resource_type` —
+parses correctly to `digitalocean`, with the actor, the action and the resource
+all populated. Without the reporter's exact record there is nothing to fix, and
+changing a parser to chase an unreproducible report is how defects get
+introduced rather than removed.
+
+**`parseMSSentinelJson` was right to decline my first record.** Its gate rejected
+the Sentinel alert I wrote, and the omission was mine: no `Type`, no
+`WorkspaceResourceId`, both of which every Log Analytics export carries. Adding
+them made it parse.
+
+That is the same false positive that has already cleared **Ivanti Neurons**,
+**Sophos Central** and **Trellix ENS** during this audit — the synthetic record
+is incomplete, not the parser wrong. It remains the single most common way a
+parser gets wrongly accused here, which is why every fix in this programme is
+reproduced against a complete vendor record first.
+
+### Coverage
+
+Realistic coverage rises **1,245 → 1,247** of 3,840. Corpus 3,021 lines.
+Invariant 782.
+
 ## [2.909.0] - 2026-08-10
 
 Closes the external open-defects list. The remaining items were checked against source and the running server; two are refuted with evidence and pinned, one is confirmed but deliberately not shipped blind.
