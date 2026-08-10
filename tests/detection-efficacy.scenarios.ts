@@ -292,4 +292,24 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1074.001", desc: "Data staged in a hidden archive before exfil", line: '<13>Aug  3 12:00:00 WIN01 Sysmon: Process Create: Image: C:\\Program Files\\7-Zip\\7z.exe CommandLine: 7z.exe a -p"Pa55w0rd" -mhe=on C:\\Users\\Public\\$RECYCLE.BIN\\d.7z C:\\Finance\\*.xlsx' },
   { technique: "T1114.001", desc: "Mailbox exported to a PST", line: '{"CreationTime":"2026-08-03T12:00:00","Operation":"New-MailboxExportRequest","Workload":"Exchange","UserId":"attacker@corp.com","Parameters":[{"Name":"Mailbox","Value":"ceo@corp.com"},{"Name":"FilePath","Value":"\\\\\\\\10.0.0.9\\\\share\\\\ceo.pst"}]}' },
   { technique: "T1489", desc: "Security service stopped via net stop", line: '<13>Aug  3 12:00:00 WIN01 Sysmon: Process Create: CommandLine: net.exe stop "Sophos Endpoint Defense Service" /y  &  net stop SQLSERVERAGENT /y' },
+
+  // ── Eighth pass: the techniques a small business actually gets hit with ────
+  // Twelve probed, five silent. Four were the same failure the earlier passes
+  // kept finding — a rule waiting for a word ("exfil", "bulk access docs") that
+  // the device never writes — and two techniques (T1018 host sweep, T1499.004
+  // crash loop) had no rule in the library at all. The twelfth, a dormant
+  // account waking up, is NOT here: it needs a last-seen baseline the SIEM
+  // keeps and a regex cannot express, and faking it with the words "account
+  // dormant" would only re-create the defect this pass exists to remove.
+  { technique: "T1550.001", desc: "OAuth refresh token replayed from a new IP", line: '{"time":"2026-08-03T12:00:00Z","category":"SignInLogs","properties":{"userPrincipalName":"cfo@corp.com","ipAddress":"203.0.113.9","authenticationProtocol":"oAuth2","tokenIssuerType":"AzureAD","originalRequestId":"abc-123","riskDetail":"tokenIssuerAnomaly","conditionalAccessStatus":"success","isInteractive":false}}' },
+  { technique: "T1562.004", desc: "Windows firewall profile turned off (no netsh)", line: '<13>Aug  3 12:00:00 WIN01 Microsoft-Windows-Windows Firewall With Advanced Security: EventID=2003 A Windows Defender Firewall setting in the Domain profile has changed. New Setting: EnableFirewall Value: No' },
+  { technique: "T1567.004", desc: "Exfiltration over a Discord webhook", line: '<14>Aug  3 12:00:00 proxy01 squid: 10.0.0.5 TCP_MISS/200 4120000 POST https://discord.com/api/webhooks/1234567890/abcdefg - HIER_DIRECT/162.159.128.233 user-agent="python-requests/2.32.3"' },
+  { technique: "T1213.002", desc: "SharePoint bulk download by a departing user", line: '{"CreationTime":"2026-08-03T12:00:00","Operation":"FileSyncDownloadedFull","Workload":"SharePoint","UserId":"leaver@corp.com","ClientIP":"203.0.113.9","SourceFileName":"Client-List.xlsx","SiteUrl":"https://corp.sharepoint.com/sites/Sales","ItemCount":842}' },
+  { technique: "T1018", desc: "Remote system discovery via a counted ping sweep", line: '<13>Aug  3 12:00:00 WIN01 Sysmon: Process Create: CommandLine: cmd.exe /c for /L %i in (1,1,254) do @ping -n 1 -w 100 10.0.0.%i | find "Reply"' },
+  { technique: "T1499.004", desc: "Application crash loop after an exploit attempt", line: '<14>Aug  3 12:00:00 web01 systemd[1]: nginx.service: Main process exited, code=dumped, signal=SEGV; Scheduled restart job, restart counter is at 14; start-limit-hit' },
+  { technique: "T1136.001", desc: "Local admin account created on a workstation", line: '<13>Aug  3 12:00:00 WKS-42 Microsoft-Windows-Security-Auditing: 4720 A user account was created. New Account Name: helpdesk_svc Subject Account Name: bob  then 4732 A member was added to a security-enabled local group. Group Name: Administrators' },
+  { technique: "T1021.001", desc: "RDP enabled by clearing fDenyTSConnections", line: '<13>Aug  3 12:00:00 WIN01 Sysmon: Registry value set: TargetObject: HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\fDenyTSConnections Details: DWORD (0x00000000)' },
+  { technique: "T1087.002", desc: "Domain admin group enumerated from a beacon", line: '<13>Aug  3 12:00:00 WIN01 Sysmon: Process Create: CommandLine: net.exe group "Domain Admins" /domain  Image: C:\\Windows\\System32\\net.exe ParentImage: C:\\Users\\Public\\beacon.exe' },
+  { technique: "T1482", desc: "Domain trust discovery via nltest", line: '<13>Aug  3 12:00:00 WIN01 Sysmon: Process Create: CommandLine: nltest.exe /domain_trusts /all_trusts Image: C:\\Windows\\System32\\nltest.exe' },
+  { technique: "T1490", desc: "Backup agent service disabled before encryption", line: '<13>Aug  3 12:00:00 FS01 Sysmon: Process Create: CommandLine: sc.exe config VeeamBackupSvc start= disabled  &  sc stop "Acronis Managed Machine Service"' },
 ];
