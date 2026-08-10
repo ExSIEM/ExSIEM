@@ -3,6 +3,48 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.946.0] - 2026-08-10
+
+Twelfth pass over the untested rule library: how an attacker actually gets in. Nobody phishes a company of thirty when the VPN appliance is unpatched, so this pass is the edge-device CVEs and the exposed-management-surface rules.
+
+### Fixed — every CVE rule asked the appliance to name its own CVE
+
+They shared one defect and it made all of them useless: each required the **CVE number** to appear in the log line. A FortiGate writes a `logid` and a `msg`; an Ivanti writes an `op` and an `arg`; sshd writes "Timeout before authentication". None of them has ever written "CVE-2024-…", so these rules could fire on a threat-intel feed quoting itself and never on the box being exploited. What each exploit *does* leave is a request signature:
+
+| CVE | what the appliance actually logs |
+|---|---|
+| CVE-2024-21762 Fortinet SSL VPN | `/remote/hostcheck_validate`, a chunked-encoding overflow, an `sslvpnd` crash |
+| CVE-2024-3400 PAN-OS | the injection rides in the `SESSID` cookie and lands under `/var/appweb/sslvpndocs`, via `/ssl-vpn/hipreport.esp` |
+| CVE-2024-1709 ScreenConnect | a trailing path segment on `SetupWizard.aspx` — the wizard itself on a fresh install has none |
+| CVE-2025-0282 Ivanti | an IF-T/TLS `clientCapabilities` overflow through `/dana-na/auth/url_default/welcome.cgi` |
+| CVE-2024-6387 OpenSSH | hundreds of pre-auth grace-time expiries from one source — **one** is a laptop closing its lid, so the count is part of the match |
+
+Three more that waited for prose no device writes: **`Admin Interface Exposed to Internet`** (a config auditor reports `0.0.0.0/0` against a management port; 443 open to the world is a web server and stays out), **`Elasticsearch Unauthorized Index Access`** (an unauthenticated cluster logs a plain 200 — the evidence is a `_all/_search` with a four-digit size), and **`IPMI / BMC Unauthorized Access`**, where cipher suite 0 is the one that matters because it accepts *any* password, and the BMC logs it as `cipher=0`, never as "unauthorized".
+
+### Fixed — three substring bugs, one of them costly
+
+- `etw.*disable` matched "N-**etw**-ork Address … not disabled". A **terminated employee's logon** was therefore reported as an AMSI bypass: critical severity, entirely the wrong incident, and the real finding — a leaver whose account was never disabled — went to nobody. Both rules are fixed; `etw` is word-bounded, and the terminated-employee rule no longer pins one word order ("terminated" *before* "login"), which is why an HR-enriched 4624 with the status appended at the end matched nothing.
+- Bare `post` matched inside "**post**ex_ssh" (a Cobalt Strike pipe name), `put` inside "com**put**e", `write` inside a raw-disk write — any of those within 80 characters of a ".exe" raised a file-upload alert.
+- Cobalt Strike's own pipe names — which *are* the signature, that being the point of naming them — were only matched when the words "cobalt strike" appeared beside them. Sysmon writes `PipeName: \postex_ssh_a4f2` and nothing else.
+
+**Impacket** had the mirror-image problem: it matched the script names, which only ever appear on the *attacker's* box. On the victim it leaves output redirected to `\\127.0.0.1\ADMIN$` under an epoch-stamped temp name and a randomly named service.
+
+### Fixed — my own fix over-corrected, and the bench caught it
+
+Adding `file created|written` as an upload verb made the rule fire on **every** Sysmon file-creation naming a `.exe`: a user saving an installer to Downloads, Windows Update servicing System32, a printer driver landing under `spool\drivers`. All three at **100/100** on clean traffic. Uploading is a network verb; local file creation belongs to the rules that own it.
+
+### Fixed — LOLBin duplicates
+
+Two rules for `rundll32`, three for `regsvr32`, three for `mshta` — each set carrying the **same** sub-technique at different severities, so one squiblydoo raised three alerts and the analyst had to pick which severity to believe. Folded to one each. Two bugs fell out of the merge: an `.hta` staged under AppData was only matched when the path came *after* the extension (the opposite of how a file-creation event is written), and the rundll32 UNC branch matched `printui.dll,PrintUIEntry /n \\prn01\HP` — a printer being installed. And `eval\s*\(` on its own is a JavaScript idiom that fired **critical** on a rundll32 command line containing one; the PHP callables now need a web context beside them.
+
+### Measured
+
+- efficacy 281 → **305** scenarios, **305/305** detected; floor raised
+- rule ledger PROVEN 342 → **365**, UNTESTED 1419 → **1391**, DEAD **0**, NOISY **0**
+- false positives **0.00%** held; benign corpus 186 → **196** templates
+- alert multiplicity **1.68 → 1.66** while detected coverage rose 248 → **270**
+- security-regression **2778** invariants pass; shipped-rule compile gate 0 failures; tsc clean
+
 ## [2.945.0] - 2026-08-10
 
 The ATT&CK coverage CSV — the artifact that goes into the audit binder — shipped its verdicts stripped of every caveat saying they might be wrong.
