@@ -769,8 +769,15 @@ remove_database() {
             # "database is being accessed by other users". Terminate lingering
             # backends first, then prefer `dropdb --force` (PostgreSQL 13+, which
             # also disconnects any racing session) and fall back to a plain drop.
+            # SQL-escape the DB name for the string literal by doubling any
+            # single quote (standard_conforming_strings is on by default, so no
+            # backslash handling is needed). DB_NAME only reaches here after
+            # matching a real database in `psql -lqt`, but one created as
+            # CREATE DATABASE "od'reilly" would otherwise break — or inject
+            # into — this query. dropdb below is already shell-safe.
+            local _dbname_sql="${DB_NAME//\'/\'\'}"
             sudo -u postgres psql -q -d postgres -c \
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${DB_NAME}' AND pid <> pg_backend_pid();" \
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${_dbname_sql}' AND pid <> pg_backend_pid();" \
                 >/dev/null 2>&1 || true
             if ! sudo -u postgres dropdb --force "$DB_NAME" 2>/dev/null; then
                 sudo -u postgres dropdb "$DB_NAME" 2>/dev/null || print_warning "Failed to drop database"
