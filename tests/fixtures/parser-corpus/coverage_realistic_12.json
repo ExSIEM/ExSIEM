@@ -1,0 +1,116 @@
+[
+  {
+    "label": "squid-access",
+    "line": "1786198951.847    83 10.44.2.117 TCP_DENIED/403 4021 CONNECT invoice-payments-secure.example:443 amcguire HIER_NONE/- text/html",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "squid",
+      "category": "*",
+      "action": "*",
+      "level": "warn"
+    }
+  },
+  {
+    "label": "postfix-smtp",
+    "line": "Aug  8 14:22:31 mail-relay-01 postfix/smtpd[48221]: NOQUEUE: reject: RCPT from unknown[203.0.113.99]: 554 5.7.1 Service unavailable; Client host [203.0.113.99] blocked using zen.spamhaus.org; from=<billing@vendor-invoices.example> to=<ap-clerk@acme.example> proto=ESMTP helo=<mail.vendor-invoices.example>",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "postfix",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "user": "*"
+    }
+  },
+  {
+    "label": "haproxy-http",
+    "line": "Aug  8 14:22:31 lb-edge-01 haproxy[1847]: 203.0.113.72:51844 [08/Aug/2026:14:22:31.762] https-in~ payments-api/pay-worker-14 0/0/2/81/83 502 87 - - ---- 412/398/14/2/0 0/0 \"POST /api/v1/orders HTTP/2.0\"",
+    "wantSourceIp": "203.0.113.72",
+    "wantFields": {
+      "parserUsed": "haproxy",
+      "category": "*",
+      "level": "error"
+    }
+  },
+  {
+    "label": "f5-asm",
+    "line": "ASM:unit_hostname=\"waf-f5-01.corp.example\",management_ip_address=\"10.44.6.5\",http_class_name=\"/Common/payments-api\",web_application_name=\"/Common/payments-api\",policy_name=\"/Common/payments-policy\",policy_apply_date=\"2026-07-30 09:14:02\",violations=\"SQL-Injection detected\",support_id=\"18291447291056382947\",request_status=\"blocked\",response_code=\"0\",ip_client=\"203.0.113.99\",route_domain=\"0\",method=\"POST\",protocol=\"HTTPS\",query_string=\"id=1%27%20OR%201=1--\",x_forwarded_for_header_value=\"N/A\",sig_ids=\"200002147\",sig_names=\"SQL-INJ expressions like OR 1=1\",date_time=\"2026-08-08 14:22:31\",severity=\"Critical\",attack_type=\"SQL-Injection\",geo_location=\"IS\",uri=\"/api/v1/orders\",username=\"N/A\",session_id=\"9f3c1b2d8e7a44c1\"",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "f5",
+      "category": "*",
+      "action": "*",
+      "level": "error",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "imperva-securesphere",
+    "line": "CEF:0|Imperva Inc.|SecureSphere|14.7|Alert|SQL Injection|High|act=alert dst=10.20.8.44 dpt=1521 duser=SVC_REPORTING src=10.44.2.117 spt=51844 proto=TCP rt=Aug 08 2026 14:22:31 cs1=Direct Access to Sensitive Table cs1Label=Policy cs2=PAYMENTS.CARD_NUMBERS cs2Label=ObjectName msg=Suspicious direct query against card-number table",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "cef",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "destinationIp": "*"
+    }
+  },
+  {
+    "label": "watchguard",
+    "line": "Aug  8 14:22:31 fw-branch-04 80BE052F336C1 (2026-08-08T14:22:31) firebox: msg_id=\"3000-0148\" Deny 1-Trusted 0-External tcp 10.44.9.71 203.0.113.45 51844 443 msg=\"ProxyDeny: HTTP Request categories\" proxy_act=\"HTTP-Client.Standard\" cats=\"Malicious Web Sites\" host=\"invoice-payments-secure.example\" path=\"/download/invoice_scan.exe\"",
+    "wantSourceIp": "10.44.9.71",
+    "wantFields": {
+      "parserUsed": "watchguard",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "destinationIp": "*"
+    }
+  },
+  {
+    "label": "sophos-xg",
+    "line": "device=\"SFW\" date=2026-08-08 time=14:22:31 timezone=\"UTC\" device_name=\"XG310\" device_id=X310000000000 log_id=010101600001 log_type=\"Firewall\" log_component=\"Firewall Rule\" log_subtype=\"Denied\" status=\"Deny\" priority=Information duration=0 fw_rule_id=42 policy_type=1 user_name=\"\" user_gp=\"\" iap=13 ips_policy_id=0 appfilter_policy_id=0 application=\"\" application_risk=0 application_technology=\"\" application_category=\"\" in_interface=\"Port1\" out_interface=\"\" src_mac=38:f9:d3:4b:a2:11 src_ip=10.44.9.71 src_country_code=R1 dst_ip=203.0.113.45 dst_country_code=ISL protocol=\"TCP\" src_port=51844 dst_port=443 sent_pkts=0 recv_pkts=0 sent_bytes=0 recv_bytes=0 tran_src_ip=198.51.100.2 tran_src_port=0 tran_dst_ip=\"\" tran_dst_port=0 srczonetype=\"LAN\" srczone=\"LAN\" dstzonetype=\"WAN\" dstzone=\"WAN\" dir_disp=\"\" connevent=\"Start\" connid=\"2238471929\" vconnid=\"\" hb_health=\"No Heartbeat\"",
+    "wantSourceIp": "10.44.9.71",
+    "wantFields": {
+      "parserUsed": "sophos-xg",
+      "category": "*",
+      "action": "*",
+      "level": "warn"
+    }
+  },
+  {
+    "label": "unifi",
+    "line": "Aug  8 14:22:31 USG-Pro-4 kernel: [WAN_LOCAL-D-4001] DESCR=\"Drop invalid state\" IN=eth0 OUT= MAC=38:f9:d3:4b:a2:11:00:1b:21:9f:3c:1b:08:00 SRC=203.0.113.99 DST=198.51.100.2 LEN=60 TOS=0x00 PREC=0x00 TTL=64 ID=18291 DF PROTO=TCP SPT=55123 DPT=22 WINDOW=64240 RES=0x00 SYN URGP=0",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "iptables",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "destinationIp": "*"
+    }
+  },
+  {
+    "label": "mysql-audit",
+    "line": "{\"audit_record\":{\"name\":\"Query\",\"record\":\"88213_2026-08-08T14:22:31\",\"timestamp\":\"2026-08-08T14:22:31 UTC\",\"command_class\":\"select\",\"connection_id\":\"1847\",\"status\":0,\"sqltext\":\"SELECT card_number, cvv FROM payments.cards WHERE 1=1\",\"user\":\"svc_reporting[svc_reporting] @ pay-worker-14 [10.44.2.117]\",\"host\":\"pay-worker-14\",\"os_user\":\"\",\"ip\":\"10.44.2.117\",\"db\":\"payments\"}}",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "mysql-audit-json",
+      "category": "*",
+      "user": "*",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "envoy-access",
+    "line": "[2026-08-08T14:22:31.762Z] \"POST /api/v1/orders HTTP/2\" 502 UF 412 87 83 81 \"203.0.113.72\" \"Mozilla/5.0 (X11; Linux x86_64)\" \"9f3c1b2d-8e7a-44c1-9df2-b2a84d4e2a10\" \"shop.acme.example\" \"10.244.3.17:8080\"",
+    "wantSourceIp": "203.0.113.72",
+    "wantFields": {
+      "parserUsed": "envoy",
+      "category": "*",
+      "level": "error",
+      "destinationIp": "*"
+    }
+  }
+]

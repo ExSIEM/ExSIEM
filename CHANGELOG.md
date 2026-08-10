@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.942.0] - 2026-08-10
+
+Tenth parser sweep: ten common proxy/mail/load-balancer/WAF formats probed as an attacker-relevant slice — Squid, Postfix, HAProxy, F5 ASM, Imperva SecureSphere CEF, WatchGuard, Sophos XG, UniFi/iptables, MySQL audit, Envoy. Eight of ten routed correctly with sound verdicts. Two did not.
+
+### Fixed — MySQL audit records fell to the generic JSON parser
+
+- **Percona audit_log / MySQL old-style audit JSON** (`{"audit_record":{...}}` envelope) had no handler — a query reading `card_number, cvv FROM payments.cards` landed in the catch-all `json` parser with **user, source IP, database and SQL text all unread** (`user=undefined src=undefined`). The existing `mysql-audit-json` parser only understood the new-style `class`/`event` shape. A dedicated `audit_record` parser now extracts the account from the full clause (`svc_reporting[svc_reporting] @ host [ip]`), client IP, host, db, command class and SQL text, parses the `"...T... UTC"` timestamp Percona writes, flags nonzero `status` as warn/fail, and maps `Connect` records to login/fail actions.
+
+### Fixed — F5 ASM events dated by the POLICY, not the attack
+
+- **F5 BIG-IP ASM request logs** took their timestamp from the first date on the line — `policy_apply_date`, which is when the WAF **policy was deployed**, often weeks before the event. A blocked SQL-injection on Aug 8 filed under Jul 30. The parser now reads `date_time=` (the event time), plus three fields it was dropping: `unit_hostname` (which WAF fired), `username` (skipping `N/A`), and `severity` — a `Critical` ASM violation previously capped at warn, now error.
+
+### Added — 10 realistic proxy/mail/LB/WAF records
+
+`coverage_realistic_12.json` pins all ten probes: Squid `TCP_DENIED/403` CONNECT to a phishing domain, Postfix RBL 554 reject with sender identity, HAProxy 502, the F5 ASM SQL-injection block, Imperva SecureSphere CEF, WatchGuard ProxyDeny, Sophos XG device2 Firewall Deny, UniFi USG kernel iptables drop, the Percona audit record, and an Envoy 502. Corpus 3,039 → **3,049** lines; parser-universe **292/0**, corpus **3049/0**, ReDoS gate clean, security gate **2769/0**, smoke **13,532/0**, tsc clean.
+
 ## [2.941.0] - 2026-08-10
 
 Second batch against the verification backlog — cloud, Kubernetes and federation this time.

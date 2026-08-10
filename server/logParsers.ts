@@ -5046,13 +5046,23 @@ function parseF5BigIP(line: string): NormalizedLog | null {
     const destIp = line.match(/\bdest_ip="?([0-9a-fA-F.:]+)/i)?.[1];
     const destPort = line.match(/\bdest_port="?(\d+)/i)?.[1];
     const requestStatus = line.match(/\brequest_status="?(\w+)/i)?.[1];
+    // ASM request logs carry the event time in date_time= — policy_apply_date=
+    // is when the POLICY was deployed (often weeks earlier) and must not win.
+    const eventTime = line.match(/\bdate_time="(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})"/)?.[1];
+    const unitHost = line.match(/\bunit_hostname="?([^",\s]+)"?/)?.[1];
+    const asmUser = line.match(/\busername="([^"]+)"/)?.[1];
+    const asmSev = line.match(/\bseverity="(\w+)"/i)?.[1];
     return {
-      timestamp: new Date(), source: "f5-bigip",
-      level: /attack|violation|reject|error/i.test(line) ? "warn" : "info",
+      timestamp: eventTime ? new Date(eventTime.replace(" ", "T") + "Z") : new Date(),
+      source: "f5-bigip",
+      level: /^(critical|emergency|alert|error)$/i.test(asmSev || "") ? "error"
+        : /attack|violation|reject|error/i.test(line) ? "warn" : "info",
       category: /ASM|violation|attack/i.test(line) ? "waf" : "loadbalancer",
       message: line, sourceIp: safeIp(clientIp ?? extractIPs(line)[0]),
       destinationIp: safeIp(destIp ?? (clientIp ? undefined : extractIPs(line)[1])),
       port: safePort(destPort),
+      user: asmUser && asmUser !== "N/A" ? safeUser(asmUser) : undefined,
+      hostname: unitHost,
       action: requestStatus?.toLowerCase(),
       rawLine: line, parserUsed: "f5",
     };
@@ -35986,6 +35996,36 @@ function parseClickHouseJson(obj: any): NormalizedLog | null {
   return { timestamp: ts, source: "clickhouse", level: lvl, category: "analytics-database", message: msg, sourceIp: safeIp(obj.client_address), user: safeUser(obj.user), hostname: obj.host ?? obj.node, rawLine: JSON.stringify(obj), parserUsed: "clickhouse-json" };
 }
 
+// Percona audit_log / MySQL old-style audit JSON record (audit_record envelope)
+//   { "audit_record": { "name": "Query", "timestamp": "2026-08-08T14:22:31 UTC",
+//     "command_class": "select", "status": 0, "sqltext": "SELECT ...",
+//     "user": "app[app] @ host [10.0.0.1]", "ip": "10.0.0.1", "db": "appdb" } }
+function parsePerconaAuditJson(obj: any): NormalizedLog | null {
+  const rec = obj?.audit_record;
+  if (!rec || typeof rec !== "object" || typeof rec.name !== "string") return null;
+  // Percona writes the ts as "YYYY-MM-DDTHH:MM:SS UTC" — not Date-parseable as-is.
+  const tsRaw = typeof rec.timestamp === "string" ? rec.timestamp.replace(/ UTC$/, "Z") : undefined;
+  const ts = tsRaw ? new Date(tsRaw) : new Date();
+  // "user" is the full account clause: 'svc_reporting[svc_reporting] @ host [ip]'
+  const acct = typeof rec.user === "string" ? rec.user.match(/^([^[\s@]+)/)?.[1] : undefined;
+  const failed = rec.status !== undefined && rec.status !== 0;
+  const evt = rec.name.toLowerCase();
+  const detail = rec.sqltext ?? rec.db ?? "";
+  return {
+    timestamp: isNaN(ts.getTime()) ? new Date() : ts,
+    source: "mysql-audit",
+    level: failed ? "warn" : "info",
+    category: "database",
+    message: `MySQL audit ${rec.name}${rec.command_class ? ` (${rec.command_class})` : ""}${rec.db ? ` db=${rec.db}` : ""}${failed ? ` status=${rec.status}` : ""}${detail ? `: ${detail}` : ""}`,
+    sourceIp: safeIp(rec.ip),
+    user: safeUser(acct ?? (rec.os_user || undefined)),
+    hostname: typeof rec.host === "string" && rec.host ? rec.host : undefined,
+    action: evt === "connect" ? (failed ? "fail" : "login") : failed ? "fail" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "mysql-audit-json",
+  };
+}
+
 // Apache Druid JSON event
 //   { "datasource": "DRD-events", "query_type": "groupBy", "rows": 2000, "query_time_ms": 300, "druid_version": "28.0.0" }
 function parseApacheDruidJson(obj: any): NormalizedLog | null {
@@ -62030,6 +62070,7 @@ function parseJSON(line: string): NormalizedLog | null {
     const milvusJ = parseMilvusJson(obj); if (milvusJ) return milvusJ;
     const meilisearchJ = parseMeilisearchJson(obj); if (meilisearchJ) return meilisearchJ;
     const typesenseJ = parseTypesenseJson(obj); if (typesenseJ) return typesenseJ;
+    const perconaAuditJ = parsePerconaAuditJson(obj); if (perconaAuditJ) return perconaAuditJ;
     const clickhouseJ = parseClickHouseJson(obj); if (clickhouseJ) return clickhouseJ;
     const druidJ = parseApacheDruidJson(obj); if (druidJ) return druidJ;
 
