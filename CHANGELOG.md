@@ -3,6 +3,24 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.935.0] - 2026-08-10
+
+### Fixed — a hot-path test produced 4 false failures when a ClickHouse tier was attached
+
+`tests/batch-writer-nested-nul-and-requeue-depth.test.ts` reads `raw_payload`
+back from PostgreSQL to prove nested-NUL stripping reached the jsonb column.
+It already unsets `INGEST_SPOOL_ENABLED` and `SYSLOG_FAST_LANE` to pin the
+writer to its plain path, but not `CLICKHOUSE_URL` — and with a ClickHouse
+tier attached the dual-write path deliberately nulls `raw_payload` in PG once
+the raw line is safely in ClickHouse (CH becomes the store of record). So the
+four `raw_payload` assertions read null and failed, for a reason that is
+correct behaviour rather than a regression. Surfaced by running the full
+standalone suite against a live PG + ClickHouse stack, where this was one of
+the apparent failures — all of which proved to be environment artifacts, not
+product defects. The test now unsets `CLICKHOUSE_URL` alongside the others so
+it proves what it claims regardless of an ambient tier. Verified: 23/0 both
+with and without `CLICKHOUSE_URL` set.
+
 ## [2.934.0] - 2026-08-10
 
 An event stamped with **ingest time** is not merely imprecise, it is unusable. Every time-windowed rule ("5 failures in 60 seconds"), every ordering in the investigation timeline and every retro-hunt over a date range reads `NormalizedLog.timestamp`. When a parser silently falls back to `new Date()` the record still looks perfect — plausible, recent, well-formed. It is simply the wrong time, and nothing downstream can tell.
