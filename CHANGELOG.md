@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.912.0] - 2026-08-10
+## [2.914.0] - 2026-08-10
 
 Parser sweep round six: six more zero-coverage identities, and two fixes — a bug-bounty report was rendering as a Wiz issue, and Google Chronicle's documented-but-unfixed repeated-field trap is now pinned by a real-shape record.
 
@@ -22,6 +22,73 @@ Parser sweep round six: six more zero-coverage identities, and two fixes — a b
 
 - parser-universe 214/0; parser-corpus routing green; security gate green; `tsc` clean.
 
+
+## [2.913.0] - 2026-08-09
+
+The ClickHouse gate proved the rollup tables exist. A materialized view that never fired would have passed all 21 checks.
+
+### Context: no defect found in ClickHouse
+
+A live chdb engine was brought up and `verify:clickhouse` run against it: **21/21 green**. Schema, idempotent `initSchema`, TTLs tracking `CH_RAW_TTL_DAYS`, round-trip, case-insensitive search, `withTotal` semantics, count helpers — all sound. The subsystem is healthy; this entry is about what the suite could not see.
+
+### Added
+
+- **Four checks that the rollups actually POPULATE** (`tools/verify-clickhouse.ts`).
+  The existing checks assert the rollup tables exist and carry a TTL that tracks the raw horizon. An **empty** rollup satisfies both perfectly: the table is there, the TTL is right, and it stays empty forever. That is the failure worth catching — the per-insert cost of the materialized views is paid either way, and a dashboard served from an empty rollup reports zero rather than erroring, so nothing anywhere raises a hand.
+
+  A burst of rows is inserted and the rollups read back. `eps_counters` and `source_hourly` must contain buckets, and the assertion is anchored on the raw insert landing first, so an empty rollup can never be silently blamed on a failed insert. Bucket counts are asserted by **shape** — at least one, never more than the raw row count — because the exact number depends on where the run lands relative to a minute or hour boundary, and an exact figure would be flaky by construction.
+
+  **Proven to fail**: run with the views dropped, both checks report `0 bucket(s)` and the suite exits non-zero.
+
+- **Mode-aware assertions.** `CH_ROLLUP_MVS=off` is a *supported* configuration — it sheds the per-insert cost and drops the views. Asserting "populated" unconditionally would fail a valid deployment, which is a false positive, so each mode asserts what it actually promises: populated rollups and present views when on, empty rollups and dropped views when off. Both configurations now pass **27/27**.
+
+- **`threat_hourly_mv`'s deliberate absence is pinned.** It is intentionally never created — reparse `ALTER … UPDATE` mutations do not fire materialized views, so every row would enter that rollup unenriched. Asserting the absence keeps it a recorded decision rather than something that drifts back in by accident.
+
+- Invariant **783** pins all of the above, including the shape-based bucket assertion and the raw-insert anchor.
+
+### Verified
+
+- `verify:clickhouse` **27/27** with `CH_ROLLUP_MVS` on (default) and **27/27** with it off, against a live chdb engine.
+- Rollup behaviour observed directly: 12 raw rows produced buckets in `eps_counters` and `source_hourly`, and zero in `threat_hourly` — exactly as designed.
+- `tsc` clean.
+
+## [2.912.0] - 2026-08-10
+
+Round three of the list surfaced in 2.906.0: parsers graded RICH that still drop a field the raw line carries. **67 → 59.**
+
+### Fixed
+
+- **Loki produced records with no client and no upstream.** Loki stream labels describe the *shipper* (`job`, `instance`, `filename`); the request being logged lives inside the entry text, and that is where an nginx error line names the actual client (`client=203.0.113.77`) and the upstream it failed to reach. Only the labels were read — so the single most common real use of Loki, shipping web server logs, yielded records a network rule could not touch. Both the push-API form and the stream form now read the embedded peers, and both the `upstream=10.4.2.19:8080` and `upstream="http://10.4.2.19:8080/path"` spellings are handled.
+
+- **ManageEngine ADAudit Plus lockouts named nothing.** ADAudit Plus — the ManageEngine product that actually emits the security events this parser exists for — writes `Status=`, `From=` and `On=`. Only `action=`, `src_ip=` and `computer=` were matched, so an **account lockout** arrived with no outcome, no origin address and no domain controller. An account-lockout feed that cannot say where the lockout came from is the one thing it must not be. The original patterns are kept, so PAM360 and EventLog Analyzer lines in the older shape still parse.
+
+- **Google Cloud IDS dropped the port and the transport.** `protocol` was read into a local for the message and set as no field; `destinationPort` was not read at all. A CRITICAL command-and-control finding named both endpoints and neither of the two things needed to pivot to the firewall record for the same flow.
+
+- **Nessus findings named no port.** The affected service was in the line and dropped — the same gap already fixed in `parseTenableCloud`, here in the other Nessus shape. `state` (ACTIVE / FIXED / REOPENED), which separates a live finding from a closed one, is now surfaced too.
+
+- **AWS KMS audit records identified nobody.** KMS names the caller in `principal` (an IAM ARN); none of `user` / `username` / `userIdentity.userName` appears in that shape, so a `Decrypt` against a restricted CMK — the event this parser exists for — had no principal.
+
+- **AWS Security Lake could not answer "who did this".** OCSF names the principal `actor.user.name`; only `actor.user.uid` was consulted, and only as an *IP* fallback.
+
+- **Cisco SecureX dropped the disposition.** "Malicious" vs "clean" is the entire content of a SecureX verdict, and an intel feed could not be filtered to the malicious half.
+
+- **Censys host records made the exposed surface unqueryable.** `ports` and `services` are computed for the message and were then set as no field — on a record whose whole purpose is the exposed surface.
+
+- **Carbon Black watchlist hits hid the command line.** `NormalizedLog` has no `process` column, so the binary and its arguments have to reach the queryable `fields` bag or a hunt is left substring-matching the message.
+
+- **Nessus scan summaries could not be trended.** `scan_id` changes every run, so keying on it makes every weekly scan look like a new thing; the scan *name* is what a trend groups by.
+
+### Deliberately left unset
+
+- **Censys and nmap both leave `NormalizedLog.port` empty.** The Censys corpus host exposes 22, 443 and 3306; electing one to occupy the single port column would assert something untrue about the other two. The full set is queryable as `fields.openPorts`. Pinned as a negative control — a mutation that elects `ports[0]` fails the suite.
+- **A Nessus scan summary sets no `hostname`.** It summarises 24 hosts; naming one would misrepresent the other 23.
+- Several remaining ledger reports are heuristic false positives and are left standing rather than papered over: the IPv4 inside an MCP tool argument, the `Actor` envelope key in a Docker event, `user="unknown"` on a Hillstone session, and a Chronicle principal that genuinely carries no user.
+
+### Hardened
+
+- **`tools/release-notes.mjs` now refreshes the remote ref before checking it.** Its version-collision guard was only ever as good as the caller's last fetch, and the gap that matters is exactly the one the tool sits in: you fetch, you run the suites for several minutes, you cut — and main moved during the suites. Three releases in a row were renumbered for that, each with a fetch that had been current when it ran. The fetch is bounded, quiet and non-fatal — an offline or slow remote falls through to the cached ref, which still beats no check — and is skipped under `--force`, where the answer would be ignored anyway.
+
+Verified: gate 2715/0, smoke 13637/0, parser-universe 214/0, parser-field-keying 69/0 (was 60), `test:health` 7/7 suites, `tsc` clean. Four mutations attempted against the new assertions, four caught.
 
 ## [2.911.0] - 2026-08-10
 
