@@ -3,6 +3,59 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.898.0] - 2026-08-10
+
+### Fixed — Tines was unreachable for the only feed a SIEM receives
+
+`parseTines` required `type` + `status` plus a story/agent/team name.
+
+Tines' **audit log** — `GET /api/v1/audit_logs`, which is the feed Panther,
+Google SecOps and Hunters actually ingest — carries none of those. Its entries
+are `{created_at, operation_name, id, inputs, outputs, request_ip,
+request_user_agent, user_id, user_email, tenant_id}`.
+
+Accepting that shape immediately exposed that the **body** assumed the story-run
+shape too. The record routed and rendered as:
+
+```
+undefined story= status=undefined
+```
+
+Claimed, and then emptied. An audit entry's content is the operation, who
+performed it and from where — it now reports those, and populates `user` and
+`sourceIp`, which it never did.
+
+### Fixed — a zero-trust network event reported as a USB insertion
+
+`parseCrowdStrikeDeviceControlJson` gated on a bare `device_id`, which is what
+every product that knows about a device emits. A **Twingate** resource-access
+record carrying `device_id`/`device_name` was claimed and rendered as:
+
+```
+CrowdStrike Device Control: resource_access USB vendor=?
+```
+
+— with the resource, the verdict and the client IP all dropped. Device Control
+is about **removable media**, so it now requires the USB identity, or the device
+id alongside a Falcon signal.
+
+### Two process notes, both caught before shipping
+
+**A first-match replace hit the wrong sibling parser.** The Device Control edit
+landed on the *syslog* parser of the same name rather than the JSON one. That
+parser has no `obj` in scope, so `tsc` caught it at once, and the fix is now
+applied by function scope rather than by first textual match. This is the second
+occurrence — the earlier one was a ServiceNow severity map, where the edit landed
+on the syslog sibling and the JSON bug survived a round.
+
+**Widening a gate exposed a body that could not handle the new shape** — for the
+third batch running, after Meraki and Azure. Stated once more because it keeps
+recurring: a gate widened without reading the body it unlocks is not a fix.
+
+### Coverage
+
+Realistic coverage **1,238** of 3,840. Corpus 3,011 lines. Invariant 777.
+
 ## [2.897.0] - 2026-08-10
 
 Parser sweep round four: eight more zero-coverage identities got realistic vendor records, and the round's defect was a dead gate — killed by operator precedence.
