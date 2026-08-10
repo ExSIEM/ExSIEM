@@ -750,7 +750,18 @@ remove_database() {
             print_warning "Refusing to drop protected/empty database name: '${DB_NAME}' — skipping"
         elif sudo -u postgres psql -lqt | cut -d \| -f 1 | grep -Fqw "$DB_NAME"; then
             print_info "Dropping database: $DB_NAME"
-            sudo -u postgres dropdb "$DB_NAME" 2>/dev/null || print_warning "Failed to drop database"
+            # stop_services stops the ExSIEM service, but a stray psql, a
+            # monitoring tool, a connection pooler, or a peer cluster node can
+            # still hold a session — which makes a plain dropdb fail with
+            # "database is being accessed by other users". Terminate lingering
+            # backends first, then prefer `dropdb --force` (PostgreSQL 13+, which
+            # also disconnects any racing session) and fall back to a plain drop.
+            sudo -u postgres psql -q -d postgres -c \
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${DB_NAME}' AND pid <> pg_backend_pid();" \
+                >/dev/null 2>&1 || true
+            if ! sudo -u postgres dropdb --force "$DB_NAME" 2>/dev/null; then
+                sudo -u postgres dropdb "$DB_NAME" 2>/dev/null || print_warning "Failed to drop database"
+            fi
         fi
 
         # Drop user (fixed-string match; never a protected/empty role)
