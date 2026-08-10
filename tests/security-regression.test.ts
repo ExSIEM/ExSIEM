@@ -14708,6 +14708,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "mispService.ts: the fetch-time isPublicFetchUrlSafe guard must remain as the authoritative SSRF check");
 }
 
+
+// ── 776. Five parsers unreachable for their vendor's real shape ────────────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  ok(/`detection` is a\s*\n?\s*\/\/ REPEATED field — a JSON ARRAY/.test(raw)
+     && /const det = Array\.isArray\(obj\?\.detection\) \? obj\.detection\[0\]/.test(lp),
+    "chronicle: `detection` is read as the repeated field Google actually returns");
+  ok(/nests the sections under `Controls\[\]`/.test(raw)
+     && /obj\.Controls\.flatMap/.test(lp),
+    "kube-bench: the tool's actual --json shape reaches the parser");
+  ok(/the junction\s*\n?\s*\/\/ destroyed the word boundaries/.test(raw)
+     && /\.join\(" "\)\)\) return null;/.test(lp),
+    "servicenow: the discriminator is joined on a delimiter, so \\b can still match");
+  ok(/sends `host` and `service` as PLAIN STRINGS/.test(raw)
+     && /typeof obj\?\.host === "string" \? obj\.host : obj\?\.host\?\.name/.test(lp),
+    "icinga: the event-stream shape (plain strings) reaches the parser");
+
+  // Illegal levels — found while fixing the above, then swept for.
+  ok(/`critical` is NOT a legal level/.test(raw),
+    "levels: the schema violation is documented where it occurred");
+  ok(!/const (?:sevMap|numMap): Record<(?:string|number), string> = \{ ?(?:"1"|0): "critical"/.test(lp),
+    "levels: no level map still emits `critical`");
+  const pu = read("tests/parser-universe.test.ts");
+  ok(/every level map emits only error\|warn\|info\|debug/.test(pu),
+    "…and a ratchet keeps it that way — it found a third offender the manual sweep missed");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

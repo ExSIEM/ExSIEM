@@ -1,5 +1,5 @@
 # Parser identities with NO corpus line exercising them.
-# 1316 of 3840 as of the last run of tests/parser-universe.test.ts.
+# 1313 of 3840 as of the last run of tests/parser-universe.test.ts.
 # Each entry is a parserUsed value from server/logParsers.ts. Adding a
 # realistic line to tests/fixtures/parser-corpus/ that the parser claims
 # removes it from this list and raises the ratchet.
@@ -34,7 +34,6 @@ fastly-ngwaf-syslog
 freshservice-json
 gcp-audit
 gcp-scc-finding
-google-chronicle
 google-drive
 gosec-json
 harfanglab-json
@@ -617,7 +616,6 @@ parseIbmGuardiumExtJson
 parseIbmSoarCloudJson
 parseIbmSoarExtJson
 parseIbmWatsonIotJson
-parseIcingaJson
 parseIllumioB232Json
 parseIllumioCoreJson
 parseImpervaDDoSJson
@@ -991,7 +989,6 @@ parseServiceNowCMDBJson
 parseServiceNowGRCB204Json
 parseServiceNowItsmSecurityJson
 parseServiceNowItsmSecuritySyslog
-parseServiceNowJson
 parseServiceNowSecOpsJson
 parseServiceNowSecOpsSoarCloudJson
 parseServiceNowSecOpsSyslog

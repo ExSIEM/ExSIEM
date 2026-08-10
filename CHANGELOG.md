@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.894.0] - 2026-08-10
+## [2.896.0] - 2026-08-10
 
 Parser sweep round three: ten more zero-coverage identities got realistic vendor records, and one of the bugs it surfaced was not a parser bug at all — it was a lane-killer.
 
@@ -30,6 +30,87 @@ Parser sweep round three: ten more zero-coverage identities got realistic vendor
 
 - parser-universe 212/0; parser-corpus routing/fields green; ReDoS gate green; completeness/affinity/count-consistency/microsoft/hash-IOC-reachability/detection-subject all green; security gate green; `tsc` clean.
 
+
+## [2.895.0] - 2026-08-09
+
+Seven parsers dropped the field that decides the event. Each was a different failure.
+
+### Fixed
+
+A correlation rule matches on `message` and the typed columns. A parser that claims a record and drops its **deciding** field produces a log that looks fine, reads fine, and cannot be detected on. The fidelity audit's dropped-discriminator count went **9 → 1**, and the one remaining is a confirmed false positive (below).
+
+- **cortex-xdr marked a BLOCKED attack as not blocked — a logic bug** (`server/logParsers.ts`). The verdict test was `/alert|block|prevent/i.test(obj.alert_category || obj.action || "")`. On a blocked malware alert `alert_category` is `"Malware"` — truthy — so the `||` short-circuited and `obj.action` (`"BLOCKED"`) was **never read**. The `action` column came back `undefined`, and a prevented attack was indistinguishable from one that succeeded. Both fields are now tested.
+
+- **Trellix ePO truncated every threat name containing a space — a regex bug.** The capture was `["']?([^"'<\s;]+)`, which stops at the first whitespace, so `ThreatName="EICAR test file"` yielded **`EICAR`**. Malware names routinely contain spaces ("Generic Trojan", "Exploit CVE-2021-44228"), and a truncated name matches no rule while reading as a *different* threat. Quoted values are now taken whole; unquoted KV behaviour is unchanged.
+
+- **Windows 4625 never emitted Status or SubStatus.** `failureReason` prefers the human string and falls back to `SubStatus`, so on a record carrying both, the codes appeared nowhere. Those codes are the difference between three separate investigations: `0xC000006A` bad password (spray), `0xC0000064` no such user (enumeration), `0xC0000072` disabled, `0xC0000234` locked out. Password-spray detection is normally written against the sub-status, and it had nothing to read.
+
+- **Cisco IDS dropped `inline_result`** — the IPS verdict. A *prevented* intrusion was indistinguishable from one that got through. Now in the message and the `action` column.
+
+- **Trellix DLP dropped `ActionTaken`.** Blocked-vs-allowed is the whole point of a DLP event; a rule asking whether the exfiltration was actually stopped had nothing to read.
+
+- **Twistlock dropped the command line.** `obj.msg` is *prose* ("nc spawned a shell with a socket attached to…"); the literal command sits in `audits[].command`. For a `reverseShell` incident that command is the most actionable field in the record.
+
+- **Trellix ATD dropped `MalwareName`** — the sandbox's family attribution, i.e. what the verdict actually identified.
+
+- **`VERSION` and `package.json` disagreed on main** (2.893.0 vs 2.892.0), so the security gate was failing on a pristine checkout — verified by running it on main alone. `updateService` reports `currentVersion` from `VERSION`, so a deployment announced a version it was not. Another session repaired this independently before this branch merged; both files are consistent at 2.895.0 here.
+
+### Not fixed, deliberately
+
+The one remaining audit finding — `parseMSDefenderXDRJson` "dropping" the value `null` — is a **false positive**. The source record carries `"threatName":null`; there is no name to preserve, and the audit's regex captured the literal JSON token. Writing the word "null" into the message to clear the finding would be strictly worse than the finding. It is left standing, and a test asserts the message does **not** contain it.
+
+### Added
+
+- `tests/parser-discriminator-fidelity.test.ts` (9) — drives the **real corpus lines** through the real parser and checks the deciding field reaches something a rule can match. **7 fail on revert.**
+## [2.894.0] - 2026-08-10
+
+### Fixed — five parsers unreachable for the shape their vendor actually emits
+
+All confirmed by the coverage fan-out against vendor documentation, each
+reproduced before any change.
+
+| Parser | Required | The vendor emits |
+| --- | --- | --- |
+| `parseChronicle` | `obj.detection.ruleName` | `detection` is a **repeated field** — a JSON array |
+| `parseKubeBench` | top-level `Tests[]` | sections nested under `Controls[]`, each with its own `tests[]` |
+| `parseServiceNowJson` | `\bINC\b` etc. against a **concatenation** | the junction destroys the word boundaries |
+| `parseIcingaJson` | `host.name` | `host` and `service` as **plain strings** |
+
+The ServiceNow case is the subtlest. The discriminator was tested against
+`String(event) + String(incidentId) + String(source)` with no separator, so
+event `IncidentCreated` plus id `INC0012345` becomes
+`IncidentCreatedINC0012345` — a string in which neither `\bINC\b` nor
+`\bIncidentCreated\b` can match. The values are now joined on a delimiter.
+
+### Fixed — three level maps emitted `critical`, which is not a legal level
+
+`level` is `error|warn|info|debug`. Anything else sails through to storage, where
+every severity filter and threshold comparison silently fails to match it: the
+record is stored, but invisible to the alerting that should have seen it first.
+
+| Parser | Emitted `critical` for |
+| --- | --- |
+| `parseServiceNowJson` | priority 1 |
+| `parseCiscoIOSSyslog` | severities 0–2 (emergency, alert, critical) |
+| `parseCiscoIOSJson` | severities 0–2 |
+
+In every case that is **exactly the most severe record the parser can produce** —
+the one guaranteed to be missed.
+
+### Added — block 3s, a ratchet on the level schema
+
+Asserts that no map feeding a `level:` field emits a value outside
+`error|warn|info|debug`.
+
+It earned its place immediately: after a manual sweep had already found and fixed
+two offenders and declared the class clean, the ratchet caught a third —
+`parseCiscoIOSJson`, the JSON sibling of one already fixed. A hand sweep finds
+the instances it thought to look for; a ratchet finds the ones it did not.
+
+### Coverage
+
+Realistic coverage rises **1,207 → 1,216** of 3,840. Corpus 2,980 lines.
+Invariant 776.
 
 ## [2.893.0] - 2026-08-10
 
