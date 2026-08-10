@@ -287,7 +287,11 @@ function createRootcheck(options = {}) {
         check: "hidden-process",
         level: "error",
         message: `Rootcheck: process PID ${s.pid} visible in /proc but hidden from ps — possible rootkit`,
-        metadata: { pid: s.pid, cmdline: s.cmdline.slice(0, 500), exe },
+        // T1014 so the server escalates this to CRITICAL. Without a technique id
+        // the promotion path derives severity from level alone and a confirmed
+        // rootkit arrives as "high" — the escalation list names T1014 "Rootkit"
+        // and never got to fire, because nothing here ever set it.
+        metadata: { pid: s.pid, cmdline: s.cmdline.slice(0, 500), exe, mitre: "T1014", mitreName: "Rootkit" },
       });
     }
     return findings;
@@ -332,7 +336,7 @@ function createRootcheck(options = {}) {
         check: "hidden-process",
         level: "error",
         message: `Rootcheck: process PID ${pid} visible to the process API but hidden from tasklist — possible rootkit`,
-        metadata: { pid },
+        metadata: { pid, mitre: "T1014", mitreName: "Rootkit" },
       });
     }
     return findings;
@@ -408,7 +412,7 @@ function createRootcheck(options = {}) {
         check: "hidden-port",
         level: "error",
         message: `Rootcheck: listening socket ${s.proto}/${s.port} (${s.address}) present in /proc/net but hidden from ${first.tool} — possible kernel-level hiding`,
-        metadata: { proto: s.proto, port: s.port, address: s.address, inode: s.inode, pid, tool: first.tool },
+        metadata: { proto: s.proto, port: s.port, address: s.address, inode: s.inode, pid, tool: first.tool, mitre: "T1014", mitreName: "Rootkit" },
       });
     }
     return findings;
