@@ -3027,6 +3027,142 @@ const covered = new Set<string>();
 }
 
 
+// ── 3u. A QRadar offence carries a verdict and a disposition ───────────────
+// Two QRadar parsers exist and the first one in the chain wins every record
+// that has an `id` and a magnitude, which is every record the /siem/offenses
+// API actually returns. That winner emitted no `action` at all — the field 225
+// shipped rule predicates key on — and dropped `status`, so an offence a human
+// had already investigated and CLOSED in QRadar arrived byte-identical to a
+// live one. The analyst re-works a case that was already settled.
+{
+  const offense = (over: any) => JSON.stringify({
+    id: 8801, description: "Excessive Firewall Denies\n", offense_type: 7,
+    offense_source: "10.14.2.55", magnitude: 7, severity: 8, credibility: 6,
+    relevance: 5, status: "OPEN", start_time: 1754640842000, categories: ["Firewall Deny"],
+    event_count: 1842, flow_count: 0, source_network: "Net-10-14-2",
+    assigned_to: "jrivera", inactive: false, ...over,
+  });
+
+  const live: any = parseLogLine(offense({}));
+  ok(live?.source === "qradar", `3u: a QRadar offence routes to qradar (got ${live?.source})`);
+  ok(live?.action != null && String(live.action).length > 0,
+    `3u: an open magnitude-7 offence carries a verdict (action=${live?.action})`);
+  ok(/deny|block/i.test(String(live?.action)),
+    `3u: that verdict reads as a denial, not an allow (got ${live?.action})`);
+  ok(live?.fields?.offenseStatus === "OPEN",
+    `3u: the offence disposition survives (got ${JSON.stringify(live?.fields?.offenseStatus)})`);
+  ok(live?.fields?.eventCount === "1842",
+    `3u: the offence's event count survives (got ${live?.fields?.eventCount})`);
+  ok(live?.fields?.assignedTo === "jrivera",
+    `3u: the assignee survives so the case can be routed (got ${live?.fields?.assignedTo})`);
+  ok(!/\n/.test(String(live?.message ?? "")),
+    "3u: QRadar's trailing newline in `description` does not land mid-message");
+
+  // The one that matters: closed is not live.
+  const settled: any = parseLogLine(offense({
+    status: "CLOSED", close_time: 1754650000000, closing_reason_id: 2, closing_user: "mchen",
+  }));
+  ok(settled?.fields?.offenseStatus === "CLOSED",
+    `3u: a closed offence says so (got ${JSON.stringify(settled?.fields?.offenseStatus)})`);
+  ok(String(settled?.action) !== String(live?.action),
+    `3u: a CLOSED offence does not present the same verdict as a live one ` +
+    `(closed=${settled?.action}, open=${live?.action})`);
+}
+
+
+// ── 3v. GCP service parsers are not eaten by the generic audit reader ──────
+// Every GCP service ships through one Cloud Logging envelope, and the generic
+// audit-log reader sits ~44k lines ahead of the parsers written for individual
+// services — so each of those parsers was dead for its own vendor's traffic,
+// the same structural shadowing already found in the Azure family.
+// The Cloud IDS case is the one that hurts: a CRITICAL Cobalt Strike C2
+// detection, carrying both endpoints, the port and the protocol, arrived with
+// message = the URL-encoded log name and NO addresses at all. Nothing a network
+// rule keys on survived. It also only ever read a bare `finding`, never the
+// jsonPayload envelope GCP actually delivers.
+{
+  const idsThreat = JSON.stringify({
+    insertId: "idsx1",
+    jsonPayload: { finding: {
+      name: "projects/acme-prod/locations/us-central1/endpoints/ids-ep-1/threats/9931",
+      category: "command-and-control", severity: "CRITICAL", threatId: "86213",
+      createTime: "2026-08-09T15:02:11.310Z",
+      networkInfo: { clientIp: "10.42.7.19", serverIp: "185.220.101.44", protocol: "TCP",
+        destinationPort: 8443, sourcePort: 51122, direction: "CLIENT_TO_SERVER" },
+      details: "Cobalt Strike Beacon C2 traffic" } },
+    resource: { type: "ids.googleapis.com/Endpoint", labels: { project_id: "acme-prod", location: "us-central1" } },
+    timestamp: "2026-08-09T15:02:11.400Z", severity: "CRITICAL",
+    logName: "projects/acme-prod/logs/ids.googleapis.com%2Fthreat",
+    receiveTimestamp: "2026-08-09T15:02:12.001Z",
+  });
+  const ids: any = parseLogLine(idsThreat);
+  ok(ids?.source === "google-cloud-ids",
+    `3v: a Cloud IDS threat routes to Cloud IDS, not the generic reader (got ${ids?.source})`);
+  ok(ids?.sourceIp === "10.42.7.19" && ids?.destinationIp === "185.220.101.44",
+    `3v: both endpoints of the C2 flow survive (src=${ids?.sourceIp} dst=${ids?.destinationIp})`);
+  ok(ids?.port === 8443, `3v: the destination port survives (got ${ids?.port})`);
+  ok(/command-and-control/i.test(String(ids?.message)),
+    `3v: the threat category is in the message, not the log name (got ${String(ids?.message).slice(0, 80)})`);
+  ok(ids?.level === "error", `3v: a CRITICAL C2 detection is an error (got ${ids?.level})`);
+
+  const registry: any = parseLogLine(JSON.stringify({
+    protoPayload: {
+      "@type": "type.googleapis.com/google.cloud.audit.AuditLog",
+      authenticationInfo: { principalEmail: "ci-deployer@acme-prod.iam.gserviceaccount.com" },
+      requestMetadata: { callerIp: "34.72.11.9", callerSuppliedUserAgent: "google-cloud-sdk gcloud/458.0.1" },
+      serviceName: "artifactregistry.googleapis.com",
+      methodName: "google.devtools.artifactregistry.v1.ArtifactRegistry.DeletePackage",
+      authorizationInfo: [{ permission: "artifactregistry.packages.delete", granted: true }],
+      resourceName: "projects/acme-prod/locations/us-central1/repositories/containers/packages/api-gateway",
+    },
+    resource: { type: "audited_resource", labels: { project_id: "acme-prod" } },
+    timestamp: "2026-08-09T14:22:31.482Z", severity: "NOTICE",
+    logName: "projects/acme-prod/logs/cloudaudit.googleapis.com%2Factivity",
+  }));
+  ok(registry?.source === "gcp-artifact-registry",
+    `3v: an Artifact Registry audit event routes to its own parser (got ${registry?.source})`);
+  ok(/api-gateway/.test(String(registry?.message)),
+    "3v: WHICH package was deleted survives — two deletions must not read alike");
+  ok(registry?.level === "warn",
+    `3v: deleting a published package is not routine info (got ${registry?.level})`);
+
+  const beyondcorp: any = parseLogLine(JSON.stringify({
+    protoPayload: {
+      "@type": "type.googleapis.com/google.cloud.audit.AuditLog",
+      authenticationInfo: { principalEmail: "dpatel@acme.com" },
+      requestMetadata: { callerIp: "203.0.113.77", callerSuppliedUserAgent: "Mozilla/5.0" },
+      serviceName: "beyondcorp.googleapis.com",
+      methodName: "google.cloud.beyondcorp.appconnections.v1.AppConnectionsService.DeleteAppConnection",
+      resourceName: "projects/acme-prod/locations/us-central1/appConnections/hr-portal",
+      authorizationInfo: [{ permission: "beyondcorp.appConnections.delete", granted: true }],
+    },
+    resource: { type: "audited_resource", labels: { project_id: "acme-prod" } },
+    timestamp: "2026-08-09T16:10:04.220Z", severity: "NOTICE",
+    logName: "projects/acme-prod/logs/cloudaudit.googleapis.com%2Factivity",
+  }));
+  ok(beyondcorp?.source === "gcp-beyondcorp",
+    `3v: a BeyondCorp audit event routes to its own parser (got ${beyondcorp?.source})`);
+  ok(/hr-portal/.test(String(beyondcorp?.message)),
+    "3v: WHICH zero-trust connection was torn down survives");
+
+  // The deferral must not swallow ordinary audit traffic.
+  const plain: any = parseLogLine(JSON.stringify({
+    protoPayload: {
+      "@type": "type.googleapis.com/google.cloud.audit.AuditLog",
+      authenticationInfo: { principalEmail: "kwong@acme.com" },
+      requestMetadata: { callerIp: "198.51.100.23" },
+      serviceName: "storage.googleapis.com", methodName: "storage.buckets.delete",
+      resourceName: "projects/_/buckets/acme-backups",
+    },
+    resource: { type: "gcs_bucket", labels: { bucket_name: "acme-backups" } },
+    timestamp: "2026-08-09T17:00:00.000Z", severity: "NOTICE",
+    logName: "projects/acme-prod/logs/cloudaudit.googleapis.com%2Factivity",
+  }));
+  ok(plain?.parserUsed === "gcp",
+    `3v: a plain GCS audit event still belongs to the generic reader (got ${plain?.parserUsed})`);
+}
+
+
 // ── 3t. The parser defect ledger is a live count, not a remembered one ─────
 // Every confirmed defect is a record in docs/PARSER_DEFECT_LEDGER.json. The
 // counts are DERIVED here rather than written down anywhere, because a hand-
@@ -3060,8 +3196,8 @@ const covered = new Set<string>();
   ok(fixed + open + dismissed === defects.length,
     "3t: every defect carries exactly one of the three statuses");
 
-  const OPEN_CEILING = 28;   // may only shrink
-  const FIXED_FLOOR = 20;    // may only grow
+  const OPEN_CEILING = 24;   // may only shrink
+  const FIXED_FLOOR = 24;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,

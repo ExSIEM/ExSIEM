@@ -4121,6 +4121,21 @@ function _gcpVerdict(obj: any): string | undefined {
 function parseGCPAuditLog(obj: any): NormalizedLog | null {
   if (!obj.protoPayload?.methodName && !obj.logName) return null;
 
+  // GCP ships every service's telemetry through one Cloud Logging envelope, so
+  // this generic audit reader matches essentially all of it — and it sits ~44k
+  // lines ahead of the service-specific parsers written for the same records.
+  // Every one of those parsers was therefore dead for its own vendor's traffic.
+  // Same structural shadowing already fixed in parseAzureLog; the same fix
+  // applies. These gates are narrow (a service name in methodName, or a Cloud
+  // IDS threat finding), so deferring adds fidelity and can never steal a
+  // record the generic reader should have kept.
+  {
+    const specific = parseGoogleCloudIDSJson(obj)
+      ?? parseGCPArtifactRegistryJson(obj)
+      ?? parseGCPBeyondCorpJson(obj);
+    if (specific) return specific;
+  }
+
   const payload = obj.protoPayload || {};
   const isError = payload.status?.code !== 0 && payload.status?.code !== undefined;
 
@@ -39491,14 +39506,42 @@ function parseIBMQRadarJson(obj: any): NormalizedLog | null {
   if (!magnitude && !categories) return null;
   if (!/\b(?:QRadar|qradar|offense|magnitude|source_address)\b/i.test(String(obj.source ?? "") + String(description) + String(Object.keys(obj).join(",")))) return null;
   const mag = typeof magnitude === "number" ? magnitude : parseInt(String(magnitude), 10);
-  const level = mag >= 8 ? "error" : mag >= 6 ? "error" : mag >= 4 ? "warn" : "info";
+  const sev = typeof obj.severity === "number" ? obj.severity : NaN;
+  // Magnitude is QRadar's own roll-up of severity/credibility/relevance and is
+  // the number the offence list sorts on, so it leads; severity is the fallback
+  // for the /siem/offenses shapes that omit it.
+  const rank = Number.isFinite(mag) ? mag : sev;
+  const level = rank >= 6 ? "error" : rank >= 4 ? "warn" : "info";
+  // An offence carries a disposition, and dropping it made a triaged-and-closed
+  // offence arrive indistinguishable from a live one — the analyst re-works a
+  // case QRadar already settled. status is OPEN | HIDDEN | CLOSED; a closing
+  // reason only exists once someone has closed it.
+  const status = typeof obj.status === "string" ? obj.status.toUpperCase() : "";
+  const closed = status === "CLOSED" || obj.close_time != null;
+  const extras: Record<string, string> = {};
+  if (status) extras.offenseStatus = status;
+  if (Number.isFinite(sev)) extras.offenseSeverity = String(sev);
+  if (typeof obj.credibility === "number") extras.offenseCredibility = String(obj.credibility);
+  if (typeof obj.relevance === "number") extras.offenseRelevance = String(obj.relevance);
+  if (typeof obj.event_count === "number") extras.eventCount = String(obj.event_count);
+  if (typeof obj.offense_type === "number") extras.offenseType = String(obj.offense_type);
+  if (obj.follow_up === true) extras.followUp = "true";
+  // assigned_to is the ANALYST who owns the case, not the actor in the event —
+  // putting it in `user` would make the responder look like the subject.
+  if (typeof obj.assigned_to === "string" && obj.assigned_to) extras.assignedTo = obj.assigned_to;
   return {
     timestamp: obj.start_time ? new Date(obj.start_time) : new Date(),
     source: "qradar",
     level,
     category: "siem",
-    message: `QRadar: ${description}${offenseId ? ` offense=${offenseId}` : ""}${magnitude ? ` magnitude=${magnitude}` : ""}${categories ? ` categories=${categories}` : ""}`,
+    message: `QRadar: ${String(description).replace(/\s+/g, " ").trim()}${offenseId ? ` offense=${offenseId}` : ""}${magnitude ? ` magnitude=${magnitude}` : ""}${categories ? ` categories=${categories}` : ""}${status ? ` status=${status}` : ""}`,
     sourceIp: safeIp(String(offenseSource) || undefined),
+    // `action` is the verdict field 225 shipped rule predicates key on, and an
+    // offence used to reach storage with none — invisible to every outcome
+    // filter. Match the convention the sibling parseQRadarJson already ships so
+    // a rule behaves the same whichever twin claims the record.
+    action: closed ? "allow" : rank >= 7 ? "deny" : "allow",
+    fields: Object.keys(extras).length ? extras : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseIBMQRadarJson",
   };
@@ -47062,7 +47105,11 @@ function parseAWSIAMAccessAnalyzerJson(obj: any): NormalizedLog | null {
 //   { "finding": { "category": "...", "severity": "CRITICAL", "networkInfo": { "clientIp": "...", "serverIp": "..." },
 //     "createTime": "...", "threatIntelligences": [...] } }
 function parseGoogleCloudIDSJson(obj: any): NormalizedLog | null {
-  const finding = obj?.finding ?? obj;
+  // Cloud IDS does not hand you a bare finding — it writes to Cloud Logging and
+  // you export the envelope, so the threat lives at jsonPayload.finding. Reading
+  // only the bare shape meant the parser never saw a single record that arrived
+  // the way GCP actually delivers them.
+  const finding = obj?.jsonPayload?.finding ?? obj?.jsonPayload ?? obj?.finding ?? obj;
   if (!finding?.category && !finding?.threatName) return null;
   if (!finding?.severity && !finding?.Severity) return null;
   // Require a Cloud IDS network-threat signal. The old `createTime` fallback was

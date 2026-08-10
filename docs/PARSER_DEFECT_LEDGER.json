@@ -132,7 +132,7 @@
     {
       "id": "parseGCPArtifactRegistryJson",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "hasRealisticFixture": false
     },
     {
@@ -144,8 +144,8 @@
     {
       "id": "qradar-json",
       "severity": "low",
-      "status": "open",
-      "hasRealisticFixture": false
+      "status": "fixed",
+      "hasRealisticFixture": true
     },
     {
       "id": "parseVMwarevSphereJson",
@@ -175,13 +175,13 @@
     {
       "id": "google-cloud-ids-json",
       "severity": "high",
-      "status": "open",
+      "status": "fixed",
       "hasRealisticFixture": false
     },
     {
       "id": "parseGCPBeyondCorpJson",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "hasRealisticFixture": false
     },
     {
