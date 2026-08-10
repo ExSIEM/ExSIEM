@@ -728,6 +728,22 @@ class ClickHouseService {
     return Number(rows[0]?.cnt ?? 0);
   }
 
+  /**
+   * Exact distinct-id count over the tier. Exists for integrity accounting
+   * (the ingest soak's duplicate check): `count()` alone cannot distinguish a
+   * run that lost one event and duplicated another from a clean one.
+   */
+  async countDistinctIds(opts: CHCountOptions): Promise<number> {
+    if (!this.client) throw new Error("ClickHouse not enabled");
+    const { where, params } = this.buildCountWhere(opts);
+    const r = await this.read({
+      query: `SELECT uniqExact(id) AS d FROM security_logs WHERE ${where}`,
+      query_params: params, format: "JSONEachRow",
+    });
+    const rows = (await r.json<any>()) as any[];
+    return Number(rows[0]?.d ?? 0);
+  }
+
   /** Per-group counts over the tier. `groupColumn` MUST be an allowlisted CH column. */
   async countBy(opts: CHCountOptions & { groupColumn: string; limit?: number }): Promise<Array<{ grp: string; cnt: number }>> {
     if (!this.client) throw new Error("ClickHouse not enabled");
