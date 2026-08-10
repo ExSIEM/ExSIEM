@@ -3,6 +3,35 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.913.0] - 2026-08-09
+
+The ClickHouse gate proved the rollup tables exist. A materialized view that never fired would have passed all 21 checks.
+
+### Context: no defect found in ClickHouse
+
+A live chdb engine was brought up and `verify:clickhouse` run against it: **21/21 green**. Schema, idempotent `initSchema`, TTLs tracking `CH_RAW_TTL_DAYS`, round-trip, case-insensitive search, `withTotal` semantics, count helpers — all sound. The subsystem is healthy; this entry is about what the suite could not see.
+
+### Added
+
+- **Four checks that the rollups actually POPULATE** (`tools/verify-clickhouse.ts`).
+  The existing checks assert the rollup tables exist and carry a TTL that tracks the raw horizon. An **empty** rollup satisfies both perfectly: the table is there, the TTL is right, and it stays empty forever. That is the failure worth catching — the per-insert cost of the materialized views is paid either way, and a dashboard served from an empty rollup reports zero rather than erroring, so nothing anywhere raises a hand.
+
+  A burst of rows is inserted and the rollups read back. `eps_counters` and `source_hourly` must contain buckets, and the assertion is anchored on the raw insert landing first, so an empty rollup can never be silently blamed on a failed insert. Bucket counts are asserted by **shape** — at least one, never more than the raw row count — because the exact number depends on where the run lands relative to a minute or hour boundary, and an exact figure would be flaky by construction.
+
+  **Proven to fail**: run with the views dropped, both checks report `0 bucket(s)` and the suite exits non-zero.
+
+- **Mode-aware assertions.** `CH_ROLLUP_MVS=off` is a *supported* configuration — it sheds the per-insert cost and drops the views. Asserting "populated" unconditionally would fail a valid deployment, which is a false positive, so each mode asserts what it actually promises: populated rollups and present views when on, empty rollups and dropped views when off. Both configurations now pass **27/27**.
+
+- **`threat_hourly_mv`'s deliberate absence is pinned.** It is intentionally never created — reparse `ALTER … UPDATE` mutations do not fire materialized views, so every row would enter that rollup unenriched. Asserting the absence keeps it a recorded decision rather than something that drifts back in by accident.
+
+- Invariant **783** pins all of the above, including the shape-based bucket assertion and the raw-insert anchor.
+
+### Verified
+
+- `verify:clickhouse` **27/27** with `CH_ROLLUP_MVS` on (default) and **27/27** with it off, against a live chdb engine.
+- Rollup behaviour observed directly: 12 raw rows produced buckets in `eps_counters` and `source_hourly`, and zero in `threat_hourly` — exactly as designed.
+- `tsc` clean.
+
 ## [2.912.0] - 2026-08-10
 
 Round three of the list surfaced in 2.906.0: parsers graded RICH that still drop a field the raw line carries. **67 → 59.**

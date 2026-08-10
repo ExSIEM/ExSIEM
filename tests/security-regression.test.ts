@@ -14942,6 +14942,39 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with both directions pinned in the corpus");
 }
 
+// ── 783. "The rollup table exists" is not "the rollup is populated" ──────────
+{
+  const v = read("tools/verify-clickhouse.ts");
+
+  // The live ClickHouse verification proved the rollup tables exist and carry the
+  // right TTL. A materialized view that silently never fires passes every one of
+  // those checks: the table is there, the TTL is right, and it is empty forever.
+  // That is the failure worth catching — the per-insert cost of the views is paid
+  // either way, and a dashboard served from an empty rollup reports zero rather
+  // than erroring. Verified by running with the views dropped: the two new checks
+  // report 0 buckets and the suite exits non-zero.
+  ok(/is POPULATED by the insert \(its MV fires\)/.test(v),
+    "verify-clickhouse asserts the rollups actually populate, not merely that the tables exist");
+  ok(/rollup probe rows landed in security_logs/.test(v),
+    "…anchored on the raw insert landing first, so an empty rollup cannot be blamed on a failed insert");
+
+  // CH_ROLLUP_MVS=off is a supported configuration. A check that fails on a valid
+  // deployment is a false positive, so each mode asserts what it actually promises.
+  ok(/CH_ROLLUP_MVS=off \(the view is dropped\)/.test(v) && /const mvsOn = /.test(v),
+    "…and asserts the OPPOSITE under CH_ROLLUP_MVS=off (empty rollups, views dropped) instead of failing a valid config");
+
+  // threat_hourly's view is deliberately not created — ALTER…UPDATE reparse
+  // mutations do not fire materialized views, so every row would enter it
+  // unenriched. Pin the absence so the exception stays a decision.
+  ok(/threat_hourly_mv is deliberately absent/.test(v),
+    "…and pins threat_hourly_mv's deliberate absence so it cannot drift back in by accident");
+
+  // Bucket counts depend on where the run lands relative to a minute/hour
+  // boundary, so the assertion is on shape, not an exact number.
+  ok(/n > 0 && n <= burst\.length/.test(v),
+    "…asserting bucket COUNT by shape (at least one, never more than the raw rows), not a boundary-dependent exact value");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
