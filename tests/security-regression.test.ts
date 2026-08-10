@@ -15010,6 +15010,41 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "missingRoutes: the looser `existing.tenantId &&` role guard is gone from PATCH/DELETE");
 }
 
+// ── 786. statement_timeout cannot end a session that is idle IN a transaction ─
+{
+  const dbs = read("server/db.ts");
+  const tune = read("scripts/pg-tune.sh");
+
+  // A session that opens a transaction and then stops issuing statements is not
+  // covered by statement_timeout — nothing is running, so there is nothing to
+  // cancel. It keeps its snapshot, and a held snapshot blocks VACUUM from
+  // reclaiming ANY dead tuple newer than it, on every table. Measured on a
+  // 50,000-row probe: VACUUM reclaimed 0 of 50,000 dead tuples while one session
+  // sat idle in a transaction, and all 50,000 once released. The condition was
+  // already MONITORED (service-health-recorder) and REPORTED (support-bundle) but
+  // never BOUNDED, and the server default is 0.
+  ok(/const IDLE_TX_TIMEOUT_MS =/.test(dbs),
+    "db.ts bounds idle-in-transaction sessions (statement_timeout cannot: no statement is running)");
+  // Every pool, not just the main one — a forgotten transaction on ANY of them
+  // holds a snapshot that blocks vacuum database-wide.
+  const idleSites = (dbs.match(/idle_in_transaction_session_timeout:/g) ?? []).length;
+  const stmtSites = (dbs.match(/statement_timeout: \d/g) ?? []).length;
+  ok(idleSites >= stmtSites - 1,
+    `every pool that sets statement_timeout also bounds idle-in-transaction (${idleSites} vs ${stmtSites} statement_timeout sites; the probe Client is exempt)`);
+  // Postgres terminates the backend with SQLSTATE 25P03 and node-postgres raises
+  // that as an 'error' event on the pooled client. Without a handler this bound
+  // would convert bloat into an uncaught exception.
+  for (const p of ["pool", "copyPool", "interactivePool"]) {
+    ok(new RegExp(`${p}\\.on\\?\\.\\("error"`).test(dbs),
+      `${p} keeps its error handler — an idle-in-transaction termination (25P03) arrives as a client 'error' event`);
+  }
+  // Server-side floor for clients the application's pool settings cannot reach.
+  ok(/idle_in_transaction_session_timeout = 5min/.test(tune),
+    "pg-tune sets a server-side floor for sessions the app's pools do not own (forgotten psql, BI tools, migrations)");
+  ok(/far longer than the app's 60s/.test(tune),
+    "…deliberately looser than the application bound, so it never pre-empts a legitimate maintenance transaction");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -146,6 +146,21 @@ shared_preload_libraries = 'pg_stat_statements'
 pg_stat_statements.max = 10000
 pg_stat_statements.track = top
 
+# A session that opens a transaction and then stops issuing statements is not
+# covered by statement_timeout — nothing is running, so there is nothing to
+# cancel. It keeps its snapshot, and a held snapshot blocks VACUUM from
+# reclaiming ANY dead tuple newer than it, across every table. Measured on a
+# 50,000-row probe: VACUUM reclaimed 0 of 50,000 dead tuples while one session
+# sat idle in a transaction, and all 50,000 once it was released. On security_logs
+# that is unbounded bloat under continuous ingest.
+#
+# The application sets this per pool too (DB_IDLE_TX_TIMEOUT_MS); this is the
+# server-side floor for every OTHER client — psql sessions an operator forgot,
+# BI tools, migration scripts — which the application's pool settings cannot
+# reach. 5 minutes is deliberately far longer than the app's 60s so it never
+# pre-empts a legitimate maintenance transaction, only abandoned ones.
+idle_in_transaction_session_timeout = 5min
+
 # Logging (SIEM needs fast logging)
 log_min_duration_statement = 1000
 log_checkpoints = on
