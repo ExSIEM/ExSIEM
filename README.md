@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.914.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.915.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -114,6 +114,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 > **v2.906.0 — RICH is a floor, not a clean bill of health.** The ledger only ever inspected THIN parsers for dropped fields, so a parser that set one field and dropped four was graded RICH and never looked at again. Extending the check to every parser surfaced 80 previously invisible findings; 10 of the worst are fixed, taking it to 72.
 
 > **v2.908.0 — the RICH-but-partial list, round two.** Six more parsers that extracted something and still dropped a field that was in the line, including the one that made every Windows brute-force rule shipper-dependent. 72 → 67.
+
+> **v2.915.0 — the RICH-but-partial list, round four.** Five more parsers where a vendor names a field something no generic reader would try: Check Point calls the destination port `service`, FortiNAC calls the isolated endpoint `hostName`, CyberArk PTA calls the stolen account `account`. 59 → 54.
 
 > **Latest (2.914.0)** — **parser sweep round six.** A **HackerOne report rendered as a Wiz issue** with `severity=[object Object]`: Wiz severities are strings, a bug-bounty report carries `severity:{rating}`, and the Wiz gate accepted any truthy severity — wrong vendor, unreadable severity, level info; the gate now declines non-scalar severities and the report routes to the bug-bounty parser at level error. Google Chronicle's UDM repeated-field trap (documented in the parser, unverified until now) is pinned by a record in Google's real Detection shape — `principal.ip[0]`, `user.userid` and `hostname` all survive. Six identities newly covered (freshservice, asimily, crowdstrike-identity, lookout, bug-bounty, google-chronicle). Coverage: any-line **2555 → 2559**/3840, realistic **1245 → 1250**; corpus 2990 lines. Gate green; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 

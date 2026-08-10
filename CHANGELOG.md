@@ -3,6 +3,34 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.915.0] - 2026-08-10
+
+Round four of the list surfaced in 2.906.0. This one has a theme: **the vendor names the field something no generic reader would ever try.** **59 → 53** (re-measured after merging main, which landed its own parser work in parallel).
+
+### Fixed
+
+- **Check Point SmartEvent dropped the verdict and both ports.** Check Point names the *destination* port `service` and the source port `s_port`. Neither is a name a generic reader would attempt, so both were dropped from every SmartEvent record — and `action` ("Prevent" / "Detect" / "Accept" / "Drop") was set as no field either, so an Anti-Bot record could not say whether the Emotet callback was actually stopped.
+
+- **CyberArk PTA named neither the stolen account nor where it was used.** "Suspected credential theft" is an alert *about* an account, and PTA names it `account` — the same shape as ARCON PAM, and a principal for the same reason. The machine it was used against is `target_machine`. Neither was read, so the highest-severity event a PAM deployment can raise identified nobody and nothing.
+
+- **FortiNAC "Host Isolated" named no host.** It is an event *about* a host, and FortiNAC names it `hostName` — dropped, so a quarantine action could not be joined to the endpoint's own telemetry. `deviceName` is the controller that enforced it, which is a different thing and stays in the message.
+
+- **Cisco IDS dropped the port a Log4Shell attempt was aimed at.** Blocked on 10.0.4.21:443, and the intrusion event could not be joined to the web server's own logs for the same request.
+
+- **Nagios threw away the endpoint that actually failed.** Plugin output states it plainly — `TCP CONNECT CRITICAL - 10.20.8.44 port 1521: Connection refused` — and it was dropped, so a monitoring alert could not be correlated with the firewall or NetFlow record for the same refused connection. That correlation is the main reason to ship Nagios into a SIEM at all.
+
+### Deliberately left narrow
+
+Only the literal `<ip> port <n>` form is read from Nagios output. A plugin that merely prints a dotted quad in prose — `HTTP WARNING: redirect to 10.0.0.1/setup returned 302` — does **not** manufacture a refused connection. Pinned as a negative control: loosening the pattern to any nearby number fails the suite.
+
+Most of what remains on the partial list is now heuristic false positives — synthetic gate-probe fixtures whose placeholder values happen to match a marker, an IPv4 inside an MCP tool argument, Docker's `Actor` envelope key, a Chronicle principal that genuinely carries no user. Those are left standing rather than papered over.
+
+Verified: gate 2720/0, smoke 13637/0, parser-universe 214/0, parser-field-keying 75/0 (was 69), `test:health` 7/7 suites, `tsc` clean. Three mutations attempted against the new assertions, three caught.
+
+This release was itself renumbered twice by the guard added in 2.912.0: `release-notes.mjs` refreshed `origin/main`, found the number already taken, and refused. Before that guard the same race had cost three renumbers, each discovered only when the pull request failed to merge.
+
+This release was itself renumbered by the guard added in 2.912.0 —  refreshed , found 2.913.0 already taken, and refused. That is the fourth collision of this kind and the first one caught before it reached a branch.
+
 ## [2.914.0] - 2026-08-10
 
 Parser sweep round six: six more zero-coverage identities, and two fixes — a bug-bounty report was rendering as a Wiz issue, and Google Chronicle's documented-but-unfixed repeated-field trap is now pinned by a real-shape record.
