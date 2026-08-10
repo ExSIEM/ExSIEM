@@ -1683,7 +1683,12 @@ function parseLEEF(line: string): NormalizedLog | null {
   return {
     timestamp: isNaN(leefTs.getTime()) ? new Date() : leefTs,
     source: `${vendor}/${product}`,
-    level: normalizeLevel(extensions.sev || "info"),
+    // `sev` is LEEF's own numeric attribute, but plenty of vendors send a NAMED
+    // `severity=` extension instead — Check Point SmartDefense among them. With
+    // only `sev` consulted, a Check Point IPS drop of MS17-010 (EternalBlue)
+    // carrying `severity=Critical` was graded `info` and sat below every alert.
+    // Stump Industries, LLC
+    level: normalizeLevel(extensions.sev || extensions.severity || "info"),
     category: eventId || "leef",
     // Surface msg= alongside the EventID label so the scorer sees the
     // threat description (mirrors the CEF Bug #2 fix).
@@ -6621,8 +6626,13 @@ function parseOpenVPN(line: string): NormalizedLog | null {
       && !/\bTLS Auth Error\b/i.test(line)
       && !/Auth Username\/Password verification failed/i.test(line)) return null;
   const isFailed = /AUTH_FAILED|TLS (?:Auth )?Error|Connection reset|VERIFY ERROR|verification failed|failed to authenticate/i.test(line);
+  // OpenVPN's default log stamp is ctime-style WITH the year on the end:
+  //   "Fri Aug  8 14:22:31 2026 203.0.113.99:51820 SENT CONTROL ..."
+  // Nothing downstream reads that shape, so every event filed at ingest time.
+  const ct = line.match(/^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat)\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{4})\b/);
+  const ctMs = ct ? Date.UTC(+ct[6], "JanFebMarAprMayJunJulAugSepOctNovDec".indexOf(ct[1]) / 3, +ct[2], +ct[3], +ct[4], +ct[5]) : NaN;
   return {
-    timestamp: new Date(), source: "openvpn",
+    timestamp: isNaN(ctMs) ? new Date() : new Date(ctMs), source: "openvpn",
     level: isFailed ? "warn" : "info", category: "vpn",
     message: line, sourceIp: safeIp(extractIPs(line)[0]),
     user: safeUser(line.match(/(?:VERIFY OK|AUTH_FAILED|client-instance).*?CN=([^,\s]+)/)?.[1])
@@ -6632,7 +6642,9 @@ function parseOpenVPN(line: string): NormalizedLog | null {
        //   "AUTH-PAM: BACKGROUND: user 'jdoe' failed to authenticate"
        // Without it the one line that proves who was targeted arrived anonymous,
        // so VPN credential-stuffing could not be counted per account.
-       ?? line.match(/\buser\s+'([^']+)'/i)?.[1],
+       ?? line.match(/\buser\s+'([^']+)'/i)?.[1]
+       // "SENT CONTROL [amcguire]: 'AUTH_FAILED'" — the reply naming the account
+       ?? line.match(/\bCONTROL \[([^\]]+)\]/)?.[1],
     action: isFailed ? "auth_failed"
       : /Peer Connection Initiated/i.test(line) ? "connected"
       : /SIGTERM|client-disconnect|connection terminated/i.test(line) ? "disconnected"
@@ -6646,8 +6658,9 @@ function parseWireGuard(line: string): NormalizedLog | null {
   if (!/wireguard|wg\d/i.test(line)) return null;
   return {
     timestamp: new Date(), source: "wireguard",
-    level: /error|handshake.*fail/i.test(line) ? "warn" : "info", category: "vpn",
+    level: /error|handshake.*fail|invalid handshake/i.test(line) ? "warn" : "info", category: "vpn",
     message: line, sourceIp: safeIp(extractIPs(line)[0]),
+    action: /invalid handshake|handshake.*fail/i.test(line) ? "fail" : undefined,
     rawLine: line, parserUsed: "wireguard",
   };
 }
@@ -7060,7 +7073,21 @@ function parseSymantecEP(line: string): NormalizedLog | null {
   if (!/Symantec|sep\b|SEPM|SymantecServer/i.test(line) && !/Risk\s+name|Security Risk Found|Virus Found/i.test(line)) return null;
   return {
     timestamp: new Date(), source: "symantec-ep",
-    level: /virus|risk|threat|intrusion|tamper/i.test(line) ? "warn" : "info", category: "edr",
+    // Symantec states the severity in the line (`Severity: High` on SEPM IPS
+    // alerts, `Severity=High` on DLP incidents) and it was not read at all —
+    // the level came only from a keyword test that an "IPS Alert … attack
+    // blocked" line does not satisfy, so a blocked web attack and a PCI DLP
+    // incident both graded `info`. The keyword test is kept as the floor.
+    // Stump Industries, LLC
+    level: (() => {
+      const sev = line.match(/\bSeverity\s*[=:]\s*"?([A-Za-z]+)/i)?.[1];
+      if (sev) {
+        if (/critical|high/i.test(sev)) return "error" as const;
+        if (/medium|major/i.test(sev)) return "warn" as const;
+        if (/low|minor|info/i.test(sev)) return "info" as const;
+      }
+      return /virus|risk|threat|intrusion|tamper/i.test(line) ? "warn" as const : "info" as const;
+    })(), category: "edr",
     message: line, sourceIp: safeIp(extractIPs(line)[0]),
     user: safeUser(line.match(/User:\s*([^\s,;]+)/i)?.[1] || line.match(/User\s+Name:\s*(\S+)/i)?.[1]),
     // SEPM syslog names the endpoint "Computer: XYZ".
@@ -8231,7 +8258,8 @@ function parseADFS(line: string): NormalizedLog | null {
     message: line.replace(/^.*(ADFS|AD\s*FS)\s*/i, "").substring(0, 300),
     sourceIp: safeIp(kv.clientIP || kv.ipAddress || extractIPs(line)[0]),
     action: isFailure ? "deny" : "allow",
-    user: safeUser(kv.upn || kv.user || kv.username),
+    user: safeUser(kv.upn || kv.user || kv.username
+      || line.match(/\bCaller:\s+(?:[A-Za-z0-9_.-]+\\)?([A-Za-z0-9_.@-]+)/)?.[1]),
     protocol: safeProto(kv.authType || kv.authMethod || "SAML"),
     rawLine: line,
     parserUsed: "adfs",
@@ -9041,12 +9069,14 @@ function parseLambdaReport(line: string): NormalizedLog | null {
 function parseKerberos(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(krb5kdc|kdc|KRB5|TGS_REQ|AS_REQ)\b/.test(line)) return null;
-  const principal = line.match(/principal=(\S+?)(?:\s|$)/i)?.[1];
+  const principal = line.match(/principal=(\S+?)(?:\s|$)/i)?.[1]
+    ?? line.match(/:\s+([A-Za-z0-9_.\/-]+@[A-Za-z0-9.-]+)\s+for\s+/)?.[1];
   const fromIp = line.match(/\bfrom\s+(\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:]+\])/i)?.[1] ?? extractIPs(line)[0];
   // Require a real error token (…_ERR_…). The old `KRB5\w+` with /i matched the
   // MIT daemon tag "krb5kdc" on EVERY line, so successful ticket issuances were
   // scored as failures (level "warn", action "deny").
-  const errCode = line.match(/\b(KRB5?KDC_ERR_\w+|KDC_ERR_\w+|KRB_AP_ERR_\w+)\b/i)?.[1];
+  const errCode = line.match(/\b(KRB5?KDC_ERR_\w+|KDC_ERR_\w+|KRB_AP_ERR_\w+)\b/i)?.[1]
+    ?? line.match(/\b(PREAUTH_FAILED|CLIENT_NOT_FOUND|CLIENT_REVOKED|KEY_EXPIRED|WRONG_REALM|BAD_ENCRYPTION_TYPE)\b/)?.[1];
   const op = line.match(/\b(AS_REQ|TGS_REQ|AS_REP|TGS_REP)\b/)?.[1];
   const isFail = !!errCode || /fail|error|denied|reject|invalid/i.test(line);
   const tsM = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}|\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2})/);
@@ -10669,12 +10699,29 @@ function parseJuniperSRX(line: string): NormalizedLog | null {
   const proto = line.match(/proto=(\S+)/i)?.[1]
     ?? line.match(/\bfor\s+(TCP|UDP|ICMP)\s+protocol/i)?.[1]?.toLowerCase()
     ?? line.match(/RT_SCREEN_(TCP|UDP|ICMP|IP)/i)?.[1]?.toLowerCase();
+  // An RT_IDP attack log is NOT a flow record, and it was rendered as one:
+  // "HTTP:SQL:INJECTION dropped, threat-severity=HIGH" came out as
+  // `flow_close 45.146.164.110:40011->10.30.1.100:80 proto=tcp` — the attack
+  // name, the IPS verdict and the severity all gone, and the event graded
+  // `info` because nothing read `threat-severity`. Juniper HYPHENATES it, so a
+  // `severity=` matcher never sees it. An IDP attack log is the highest-value
+  // event an SRX produces; filed as a routine flow close it is invisible.
+  // Stump Industries, LLC
+  const idpAttack = line.match(/\bname=([A-Za-z0-9:._-]+)/)?.[1];
+  const threatSev = line.match(/\bthreat-severity=([A-Za-z]+)/i)?.[1];
+  const isIdp = /RT_IDP|IDP_ATTACK_LOG_EVENT/i.test(line);
+  const sevLevel: "error" | "warn" | "info" | undefined = threatSev
+    ? (/CRITICAL|HIGH/i.test(threatSev) ? "error" : /MEDIUM/i.test(threatSev) ? "warn" : "info")
+    : undefined;
   return {
-    timestamp: new Date(),
+    timestamp: extractTimestamp(line),
     source: "juniper-srx",
-    level: action === "deny" ? "warn" : "info",
-    category: "firewall",
-    message: `${/CREATE/i.test(line) ? "flow_create" : "flow_close"} ${srcIp}:${srcPort || ""}->${dstIp}:${dstPort || ""} proto=${proto || ""}`,
+    level: sevLevel ?? (action === "deny" || action === "drop" ? "warn" : "info"),
+    category: isIdp ? "ids" : "firewall",
+    message: isIdp
+      ? `IDP ${idpAttack ?? "attack"} ${action}${threatSev ? ` threat-severity=${threatSev}` : ""} `
+        + `${srcIp}:${srcPort || ""}->${dstIp}:${dstPort || ""} proto=${proto || ""}`
+      : `${/CREATE/i.test(line) ? "flow_create" : "flow_close"} ${srcIp}:${srcPort || ""}->${dstIp}:${dstPort || ""} proto=${proto || ""}`,
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(dstPort ? parseInt(dstPort) : undefined),
@@ -19199,6 +19246,25 @@ function parseServiceNowGRCSyslog(line: string): NormalizedLog | null {
 }
 
 // MetricStream GRC platform syslog
+/** Grade a record that carries BOTH a stated severity and a numeric risk
+ *  score. The stated severity wins — a vendor that says "high" has already
+ *  made the judgement, and re-deriving it from a score can only disagree.
+ *
+ *  `scaleMax` matters: Armis scores risk 0-10, and a shared 70/40 threshold
+ *  written for a 0-100 scale meant EVERY Armis alert graded `info`, including
+ *  a medical device contacting an unknown external host at risk 9.1. The scale
+ *  is passed per product rather than guessed. Stump Industries, LLC */
+function _riskLevel(severity: unknown, score: unknown, scaleMax: number): "error" | "warn" | "info" {
+  if (typeof severity === "string" && severity) {
+    if (/critical|high/i.test(severity)) return "error";
+    if (/medium|moderate/i.test(severity)) return "warn";
+    if (/low|info/i.test(severity)) return "info";
+  }
+  const n = Number(score);
+  if (!Number.isFinite(n)) return "info";
+  return n >= scaleMax * 0.7 ? "error" : n >= scaleMax * 0.4 ? "warn" : "info";
+}
+
 function parseMetricStreamSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:metricstream[.\-]grc|metricstream[.\-]server|metricstream)\b/i.test(line)) return null;
@@ -19210,7 +19276,10 @@ function parseMetricStreamSyslog(line: string): NormalizedLog | null {
   const riskScore = line.match(/risk_score=(\S+)/i)?.[1];
   const action = line.match(/action=(\S+)/i)?.[1];
   const user = line.match(/user=(\S+)/i)?.[1];
-  const level = parseInt(riskScore ?? "0") >= 70 ? "error" : parseInt(riskScore ?? "0") >= 40 ? "warn" : "info";
+  // Scale left at 0-100: MetricStream's range is not documented here, so it
+  // is not changed on a guess. The stated severity is honoured when present.
+  const sevRaw = line.match(/\bseverity[=:]\s*"?([A-Za-z]+)/i)?.[1];
+  const level = _riskLevel(sevRaw, riskScore, 100);
   return {
     timestamp: ts, source: "metricstream", level, category: "compliance",
     message: `MetricStream: object=${objectId ?? "?"} workflow=${workflowId ?? "?"} score=${riskScore ?? "?"} action=${action ?? "?"}`,
@@ -19350,7 +19419,10 @@ function parseArmisPlatformSyslog(line: string): NormalizedLog | null {
   const alertId = line.match(/alert_id=(\S+)/i)?.[1];
   const riskScore = line.match(/risk_score=(\S+)/i)?.[1];
   const deviceType = line.match(/device_type=(\S+)/i)?.[1];
-  const level = parseInt(riskScore ?? "0") >= 70 ? "error" : parseInt(riskScore ?? "0") >= 40 ? "warn" : "info";
+  // Armis scores risk on a 0-10 scale, so a 70/40 threshold could never be
+  // reached and every alert graded info. The record's own severity wins.
+  const sevRaw = line.match(/\bseverity[=:]\s*"?([A-Za-z]+)/i)?.[1];
+  const level = _riskLevel(sevRaw, riskScore, 10);
   return {
     timestamp: ts, source: "armis", level, category: "ot-security",
     message: `Armis: device=${deviceId ?? "?"} alert=${alertId ?? "?"} risk=${riskScore ?? "?"}${deviceType ? ` type=${deviceType}` : ""}`,
@@ -33837,7 +33909,10 @@ function parseMetricStreamJson(obj: any): NormalizedLog | null {
   const riskScore = obj.risk_score;
   const action = obj.action ?? obj.activity;
   const user = obj.user ?? obj.modified_by;
-  const level = parseInt(riskScore ?? "0") >= 70 ? "error" : parseInt(riskScore ?? "0") >= 40 ? "warn" : "info";
+  // Scale left at 0-100: MetricStream's range is not documented here, so it
+  // is not changed on a guess. The stated severity is honoured when present.
+  const sevRaw = obj.severity ?? obj.alert_severity ?? obj.risk_level;
+  const level = _riskLevel(sevRaw, riskScore, 100);
   return {
     timestamp: obj.timestamp ?? new Date().toISOString(),
     source: "metricstream", level, category: "compliance",
@@ -33965,7 +34040,10 @@ function parseArmisPlatformJson(obj: any): NormalizedLog | null {
   const alertId = obj.alert_id;
   const riskScore = obj.risk_score;
   const deviceType = obj.device_type;
-  const level = parseInt(riskScore ?? "0") >= 70 ? "error" : parseInt(riskScore ?? "0") >= 40 ? "warn" : "info";
+  // Armis scores risk on a 0-10 scale, so a 70/40 threshold could never be
+  // reached and every alert graded info. The record's own severity wins.
+  const sevRaw = obj.severity ?? obj.alert_severity ?? obj.risk_level;
+  const level = _riskLevel(sevRaw, riskScore, 10);
   return {
     timestamp: obj.timestamp ?? new Date().toISOString(),
     source: "armis", level, category: "ot-security",
@@ -35999,6 +36077,34 @@ function parseClickHouseJson(obj: any): NormalizedLog | null {
   const lvl = obj.level ?? (obj.error ? "error" : "info");
   const msg = obj.message ?? `ClickHouse ${obj.query_kind} rows_read=${obj.rows_read ?? 0}`;
   return { timestamp: ts, source: "clickhouse", level: lvl, category: "analytics-database", message: msg, sourceIp: safeIp(obj.client_address), user: safeUser(obj.user), hostname: obj.host ?? obj.node, rawLine: JSON.stringify(obj), parserUsed: "clickhouse-json" };
+}
+
+// Keycloak event-listener JSON (jboss / keycloak-event-listener exports)
+//   { "type": "LOGIN_ERROR", "realmId": "corp", "clientId": "portal",
+//     "ipAddress": "1.2.3.4", "error": "invalid_user_credentials",
+//     "details": { "username": "jdoe", ... }, "time": 1786198951000 }
+// The server-log text form carries the literal "org.keycloak" tag and is
+// handled by parseKeycloak; these raw event objects carry no vendor string
+// at all and fell to the generic JSON parser with the username unread.
+function parseKeycloakEventJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.type !== "string" || !/^[A-Z][A-Z_]+$/.test(obj.type)) return null;
+  if (typeof obj?.realmId !== "string") return null;
+  if (obj?.clientId === undefined && obj?.ipAddress === undefined) return null;
+  const isError = /_ERROR$/.test(obj.type) || obj.error !== undefined;
+  const user = obj.details?.username ?? obj.userId ?? undefined;
+  const ts = typeof obj.time === "number" && obj.time > 1e12 ? new Date(obj.time) : new Date();
+  return {
+    timestamp: ts,
+    source: "keycloak",
+    level: isError ? "warn" : "info",
+    category: "authentication",
+    message: `Keycloak ${obj.type} realm=${obj.realmId}${obj.clientId ? ` client=${obj.clientId}` : ""}${user ? ` user=${user}` : ""}${obj.error ? ` error=${obj.error}` : ""}`,
+    sourceIp: safeIp(obj.ipAddress),
+    user: safeUser(typeof user === "string" ? user : undefined),
+    action: obj.type === "LOGIN" ? "login" : obj.type === "LOGOUT" ? "logout" : isError ? "fail" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "keycloak-json",
+  };
 }
 
 // Percona audit_log / MySQL old-style audit JSON record (audit_record envelope)
@@ -44209,14 +44315,18 @@ function parseStrongSwan(line: string): NormalizedLog | null {
   const remoteIp = line.match(/(\d+\.\d+\.\d+\.\d+)\[%any\]|(\d+\.\d+\.\d+\.\d+)\]/)?.[1];
   const localIp = extractIPs(line)[0];
   const identity = line.match(/\[([^\]]+)\]\.\.\./)?.[1];
-  const isFail = /fail|timeout|retransmit|deleting/i.test(event ?? "");
+  const isFail = /fail|timeout|retransmit|deleting/i.test(event ?? "") || /authentication.*failed|unable to authenticate/i.test(line);
+  const eapUser = line.match(/EAP (?:authentication|identity) of '([^']+)'/i)?.[1]
+    ?? line.match(/\bEAP-Identity '([^']+)'/i)?.[1];
   return {
     timestamp: new Date(),
     source: "strongswan",
     level: isFail ? "warn" : "info",
     category: "vpn",
-    message: `StrongSwan IPsec: IKE_SA ${event ?? "event"}${identity ? ` with ${identity}` : ""}${remoteIp ?? localIp ? ` [${remoteIp ?? localIp}]` : ""}`,
+    message: `StrongSwan IPsec: IKE_SA ${event ?? "event"}${eapUser ? ` user=${eapUser}` : identity ? ` with ${identity}` : ""}${remoteIp ?? localIp ? ` [${remoteIp ?? localIp}]` : ""}`,
     sourceIp: safeIp(remoteIp ?? localIp),
+    user: safeUser(eapUser),
+    action: isFail ? "fail" : undefined,
     rawLine: line,
     parserUsed: "strongswan",
   };
@@ -51925,8 +52035,18 @@ function parseHarborRegistry(obj: any): NormalizedLog | null {
   const resources = obj.event_data?.resources ?? [];
   const firstResource = Array.isArray(resources) ? resources[0] : null;
   const tag = String(firstResource?.tag ?? "");
-  const scanSeverity = String(firstResource?.scan_overview?.["application/vnd.scanner.adapter.vuln.report.harbor+json; version=1.0"]?.severity
-    ?? firstResource?.scan_overview?.severity ?? "").toUpperCase();
+  // `scan_overview` is keyed by the report's MIME TYPE, and Harbor changed it
+  // between versions — older builds emit
+  // "application/vnd.scanner.adapter.vuln.report.harbor+json; version=1.0",
+  // newer ones "application/vnd.security.vulnerability.report; v=1.1". Only the
+  // first was hard-coded, so a CRITICAL image scan on any current Harbor was
+  // graded `info`. Read whichever key is present rather than naming them.
+  // Stump Industries, LLC
+  const scanOverview = firstResource?.scan_overview;
+  const scanReport = scanOverview && typeof scanOverview === "object"
+    ? (Object.values(scanOverview).find((v: any) => v && typeof v === "object" && v.severity) as any)
+    : undefined;
+  const scanSeverity = String(scanReport?.severity ?? scanOverview?.severity ?? "").toUpperCase();
   const isPolicyViolation = /POLICY_VIOLATION/i.test(eventType);
   return {
     timestamp: new Date(obj.occur_at ? obj.occur_at * 1000 : Date.now()),
@@ -52278,14 +52398,30 @@ function parseChefInSpecJson(obj: any): NormalizedLog | null {
   if (!profile?.controls) return null;
   const profileName = String(profile.name ?? "");
   const controls = profile.controls ?? [];
-  const failedCount = controls.filter((c: any) => c.status === "failed").length;
-  const passedCount = controls.filter((c: any) => c.status === "passed").length;
-  const topFailed = controls.find((c: any) => c.status === "failed");
+  // InSpec puts the outcome on each control's RESULTS, not on the control:
+  // `controls[].results[].status`. Reading `c.status` therefore counted zero of
+  // everything, so a CIS profile with a FAILED high-severity control ("Ensure
+  // permissions on SSH private host key files are configured") reported
+  // "0 failed, 0 passed of 2" and was graded `info`. A control counts as failed
+  // if ANY of its results failed, which is InSpec's own rule.
+  // Stump Industries, LLC
+  const ctlStatus = (c: any): string =>
+    Array.isArray(c?.results)
+      ? (c.results.some((r: any) => r?.status === "failed") ? "failed"
+         : c.results.some((r: any) => r?.status === "passed") ? "passed" : String(c?.status ?? "skipped"))
+      : String(c?.status ?? "skipped");
+  const failedCount = controls.filter((c: any) => ctlStatus(c) === "failed").length;
+  const passedCount = controls.filter((c: any) => ctlStatus(c) === "passed").length;
+  const topFailed = controls.find((c: any) => ctlStatus(c) === "failed");
   const totalControls = controls.length;
   return {
     timestamp: new Date(obj.statistics?.start_time ?? Date.now()),
     source: "chef-inspec",
-    level: failedCount > 0 ? "warn" : "info",
+    // A failing control tagged `high` or `critical` is graded on its own
+    // severity rather than flattened to warn with every other failure — a CIS
+    // benchmark run reports dozens of findings and they are not equivalent.
+    level: failedCount === 0 ? "info"
+      : /critical|high/i.test(String(topFailed?.tags?.severity ?? "")) ? "error" : "warn",
     category: "compliance",
     message: `InSpec: profile "${profileName}" — ${failedCount} failed, ${passedCount} passed of ${totalControls}${topFailed ? `; top failure: ${topFailed.id ?? topFailed.title}` : ""}`,
     // Compliance drift is only actionable per profile and per outcome, and
@@ -60026,7 +60162,15 @@ function parseTenableCloud(obj: any): NormalizedLog | null {
   if (!obj?.plugin?.name || obj?.severity === undefined) return null;
   if (!obj?.asset?.ipv4 && !obj?.asset?.hostname) return null;
   if (!obj?.plugin?.id) return null;
-  const sev = parseInt(obj.severity) || 0;
+  // Tenable emits `severity` as a WORD ("critical") and `severity_id` as the
+  // number. `parseInt("critical")` is NaN, `|| 0` made it 0, and a regreSSHion
+  // RCE finding was graded `info` — and said so in its own message, which
+  // rendered the label from the same 0. Read the id first, then map the word.
+  // Stump Industries, LLC
+  const sevNames: Record<string, number> = { info: 0, informational: 0, low: 1, medium: 2, high: 3, critical: 4 };
+  const sev = Number.isFinite(Number(obj.severity_id)) ? Number(obj.severity_id)
+    : Number.isFinite(Number(obj.severity)) ? Number(obj.severity)
+    : (sevNames[String(obj.severity ?? "").toLowerCase()] ?? 0);
   const sevLabels = ["info", "low", "medium", "high", "critical"];
   return {
     timestamp: obj.last_found ? new Date(obj.last_found) : new Date(),
@@ -62102,6 +62246,7 @@ function parseJSON(line: string): NormalizedLog | null {
     const milvusJ = parseMilvusJson(obj); if (milvusJ) return milvusJ;
     const meilisearchJ = parseMeilisearchJson(obj); if (meilisearchJ) return meilisearchJ;
     const typesenseJ = parseTypesenseJson(obj); if (typesenseJ) return typesenseJ;
+    const keycloakEvJ = parseKeycloakEventJson(obj); if (keycloakEvJ) return keycloakEvJ;
     const perconaAuditJ = parsePerconaAuditJson(obj); if (perconaAuditJ) return perconaAuditJ;
     const clickhouseJ = parseClickHouseJson(obj); if (clickhouseJ) return clickhouseJ;
     const druidJ = parseApacheDruidJson(obj); if (druidJ) return druidJ;
@@ -66416,13 +66561,20 @@ function parseAquaRuntimeJson(line: string): NormalizedLog | null {
     return {
       timestamp: obj.timestamp ?? obj.time ?? new Date().toISOString(),
       source: "Aqua Runtime",
-      level: mapSeverity(obj.severity || obj.threat_level || "info"),
+      // Aqua names it `vendor_severity` (and `aqua_severity` on some feeds);
+      // neither `severity` nor `threat_level` appears in a vulnerability
+      // record, so CVE-2024-3094 — the xz backdoor, marked critical — was
+      // graded `info` and sat below every alerting threshold.
+      // Stump Industries, LLC
+      level: mapSeverity(obj.severity || obj.vendor_severity || obj.aqua_severity
+        || obj.threat_level || "info"),
       category: "security",
       message: obj.category || obj.type || obj.description || "",
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.node_name,
+      application: typeof obj.image_name === "string" ? obj.image_name : undefined,
       rawLine: line,
       parserUsed: "parseAquaRuntimeJson",
     };

@@ -416,26 +416,27 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1190", desc: "XXE injection in a SOAP request", line: '<14>Jul  2 11:15:00 web01 nginx: 203.0.113.7 - - [02/Jul/2026:11:15:00 +0000] "POST /api/soap HTTP/1.1" 500 812 body="<!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><foo>&xxe;</foo>"' },
 
   // ── The ExSIEM agent's own telemetry ──────────────────────────────────────
-  // Every line above is a third-party vendor's text. These nine are ours, and
+  // Every line above is a third-party vendor's text. These four are ours, and
   // they close the rules added for what the agent sees — the one telemetry
   // source an operator is guaranteed to have. The wording is the agent's own,
   // and tests/agent-telemetry-rules.test.ts reads agent/*.js at test time to
   // keep it that way, so a reworded agent fails there rather than quietly
   // ending the detection here.
   //
-  // Two of these are the ANOMALOUS half of a pair whose benign half is nearly
-  // identical: an agent stop the service manager cannot account for reads like
-  // a managed restart apart from the tail, and a BPF load by an attacker reads
-  // like ExSIEM's own sidecar apart from the process name. The near misses are
-  // asserted in that test; here they are the attack lines.
-  { technique: "T1014", desc: "Rootkit — process in /proc that ps denies (agent rootcheck)", line: "<13>Jul  2 11:16:00 lnx01 exsiem-agent: Rootcheck: process PID 31337 visible in /proc but hidden from ps — possible rootkit" },
-  { technique: "T1014", desc: "Rootkit — process hidden from tasklist (agent rootcheck, Windows)", line: "<13>Jul  2 11:16:30 WIN01 exsiem-agent: Rootcheck: process PID 4188 visible to the process API but hidden from tasklist — possible rootkit" },
-  { technique: "T1014", desc: "Rootkit — listening socket in /proc/net that ss denies", line: "<13>Jul  2 11:17:00 lnx01 exsiem-agent: Rootcheck: listening socket tcp/58217 (0.0.0.0) present in /proc/net but hidden from ss — possible kernel-level hiding" },
+  // ONLY four, because most agent telemetry never needs a rule: an event whose
+  // category is in AGENT_DETECTION_CATEGORIES is promoted straight to an alert
+  // by agentDetectionAlerts.ts. Rootcheck's hidden process and hidden socket,
+  // the kernel ptrace attach and the kernel BPF load all take that route, and
+  // the five lines that used to sit here proved rules that duplicated it. These
+  // four are the "agent-tamper" and "cloud" events, which nothing promotes.
+  //
+  // One is the ANOMALOUS half of a pair whose benign half is nearly identical:
+  // an agent stop the service manager cannot account for reads like a managed
+  // restart apart from the tail. That near miss is asserted in the same test;
+  // here the anomalous half is the attack line.
   { technique: "T1562.001", desc: "Endpoint agent config edited on the host, outside a server push", line: "<13>Jul  2 11:18:00 lnx01 exsiem-agent: Agent self-protection: local agent-config.json changed — enableRootcheck true→false, enableKernelTelemetry true→false" },
   { technique: "T1562.001", desc: "Endpoint agent stopped with no service-manager or upgrade to account for it", line: "<13>Jul  2 11:19:00 lnx01 exsiem-agent: Agent self-protection: received SIGKILL stop signal — UNEXPECTED, possible tamper" },
   { technique: "T1562.001", desc: "Endpoint agent's previous run left no clean-shutdown marker", line: "<13>Jul  2 11:20:00 lnx01 exsiem-agent: Agent self-protection: previous run terminated unexpectedly — no clean-shutdown marker (possible kill -9 or crash)" },
-  { technique: "T1055.008", desc: "ptrace attach recorded by kernel telemetry", line: "<13>Jul  2 11:21:00 lnx01 exsiem-agent: kernel ptrace: injector → target pid 1422" },
-  { technique: "T1014", desc: "eBPF program loaded by something that is not the agent's sidecar", line: "<13>Jul  2 11:21:30 lnx01 exsiem-agent: kernel bpf: sysupdate loaded a BPF program (tracepoint)" },
   { technique: "T1552.005", desc: "Instance metadata reachable without a session token (IMDSv1)", line: "<13>Jul  2 11:22:00 ec2-web01 exsiem-agent: Cloud posture: EC2 instance i-0a1b2c3d4e5f has IMDSv1 ENABLED (metadata reachable without a session token) — an SSRF could steal the 'app-prod-role' role credentials. Set HttpTokens=required (IMDSv2-only)." },
 
   // ── Twelfth pass: how an attacker gets IN ─────────────────────────────────
@@ -458,6 +459,19 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1021.002", desc: "Impacket smbexec artefacts on the victim", line: '<13>Aug  3 12:00:00 FS01 Sysmon: Process Create: CommandLine: cmd.exe /Q /c cd \\\\ 1> \\\\\\\\127.0.0.1\\\\ADMIN$\\\\__1754220000.12 2>&1 ParentImage: C:\\\\Windows\\\\System32\\\\services.exe  service BTOBTO created' },
   { technique: "T1071.001", desc: "Cobalt Strike named pipe on a workstation", line: '<13>Aug  3 12:00:00 WIN01 Sysmon: EventID=17 Pipe Created: PipeName: \\\\postex_ssh_a4f2 Image: C:\\\\Windows\\\\System32\\\\dllhost.exe User: NT AUTHORITY\\\\SYSTEM' },
   { technique: "T1074.002", desc: "Data staged in one archive before exfiltration", line: '<13>Aug  3 12:00:00 FS01 Sysmon: File created: TargetFilename: C:\\\\Windows\\\\Temp\\\\staging\\\\corp-finance.7z  size 4120000000 — 8412 files from D:\\\\Shares\\\\Finance collected into one archive by C:\\\\Users\\\\Public\\\\7z.exe' },
+
+  // ── Five paid off the UNTESTED worklist ───────────────────────────────────
+  // Withdrawing four duplicate agent rules took five lines out of this file with
+  // them. Rather than lower the floor by five, five rules that had never been
+  // shown a log line are shown one. All five are edge-facing and CRITICAL: the
+  // internet-reachable appliance and the mail server are how a small business is
+  // actually breached, and every one of these carried a severity nobody had ever
+  // checked against a real record.
+  { technique: "T1190", desc: "ProxyLogon — SSRF to the Exchange backend (X-BEResource)", line: '<134>Jul  2 11:23:00 EXCH01 IIS: 203.0.113.9 POST /owa/auth/Current/themes/resources/x.js - 443 - 203.0.113.9 Mozilla/5.0 200 0 0 Cookie: X-BEResource=EXCH01/ecp/default.flt?~3; X-AnonResource-Backend=EXCH01/ecp/' },
+  { technique: "T1190", desc: "Spring4Shell — classLoader property binding (CVE-2022-22965)", line: '10.0.0.5 - - [02/Jul/2026:11:24:00 +0000] "POST /app/handler HTTP/1.1" 200 42 "-" "curl/8.5.0" body="class.module.classLoader.resources.context.parent.pipeline.first.suffix=.jsp"' },
+  { technique: "T1190", desc: "Citrix NetScaler path traversal (CVE-2019-19781)", line: '<134>Jul  2 11:25:00 ns01 NSVPX: GET /vpns/portal/scripts/newbm.pl HTTP/1.1 from 203.0.113.9 - directory traversal ../../../netscaler/portal/templates smb.conf' },
+  { technique: "T1611", desc: "Container escape — nsenter into the host mount namespace", line: '<86>Jul  2 11:26:00 k8s-node01 audispd: type=SYSCALL comm="nsenter" exe="/usr/bin/nsenter" success=yes proctitle=nsenter --target 1 --mount --uts --ipc --net /bin/bash  container=web-7f9 /proc/1/root' },
+  { technique: "T1550.003", desc: "Pass-the-ticket — a Kerberos ticket exported to .kirbi and reused", line: '<13>Jul  2 11:27:00 WIN01 Sysmon: Process Create: Image: C:\\Users\\Public\\r.exe CommandLine: r.exe kerberos::list /export  wrote administrator@krbtgt-CORP.LOCAL.kirbi  then ptt ticket imported for CORP\\administrator' },
 
   // ── Batch: cloud / Kubernetes / identity high-critical UNTESTED rules ───────
   // Second pass at the EX30-002 backlog, aimed at the areas the review named and

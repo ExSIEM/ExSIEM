@@ -84,6 +84,16 @@ function matches(rule: SeedRule, message: string, compile: (p: string) => RegExp
  * restating it. `nearMiss` is the message that must NOT fire the rule, with
  * `why` explaining what it would cost if it did.
  */
+/**
+ * The `category` each module stamps on its events. This is the field the
+ * promotion path keys on, and misreading it is what produced four duplicate
+ * rules — so the value is CHECKED against agent/ source below, not trusted.
+ */
+const AGENT_CATEGORY_BY_MODULE: Record<string, string> = {
+  "exsiem-selfprotect": "agent-tamper",
+  "exsiem-cloudmeta": "cloud",
+};
+
 const CASES: Array<{
   rule: string;
   agentModule: string;
@@ -91,27 +101,6 @@ const CASES: Array<{
   nearMiss: string;
   why: string;
 }> = [
-  {
-    rule: "Rootkit - Process Hidden From Process Listing",
-    agentModule: "exsiem-rootcheck",
-    find: /visible in \/proc but hidden from ps/i,
-    nearMiss: "Rootcheck: scan complete — 0 findings, 412 processes compared against ps",
-    why: "a clean rootcheck scan would page someone at 3am on every polling cycle",
-  },
-  {
-    rule: "Rootkit - Process Hidden From Process Listing",
-    agentModule: "exsiem-rootcheck",
-    find: /hidden from tasklist/i,
-    nearMiss: "Rootcheck: process PID 4102 visible in the process API and in tasklist",
-    why: "the negative result of the same check must not read as the positive one",
-  },
-  {
-    rule: "Rootkit - Listening Socket Hidden From Netstat",
-    agentModule: "exsiem-rootcheck",
-    find: /present in \/proc\/net but hidden from/i,
-    nearMiss: "Asset inventory: 14 packages, 6 listening ports, /proc/net parsed",
-    why: "routine inventory mentions /proc/net and listening ports without any hiding",
-  },
   {
     rule: "ExSIEM Agent Configuration Modified On The Endpoint",
     agentModule: "exsiem-selfprotect",
@@ -132,20 +121,6 @@ const CASES: Array<{
     find: /previous run terminated unexpectedly/i,
     nearMiss: "Agent self-protection: previous run shut down cleanly — marker present",
     why: "the clean case must not fire the unclean rule",
-  },
-  {
-    rule: "Process Attached To Another Process With ptrace",
-    agentModule: "exsiem-ktelemetry",
-    find: /^kernel ptrace:/i,
-    nearMiss: "kernel exec: /usr/bin/strace — strace -p 1337",
-    why: "merely LAUNCHING a debugger is not attaching one; the exec is a separate, weaker signal",
-  },
-  {
-    rule: "BPF Program Loaded By A Non-Agent Process",
-    agentModule: "exsiem-ktelemetry",
-    find: /loaded a BPF program/i,
-    nearMiss: "kernel bpf: exsiem-ktel-ebp loaded a BPF program (kprobe)",
-    why: "ExSIEM's own kernel-telemetry sidecar loads BPF on every agent start — without the exclusion the agent alerts on itself, every boot, on every host",
   },
   {
     rule: "Cloud Instance Metadata Reachable Without a Session Token (IMDSv1)",
@@ -204,6 +179,58 @@ async function main(): Promise<void> {
 
     const nm = matches(rule, c.nearMiss, compile);
     ok(nm === false, `"${c.rule}" does NOT fire on the near miss — ${c.why}`);
+  }
+
+  // ── ONE event, ONE alert ────────────────────────────────────────────────
+  //
+  // An agent event has TWO routes to an alert, and the audit tool measures only
+  // the first:
+  //
+  //   1. a correlation rule matching its message, and
+  //   2. direct promotion on its CATEGORY and LEVEL, in
+  //      agentDetectionAlerts.classifyAgentDetection, with no rule involved.
+  //
+  // So "no rule matches this message" does not mean "no alert is raised". Four
+  // rules were written against that misreading — for rootcheck's hidden process
+  // and hidden socket, the kernel ptrace attach and the kernel BPF load — and
+  // each raised a SECOND alert on an event already alerted on, at the four
+  // highest severities the agent produces. They are withdrawn.
+  //
+  // This asserts the invariant rather than the removal: for every case above,
+  // the event must NOT also promote. A future rule written for a promoted
+  // category fails here instead of quietly doubling an analyst's queue.
+  {
+    const { classifyAgentDetection, AGENT_DETECTION_CATEGORIES } =
+      await import("../server/agentDetectionAlerts");
+
+    // Control first. If classifyAgentDetection returned null for everything,
+    // every "does not also promote" below would pass vacuously — which is
+    // exactly the reading error this block exists to catch.
+    const promoted = classifyAgentDetection(
+      { category: "rootcheck", level: "error", source: "rootcheck",
+        message: "Rootcheck: process PID 31337 visible in /proc but hidden from ps — possible rootkit",
+        metadata: { check: "hidden-process", mitre: "T1014" } } as any,
+      "agent-1", "t1",
+    );
+    ok(promoted !== null,
+      "control: a rootcheck hidden-process event DOES promote to an alert without any rule (so the checks below are not vacuous)");
+    ok(promoted?.severity === "critical",
+      `control: and it promotes as CRITICAL, not high — T1014 is on the escalation list, and the finding now carries it (got ${promoted?.severity})`);
+
+    for (const c of CASES) {
+      const hit = tmpl.find((t) => t.module === c.agentModule && c.find.test(t.text));
+      if (!hit) continue; // already reported above
+      const cat = AGENT_CATEGORY_BY_MODULE[c.agentModule];
+      ok(cat !== undefined, `the test knows which category ${c.agentModule} emits`);
+      // Checked, not assumed: if the module is reworded to a category that IS
+      // promoted, this rule silently becomes a duplicate and the next assertion
+      // would still pass against a stale table.
+      const modSrc = readFileSync(join(process.cwd(), "agent", `${c.agentModule}.js`), "utf8");
+      ok(new RegExp(`category:\\s*["']${cat}["']`).test(modSrc),
+        `agent/${c.agentModule}.js really does stamp category "${cat}" on its events`);
+      ok(!AGENT_DETECTION_CATEGORIES.has(cat),
+        `"${c.rule}" is the ONLY route to an alert — category "${cat}" is not promoted, so this rule does not double-alert`);
+    }
   }
 
   // ── The audit tool must AGREE ────────────────────────────────────────────

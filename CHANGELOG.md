@@ -3,6 +3,130 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.950.0] - 2026-08-10
+
+Twelfth pass over the untested rule library: how an attacker actually gets in. Nobody phishes a company of thirty when the VPN appliance is unpatched, so this pass is the edge-device CVEs and the exposed-management-surface rules.
+
+### Fixed — every CVE rule asked the appliance to name its own CVE
+
+They shared one defect and it made all of them useless: each required the **CVE number** to appear in the log line. A FortiGate writes a `logid` and a `msg`; an Ivanti writes an `op` and an `arg`; sshd writes "Timeout before authentication". None of them has ever written "CVE-2024-…", so these rules could fire on a threat-intel feed quoting itself and never on the box being exploited. What each exploit *does* leave is a request signature:
+
+| CVE | what the appliance actually logs |
+|---|---|
+| CVE-2024-21762 Fortinet SSL VPN | `/remote/hostcheck_validate`, a chunked-encoding overflow, an `sslvpnd` crash |
+| CVE-2024-3400 PAN-OS | the injection rides in the `SESSID` cookie and lands under `/var/appweb/sslvpndocs`, via `/ssl-vpn/hipreport.esp` |
+| CVE-2024-1709 ScreenConnect | a trailing path segment on `SetupWizard.aspx` — the wizard itself on a fresh install has none |
+| CVE-2025-0282 Ivanti | an IF-T/TLS `clientCapabilities` overflow through `/dana-na/auth/url_default/welcome.cgi` |
+| CVE-2024-6387 OpenSSH | hundreds of pre-auth grace-time expiries from one source — **one** is a laptop closing its lid, so the count is part of the match |
+
+Three more that waited for prose no device writes: **`Admin Interface Exposed to Internet`** (a config auditor reports `0.0.0.0/0` against a management port; 443 open to the world is a web server and stays out), **`Elasticsearch Unauthorized Index Access`** (an unauthenticated cluster logs a plain 200 — the evidence is a `_all/_search` with a four-digit size), and **`IPMI / BMC Unauthorized Access`**, where cipher suite 0 is the one that matters because it accepts *any* password, and the BMC logs it as `cipher=0`, never as "unauthorized".
+
+### Fixed — three substring bugs, one of them costly
+
+- `etw.*disable` matched "N-**etw**-ork Address … not disabled". A **terminated employee's logon** was therefore reported as an AMSI bypass: critical severity, entirely the wrong incident, and the real finding — a leaver whose account was never disabled — went to nobody. Both rules are fixed; `etw` is word-bounded, and the terminated-employee rule no longer pins one word order ("terminated" *before* "login"), which is why an HR-enriched 4624 with the status appended at the end matched nothing.
+- Bare `post` matched inside "**post**ex_ssh" (a Cobalt Strike pipe name), `put` inside "com**put**e", `write` inside a raw-disk write — any of those within 80 characters of a ".exe" raised a file-upload alert.
+- Cobalt Strike's own pipe names — which *are* the signature, that being the point of naming them — were only matched when the words "cobalt strike" appeared beside them. Sysmon writes `PipeName: \postex_ssh_a4f2` and nothing else.
+
+**Impacket** had the mirror-image problem: it matched the script names, which only ever appear on the *attacker's* box. On the victim it leaves output redirected to `\\127.0.0.1\ADMIN$` under an epoch-stamped temp name and a randomly named service.
+
+### Fixed — my own fix over-corrected, and the bench caught it
+
+Adding `file created|written` as an upload verb made the rule fire on **every** Sysmon file-creation naming a `.exe`: a user saving an installer to Downloads, Windows Update servicing System32, a printer driver landing under `spool\drivers`. All three at **100/100** on clean traffic. Uploading is a network verb; local file creation belongs to the rules that own it.
+
+### Fixed — LOLBin duplicates
+
+Two rules for `rundll32`, three for `regsvr32`, three for `mshta` — each set carrying the **same** sub-technique at different severities, so one squiblydoo raised three alerts and the analyst had to pick which severity to believe. Folded to one each. Two bugs fell out of the merge: an `.hta` staged under AppData was only matched when the path came *after* the extension (the opposite of how a file-creation event is written), and the rundll32 UNC branch matched `printui.dll,PrintUIEntry /n \\prn01\HP` — a printer being installed. And `eval\s*\(` on its own is a JavaScript idiom that fired **critical** on a rundll32 command line containing one; the PHP callables now need a web context beside them.
+
+### Measured
+
+- efficacy 281 → **305** scenarios, **305/305** detected; floor raised
+- rule ledger PROVEN 342 → **365**, UNTESTED 1419 → **1391**, DEAD **0**, NOISY **0**
+- false positives **0.00%** held; benign corpus 186 → **196** templates
+- alert multiplicity **1.68 → 1.66** while detected coverage rose 248 → **270**
+- security-regression **2778** invariants pass; shipped-rule compile gate 0 failures; tsc clean
+
+## [2.949.0] - 2026-08-10
+
+IOC `confidence` (a 0–100 score) had no range validation on either write path — a live probe stored `9999`, `-42`, and PATCH `250`.
+
+### Fixed — IOC confidence accepted any integer, out of its 0–100 range
+
+- **`POST /api/iocs` and `PATCH /api/iocs/:id` stored out-of-range `confidence`.** The column is a bare `integer` (0–100 by intent) with no DB CHECK constraint, so `confidence: 9999` and `confidence: -42` persisted verbatim. That value then **pinned an entity's profile confidence** — `entityProfilingRoutes` computes `Math.max(entry.confidence, ioc.confidence)`, so a single 9999 IOC drags the whole entity to 9999 — and skewed the EXQL `confidence >`/`confidence <` filters, which compare against the raw column. Both write paths now reject a non-finite or out-of-`[0,100]` confidence with 400, via a shared `isValidIocConfidence` helper, mirroring the existing case priority/severity enum guards.
+
+Verified live: `confidence` of `0`, `100`, `88`, and omitted (defaults to 50) all persist; `-42`, `9999`, and PATCH `250` are rejected with 400. Regression invariant 797 pins both guard sites (source-scan, proven to fail on revert). Security gate **2785/0**, tsc clean, API docs **158/158**.
+
+## [2.948.0] - 2026-08-10
+
+`level` is the first thing every alert rule, dashboard and digest filters on. A parser that grades a stated-critical record as `info` does not drop it — the row is there, searchable, complete. It is simply never surfaced, and nothing distinguishes it from the noise it was filed among.
+
+Found by an invariant sweep, not by reading parsers: flag any corpus line whose raw text declares critical/high while the parsed result comes out `info` or `debug`.
+
+**On the number.** Run over the whole corpus that sweep reported **375** hits. 370 were machine-generated gate probes carrying a synthetic `severity=high`, which says nothing about how the vendor behaves. Restricted to real vendor records it was **five** — and a widened field pattern (adding the spellings the fixes revealed) found **four more**. Acting on 375 would have meant editing hundreds of parsers on the authority of a fixture generated from their own gates, which proves nothing.
+
+### Fixed — nine records, nine distinct causes
+
+- **Check Point IPS drop of MS17-010 (EternalBlue) graded `info`.** The LEEF parser read only `sev`, LEEF's own numeric attribute; Check Point sends a named `severity=Critical` extension instead.
+- **Juniper SRX rendered an IDP attack as a routine flow close.** `IDP_ATTACK_LOG_EVENT: HTTP:SQL:INJECTION, action=DROP, threat-severity=HIGH` came out as `flow_close 45.146.164.110:40011->10.30.1.100:80 proto=tcp` — the attack name, the IPS verdict and the severity all gone. Juniper **hyphenates** it, so no `severity=` matcher sees it. It now reads `IDP HTTP:SQL:INJECTION drop threat-severity=HIGH …` and is categorised `ids`, not `firewall`.
+- **Aqua graded CVE-2024-3094 — the xz backdoor — as `info`.** Aqua names it `vendor_severity` on vulnerability records; neither `severity` nor `threat_level` appears there.
+- **Tenable graded a regreSSHion RCE as `info`, and said so in its own message.** Tenable emits the **word** "critical" where the parser ran `parseInt`; NaN became 0, and the message rendered `[info]` from the same 0.
+- **Every Armis alert graded `info`.** Armis scores risk **0-10** against a 70/40 threshold written for 0-100 — a threshold that could never be reached. A medical device contacting an unknown external host at risk 9.1 included.
+- **Chef InSpec reported "0 failed, 0 passed of 2" on a run with a failing control.** InSpec puts the outcome on `controls[].results[].status`; counting `controls[].status` found zero of everything. A failing high-severity CIS control ("permissions on SSH private host key files") was graded `info`. Failures are now graded on the failing control's own severity tag, so a benchmark run does not flatten dozens of findings into one level.
+- **Symantec SEPM IPS alerts and DLP incidents both graded `info`.** Symantec states it in the line (`Severity: High`, `Severity=High`) and it was not read at all — the level came only from a keyword test that "IPS Alert … attack blocked" does not satisfy. The keyword test is kept as the floor.
+- **Harbor graded a CRITICAL image scan as `info` on any current version.** `scan_overview` is keyed by the report's **MIME type**, and Harbor changed it between versions; only the older key was hard-coded. It now reads whichever key is present.
+
+A shared `_riskLevel(severity, score, scaleMax)` now backs the score-based grading: **a stated severity beats a derived score in both directions**, and the scale is passed per product rather than guessed. MetricStream shares that call site and its scale is *not* documented here, so it was left at 0-100 — only the explicit-severity preference was added, which is unambiguous.
+
+### Verification
+
+`tests/severity-fidelity.test.ts` — 20 assertions, including a **corpus-wide sweep** over real vendor records only. Eight mutations attempted, eight caught **after two rounds**.
+
+Both first-round escapes were gaps in the test:
+
+- Reverting Tenable's word map passed, because the real corpus record carries **both** `severity_id` and the word, so only the id path was exercised. Added a word-only case.
+- Reverting Armis's scale passed, because the mutation script matched one of **two** identical call sites (syslog and JSON). Both are now mutated together.
+
+One case is recorded rather than fixed: a Tenable record with `severity_id` and no `severity` is declined by the gate. There is no evidence Tenable emits that shape, and widening an acceptance gate on a guess is how parsers start claiming other vendors' records.
+
+### Also
+
+`tests/parser-field-keying.test.ts` caught a regression that arrived from main: a second corpus fixture was added under the **same label** as an existing one (`suricata-eve-alert`), and because labels are not unique across files the bare lookup silently switched to it. The case is now pinned with the `contains` disambiguator the file's own header prescribes, and the new fixture — an alert with no http/dns/tls sub-object — is asserted separately: it correctly gets **no** `observedHost`.
+
+Gate 2778/0, smoke 13532/0, parser-universe 275/0, `test:health` 7/7 suites, `tsc` clean.
+
+## [2.947.0] - 2026-08-10
+
+Eleventh parser sweep: ten authentication/identity/VPN formats probed — the credential-attack surface. OpenVPN, WireGuard, strongSwan, Keycloak, Duo, FreeRADIUS, MIT Kerberos KDC, Google Workspace login, OpenLDAP, ADFS. Four routed cleanly; six needed work, and the theme is consistent: the failed-login line arrived, but WITHOUT the account it named.
+
+(Also unified in this release: package.json shipped at 2.943.0 while VERSION said 2.944.0 — re-aligned here.)
+
+### Fixed — Keycloak event JSON had no parser at all
+
+- **Keycloak event-listener JSON** (`{"type":"LOGIN_ERROR","realmId":...,"details":{"username":...}}`) carries no vendor string, so it fell past the text `parseKeycloak` (which needs the literal `org.keycloak` tag) into the generic `json` parser — a `LOGIN_ERROR` with `invalid_user_credentials` parsed at **info** with **no user and no action**. New `keycloak-json` parser reads realm, client, username (from `details` or `userId`), error, IP and the ms-epoch `time`; `*_ERROR` types file at warn/fail, LOGIN/LOGOUT map to login/logout.
+
+### Fixed — five auth parsers that dropped the identity or the time
+
+- **ADFS**: the kv-extractor found no `key=value` pairs in a real event-411 audit line, and a generic backfill then grabbed the word after "username" out of *"incorrect username **or** password"* — the parsed user was literally **"or"**. The parser now reads `Caller: CORP\amcguire` (domain stripped).
+- **MIT krb5kdc**: expected `principal=` kv, but the KDC writes `PREAUTH_FAILED: amcguire@CORP.EXAMPLE for krbtgt/...` — principal unread, and `PREAUTH_FAILED` wasn't a recognized error token. Both read now; a password-spray against Kerberos is countable per account.
+- **OpenVPN**: filed every event at **ingest time** despite the line's own ctime stamp (`Fri Aug  8 14:22:31 2026`), and missed the username in `SENT CONTROL [amcguire]: 'AUTH_FAILED'`. Both read now.
+- **strongSwan**: `EAP authentication of 'amcguire' ... failed` parsed with no user and no action — account and `fail` action now surface.
+- **WireGuard**: `Invalid handshake initiation from <ip>` — the line a key-guessing probe generates — filed at **info** with no action; now warn/fail.
+
+### Added — 10 realistic auth/identity/VPN records
+
+`coverage_realistic_13.json` pins all ten probes, every failure line carrying its account: OpenVPN AUTH_FAILED, WireGuard invalid handshake, strongSwan EAP-MSCHAPV2 failure, Keycloak LOGIN_ERROR, Duo deny_unenrolled_user, FreeRADIUS mschap failure, krb5kdc PREAUTH_FAILED, Google Workspace login_failure, slapd err=49, ADFS event 411. Corpus 3,049 → **3,059**; coverage ratchets **2,557 → 2,559** any-line and **1,251 → 1,253** realistic over a 3,831-identity universe (keycloak-json is new). Universe **292/0**, ReDoS clean, security gate green, smoke **13,532/0**, tsc clean.
+
+## [2.946.0] - 2026-08-10
+
+IOC API: the `severity` field is documented as an alias for the `threatLevel` column, but three code paths silently didn't honor it, and the `type` filter never matched what create actually stores. Found by a live filter-correctness probe.
+
+### Fixed — IOC `severity` alias dropped on create and on the list filter
+
+- **`POST /api/iocs` ignored `severity`.** The schema column is `threatLevel`; `severity` is its documented request alias (PATCH already folded the two). Create spread `req.body` straight into the row, where zod stripped `severity` as a non-column — so `POST {severity:"critical"}` stored the `"medium"` default and the indicator was **under-triaged**. Create now folds `severity` into `threatLevel` exactly as PATCH does.
+- **`GET /api/iocs?severity=` was silently ignored.** The list handler read only `?threatLevel=`, so `?severity=critical` returned every IOC instead of filtering. It now accepts `severity` as the alias.
+- **`GET /api/iocs?type=ip` matched zero rows.** Create canonicalizes the type (`ip → IP`, `domain → Domain`), but the list handler compared the raw lowercase query value against the stored canonical form — so the documented lowercase filter never string-equaled anything. The type filter is now run through the same canonicalizer create uses.
+
+Verified live: `POST {severity:"critical"}` stores `threatLevel:"critical"`; `?type=ip` returns the IP IOC and excludes domains; `?severity=critical` excludes low IOCs. Regression invariant 796 pins all three (source-scan, proven to fail on revert). Security gate **2782/0**, tsc clean, API docs **158/158**.
+
 ## [2.946.0] - 2026-08-10
 
 Twelfth pass over the untested rule library: how an attacker actually gets in. Nobody phishes a company of thirty when the VPN appliance is unpatched, so this pass is the edge-device CVEs and the exposed-management-surface rules.
@@ -45,6 +169,7 @@ Two rules for `rundll32`, three for `regsvr32`, three for `mshta` — each set c
 - alert multiplicity **1.68 → 1.66** while detected coverage rose 248 → **270**
 - security-regression **2778** invariants pass; shipped-rule compile gate 0 failures; tsc clean
 
+
 ## [2.945.0] - 2026-08-10
 
 The ATT&CK coverage CSV — the artifact that goes into the audit binder — shipped its verdicts stripped of every caveat saying they might be wrong.
@@ -83,6 +208,7 @@ The ATT&CK coverage CSV — the artifact that goes into the audit binder — shi
 `tests/coverage-export-caveats.test.ts` — 30 assertions, all passing; negative control (fix reverted) 2 passed / 28 failed, with no crash. It checks that all ten caveats survive rather than a sample, that the data table is byte-identical once `#` lines are stripped (including a comma-and-quote technique name that must stay escaped), and that the route actually calls the builder — a builder the route ignores would make every other assertion vacuous. `npm run test:gate` 2769 passed, 0 failed; `tsc --noEmit` clean.
 
 Found with the repo's own `tools/audit-unread-flags.ts`, which flags qualifiers nothing downstream reads. Three of its five candidates were true negatives — API-only endpoints with no UI, exactly as the tool warns — and this was the one that mattered.
+
 ## [2.944.0] - 2026-08-10
 
 ### Fixed — a passing test hung for 7 minutes instead of exiting

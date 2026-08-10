@@ -28395,17 +28395,26 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTechniqueIds: ["T1048.003"],
   },
 
-  // ── ExSIEM agent telemetry: rootkit, agent tamper, kernel signals ──────────
+  // ── ExSIEM agent telemetry that NO other path alerts on ───────────────────
   //
   // WHY THIS SECTION EXISTS. tools/audit-agent-rule-coverage.ts runs every
-  // message our own agent can emit past every enabled rule. 43 of 72 reached no
-  // rule at all — the agent looked, found the thing, shipped it, stored it, and
-  // nothing turned it into an alert. Coverage for log sources an operator may
-  // not have, and none for the one telemetry source they definitely do.
+  // message our own agent can emit past every enabled rule, and found messages
+  // no rule reacts to — the agent looked, found the thing, shipped it, stored
+  // it, and nothing turned it into an alert.
   //
-  // These key on the agent's own wording, which is exact and ours, so each
-  // regex is anchored to that sentence rather than to loose vocabulary that
-  // would also catch unrelated vendor text.
+  // WHY IT IS ONLY FOUR RULES. An agent event has TWO possible routes to an
+  // alert, and the audit only measures one of them. Categories listed in
+  // AGENT_DETECTION_CATEGORIES (agentDetectionAlerts.ts) are promoted straight
+  // to an alert on their category and level, with no correlation rule involved
+  // at all — so "no rule matches" does not mean "no alert". Measured with
+  // classifyAgentDetection: rootcheck's hidden process and hidden socket, the
+  // kernel ptrace attach and the kernel BPF load ALREADY promote. Rules for
+  // those raised a second alert for one event, on the four highest-severity
+  // signals the agent has. They were written, measured, and removed.
+  //
+  // The four below survive because their categories — "agent-tamper" and
+  // "cloud" — are NOT in that set, so a correlation rule is the only route they
+  // have. Each keys on the agent's own wording, which is exact and ours.
   //
   // WHAT IS DELIBERATELY NOT HERE. `kernel setuid:`, `kernel exit:` and bare
   // `kernel image_load:` are also uncovered, and they stay uncovered. Every
@@ -28413,36 +28422,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
   // Windows host loads unsigned images all day. A rule that fires on all of
   // them is a firehose wearing a detection's name, and the analyst learns to
   // close the whole category — which costs more than the gap did.
-  {
-    name: "Rootkit - Process Hidden From Process Listing",
-    description: "The endpoint agent found a PID the kernel still reports but the process listing denies. Hiding a process from ps/tasklist while it keeps running is the defining behaviour of a rootkit. The comparison is completed ON THE ENDPOINT before the event is sent — /proc walked against ps, or the process API against tasklist, TOCTOU double-checked — so this is a finished correlation arriving as one event, not a heuristic the server has to guess at.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)Rootcheck: process PID \\d+ visible (in /proc but hidden from ps|to the process API but hidden from tasklist)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Hidden Process Detected — Possible Rootkit",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1014"],
-  },
-  {
-    name: "Rootkit - Listening Socket Hidden From Netstat",
-    description: "A listening socket present in /proc/net but absent from ss/netstat output — the network half of a rootkit's concealment, and how a backdoor keeps a port open that an administrator auditing the host cannot see. Like the hidden-process check, the agent completes the comparison on-box.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)Rootcheck: listening socket .{0,120}present in /proc/net but hidden from" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Hidden Listening Socket — Possible Rootkit Backdoor",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1014"],
-  },
   {
     name: "ExSIEM Agent Configuration Modified On The Endpoint",
     description: "The agent detected its own agent-config.json changing on disk outside a server-pushed update. Editing the config locally is the quiet way to blind an endpoint: the service keeps running and keeps reporting healthy, while whichever modules the attacker disabled stop seeing anything. Nothing about the agent's health signal reveals it, which is why the agent watches its own config.",
@@ -28487,37 +28466,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "Endpoint Agent Did Not Shut Down Cleanly",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1562.001"],
-  },
-  {
-    name: "Process Attached To Another Process With ptrace",
-    description: "Kernel telemetry recorded a ptrace attach. Debuggers use ptrace legitimately, which is why this is medium and not high — but reading or writing another process's memory is the mechanism under credential scraping and code injection alike, and on a production server outside a development window it is rare enough to be worth a look.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)kernel ptrace: .{1,160}target pid \\d+" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Credential Access",
-    alertTitle: "ptrace Attach — Possible Process Injection or Memory Scraping",
-    mitreTactics: ["TA0004", "TA0006"],
-    mitreTechniqueIds: ["T1055.008"],
-  },
-  {
-    name: "BPF Program Loaded By A Non-Agent Process",
-    description: "A process loaded an eBPF program. eBPF sits below every userspace check an administrator can run, which makes it a first-class rootkit substrate: a loaded program can hide files, filter what a socket returns and drop packets, all invisibly to ps and netstat. The second condition excludes ExSIEM's own kernel-telemetry sidecar (comm exsiem-ktel-ebp after the kernel's 15-character truncation) — without it, the agent's own startup would be its own critical alert, which is how a rule gets disabled in week one. That exclusion is written `\\S*exsiem` rather than `(\\S*/)?exsiem`: the shape gate in safeRegex rejects a quantifier inside an optional group, and a rejected pattern means the whole rule silently never fires.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)kernel bpf: .{1,120}loaded a BPF program" },
-      { field: "message", operator: "not_regex", value: "(?i)kernel bpf: \\S*exsiem" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Defense Evasion",
-    alertTitle: "eBPF Program Loaded — Possible Kernel-Level Evasion",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1014"],
   },
   {
     name: "Cloud Instance Metadata Reachable Without a Session Token (IMDSv1)",
@@ -28601,6 +28549,25 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── Four rules that raised a SECOND alert for an event already alerted on ──
+  // Added and withdrawn in the same development cycle. An agent event has two
+  // routes to an alert: a correlation rule, and direct promotion on its category
+  // (AGENT_DETECTION_CATEGORIES in agentDetectionAlerts.ts). The agent-coverage
+  // audit only measures the first, so "no rule matches" read as "no alert" when
+  // it meant "alerted by the other path". Measured with classifyAgentDetection:
+  // all four of these events already promote, so each rule doubled the alert on
+  // one of the four highest-severity signals the agent produces.
+  //
+  // Withdrawn, not renamed: the surviving path is not a rule, so there is no row
+  // to point these at. Registered here rather than simply deleted because any
+  // database that ran a seed while they existed still holds them.
+  "Rootkit - Process Hidden From Process Listing": null,
+  "Rootkit - Listening Socket Hidden From Netstat": null,
+  // These two also duplicated rules the library ALREADY had — "eBPF Program
+  // Loaded - Potential Rootkit" and "Process Injection via ptrace Detected".
+  "Process Attached To Another Process With ptrace": null,
+  "BPF Program Loaded By A Non-Agent Process": null,
+
   // ── One event, five alerts ────────────────────────────────────────────────
   // The alert-multiplicity bench measures how many rules fire on a single real
   // attack line. Creating one user account raised FIVE alerts; adding one

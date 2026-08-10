@@ -15237,6 +15237,46 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 
 
+// ── 796. IOC `severity` is an alias for `threatLevel` on read AND write ──────
+// The schema column is `threatLevel`; the API documents `severity` as its alias.
+// PATCH already honored the alias, but two paths silently didn't: (a) POST /api/iocs
+// dropped `severity` (not a column, stripped by zod) so a critical IOC was stored as
+// the "medium" default — under-triaged; (b) the list handler read only `?threatLevel=`,
+// so `?severity=critical` was ignored and returned everything. Separately, the `type`
+// filter compared the raw lowercase query value against the canonical stored form
+// (create canonicalizes ip→IP), so `?type=ip` — the documented value — matched zero
+// rows. All three keyed on the same normalize-both-sides discipline.
+{
+  const r = stripComments(read("server/routes.ts"));
+  ok(/const aliasedThreatLevel = req\.body\.threatLevel \?\? req\.body\.severity;/.test(r),
+    "routes iocs POST: severity is folded into threatLevel on create");
+  ok(/aliasedThreatLevel !== undefined \? \{ threatLevel: aliasedThreatLevel \}/.test(r),
+    "routes iocs POST: the aliased threatLevel is actually written into iocData");
+  ok(/const type = typeof req\.query\.type === "string" && req\.query\.type !== "all" \? normalizeIocType\(req\.query\.type\)/.test(r),
+    "routes iocs list: the type filter is canonicalized so ?type=ip matches the stored IP");
+  ok(/typeof req\.query\.severity === "string" && req\.query\.severity !== "all"\) \? req\.query\.severity/.test(r),
+    "routes iocs list: ?severity= is honored as the threatLevel filter alias");
+}
+
+// ── 797. IOC confidence is bounded to 0..100 on create AND update ────────────
+// `confidence` is a bare integer column (0–100 by intent, no DB CHECK). Left
+// unguarded, POST/PATCH stored 9999 or -42, which then pinned an entity's
+// profile confidence via entityProfilingRoutes' `Math.max(entry.confidence,
+// ioc.confidence)` and skewed the EXQL `confidence >`/`<` filters. Both write
+// paths must reject out-of-range values, exactly as the case priority/severity
+// guards do for their enum columns.
+{
+  const r = stripComments(read("server/routes.ts"));
+  ok(/const isValidIocConfidence = \(c: any\): boolean =>/.test(r),
+    "routes iocs: a shared confidence-bound helper exists");
+  ok(/return Number\.isFinite\(n\) && n >= 0 && n <= 100;/.test(r),
+    "routes iocs: the helper enforces the finite 0..100 range");
+  // Both write paths must call the guard and 400 on failure.
+  const calls = (r.match(/if \(!isValidIocConfidence\([^)]*\)\) \{\s*return res\.status\(400\)/g) || []).length;
+  ok(calls >= 2,
+    "routes iocs: both POST and PATCH reject an out-of-range confidence (>=2 guarded call sites)");
+}
+
 // ── 793. No invariant may sit past the summary and go uncounted ─────────────
 // Four blocks (789-792) were appended AFTER the summary print and the
 // `process.exit(1)` guard. They still executed, so they looked fine — but their
